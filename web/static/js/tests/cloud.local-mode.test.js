@@ -15,7 +15,7 @@ import {
     afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort } from '../../../cloud/js/sync.js';
+import { localRecordsPort, allRecordTags } from '../../../cloud/js/sync.js';
 import { openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { createApiRouter, installApiShim, materializationSettled } from '../../../cloud/js/apishim.js';
@@ -300,6 +300,23 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         expect(withoutBackup(JSON.parse(await window.CloudVault.exportAll({ win: window })).data)).toEqual(withoutBackup(exported.data));
         expect(fetched.filter((u) => u.includes('/api/'))).toEqual([]);
         expect(await pendingRows()).toEqual([]);
+    });
+
+    // bd med-sjsa: the caller reloads right after a restore, so a read cached
+    // before it (Today's Sleep from an empty health overview) must be gone
+    // when importAll returns, for every record tag, replace or merge.
+    it('a restore leaves no cached read of any record tag behind when it returns', async () => {
+        const { window } = env;
+        const tags = allRecordTags();
+        expect(tags).toEqual(expect.arrayContaining(['bp', 'weight', 'medications', 'history', 'food', 'workout', 'health', 'notes', 'settings', 'food_targets', 'feature_settings']));
+        for (const mode of [undefined, 'merge']) {
+            for (const t of tags) await window.DataStore.setCachedWithTags(`sjsa_${t}`, { stale: true }, [t]);
+            await window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: window, mode });
+            cancelReminderRecompute({ accountId: 'local' });
+            const left = [];
+            for (const t of tags) if (await window.DataStore.getCached(`sjsa_${t}`)) left.push(t);
+            expect(left).toEqual([]);
+        }
     });
 
     // bd med-o7zq.38: a merge keeps what is here and adds the file's records;

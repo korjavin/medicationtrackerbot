@@ -6,7 +6,7 @@ import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import { reloadProviderDocument } from '../update-check.js';
-import { invalidateAndRefresh } from '../sync.js';
+import { invalidateAndRefresh, allRecordTags } from '../sync.js';
 
 // cloud-boot.js is a self-executing classic script (not an ES module) that
 // assigns window.MedTrackerCloudReady and issues dynamic import('/js/*.js')
@@ -1131,6 +1131,8 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         forceSnapshot: async () => { calls.forceSnapshot += 1; calls.order.push('snapshot'); },
         markForceSnapshotPending: async () => { calls.markForceSnapshotPending += 1; calls.order.push('mark'); },
         dropPendingForTypes: async (types) => { calls.dropPendingForTypes.push(types); calls.order.push('drop'); },
+        allRecordTags,
+        invalidateAndRefresh: async (tags, win) => { calls.order.push('evict'); return invalidateAndRefresh(tags, win); },
         ...overrides,
     };
     return { calls, mod };
@@ -1217,7 +1219,44 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(sync.calls.dropPendingForTypes).toHaveLength(1);
     expect(sync.calls.dropPendingForTypes[0]).toBe(MANAGED);
     // Drop must run before the replace, else the overlay re-adds the stale rows.
-    expect(sync.calls.order).toEqual(['mark', 'drop', 'replace', 'snapshot']);
+    expect(sync.calls.order).toEqual(['mark', 'drop', 'replace', 'evict', 'snapshot']);
+  });
+
+  // bd med-sjsa: a row cached before the import (Today's Sleep tile read an
+  // empty health overview) outlived the replace and the caller's reload. Both
+  // modes evict every record tag's cached read before importAll returns.
+  it('leaves no cached read of any record tag behind when it returns, replace or merge', async () => {
+    // The tags the restore must reach, Today's Sleep/Steps ('health') included.
+    expect(allRecordTags()).toEqual(expect.arrayContaining(['bp', 'weight', 'medications', 'history', 'food', 'workout', 'health', 'notes', 'settings', 'food_targets', 'feature_settings']));
+    for (const mode of ['replace', 'merge']) {
+      const sync = syncModule({ isBootstrapped: async () => true });
+      const cached = new Map(allRecordTags().map((t) => [`row_${t}`, t]));
+      cached.set('unrelated', 'not-a-record-tag');
+      const refreshed = [];
+      const { window } = await runBoot({
+        setupWindow: (w) => {
+          w.DataStore = {
+            // Slow eviction: importAll must wait for it, not fire and forget.
+            invalidateTags: async (tags) => {
+              await new Promise((r) => setTimeout(r, 5));
+              for (const [k, t] of cached) if (tags.includes(t)) cached.delete(k);
+            },
+            requestTabRefresh: (tags, source) => refreshed.push(source),
+          };
+        },
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+          'sync.js': sync.mod,
+          '/domain/vault.js': VAULT_MOD,
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      await window.CloudVault.importAll(VAULT_JSON, { mode });
+      expect([...cached.keys()]).toEqual(['unrelated']);
+      expect(refreshed).toContain('cloud-write');
+    }
   });
 
   // Merge (bd med-o7zq.38): the receiver keeps every row (tombstones too) and
@@ -1249,7 +1288,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(sync.calls.replaced).toEqual([...MINE, THEIRS[2]]);
     expect(sync.calls.computed.dropPendingIds).toEqual(new Set());
     expect(sync.calls.dropPendingForTypes).toHaveLength(0);
-    expect(sync.calls.order).toEqual(['mark', 'replace', 'snapshot']);
+    expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot']);
   });
 
   it('merge also refuses to touch anything before the account cursor exists', async () => {
@@ -1277,7 +1316,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     // Dropped inside the replace's records lock, not by a separate call.
     expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['weight-1']));
     expect(sync.calls.dropPendingForTypes).toHaveLength(0);
-    expect(sync.calls.order).toEqual(['mark', 'replace', 'snapshot']);
+    expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot']);
     expect(sync.calls.replaced.find((r) => r.recordId === 'weight-1').weight_trend).toBe(98);
   });
 });
