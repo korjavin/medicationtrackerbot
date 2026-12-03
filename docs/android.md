@@ -2021,6 +2021,10 @@ Data types (every type not listed: not collected, not shared):
 | Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
 | App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback` (the app log, only when "Attach the app log" is ticked) |
 
+Optional assumes the submitted build ships on-device mode; account-only build
+→ mark these rows Required: Health info, Fitness info, App interactions, User
+IDs (Miles, Zulip message 55824).
+
 Not declared, and why (so a later reader does not add them by mistake):
 
 - **Stays on the phone:** `local-records`, `local-mirror`,
