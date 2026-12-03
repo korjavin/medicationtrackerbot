@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-11-04. This policy covers the {{NAME}} web app at
+Effective 2026-12-03. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -79,7 +79,7 @@ list of categories; each is stored only as long as stated.
 |---|---|---|
 | Account | That an account exists, its address (subdomain), creation date, your passkeys' public keys, and for each device whether it is a browser, an Android phone or an iPhone | Life of the account |
 | Sync | When each device synced, the size of each encrypted blob, the IP address it came from, and each record's kind and id | Timestamps with the data; request logs per the log retention below |
-| Reminders | When a reminder should fire, and an encrypted payload we cannot read; for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; tokens until you remove the device or they expire |
+| Reminders | When a reminder should fire, and an encrypted payload we cannot read; for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content. On Android, Google also issues the app an installation id together with the push token; it stays between the phone and Google, and we never receive it | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; tokens until you remove the device or they expire. Google keeps the Android installation id until you remove the app, or deletes it within 180 days after about 9 months unused; leaving your account does not delete it |
 | Hosted AI-assistant connector (if enabled) | The connector's credentials (access token and pairing key), stored encrypted under a server key; backups made before the conversion on 2026-10-25 hold the token in clear until they expire within 30 days | Until you disconnect it |
 | Free trial | Usage counters, on the account or on the anonymous install record of section 4 | Account counters for the life of the account; install records have no automatic expiry today; Erase data on this device deletes this phone's current record (section 4) |
 | Telegram (if linked) | Your chat id and your bot's token, stored encrypted on the server under a server key (this is server-side encryption, not vault-grade) | Until you unlink |
@@ -215,8 +215,11 @@ how many free trials one phone can get after erasing.
 ## 5. Apple Health and Health Connect
 
 If you switch them on, the app **reads** the listed measurements (blood
-pressure, weight, heart rate, sleep, workouts, steps and blood oxygen) and
-stores them in your vault like a reading you typed in.
+pressure, weight, heart rate, sleep, workouts with their calories and
+distance, steps and blood oxygen) and stores them in your vault like a reading
+you typed in. On Android the app also asks to read entries older than 30 days,
+where Health Connect offers it; if you don't allow it, the app reads only the
+last 30 days.
 
 The app **writes** to Apple Health or Health Connect only if you also switch on
 **Also write my entries** (off by default, in the iPhone and Android apps
@@ -264,7 +267,7 @@ categories of service providers that handle data on our behalf are:
 |---|---|---|
 | Hosting | The encrypted database and the metadata in section 2 | Always |
 | Backup storage | A copy of the encrypted database; ciphertext and metadata only, expiring within 30 days | Where backups are enabled |
-| Push services (Apple, Google, browser vendors) | Browsers: reminder times and an opaque encrypted payload. Phone apps: a content-free wake-up only | When you enable reminders |
+| Push services (Apple, Google, browser vendors) | Browsers: reminder times and an opaque encrypted payload. Phone apps: a content-free wake-up only. Android app: Google also issues it an installation id with the push token, kept by Google and not sent to us | When you enable reminders |
 | Email relay | The email address and our approval or decline notice | When we decide an emailed invite request |
 | AI providers (OpenAI, Anthropic, or the one you chose) | The content of that feature's request: a meal's or exercise's text or photo; for the assistant, your message, the conversation so far, your preferences and the records fetched to answer you; for a summary, that week's figures | Section 3a, 3b |
 | Voice provider (ElevenLabs) | Audio, transcript, records read aloud | Section 3b |
@@ -273,6 +276,11 @@ categories of service providers that handle data on our behalf are:
 
 No provider in this table can read your vault, because none of them has the
 key.
+
+The Android app shows its pages with Android System WebView, a part of the
+phone made by Google. The app switches WebView's usage statistics off; if you
+turned on usage and diagnostics on your phone, WebView may still send crash
+reports to Google under that setting.
 
 ## 8. Your rights, and deleting your data
 
@@ -316,6 +324,7 @@ create accounts for them.
 ## 11. Changes
 
 - 2026-10-25: rewritten by data category; product name, contact address, metadata and retention tables, provider categories and your rights added.
+- 2026-12-03: section 5 names a workout's calories and distance and the Android read of entries older than 30 days; the Android push installation id (sections 2 and 7) and WebView crash reports (section 7) added.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

@@ -2127,11 +2127,11 @@ Console's App bundle explorer lists them and they need no declaration.
   Health Connect's app permissions and its privacy-policy link: it opens the
   rationale screen (`PermissionsRationaleActivity`), whose link must be the
   same `https://<base>/privacy`.
-- **Gap to close before the Health Connect declaration goes in:** the
-  policy's section 5 lists blood pressure, weight, heart rate, sleep,
-  workouts, steps and blood oxygen, but not a workout's total calories and
-  distance (`READ_TOTAL_CALORIES_BURNED`, `READ_DISTANCE`) nor the access to
-  data older than 30 days (`READ_HEALTH_DATA_HISTORY`).
+- **Matches the Health Connect table:** the policy's section 5 covers all 14
+  permissions above by category — blood pressure, weight, heart rate, sleep,
+  workouts with their calories and distance, steps and blood oxygen, the
+  Android read of data older than 30 days, and the four writes (bd
+  med-nt9p.71). Keep it in step when a health permission is added.
 
 ### Reviewer access
 
@@ -2158,8 +2158,8 @@ Developer only (bd med-nt9p.11):
       and over; Data safety as above; Health apps and Health Connect as above;
       government and financial features: none.
 - [ ] Data safety wording approved by Miles (bd med-nt9p.69) before it is entered.
-- [ ] The privacy policy's section 5 names everything the Health Connect
-      table reads (the gap under *Privacy policy* above is closed).
+- [x] The privacy policy's section 5 names everything the Health Connect
+      table reads (bd med-nt9p.71).
 - [ ] **Internal testing:** a green Android dispatch on `master` lands in the
       track (the first AAB by hand); install from Play and check that
       passkeys bind (Play's App Signing fingerprint is in
