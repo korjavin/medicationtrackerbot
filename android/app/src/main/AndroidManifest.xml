@@ -60,6 +60,11 @@
         <meta-data
             android:name="android.webkit.WebView.EnableSafeBrowsing"
             android:value="false" />
+        <!-- No WebView usage statistics to Google (bd med-nt9p.70); crash reports stay under
+             the user's own "usage and diagnostics" setting. -->
+        <meta-data
+            android:name="android.webkit.WebView.MetricsOptOut"
+            android:value="true" />
         <!-- Native push (bd med-erq1.5, Push.kt): no token until an account page asks (push.token);
              the server's background notification lands on the Reminders channel, with the
              reminders' icon. Inert without the FIREBASE_* build config. -->

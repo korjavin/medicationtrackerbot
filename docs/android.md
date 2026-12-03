@@ -2019,7 +2019,7 @@ Data types (every type not listed: not collected, not shared):
 | App activity → App interactions | Yes | No | No | Optional | App functionality | `sync-metadata`, `push-relay`, `mcp-local` |
 | Personal info → Email address | Yes | No | No | Optional | Account management | `invite-request` (the in-app "Request an invite" form) |
 | Personal info → User IDs | Yes | No | No | Optional | App functionality, Account management | `account-existence` (the account subdomain), `telegram-relay` (the Telegram chat id) |
-| Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
+| Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token; Google also issues a Firebase installation id when the app asks for it), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
 | App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback` (the app log, only when "Attach the app log" is ticked) |
 
 Optional assumes the submitted build ships on-device mode; account-only build
@@ -2045,6 +2045,10 @@ Not declared, and why (so a later reader does not add them by mistake):
   identifier).
 - **Not reachable today:** `gamification-narration` (Journey is hidden, bd
   med-8xw5). When it returns, add it to the Health and Fitness info rows.
+- **Android System WebView:** usage statistics are off (`MetricsOptOut` in the
+  manifest). WebView crash reports still go to Google, only for users who
+  turned on "usage and diagnostics" on the phone; that is the system component
+  under the user's own setting with Google, not collected by the app.
 - **Not collected:** location (the IPs in `sync-metadata` are not used to
   locate anyone), contacts, financial info, calendar, files, web browsing.
 
