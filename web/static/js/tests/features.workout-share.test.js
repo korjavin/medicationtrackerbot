@@ -1154,9 +1154,19 @@ describe('features/workout/share.js — share a gym (med-8j5w.3)', () => {
     expect(document.getElementById('workout-share-modal').classList.contains('hidden')).toBe(true);
   });
 
-  it('receive() with a gym link confirms, POSTs the gym import, and lands on the Equipment sub-tab', async () => {
-    const { window } = env;
+  // med-u7er.2 (kit TA3): Equipment is a page over Plans, so the import lands
+  // on Plans with the Equipment page open and listing the new gym.
+  it('receive() with a gym link confirms, POSTs the gym import, and lands on the Equipment page', async () => {
+    const { window, document } = env;
+    const realLoadEquipment = window.loadWorkoutEquipment;
     const toastSpy = stubGymReceiveEnv(window);
+    window.loadWorkoutEquipment = realLoadEquipment;
+    window.loadWorkoutGroups = vi.fn();
+    const importCall = window.apiCall;
+    window.apiCall = vi.fn(async (url, ...rest) => ({
+      '/api/workout/equipment': [],
+      '/api/workout/locations': [{ id: 9, name: 'Gym A' }],
+    })[url] ?? importCall(url, ...rest));
 
     const token = await window.WorkoutShare.encode(GYM_EXPORT);
     await window.WorkoutShare.receive(window.WorkoutShare.buildUrl(token));
@@ -1167,7 +1177,12 @@ describe('features/workout/share.js — share a gym (med-8j5w.3)', () => {
     expect(toastSpy).toHaveBeenCalledWith('Added gym "Gym A"', 'info');
     expect(window.invalidateWorkoutCache).toHaveBeenCalledTimes(1);
     expect(window.switchTab).toHaveBeenCalledWith('workouts');
-    expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('equipment');
+    expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('groups');
+    expect(document.querySelector('.workout-tab[aria-pressed="true"]').dataset.tab).toBe('groups');
+    const page = document.getElementById('workout-equipment-tab').closest('mt-modal[id^="wg-page-"]');
+    expect(page.querySelector('.wg-pagebar__title').textContent).toBe('Equipment');
+    expect(page.querySelector('.wg-back').textContent).toBe('Plans');
+    await vi.waitFor(() => expect(document.getElementById('workout-equipment-list').textContent).toContain('Gym A'));
   });
 
   it('receive() with a gym token toasts the import route\'s 400 message', async () => {

@@ -18,6 +18,9 @@ steps:
   - Open the day marked Next; then start any workout and open a day while it runs
   - With two active plans and nothing logged today, open Plans, then the Timeline; ask the agent for recent sessions and a fitness report covering today
   - With two active plans, set the device to a timezone a day ahead of the account's saved timezone (late evening there) and open Plans
+  - Scroll to the end of Plans; tap Library → Exercises, add and edit an exercise, then go back; tap Equipment, add a gym and an item, then go back
+  - Tap the Exercises and Equipment buttons in the Train strip; reopen the app after leaving Train on either page
+  - With no plan, and again offline with nothing cached, open Plans and tap both Library rows
 invariants:
   - 'One active plan: the card''s eyebrow reads "Current plan", the line under the name reads "{days} at {HH:MM} · {Goal} · {n}-day rotation" (a run of three or more days as "Mon–Sat", all seven as "Every day"), and every day is listed in plan order with "{n} exercises · last {Weekday DD.MM}" (or "{n} exercises · not done yet") and a "Next" tag on the day the Timeline offers next'
   - The card ends with Share or print (the Share / Print / Scan sheet) and Edit plan (the plan editor); there is no sun on the tab and no Add plan in the app bar
@@ -36,8 +39,10 @@ invariants:
   - 'Only one switch runs at a time: going Back while it is pending and tapping Start on another day, or picking a day in the Timeline''s Other plan day sheet, sends no second switch (and a pending Timeline pick blocks Start this day the same way)'
   - 'Opening Plans lists each plan''s next day but logs nothing: until a day is started or a set is logged on it, it is not in the Timeline, not in the agent''s recent sessions, and not counted (as missed or otherwise) in the fitness report'
   - With two active plans, Start this day on a day of the second plan switches that plan's own next workout, never the other plan's
+  - 'Plans always ends with a "Library" section of two rows, Exercises ("{n} in your library · names, defaults") and Equipment ("{gym}, {gym} · {n} items", just "{n} items" without gyms), in every state: plans, no plan, and offline with no cached plans. Until a count loads, or offline with nothing cached, a row shows its title only'
+  - 'Each Library row opens its page (back "Plans") with the saved exercises / equipment; add, edit, add gym and import gym open their sheets over that page; Back returns to Plans with Plans pressed in the strip. The strip''s Exercises / Equipment buttons open the same pages over Plans and are never shown pressed; leaving Train closes the page; reopening the app opens Plans, not a page'
 covered_by:
-  web: web/static/js/tests/workout.groups.test.js  # planned slots hidden: cloud.shim-contract.workout-sessions.test.js (med-q6l3), analysis.fitness.test.js; day page: features.workout-variants.test.js (PL2 day page), visual.qa-driver.test.js (PL2 scenes); DD.MM dates: components.wg-workout-chart.test.js, workout.session-detail.test.js
-  android: tests/visual/scenes.json#workouts-plans  # day page: #workouts-plan-day, #workouts-plan-day-exercise, #workouts-plan-day-started; paused: #workouts-plans-paused; editor Time row: #workout-plan-editor
-  ios: tests/visual/scenes.json#workouts-plans  # day page: #workouts-plan-day, #workouts-plan-day-exercise, #workouts-plan-day-started; paused: #workouts-plans-paused; editor Time row: #workout-plan-editor
-source: [med-jqrf.2, "#1528", med-jqrf.3, med-jqrf.5, med-s8f3, med-q6l3, med-vfil, med-6lrl]
+  web: web/static/js/tests/workout.groups.test.js  # Library rows and pages: workout.groups.test.js (Library rows TA3), workout.subtabs.test.js (strip aliases, stored value); planned slots hidden: cloud.shim-contract.workout-sessions.test.js (med-q6l3), analysis.fitness.test.js; day page: features.workout-variants.test.js (PL2 day page), visual.qa-driver.test.js (PL2 scenes); DD.MM dates: components.wg-workout-chart.test.js, workout.session-detail.test.js
+  android: tests/visual/scenes.json#workouts-plans  # day page: #workouts-plan-day, #workouts-plan-day-exercise, #workouts-plan-day-started; paused: #workouts-plans-paused; editor Time row: #workout-plan-editor; Library: #workouts-plans-library, #workouts-library-exercises, #workouts-library-equipment
+  ios: tests/visual/scenes.json#workouts-plans  # day page: #workouts-plan-day, #workouts-plan-day-exercise, #workouts-plan-day-started; paused: #workouts-plans-paused; editor Time row: #workout-plan-editor; Library: #workouts-plans-library, #workouts-library-exercises, #workouts-library-equipment
+source: [med-jqrf.2, "#1528", med-jqrf.3, med-jqrf.5, med-s8f3, med-q6l3, med-vfil, med-6lrl, med-u7er.2]

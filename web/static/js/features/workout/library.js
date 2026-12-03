@@ -897,6 +897,8 @@ function openExerciseLibraryPicker(mode) {
     const hint = document.getElementById('exercise-library-picker-hint');
     hint.hidden = merge;
     hint.textContent = merge ? '' : "Names in your logs that aren't in your library.";
+    // Over the editor, which is raised over the Exercises page: raise it too.
+    _raiseWorkoutModal('exercise-library-picker');
     window.ModalManager.open('exercise-library-picker', { overlay: false });
     _paintExerciseLibraryPicker();
 }

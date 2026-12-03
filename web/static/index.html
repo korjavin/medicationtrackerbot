@@ -188,65 +188,13 @@
                 </div>
             </div>
 
-            <!-- Exercises Library View.
-                 Round-2 Task 6: the `+ Add exercise` affordance moved from
-                 the sticky bottom CTA to the top-right of the tab via the
-                 `.wg-workouts-exercises-header` row so users can reach it
-                 without scrolling past the library. -->
-            <div id="workout-exercises-tab" class="workout-tab-content">
-                <div class="wg-workouts-exercises-header">
-                    <span class="wg-section-label wg-workouts-exercises-header__label">Library</span>
-                    <button id="add-exercise-library-btn" type="button"
-                        class="wg-gloss wg-gloss--sun wg-workouts-exercises-header__add"
-                        aria-label="Add exercise">
-                        <span class="wg-workouts-exercises-header__add-label">+ Add</span>
-                    </button>
-                </div>
-                <div class="wg-workouts-exercises-controls">
-                    <input type="text" id="exercise-library-search" class="wg-input wg-workouts-exercises-controls__search"
-                        placeholder="Search exercises..." autocomplete="off">
-                    <div class="wg-seg wg-seg--sm wg-workouts-exercises-controls__source"
-                        id="exercise-library-source" role="group" aria-label="Exercise source">
-                        <button type="button" class="wg-seg__opt" data-source="mine" aria-pressed="true">Mine</button>
-                        <button type="button" class="wg-seg__opt" data-source="all" aria-pressed="false">All</button>
-                    </div>
-                </div>
-                <div id="exercise-library-list" class="wg-workouts-exercises">
-                    Loading exercise library...
-                </div>
-            </div>
+            <!-- Exercises and Equipment (med-u7er.2, kit TA3) are pages pushed
+                 from Plans → Library; their panes live in .wg-workout-pages. -->
 
             <!-- Stats View -->
             <div id="workout-stats-tab" class="workout-tab-content">
                 <div id="workout-stats-display">
                     Loading...
-                </div>
-            </div>
-
-            <!-- Equipment Inventory View (med-niix.3). List + editor for the
-                 fixed/plated equipment inventory; rows rendered by
-                 features/workout/equipment.js into #workout-equipment-list. -->
-            <div id="workout-equipment-tab" class="workout-tab-content">
-                <div class="wg-equipment-header">
-                    <span class="wg-section-label wg-equipment-header__label">Inventory</span>
-                    <button id="import-workout-location-btn" type="button"
-                        class="wg-gloss wg-equipment-header__add"
-                        aria-label="Import gym">
-                        <span class="wg-equipment-header__add-label">Import</span>
-                    </button>
-                    <button id="add-workout-location-btn" type="button"
-                        class="wg-gloss wg-equipment-header__add"
-                        aria-label="Add gym">
-                        <span class="wg-equipment-header__add-label">+ Gym</span>
-                    </button>
-                    <button id="add-workout-equipment-btn" type="button"
-                        class="wg-gloss wg-gloss--sun wg-equipment-header__add"
-                        aria-label="Add equipment">
-                        <span class="wg-equipment-header__add-label">+ Add</span>
-                    </button>
-                </div>
-                <div id="workout-equipment-list" class="wg-equipment">
-                    Loading equipment...
                 </div>
             </div>
         </div>
@@ -1558,6 +1506,60 @@
             <div class="wg-field">
                 <label for="workout-exercise-progression-increment" class="wg-label">Increment · kg</label>
                 <input type="text" id="workout-exercise-progression-increment" class="wg-input" step="0.5" min="0" placeholder="2.5" inputmode="decimal" pattern="[0-9]*[.,]?[0-9]*" autocomplete="off">
+            </div>
+        </div>
+
+        <!-- Library pages (med-u7er.2, kit TA3): Plans → Library → Exercises /
+             Equipment push these panes (groups.js openWorkoutLibraryPage).
+             Round-2 Task 6: `+ Add exercise` sits top-right in
+             `.wg-workouts-exercises-header` so it is reachable without
+             scrolling past the library. -->
+        <div id="workout-exercises-tab">
+            <div class="wg-workouts-exercises-header">
+                <span class="wg-section-label wg-workouts-exercises-header__label">Library</span>
+                <button id="add-exercise-library-btn" type="button"
+                    class="wg-gloss wg-gloss--sun wg-workouts-exercises-header__add"
+                    aria-label="Add exercise">
+                    <span class="wg-workouts-exercises-header__add-label">+ Add</span>
+                </button>
+            </div>
+            <div class="wg-workouts-exercises-controls">
+                <input type="text" id="exercise-library-search" class="wg-input wg-workouts-exercises-controls__search"
+                    placeholder="Search exercises..." autocomplete="off">
+                <div class="wg-seg wg-seg--sm wg-workouts-exercises-controls__source"
+                    id="exercise-library-source" role="group" aria-label="Exercise source">
+                    <button type="button" class="wg-seg__opt" data-source="mine" aria-pressed="true">Mine</button>
+                    <button type="button" class="wg-seg__opt" data-source="all" aria-pressed="false">All</button>
+                </div>
+            </div>
+            <div id="exercise-library-list" class="wg-workouts-exercises">
+                Loading exercise library...
+            </div>
+        </div>
+
+        <!-- Equipment inventory (med-niix.3): rows rendered by
+             features/workout/equipment.js into #workout-equipment-list. -->
+        <div id="workout-equipment-tab">
+            <div class="wg-equipment-header">
+                <span class="wg-section-label wg-equipment-header__label">Inventory</span>
+                <button id="import-workout-location-btn" type="button"
+                    class="wg-gloss wg-equipment-header__add"
+                    aria-label="Import gym">
+                    <span class="wg-equipment-header__add-label">Import</span>
+                </button>
+                <button id="add-workout-location-btn" type="button"
+                    class="wg-gloss wg-equipment-header__add"
+                    aria-label="Add gym">
+                    <span class="wg-equipment-header__add-label">+ Gym</span>
+                </button>
+                <button id="add-workout-equipment-btn" type="button"
+                    class="wg-gloss wg-gloss--sun wg-equipment-header__add"
+                    aria-label="Add equipment">
+                    <span class="wg-equipment-header__add-label">+ Add</span>
+                </button>
+            </div>
+            <div id="workout-equipment-list" class="wg-equipment">
+                Loading equipment...
             </div>
         </div>
     </div>

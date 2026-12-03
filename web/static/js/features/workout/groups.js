@@ -82,7 +82,8 @@ async function loadWorkoutGroups() {
         onError: async (error, cached) => {
             console.error('Error loading workout plans:', error);
             if (!cached) {
-                container.replaceChildren(createOfflineEmptyState({ reason: error }));
+                // The Library rows still show: their pages read their own caches.
+                container.replaceChildren(createOfflineEmptyState({ reason: error }), _buildLibrarySection(container.ownerDocument));
             }
         }
     });
@@ -297,6 +298,7 @@ function _renderWorkoutGroups(container, payload) {
             ],
         }));
         if (paused.length) nodes.push(_buildPausedSection(doc, paused));
+        nodes.push(_buildLibrarySection(doc));
         container.replaceChildren(...nodes);
         return;
     }
@@ -315,8 +317,86 @@ function _renderWorkoutGroups(container, payload) {
     );
     tail.firstChild.dataset.action = 'new-plan';
     tail.lastChild.dataset.action = 'import-plan';
-    nodes.push(tail);
+    nodes.push(tail, _buildLibrarySection(doc));
     container.replaceChildren(...nodes);
+}
+
+// Library (med-u7er.2, kit TA3): Exercises and Equipment end Plans in every
+// state. Each opens its old sub-tab pane as a pushed page (back = Plans): one
+// node borrowed from the .wg-workout-pages store and returned on close, so its
+// ids and listeners survive.
+const WORKOUT_LIBRARY_PAGES = {
+    exercises: { paneId: 'workout-exercises-tab', title: 'Exercises', load: () => loadExerciseLibrary() },
+    equipment: { paneId: 'workout-equipment-tab', title: 'Equipment', load: () => loadWorkoutEquipment() },
+};
+const _workoutLibraryPageOf = new WeakMap(); // pane → its open WGPage
+
+function openWorkoutLibraryPage(name) {
+    const def = WORKOUT_LIBRARY_PAGES[name];
+    const store = document.querySelector('.wg-workout-pages');
+    const pane = def ? document.getElementById(def.paneId) : null;
+    if (!pane || !store || !window.WGPage) return null;
+    let page = _workoutLibraryPageOf.get(pane);
+    if (!page) {
+        page = window.WGPage.push({
+            title: def.title,
+            back: 'Plans',
+            body: pane,
+            onClose: () => {
+                _workoutLibraryPageOf.delete(pane);
+                store.appendChild(pane);
+            },
+        });
+        _workoutLibraryPageOf.set(pane, page);
+    }
+    // Already open (a gym import from the Equipment page): reload in place.
+    def.load();
+    return page;
+}
+
+// Closes every open Library page but `keep`'s.
+function closeWorkoutLibraryPages(keep) {
+    Object.keys(WORKOUT_LIBRARY_PAGES).forEach((name) => {
+        const pane = name === keep ? null : document.getElementById(WORKOUT_LIBRARY_PAGES[name].paneId);
+        const page = pane && _workoutLibraryPageOf.get(pane);
+        if (page) page.close();
+    });
+}
+
+function _buildLibrarySection(doc) {
+    const section = _planEl(doc, 'section', 'wg-section wg-plan-library');
+    const head = _planEl(doc, 'div', 'wg-section__head');
+    head.appendChild(_planEl(doc, 'span', 'wg-eyebrow', 'Library'));
+    const list = _planEl(doc, 'div', 'wg-list');
+    const exercises = _planRow(doc, { title: 'Exercises', lead: 'dumbbell', onClick: () => openWorkoutLibraryPage('exercises') });
+    const equipment = _planRow(doc, { title: 'Equipment', lead: 'box', onClick: () => openWorkoutLibraryPage('equipment') });
+    exercises.dataset.action = 'library-exercises';
+    equipment.dataset.action = 'library-equipment';
+    list.append(exercises, equipment);
+    section.append(head, list);
+    // Title only until the count is known (Iris, TA3); never waits on it.
+    _fillLibraryRowMeta(exercises, async () => {
+        const res = await window.cachedFetch('exercise_library', '/api/workout/exercise-library');
+        return Array.isArray(res && res.data) ? `${res.data.length} in your library · names, defaults` : null;
+    });
+    _fillLibraryRowMeta(equipment, async () => {
+        const n = (await getWorkoutEquipmentList()).length;
+        const count = `${n} item${n === 1 ? '' : 's'}`;
+        let gyms = [];
+        try { gyms = (await getWorkoutLocations()).locations.map((l) => l.name).filter(Boolean); } catch (_) { gyms = []; }
+        return gyms.length ? `${gyms.join(', ')} · ${count}` : count;
+    });
+    return section;
+}
+
+// The panes' own cached reads (same keys); offline with nothing cached, or
+// any failure, leaves the row title-only.
+async function _fillLibraryRowMeta(row, read) {
+    if (typeof window.cachedFetch !== 'function') return;
+    let text = null;
+    try { text = await read(); } catch (_) { return; }
+    if (!text) return;
+    row.querySelector('.wg-row__body').appendChild(_planEl(row.ownerDocument, 'span', 'wg-row__meta', text));
 }
 
 // "Mon, Wed, Fri" from the group's JSON-string days_of_week, Monday first; a

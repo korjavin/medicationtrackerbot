@@ -6,8 +6,11 @@
 // `history`, and that clicking a sub-tab routes through switchWorkoutTab()
 // to toggle the active-state classes.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+
+// A WGPage.push page (the static session / meds takeovers are .wg-page too).
+const PUSHED = 'mt-modal[id^="wg-page-"]';
 
 describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
     let env;
@@ -92,19 +95,56 @@ describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
         });
     });
 
-    it('switchWorkoutTab activates the matching tab content panel', () => {
+    // med-u7er.2 (kit TA3): Exercises / Equipment are pages over Plans. The
+    // strip buttons (until TA1) and switchWorkoutTab open Plans, then the page.
+    const pressed = () => env.document.querySelector('#workouts-subtabs .workout-tab[aria-pressed="true"]').dataset.tab;
+    const pageOf = (paneId) => env.document.getElementById(paneId).closest(PUSHED);
+
+    it.each([
+        ['exercises', 'workout-exercises-tab', 'Exercises', 'loadExerciseLibrary'],
+        ['equipment', 'workout-equipment-tab', 'Equipment', 'loadWorkoutEquipment'],
+    ])('switchWorkoutTab(%s) opens Plans with that page on top; Back returns to Plans', (tab, paneId, title, loader) => {
+        const { document, window } = env;
+        window[loader] = vi.fn();
+        window.loadWorkoutGroups = vi.fn();
+        document.querySelector(`.workout-tab[data-tab="${tab}"]`).click();
+
+        expect(pressed()).toBe('groups');
+        expect(document.getElementById('workout-groups-tab').classList.contains('active')).toBe(true);
+        expect(window.loadWorkoutGroups).toHaveBeenCalledTimes(1);
+        expect(window[loader]).toHaveBeenCalledTimes(1);
+        expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('groups');
+        const page = pageOf(paneId);
+        expect(page.querySelector('.wg-pagebar__title').textContent).toBe(title);
+        expect(page.querySelector('.wg-back').textContent).toBe('Plans');
+
+        // A second open reloads the same page: one page, one pane, ids unique.
+        window.switchWorkoutTab(tab);
+        expect(document.querySelectorAll(PUSHED)).toHaveLength(1);
+        expect(document.querySelectorAll(`#${paneId}`)).toHaveLength(1);
+        expect(window[loader]).toHaveBeenCalledTimes(2);
+
+        page.querySelector('.wg-back').click();
+        expect(document.querySelector(PUSHED)).toBeNull();
+        expect(document.getElementById(paneId).parentElement.classList.contains('wg-workout-pages')).toBe(true);
+        expect(pressed()).toBe('groups');
+    });
+
+    it('opening one Library page closes the other; leaving Train or switching sub-tab closes it', () => {
         const { document, window } = env;
         window.switchWorkoutTab('exercises');
+        window.switchWorkoutTab('equipment');
+        expect(document.querySelectorAll(PUSHED)).toHaveLength(1);
+        expect(pageOf('workout-equipment-tab')).not.toBeNull();
 
-        const exercisesContent = document.getElementById('workout-exercises-tab');
-        expect(exercisesContent).not.toBeNull();
-        expect(exercisesContent.classList.contains('active')).toBe(true);
+        window.switchWorkoutTab('stats');
+        expect(document.querySelector(PUSHED)).toBeNull();
 
-        const historyContent = document.getElementById('workout-history-tab');
-        expect(historyContent.classList.contains('active')).toBe(false);
-
-        const exercisesBtn = document.querySelector('.workout-tab[data-tab="exercises"]');
-        expect(exercisesBtn.getAttribute('aria-pressed')).toBe('true');
+        window.switchWorkoutTab('equipment');
+        window.AppKernel.onTabSwitch('workouts');
+        expect(pageOf('workout-equipment-tab')).not.toBeNull();
+        window.AppKernel.onTabSwitch('today');
+        expect(document.querySelector(PUSHED)).toBeNull();
     });
 
     it('getActiveWorkoutsSubTab defaults to "history" when no value is stored', () => {
@@ -119,17 +159,22 @@ describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
         expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('groups');
         expect(window.getActiveWorkoutsSubTab()).toBe('groups');
 
-        window.setActiveWorkoutsSubTab('exercises');
-        expect(window.getActiveWorkoutsSubTab()).toBe('exercises');
-
         window.setActiveWorkoutsSubTab('stats');
         expect(window.getActiveWorkoutsSubTab()).toBe('stats');
 
-        window.setActiveWorkoutsSubTab('equipment');
-        expect(window.getActiveWorkoutsSubTab()).toBe('equipment');
-
         window.setActiveWorkoutsSubTab('history');
         expect(window.getActiveWorkoutsSubTab()).toBe('history');
+    });
+
+    it('a stored exercises / equipment reads as Plans and is never written again', () => {
+        const { window } = env;
+        for (const legacy of ['exercises', 'equipment']) {
+            window.localStorage.setItem('mt-workouts-subtab', legacy);
+            expect(window.getActiveWorkoutsSubTab()).toBe('groups');
+            window.setActiveWorkoutsSubTab('history');
+            window.setActiveWorkoutsSubTab(legacy);
+            expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('history');
+        }
     });
 
     it('setActiveWorkoutsSubTab ignores invalid values and keeps the previous setting', () => {
@@ -149,29 +194,24 @@ describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
     });
 
     it('restoreWorkoutsSubTab applies the stored value to the strip', () => {
-        const { document, window } = env;
-        window.setActiveWorkoutsSubTab('exercises');
+        const { window } = env;
+        window.setActiveWorkoutsSubTab('stats');
         window.restoreWorkoutsSubTab();
+        expect(pressed()).toBe('stats');
 
-        const buttons = document.querySelectorAll('#workouts-subtabs .workout-tab');
-        const exercisesBtn = Array.from(buttons).find((b) => b.dataset.tab === 'exercises');
-        expect(exercisesBtn.getAttribute('aria-pressed')).toBe('true');
+        window.localStorage.setItem('mt-workouts-subtab', 'exercises');
+        window.restoreWorkoutsSubTab();
+        expect(pressed()).toBe('groups');
     });
 
-    it('switchWorkoutTab activates the equipment panel and persists it', () => {
+    it('loadWorkouts with a stored equipment opens Plans only, no page, and rewrites it to groups', () => {
         const { document, window } = env;
-        window.switchWorkoutTab('equipment');
-
-        const equipmentContent = document.getElementById('workout-equipment-tab');
-        expect(equipmentContent).not.toBeNull();
-        expect(equipmentContent.classList.contains('active')).toBe(true);
-
-        const historyContent = document.getElementById('workout-history-tab');
-        expect(historyContent.classList.contains('active')).toBe(false);
-
-        const equipmentBtn = document.querySelector('.workout-tab[data-tab="equipment"]');
-        expect(equipmentBtn.getAttribute('aria-pressed')).toBe('true');
-        expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('equipment');
+        window.localStorage.setItem('mt-workouts-subtab', 'equipment');
+        window.loadWorkouts();
+        expect(pressed()).toBe('groups');
+        expect(document.getElementById('workout-groups-tab').classList.contains('active')).toBe(true);
+        expect(document.querySelector(PUSHED)).toBeNull();
+        expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('groups');
     });
 
     it('loadWorkouts honors the persisted sub-tab instead of always reverting to history', () => {

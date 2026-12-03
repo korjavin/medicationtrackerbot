@@ -7,8 +7,14 @@
 // plan and a paused row open the Plan page (med-xso6.22), which ends with
 // Delete. No "Add plan" sun in the Train app bar.
 
+import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { allowConsoleNoise } from './helpers/setup.js';
+
+// A WGPage.push page (the static session / meds takeovers are .wg-page too).
+const PUSHED = 'mt-modal[id^="wg-page-"]';
+const CACHED_FETCH_SRC = fs.readFileSync(new URL('../cached-fetch.js', import.meta.url), 'utf8');
 
 function makeGroup(overrides) {
     return {
@@ -113,7 +119,7 @@ describe('Workouts groups (Phase 7, Task 5)', () => {
         expect(paused.querySelector('.wg-chip').textContent).toBe('Paused');
 
         const tail = c.querySelector('.wg-plan-tail');
-        expect(c.lastElementChild).toBe(tail);
+        expect(tail.nextElementSibling).toBe(c.querySelector('.wg-plan-library'));
         expect(titles(tail)).toEqual(['New plan', 'Import plan']);
         expect(metas(tail)).toEqual(['Days, exercises, schedule', 'From a shared link or QR code']);
     });
@@ -339,4 +345,137 @@ describe('Workouts groups (Phase 7, Task 5)', () => {
         expect(window.loadWorkoutGroups).not.toHaveBeenCalled();
     });
 
+    // med-u7er.2 (kit TA3): Plans ends with Library → Exercises / Equipment in
+    // every state; each row pushes its old sub-tab pane as a page (back = Plans).
+    describe('Library rows (TA3)', () => {
+        const LIBRARY = [
+            { id: 1, name: 'Bench press', default_sets: 3, default_reps_min: 8 },
+            { id: 2, name: 'Goblet squat', default_sets: 3, default_reps_min: 10 },
+            { id: 3, name: 'Plank' },
+        ];
+        const GYMS = [{ id: 1, name: 'Iron Temple' }, { id: 2, name: 'Home gym' }];
+        const EQUIPMENT = [
+            { id: 1, name: 'Ohio bar', kind: 'plated', location_id: 1, min_step_kg: 2.5, max_kg: 100 },
+            { id: 2, name: 'Hex DBs', kind: 'fixed', location_id: 2, min_step_kg: 2, max_kg: 30 },
+        ];
+        const ROUTES = {
+            '/api/workout/plans': { plans: [makePlan()], active_session_id: null },
+            '/api/workout/exercise-library': LIBRARY,
+            '/api/workout/equipment': EQUIPMENT,
+            '/api/workout/locations': GYMS,
+        };
+        const serve = (routes) => {
+            const answer = async (url) => (url in routes ? routes[url] : null);
+            env.window.apiCall = vi.fn(answer);
+            env.window.apiCallDirect = vi.fn(answer);
+        };
+        // The panes' local-first reads (production loads cached-fetch.js).
+        beforeEach(() => { env.window.eval(CACHED_FETCH_SRC); });
+        const library = () => env.document.querySelector('#workout-groups-list .wg-plan-library');
+        const openPlans = async () => {
+            env.window.switchWorkoutTab('groups');
+            await vi.waitFor(() => expect(library()).not.toBeNull());
+            return library();
+        };
+
+        it('render in every Plans state: one active plan, no plan, plans read failed with no cache', async () => {
+            const { window } = env;
+            for (const plans of [[makePlan()], [], [PAUSED]]) {
+                const c = render(plans);
+                const lib = c.querySelector('.wg-plan-library');
+                expect(c.lastElementChild).toBe(lib);
+                expect(lib.querySelector('.wg-eyebrow').textContent).toBe('Library');
+                expect(titles(lib)).toEqual(['Exercises', 'Equipment']);
+                expect(Array.from(lib.querySelectorAll('button.wg-row')).map((b) => b.dataset.action)).toEqual(['library-exercises', 'library-equipment']);
+            }
+
+            allowConsoleNoise(); // loadWorkoutGroups logs the failed read
+            window.apiCallDirect = vi.fn(async () => { throw new Error('Failed to fetch'); });
+            await window.loadWorkoutGroups();
+            const c = env.document.getElementById('workout-groups-list');
+            expect(c.querySelector('.wg-plan-card')).toBeNull();
+            expect(titles(c.querySelector('.wg-plan-library'))).toEqual(['Exercises', 'Equipment']);
+        });
+
+        it('show the title only until the panes\' cached reads answer, then the count line', async () => {
+            serve(ROUTES);
+            const lib = render([makePlan()]).querySelector('.wg-plan-library');
+            expect(metas(lib)).toEqual([]);
+            await vi.waitFor(() => expect(metas(lib)).toEqual(['3 in your library · names, defaults', 'Iron Temple, Home gym · 2 items']));
+        });
+
+        it('stay title-only when the reads fail (offline, nothing cached)', async () => {
+            env.window.apiCallDirect = vi.fn(async () => { throw new Error('Failed to fetch'); });
+            const lib = render([]).querySelector('.wg-plan-library');
+            await new Promise((r) => setTimeout(r, 50));
+            expect(metas(lib)).toEqual([]);
+        });
+
+        it.each([
+            ['library-exercises', 'workout-exercises-tab', 'Exercises', '#exercise-library-list .wg-workouts-exercises-row', 3],
+            ['library-equipment', 'workout-equipment-tab', 'Equipment', '#workout-equipment-list .wg-equipment-row', 2],
+        ])('%s pushes a page with back "Plans" listing the saved rows; Back returns to Plans', async (action, paneId, title, rowSel, n) => {
+            const { document } = env;
+            serve(ROUTES);
+            (await openPlans()).querySelector(`[data-action="${action}"]`).click();
+            const pane = document.getElementById(paneId);
+            const page = pane.closest(PUSHED);
+            expect(page.querySelector('.wg-pagebar__title').textContent).toBe(title);
+            expect(page.querySelector('.wg-back').textContent).toBe('Plans');
+            await vi.waitFor(() => expect(page.querySelectorAll(rowSel)).toHaveLength(n));
+
+            page.querySelector('.wg-back').click();
+            expect(document.querySelector(PUSHED)).toBeNull();
+            expect(pane.parentElement.classList.contains('wg-workout-pages')).toBe(true);
+            expect(document.querySelector('.workout-tab[aria-pressed="true"]').dataset.tab).toBe('groups');
+
+            // Opening twice never duplicates the pane's ids.
+            library().querySelector(`[data-action="${action}"]`).click();
+            expect(document.querySelectorAll(`#${paneId}`)).toHaveLength(1);
+            expect(document.querySelectorAll(PUSHED)).toHaveLength(1);
+            await vi.waitFor(() => expect(pane.querySelectorAll(rowSel)).toHaveLength(n));
+        });
+
+        // Static sheets sit earlier in the DOM than a pushed page (same
+        // z-index), so each one opened from a Library page must paint over it.
+        const above = (page, id) => {
+            const el = env.document.getElementById(id);
+            return !el.classList.contains('hidden')
+                && !!(page.compareDocumentPosition(el) & env.window.Node.DOCUMENT_POSITION_FOLLOWING);
+        };
+
+        it('add and edit exercise open their editor over the Exercises page', async () => {
+            const { window, document } = env;
+            serve(ROUTES);
+            (await openPlans()).querySelector('[data-action="library-exercises"]').click();
+            const page = document.getElementById('workout-exercises-tab').closest(PUSHED);
+            document.getElementById('add-exercise-library-btn').click();
+            await vi.waitFor(() => expect(above(page, 'exercise-library-modal')).toBe(true));
+            window.closeExerciseLibraryModal();
+
+            await vi.waitFor(() => expect(page.querySelector('.wg-workouts-exercises-row')).not.toBeNull());
+            page.querySelector('.wg-workouts-exercises-row [aria-label="Edit exercise"]').click();
+            await vi.waitFor(() => expect(above(page, 'exercise-library-modal')).toBe(true));
+            expect(window.WorkoutEdit.editingLibraryItemId).toBe(1);
+        });
+
+        it('add equipment, add gym and import gym work from the Equipment page', async () => {
+            const { window, document } = env;
+            serve(ROUTES);
+            window.safePrompt = vi.fn(async () => null);
+            (await openPlans()).querySelector('[data-action="library-equipment"]').click();
+            const page = document.getElementById('workout-equipment-tab').closest(PUSHED);
+
+            document.getElementById('add-workout-equipment-btn').click();
+            await vi.waitFor(() => expect(above(page, 'workout-equipment-modal')).toBe(true));
+            window.closeWorkoutEquipmentModal();
+
+            document.getElementById('import-workout-location-btn').click();
+            await vi.waitFor(() => expect(above(page, 'workout-share-import-modal')).toBe(true));
+            window.WorkoutShare.closeImport();
+
+            document.getElementById('add-workout-location-btn').click();
+            await vi.waitFor(() => expect(window.safePrompt).toHaveBeenCalled());
+        });
+    });
 });
