@@ -455,7 +455,7 @@ server or to its AI/voice providers, so the types they carry are declared.
   | User Content → Photos or Videos | `trial-ai` (meal photos) |
   | User Content → Audio Data | `trial-voice`, `local-voice`, `feedback` (voice notes) |
   | User Content → Customer Support | `feedback`, `feedback-telegram` |
-  | User Content → Other User Content | `trial-ai` (meal text), `trial-chat`, `food-operator` (search terms) |
+  | User Content → Other User Content | `trial-ai` (meal text), `trial-chat`, `food-operator` (search terms), `invite-request` (the optional note) |
 
 - **Not declared:** contact info other than the invite-request email (no name or phone
   is ever asked), location, contacts, browsing history, purchases, diagnostics. Sync IPs and
