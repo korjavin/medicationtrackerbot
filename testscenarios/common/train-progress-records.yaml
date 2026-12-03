@@ -20,6 +20,6 @@ invariants:
   - 'With no weighted set the card reads "Log a weighted set to see your records." and the views render as before'
 covered_by:
   web: web/static/js/tests/workout.stats.test.js#Records (TA2)  # offline: workout.dexie-hydration.test.js#loadWorkoutStatsTab paints cached Records rows on offline cold start
-  android: tests/visual/scenes.json#workouts-progress-records  # All records: #workouts-records-all; empty: #workouts-records-empty
-  ios: tests/visual/scenes.json#workouts-progress-records  # All records: #workouts-records-all; empty: #workouts-records-empty
+  android: manual  # partial: tests/visual/scenes.json#workouts-progress-records, #workouts-records-all, #workouts-records-empty (the cards as drawn); row tap and Back, range/view switches, offline reopen and the bodyweight exclusion are checked on a device; data/logic: the web tests above
+  ios: manual  # partial: tests/visual/scenes.json#workouts-progress-records, #workouts-records-all, #workouts-records-empty (the cards as drawn); row tap and Back, range/view switches, offline reopen and the bodyweight exclusion are checked on a device; data/logic: the web tests above
 source: [med-u7er.3]
