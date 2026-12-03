@@ -1925,7 +1925,7 @@ Play Console → Grow users → Store presence → Main store listing. English o
   `Private log for meds, blood pressure, weight, workouts, sleep and food`
 - **Category:** Medical.
 - **Contact details:** a public email `<public support email>`; website
-  <https://github.com/korjavin/medicationtrackerbot> (the iOS support URL).
+  <https://github.com/korjavin/medicationtrackerbot/issues> (the iOS support URL).
 - **Full description** (max 4000; it ends with the medical disclaimer, as on iOS):
 
 ```text
@@ -2002,7 +2002,8 @@ Overview answers:
   or in any browser at the account's address. On-device mode: Settings →
   Backup & import → Erase data on this device, which also deletes the
   anonymous trial record (`local-trial`). **Delete account URL:**
-  `https://<base>/privacy` (section 8 describes both).
+  `https://<base>/privacy` (section 8 describes account deletion, section 4
+  the on-device erase).
 
 Data types (every type not listed: not collected, not shared):
 
@@ -2013,7 +2014,7 @@ Data types (every type not listed: not collected, not shared):
 | Photos and videos → Photos | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal and workout-sheet photos; `trial-voice`, `local-voice`: a photo sent during a call) | No | Optional | App functionality | `trial-ai`, `local-trial`, `trial-voice`, `local-voice`, `feedback`, `local-feedback` (screenshots, encrypted to the developer) |
 | Audio → Voice or sound recordings | Yes | Yes: the operator's ElevenLabs account (`trial-voice`, `local-voice`) | No | Optional | App functionality | `trial-voice`, `local-voice`, `feedback`, `local-feedback` (voice notes, encrypted to the developer) |
 | Messages → Other in-app messages | Yes | Yes: Telegram (`telegram-relay`), the operator's AI provider (`trial-chat`) | No | Optional | App functionality | `telegram-relay`, `telegram-inbound`, `trial-chat` |
-| App activity → In-app search history | Yes | Yes: RxNav (NIH) for drug names (`rxnav`) | Yes | Optional | App functionality | `food-operator`, `local-food`, `rxnav` |
+| App activity → In-app search history | Yes | Yes: RxNav (NIH) for drug names (`rxnav`) | No (the term travels in the query string, so it can sit in HTTP access logs) | Optional | App functionality | `food-operator`, `local-food`, `rxnav` |
 | App activity → Other user-generated content | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal text) | No | Optional | App functionality | `trial-ai`, `local-trial`, `feedback`, `local-feedback`, `workout-share-link` |
 | App activity → App interactions | Yes | No | No | Optional | App functionality | `sync-metadata`, `push-relay`, `mcp-local` |
 | Personal info → Email address | Yes | No | No | Optional | Account management | `invite-request` (the in-app "Request an invite" form) |
@@ -2121,8 +2122,12 @@ Console's App bundle explorer lists them and they need no declaration.
 - **Check before submitting:** on the phone, open Med Tracker's entry in
   Health Connect's app permissions and its privacy-policy link: it opens the
   rationale screen (`PermissionsRationaleActivity`), whose link must be the
-  same `https://<base>/privacy`. The policy's section 5 lists every type read
-  and written above.
+  same `https://<base>/privacy`.
+- **Gap to close before the Health Connect declaration goes in:** the
+  policy's section 5 lists blood pressure, weight, heart rate, sleep,
+  workouts, steps and blood oxygen, but not a workout's total calories and
+  distance (`READ_TOTAL_CALORIES_BURNED`, `READ_DISTANCE`) nor the access to
+  data older than 30 days (`READ_HEALTH_DATA_HISTORY`).
 
 ### Reviewer access
 
@@ -2154,9 +2159,11 @@ Developer only (bd med-nt9p.11):
       passkeys bind (Play's App Signing fingerprint is in
       `ANDROID_CERT_SHA256S`) and that the trial enrolls (Play Integrity
       answers `PLAY_RECOGNIZED`).
-- [ ] **Closed or open testing:** optional for an organization account (the
-      12-testers-for-14-days rule is for new personal accounts); use it to
-      get the pre-launch report on more devices.
+- [ ] **Closed or open testing:** the Play account was opened as an
+      organization account (bd med-nt9p.1), where it is optional; use it to
+      get the pre-launch report on more devices. A new personal account
+      instead needs a closed test with at least 12 testers for 14 days before
+      production access.
 - [ ] **Production:** promote the tested release, staged rollout, send for
       review. While it waits, renew unclaimed reviewer links before they
       expire; after it is final, clean up the reviewer accounts.
