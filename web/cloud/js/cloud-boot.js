@@ -595,7 +595,7 @@ window.MedTrackerCloudReady = (async function boot() {
             err.specifier = specifier;
             throw err;
         };
-        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession }] = await Promise.all([
+        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh }] = await Promise.all([
             import('/js/apishim.js').catch(tagSpecifier('/js/apishim.js')),
             import('/js/sync.js').catch(tagSpecifier('/js/sync.js')),
         ]);
@@ -704,12 +704,14 @@ window.MedTrackerCloudReady = (async function boot() {
         // after a failed pull wiped exactly the ApiCache rows a cold offline
         // open reads. A boot whose pull failed evicts after the first drain
         // that lands instead (onSettled below); until then a row read through
-        // cachedFetch revalidates against the local shim.
+        // cachedFetch revalidates against the local shim. The eviction asks
+        // the tab to refetch, or Today keeps "—" on the evicted tiles until a
+        // tab switch (bd med-sjsa).
         let evicted = false;
         const evictShimTags = async () => {
-            if (evicted || !window.DataStore || typeof window.DataStore.invalidateTags !== 'function' || !pulledThisSession()) return;
+            if (evicted || !window.DataStore || !pulledThisSession()) return;
             evicted = true;
-            await window.DataStore.invalidateTags(['bp', 'weight', 'medications', 'history', 'workout']);
+            await invalidateAndRefresh(['bp', 'weight', 'medications', 'history', 'workout'], window);
         };
         // bd med-ejgf: the shim reports needs_first_run false until this
         // device has pulled the account once, so W1 never writes flags or the

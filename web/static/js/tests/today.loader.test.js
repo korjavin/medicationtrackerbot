@@ -322,22 +322,66 @@ describe('Today loader — features/today-loader.js', () => {
             await new Promise((r) => setTimeout(r, 0));
             expect(nextIntakeCalls).toBe(1);
 
-            const p2 = window.loadToday();
+            // Ten calls while the pass is in flight: none fetches now...
+            const during = Array.from({ length: 10 }, () => window.loadToday());
             await new Promise((r) => setTimeout(r, 0));
-            // p2 short-circuited on the in-flight guard — no duplicate fetch.
             expect(nextIntakeCalls).toBe(1);
+
+            // ...and together they cause exactly one rerun after it (bd med-sjsa).
+            deferred.resolve({ scheduled_at: null, medication_names: [] });
+            await Promise.all([p1, ...during]);
+            expect(nextIntakeCalls).toBe(2);
+
+            // The guard is released and nothing stays pending: a later visit
+            // runs one pass of its own.
+            await window.loadToday();
+            expect(nextIntakeCalls).toBe(3);
+        });
+
+        // bd med-sjsa: the boot pull's eviction lands while Today's pass is
+        // refetching; the pass's missing list predates it, and the refresh the
+        // eviction asks for arrives during the pass. The rerun refetches the
+        // evicted rows, so the tiles show values with no tab switch.
+        it('a refresh during the pass refetches rows evicted meanwhile, after the pass', async () => {
+            setOnline(window, true);
+            const vitals = { ...FEATURES_MED_ONLY, bp: true, weight: true };
+            window.featureSettings = { ...vitals };
+            const ts = Date.now();
+            const at = new Date(Date.now() - 3600e3).toISOString();
+            const entries = {
+                settings_bundle: {
+                    data: { featureSettings: vitals, foodTargets: {}, tabOrder: [], weightUnitPreference: 'kg' },
+                    timestamp: ts
+                },
+                bp: { data: { readingsRes: [{ id: 1, systolic: 120, diastolic: 80, measured_at: at }] }, timestamp: ts },
+                weight: { data: { logsRes: [{ id: 2, weight: 90, measured_at: at }] }, timestamp: ts }
+            };
+            window.MedTrackerDB = makeApiCache(entries);
+            const deferred = makeDeferred();
+            window.apiCall = vi.fn(async (url) => (String(url).includes('/api/medications/next-intake') ? deferred.promise : null));
+            window.DataStore.fetchFresh = vi.fn(async (key) => {
+                if (key === 'bp') entries.bp = { data: { readingsRes: [{ id: 3, systolic: 135, diastolic: 85, measured_at: at }] }, timestamp: Date.now() };
+                if (key === 'weight') entries.weight = { data: { logsRes: [{ id: 4, weight: 82.1, measured_at: at }] }, timestamp: Date.now() };
+                return null;
+            });
+
+            const p1 = window.loadToday();
+            await new Promise((r) => setTimeout(r, 0));
+            // Both rows were present at the pass's start: not refetched.
+            expect(window.DataStore.fetchFresh).not.toHaveBeenCalledWith('bp', expect.anything(), expect.anything());
+
+            // The eviction, then the refresh it requests.
+            delete entries.bp;
+            delete entries.weight;
+            const p2 = window.loadToday();
+            await new Promise((r) => setTimeout(r, 0)); // p2 meets the in-flight pass
 
             deferred.resolve({ scheduled_at: null, medication_names: [] });
             await Promise.all([p1, p2]);
-            expect(nextIntakeCalls).toBe(1);
 
-            // The guard is released after the first refetch completes, so a
-            // subsequent visit can refetch again.
-            const p3 = window.loadToday();
-            await new Promise((r) => setTimeout(r, 0));
-            expect(nextIntakeCalls).toBe(2);
-            deferred.resolve({ scheduled_at: null, medication_names: [] });
-            await p3;
+            const root = env.document.getElementById('today-content');
+            expect(root.querySelector('[data-section="bp"] .wg-stat__value').textContent).toBe('135/85');
+            expect(root.querySelector('[data-section="weight"] .wg-stat__value').textContent).toContain('82.1');
         });
     });
 

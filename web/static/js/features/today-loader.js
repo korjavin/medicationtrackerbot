@@ -25,9 +25,10 @@
 // call path.
 
 // module-state: the Today subscription handle (unsubscribe), the refetch
-// in-flight guard (refreshInFlight) that coalesces concurrent loadToday() runs,
-// and the wall-clock repaint interval handle (repaintTick).
-let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, repaintTick: null }; // module-state: Today subscription handle + refetch in-flight guard + repaint tick handle
+// in-flight guard (refreshInFlight) that coalesces concurrent loadToday() runs
+// into one rerun after the pass (rerunPending), and the wall-clock repaint
+// interval handle (repaintTick).
+let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle
 
 function todayFoodKey(nowDate) {
     const d = nowDate || new Date();
@@ -576,7 +577,14 @@ async function loadToday() {
     // Without this, a local mutation that clears next_intake would leave Today
     // showing "missing" until the user navigates away and back. fetchFresh
     // also registers tags so future invalidations work correctly.
-    if (!ctx.online || _todayLoaderState.refreshInFlight || !window.DataStore) return;
+    if (!ctx.online || !window.DataStore) return;
+    // A refresh asked for while a pass is in flight may follow an eviction the
+    // pass's missing list predates: it reruns once after the pass, however
+    // many calls arrived meanwhile (bd med-sjsa).
+    if (_todayLoaderState.refreshInFlight) {
+        _todayLoaderState.rerunPending = true;
+        return;
+    }
     const specs = todayFetchSpecs(foodKey);
     _todayLoaderState.refreshInFlight = true;
     let bootstrap = ctx.bootstrap;
@@ -682,6 +690,10 @@ async function loadToday() {
     }
     if (window.AppStore && window.AppStore.get('currentTab') === 'today') {
         await _todayRender(foodKey, true);
+    }
+    if (_todayLoaderState.rerunPending) {
+        _todayLoaderState.rerunPending = false;
+        await loadToday();
     }
 }
 

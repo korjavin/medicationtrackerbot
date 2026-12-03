@@ -6,6 +6,7 @@ import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import { reloadProviderDocument } from '../update-check.js';
+import { invalidateAndRefresh } from '../sync.js';
 
 // cloud-boot.js is a self-executing classic script (not an ES module) that
 // assigns window.MedTrackerCloudReady and issues dynamic import('/js/*.js')
@@ -335,8 +336,10 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
 
   // bd med-kk1q.1: the boot eviction of the shim-served tags runs only after a
   // pull in this page load landed; an offline boot keeps the ApiCache rows and
-  // evicts after the first drain that lands, once.
-  it('evicts the shim-served tags only once a pull lands, on the boot pull or a later drain', async () => {
+  // evicts after the first drain that lands, once. bd med-sjsa: each eviction
+  // then asks the tab to refetch (sync.js invalidateAndRefresh, 'cloud-write'),
+  // or Today keeps "—" on the evicted tiles until a tab switch.
+  it('evicts the shim-served tags only once a pull lands, on the boot pull or a later drain, then requests a tab refresh', async () => {
     for (const pulledAtBoot of [true, false]) {
       let pulled = pulledAtBoot;
       let drainOpts;
@@ -345,7 +348,12 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       shimCall.unifyLegacy = async () => {};
       shimCall.floorTimeZone = async () => true;
       await runBoot({
-        setupWindow: (w) => { w.DataStore = { invalidateTags: async (tags) => { evicted.push(tags); } }; },
+        setupWindow: (w) => {
+          w.DataStore = {
+            invalidateTags: async (tags) => { evicted.push(['evict', tags]); },
+            requestTabRefresh: (tags, source) => { evicted.push(['refresh', tags, source]); },
+          };
+        },
         modules: {
           'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
           'apishim.js': { installApiShim: () => shimCall },
@@ -356,19 +364,22 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
             startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
             getSyncStatus: async () => ({ authExpired: false }),
             readAllLiveRecords: async () => [],
+            invalidateAndRefresh,
           },
           'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
           'mcp-responder.js': { refreshResponder: () => {} },
         },
       });
+      const tags = ['bp', 'weight', 'medications', 'history', 'workout'];
+      const once = [['evict', tags], ['refresh', tags, 'cloud-write']];
       await new Promise((r) => setTimeout(r, 0));
-      expect(evicted).toEqual(pulledAtBoot ? [['bp', 'weight', 'medications', 'history', 'workout']] : []);
+      expect(evicted).toEqual(pulledAtBoot ? once : []);
       await drainOpts.onSettled(); // still offline: nothing to evict
       pulled = true;
       await drainOpts.onSettled();
       await drainOpts.onSettled();
       await new Promise((r) => setTimeout(r, 0));
-      expect(evicted).toEqual([['bp', 'weight', 'medications', 'history', 'workout']]);
+      expect(evicted).toEqual(once);
     }
   });
 

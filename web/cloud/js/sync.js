@@ -914,9 +914,17 @@ export function notifyRecordsChanged(recordTypes, origin, win = typeof window !=
   if (origin === ORIGIN_UI) return;
   const tags = [...new Set([...recordTypes].flatMap((t) => RECORD_TAGS[t] || []))];
   if (tags.length === 0) return;
+  invalidateAndRefresh(tags, win);
+}
+
+// Evicts the cached reads behind `tags`, then asks the current tab to refetch
+// them. The only place the two calls live: an eviction nobody is told about
+// leaves a tile on "—" until a tab switch (bd med-sjsa). cloud-boot.js's
+// post-pull eviction comes through here too. Never rejects.
+export function invalidateAndRefresh(tags, win = typeof window !== 'undefined' ? window : undefined) {
   const ds = win && win.DataStore;
-  if (!ds || typeof ds.requestTabRefresh !== 'function') return;
-  Promise.resolve(typeof ds.invalidateTags === 'function' ? ds.invalidateTags(tags) : undefined)
+  if (!ds || typeof ds.requestTabRefresh !== 'function') return Promise.resolve();
+  return Promise.resolve(typeof ds.invalidateTags === 'function' ? ds.invalidateTags(tags) : undefined)
     .then(() => ds.requestTabRefresh(tags, 'cloud-write'))
     .catch(() => {});
 }
