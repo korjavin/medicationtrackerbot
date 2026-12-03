@@ -2,7 +2,7 @@
 // initial-navigation/SW traffic that attaching CDP afterwards cannot observe (Archie17180).
 import { readFileSync } from 'node:fs';
 import { claimAccount, waitForVault } from './smoke.mjs';
-export const retry = false; // one invite; never in all
+export const retry = false; // one invite (its own in all, run.mjs)
 
 export default async function offlineAccount(ctx) {
   const r = (ctx.results.offlineAccount = { sections: {}, failedAttempts: [] });

@@ -43,7 +43,7 @@ permissions:
 jobs:
   qa:
     runs-on: ubuntu-latest
-    timeout-minutes: 45 # local-visual: ~20 cold starts
+    timeout-minutes: 60 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
     env:
       CLOUD_BASE_DOMAIN: qa.test # public placeholder, NOT the deployment's base
       QA_PKG: com.example.medtracker # ANDROID_PACKAGE stays unset → build.gradle.kts placeholder
@@ -147,6 +147,16 @@ jobs:
           for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/ca.pem" ] && break; sleep 1; done
           curl -sS --fail -o /dev/null --cacert "$RUNNER_TEMP/ca.pem" --resolve "$host:443:127.0.0.1" "https://$host/unlock"
           echo "QA_CLAIM_URL=$claim" >> "$GITHUB_ENV"
+          if [[ "$QA_SCENARIO" = all ]]; then
+            # bd med-nt9p.72: each scenario in all that claims an invite besides smoke gets its own,
+            # QA_CLAIM_URL_<NAME> (run.mjs). Minted before the backdated invite below.
+            for s in offline-account; do
+              l="$(grep -oE 'https://[^[:space:]/]+/i/[a-z0-9-]+#[a-f0-9]+' <<<"$("$RUNNER_TEMP/cloud" admin invite)" | head -1)"
+              [ -n "$l" ] || { echo "no claim URL from $s's admin invite"; exit 1; }
+              lrest="${l#https://}"; lsub="${lrest#*/i/}"; lsub="${lsub%%#*}"
+              echo "QA_CLAIM_URL_$(tr a-z- A-Z_ <<<"$s")=https://$lsub.${lrest%%/*}/#claim=${l##*#}" >> "$GITHUB_ENV"
+            done
+          fi
           if [[ "$QA_SCENARIO" = smoke || "$QA_SCENARIO" = all ]]; then
             # smoke's expired-link step (bd med-88x0.10): a second invite, its expiry backdated in the
             # DB so the server's own check refuses it. Nothing provisions after this, so no sweep drops it.
