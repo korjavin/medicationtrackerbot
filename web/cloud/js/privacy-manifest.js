@@ -181,7 +181,7 @@ export const PRIVACY_MANIFEST = [
     data: 'A push token for this phone (a stable per-install identifier issued by Apple or Google), stored next to your account; the fact that the operator pushed a content-free wake to it at a given time. On Android, asking for the token also registers a Firebase installation id with Google; it stays between the phone and Google, the operator never receives it',
     destination: 'The operator\'s relay, then Apple (APNs) or Google (FCM); on Android the phone also sends the Firebase installation id straight to Google',
     operatorVisibility: 'metadata',
-    retention: 'Token: until you leave the account, switch account, or the platform reports the token dead. Firebase installation id: kept by Google until the app is removed or the id goes stale; leaving the account does not delete it',
+    retention: 'Token: until you leave the account, switch account, or the platform reports the token dead. Firebase installation id: kept by Google until the app is removed or unused for about 9 months, then deleted by Google within 180 days; leaving the account does not delete it',
     activation: 'opt-in',
     activationNote: 'when you allow notifications in the iPhone or Android app with an account; the iPhone app does not register yet',
     byo: 'n/a',
@@ -194,7 +194,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'Wake-ups for the phone app',
-      detail: 'The phone app can be woken by a notification whose text is a fixed line ("Open the app to record what you sent" or "Open the app to keep reminders running"), never your data. The operator stores your phone\'s push token and knows when a wake was sent; Apple or Google see only that a notification went to your phone. On Android, getting the push token also registers a Firebase installation id with Google; the operator never receives it, and Google keeps it until the app is removed or the id goes stale, so leaving the account does not delete it. Today only the Android app registers; the iPhone app does not yet.',
+      detail: 'The phone app can be woken by a notification whose text is a fixed line ("Open the app to record what you sent" or "Open the app to keep reminders running"), never your data. The operator stores your phone\'s push token and knows when a wake was sent; Apple or Google issue the push token and see that a notification went to your phone, never its content. On Android, getting the push token also registers a Firebase installation id with Google; the operator never receives it, and Google keeps it until the app is removed or unused for about 9 months, then deletes it within 180 days, so leaving the account does not delete it. Today only the Android app registers; the iPhone app does not yet.',
     },
   },
   {
