@@ -345,6 +345,8 @@ function openWorkoutLibraryPage(name) {
             onClose: () => {
                 _workoutLibraryPageOf.delete(pane);
                 store.appendChild(pane);
+                // Back to Plans: re-read the counts the page may have changed.
+                document.querySelectorAll('.wg-plan-library [data-action^="library-"]').forEach(_fillLibraryRowMeta);
             },
         });
         _workoutLibraryPageOf.set(pane, page);
@@ -375,28 +377,37 @@ function _buildLibrarySection(doc) {
     list.append(exercises, equipment);
     section.append(head, list);
     // Title only until the count is known (Iris, TA3); never waits on it.
-    _fillLibraryRowMeta(exercises, async () => {
+    _fillLibraryRowMeta(exercises);
+    _fillLibraryRowMeta(equipment);
+    return section;
+}
+
+// Row meta from the panes' own cached reads (same keys), by data-action.
+const WORKOUT_LIBRARY_META = {
+    'library-exercises': async () => {
         const res = await window.cachedFetch('exercise_library', '/api/workout/exercise-library');
         return Array.isArray(res && res.data) ? `${res.data.length} in your library · names, defaults` : null;
-    });
-    _fillLibraryRowMeta(equipment, async () => {
+    },
+    'library-equipment': async () => {
         const n = (await getWorkoutEquipmentList()).length;
         const count = `${n} item${n === 1 ? '' : 's'}`;
         let gyms = [];
         try { gyms = (await getWorkoutLocations()).locations.map((l) => l.name).filter(Boolean); } catch (_) { gyms = []; }
         return gyms.length ? `${gyms.join(', ')} · ${count}` : count;
-    });
-    return section;
-}
+    },
+};
 
-// The panes' own cached reads (same keys); offline with nothing cached, or
-// any failure, leaves the row title-only.
-async function _fillLibraryRowMeta(row, read) {
-    if (typeof window.cachedFetch !== 'function') return;
+// Offline with nothing cached, or any failure, keeps what the row shows
+// (title only on first fill). Re-runnable: replaces the meta line.
+async function _fillLibraryRowMeta(row) {
+    const read = WORKOUT_LIBRARY_META[row.dataset.action];
+    if (!read || typeof window.cachedFetch !== 'function') return;
     let text = null;
     try { text = await read(); } catch (_) { return; }
     if (!text) return;
-    row.querySelector('.wg-row__body').appendChild(_planEl(row.ownerDocument, 'span', 'wg-row__meta', text));
+    const body = row.querySelector('.wg-row__body');
+    const meta = body.querySelector('.wg-row__meta') || body.appendChild(_planEl(row.ownerDocument, 'span', 'wg-row__meta'));
+    meta.textContent = text;
 }
 
 // "Mon, Wed, Fri" from the group's JSON-string days_of_week, Monday first; a

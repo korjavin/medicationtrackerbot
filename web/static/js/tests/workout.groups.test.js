@@ -436,6 +436,38 @@ describe('Workouts groups (Phase 7, Task 5)', () => {
             await vi.waitFor(() => expect(pane.querySelectorAll(rowSel)).toHaveLength(n));
         });
 
+        it('Back from a page re-reads the counts: an exercise saved there shows in the row', async () => {
+            const { window, document } = env;
+            const library = [...LIBRARY];
+            const routes = { ...ROUTES, '/api/workout/exercise-library': library };
+            const answer = async (url, _method, body) => {
+                if (url === '/api/workout/exercise-library/create') {
+                    library.push({ id: 9, ...body });
+                    return { id: 9, ...body };
+                }
+                if (String(url).endsWith('/auto-tag')) return { tagged: [] };
+                return url in routes ? routes[url] : null;
+            };
+            window.apiCall = vi.fn(answer);
+            window.apiCallDirect = vi.fn(answer);
+            const lib = await openPlans();
+            const row = () => lib.querySelector('[data-action="library-exercises"] .wg-row__meta');
+            await vi.waitFor(() => expect(row() && row().textContent).toBe('3 in your library · names, defaults'));
+
+            lib.querySelector('[data-action="library-exercises"]').click();
+            const page = document.getElementById('workout-exercises-tab').closest(PUSHED);
+            await vi.waitFor(() => expect(page.querySelectorAll('.wg-workouts-exercises-row')).toHaveLength(3));
+            window.WorkoutEdit.editingLibraryItemId = null;
+            await window.showExerciseLibraryModal();
+            document.getElementById('exercise-library-name').value = 'Face pull';
+            await window.saveExerciseLibraryItem();
+            await vi.waitFor(() => expect(page.querySelectorAll('.wg-workouts-exercises-row')).toHaveLength(4));
+
+            page.querySelector('.wg-back').click();
+            await vi.waitFor(() => expect(row().textContent).toBe('4 in your library · names, defaults'));
+            expect(lib.querySelectorAll('[data-action="library-exercises"] .wg-row__meta')).toHaveLength(1);
+        });
+
         // Static sheets sit earlier in the DOM than a pushed page (same
         // z-index), so each one opened from a Library page must paint over it.
         const above = (page, id) => {
