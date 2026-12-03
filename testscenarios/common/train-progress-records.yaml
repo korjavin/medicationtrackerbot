@@ -1,0 +1,25 @@
+id: train-progress-records
+title: Progress opens on Records, so a lift's record is 2 taps from Today
+platforms: [web, android, ios]
+preconditions:
+  - Local or cloud user with weighted sets logged on more than five lifts, at least one a new heaviest weight, and one bodyweight-only lift (e.g. Plank)
+steps:
+  - From Today, tap Train, then the Progress (stats) sub-tab
+  - Read the Records card, then tap a row and go back
+  - Tap All records; tap a row there, go back twice
+  - Switch the range pills (7d / 30d / 90d / All) and the Consistency / Load / Balance views
+  - Open Progress offline after it loaded once
+  - Open Progress on an account with no weighted set
+invariants:
+  - 'Records is the first block of Progress, above the views: one row per lift, newest record first, as "{kg} kg × {reps} · {Weekday DD.MM}" with the est. 1RM on the right ("{n} kg" over "est. 1RM"); a PR chip only when that set was also a new heaviest weight'
+  - The record is visible after 2 taps from Today (Train, Progress); a row opens that lift's exercise page
+  - 'Only the 5 newest show; "All records · {n} lifts" opens a page (back = Progress) with every row in the same order, and is hidden with 5 or fewer lifts'
+  - A bodyweight-only lift has no row
+  - Range and view switches leave the Records rows in place and do not reload them; the Load view has no separate "Records · this range" list, and its PRs tile still counts the range's PRs
+  - Offline after one load, the Records rows still paint
+  - 'With no weighted set the card reads "Log a weighted set to see your records." and the views render as before'
+covered_by:
+  web: web/static/js/tests/workout.stats.test.js#Records (TA2)  # offline: workout.dexie-hydration.test.js#loadWorkoutStatsTab paints cached Records rows on offline cold start
+  android: tests/visual/scenes.json#workouts-progress-records  # All records: #workouts-records-all; empty: #workouts-records-empty
+  ios: tests/visual/scenes.json#workouts-progress-records  # All records: #workouts-records-all; empty: #workouts-records-empty
+source: [med-u7er.3]

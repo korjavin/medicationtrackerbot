@@ -534,45 +534,120 @@ function _appendTopExercises(section, exercises) {
     section.appendChild(list);
 }
 
-// Records (med-djsa.2) — the names behind the "PRs" tile. The tile alone says
-// "3"; seeing WHICH lift you beat is the retention lever. Rows open the same
-// per-exercise detail view Top Exercises does. Omitted entirely when there are
-// none: an empty "no PRs" panel is a nag, not information.
+// -- Records (TA2, med-u7er.3) -------------------------------------------
 //
-// The bar reads "how far past the old record" — the beaten weight as a share of
-// the new one — so a near-miss improvement is nearly full and a first-ever
-// weighted lift (previous_kg 0) is empty.
-function _appendRecords(section, prs) {
-    if (!Array.isArray(prs) || prs.length === 0) return;
-    section.appendChild(_buildSectionLabel('Records · this range'));
+// One row per lift from GET /api/workout/records: best set, its day, a PR chip
+// when that set was also a new heaviest weight, est. 1RM on the right. The
+// route's order and fields are final (newest record first); nothing here
+// sorts, dedupes or computes. Range-free, so it is its own block above the
+// views and the range pills never touch it. Bodyweight lifts have no row.
+const WORKOUTS_RECORDS_SHOWN = 5;
 
-    const list = document.createElement('ul');
-    list.className = 'wg-workouts-stats__top-exercises';
-    prs.forEach((pr) => {
-        const was = pr.previous_kg > 0 ? `was ${pr.previous_kg}` : 'first';
-        list.appendChild(_buildBarRow({
-            name: pr.exercise_name,
-            summary: `${pr.weight_kg} kg · ${was} · ${_formatRecordDate(pr.date)}`,
-            pct: pr.weight_kg > 0 ? (pr.previous_kg / pr.weight_kg * 100).toFixed(1) : 0,
-            onOpen: () => {
-                if (window.WorkoutExerciseDetail && typeof window.WorkoutExerciseDetail.open === 'function') {
-                    window.WorkoutExerciseDetail.open(pr.exercise_name);
-                }
-            },
-        }));
-    });
-
-    section.appendChild(list);
+// 'YYYY-MM-DD' (the session's local day) -> 'Thu 19.11', the plan rows' form.
+function _recordDayText(day) {
+    const d = _planLocalDate(day);
+    return d ? `${d.toLocaleDateString('en-US', { weekday: 'short' })} ${_planDDMM(d)}` : String(day || '');
 }
 
-// 'YYYY-MM-DD' (a LOCAL day, already) -> 'Sep 2'. The explicit T00:00:00 keeps
-// it local: a bare date string parses as UTC midnight and would render the day
-// before west of Greenwich.
-function _formatRecordDate(day) {
-    const d = new Date(`${day}T00:00:00`);
-    return Number.isNaN(d.getTime())
-        ? String(day)
-        : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+function _openRecordLift(name) {
+    if (window.WorkoutExerciseDetail && typeof window.WorkoutExerciseDetail.open === 'function') {
+        window.WorkoutExerciseDetail.open(name);
+    }
+}
+
+function _buildRecordRow(rec, onOpen) {
+    const value = document.createElement('span');
+    value.className = 'wg-row__value';
+    const caption = document.createElement('small');
+    // A high-rep set's est. 1RM carries the exercise page's caveat
+    // (exercise-detail.js _confidenceFlag), in the value's own caption.
+    if (rec.low_confidence) {
+        caption.textContent = 'rough est. 1RM';
+        value.title = `From a ${rec.reps}-rep set: the Epley formula loses accuracy above ~12 reps — treat this as a rough estimate.`;
+    } else {
+        caption.textContent = 'est. 1RM';
+    }
+    value.append(`${Math.round(Number(rec.est_1rm) || 0)} kg`, caption);
+
+    const row = _planRow(document, {
+        title: rec.exercise_name,
+        meta: `${Number(rec.weight_kg) || 0} kg × ${rec.reps} · ${_recordDayText(rec.date)}`,
+        trail: value,
+        onClick: () => onOpen(rec.exercise_name),
+    });
+    row.classList.add('wg-workouts-records__row');
+    if (rec.weight_pr) {
+        const chip = document.createElement('span');
+        chip.className = 'wg-chip wg-chip--ok wg-chip--sm';
+        chip.textContent = 'PR';
+        row.querySelector('.wg-row__meta').appendChild(chip);
+    }
+    return row;
+}
+
+function _buildRecordList(records, onOpen) {
+    const list = document.createElement('div');
+    list.className = 'wg-list';
+    records.forEach((rec) => list.appendChild(_buildRecordRow(rec, onOpen)));
+    return list;
+}
+
+// "All records" — every row, same order, on a pushed page (back = Progress).
+// A row there pushes the exercise page over it, as the plan day page does.
+function _openAllRecords(records) {
+    if (!window.WGPage) return;
+    const openOver = (name) => {
+        const detail = document.createElement('div');
+        window.WGPage.push({ title: name, back: 'All records', body: detail });
+        window.WorkoutExerciseDetail.open(name, detail);
+    };
+    const body = _buildRecordList(records, openOver);
+    body.classList.add('wg-workouts-records__all');
+    window.WGPage.push({ title: 'All records', back: 'Progress', body });
+}
+
+function _renderWorkoutRecords(host, payload) {
+    const records = payload && Array.isArray(payload.records) ? payload.records : [];
+    const section = document.createElement('section');
+    section.className = 'wg-section wg-workouts-records__section';
+
+    const head = document.createElement('div');
+    head.className = 'wg-section__head';
+    const eyebrow = document.createElement('span');
+    eyebrow.className = 'wg-eyebrow';
+    eyebrow.textContent = 'Records';
+    head.appendChild(eyebrow);
+    if (records.length) {
+        const meta = document.createElement('span');
+        meta.className = 'wg-meta';
+        meta.textContent = 'est. 1RM';
+        head.appendChild(meta);
+    }
+    section.appendChild(head);
+
+    if (records.length === 0) {
+        const list = document.createElement('div');
+        list.className = 'wg-list wg-workouts-records__empty';
+        list.appendChild(_planRow(document, { title: 'Log a weighted set to see your records.' }));
+        section.appendChild(list);
+        host.replaceChildren(section);
+        return;
+    }
+
+    section.appendChild(_buildRecordList(records.slice(0, WORKOUTS_RECORDS_SHOWN), _openRecordLift));
+    if (records.length > WORKOUTS_RECORDS_SHOWN) {
+        const more = document.createElement('div');
+        more.className = 'wg-list';
+        const row = _planRow(document, {
+            title: 'All records',
+            meta: `${records.length} lifts`,
+            onClick: () => _openAllRecords(records),
+        });
+        row.dataset.action = 'all-records';
+        more.appendChild(row);
+        section.appendChild(more);
+    }
+    host.replaceChildren(section);
 }
 
 // Pull:Push and Hinge:Squat as split bars — the fill is the FIRST pattern's
@@ -706,8 +781,6 @@ function _renderLoadView(section, stats, range) {
         [String(totals.pr_count || 0), 'PRs'],
     ]));
 
-    _appendRecords(section, stats.prs);
-
     // exercise_totals carries the same per-exercise rows with warm-ups excluded
     // and per-set weights honoured, so the list adds up to the Volume tile above
     // it. top_exercises is its top-8 slice since med-7pq (before that it carried
@@ -800,8 +873,49 @@ async function _appendBodyPartBalance(section, exercises) {
 
 // -- Loader + shell -------------------------------------------------------
 
+// The tab holds two independent blocks: Records (range-free) and the stats
+// views. Each has its own read and neither waits for the other. An exercise
+// page opened from either replaces the whole display; its Back reloads the tab,
+// which builds the two hosts again.
+function _workoutStatsHosts() {
+    const display = document.getElementById('workout-stats-display');
+    let records = display.querySelector(':scope > .wg-workouts-records');
+    let body = display.querySelector(':scope > .wg-workouts-stats-body');
+    if (!records || !body) {
+        records = document.createElement('div');
+        records.className = 'wg-workouts-records';
+        body = document.createElement('div');
+        body.className = 'wg-workouts-stats-body';
+        display.replaceChildren(records, body);
+    }
+    return { records, body };
+}
+
 async function loadWorkoutStatsTab() {
-    const container = document.getElementById('workout-stats-display');
+    const { records, body } = _workoutStatsHosts();
+    await Promise.all([loadWorkoutRecords(records), loadWorkoutStatsBody(body)]);
+}
+
+async function loadWorkoutRecords(host) {
+    await window.DataStore.loadSWR({
+        key: 'workout_records',
+        tags: ['workout'],
+        fetcher: async () => {
+            if (!window.apiCallDirect) throw new Error('apiCallDirect not available');
+            return await window.apiCallDirect('/api/workout/records');
+        },
+        onCached: async (cached) => _renderWorkoutRecords(host, cached),
+        onFresh: async (fresh) => _renderWorkoutRecords(host, fresh),
+        onError: async (error, cached) => {
+            // The stats block below shows the offline state; Records just
+            // stays off rather than claiming "no records".
+            console.error('Error loading workout records:', error);
+            if (!cached) host.replaceChildren();
+        }
+    });
+}
+
+async function loadWorkoutStatsBody(container) {
     const range = getActiveWorkoutsStatsRange();
     await window.DataStore.loadSWR({
         key: 'workout_stats',
@@ -889,6 +1003,15 @@ function _renderWorkoutStats(container, stats) {
         section = next;
     };
 
+    // TA2: the views sit under a "Trends" head, below the Records block.
+    const trends = document.createElement('div');
+    trends.className = 'wg-section__head';
+    const trendsLabel = document.createElement('span');
+    trendsLabel.className = 'wg-eyebrow';
+    trendsLabel.textContent = 'Trends';
+    trends.appendChild(trendsLabel);
+    root.appendChild(trends);
+
     // Above the strips: the one range-independent line on the tab, so it reads
     // the same on every view instead of hiding at the bottom of Balance.
     const headline = _buildHardSetHeadline(stats.hard_set_band);
@@ -917,9 +1040,9 @@ function _renderWorkoutStats(container, stats) {
             activeRange = range;
             // Repaint from the payload we already hold (instant); the reload
             // swaps in the numbers for the new window, which only the domain
-            // can compute.
+            // can compute. Stats only: Records is range-free.
             renderView();
-            loadWorkoutStatsTab();
+            loadWorkoutStatsBody(container);
         },
     }));
 

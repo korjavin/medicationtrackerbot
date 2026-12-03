@@ -828,6 +828,14 @@
             window.apiCall = (endpoint, method, ...rest) => (String(endpoint).startsWith('/api/health/overview') && (!method || method === 'GET')
                 ? Promise.resolve({})
                 : call(endpoint, method, ...rest));
+        } else if (step.emptyRecords) {
+            // Progress with no weighted set (TA2, bd med-u7er.3): answer the
+            // records read (stats.js reads it through apiCallDirect) with no
+            // rows. The vault keeps its logs; the stub lasts this load.
+            const call = window.apiCallDirect;
+            window.apiCallDirect = (endpoint, ...rest) => (endpoint === '/api/workout/records'
+                ? Promise.resolve({ records: [] })
+                : call(endpoint, ...rest));
         } else if (step.kitNudge) {
             // The Emergency Kit nudge (bd med-ta2n.15) waits 2 days after
             // sign-in, and the cloud pass signs in fresh: answer the card's
