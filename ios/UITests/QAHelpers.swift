@@ -45,6 +45,21 @@ enum QA {
         return target.exists
     }
 
+    /// The claim page's "Continue with …" button, after the invite offer's
+    /// tap: waits up to 120 s, asserts, and records the wait as the activity
+    /// "claim wait N s" (bd med-wqj8.3, F7: it showed at 59-66 s on slow
+    /// runners). The qa-part step summary reads it from the activities json
+    /// and flags a wait over 60 s as "slow claim", so the raise hides nothing.
+    static func claimContinue(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        let button = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
+        let start = Date()
+        let shown = button.waitForExistence(timeout: 120)
+        let waited = String(format: "%.1f", Date().timeIntervalSince(start))
+        XCTContext.runActivity(named: "claim wait \(waited) s") { _ in }
+        XCTAssertTrue(shown, "the claim page shows no \"Continue with\" button after \(waited) s", file: file, line: line)
+        return button
+    }
+
     /// The web's F1 "Have an invite?" sheet (web/static/js/features/invite.js):
     /// where local home?invite=1 lands with no pending invite (bd med-ta2n.17).
     /// Its "Scan QR" button is F1's own (W1's footer has a "Have an invite?" too).

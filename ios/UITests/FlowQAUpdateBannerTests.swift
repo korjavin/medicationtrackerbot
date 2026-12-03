@@ -24,9 +24,7 @@ final class FlowQAUpdateBannerTests: XCTestCase {
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
         XCTAssertTrue(offer.waitForExistence(timeout: 60))
         offer.tap()
-        let create = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 60))
-        create.tap()
+        QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app, timeout: 120), "claim did not open the account")
 
         // A second document ensures the first installed worker controls it.

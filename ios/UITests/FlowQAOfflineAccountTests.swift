@@ -60,8 +60,7 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         XCTAssertTrue(offer.waitForExistence(timeout: 60), "the invite over local records was not offered (no \"Turn on sync\")")
         shot("offline-account", "offer")
         offer.tap()
-        let create = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 60), "the claim page shows no sign-in button")
+        let create = QA.claimContinue(app)
         shot("offline-account", "claim")
         create.tap()
         XCTAssertTrue(openApp(app, timeout: 120), "the claimed account never showed the tab bar; on screen: \(texts(app))")

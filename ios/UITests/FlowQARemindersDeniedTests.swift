@@ -22,8 +22,7 @@ final class FlowQARemindersDeniedTests: XCTestCase {
         app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
         XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
-        let create = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 60)); create.tap()
+        QA.claimContinue(app).tap()
         let end = Date().addingTimeInterval(120)
         while Date() < end && !QA.tabBarShows(app, timeout: 2) {
             for label in ["Continue in browser anyway", "Skip all", "Unlock with passkey"] {
