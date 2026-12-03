@@ -51,7 +51,6 @@ export default async function offlineAccount(ctx) {
     if (r.fixtureClock.now < r.nativeClockBefore - 1000 || r.fixtureClock.now > r.nativeClockAfter + 1000) throw new Error('account fixture clock differs from native bracket');
     r.import = await page.evaluate((json) => window.CloudVault.importAll(json), prepared);
     if (r.import.upload !== 'synced') throw new Error(`golden import not uploaded: ${r.import.upload}`);
-    await page.evaluate(() => window.DataStore.invalidateTags(['bp', 'weight', 'medications', 'history', 'food', 'workout', 'health', 'notes', 'settings', 'food_targets', 'feature_settings']));
     await page.reload({ waitUntil: 'load' });
     await waitForVault(page);
     r.host = new URL(page.url()).host;

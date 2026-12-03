@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, localRecordsPort } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, localRecordsPort, invalidateAndRefresh, allRecordTags } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -758,6 +758,9 @@ export const LOCAL_VAULT = {
       resumeHealthImport();
       throw e;
     }
+    // Every cached read predates the replace; evicted before the caller's
+    // reload, as the cloud importAll does (bd med-sjsa).
+    await invalidateAndRefresh(allRecordTags(), win);
     resetHealthAnchors(win.localStorage);
     // One sleep model, no stress (bd med-0xad.4), as the cloud importAll.
     try {

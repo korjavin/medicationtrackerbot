@@ -1,0 +1,16 @@
+id: today-fresh-after-sync
+title: Today shows the latest blood pressure, weight and next dose after the app loads and syncs
+platforms: [android, ios]
+preconditions:
+  - Account mode with blood pressure, weight and a scheduled medication saved
+  - The phone is online
+steps:
+  - Open the app, or restore a backup into the account from Settings (the app reloads)
+  - Stay on Today while the app syncs
+invariants:
+  - Today shows the account's latest blood pressure, weight and next dose without switching tabs
+  - No tile falls back to "—" or "Nothing scheduled" once the sync has finished
+covered_by:
+  android: android/qa/scenarios/offline-account.mjs#online
+  ios: ios/UITests/FlowQAOfflineAccountTests.swift#testOfflineColdOpen
+source: [med-sjsa]

@@ -914,9 +914,23 @@ export function notifyRecordsChanged(recordTypes, origin, win = typeof window !=
   if (origin === ORIGIN_UI) return;
   const tags = [...new Set([...recordTypes].flatMap((t) => RECORD_TAGS[t] || []))];
   if (tags.length === 0) return;
+  invalidateAndRefresh(tags, win);
+}
+
+// Every cache tag a record maps to: what a whole-mirror replace (an import, a
+// re-bootstrap) evicts, since any type may have changed (bd med-sjsa).
+export function allRecordTags() {
+  return [...new Set(Object.values(RECORD_TAGS).flat())];
+}
+
+// Evicts the cached reads behind `tags`, then asks the current tab to refetch
+// them. The only place the two calls live: an eviction nobody is told about
+// leaves a tile on "—" until a tab switch (bd med-sjsa). cloud-boot.js's
+// post-pull eviction comes through here too. Never rejects.
+export function invalidateAndRefresh(tags, win = typeof window !== 'undefined' ? window : undefined) {
   const ds = win && win.DataStore;
-  if (!ds || typeof ds.requestTabRefresh !== 'function') return;
-  Promise.resolve(typeof ds.invalidateTags === 'function' ? ds.invalidateTags(tags) : undefined)
+  if (!ds || typeof ds.requestTabRefresh !== 'function') return Promise.resolve();
+  return Promise.resolve(typeof ds.invalidateTags === 'function' ? ds.invalidateTags(tags) : undefined)
     .then(() => ds.requestTabRefresh(tags, 'cloud-write'))
     .catch(() => {});
 }
@@ -1237,7 +1251,7 @@ async function pullTail(ctx) {
       // The whole mirror was replaced (e.g. a peer's full-vault import), and
       // the tail above the snapshot is usually empty — so nothing below would
       // repaint. Every type may have changed.
-      notifyRecordsChanged(Object.keys(RECORD_TAGS), ORIGIN_EXTERNAL);
+      invalidateAndRefresh(allRecordTags());
       continue;
     }
     const applied = new Set();

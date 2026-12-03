@@ -411,7 +411,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // file's absent ones (vault.js mergeRecords, receiver wins). Pending
         // writes stay queued: they are rows of the receiver, so they win too.
         async importAll(json, { mode } = {}) {
-            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
+            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, invalidateAndRefresh, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
                 import('/js/apishim.js'),
@@ -476,6 +476,11 @@ window.MedTrackerCloudReady = (async function boot() {
                 await dropPendingForTypes(VAULT_MANAGED_TYPES);
                 await replaceAllRecords([...records, ...survive], { armImport: true });
             } });
+            // Every cached read predates the replace, and the caller reloads
+            // next: evict them all before returning, or a row cached before the
+            // import (Today's Sleep, say) outlives it (bd med-sjsa). Awaited, so
+            // the reload cannot win; never throws.
+            await invalidateAndRefresh(allRecordTags(), window);
             // Past this line the import HAS happened locally. Propagation to the
             // server is retryable (forceSnapshotPending stays set, next pullOnOpen
             // retries), so a throw here must not reach importexport.js — it would
@@ -595,7 +600,7 @@ window.MedTrackerCloudReady = (async function boot() {
             err.specifier = specifier;
             throw err;
         };
-        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession }] = await Promise.all([
+        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh }] = await Promise.all([
             import('/js/apishim.js').catch(tagSpecifier('/js/apishim.js')),
             import('/js/sync.js').catch(tagSpecifier('/js/sync.js')),
         ]);
@@ -704,12 +709,14 @@ window.MedTrackerCloudReady = (async function boot() {
         // after a failed pull wiped exactly the ApiCache rows a cold offline
         // open reads. A boot whose pull failed evicts after the first drain
         // that lands instead (onSettled below); until then a row read through
-        // cachedFetch revalidates against the local shim.
+        // cachedFetch revalidates against the local shim. The eviction asks
+        // the tab to refetch, or Today keeps "—" on the evicted tiles until a
+        // tab switch (bd med-sjsa).
         let evicted = false;
         const evictShimTags = async () => {
-            if (evicted || !window.DataStore || typeof window.DataStore.invalidateTags !== 'function' || !pulledThisSession()) return;
+            if (evicted || !window.DataStore || !pulledThisSession()) return;
             evicted = true;
-            await window.DataStore.invalidateTags(['bp', 'weight', 'medications', 'history', 'workout']);
+            await invalidateAndRefresh(['bp', 'weight', 'medications', 'history', 'workout'], window);
         };
         // bd med-ejgf: the shim reports needs_first_run false until this
         // device has pulled the account once, so W1 never writes flags or the
