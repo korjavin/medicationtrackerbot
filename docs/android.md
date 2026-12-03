@@ -1900,6 +1900,304 @@ Owner-only Google Cloud setup for the Android free trial (bd med-nt9p.32.8.1, a 
 
 Later, after the server part merges (owner approval asked then): the JSON goes onto the production server as `/app/data/secrets/play-integrity.json`, and the stack gets `PLAY_INTEGRITY_PACKAGE_NAME` and `PLAY_INTEGRITY_SERVICE_ACCOUNT_FILE=/app/data/secrets/play-integrity.json`. If prod then answers 403, grant the service account **Service Usage Consumer**. See [environment.md](environment.md) for the variables.
 
+## Play Store submission (bd med-nt9p.69)
+
+The written pack for the Play Console forms; the twin of
+[ios.md → App Store submission](ios.md#app-store-submission-bd-med-w6gx8).
+The forms, the screenshots from the phone and the submission itself are
+Developer's (bd med-nt9p.11). Everything here can be pasted as is; only the
+`<…>` placeholders are filled in privately. This section also covers owner
+bead med-0xad.8 (declare steps, heart rate and SpO2, `READ_HEALTH_DATA_HISTORY`
+and the four write permissions, plus their Data safety rows, before the next
+Play build): its Play Console items are [Health Connect
+declaration](#health-connect-and-health-apps-declarations) and [Data
+safety](#data-safety-form) below.
+
+One APK carries both modes (on-device, and a cloud account), so there is one
+Data safety form and one Health Connect declaration for both.
+
+### Listing text and assets
+
+Play Console → Grow users → Store presence → Main store listing. English only.
+
+- **App name** (max 30): `Med Tracker`
+- **Short description** (max 80):
+  `Private log for meds, blood pressure, weight, workouts, sleep and food`
+- **Category:** Medical.
+- **Contact details:** a public email `<public support email>`; website
+  <https://github.com/korjavin/medicationtrackerbot/issues> (the iOS support URL).
+- **Full description** (max 4000; it ends with the medical disclaimer, as on iOS):
+
+```text
+Med Tracker is a private health log for what you track every day: medications
+and doses, blood pressure, weight, workouts, sleep, food and a diary.
+
+Works without an account
+Open the app and start: your records stay on this phone, and you can export a
+backup file at any time. An invite turns on encrypted sync across your
+devices.
+
+Reminders on time
+Medication reminders arrive at the scheduled time, also after the phone
+restarts. You choose whether the lock screen shows only "Medication time" or
+the medication name.
+
+Health Connect (Android 14 and later)
+Import blood pressure, weight, sleep, workouts, steps, heart rate and blood
+oxygen from Health Connect. If you switch it on, the app also copies the blood
+pressure, weight and workouts you enter to Health Connect.
+
+Everything in one place
+- Record a dose from Today and see what is due.
+- Blood pressure and weight history with trends.
+- Workouts with plans, sets and personal records.
+- A food log with barcode scanning.
+- Export, print or share your records.
+
+Private by design
+With an account, your records are encrypted on your device before they are
+synced: our server stores only ciphertext and cannot read them. Sign-in uses
+passkeys, no passwords. No ads, no tracking, no analytics. A few features send
+data off the phone, such as AI meal parsing, voice calls and drug-name checks;
+the privacy policy lists each one, and the AI and voice features are off until
+you turn them on.
+
+Med Tracker is a personal log, not a medical device, and does not give medical
+advice. Talk to your doctor before changing a treatment.
+```
+
+**Graphics** (Developer supplies them; no images in the repo):
+
+| Asset | Spec | Source |
+|---|---|---|
+| App icon | 512 × 512 PNG, max 1 MB | [`web/static/icons/icon-512.png`](../web/static/icons/icon-512.png); the launcher's adaptive icon is already in the APK (`mipmap-anydpi-v26/ic_launcher.xml`) |
+| Feature graphic | 1024 × 500 JPEG or 24-bit PNG, no alpha | to make: the app mark on `--wg-bg-screen`, no text needed |
+| Phone screenshots | 2–8, PNG or JPEG, each side 320–3840 px, the long side at most twice the short; 4 or more portrait 9:16 at 1080 px or more for promotion | from Developer's phone on a Play internal-testing install: Today, Meds with a reminder, Vitals (BP chart), Health Connect in Settings, a workout, Food |
+
+### Data safety form
+
+Play Console → Policy → App content → Data safety. Derived only from
+[`web/cloud/js/privacy-manifest.js`](../web/cloud/js/privacy-manifest.js)
+(the generated table: [cloud-mode.md → Privacy
+boundary](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs));
+every row names the manifest ids it comes from. Rulings applied (med-nt9p.11,
+2026-10-19), not re-decided here:
+
+- Encrypted sync counts as **collected**: Google's form has no end-to-end
+  encryption carve-out for it. "Encrypted" does not mean the operator can read
+  it; it cannot (`vault`).
+- The optional free trial **shares** health text and meal photos with the
+  operator's server and AI provider, plus an anonymous install id (Device or
+  other IDs); at trial enrollment Google receives one Play Integrity token.
+- Everything is **optional**: the app works fully with no account and no
+  trial, and then sends nothing (`local-egress`). A cloud account and each
+  carve-out is a choice the user makes.
+
+Overview answers:
+
+- Does the app collect or share any of the required user data types? **Yes.**
+- Is all user data encrypted in transit? **Yes** (HTTPS only).
+- Do you provide a way for users to request that their data is deleted?
+  **Yes.** Account: Settings → Account & privacy → Delete account, in the app
+  or in any browser at the account's address. On-device mode: Settings →
+  Backup & import → Erase data on this device, which also deletes the
+  anonymous trial record (`local-trial`). **Delete account URL:**
+  `https://<base>/privacy` (section 8 describes account deletion, section 4
+  the on-device erase).
+
+Data types (every type not listed: not collected, not shared):
+
+| Play data type | Collected | Shared (with whom, manifest id) | Ephemeral | Optional / required | Purpose | Manifest ids |
+|---|---|---|---|---|---|---|
+| Health and fitness → Health info | Yes | Yes: the operator's AI provider (`trial-ai`, `trial-chat`, `local-trial`), its ElevenLabs account and AI provider (`trial-voice`, `voice-llm-relay`, `local-voice`), Telegram (`telegram-relay`: reminder text naming medications, at Detailed) | No | Optional | App functionality | `vault`, `record-type-tag`, `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted`, `telegram-relay`, `telegram-inbound` |
+| Health and fitness → Fitness info | Yes | Yes: `trial-ai`, `local-trial` (activity text, exercise names), `trial-voice`, `voice-llm-relay`, `local-voice` | No | Optional | App functionality | `vault`, `trial-ai`, `local-trial`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted` |
+| Photos and videos → Photos | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal and workout-sheet photos; `trial-voice`, `local-voice`: a photo sent during a call) | No | Optional | App functionality | `trial-ai`, `local-trial`, `trial-voice`, `local-voice`, `feedback`, `local-feedback` (screenshots, encrypted to the developer) |
+| Audio → Voice or sound recordings | Yes | Yes: the operator's ElevenLabs account (`trial-voice`, `local-voice`) | No | Optional | App functionality | `trial-voice`, `local-voice`, `feedback`, `local-feedback` (voice notes, encrypted to the developer) |
+| Messages → Other in-app messages | Yes | Yes: Telegram (`telegram-relay`), the operator's AI provider (`trial-chat`) | No | Optional | App functionality | `telegram-relay`, `telegram-inbound`, `trial-chat` |
+| App activity → In-app search history | Yes | Yes: RxNav (NIH) for drug names (`rxnav`) | No (the term travels in the query string, so it can sit in HTTP access logs) | Optional | App functionality | `food-operator`, `local-food`, `rxnav` |
+| App activity → Other user-generated content | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal text) | No | Optional | App functionality | `trial-ai`, `local-trial`, `feedback`, `local-feedback`, `workout-share-link` |
+| App activity → App interactions | Yes | No | No | Optional | App functionality | `sync-metadata`, `push-relay`, `mcp-local` |
+| Personal info → Email address | Yes | No | No | Optional | Account management | `invite-request` (the in-app "Request an invite" form) |
+| Personal info → User IDs | Yes | No | No | Optional | App functionality, Account management | `account-existence` (the account subdomain), `telegram-relay` (the Telegram chat id) |
+| Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
+| App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback` (the app log, only when "Attach the app log" is ticked) |
+
+Optional assumes the submitted build ships on-device mode; account-only build
+→ mark these rows Required: Health info, Fitness info, App interactions, User
+IDs (Miles, Zulip message 55824).
+
+Not declared, and why (so a later reader does not add them by mistake):
+
+- **Stays on the phone:** `local-records`, `local-mirror`,
+  `local-notifications`, and `health-write-back` (a copy into Health Connect
+  on the same phone; nothing is transmitted, so nothing is collected or
+  shared). The phone's own Google backup of `local-records` is Google's
+  backup, not ours.
+- **User-initiated, to a provider the user configured:** `byo-openai`,
+  `byo-elevenlabs`, `food-byo`, the BYO half of `local-egress`, and the hosted
+  AI client of `mcp-hosted` (Play's exemption for user-initiated transfers;
+  the operator receives nothing from the first four).
+- **Outside the app:** `feedback-telegram`, `nxk-import` and the bot path of
+  `invite-request` start in Telegram, not in the app; `invite-play-referrer`
+  happens on the invite web page and in Google Play before the install.
+- **Not a data type:** `telegram-bot-token` and `mcp-pairing-key` (credentials
+  the user creates), `device-platform-label` (`web`/`android`/`ios`, not an
+  identifier).
+- **Not reachable today:** `gamification-narration` (Journey is hidden, bd
+  med-8xw5). When it returns, add it to the Health and Fitness info rows.
+- **Not collected:** location (the IPs in `sync-metadata` are not used to
+  locate anyone), contacts, financial info, calendar, files, web browsing.
+
+### Health Connect and Health apps declarations
+
+Play Console → App content → **Health apps**: tick the features that match —
+medication management and reminders, tracking of vitals such as blood
+pressure, activity and fitness, nutrition, sleep — and nothing for research,
+diagnosis or clinical use.
+
+Play Console → App content → **Health Connect**: one row per health permission
+in [`AndroidManifest.xml`](../android/app/src/main/AndroidManifest.xml), these
+14 and no others (10 read, including history; 4 write). Data is read only while
+the app is open (no background reads), on Android 14 and later, after the user
+switches Health Connect on in Settings. Read data goes into the user's own log
+(`vault`, or the phone in on-device mode); it is never used for advertising
+and never sold.
+
+| Permission | Feature that uses it | Justification |
+|---|---|---|
+| `READ_BLOOD_PRESSURE` | Health Connect import → Vitals, blood pressure | Imports the readings a cuff or another app saved, so the user's blood pressure history sits next to their medications. |
+| `READ_WEIGHT` | Health Connect import → weight history | Imports weigh-ins from a scale app into the weight history and its trend. |
+| `READ_SLEEP` | Health Connect import → Vitals, sleep | Imports sleep sessions and stages recorded by a wearable into the sleep log. |
+| `READ_EXERCISE` | Health Connect import → workout history | Imports workout sessions from fitness apps so all workouts are in one history. |
+| `READ_HEART_RATE` | Vitals heart-rate card; an imported workout's average heart rate | Shows the user's heart rate over time and each imported workout's average. |
+| `READ_TOTAL_CALORIES_BURNED` | An imported workout's energy | Shows the total calories of an imported workout session. |
+| `READ_DISTANCE` | An imported workout's distance | Shows the distance of an imported workout session. |
+| `READ_STEPS` | Vitals daily steps card | Shows the user's daily step totals. |
+| `READ_OXYGEN_SATURATION` | Vitals blood oxygen (SpO2) card | Shows the blood oxygen readings a wearable recorded. |
+| `READ_HEALTH_DATA_HISTORY` | The first import | Imports readings older than 30 days, so the history does not start on the day the user connected; requested only where Health Connect offers it. |
+| `WRITE_BLOOD_PRESSURE` | "Also write my entries" (off by default) | Copies the blood pressure entries the user adds in the app to Health Connect, so their other health apps see them. |
+| `WRITE_HEART_RATE` | "Also write my entries" | Copies the pulse the user noted with a blood pressure entry as a heart-rate entry. |
+| `WRITE_EXERCISE` | "Also write my entries" | Copies the workouts the user completes in the app (start, end and type only). |
+| `WRITE_WEIGHT` | "Also write my entries" | Copies the weight entries the user adds in the app. |
+
+The debug build adds `WRITE_STEPS`, `WRITE_OXYGEN_SATURATION` and
+`WRITE_SLEEP` (and repeats two of the writes above) in
+`android/app/src/debug/AndroidManifest.xml` for the QA writer; the release AAB
+does not contain them, so they are not declared.
+
+### Exact alarms and the other permissions
+
+`SCHEDULE_EXACT_ALARM` (manifest line 11): medication reminders at the
+scheduled minute — the app's core, user-facing function. The user grants it in
+Settings → Reminders & notifications → Enable (Android's *Alarms & reminders*
+page); without it reminders still fire, inexactly. The app does **not**
+request `USE_EXACT_ALARM` (Play keeps it for alarm and calendar apps), so the
+mandatory exact-alarm declaration form does not apply; if Play Console asks
+anyway, answer with the first sentence of this paragraph.
+
+The rest of the manifest's `uses-permission` lines, for a reviewer's question:
+
+| Permission | Why |
+|---|---|
+| `INTERNET`, `ACCESS_NETWORK_STATE` | The account's sync and the user's providers; offline detection (normal permissions, no prompt) |
+| `POST_NOTIFICATIONS` | Reminder notifications; asked when the user taps Enable |
+| `RECEIVE_BOOT_COMPLETED` | Re-arms the reminders after a restart or an app update |
+| `CAMERA` | Food barcode scan, meal photos, scanning an invite QR; asked at first use |
+| `RECORD_AUDIO` | Voice calls with the assistant, voice notes in feedback; asked at first use |
+| `MODIFY_AUDIO_SETTINGS` | Audio routing for those voice calls in the WebView |
+| `VIBRATE` | The workout rest timer's vibration |
+| `USE_BIOMETRIC` | The optional app lock in on-device mode (fingerprint or face, the screen lock as fallback) |
+
+With the 14 health permissions and `SCHEDULE_EXACT_ALARM` that is every one of
+the 24 `uses-permission` lines in the main manifest. Libraries (Firebase
+Messaging, Play Integrity) add their own entries to the merged manifest; Play
+Console's App bundle explorer lists them and they need no declaration.
+
+### Privacy policy
+
+- **URL:** `https://<base>/privacy` (the deployment's `CLOUD_BASE_DOMAIN`),
+  the HTML rendering of [privacy-policy.md](privacy-policy.md); public, not a
+  PDF, the same URL as on iOS. Set it in App content → Privacy policy, and in
+  the Health Connect declaration.
+- **Check before submitting:** on the phone, open Med Tracker's entry in
+  Health Connect's app permissions and its privacy-policy link: it opens the
+  rationale screen (`PermissionsRationaleActivity`), whose link must be the
+  same `https://<base>/privacy`.
+- **Gap to close before the Health Connect declaration goes in:** the
+  policy's section 5 lists blood pressure, weight, heart rate, sleep,
+  workouts, steps and blood oxygen, but not a workout's total calories and
+  distance (`READ_TOTAL_CALORIES_BURNED`, `READ_DISTANCE`) nor the access to
+  data older than 30 days (`READ_HEALTH_DATA_HISTORY`).
+
+### Reviewer access
+
+Do not rewrite it here: [Reviewer access](#reviewer-access-bd-med-nt9p12)
+below holds the runbook and the App access wording. Per med-nt9p.11: on-device
+mode is the primary path (no account, so the reviewer and the pre-launch
+report's crawler reach the full app, Health Connect, reminders and export at
+once); the invite links are the secondary path for the cloud account and
+account deletion.
+
+### Submission checklist
+
+Repo side (done in this bead): this section.
+
+Developer only (bd med-nt9p.11):
+
+- [ ] The device check (bd med-nt9p.32.7) passed on a Play internal-testing install.
+- [ ] Main store listing filled from *Listing text and assets*; icon, feature
+      graphic and screenshots uploaded.
+- [ ] App content: privacy policy; App access (local mode first, links A/B/C
+      minted per *Reviewer access*); Ads: **no**; content rating
+      questionnaire (no violence, no user-to-user content, no purchases; it
+      records medical information and gives no advice); target audience 18
+      and over; Data safety as above; Health apps and Health Connect as above;
+      government and financial features: none.
+- [ ] Data safety wording approved by Miles (bd med-nt9p.69) before it is entered.
+- [ ] The privacy policy's section 5 names everything the Health Connect
+      table reads (the gap under *Privacy policy* above is closed).
+- [ ] **Internal testing:** a green Android dispatch on `master` lands in the
+      track (the first AAB by hand); install from Play and check that
+      passkeys bind (Play's App Signing fingerprint is in
+      `ANDROID_CERT_SHA256S`) and that the trial enrolls (Play Integrity
+      answers `PLAY_RECOGNIZED`).
+- [ ] **Closed or open testing:** the Play account was opened as an
+      organization account (bd med-nt9p.1), where it is optional; use it to
+      get the pre-launch report on more devices. A new personal account
+      instead needs a closed test with at least 12 testers for 14 days before
+      production access.
+- [ ] **Production:** promote the tested release, staged rollout, send for
+      review. While it waits, renew unclaimed reviewer links before they
+      expire; after it is final, clean up the reviewer accounts.
+- [ ] After acceptance: a note on med-nt9p.11 and med-0xad.8.
+
+**Rejection playbook:**
+
+- **Minimum functionality / "a website in a WebView":** point at what only the
+  app does: Health Connect import and write-back, reminders at the exact
+  minute that survive a restart, the camera barcode scan, download, share and
+  print, the biometric lock, and on-device mode, which runs with no network
+  and no account.
+- **Health apps / Health Connect policy:** a type judged "not used" → name its
+  feature from the table above and where it shows; if the feature is gone,
+  remove the permission from the manifest instead of arguing. History access
+  → the first-import justification.
+- **Data safety mismatch:** usually an SDK collecting something undeclared
+  (Firebase Messaging's push token and installation id, Play Integrity) →
+  both are under Device or other IDs. A real gap → add a privacy-manifest
+  entry first, then the row here, then the form.
+- **Exact alarms:** only `SCHEDULE_EXACT_ALARM`, user-granted, for medication
+  reminders; no `USE_EXACT_ALARM`.
+- **Account deletion:** in the app and from any browser (Settings → Account &
+  privacy → Delete account), described at the Delete account URL.
+- **App access:** the reviewer could not sign in → on-device mode needs no
+  sign-in; send fresh links from *Reviewer access*.
+
+**Redo when:** a health `uses-permission` line in the manifest changes →
+re-check the Health Connect table and the Data safety Health/Fitness rows; a
+privacy-manifest entry is added, removed or changes what it carries → re-check
+the Data safety table (and the iOS privacy label).
+
 ## Reviewer access (bd med-nt9p.12)
 
 The app is invite-only and unlocks only with a passkey bound to the account's
@@ -1915,7 +2213,10 @@ codes and the owner's account never go in this repo.
 restricted"; add instructions). Suggested wording, with the links filled in
 privately:
 
-> Med Tracker is invite-only; accounts have no password. Open the app, paste
+> No account is needed: the app opens in "Only on this device" mode, with
+> the logs, Health Connect import, reminders and export; pick the modules on
+> the first screen and continue. To test the cloud account:
+> accounts are invite-only and have no password. Paste
 > invite link A into the "Have an invite?" sheet (or open the link on the phone) and create a passkey on this device
 > (Google Password Manager; a screen lock is required). The account starts
 > empty. Link B is for testing account deletion (Settings → Account &
