@@ -49,6 +49,7 @@ import {
   NEAR_FAILURE_RIR,
 } from './workout-goals.js';
 import { rankNextExercises } from './workout-suggest.js';
+import { estimated1RM, est1RMLowConfidence } from './workout-analysis.js';
 import { isUnweightedExercise, flagLogs, withoutFlagged, flagSets, setsOf } from './weight-sanity.js';
 
 const WORKOUT_RECORD_TYPES = {
@@ -3200,6 +3201,45 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     return counts;
   }
 
+  // listExerciseRecords (med-u7er.1): per resolved lift, its record set — the
+  // working set with the best est. 1RM over the whole history, the session's
+  // local day it was done, and whether that log is also a weight PR. Pure
+  // derived read (GET /api/workout/records, UI only). Candidate sets take
+  // getStats' exclusions: no warm-ups, no unconfirmed weight-sanity flag (the
+  // same weightPRFold call supplies flags and weight_pr). Tie → earliest set.
+  // A lift with no weight > 0 × reps > 0 set has no row.
+  async function listExerciseRecords() {
+    const all = await completedLogsNewestFirst();
+    const resolve = buildExerciseResolver(all.libraryRows, all.logs);
+    const oldest = [...all.logs].reverse();
+    const { flags, prs } = weightPRFold(oldest, resolve);
+    const best = new Map();
+    for (const log of oldest) {
+      const clean = withoutFlagged(log, flags.get(log));
+      const sets = Array.isArray(clean.sets) && clean.sets.length > 0
+        ? clean.sets.filter((s) => s && s.set_type !== 'warmup')
+        : [{ weight_kg: clean.weight_kg, reps: clean.reps_completed }];
+      const ex = resolve(log.exercise_name);
+      for (const s of sets) {
+        const e1 = estimated1RM(s.weight_kg, s.reps);
+        const cur = best.get(ex.key);
+        if (e1 > 0 && (!cur || e1 > cur.est_1rm)) {
+          best.set(ex.key, { log, exercise_name: ex.name, weight_kg: s.weight_kg, reps: s.reps, est_1rm: e1 });
+        }
+      }
+    }
+    const records = [...best.values()].map(({ log, ...r }) => ({
+      ...r,
+      date: String(all.dateById.get(log.session_id)).slice(0, 10),
+      low_confidence: est1RMLowConfidence(r.reps),
+      weight_pr: prs.has(log),
+    }));
+    records.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)
+      || (b.est_1rm - a.est_1rm)
+      || a.exercise_name.localeCompare(b.exercise_name));
+    return { records };
+  }
+
   // listSessions ports ListSessions (sessions.go:34): recent sessions newest
   // first, enriched with group/variant names, per-session exercise counts,
   // completed count, and total volume. Ad-hoc sessions (group_id == -1) are
@@ -4346,6 +4386,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     listSessions,
     getSessionDetails,
     getStats,
+    listExerciseRecords,
     progressionPreview,
     listExerciseLogsByName,
     listExerciseNames,

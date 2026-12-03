@@ -1552,6 +1552,9 @@ export function createApiRouter(ctx, {
     }
 
     if (path === '/api/workout/stats' && method === 'GET') return workout.getStats({ range: params.get('range') });
+    // Record set per lift (best est. 1RM, med-u7er.1). Range-free, so not part
+    // of the stats payload. UI read only (no MCP op).
+    if (path === '/api/workout/records' && method === 'GET') return workout.listExerciseRecords();
 
     // Per-exercise history (Phase 3): completed logs for one exercise, each with
     // its session date + per-set array, newest-first. UI read only (no MCP op) —
