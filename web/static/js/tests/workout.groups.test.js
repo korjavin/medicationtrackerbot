@@ -348,22 +348,27 @@ describe('Workouts groups (Phase 7, Task 5)', () => {
     // med-u7er.2 (kit TA3): Plans ends with Library → Exercises / Equipment in
     // every state; each row pushes its old sub-tab pane as a page (back = Plans).
     describe('Library rows (TA3)', () => {
+        // Rows of web/domain/workout.js listLibrary (apishim GET /api/workout/exercise-library → pageOf, a bare array).
         const LIBRARY = [
             { id: 1, name: 'Bench press', default_sets: 3, default_reps_min: 8 },
             { id: 2, name: 'Goblet squat', default_sets: 3, default_reps_min: 10 },
             { id: 3, name: 'Plank' },
         ];
+        // Rows of web/domain/equipment.js listLocations (apishim GET /api/workout/locations, a bare array).
         const GYMS = [{ id: 1, name: 'Iron Temple' }, { id: 2, name: 'Home gym' }];
+        // Rows of web/domain/equipment.js listEquipment (apishim GET /api/workout/equipment, a bare array).
         const EQUIPMENT = [
             { id: 1, name: 'Ohio bar', kind: 'plated', location_id: 1, min_step_kg: 2.5, max_kg: 100 },
             { id: 2, name: 'Hex DBs', kind: 'fixed', location_id: 2, min_step_kg: 2, max_kg: 30 },
         ];
+        // apishim GET routes (web/cloud/js/apishim.js); /plans mirrors web/domain/workout.js listPlans { plans, active_session_id }.
         const ROUTES = {
             '/api/workout/plans': { plans: [makePlan()], active_session_id: null },
             '/api/workout/exercise-library': LIBRARY,
             '/api/workout/equipment': EQUIPMENT,
             '/api/workout/locations': GYMS,
         };
+        // apiCall/apiCallDirect answer like apishim's router: GET path → route payload, unknown → null.
         const serve = (routes) => {
             const answer = async (url) => (url in routes ? routes[url] : null);
             env.window.apiCall = vi.fn(answer);
@@ -441,6 +446,7 @@ describe('Workouts groups (Phase 7, Task 5)', () => {
             const library = [...LIBRARY];
             const routes = { ...ROUTES, '/api/workout/exercise-library': library };
             const answer = async (url, _method, body) => {
+                // apishim POST /api/workout/exercise-library/create → web/domain/workout.js createLibraryItem (returns the new row).
                 if (url === '/api/workout/exercise-library/create') {
                     library.push({ id: 9, ...body });
                     return { id: 9, ...body };

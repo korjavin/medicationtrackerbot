@@ -1163,6 +1163,7 @@ describe('features/workout/share.js — share a gym (med-8j5w.3)', () => {
     window.loadWorkoutEquipment = realLoadEquipment;
     window.loadWorkoutGroups = vi.fn();
     const importCall = window.apiCall;
+    // apishim GET /api/workout/equipment and /locations → web/domain/equipment.js listEquipment / listLocations (bare arrays).
     window.apiCall = vi.fn(async (url, ...rest) => ({
       '/api/workout/equipment': [],
       '/api/workout/locations': [{ id: 9, name: 'Gym A' }],
