@@ -2154,6 +2154,8 @@ Developer only (bd med-nt9p.11):
       and over; Data safety as above; Health apps and Health Connect as above;
       government and financial features: none.
 - [ ] Data safety wording approved by Miles (bd med-nt9p.69) before it is entered.
+- [ ] The privacy policy's section 5 names everything the Health Connect
+      table reads (the gap under *Privacy policy* above is closed).
 - [ ] **Internal testing:** a green Android dispatch on `master` lands in the
       track (the first AAB by hand); install from Play and check that
       passkeys bind (Play's App Signing fingerprint is in
