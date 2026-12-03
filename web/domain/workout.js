@@ -3216,9 +3216,11 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const best = new Map();
     for (const log of oldest) {
       const clean = withoutFlagged(log, flags.get(log));
-      const sets = Array.isArray(clean.sets) && clean.sets.length > 0
-        ? clean.sets.filter((s) => s && s.set_type !== 'warmup')
-        : [{ weight_kg: clean.weight_kg, reps: clean.reps_completed }];
+      // A flat log is one candidate only when a set was done: a completed
+      // 0-set log (notes-only, legacy) keeps its weight/reps but lifted nothing.
+      let sets = [];
+      if (Array.isArray(clean.sets) && clean.sets.length > 0) sets = clean.sets.filter((s) => s && s.set_type !== 'warmup');
+      else if (Number(clean.sets_completed) > 0) sets = [{ weight_kg: clean.weight_kg, reps: clean.reps_completed }];
       const ex = resolve(log.exercise_name);
       for (const s of sets) {
         const e1 = estimated1RM(s.weight_kg, s.reps);

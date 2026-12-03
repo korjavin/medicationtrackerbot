@@ -539,6 +539,26 @@ describe('cloud shim contract — workout stats + mi-band', () => {
             ]);
         });
 
+        it('a flat-scalar log counts as a set only when sets_completed > 0', async () => {
+            env = loadCloudShimFrontendEnv({ wrapApiCallDirect: true });
+            const day = await logOn(env, 'Dip', [{ weight_kg: 1, reps: 1 }], 2);
+            await logOn(env, 'Dip', [{ weight_kg: 1, reps: 1 }], 1);
+            // Rewrite both logs to the flat shape older clients stored (no
+            // `sets` array): a real 3x5 @ 20 kg, then a completed 0-set log
+            // (notes-only / legacy) that still carries a heavier weight.
+            const logs = (await env.records.list('exerciselog')).sort((a, b) => a.id - b.id);
+            const flat = (rec, sets_completed, weight_kg) => {
+                const { sets: _drop, ...rest } = rec;
+                return env.records.put('exerciselog', { ...rest, sets_completed, reps_completed: 5, weight_kg });
+            };
+            await flat(logs[0], 3, 20);
+            await flat(logs[1], 0, 100);
+
+            expect((await records(env)).records).toEqual([
+                { exercise_name: 'Dip', weight_kg: 20, reps: 5, date: day, est_1rm: 23.33, low_confidence: false, weight_pr: true },
+            ]);
+        });
+
         it('answers { records: [] } with no completed logs', async () => {
             env = loadCloudShimFrontendEnv({ wrapApiCallDirect: true });
             expect(await records(env)).toEqual({ records: [] });
