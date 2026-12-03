@@ -308,9 +308,16 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
     it('a restore leaves no cached read of any record tag behind when it returns', async () => {
         const { window } = env;
         const tags = allRecordTags();
+        // The ApiCache rows (IndexedDB in the app) as a map.
+        const rows = new Map();
+        window.MedTrackerDB = {
+            ...(window.MedTrackerDB || {}),
+            ApiCache: { get: async (k) => rows.get(k) ?? null, set: async (k, v) => { rows.set(k, v); }, clear: async (k) => { rows.delete(k); } },
+        };
         expect(tags).toEqual(expect.arrayContaining(['bp', 'weight', 'medications', 'history', 'food', 'workout', 'health', 'notes', 'settings', 'food_targets', 'feature_settings']));
         for (const mode of [undefined, 'merge']) {
             for (const t of tags) await window.DataStore.setCachedWithTags(`sjsa_${t}`, { stale: true }, [t]);
+            expect(rows.size).toBe(tags.length);
             await window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: window, mode });
             cancelReminderRecompute({ accountId: 'local' });
             const left = [];
