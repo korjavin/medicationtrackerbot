@@ -1,7 +1,7 @@
 // B3: real Keyguard PIN and authenticated Settings controls, never wgQALock.
 // Disposable emulator only. Every credential mutation is enclosed by verified cleanup.
 export const retry = false;
-const CREDENTIAL_FIELD = { clazz: 'android.widget.EditText', pkg: /^com\.android\.(systemui|settings)$/ };
+export const CREDENTIAL_FIELD = { clazz: 'android.widget.EditText', pkg: /^com\.android\.(systemui|settings)$/ };
 
 export default async function localLock(ctx) {
   const { shell, pkg, device, sleep } = ctx;
