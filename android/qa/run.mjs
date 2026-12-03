@@ -9,11 +9,12 @@ import { join } from 'node:path';
 // smoke last: it claims the run's one invite (bd med-nt9p.25). local-smoke (bd med-nt9p.32.6) is the
 // passkey-free full-app run; local-visual (one shot per scene) and the other local-* run on their own
 // (local-to-cloud, local-to-cloud-seamless and move-ops claim the invite too: dispatch them alone).
-// meds-focus and core-local are invite-free before smoke (each starts with pm clear); offline-account and eu-register claim one invite, dispatch-only/no retry.
+// meds-focus and core-local are invite-free before smoke (each starts with pm clear); eu-register claims one invite, dispatch-only/no retry.
 // file-backup and local-lock follow core-local without an invite/retry; local-lock verifies PIN cleanup before smoke.
+// offline-account (no retry) claims its own invite in all, QA_CLAIM_URL_OFFLINE_ACCOUNT (bd med-nt9p.72); it restores the radios.
 // reminders-offline (bd med-nt9p.55) follows smoke and reopens its account (alone, it claims the invite).
 // It must stay LAST: its final step reboots the emulator, which ends the UiAutomator driver (bd med-nt9p.57).
-const SCENARIOS = ['firstrun', 'native-dark', 'native-lock','native-fontscale', 'back-exit', 'back-stack', 'claim-page', 'not-found', 'external-link', 'authn-probe', 'invite-link', 'local-smoke', 'meds-focus', 'core-local', 'file-backup', 'local-lock', 'smoke', 'reminders-offline'];
+const SCENARIOS = ['firstrun', 'native-dark', 'native-lock','native-fontscale', 'back-exit', 'back-stack', 'claim-page', 'not-found', 'external-link', 'authn-probe', 'invite-link', 'local-smoke', 'meds-focus', 'core-local', 'file-backup', 'local-lock', 'offline-account', 'smoke', 'reminders-offline'];
 const LOCAL_ORIGIN = 'https://appassets.androidplatform.net';
 const [want = 'all', out = 'out'] = process.argv.slice(2);
 const pkg = process.env.QA_PKG || 'com.example.medtracker';
@@ -322,6 +323,8 @@ try {
   log('settling'); await ctx.sleep(45_000);
   for (const name of names) {
     ctx.scenario = name;
+    // A scenario's own invite when the workflow minted one (QA_CLAIM_URL_<NAME>), else the run's.
+    ctx.claimUrl = process.env[`QA_CLAIM_URL_${name.toUpperCase().replace(/-/g, '_')}`] || process.env.QA_CLAIM_URL;
     // A scenario that consumes the run's one invite exports retry = false (a retry would hit "already claimed").
     const { default: run, retry = true } = await import(`./scenarios/${name}.mjs`);
     const attempts = retry ? 2 : 1;

@@ -813,7 +813,7 @@ stays the acceptance device.
 
 ```bash
 gh workflow run android-qa.yml --ref <branch> -f scenario=all            # or firstrun, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, external-link, authn-probe, local-smoke, smoke, reminders-offline, local-visual, local-app, local-backup, local-spike, local-to-cloud, local-to-cloud-seamless, move-ops
-# Also: core-local and meds-focus (testscenarios meds-focus-whole-slot) (in all); offline-account, degraded-boot, update-banner, update-resume, eu-register, notifications-no-ask (standalone, one invite, no retry).
+# Also: core-local, meds-focus (testscenarios meds-focus-whole-slot) and offline-account (in all; offline-account claims its own invite, no retry); degraded-boot, update-banner, update-resume, eu-register, notifications-no-ask (standalone, one invite, no retry).
 # B3: file-backup and local-lock (invite-free, in all); file-backup-age is standalone and adds encrypted export/restore. health-connect stays standalone.
 # food-photo is standalone: it clears the app and checks the Food Photo and Gallery paths.
 gh workflow run android-qa.yml --ref <branch> -f scenario=firstrun -f font_scale=1.3 -f dark=true -f landscape=true
@@ -871,7 +871,9 @@ writable kinds are unchanged. The integrated .15 Copy/quota/poison/partial-grant
 this owning suite. These explicit-rescan assertions make no native foreground-delivery claim
 about the separate non-gating med-jyxy gap.
 
-`offline-account` is dispatch-only and does not retry: it claims the run's single invite. It imports
+`offline-account` runs in `all` just before `smoke` and does not retry: in `all` the workflow mints
+it its own invite (`QA_CLAIM_URL_OFFLINE_ACCOUNT`, bd med-nt9p.72; `run.mjs` hands a scenario its
+`QA_CLAIM_URL_<NAME>` when set, else the run's invite), dispatched alone it claims the run's. It imports
 the populated golden vault, requires its snapshot upload to be acknowledged, warms every named
 section and the real service worker, then enables airplane mode, disables wifi/data and force-stops the app.
 A plain account relaunch must render the saved rows (including Food DB, workout plans/equipment,

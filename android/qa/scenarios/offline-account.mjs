@@ -2,7 +2,7 @@
 // initial-navigation/SW traffic that attaching CDP afterwards cannot observe (Archie17180).
 import { readFileSync } from 'node:fs';
 import { claimAccount, waitForVault } from './smoke.mjs';
-export const retry = false; // one invite; never in all
+export const retry = false; // one invite (its own in all, run.mjs)
 
 export default async function offlineAccount(ctx) {
   const r = (ctx.results.offlineAccount = { sections: {}, failedAttempts: [] });
@@ -85,6 +85,7 @@ export default async function offlineAccount(ctx) {
     for (const [name, tab, button, selector, expected] of views) {
       await ctx.step(`${phase}: ${name} renders saved rows without network wait`, async () => {
         const t0 = Date.now();
+        let nextUp;
         await go(tab);
         if (button) await page.locator(button).click();
         await page.locator(selector).filter({ hasText: expected }).waitFor({ timeout: 15_000 });
@@ -92,10 +93,17 @@ export default async function offlineAccount(ctx) {
           for (const [tile, value] of [['bp', /135[\s\S]*85/], ['weight', /82[.,]1/], ['fuel', /130/], ['sleep', /7h 30m/], ['steps', /10,200/]]) {
             await page.locator(`[data-section="${tile}"]`).filter({ hasText: value }).waitFor({ timeout: 15_000 });
           }
+          // bd med-nt9p.73: the seed schedules Lisinopril, so Next up shows a dose row or "Nothing due in
+          // the next 2 hours" depending on the real clock, never the empty "Nothing scheduled".
+          const section = page.locator('[data-section="next-up"]');
+          await section.filter({ hasNotText: 'Nothing scheduled' }).waitFor({ timeout: 15_000 }).catch(async () => {
+            throw new Error(`Next up missing or empty: ${await section.first().innerText({ timeout: 1000 }).catch(() => 'no [data-section="next-up"]')}`);
+          });
+          nextUp = await section.innerText();
         }
         const text = await page.locator(selector).innerText();
         if (/Failed to load|No sleep data yet|No food logged today|No notes yet/.test(text)) throw new Error(`${name} rendered empty/error: ${text}`);
-        r.sections[phase][name] = { ms: Date.now() - t0, text: text.slice(0, 5000) };
+        r.sections[phase][name] = { ms: Date.now() - t0, text: text.slice(0, 5000), nextUp };
         // Under the sync engine's 10s timedFetch deadline (sync.js SYNC_FETCH_TIMEOUT_MS).
         // This bounds cached rendering on this emulator; it is not a physical-phone latency claim.
         if (phase === 'offline' && r.sections[phase][name].ms >= 5000) throw new Error(`${name} waited ${r.sections[phase][name].ms}ms for cached rows`);
