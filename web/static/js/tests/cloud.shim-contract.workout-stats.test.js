@@ -473,6 +473,98 @@ describe('cloud shim contract — workout stats + mi-band', () => {
         });
     });
 
+    // med-u7er.1 — GET /api/workout/records: per lift, the working set with the
+    // best est. 1RM (Epley from workout-analysis.js), its session day, and
+    // whether that log is also a weight PR (weightPRFold, the Timeline chip's
+    // rule). Range-free; one row per resolved lift. The records port is the
+    // harness's in-memory one (mirrors the vault records port: put/list by
+    // record type), so this drives the real shim route and domain fold.
+    describe('lift records (med-u7er.1)', () => {
+        // One completed ad-hoc session holding one per-set log saved under
+        // `name`, backdated `daysAgo`. Returns the session's local day — the
+        // same value getStats puts in prs[].date.
+        async function logOn(env, name, sets, daysAgo) {
+            const { window } = env;
+            const session = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;
+            await window.apiCall('/api/workout/sessions/logs/create', 'POST', {
+                session_id: session.id, exercise_id: 999, exercise_name: name,
+                source: 'library', status: 'completed', sets,
+            });
+            await window.apiCall(`/api/workout/sessions/status?id=${session.id}`, 'PUT', { status: 'completed' });
+            const backdated = new Date(Date.now() - daysAgo * 86400000).toISOString();
+            for (const rec of await env.records.list('workoutsession')) {
+                if (rec.id === session.id) await env.records.put('workoutsession', { ...rec, scheduled_date: backdated });
+            }
+            return backdated.slice(0, 10);
+        }
+        const records = (env) => env.window.apiCallDirect('/api/workout/records');
+
+        it('one row per lift across aliases, the best est. 1RM set dated by its first day, newest first', async () => {
+            env = loadCloudShimFrontendEnv({ wrapApiCallDirect: true });
+            await env.window.apiCallDirect('/api/workout/exercise-library/create', 'POST', { name: 'Barbell Bench Press', aliases: ['Bench Press'] });
+            await logOn(env, 'Bench Press', [{ weight_kg: 50, reps: 5 }], 3);
+            const day2 = await logOn(env, 'Barbell Bench Press', [
+                { weight_kg: 80, reps: 1, set_type: 'warmup' },
+                { weight_kg: 60, reps: 5 },
+            ], 2);
+            await logOn(env, 'bench press', [{ weight_kg: 60, reps: 5 }], 1);
+            await logOn(env, 'Curl', [{ weight_kg: 35, reps: 4 }], 3);
+            const curlDay = await logOn(env, 'Curl', [{ weight_kg: 35, reps: 6 }], 1);
+
+            expect(await records(env)).toEqual({
+                records: [
+                    // 35 kg was not a new heaviest weight on day 3: no weight PR.
+                    { exercise_name: 'Curl', weight_kg: 35, reps: 6, date: curlDay, est_1rm: 42, low_confidence: false, weight_pr: false },
+                    // The 80 kg warm-up is not a candidate; the day-3 tie loses to day 2.
+                    { exercise_name: 'Barbell Bench Press', weight_kg: 60, reps: 5, date: day2, est_1rm: 70, low_confidence: false, weight_pr: true },
+                ],
+            });
+        });
+
+        it('skips bodyweight and unconfirmed weight-sanity sets, flags a high-rep record low-confidence, orders a day by est. 1RM', async () => {
+            env = loadCloudShimFrontendEnv({ wrapApiCallDirect: true });
+            await logOn(env, 'Push-up', [{ weight_kg: 0, reps: 20 }], 1);
+            const rowDay = await logOn(env, 'Row', [{ weight_kg: 40, reps: 5 }], 9);
+            await logOn(env, 'Row', [{ weight_kg: 40, reps: 5 }], 8);
+            await logOn(env, 'Row', [{ weight_kg: 40, reps: 5 }], 7);
+            // 255 kg after three 40 kg logs, never repeated or confirmed: a typo.
+            await logOn(env, 'Row', [{ weight_kg: 255, reps: 5 }], 1);
+            const day = await logOn(env, 'Leg Press', [{ weight_kg: 100, reps: 20 }], 1);
+            await logOn(env, 'Calf Raise', [{ weight_kg: 60, reps: 10 }], 1);
+
+            expect((await records(env)).records).toEqual([
+                { exercise_name: 'Leg Press', weight_kg: 100, reps: 20, date: day, est_1rm: 166.67, low_confidence: true, weight_pr: true },
+                { exercise_name: 'Calf Raise', weight_kg: 60, reps: 10, date: day, est_1rm: 80, low_confidence: false, weight_pr: true },
+                { exercise_name: 'Row', weight_kg: 40, reps: 5, date: rowDay, est_1rm: 46.67, low_confidence: false, weight_pr: true },
+            ]);
+        });
+
+        it('a flat-scalar log counts as a set only when sets_completed > 0', async () => {
+            env = loadCloudShimFrontendEnv({ wrapApiCallDirect: true });
+            const day = await logOn(env, 'Dip', [{ weight_kg: 1, reps: 1 }], 2);
+            await logOn(env, 'Dip', [{ weight_kg: 1, reps: 1 }], 1);
+            // Rewrite both logs to the flat shape older clients stored (no
+            // `sets` array): a real 3x5 @ 20 kg, then a completed 0-set log
+            // (notes-only / legacy) that still carries a heavier weight.
+            const logs = (await env.records.list('exerciselog')).sort((a, b) => a.id - b.id);
+            const flat = (rec, sets_completed, weight_kg) => {
+                const { sets: _drop, ...rest } = rec;
+                return env.records.put('exerciselog', { ...rest, sets_completed, reps_completed: 5, weight_kg });
+            };
+            await flat(logs[0], 3, 20);
+            await flat(logs[1], 0, 100);
+
+            expect((await records(env)).records).toEqual([
+                { exercise_name: 'Dip', weight_kg: 20, reps: 5, date: day, est_1rm: 23.33, low_confidence: false, weight_pr: true },
+            ]);
+        });
+
+        it('answers { records: [] } with no completed logs', async () => {
+            env = loadCloudShimFrontendEnv({ wrapApiCallDirect: true });
+            expect(await records(env)).toEqual({ records: [] });
+        });
+    });
+
     // med-904.3 — hard_set_band: the user's OWN trailing baseline, in rolling
     // 7-day windows rather than ISO weeks (a calendar week is partial until
     // Sunday and would read "below" every Monday).
