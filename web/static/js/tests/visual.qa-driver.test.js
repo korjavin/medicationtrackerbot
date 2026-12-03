@@ -265,8 +265,9 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
             if (run === 0) {
                 // Another real scene changes the persisted subtab between runs.
                 expect(await load('workouts-plans')).toMatchObject({ ok: true });
+                // The Exercises button opens Plans + the Exercises page (med-u7er.2).
                 window.document.querySelector('.workout-tab[data-tab="exercises"]').click();
-                expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('exercises');
+                expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('groups');
             }
         }
     }, 30000);

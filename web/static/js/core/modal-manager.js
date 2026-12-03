@@ -174,6 +174,10 @@ const ModalManager = {
 
     workoutShareImport: {
         open() {
+            // Last in the body: it opens over the Equipment page (Import gym,
+            // med-u7er.2), and WGPages paint by DOM order.
+            const modal = document.getElementById('workout-share-import-modal');
+            if (modal) document.body.appendChild(modal);
             ModalManager.open('workout-share-import-modal');
         },
         close() {
@@ -183,6 +187,9 @@ const ModalManager = {
 
     exerciseLibrary: {
         open() {
+            // Last in the body: it opens over the Exercises page (med-u7er.2).
+            const modal = document.getElementById('exercise-library-modal');
+            if (modal) document.body.appendChild(modal);
             ModalManager.open('exercise-library-modal');
         },
         close() {

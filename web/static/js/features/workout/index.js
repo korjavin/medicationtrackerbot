@@ -3,7 +3,8 @@
 // ====================================
 //
 // Thin orchestrator for the Workouts section. Owns:
-//   - sub-tab routing (history / groups / exercises / stats / equipment)
+//   - sub-tab routing (history / groups / stats; exercises / equipment open
+//     their Library page over Plans)
 //   - workout-cache invalidation helper
 //   - top-level controls binding (modal buttons, day-selectors)
 //
@@ -33,18 +34,22 @@ async function invalidateWorkoutCache() {
 // TAB SWITCHING
 // ====================================
 
-// Sub-tab state (Phase 7, Task 2; med-niix.3 adds `equipment`). Mirrors the
-// `mt-meds-subtab` / `mt-food-subtab` pattern — one of five values
-// (`history`, `groups`, `exercises`, `stats`, `equipment`), persisted to
+// Sub-tab state (Phase 7, Task 2). Mirrors the `mt-meds-subtab` /
+// `mt-food-subtab` pattern — one of `history`, `groups`, `stats`, persisted to
 // localStorage so the user's choice survives reload. Default is `history`.
+// Exercises and Equipment are pages pushed over Plans (med-u7er.2, kit TA3):
+// a stored value from before reads as Plans and is never written again, and
+// switchWorkoutTab('exercises'|'equipment') opens Plans, then that page.
 const WORKOUTS_SUBTAB_STORAGE_KEY = 'mt-workouts-subtab';
-const WORKOUTS_SUBTAB_OPTIONS = ['history', 'groups', 'exercises', 'stats', 'equipment'];
+const WORKOUTS_SUBTAB_OPTIONS = ['history', 'groups', 'stats'];
+const WORKOUTS_SUBTAB_LEGACY = { exercises: 'groups', equipment: 'groups' };
 const WORKOUTS_SUBTAB_DEFAULT = 'history';
 
 function getActiveWorkoutsSubTab() {
     try {
         const raw = window.localStorage.getItem(WORKOUTS_SUBTAB_STORAGE_KEY);
-        if (WORKOUTS_SUBTAB_OPTIONS.indexOf(raw) !== -1) return raw;
+        const tab = WORKOUTS_SUBTAB_LEGACY[raw] || raw;
+        if (WORKOUTS_SUBTAB_OPTIONS.indexOf(tab) !== -1) return tab;
     } catch (_) { /* ignore */ }
     return WORKOUTS_SUBTAB_DEFAULT;
 }
@@ -65,6 +70,10 @@ if (document.readyState === 'loading') {
 }
 
 function switchWorkoutTab(tab) {
+    // The strip's Exercises / Equipment buttons (until TA1) and share.js's gym
+    // import come through here: Plans pressed, the page on top.
+    const page = WORKOUTS_SUBTAB_LEGACY[tab] ? tab : null;
+    if (page) tab = WORKOUTS_SUBTAB_LEGACY[page];
     const activated = window.TabController.activateTabGroup(tab, {
         buttonSelector: '.workout-tab',
         contentSelector: '.workout-tab-content',
@@ -73,13 +82,21 @@ function switchWorkoutTab(tab) {
     if (!activated) return;
 
     if (typeof setActiveWorkoutsSubTab === 'function') setActiveWorkoutsSubTab(tab);
+    closeWorkoutLibraryPages(page);
 
     if (tab === 'groups') { loadWorkoutGroups(); }
     // A visit opens the Timeline short again (three weeks).
     else if (tab === 'history') { loadNextWorkout(); loadWorkoutHistoryTab({ resetWeeks: true }); }
-    else if (tab === 'exercises') { loadExerciseLibrary(); }
     else if (tab === 'stats') { loadWorkoutStatsTab(); }
-    else if (tab === 'equipment') { loadWorkoutEquipment(); }
+    if (page) openWorkoutLibraryPage(page);
+}
+
+// A Library page belongs to Train: leaving the section closes it, so it
+// never covers another section (e.g. a reminder deeplink to Today).
+if (window.AppKernel && typeof window.AppKernel.register === 'function') {
+    window.AppKernel.register('workoutLibraryPages', {
+        onTabSwitch(tab) { if (tab !== 'workouts') closeWorkoutLibraryPages(); },
+    });
 }
 
 window.TabController.bindTabGroup({
