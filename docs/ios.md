@@ -451,13 +451,14 @@ server or to its AI/voice providers, so the types they carry are declared.
   | Health & Fitness → Health | `vault` (incl. Apple Health imports), `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `mcp-hosted`, `telegram-relay`, `rxnav`, `local-voice` |
   | Health & Fitness → Fitness | `vault`, `nxk-import`, the same AI/voice/MCP rows |
   | Identifiers → User ID | `account-existence` (account subdomain), `telegram-relay` (chat id) |
+  | Contact Info → Email Address | `invite-request` (the in-app Request an invite form; the optional note is free text, covered by Other User Content) |
   | User Content → Photos or Videos | `trial-ai` (meal photos) |
   | User Content → Audio Data | `trial-voice`, `local-voice`, `feedback` (voice notes) |
   | User Content → Customer Support | `feedback`, `feedback-telegram` |
-  | User Content → Other User Content | `trial-ai` (meal text), `trial-chat`, `food-operator` (search terms) |
+  | User Content → Other User Content | `trial-ai` (meal text), `trial-chat`, `food-operator` (search terms), `invite-request` (the optional note) |
 
-- **Not declared:** contact info (no email, name or phone is ever asked),
-  location, contacts, browsing history, purchases, diagnostics. Sync IPs and
+- **Not declared:** contact info other than the invite-request email (no name or phone
+  is ever asked), location, contacts, browsing history, purchases, diagnostics. Sync IPs and
   timings (`sync-metadata`) are server operations metadata, not used for any
   of Apple's purposes. `health-write-back` hands BP and weight to HealthKit on
   the phone, not to us: nothing is collected.
@@ -636,7 +637,9 @@ Owner only:
 - [ ] Actions → iOS → Run workflow on `master`; the build reaches TestFlight;
       install it and run the device checks in this file (shell, notifications,
       Health).
-- [ ] App Privacy filled in as above; privacy policy and support URLs set.
+- [ ] App Privacy filled in as above, including Contact Info → Email Address
+      (`invite-request`, linked, App Functionality) in the console; privacy
+      policy and support URLs set.
 - [ ] Screenshots (6.9" iPhone at least) from a TestFlight install on your
       own account; description ends with the medical disclaimer.
 - [ ] Reviewer links minted and checked per *Reviewer access* (sacrificial
