@@ -737,6 +737,10 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       + '    at async Promise.all (index 0)';
     console.error('[cloud-boot] post-unlock boot failed', { specifier: '/js/apishim.js', message: boom.message, stack: boom.stack }, boom);
     console.warn(`[cloud shim] unmapped route (C2 discovery): POST /api/medications/${RECORD}/notes?q=my%20secret%20note`);
+    // A word in the resource position and a non-method before the path
+    // (Argus 57059): the route keeps only its shape.
+    console.warn('[cloud shim] unmapped route (C2 discovery): GET /api/aspirin');
+    console.warn('[cloud shim] unmapped route (C2 discovery): Ibuprofen /api/x');
     console.error('[cloud shim] ledger cut write failed', { body: '{"name":"Aspirin"}', recordId: RECORD }, 'typed: my secret note');
     // Firefox/Safari frame shape, no message header.
     const ff = new Error('Weight 80 kg');
@@ -749,12 +753,14 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     const got = lines().slice(before).map((l) => l.replace(/^\S+ /, ''));
     expect(got).toEqual([
       '[cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js:604:13)',
-      '[cloud shim] unmapped route (C2 discovery): POST /api/medications/:id/:id',
+      '[cloud shim] unmapped route (C2 discovery): POST /api/:id/:id/:id',
+      '[cloud shim] unmapped route (C2 discovery): GET /api/:id',
+      '[cloud shim] unmapped route (C2 discovery): :x /api/:id',
       '[cloud shim] ledger cut write failed',
       '[cloud-boot] background sync failed (Error at /js/sync.js:12:5)',
     ]);
     const all = JSON.stringify(lines());
-    for (const leak of [RECORD, 'Aspirin', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142']) {
+    for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142']) {
       expect(all).not.toContain(leak);
     }
     // Every line is still written to the real console, unchanged.
