@@ -134,8 +134,12 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
         const container = document.getElementById('workout-stats-display');
         // The tiles + Top Exercises are computed by the domain per range, so a
         // pill tap has to re-fetch — repainting the chart alone was the bug.
+        // Stats only: Records is range-free (med-u7er.3), so the whole-tab
+        // loader must not run.
         let reloads = 0;
-        window.loadWorkoutStatsTab = () => { reloads++; return Promise.resolve(); };
+        let tabReloads = 0;
+        window.loadWorkoutStatsBody = () => { reloads++; return Promise.resolve(); };
+        window.loadWorkoutStatsTab = () => { tabReloads++; return Promise.resolve(); };
         window._renderWorkoutStats(container, populatedStats({ weeks: 12 }));
 
         const buttons = container.querySelectorAll('.wg-workouts-stats__range .wg-seg__opt');
@@ -156,6 +160,7 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
         expect(Number(grid.dataset.weeks)).toBeLessThanOrEqual(2);
 
         expect(reloads).toBe(1);
+        expect(tabReloads).toBe(0);
     });
 
     it('fetches the persisted range so the tiles cover the selected window', async () => {
@@ -163,13 +168,14 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
         const urls = [];
         window.apiCallDirect = async (url) => {
             urls.push(url);
-            return populatedStats();
+            return url === '/api/workout/records' ? { records: [] } : populatedStats();
         };
         window.localStorage.setItem('mt-workouts-stats-range', '90d');
 
         await window.loadWorkoutStatsTab();
 
-        expect(urls).toEqual(['/api/workout/stats?range=90d']);
+        // Records is the second, range-free read (med-u7er.3).
+        expect(urls.sort()).toEqual(['/api/workout/records', '/api/workout/stats?range=90d']);
     });
 
     // med-zte — the sessions-per-week line is gone from Consistency. A
@@ -577,10 +583,12 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
             expect(strip.classList.contains('wg-seg')).toBe(true);
             expect(pills(container).map((b) => b.dataset.view)).toEqual(['consistency', 'load', 'balance']);
 
-            // The view strip precedes the range strip in the DOM.
+            // The view strip precedes the range strip in the DOM, both under
+            // the TA2 "Trends" head (med-u7er.3).
             const root = container.querySelector('.wg-workouts-stats');
-            expect(root.children[0].classList.contains('wg-workouts-stats__view')).toBe(true);
-            expect(root.children[1].classList.contains('wg-workouts-stats__range')).toBe(true);
+            expect(root.children[0].textContent).toBe('Trends');
+            expect(root.children[1].classList.contains('wg-workouts-stats__view')).toBe(true);
+            expect(root.children[2].classList.contains('wg-workouts-stats__range')).toBe(true);
 
             const active = pills(container).find((b) => b.getAttribute('aria-pressed') === 'true');
             expect(active.dataset.view).toBe('consistency');
@@ -658,13 +666,12 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
             expect(rows[0].textContent).toContain('Barbell Squat');
         });
 
-        // med-djsa.2 — the names behind the "PRs" tile. The tile alone is a bare
-        // number; which lift you beat is the point.
-        it('the load view lists the named records and opens the detail view on tap', () => {
+        // med-u7er.3 (TA2): the Records block above the views replaced the
+        // Load view's "Records · this range" list (its cases moved to the
+        // "Records (TA2)" suite below). The PRs tile stays.
+        it('the load view no longer lists "Records · this range"; the PRs tile keeps the count', () => {
             const { document, window } = env;
             const container = document.getElementById('workout-stats-display');
-            const opened = [];
-            window.WorkoutExerciseDetail = { open: (name) => opened.push(name) };
             window._renderWorkoutStats(container, {
                 ...loadStats(),
                 prs: [
@@ -676,37 +683,13 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
 
             const labels = Array.from(container.querySelectorAll('.wg-workouts-stats__section-label'))
                 .map((l) => l.textContent);
-            expect(labels).toContain('Records · this range');
-
-            const lists = Array.from(container.querySelectorAll('.wg-workouts-stats__top-exercises'));
-            const rows = Array.from(lists[0].querySelectorAll('.wg-workouts-stats__top-row'));
-            expect(rows).toHaveLength(2);
-            // Locale-sensitive: mirror the production toLocaleDateString call
-            // shape rather than hardcoding "Sep 2" (same convention as
-            // bp.history / weight.history).
-            const day = (iso) => new Date(`${iso}T00:00:00`)
-                .toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
-            expect(rows[0].textContent).toContain('Barbell Squat');
-            expect(rows[0].textContent).toContain(`140 kg · was 135 · ${day('2026-09-02')}`);
-            // A first-ever weighted lift has no old record to name.
-            expect(rows[1].textContent).toContain(`100 kg · first · ${day('2026-08-30')}`);
-
-            rows[0].click();
-            expect(opened).toEqual(['Barbell Squat']);
-        });
-
-        it('the load view omits the records section entirely when there are none', () => {
-            const { document, window } = env;
-            const container = document.getElementById('workout-stats-display');
-            window._renderWorkoutStats(container, { ...loadStats(), prs: null });
-            clickView(container, 'load');
-
-            const labels = Array.from(container.querySelectorAll('.wg-workouts-stats__section-label'))
-                .map((l) => l.textContent);
-            // No "no PRs yet" nag either — the section is simply absent, so the
-            // only rows left are Top Exercises'.
             expect(labels).not.toContain('Records · this range');
+            expect(container.textContent).not.toContain('was 135');
+            // Only Top Exercises' rows are left.
             expect(container.querySelectorAll('.wg-workouts-stats__top-row')).toHaveLength(2);
+            const tiles = Array.from(container.querySelectorAll('.wg-workouts-stats__tile'))
+                .map((t) => t.textContent);
+            expect(tiles).toContain('3PRs');
         });
 
         it('the load view says so when the range holds no logged sets', () => {
@@ -976,6 +959,185 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
 
             expect(container.querySelector('.wg-workouts-stats__empty').textContent)
                 .toMatch(/no exercises logged in this range/i);
+        });
+    });
+
+    // med-u7er.3 (TA2, Iris 55756): Progress opens on Records, one row per
+    // lift from GET /api/workout/records, above the range-scoped views.
+    describe('Records (TA2)', () => {
+        // Mirrors the listExerciseRecords contract (web/domain/workout.js,
+        // med-u7er.1): { records: [{ exercise_name, weight_kg, reps, est_1rm,
+        // date (local YYYY-MM-DD), low_confidence, weight_pr }] }, newest date
+        // first. The UI shows it in that order and computes nothing.
+        const LIFTS = [
+            ['Bench press', 60, 5, 70, '2026-11-19', true],
+            ['Overhead press', 35, 6, 42, '2026-11-19', false],
+            ['Romanian deadlift', 80, 8, 101.33, '2026-11-15', false],
+            ['Barbell row', 60, 8, 76, '2026-11-12', true],
+            ['Lat pulldown', 55, 10, 73.33, '2026-11-12', false],
+            ['Back squat', 100, 5, 116.67, '2026-11-08', false],
+            ['Leg press', 160, 10, 213.33, '2026-11-01', false],
+        ];
+        function recordsPayload(n = LIFTS.length) {
+            return {
+                records: LIFTS.slice(0, n).map(([exercise_name, weight_kg, reps, est_1rm, date, weight_pr]) => ({
+                    exercise_name, weight_kg, reps, est_1rm, date, low_confidence: false, weight_pr,
+                })),
+            };
+        }
+
+        function statsPayload() {
+            return { ...populatedStats(), totals: { volume_kg: 5700, hard_sets: 15, reps: 120, pr_count: 2 } };
+        }
+
+        // Fakes apiCallDirect's two Progress reads; counts each URL.
+        function fakeReads(window, { records = recordsPayload(), stats = statsPayload() } = {}) {
+            const calls = [];
+            window.apiCallDirect = async (url) => {
+                calls.push(url);
+                if (url === '/api/workout/records') return records;
+                if (String(url).startsWith('/api/workout/stats')) return stats;
+                throw new Error(`unexpected read ${url}`);
+            };
+            return calls;
+        }
+
+        // Pages WGPage.push made (index.html has static .wg-page modals too).
+        const PUSHED = '.wg-page[id^="wg-page-"]';
+
+        function recordRows(document) {
+            return Array.from(document.querySelectorAll('#workout-stats-display .wg-workouts-records .wg-workouts-records__row'));
+        }
+
+        it('opens on Records: the 5 newest lifts in payload order, then "All records · 7 lifts"', async () => {
+            const { document, window } = env;
+            fakeReads(window);
+            await window.loadWorkoutStatsTab();
+
+            const display = document.getElementById('workout-stats-display');
+            // Records is the first block, the views come under it.
+            expect(display.firstElementChild.classList.contains('wg-workouts-records')).toBe(true);
+            expect(display.firstElementChild.querySelector('.wg-eyebrow').textContent).toBe('Records');
+            expect(display.querySelector('.wg-workouts-records + .wg-workouts-stats-body .wg-workouts-stats')).not.toBeNull();
+
+            const rows = recordRows(document);
+            expect(rows.map((r) => r.querySelector('.wg-row__title').textContent))
+                .toEqual(['Bench press', 'Overhead press', 'Romanian deadlift', 'Barbell row', 'Lat pulldown']);
+            expect(rows[0].querySelector('.wg-row__meta').textContent).toBe('60 kg × 5 · Thu 19.11PR');
+            expect(rows[0].querySelector('.wg-row__value').textContent).toBe('70 kgest. 1RM');
+            expect(rows[2].querySelector('.wg-row__meta').textContent).toBe('80 kg × 8 · Sun 15.11');
+            expect(rows[2].querySelector('.wg-row__value').textContent).toBe('101 kgest. 1RM');
+            // The PR chip only on weight_pr rows.
+            expect(rows.map((r) => !!r.querySelector('.wg-chip--ok'))).toEqual([true, false, false, true, false]);
+
+            const all = display.querySelector('[data-action="all-records"]');
+            expect(all.textContent).toContain('All records');
+            expect(all.textContent).toContain('7 lifts');
+        });
+
+        it('"All records" pushes a page with every row in the same order; Back returns to Progress', async () => {
+            const { document, window } = env;
+            fakeReads(window);
+            await window.loadWorkoutStatsTab();
+
+            document.querySelector('[data-action="all-records"]').click();
+            const page = document.querySelector(PUSHED);
+            expect(page).not.toBeNull();
+            expect(page.querySelector('.wg-pagebar__title').textContent).toBe('All records');
+            expect(page.querySelector('.wg-back').textContent).toBe('Progress');
+            expect(Array.from(page.querySelectorAll('.wg-workouts-records__row .wg-row__title')).map((t) => t.textContent))
+                .toEqual(LIFTS.map(([name]) => name));
+
+            page.querySelector('.wg-back').click();
+            expect(document.querySelector(PUSHED)).toBeNull();
+            expect(recordRows(document)).toHaveLength(5);
+        });
+
+        it('hides "All records" at 5 or fewer lifts', async () => {
+            const { document, window } = env;
+            fakeReads(window, { records: recordsPayload(5) });
+            await window.loadWorkoutStatsTab();
+
+            expect(recordRows(document)).toHaveLength(5);
+            expect(document.querySelector('[data-action="all-records"]')).toBeNull();
+        });
+
+        it('a row opens that lift\'s exercise page', async () => {
+            const { document, window } = env;
+            fakeReads(window);
+            const opened = [];
+            window.WorkoutExerciseDetail = { open: (...args) => opened.push(args) };
+            await window.loadWorkoutStatsTab();
+
+            recordRows(document)[1].click();
+            expect(opened).toEqual([['Overhead press']]);
+
+            // From All records the exercise page is pushed over the list.
+            document.querySelector('[data-action="all-records"]').click();
+            const page = document.querySelector(PUSHED);
+            page.querySelectorAll('.wg-workouts-records__row')[6].click();
+            expect(opened[1][0]).toBe('Leg press');
+            expect(opened[1][1]).toBeTruthy();
+            expect(document.querySelectorAll(PUSHED)).toHaveLength(2);
+        });
+
+        it('range and view switches keep the rows and never read records again', async () => {
+            const { document, window } = env;
+            const calls = fakeReads(window);
+            await window.loadWorkoutStatsTab();
+            const before = recordRows(document);
+
+            const display = document.getElementById('workout-stats-display');
+            display.querySelector('.wg-workouts-stats__view [data-view="load"]').click();
+            display.querySelector('.wg-workouts-stats__range [data-range="7d"]').click();
+            await vi.waitFor(() => {
+                expect(calls).toContain('/api/workout/stats?range=7d');
+            });
+            await vi.waitFor(() => {
+                expect(document.querySelector('#workout-stats-display .wg-workouts-stats__range [data-range="7d"]')
+                    .getAttribute('aria-pressed')).toBe('true');
+            });
+            display.querySelector('.wg-workouts-stats__view [data-view="balance"]').click();
+
+            expect(calls.filter((u) => u === '/api/workout/records')).toHaveLength(1);
+            const after = recordRows(document);
+            expect(after).toHaveLength(5);
+            after.forEach((row, i) => expect(row).toBe(before[i]));
+        });
+
+        it('with no records the card says how to get one, and the views render as today', async () => {
+            const { document, window } = env;
+            fakeReads(window, { records: { records: [] } });
+            await window.loadWorkoutStatsTab();
+
+            const block = document.querySelector('#workout-stats-display .wg-workouts-records');
+            expect(block.textContent).toContain('Log a weighted set to see your records.');
+            expect(recordRows(document)).toHaveLength(0);
+            expect(document.querySelector('#workout-stats-display .wg-workouts-stats__calendar-grid')).not.toBeNull();
+        });
+
+        it('records still show when the stats read has nothing to draw', async () => {
+            const { document, window } = env;
+            // getStats on a range with no sessions: zeros, empty lists.
+            fakeReads(window, { stats: { range: 'all', total_sessions: 0, daily_activity: [], top_exercises: [], totals: {} } });
+            window.localStorage.setItem('mt-workouts-stats-view', 'load');
+            await window.loadWorkoutStatsTab();
+
+            expect(recordRows(document)).toHaveLength(5);
+            expect(document.querySelector('#workout-stats-display .wg-workouts-stats__empty').textContent)
+                .toMatch(/no logged sets in this range/i);
+        });
+
+        it('a high-rep est. 1RM carries the rough-estimate caveat', async () => {
+            const { document, window } = env;
+            const payload = recordsPayload(1);
+            payload.records[0] = { ...payload.records[0], reps: 15, low_confidence: true };
+            fakeReads(window, { records: payload });
+            await window.loadWorkoutStatsTab();
+
+            const value = recordRows(document)[0].querySelector('.wg-row__value');
+            expect(value.querySelector('small').textContent).toBe('rough est. 1RM');
+            expect(value.title).toMatch(/15-rep set/);
         });
     });
 });

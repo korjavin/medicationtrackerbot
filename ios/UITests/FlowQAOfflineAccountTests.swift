@@ -34,7 +34,7 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         ("Food", ["Log"], "Greek yogurt"),
         ("Food", ["Food DB"], "Greek yogurt 2%"),
         ("Train", ["Plans"], "Push/Pull"),
-        ("Train", ["Equipment"], "Ohio bar"),
+        ("Train", ["Plans", "Equipment"], "Ohio bar"),
         ("Health", ["BP"], "135"),
         ("Health", ["Weight"], "82.1"),
         ("Health", ["Vitals", "Overview"], "7.5 h"),
@@ -60,8 +60,7 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         XCTAssertTrue(offer.waitForExistence(timeout: 60), "the invite over local records was not offered (no \"Turn on sync\")")
         shot("offline-account", "offer")
         offer.tap()
-        let create = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 60), "the claim page shows no sign-in button")
+        let create = QA.claimContinue(app)
         shot("offline-account", "claim")
         create.tap()
         XCTAssertTrue(openApp(app, timeout: 120), "the claimed account never showed the tab bar; on screen: \(texts(app))")
@@ -191,7 +190,8 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         for _ in 0..<3 {
             if tabButton.waitForExistence(timeout: 5) { tabButton.tap() }
             for sub in subs {
-                let b = QA.control(app, sub)
+                // The Library row's label is its title plus a meta line ("Equipment Iron Temple, Home gym · 14 items").
+                let b = QA.control(app, sub, prefix: sub == "Equipment")
                 if b.waitForExistence(timeout: 5) { b.tap() }
             }
             t0 = Date()
@@ -206,6 +206,11 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         }
         if phase.hasPrefix("offline") {
             XCTAssertLessThan(seconds, 5, "\(phase): \(name) took \(seconds) s to show its saved data")
+        }
+        // The Equipment page is pushed over Plans: Back (a Button; the Plans sub-tab is a Switch) so the next section's tab is reachable.
+        if subs.last == "Equipment" {
+            let back = app.webViews.buttons["Plans"]
+            if back.waitForExistence(timeout: 5) { back.tap() }
         }
         return seconds
     }

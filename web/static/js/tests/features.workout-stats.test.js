@@ -336,7 +336,9 @@ describe('features/workout/stats.js — split-file integration', () => {
     it('sits above the view strip, not inside the view body', () => {
       const container = renderStats('balance', { hard_set_band: BAND });
       const root = container.querySelector('.wg-workouts-stats');
-      expect(root.children[0].classList.contains('wg-workouts-stats__headline')).toBe(true);
+      // Under the TA2 "Trends" head (med-u7er.3), above the strips.
+      expect(root.children[0].textContent).toBe('Trends');
+      expect(root.children[1].classList.contains('wg-workouts-stats__headline')).toBe(true);
       expect(container.querySelector('.wg-workouts-stats__view-body .wg-workouts-stats__headline')).toBeNull();
     });
 

@@ -1157,11 +1157,15 @@ two rows with the page's own `reminderDeeplink` urls scheduled through
 unchanged →
 offline cold start: airplane mode + wifi/data off, force-stop, relaunch → the
 app renders from the Service Worker (`navigator.onLine` false, SW-controlled,
-no N4), network restored. Shots: `reminders-offline-*` (system screens, the
-shade, the take sheet, `stale-taken-toast`, `stale-moved-mt6`, the offline start). Not covered yet: a reminder tap
-under local mode's app lock (the lock exists in local mode only). Turning the
-lock on needs the system credential screen, which the harness could not
-drive (see the ponytail note in the scenario).
+no N4), network restored → the locked tap (bd med-nt9p.60): local mode on
+the plain home (the real clock: `?qa=today` pins the page to 23:00, so a med
+"due in 2 min" there is hours ahead), Detailed, a due med, the app killed,
+the app lock switched on through its `wgLocalLock` pref, the reminder posted,
+a throwaway PIN → the tap shows the system credential screen with no WebView
+→ the PIN → the take sheet for that dose → PIN cleared, back to the account.
+Shots: `reminders-offline-*` (system screens, the shade, the take sheets,
+`stale-taken-toast`, `stale-moved-mt6`, the offline start, `shade-locked`,
+`locked-prompt` (black: FLAG_SECURE), `locked-take-sheet`).
 
 **Agent how-to.**
 
@@ -1754,7 +1758,7 @@ account has its passkey, and cloud mode never shows or checks it.
     fingerprint/PIN; Home and back → one prompt, cancel → lock screen, no
     loop; *Unlock* opens it. App switcher shows no data. Settings → App lock
     off asks once more. A reminder tap while locked opens its section after
-    the unlock.
+    the unlock. *(Emulator-covered: android-qa `reminders-offline`.)*
 
 ### Moving to a cloud account (bd med-nt9p.32.10)
 
