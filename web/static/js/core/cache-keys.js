@@ -64,6 +64,11 @@
             tag: 'workout',
             description: 'Workout stats sub-tab payload.'
         },
+        workout_records: {
+            key: 'workout_records',
+            tag: 'workout',
+            description: 'Progress Records read (GET /api/workout/records): record set per lift, newest first; range-free.'
+        },
         exercise_library: {
             key: 'exercise_library',
             tag: 'exercise_library',

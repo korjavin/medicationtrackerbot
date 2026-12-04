@@ -5297,6 +5297,11 @@ body:has(.wg-callbar--dock) .wg-toasts {
     gap: var(--space-md);
 }
 
+/* Progress Records block (TA2, med-u7er.3) above the views. */
+.wg-workouts-records:not(:empty) {
+    margin-bottom: var(--space-lg);
+}
+
 .wg-workouts-stats__chart-panel {
     padding: var(--wg-card-pad);
     background: var(--wg-bg-card);

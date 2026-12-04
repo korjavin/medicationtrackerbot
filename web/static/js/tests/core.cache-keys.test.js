@@ -59,6 +59,7 @@ describe('core/cache-keys.js — static-key registry', () => {
             'workout_history',
             'workout_groups',
             'workout_stats',
+            'workout_records',
             'exercise_library',
             'food_products_cache',
             'food_targets',
