@@ -181,7 +181,7 @@ export const PRIVACY_MANIFEST = [
     data: 'A push token for this phone (a stable per-install identifier issued by Apple or Google), stored next to your account; the fact that the operator pushed a content-free wake to it at a given time. On Android, asking for the token also registers a Firebase installation id with Google; it stays between the phone and Google, the operator never receives it',
     destination: 'The operator\'s relay, then Apple (APNs) or Google (FCM); on Android the phone also sends the Firebase installation id straight to Google',
     operatorVisibility: 'metadata',
-    retention: 'Token: until you choose "Use this phone without an account" or "Switch account" on that phone, delete the account, or Apple or Google report the token dead; an account keeps only its 10 most recently used tokens. Firebase installation id: under Google\'s current rules, kept by Google until the app is removed or unused for about 9 months, then deleted by Google within 180 days; leaving the account does not delete it',
+    retention: 'Token: until you choose "Use this phone without an account" or "Switch account" on that phone while it is online (offline, the token stays until one of the next cases), delete the account, or Apple or Google report the token dead; an account keeps only its 10 most recently used tokens. Firebase installation id: under Google\'s current rules, kept by Google until the app is removed or unused for about 9 months, then deleted by Google within 180 days; leaving the account does not delete it',
     activation: 'opt-in',
     activationNote: 'when you allow notifications in the iPhone or Android app with an account; the iPhone app does not register yet',
     byo: 'n/a',

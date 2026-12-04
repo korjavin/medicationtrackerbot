@@ -57,6 +57,17 @@ func (r *Repo) DeleteNativePushToken(ctx context.Context, accountID, platform, t
 	return err
 }
 
+// SweepDisabledNativePushTokens deletes rows still marked disabled: before
+// bd med-lbjc a dead token was disabled instead of deleted, and nothing sets
+// the flag any more. A runtime DELETE, not a migration (CLAUDE.md rule 2).
+func (r *Repo) SweepDisabledNativePushTokens(ctx context.Context) (int64, error) {
+	res, err := r.db.ExecContext(ctx, `DELETE FROM native_push_tokens WHERE disabled = 1`)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // ListNativePushTokens returns accountID's enabled native push tokens — the
 // fan-out set for the native senders.
 func (r *Repo) ListNativePushTokens(ctx context.Context, accountID string) ([]NativePushToken, error) {

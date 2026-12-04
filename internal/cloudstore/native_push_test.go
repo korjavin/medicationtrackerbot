@@ -65,6 +65,20 @@ func TestNativePushTokens(t *testing.T) {
 		}
 	}
 
+	// The retention sweep deletes a legacy disabled row and leaves enabled ones.
+	if _, err := r.db.ExecContext(ctx, `UPDATE native_push_tokens SET disabled = 1 WHERE token = 'tok2'`); err != nil {
+		t.Fatalf("disable legacy row: %v", err)
+	}
+	if n, err := r.SweepDisabledNativePushTokens(ctx); err != nil || n != 1 {
+		t.Fatalf("sweep = %d, %v; want 1 row", n, err)
+	}
+	if rows("tok2") != 0 || rows("tok1") != 1 {
+		t.Fatalf("after sweep tok2 rows = %d (want 0), tok1 rows = %d (want 1)", rows("tok2"), rows("tok1"))
+	}
+	if err := r.UpsertNativePushToken(ctx, "acct-a", NativePushAndroid, "tok2", t1); err != nil {
+		t.Fatalf("re-register tok2: %v", err)
+	}
+
 	// bd med-lbjc: a token the platform reports dead is deleted (the relay's
 	// gone branch calls DeleteNativePushToken), leaving no row; the same
 	// token registered again inserts a fresh row and is listed.
