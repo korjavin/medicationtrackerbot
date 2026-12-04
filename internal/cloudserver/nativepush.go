@@ -64,7 +64,7 @@ func nativeWakeTitleFor(kind string) string {
 
 // NativePushSender delivers one content-free wake to one device token.
 // gone=true means the provider reported the token dead (APNs 410 /
-// BadDeviceToken, FCM UNREGISTERED); the relay then disables it. Errors never
+// BadDeviceToken, FCM UNREGISTERED); the relay then deletes it. Errors never
 // carry the token.
 type NativePushSender interface {
 	Send(ctx context.Context, token, kind string) (gone bool, err error)
@@ -301,7 +301,7 @@ func (s *FCMSender) Send(ctx context.Context, token, kind string) (bool, error) 
 		}
 	}
 	// A bare 404 (wrong FCM_PROJECT_ID, say) is a config error, not a dead
-	// token: only the explicit UNREGISTERED code above disables one.
+	// token: only the explicit UNREGISTERED code above deletes one.
 	if status == http.StatusUnauthorized {
 		s.mu.Lock()
 		s.access = "" // re-mint on the next send

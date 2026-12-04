@@ -85,12 +85,3 @@ func (r *Repo) ListNativePushTokens(ctx context.Context, accountID string) ([]Na
 	}
 	return out, rows.Err()
 }
-
-// DisableNativePushToken marks a token inactive (the sender's reaction to an
-// APNs/FCM invalid-token reply) without deleting it, so a re-registration of
-// the same token upserts cleanly.
-func (r *Repo) DisableNativePushToken(ctx context.Context, platform, token string) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE native_push_tokens SET disabled = 1 WHERE platform = ? AND token = ?`, platform, token)
-	return err
-}

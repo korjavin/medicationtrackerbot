@@ -8,7 +8,8 @@ import (
 )
 
 // bd med-erq1.1: the native push token registry — upsert, re-register under
-// another account moves the row, disable/re-enable, scoped delete.
+// another account moves the row, legacy disabled row re-enables, delete of a
+// dead token then re-register, scoped delete.
 func TestNativePushTokens(t *testing.T) {
 	r := setupRepo(t)
 	ctx := context.Background()
@@ -37,13 +38,22 @@ func TestNativePushTokens(t *testing.T) {
 		t.Fatal("upsert with platform webos succeeded, want CHECK failure")
 	}
 
-	// Disable hides the token; a re-register re-enables it and bumps last_seen
-	// but keeps created_at.
-	if err := r.DisableNativePushToken(ctx, NativePushIOS, "tok1"); err != nil {
-		t.Fatalf("disable: %v", err)
+	rows := func(token string) int {
+		t.Helper()
+		var n int
+		if err := r.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM native_push_tokens WHERE token = ?`, token).Scan(&n); err != nil {
+			t.Fatalf("count rows: %v", err)
+		}
+		return n
+	}
+
+	// A row disabled before bd med-lbjc (no migration rewrote it) is hidden,
+	// and a re-register re-enables it, bumping last_seen but keeping created_at.
+	if _, err := r.db.ExecContext(ctx, `UPDATE native_push_tokens SET disabled = 1 WHERE token = 'tok1'`); err != nil {
+		t.Fatalf("disable legacy row: %v", err)
 	}
 	if got := tokens("acct-a"); len(got) != 1 || got[0].Token != "tok2" {
-		t.Fatalf("after disable, acct-a tokens = %+v, want only tok2", got)
+		t.Fatalf("with a disabled row, acct-a tokens = %+v, want only tok2", got)
 	}
 	t1 := t0.Add(time.Hour)
 	if err := r.UpsertNativePushToken(ctx, "acct-a", NativePushIOS, "tok1", t1); err != nil {
@@ -53,6 +63,22 @@ func TestNativePushTokens(t *testing.T) {
 		if tok.Token == "tok1" && (!tok.LastSeen.Equal(t1) || !tok.CreatedAt.Equal(t0)) {
 			t.Fatalf("re-registered tok1 = %+v, want created %v last_seen %v", tok, t0, t1)
 		}
+	}
+
+	// bd med-lbjc: a token the platform reports dead is deleted (the relay's
+	// gone branch calls DeleteNativePushToken), leaving no row; the same
+	// token registered again inserts a fresh row and is listed.
+	if err := r.DeleteNativePushToken(ctx, "acct-a", NativePushIOS, "tok1"); err != nil {
+		t.Fatalf("delete dead token: %v", err)
+	}
+	if n := rows("tok1"); n != 0 {
+		t.Fatalf("dead tok1 rows = %d, want 0", n)
+	}
+	if err := r.UpsertNativePushToken(ctx, "acct-a", NativePushIOS, "tok1", t1); err != nil {
+		t.Fatalf("re-register after delete: %v", err)
+	}
+	if got := tokens("acct-a"); len(got) != 2 {
+		t.Fatalf("after re-register, acct-a tokens = %+v, want tok1 and tok2", got)
 	}
 
 	// Same device, new account: the row moves.

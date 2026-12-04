@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-03. This policy covers the {{NAME}} web app at
+Effective 2026-12-04. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -79,7 +79,7 @@ list of categories; each is stored only as long as stated.
 |---|---|---|
 | Account | That an account exists, its address (subdomain), creation date, your passkeys' public keys, and for each device whether it is a browser, an Android phone or an iPhone | Life of the account |
 | Sync | When each device synced, the size of each encrypted blob, the IP address it came from, and each record's kind and id | Timestamps with the data; request logs per the log retention below |
-| Reminders | When a reminder should fire, and an encrypted payload we cannot read; for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content. On Android, Google also issues the app an installation id together with the push token; it stays between the phone and Google, and we never receive it | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; tokens until you remove the device or they expire. Google keeps the Android installation id until you remove the app, or, under Google's current rules, deletes it within 180 days after about 9 months unused; leaving your account does not delete it |
+| Reminders | When a reminder should fire, and an encrypted payload we cannot read; for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content. On Android, Google also issues the app an installation id together with the push token; it stays between the phone and Google, and we never receive it | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; a phone's push token until you choose "Use this phone without an account" or "Switch account" on that phone, delete the account, or Apple or Google report the token dead; an account keeps only its 10 most recently used tokens. Google keeps the Android installation id until you remove the app, or, under Google's current rules, deletes it within 180 days after about 9 months unused; leaving your account does not delete it |
 | Hosted AI-assistant connector (if enabled) | The connector's credentials (access token and pairing key), stored encrypted under a server key; backups made before the conversion on 2026-10-25 hold the token in clear until they expire within 30 days | Until you disconnect it |
 | Free trial | Usage counters, on the account or on the anonymous install record of section 4 | Account counters for the life of the account; install records have no automatic expiry today; Erase data on this device deletes this phone's current record (section 4) |
 | Telegram (if linked) | Your chat id and your bot's token, stored encrypted on the server under a server key (this is server-side encryption, not vault-grade) | Until you unlink |
@@ -325,6 +325,7 @@ create accounts for them.
 
 - 2026-10-25: rewritten by data category; product name, contact address, metadata and retention tables, provider categories and your rights added.
 - 2026-12-03: section 5 names a workout's calories and distance and the Android read of entries older than 30 days; the Android push installation id (sections 2 and 7) and WebView crash reports (section 7) added.
+- 2026-12-04: section 2 states when a phone's push token is deleted.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
