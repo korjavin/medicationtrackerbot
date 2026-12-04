@@ -160,7 +160,7 @@ describe('features/workout/variants.js — Day page', () => {
       expect(detail).not.toBe(el);
       expect(detail.querySelector('.wg-pagebar__title').textContent).toBe('Leg press');
       expect(detail.querySelector('.wg-back').textContent).toContain('Quads & Calves');
-      // The page bar has Back; no inline "← Stats".
+      // The page bar has Back; no inline "← Progress".
       expect(detail.querySelector('.wg-workouts-exercise-detail__back')).toBeNull();
       expect(document.getElementById('workout-stats-display').querySelector('.wg-workouts-exercise-detail')).toBeNull();
       detail.querySelector('.wg-back').click();

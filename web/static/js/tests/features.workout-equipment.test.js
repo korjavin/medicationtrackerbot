@@ -131,13 +131,11 @@ describe('features/workout/equipment.js — inventory list + editor (med-niix.3)
         expect(window.WorkoutEdit.editingEquipmentId).toBeNull();
     });
 
-    it('renders the fifth sub-tab button with the equipment panel', () => {
+    // Kit TA1 (med-u7er.4): no strip button; the panel opens from the Plans
+    // Library row (workout.subtabs.test.js covers the routing).
+    it('renders the equipment panel with no strip button', () => {
         const { document } = env;
-        const buttons = document.querySelectorAll('#workouts-subtabs .workout-tab');
-        expect(buttons.length).toBe(5);
-        const equipmentBtn = document.querySelector('.workout-tab[data-tab="equipment"]');
-        expect(equipmentBtn).not.toBeNull();
-        expect(equipmentBtn.textContent).toBe('Equipment');
+        expect(document.querySelector('.workout-tab[data-tab="equipment"]')).toBeNull();
         expect(document.getElementById('workout-equipment-tab')).not.toBeNull();
         expect(document.getElementById('workout-equipment-list')).not.toBeNull();
         expect(document.getElementById('workout-equipment-modal')).not.toBeNull();
@@ -850,21 +848,8 @@ describe('features/workout/equipment.js — inventory list + editor (med-niix.3)
         expect(document.getElementById('workout-equipment-list').textContent).not.toContain('No cached equipment');
         expect(window.apiCallDirect).toHaveBeenCalledWith('/api/workout/locations', 'GET', null);
     });
-
-    it('five sub-tab options carry no inline style and the strip is the kit scrolling segment', () => {
-        const { document } = env;
-        const strip = document.getElementById('workouts-subtabs');
-        // med-xso6.10: five options exceed a phone-width track, so the strip
-        // is .wg-seg--scroll (options keep their width and the strip scrolls)
-        // rather than a per-section shrink rule.
-        expect(strip.classList.contains('wg-seg')).toBe(true);
-        expect(strip.classList.contains('wg-seg--scroll')).toBe(true);
-        const buttons = strip.querySelectorAll('.workout-tab');
-        expect(buttons.length).toBe(5);
-        buttons.forEach((btn) => {
-            expect(btn.getAttribute('style')).toBeNull();
-        });
-    });
+    // The strip (kit TA1: three options, plain .wg-seg, no inline style) is
+    // pinned in workout.subtabs.test.js.
 });
 
 describe('features/workout/equipment.js — gyms (med-8j5w.2)', () => {

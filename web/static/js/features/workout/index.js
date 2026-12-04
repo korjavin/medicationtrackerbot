@@ -3,8 +3,8 @@
 // ====================================
 //
 // Thin orchestrator for the Workouts section. Owns:
-//   - sub-tab routing (history / groups / stats; exercises / equipment open
-//     their Library page over Plans)
+//   - sub-tab routing (Timeline `history` / Plans `groups` / Progress `stats`;
+//     legacy `exercises` / `equipment` open their Library page over Plans)
 //   - workout-cache invalidation helper
 //   - top-level controls binding (modal buttons, day-selectors)
 //
@@ -35,11 +35,13 @@ async function invalidateWorkoutCache() {
 // ====================================
 
 // Sub-tab state (Phase 7, Task 2). Mirrors the `mt-meds-subtab` /
-// `mt-food-subtab` pattern — one of `history`, `groups`, `stats`, persisted to
-// localStorage so the user's choice survives reload. Default is `history`.
-// Exercises and Equipment are pages pushed over Plans (med-u7er.2, kit TA3):
-// a stored value from before reads as Plans and is never written again, and
-// switchWorkoutTab('exercises'|'equipment') opens Plans, then that page.
+// `mt-food-subtab` pattern — one of `history` (Timeline), `groups` (Plans),
+// `stats` (Progress), persisted to localStorage so the user's choice survives
+// reload. Default is `history`. The strip has those three (kit TA1,
+// med-u7er.4); Exercises and Equipment are pages pushed over Plans from its
+// Library rows (med-u7er.2, kit TA3): a stored value from before reads as
+// Plans and is never written again, and switchWorkoutTab('exercises' |
+// 'equipment') (share.js's gym import) opens Plans, then that page.
 const WORKOUTS_SUBTAB_STORAGE_KEY = 'mt-workouts-subtab';
 const WORKOUTS_SUBTAB_OPTIONS = ['history', 'groups', 'stats'];
 const WORKOUTS_SUBTAB_LEGACY = { exercises: 'groups', equipment: 'groups' };
@@ -70,8 +72,8 @@ if (document.readyState === 'loading') {
 }
 
 function switchWorkoutTab(tab) {
-    // The strip's Exercises / Equipment buttons (until TA1) and share.js's gym
-    // import come through here: Plans pressed, the page on top.
+    // share.js's gym import comes through here with 'equipment': Plans
+    // pressed, the page on top.
     const page = WORKOUTS_SUBTAB_LEGACY[tab] ? tab : null;
     if (page) tab = WORKOUTS_SUBTAB_LEGACY[page];
     const activated = window.TabController.activateTabGroup(tab, {
@@ -106,7 +108,7 @@ window.TabController.bindTabGroup({
 });
 
 // Main load function called when switching to workouts tab. Honors the
-// persisted sub-tab so a user who left the screen on Groups or Stats
+// persisted sub-tab so a user who left the screen on Plans or Progress
 // returns to that view.
 function loadWorkouts() {
     const stored = typeof getActiveWorkoutsSubTab === 'function' ? getActiveWorkoutsSubTab() : WORKOUTS_SUBTAB_DEFAULT;

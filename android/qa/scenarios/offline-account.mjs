@@ -73,7 +73,8 @@ export default async function offlineAccount(ctx) {
     ['food-log', 'food', '.food-tab[data-tab="log"]', '#food-list', /Greek yogurt/],
     ['food-db', 'food', '.food-tab[data-tab="fooddb"]', '#fooddb-list', /Greek yogurt 2%/],
     ['workout-plans', 'workouts', '.workout-tab[data-tab="groups"]', '#workout-groups-list', /Push\/Pull/],
-    ['workout-equipment', 'workouts', '.workout-tab[data-tab="equipment"]', '#workout-equipment-list', /Ohio bar[\s\S]*Hex DBs|Hex DBs[\s\S]*Ohio bar/],
+    // Equipment is a Library row at the end of Plans (kit TA1/TA3, med-u7er.4).
+    ['workout-equipment', 'workouts', ['.workout-tab[data-tab="groups"]', '#workout-groups-list [data-action="library-equipment"]'],'#workout-equipment-list', /Ohio bar[\s\S]*Hex DBs|Hex DBs[\s\S]*Ohio bar/],
     ['bp', 'bp', null, '#bp-list', /135[\s\S]*85/],
     ['weight', 'weight', null, '#weight-list', /82[.,]1/],
     ['vitals-sleep', 'health', '.health-tab[data-tab="overview"]', '#health-overview-content', /SLEEP/],
@@ -87,7 +88,7 @@ export default async function offlineAccount(ctx) {
         const t0 = Date.now();
         let nextUp;
         await go(tab);
-        if (button) await page.locator(button).click();
+        for (const b of [].concat(button || [])) await page.locator(b).click();
         await page.locator(selector).filter({ hasText: expected }).waitFor({ timeout: 15_000 });
         if (name === 'today') {
           for (const [tile, value] of [['bp', /135[\s\S]*85/], ['weight', /82[.,]1/], ['fuel', /130/], ['sleep', /7h 30m/], ['steps', /10,200/]]) {
