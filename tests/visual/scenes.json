@@ -455,7 +455,7 @@
       "ready": ["#feedback-modal textarea", "#feedback-modal [data-feedback-choice=\"send\"]"] },
     { "name": "settings-feedback-error-lines", "cloudOnly": true,
       "steps": [{ "tab": "today" }, { "tab": "settings" },
-        { "errorLines": ["2026-01-15T22:58:01.204Z [cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js:657:13)"] },
+        { "errorLines": ["2026-01-15T22:58:01.204Z [cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js)"] },
         { "click": "#feedback-launcher" }],
       "ready": ["#feedback-modal [data-feedback-errors]", "#feedback-modal [data-feedback-choice=\"send\"]"] },
     { "name": "settings-health-copy-row", "localOnly": true,

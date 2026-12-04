@@ -276,7 +276,7 @@ func TestRunErrorLines(t *testing.T) {
 	}
 	withLines := feedbackDoc{V: 1, CreatedAt: "2026-12-04T12:00:00Z", Text: "stuck offline",
 		ErrorLines: []string{
-			"2026-12-04T11:59:00.000Z [cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js:604:13)",
+			"2026-12-04T11:59:00.000Z [cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js)",
 			"2026-12-04T11:59:01.000Z [cloud shim] unmapped route (C2 discovery): GET /api/medications/:id",
 		}}
 	plain := feedbackDoc{V: 1, CreatedAt: "2026-12-04T12:00:00Z", Text: "stuck offline"}

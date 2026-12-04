@@ -726,7 +726,6 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
 
   it('keeps only prefixed lines, filtered: no message text, record id, body, typed text, query or host', async () => {
     const { console, written, lines } = await bootWithErrorLines();
-    const before = lines().length;
     const RECORD = 'rec_8f3a2c';
     // A real V8 stack with an account-subdomain host, a build query and an
     // error message that carries a value (what a domain error could hold).
@@ -756,6 +755,11 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     const fake = new Error('y');
     fake.stack = 'note typed by user@/x:1:2';
     console.error('[cloud-boot] join erase failed', fake);
+    // A forged frame naming a real module with typed digits as line:col
+    // (Argus 57125): the module may stay, the digits never do.
+    const digits = new Error('w');
+    digits.stack = 'user@/js/sync.js:123456789:987654321';
+    console.error('[cloud-boot] move pickup failed', digits);
     // ...even when the fake frame names a /js/ file (Argus 57122), or walks
     // out of /js/ (traversal): only a real module of the app passes.
     for (const stack of ['note typed by user@/js/aspirin.js:1:2',
@@ -770,23 +774,26 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     console.error('[health] write bp failed 142');
     console.log('[cloud-boot] linked 3 plan exercise(s) to the library');
 
-    const got = lines().slice(before).map((l) => l.replace(/^\S+ /, ''));
+    // The 13 prefixed lines above, newest last (the buffer may have shifted
+    // older boot lines out).
+    const got = lines().slice(-13).map((l) => l.replace(/^\S+ /, ''));
     expect(got).toEqual([
-      '[cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js:604:13)',
+      '[cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js)',
       '[cloud shim] unmapped route (C2 discovery): POST /api/:id/:id/:id',
       '[cloud shim] unmapped route (C2 discovery): GET /api/:id',
       '[cloud shim] unmapped route (C2 discovery):',
       '[cloud shim] unmapped route (C2 discovery):',
       '[cloud shim] ledger cut write failed',
-      '[cloud-boot] background sync failed (Error at /js/sync.js:12:5)',
+      '[cloud-boot] background sync failed (Error at /js/sync.js)',
       '[cloud-boot] share open failed (Error)',
       '[cloud-boot] join erase failed (Error)',
+      '[cloud-boot] move pickup failed (Error at /js/sync.js)',
       '[cloud-boot] move pickup failed (Error)',
       '[cloud-boot] move pickup failed (Error)',
       '[cloud-boot] move pickup failed (Error)',
     ]);
     const all = JSON.stringify(lines());
-    for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2', 'aspirin.js', '..', '%2e']) {
+    for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2', 'aspirin.js', '..', '%2e', '123456789', '987654321', ':604', ':12:5']) {
       expect(all).not.toContain(leak);
     }
     // Every line is still written to the real console, unchanged.

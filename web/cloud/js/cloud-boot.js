@@ -18,8 +18,8 @@ window.__MEDTRACKER_CLOUD__ = true;
 // one, cloud-boot.test.js pins that) cut to its first line; the unmapped-route
 // tail parsed by a strict grammar (an HTTP method and a path, kept as its
 // shape) or dropped whole; and of the first Error argument only its class
-// name, a /js/ import specifier and its first stack frame as path:line:col
-// (no host: the account subdomain stays out). Never another argument, an
+// name, a /js/ import specifier and the module of its first stack frame, both
+// from a fixed allowlist (no host, no line:col). Never another argument, an
 // error message or an object, so no record content, record id, request body
 // or typed text.
 const ERROR_LINES_MAX = 20;
@@ -52,7 +52,9 @@ const errorLineFrame = (stack) => {
         // Only one of the app's own modules; anything else (a document path,
         // a traversal, a message line that looks like a frame) → none.
         const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/js\/[^/]+)$/i.exec(m[1].replace(/[?#].*$/, ''));
-        if (path && ERROR_LINE_MODULES.has(path[1])) return `${path[1]}:${m[2]}:${m[3]}`;
+        // The module name only: line and column come from the stack text,
+        // which cannot prove it is a real frame (Argus 57125), so no digits.
+        if (path && ERROR_LINE_MODULES.has(path[1])) return path[1];
     }
     return '';
 };
