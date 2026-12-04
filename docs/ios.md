@@ -142,14 +142,17 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
 - **Output:** each part's step summary reports simulator settle and healthd
   readiness times, per-test result, duration, factor vs a fixed green reference
   and failure message, plus the test with the highest factor vs its green
-  reference. Missing references are `n/a`.
-  It uploads `ios-qa-<part>` (14 days): `<flow>-<step>.png`,
+  reference. Missing references are `n/a`. Each claim through
+  `QA.claimContinue` (the claim page's "Continue with" button, 120 s) prints
+  its waited seconds; a wait over 60 s prints as `slow claim: N s`.
+  It uploads `ios-qa-<part>` (14 days): `<flow>-<step>.png`, every test's
+  `<Class>-<test>-activities.json` timeline,
   a failed test's UI hierarchy (`<Class>-<test>-hierarchy.txt`) and
   `webcontent-rss-<part>.log`, `qa-tests-<part>.json` (xcresult test data),
   `tlsfront-<part>.log`, `cloud-<part>.log` and `receipts-<part>.json` (fake
   server evidence, when available).
-  Failed tests also export crash `.ips`, screen recording `.mp4` and
-  `<Class>-<test>-activities.json` timelines when available.
+  Failed tests also export crash `.ips` and screen recording `.mp4` when
+  available.
   A recording whose video track is shorter than the test stopped changing at
   its last frame; inspect the track duration with `ffprobe`.
   The gate merges them into the one artifact

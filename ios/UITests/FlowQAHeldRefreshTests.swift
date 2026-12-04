@@ -24,8 +24,7 @@ final class FlowQAHeldRefreshTests: XCTestCase {
         app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
         XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
-        let create = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 60)); create.tap()
+        QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app, timeout: 120), "account did not open")
         // Claim can navigate again after the tab bar first appears. Begin in
         // a cold account document so a late claim navigation cannot discard

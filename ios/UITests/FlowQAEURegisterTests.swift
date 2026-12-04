@@ -88,8 +88,7 @@ final class FlowQAEURegisterTests: XCTestCase {
         app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
         XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
-        let create = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
-        XCTAssertTrue(create.waitForExistence(timeout: 60)); create.tap()
+        QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app, timeout: 120), "claim did not open account")
         let before = try QA.receipts().count
         let initial = try command(app, "initial", timeout: 180)

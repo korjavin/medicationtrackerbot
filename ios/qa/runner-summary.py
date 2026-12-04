@@ -69,3 +69,30 @@ if factors:
     print(f"\nSlowest test: {name} {factor:.2f}x")
 else:
     print("\nSlowest test: n/a (no comparable durations)")
+
+
+def titles(node):
+    if isinstance(node, dict):
+        if isinstance(node.get("title"), str):
+            yield node["title"]
+        for value in node.values():
+            yield from titles(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from titles(value)
+
+
+# QA.claimContinue's "claim wait N s" activities (bd med-wqj8.3): the claim
+# page's wait was raised to 120 s, so one over 60 s stays a visible row.
+claims = []
+for path in sorted(Path(sys.argv[3]).glob("*-activities.json")) if len(sys.argv) > 3 else []:
+    try:
+        data = json.loads(read(path))
+    except ValueError:
+        continue
+    for title in titles(data):
+        match = re.fullmatch(r"claim wait (\d+(?:\.\d+)?) s", title)
+        if match:
+            claims.append((path.name.removesuffix("-activities.json"), float(match.group(1))))
+for test, waited in claims:
+    print(f"\n{'slow claim' if waited > 60 else 'Claim'}: {waited:g} s ({test})")
