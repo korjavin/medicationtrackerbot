@@ -30,6 +30,16 @@ const UNMAPPED_ROUTE = '[cloud shim] unmapped route (C2 discovery):';
 const errorLinePath = (path) => path.split('/')
     .map((seg, i) => (i === 0 || (i === 1 && seg === 'api') ? seg : ':id'))
     .join('/');
+// The app's own modules (web/cloud/js, served at /js/): a frame is kept only
+// when it names one of these, so no text shaped like a frame can pass.
+// cloud-boot.test.js fails when this drifts from the directory.
+const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim cloud-boot connectors crypto devices '
+    + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
+    + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
+    + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
+    + 'mcp-pairing mcp-remote mcp-responder passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
+    + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
+    + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
 const errorLineFrame = (stack) => {
     const lines = String(stack || '').split('\n');
     // V8 puts the message first ("TypeError: …", maybe several lines), then
@@ -39,10 +49,10 @@ const errorLineFrame = (stack) => {
         if (v8 && !/^\s+at\s/.test(l)) continue;
         const m = /(?:^\s+at\s(?:[^(]*\()?|@)([^\s()@]+):(\d+):(\d+)\)?\s*$/.exec(l);
         if (!m) continue;
-        // Only one of the app's own modules: /js/<file>.js; anything else
-        // (a document path, a message line that looks like a frame) → none.
-        const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/js\/[\w./-]+\.js)$/i.exec(m[1].replace(/[?#].*$/, ''));
-        if (path) return `${path[1]}:${m[2]}:${m[3]}`;
+        // Only one of the app's own modules; anything else (a document path,
+        // a traversal, a message line that looks like a frame) → none.
+        const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/js\/[^/]+)$/i.exec(m[1].replace(/[?#].*$/, ''));
+        if (path && ERROR_LINE_MODULES.has(path[1])) return `${path[1]}:${m[2]}:${m[3]}`;
     }
     return '';
 };
@@ -59,7 +69,7 @@ const errorLine = (args) => {
     const err = args.slice(1).find((a) => a instanceof Error);
     if (err) {
         const name = /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : 'Error';
-        const spec = typeof err.specifier === 'string' && /^\/js\/[\w.-]+\.js$/.test(err.specifier) ? ` ${err.specifier}` : '';
+        const spec = ERROR_LINE_MODULES.has(err.specifier) ? ` ${err.specifier}` : '';
         const frame = errorLineFrame(err.stack);
         line += ` (${name}${spec}${frame ? ` at ${frame}` : ''})`;
     }

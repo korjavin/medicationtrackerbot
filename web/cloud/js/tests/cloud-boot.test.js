@@ -756,6 +756,16 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     const fake = new Error('y');
     fake.stack = 'note typed by user@/x:1:2';
     console.error('[cloud-boot] join erase failed', fake);
+    // ...even when the fake frame names a /js/ file (Argus 57122), or walks
+    // out of /js/ (traversal): only a real module of the app passes.
+    for (const stack of ['note typed by user@/js/aspirin.js:1:2',
+      'x@https://anna.app.example.com/js/../s/tok9secret/sync.js:1:2',
+      'x@https://anna.app.example.com/js/%2e%2e/sync.js:1:2']) {
+      const e = new Error('z');
+      e.stack = stack;
+      e.specifier = '/js/aspirin.js';
+      console.error('[cloud-boot] move pickup failed', e);
+    }
     console.error(`unrelated ${RECORD} Aspirin`);
     console.error('[health] write bp failed 142');
     console.log('[cloud-boot] linked 3 plan exercise(s) to the library');
@@ -771,9 +781,12 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       '[cloud-boot] background sync failed (Error at /js/sync.js:12:5)',
       '[cloud-boot] share open failed (Error)',
       '[cloud-boot] join erase failed (Error)',
+      '[cloud-boot] move pickup failed (Error)',
+      '[cloud-boot] move pickup failed (Error)',
+      '[cloud-boot] move pickup failed (Error)',
     ]);
     const all = JSON.stringify(lines());
-    for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2']) {
+    for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2', 'aspirin.js', '..', '%2e']) {
       expect(all).not.toContain(leak);
     }
     // Every line is still written to the real console, unchanged.
@@ -791,6 +804,15 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     expect(got.at(-1)).toMatch(/\[cloud-boot\] line 24$/);
     got.length = 0;
     expect(lines()).toHaveLength(20);
+  });
+
+  it('the frame allowlist names exactly the modules in web/cloud/js', () => {
+    const dir = fileURLToPath(new URL('../', import.meta.url));
+    const onDisk = readdirSync(dir).filter((f) => f.endsWith('.js')).map((f) => f.slice(0, -3)).sort();
+    const m = /new Set\(\(([\s\S]*?)\)\.split\(' '\)/.exec(readFileSync(`${dir}cloud-boot.js`, 'utf8'));
+    // eslint-disable-next-line no-new-func
+    const listed = new Function(`return ${m[1]};`)().split(' ').sort();
+    expect(listed).toEqual(onDisk);
   });
 
   it('only the unmapped-route line interpolates into a captured prefix (the filter keeps the message string)', () => {
