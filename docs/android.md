@@ -1164,7 +1164,8 @@ the app lock switched on through its `wgLocalLock` pref, the reminder posted,
 a throwaway PIN → the tap shows the system credential screen with no WebView
 → the PIN → the take sheet for that dose → PIN cleared, back to the account.
 Shots: `reminders-offline-*` (system screens, the shade, the take sheets,
-`stale-taken-toast`, `stale-moved-mt6`, the offline start, `shade-locked`).
+`stale-taken-toast`, `stale-moved-mt6`, the offline start, `shade-locked`,
+`locked-prompt` (black: FLAG_SECURE), `locked-take-sheet`).
 
 **Agent how-to.**
 
