@@ -6,7 +6,7 @@ import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import { reloadProviderDocument } from '../update-check.js';
-import { invalidateAndRefresh, evictTags, allRecordTags } from '../sync.js';
+import { invalidateAndRefresh, evictTags, allRecordTags, notifyRecordsChanged, ORIGIN_UI } from '../sync.js';
 
 // cloud-boot.js is a self-executing classic script (not an ES module) that
 // assigns window.MedTrackerCloudReady and issues dynamic import('/js/*.js')
@@ -1371,15 +1371,23 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
   // DataStore.invalidateTags (data-store.js: async, drops every cached row
   // carrying one of the tags) and requestTabRefresh (refetches the visible tab;
   // here only counted). `unifyLegacy` stands in for the vitals domain's
-  // conversion, which writes through the records port (sync.js recordsPort;
-  // faked here, the fake domain never calls it).
+  // conversion, which writes through the records port. The fake port mirrors
+  // sync.js recordsPort's repaint contract: each put notifies through the real
+  // notifyRecordsChanged with the origin the port was bound to.
   async function bootWithCache({ mode, unifyLegacy, invalidateTags } = {}) {
-    const sync = syncModule({ isBootstrapped: async () => true, recordsPort: () => ({}), pulledThisSession: () => true });
+    let win;
+    const sync = syncModule({
+      isBootstrapped: async () => true,
+      pulledThisSession: () => true,
+      ORIGIN_UI,
+      recordsPort: (_ctx, origin) => ({ put: async (type) => notifyRecordsChanged([type], origin, win) }),
+    });
     const cached = new Map(allRecordTags().map((t) => [`row_${t}`, t]));
     cached.set('unrelated', 'not-a-record-tag');
     const refreshed = [];
     const { window } = await runBoot({
       setupWindow: (w) => {
+        win = w;
         w.DataStore = {
           invalidateTags: invalidateTags || (async (tags) => {
             // Slow eviction: importAll must wait for it, not fire and forget.
@@ -1394,7 +1402,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
         'sync.js': sync.mod,
         '/domain/vault.js': VAULT_MOD,
-        '/domain/vitals.js': { createVitalsDomain: () => ({ unifyLegacy: () => unifyLegacy(cached) }) },
+        '/domain/vitals.js': { createVitalsDomain: ({ records }) => ({ unifyLegacy: () => unifyLegacy(cached, records) }) },
         'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
       },
@@ -1407,10 +1415,12 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     // The tags the restore must reach, Today's Sleep/Steps ('health') included.
     expect(allRecordTags()).toEqual(expect.arrayContaining(['bp', 'weight', 'medications', 'history', 'food', 'workout', 'health', 'notes', 'settings', 'food_targets', 'feature_settings']));
     for (const mode of ['replace', 'merge']) {
-      const { cached, refreshed } = await bootWithCache({ mode, unifyLegacy: async () => {} });
+      // A legacy sleep row converted: a write through the conversion's port.
+      const { cached, refreshed } = await bootWithCache({ mode, unifyLegacy: async (_c, records) => { await records.put('sleep', {}); } });
+      await new Promise((r) => setTimeout(r, 20)); // a fire-and-forget repaint would land by now
       expect([...cached.keys()]).toEqual(['unrelated']);
       // The caller reloads next (bd med-1qds): a refetch now would re-cache
-      // during the upload.
+      // during the upload, or after the last eviction.
       expect(refreshed).toEqual([]);
     }
   });

@@ -587,12 +587,14 @@ window.MedTrackerCloudReady = (async function boot() {
             // the snapshot; a failure is left to the next boot's pass.
             // A merge reads this mirror too: only past a pull in this page load.
             try {
-                const [{ recordsPort, pulledThisSession }, { createVitalsDomain }] = await Promise.all([
+                const [{ recordsPort, pulledThisSession, ORIGIN_UI }, { createVitalsDomain }] = await Promise.all([
                     import('/js/sync.js'),
                     import('/domain/vitals.js'),
                 ]);
                 if (merge && !pulledThisSession()) throw new Error('mirror not pulled this session');
-                await createVitalsDomain({ records: recordsPort(ctx), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
+                // ORIGIN_UI: its writes ask the tab for no refetch, which could
+                // re-cache after the eviction below (bd med-1qds).
+                await createVitalsDomain({ records: recordsPort(ctx, ORIGIN_UI), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
             } catch (err) {
                 console.warn('[cloud] legacy sleep/stress conversion deferred to the next boot', err);
             }

@@ -321,12 +321,21 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         // after the conversion, must drop those too (bd med-1qds).
         const invalidate = window.DataStore.invalidateTags.bind(window.DataStore);
         let evictions = 0;
+        // Counts the restore's whole-store evictions only.
         window.DataStore.invalidateTags = async (t) => {
             await invalidate(t);
+            if (t.length !== tags.length) return;
             evictions += 1;
             if (evictions === 1) for (const tag of tags) await window.DataStore.setCachedWithTags(`mid_${tag}`, { stale: true }, [tag]);
         };
-        // The caller reloads next: the restore asks the tab for no refetch.
+        // The caller reloads next: the restore asks the tab for no refetch —
+        // the fixture's legacy sleep session converts through the records port,
+        // whose repaint (sync.js notifyRecordsChanged) reads the global window:
+        // the app's window here, as in the page.
+        // The boot's own ledger-cut write (medications/history) is not the
+        // restore's: let it land first.
+        await materializationSettled();
+        vi.stubGlobal('window', window);
         const refresh = vi.spyOn(window.DataStore, 'requestTabRefresh');
         for (const mode of [undefined, 'merge']) {
             evictions = 0;
