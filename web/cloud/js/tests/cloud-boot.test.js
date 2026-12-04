@@ -748,6 +748,14 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     const ff = new Error('Weight 80 kg');
     ff.stack = 'flush@https://anna.app.example.com/js/sync.js?v=1:12:5\nmodule code@https://anna.app.example.com/js/cloud-boot.js:1:1';
     console.error('[cloud-boot] background sync failed', ff);
+    // A frame in a document path carrying a token: not a /js/ module, no frame.
+    const doc = new Error('x');
+    doc.stack = 'Error: x\n    at open (https://anna.app.example.com/s/tok9secret/page:3:4)';
+    console.error('[cloud-boot] share open failed', doc);
+    // Firefox-style stack whose "message" line ends like a frame: no frame.
+    const fake = new Error('y');
+    fake.stack = 'note typed by user@/x:1:2';
+    console.error('[cloud-boot] join erase failed', fake);
     console.error(`unrelated ${RECORD} Aspirin`);
     console.error('[health] write bp failed 142');
     console.log('[cloud-boot] linked 3 plan exercise(s) to the library');
@@ -761,9 +769,11 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       '[cloud shim] unmapped route (C2 discovery):',
       '[cloud shim] ledger cut write failed',
       '[cloud-boot] background sync failed (Error at /js/sync.js:12:5)',
+      '[cloud-boot] share open failed (Error)',
+      '[cloud-boot] join erase failed (Error)',
     ]);
     const all = JSON.stringify(lines());
-    for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142']) {
+    for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2']) {
       expect(all).not.toContain(leak);
     }
     // Every line is still written to the real console, unchanged.

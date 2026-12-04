@@ -39,7 +39,9 @@ const errorLineFrame = (stack) => {
         if (v8 && !/^\s+at\s/.test(l)) continue;
         const m = /(?:^\s+at\s(?:[^(]*\()?|@)([^\s()@]+):(\d+):(\d+)\)?\s*$/.exec(l);
         if (!m) continue;
-        const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/[\w./-]*)$/i.exec(m[1].replace(/[?#].*$/, ''));
+        // Only one of the app's own modules: /js/<file>.js; anything else
+        // (a document path, a message line that looks like a frame) → none.
+        const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/js\/[\w./-]+\.js)$/i.exec(m[1].replace(/[?#].*$/, ''));
         if (path) return `${path[1]}:${m[2]}:${m[3]}`;
     }
     return '';
