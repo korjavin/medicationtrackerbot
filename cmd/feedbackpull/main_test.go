@@ -264,6 +264,91 @@ func TestRun(t *testing.T) {
 	})
 }
 
+// bd med-kk1q.5: the opt-in error lines print under the text; a doc without
+// them renders exactly as before, and the pre-kk1q.5 doc shape still decodes a
+// doc that carries them (an older feedbackpull ignores the field).
+func TestRunErrorLines(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	withLines := feedbackDoc{V: 1, CreatedAt: "2026-12-04T12:00:00Z", Text: "stuck offline",
+		ErrorLines: []string{
+			"2026-12-04T11:59:00.000Z [cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js:604:13)",
+			"2026-12-04T11:59:01.000Z [cloud shim] unmapped route (C2 discovery): GET /api/medications/:id",
+		}}
+	plain := feedbackDoc{V: 1, CreatedAt: "2026-12-04T12:00:00Z", Text: "stuck offline"}
+
+	drain := func(t *testing.T, doc feedbackDoc, jsonOut bool) string {
+		st := setupStore(t)
+		if _, err := st.AppendFeedback(ctx, "acc-1", "c1", "feedback", "1.0", encryptDoc(t, doc, id.Recipient()), now); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := run(st, []age.Identity{id}, t.TempDir(), 100, false, jsonOut, &buf); err != nil {
+			t.Fatal(err)
+		}
+		return buf.String()
+	}
+
+	t.Run("human render lists the lines under the text", func(t *testing.T) {
+		out := drain(t, withLines, false)
+		want := "stuck offline\n  error lines:\n    " + withLines.ErrorLines[0] + "\n    " + withLines.ErrorLines[1] + "\n\n"
+		if !strings.HasSuffix(out, want) {
+			t.Fatalf("render = %q, want suffix %q", out, want)
+		}
+	})
+
+	t.Run("a doc without lines renders as before", func(t *testing.T) {
+		out := drain(t, plain, false)
+		if !strings.HasSuffix(out, "\nstuck offline\n\n") || strings.Contains(out, "error lines") {
+			t.Fatalf("render = %q", out)
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(strings.TrimSpace(drain(t, plain, true))), &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := got["error_lines"]; ok {
+			t.Fatalf("json carries error_lines for a doc without them: %v", got)
+		}
+	})
+
+	t.Run("json carries the lines", func(t *testing.T) {
+		var got struct {
+			ErrorLines []string `json:"error_lines"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimSpace(drain(t, withLines, true))), &got); err != nil {
+			t.Fatal(err)
+		}
+		if len(got.ErrorLines) != 2 || got.ErrorLines[1] != withLines.ErrorLines[1] {
+			t.Fatalf("error_lines = %v", got.ErrorLines)
+		}
+	})
+
+	t.Run("the pre-kk1q.5 doc shape decodes a doc with lines", func(t *testing.T) {
+		raw, err := json.Marshal(withLines)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The feedbackDoc struct as it was before this bead (no ErrorLines).
+		var old struct {
+			V           int    `json:"v"`
+			CreatedAt   string `json:"created_at"`
+			Text        string `json:"text"`
+			Attachments []struct {
+				Type    string `json:"type"`
+				Mime    string `json:"mime"`
+				DataB64 string `json:"data_b64"`
+			} `json:"attachments"`
+		}
+		if err := json.Unmarshal(raw, &old); err != nil || old.V != 1 || old.Text != "stuck offline" {
+			t.Fatalf("old shape: %+v, %v", old, err)
+		}
+	})
+}
+
 // bd med-ta2n.19: local-mode feedback (queued under 'attest:<key id>' by the
 // attested route) drains through the same run as account feedback.
 func TestRunDrainsAccountAndInstallFeedback(t *testing.T) {

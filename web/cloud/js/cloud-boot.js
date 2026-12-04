@@ -10,6 +10,64 @@
 // network.
 window.__MEDTRACKER_CLOUD__ = true;
 
+// bd med-kk1q.5: the last 20 console.error/warn lines that start
+// "[cloud-boot]" or "[cloud shim]", in memory only, for the feedback sheet's
+// opt-in "Attach recent app error lines" (handed to mountFeedbackLauncher
+// below; no global). Filtered when captured, never later. Kept: a time, the
+// message string itself (a literal at every call site but the unmapped-route
+// one, cloud-boot.test.js pins that) cut to its first line, with any query
+// string dropped and every path segment past /api/<resource> masked; and of
+// the first Error argument only its class name, a /js/ import specifier and
+// its first stack frame as path:line:col (no host: the account subdomain
+// stays out). Never another argument, an error message or an object, so no
+// record content, record id, request body or typed text.
+const ERROR_LINES_MAX = 20;
+const errorLines = [];
+const errorLinePath = (path) => path.split('/')
+    .map((seg, i) => (i === 0 || (i <= 2 && /^[a-z]+(?:[-_][a-z]+)*$/.test(seg)) ? seg : ':id'))
+    .join('/');
+const errorLineFrame = (stack) => {
+    const lines = String(stack || '').split('\n');
+    // V8 puts the message first ("TypeError: …", maybe several lines), then
+    // "    at …" frames; Firefox/Safari list only "fn@url:line:col" frames.
+    const v8 = lines.some((l) => /^\s+at\s/.test(l));
+    for (const l of lines) {
+        if (v8 && !/^\s+at\s/.test(l)) continue;
+        const m = /(?:^\s+at\s(?:[^(]*\()?|@)([^\s()@]+):(\d+):(\d+)\)?\s*$/.exec(l);
+        if (!m) continue;
+        const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/[\w./-]*)$/i.exec(m[1].replace(/[?#].*$/, ''));
+        if (path) return `${path[1]}:${m[2]}:${m[3]}`;
+    }
+    return '';
+};
+const errorLine = (args) => {
+    const msg = args[0].split('\n')[0].slice(0, 200)
+        .replace(/[?#]\S*/g, '')
+        .replace(/(^|\s)(\/\S*)/g, (_, sp, path) => sp + errorLinePath(path));
+    let line = `${new Date().toISOString()} ${msg}`;
+    const err = args.slice(1).find((a) => a instanceof Error);
+    if (err) {
+        const name = /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : 'Error';
+        const spec = typeof err.specifier === 'string' && /^\/js\/[\w.-]+\.js$/.test(err.specifier) ? ` ${err.specifier}` : '';
+        const frame = errorLineFrame(err.stack);
+        line += ` (${name}${spec}${frame ? ` at ${frame}` : ''})`;
+    }
+    return line;
+};
+for (const level of ['error', 'warn']) {
+    const write = console[level];
+    if (typeof write !== 'function') continue;
+    console[level] = function (...args) {
+        try {
+            if (typeof args[0] === 'string' && /^\[cloud(?:-boot| shim)\] /.test(args[0])) {
+                errorLines.push(errorLine(args));
+                if (errorLines.length > ERROR_LINES_MAX) errorLines.shift();
+            }
+        } catch (_) { /* the capture never breaks the log */ }
+        return write.apply(this, args);
+    };
+}
+
 // Immutable raw capability from the loaded response, captured before unlock,
 // dynamic imports or any later settings/DOM changes can substitute a policy.
 // module-state: immutable per-document public permission snapshot.
@@ -1130,7 +1188,7 @@ window.MedTrackerCloudReady = (async function boot() {
             .then(async ({ getFeedbackRecipient }) => {
                 if (!getFeedbackRecipient()) return;
                 const { mountFeedbackLauncher } = await import('/js/feedback-ui.js');
-                await mountFeedbackLauncher(ctx);
+                await mountFeedbackLauncher(ctx, undefined, { errorLines: () => errorLines.slice() });
                 // med-dni.3: install the reconnect/visibility autodrain and kick
                 // one drain so an item queued in a previous session (offline at
                 // capture time) is delivered on next open. Idempotent — the module

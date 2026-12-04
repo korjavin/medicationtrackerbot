@@ -782,6 +782,29 @@ export const PRIVACY_MANIFEST = [
     },
   },
   {
+    // bd med-kk1q.5: the opt-in "Attach recent app error lines" on the cloud
+    // feedback sheet. Same envelope as 'feedback' (age-encrypted in the
+    // browser); its own row because it is data the user did not type.
+    id: 'feedback-error-lines',
+    feature: 'In-app feedback: optional recent error lines',
+    boundary: 'not-a-carve-out',
+    data: 'Only if you tick it on the feedback sheet: up to the last 20 "[cloud-boot]" / "[cloud shim]" console error lines since the app was opened, each a time, the fixed message text, the error class name and a code location (path:line:col, no host). Filtered when logged: never an error message, another argument, a record id, request body, query string or anything typed; an unmapped route keeps its method and /api/<resource> only. Age-encrypted in your browser to the developer\'s public key with the rest of the feedback',
+    destination: 'The operator stores the ciphertext blindly; the developer decrypts it offline',
+    operatorVisibility: 'ciphertext',
+    retention: 'In page memory only until sent (never stored on the device, gone on reload); then queued with the feedback until the developer drains it',
+    activation: 'user-initiated',
+    activationNote: 'when you tick "Attach recent app error lines" and send feedback; unticked on every open',
+    byo: 'n/a',
+    evidence: ['web/cloud/js/cloud-boot.js:24', 'web/cloud/js/feedback-submit.js:59'],
+    code: { go: [], hosts: [] },
+    docSignal: null,
+    userCopy: {
+      category: 'visible',
+      title: 'Error lines you attach to feedback',
+      detail: 'On the Send feedback sheet you can tick \'Attach recent app error lines\'. Then up to the last 20 error lines the app logged since you opened it, about starting up or routing a request, go with your feedback, each with a time and a code location, encrypted in your browser to the developer\'s key like the rest of it. They name only what failed in the app itself, never an entry, a record id, anything you typed or your account address. The lines are kept in memory only and the box starts unticked every time.',
+    },
+  },
+  {
     // Caught by codex review on this bead: the Telegram feedback channel is NOT
     // the browser-encrypted path. The manager bot receives the message in the
     // clear, the SERVER builds the plaintext feedbackDoc and downloads the

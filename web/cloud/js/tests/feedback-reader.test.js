@@ -255,7 +255,8 @@ describe('mount', () => {
         ],
       })),
       item(2, 'bm90IGFuIGFnZSBmaWxlIGF0IGFsbA=='),
-      item(3, await encryptDoc({ v: 1, text: 'third report', attachments: [] })),
+      // The opt-in error lines (bd med-kk1q.5) render as text too.
+      item(3, await encryptDoc({ v: 1, text: 'third report', attachments: [], error_lines: ['t1 [cloud-boot] a', 't2 [cloud shim] <i>b</i>'] })),
     ];
     vi.stubGlobal('fetch', queueResponder(items));
     window.location.hash = '#t=live';
@@ -277,6 +278,10 @@ describe('mount', () => {
     expect(rendered[1].querySelector('.fr-text')).toBeNull();
     expect(rendered[1].querySelector('.wizard-error').textContent).toBe(MSG.itemDecrypt);
     expect(rendered[2].querySelector('.fr-text').textContent).toBe('third report');
+    const lines = rendered[2].querySelector('pre.fr-log');
+    expect(lines.textContent).toBe('t1 [cloud-boot] a\nt2 [cloud shim] <i>b</i>');
+    expect(lines.querySelector('i')).toBeNull();
+    expect(rendered[0].querySelectorAll('pre.fr-log')).toHaveLength(1);
     expect(q('#fr-error').textContent).toBe('');
   });
 

@@ -39,6 +39,9 @@ type feedbackDoc struct {
 		Mime    string `json:"mime"`
 		DataB64 string `json:"data_b64"`
 	} `json:"attachments"`
+	// ErrorLines (bd med-kk1q.5) is present only when the user ticked "Attach
+	// recent app error lines"; older docs omit it and decode to nil.
+	ErrorLines []string `json:"error_lines,omitempty"`
 }
 
 // decodeItem age-decrypts one queued item with the supplied identities and
@@ -139,7 +142,7 @@ func run(store *cloudstore.Repo, ids []age.Identity, outDir string, limit int, d
 		// write failure must not delete the only copy of the feedback.
 		var buf bytes.Buffer
 		if jsonOut {
-			line, err := json.Marshal(map[string]any{
+			out := map[string]any{
 				"id":          item.ID,
 				"account_id":  item.AccountID,
 				"client_id":   item.ClientID,
@@ -148,7 +151,11 @@ func run(store *cloudstore.Repo, ids []age.Identity, outDir string, limit int, d
 				"created_at":  item.CreatedAt.UTC().Format("2006-01-02T15:04:05Z07:00"),
 				"text":        doc.Text,
 				"attachments": paths,
-			})
+			}
+			if len(doc.ErrorLines) > 0 {
+				out["error_lines"] = doc.ErrorLines
+			}
+			line, err := json.Marshal(out)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "skip item %d: %v\n", item.ID, err)
 				continue
@@ -161,7 +168,14 @@ func run(store *cloudstore.Repo, ids []age.Identity, outDir string, limit int, d
 			for _, p := range paths {
 				fmt.Fprintf(&buf, "  saved: %s\n", p)
 			}
-			fmt.Fprintf(&buf, "%s\n\n", doc.Text)
+			fmt.Fprintf(&buf, "%s\n", doc.Text)
+			if len(doc.ErrorLines) > 0 {
+				fmt.Fprintf(&buf, "  error lines:\n")
+				for _, l := range doc.ErrorLines {
+					fmt.Fprintf(&buf, "    %s\n", l)
+				}
+			}
+			fmt.Fprintln(&buf)
 		}
 		if _, err := w.Write(buf.Bytes()); err != nil {
 			fmt.Fprintf(os.Stderr, "skip item %d: write output: %v\n", item.ID, err)

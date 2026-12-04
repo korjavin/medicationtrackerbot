@@ -400,6 +400,53 @@ describe('feedback-ui', () => {
         });
     });
 
+    describe('Attach recent app error lines (bd med-kk1q.5)', () => {
+        // errorLines mirrors cloud-boot.js's getter: a copy of its filtered
+        // ring buffer (already-sanitised strings), read on open and on Send.
+        async function open(lines, text = 'x') {
+            await mountFeedbackLauncher({}, undefined, lines ? { errorLines: () => lines.slice() } : undefined);
+            click(q('#feedback-launcher'));
+            const ta = q('.wg-feedback-modal__textarea');
+            ta.value = text;
+            ta.dispatchEvent(new window.Event('input', { bubbles: true }));
+        }
+
+        it('shows no checkbox without a buffer (local mode) or with an empty one', async () => {
+            await open(null);
+            expect(q('[data-feedback-errors]')).toBeNull();
+            click(q('[data-feedback-choice="cancel"]'));
+            await open([]);
+            expect(q('[data-feedback-errors]')).toBeNull();
+        });
+
+        it('shows the unticked checkbox and the approved caption when a line was logged', async () => {
+            await open(['t [cloud-boot] post-unlock boot failed']);
+            const box = q('[data-feedback-errors]');
+            expect(box.type).toBe('checkbox');
+            expect(box.checked).toBe(false);
+            const row = box.closest('label');
+            expect(row.textContent).toBe('Attach recent app error lines');
+            expect(row.nextElementSibling.textContent).toBe('Up to 20 error lines the app logged since you opened it, about starting up or routing a request, each with a time and a code location. No entries, no names, nothing you typed, no account address.');
+        });
+
+        it('unticked: the bundle is exactly as before', async () => {
+            await open(['t [cloud-boot] x'], 'plain');
+            click(q('[data-feedback-choice="send"]'));
+            await flush();
+            expect(enqueueFeedback.mock.calls[0][0]).toEqual({ text: 'plain', attachments: [] });
+        });
+
+        it('ticked: the bundle carries the lines; the box is unticked again on the next open', async () => {
+            await open(['t [cloud-boot] x', 't [cloud shim] y'], 'it broke');
+            q('[data-feedback-errors]').checked = true;
+            click(q('[data-feedback-choice="send"]'));
+            await flush();
+            expect(enqueueFeedback.mock.calls[0][0]).toEqual({ text: 'it broke', attachments: [], errorLines: ['t [cloud-boot] x', 't [cloud shim] y'] });
+            click(q('#feedback-launcher'));
+            expect(q('[data-feedback-errors]').checked).toBe(false);
+        });
+    });
+
     it('hides the Record button when recordAudio is unavailable (graceful degradation)', async () => {
         window.MediaCapture = { pickPhoto: vi.fn() }; // no recordAudio
         await mountFeedbackLauncher({});

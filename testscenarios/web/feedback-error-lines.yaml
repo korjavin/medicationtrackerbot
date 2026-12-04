@@ -1,0 +1,19 @@
+id: feedback-error-lines
+title: Send feedback offers "Attach recent app error lines", unticked, carrying no entries or typed text
+platforms: [web]
+preconditions:
+  - Account mode with in-app feedback configured
+  - Since the app was opened, it logged at least one start-up or routing error (for example a failed boot step)
+steps:
+  - Open Settings, tap Send feedback
+  - Type a message, tick "Attach recent app error lines", tap Send
+  - Open Send feedback again
+invariants:
+  - The checkbox shows only when such an error was logged, and starts unticked on every open
+  - Unticked, the feedback sent is exactly what it was before the checkbox existed
+  - Ticked, up to 20 lines go with the feedback, each a time, the message, an error class and a code location
+  - No attached line carries an entry, a record id, a query string, anything typed or the account address
+  - The developer's feedback reader and cmd/feedbackpull show the lines under the feedback text
+covered_by:
+  web: manual  # partial: web/cloud/js/tests/cloud-boot.test.js (filter, cap), feedback-ui.test.js (checkbox, bundle), feedback-submit.test.js (byte-identical doc), feedback-reader.test.js and cmd/feedbackpull/main_test.go (rendering); no test runs boot to sheet to decrypt end to end
+source: [med-kk1q.5]

@@ -1,7 +1,7 @@
 // feedback-ui.js — the "Send feedback" capture UI (bd med-dni.2), in cloud
 // mode and, since bd med-ta2n.20, in local mode where the shell has App Attest.
 //
-// mountFeedbackLauncher(ctx, win) adds a "Send feedback" row as the last group of the
+// mountFeedbackLauncher(ctx, win, { errorLines }) adds a "Send feedback" row as the last group of the
 // Settings home (post-unlock). Tapping it opens an <mt-modal> where anyone can compose
 // anonymous feedback: free text, an attached image (via the shared
 // MediaCapture.pickPhoto abstraction), and a recorded voice message (via the
@@ -26,6 +26,10 @@ const LAUNCHER_ID = 'feedback-launcher';
 // passes its own), else the global one (cloud-boot.js).
 let pageWin = null;
 const w = () => pageWin || globalThis.window;
+
+// cloud-boot.js's filtered ring buffer of [cloud-boot]/[cloud shim] error lines
+// (bd med-kk1q.5), handed in by mountFeedbackLauncher; null in local mode.
+let readErrorLines = null;
 
 function canRecordAudio() {
     return !!(w().MediaCapture && typeof w().MediaCapture.recordAudio === 'function');
@@ -128,6 +132,23 @@ function openFeedbackModal() {
             caption.textContent = 'The last 200 lines of the app\'s diagnostic log: app events, timings, error codes, Health import counts, and your app version, phone model, system version and password-manager app (Android). No entries, no names, no account address.';
             capture.after(row, caption);
         }, () => { /* no shell answer — no checkbox */ });
+    }
+
+    // "Attach recent app error lines" (bd med-kk1q.5): only when cloud-boot
+    // logged at least one. Unticked on every open; unticked, the bundle is
+    // exactly what it was before.
+    let errorBox = null;
+    if (readErrorLines && readErrorLines().length) {
+        const row = doc.createElement('label');
+        row.className = 'wg-feedback-modal__log';
+        errorBox = doc.createElement('input');
+        errorBox.type = 'checkbox';
+        errorBox.setAttribute('data-feedback-errors', '');
+        row.append(errorBox, doc.createTextNode('Attach recent app error lines'));
+        const caption = doc.createElement('p');
+        caption.className = 'wg-feedback-modal__chip';
+        caption.textContent = 'Up to 20 error lines the app logged since you opened it, about starting up or routing a request, each with a time and a code location. No entries, no names, nothing you typed, no account address.';
+        body.append(row, caption);
     }
 
     const chip = doc.createElement('p');
@@ -298,6 +319,10 @@ function openFeedbackModal() {
         if (settled) return;
         // Anonymous: text + attachments only, no account id / PII (decided).
         const bundle = { text: textarea.value.trim(), attachments };
+        if (errorBox && errorBox.checked) {
+            const lines = readErrorLines();
+            if (lines.length) bundle.errorLines = lines;
+        }
         error.textContent = '';
         let outcome;
         try {
@@ -349,8 +374,9 @@ function openFeedbackModal() {
 // (med-xso6.23, kit S1). Dedupe by id; wait for <body> if the document is still
 // parsing (the #settings-view container is static in index.html, so it exists
 // once the body is ready).
-export async function mountFeedbackLauncher(ctx, win) {
+export async function mountFeedbackLauncher(ctx, win, { errorLines } = {}) {
     if (win) pageWin = win;
+    readErrorLines = typeof errorLines === 'function' ? errorLines : null;
     const document = w().document;
     if (!document) return null; // the page went away before the mount ran
     if (!document.body) {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { fileURLToPath } from 'node:url';
 import * as realVault from '../../../domain/vault.js';
@@ -704,6 +704,95 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     // drain so a queued-offline item from a prior session delivers on open.
     expect(autoDrainStarted).toBe(1);
     expect(drained).toBe(1);
+  });
+
+  // bd med-kk1q.5: the ring buffer the sheet's "Attach recent app error lines"
+  // reads. Driven through the console object the real file wraps.
+  async function bootWithErrorLines() {
+    let opts;
+    const written = [];
+    const console = { error: (...a) => written.push(a), warn: (...a) => written.push(a), log: (...a) => written.push(a) };
+    await runBoot({
+      console,
+      modules: baseModules({
+        'feedback-config.js': { getFeedbackRecipient: () => 'age1recipient' },
+        'feedback-ui.js': { mountFeedbackLauncher: async (_ctx, _win, o) => { opts = o; } },
+        'feedback-submit.js': { startFeedbackAutoDrain: () => () => {}, drainFeedbackOutbox: () => Promise.resolve(0) },
+      }),
+    });
+    await flush();
+    return { console, written, lines: () => opts.errorLines() };
+  }
+
+  it('keeps only prefixed lines, filtered: no message text, record id, body, typed text, query or host', async () => {
+    const { console, written, lines } = await bootWithErrorLines();
+    const before = lines().length;
+    const RECORD = 'rec_8f3a2c';
+    // A real V8 stack with an account-subdomain host, a build query and an
+    // error message that carries a value (what a domain error could hold).
+    const boom = new TypeError(`Aspirin 100mg not found for ${RECORD}`);
+    boom.specifier = '/js/apishim.js';
+    boom.stack = `TypeError: Aspirin 100mg not found for ${RECORD}\n    second message line /api/x:1:2\n`
+      + '    at boot (https://anna.app.example.com/js/cloud-boot.js?v=abc123:604:13)\n'
+      + '    at async Promise.all (index 0)';
+    console.error('[cloud-boot] post-unlock boot failed', { specifier: '/js/apishim.js', message: boom.message, stack: boom.stack }, boom);
+    console.warn(`[cloud shim] unmapped route (C2 discovery): POST /api/medications/${RECORD}/notes?q=my%20secret%20note`);
+    console.error('[cloud shim] ledger cut write failed', { body: '{"name":"Aspirin"}', recordId: RECORD }, 'typed: my secret note');
+    // Firefox/Safari frame shape, no message header.
+    const ff = new Error('Weight 80 kg');
+    ff.stack = 'flush@https://anna.app.example.com/js/sync.js?v=1:12:5\nmodule code@https://anna.app.example.com/js/cloud-boot.js:1:1';
+    console.error('[cloud-boot] background sync failed', ff);
+    console.error(`unrelated ${RECORD} Aspirin`);
+    console.error('[health] write bp failed 142');
+    console.log('[cloud-boot] linked 3 plan exercise(s) to the library');
+
+    const got = lines().slice(before).map((l) => l.replace(/^\S+ /, ''));
+    expect(got).toEqual([
+      '[cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js:604:13)',
+      '[cloud shim] unmapped route (C2 discovery): POST /api/medications/:id/:id',
+      '[cloud shim] ledger cut write failed',
+      '[cloud-boot] background sync failed (Error at /js/sync.js:12:5)',
+    ]);
+    const all = JSON.stringify(lines());
+    for (const leak of [RECORD, 'Aspirin', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142']) {
+      expect(all).not.toContain(leak);
+    }
+    // Every line is still written to the real console, unchanged.
+    expect(written.at(-1)).toEqual(['[cloud-boot] linked 3 plan exercise(s) to the library']);
+    expect(written.find((a) => a[2] === boom)).toBeTruthy();
+    // Each line starts with an ISO time.
+    expect(lines().at(-1)).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z \[cloud-boot\] /);
+  });
+
+  it('caps the buffer at the last 20 lines and hands out a copy', async () => {
+    const { console, lines } = await bootWithErrorLines();
+    for (let i = 0; i < 25; i++) console.error(`[cloud-boot] line ${i}`);
+    const got = lines();
+    expect(got).toHaveLength(20);
+    expect(got.at(-1)).toMatch(/\[cloud-boot\] line 24$/);
+    got.length = 0;
+    expect(lines()).toHaveLength(20);
+  });
+
+  it('only the unmapped-route line interpolates into a captured prefix (the filter keeps the message string)', () => {
+    // Any other [cloud-boot]/[cloud shim] error/warn must pass a literal first
+    // argument; values go in later arguments, which the buffer never keeps.
+    const root = fileURLToPath(new URL('../../../', import.meta.url));
+    const files = [];
+    const walk = (dir) => {
+      for (const ent of readdirSync(dir, { withFileTypes: true })) {
+        const p = `${dir}/${ent.name}`;
+        if (ent.isDirectory()) { if (!['tests', 'vendor', 'node_modules'].includes(ent.name)) walk(p); } else if (ent.name.endsWith('.js')) files.push(p);
+      }
+    };
+    walk(root.replace(/\/$/, ''));
+    const hits = [];
+    for (const f of files) {
+      const src = readFileSync(f, 'utf8');
+      const re = /console\.(?:error|warn)\(\s*(`|'|")\[cloud(?:-boot| shim)\][^`'"\n]*?(?:\$\{|\1\s*\+)/g;
+      for (const m of src.matchAll(re)) hits.push(`${f.slice(root.length)}: ${m[0]}`);
+    }
+    expect(hits).toEqual(['cloud/js/apishim.js: console.warn(`[cloud shim] unmapped route (C2 discovery): ${']);
   });
 
   it('never imports feedback-ui when no recipient is configured', async () => {
