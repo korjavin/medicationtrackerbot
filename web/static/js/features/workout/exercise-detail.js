@@ -192,7 +192,7 @@
         const back = document.createElement('button');
         back.type = 'button';
         back.className = 'wg-gloss wg-workouts-exercise-detail__back';
-        back.textContent = '← Stats';
+        back.textContent = '← Progress';
         back.addEventListener('click', () => {
             if (window.WorkoutStats && typeof window.WorkoutStats.load === 'function') {
                 window.WorkoutStats.load();

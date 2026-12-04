@@ -37,45 +37,39 @@ describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
     // med-fk62: the legacy .workout-tab(s) rules (gap, 24px padding, blue
     // underline) overrode the kit and pushed "Equipment" off a 390px strip.
     // jsdom has no layout, so pin the stylesheets: no legacy rule styles the
-    // kit strips, and scroll options grow to fill (fit when there is room).
-    it('leaves the strip to the kit .wg-seg--scroll rules', async () => {
+    // kit strips.
+    it('leaves the strip to the kit .wg-seg rules', async () => {
         const fs = await import('node:fs');
         const read = (f) => fs.readFileSync(new URL(`../../css/${f}`, import.meta.url), 'utf8');
         const selectors = read('styles.css').match(/[^{}]+(?=\{)/g).join(',');
         expect(selectors).not.toMatch(/\.(workout|med|health|food)-tabs?(?![\w-])/); // food: med-ipps (blue underline on Log)
-        expect(read('components.css')).toContain('.wg-seg--scroll .wg-seg__opt{flex:1 0 auto}');
     });
 
-    it('renders the strip as a kit .wg-seg strip with five .workout-tab buttons', () => {
+    // Kit TA1 (med-u7er.4): Timeline · Plans · Progress, the plain kit .wg-seg
+    // (three options fit 390 px, no scroll); ids stay (CLAUDE.md rule 6).
+    it('renders the strip as a plain kit .wg-seg with three .workout-tab buttons', () => {
         const { document } = env;
         const strip = document.querySelector('#workouts-subtabs');
         expect(strip).not.toBeNull();
         expect(strip.classList.contains('wg-seg')).toBe(true);
-        expect(strip.classList.contains('wg-seg--scroll')).toBe(true);
+        expect(strip.classList.contains('wg-seg--scroll')).toBe(false);
 
-        const buttons = strip.querySelectorAll('.workout-tab');
-        expect(buttons.length).toBe(5);
-        const tabs = Array.from(buttons).map((btn) => btn.dataset.tab);
-        expect(tabs).toEqual(['history', 'groups', 'exercises', 'stats', 'equipment']);
-
+        const buttons = Array.from(strip.querySelectorAll('.workout-tab'));
+        expect(buttons.map((btn) => [btn.dataset.tab, btn.textContent])).toEqual([
+            ['history', 'Timeline'], ['groups', 'Plans'], ['stats', 'Progress'],
+        ]);
         buttons.forEach((btn) => {
             expect(btn.classList.contains('wg-seg__opt')).toBe(true);
         });
+        // Exercises / Equipment are reachable only through the Plans Library rows.
+        expect(document.querySelector('[data-tab="exercises"], [data-tab="equipment"]')).toBeNull();
     });
 
     it('defaults to the "history" sub-tab with an aria-pressed selection', () => {
         const { document } = env;
-        const buttons = document.querySelectorAll('#workouts-subtabs .workout-tab');
-        const historyBtn = Array.from(buttons).find((b) => b.dataset.tab === 'history');
-        const groupsBtn = Array.from(buttons).find((b) => b.dataset.tab === 'groups');
-        const exercisesBtn = Array.from(buttons).find((b) => b.dataset.tab === 'exercises');
-        const statsBtn = Array.from(buttons).find((b) => b.dataset.tab === 'stats');
-
-        expect(historyBtn.getAttribute('aria-pressed')).toBe('true');
-
-        expect(groupsBtn.getAttribute('aria-pressed')).toBe('false');
-        expect(exercisesBtn.getAttribute('aria-pressed')).toBe('false');
-        expect(statsBtn.getAttribute('aria-pressed')).toBe('false');
+        const pressedOf = Object.fromEntries(Array.from(document.querySelectorAll('#workouts-subtabs .workout-tab'))
+            .map((b) => [b.dataset.tab, b.getAttribute('aria-pressed')]));
+        expect(pressedOf).toEqual({ history: 'true', groups: 'false', stats: 'false' });
     });
 
     it('switchWorkoutTab moves aria-pressed across the strip without inline style', () => {
@@ -95,8 +89,9 @@ describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
         });
     });
 
-    // med-u7er.2 (kit TA3): Exercises / Equipment are pages over Plans. The
-    // strip buttons (until TA1) and switchWorkoutTab open Plans, then the page.
+    // med-u7er.2 (kit TA3): Exercises / Equipment are pages over Plans.
+    // switchWorkoutTab with a legacy id (share.js's gym import passes
+    // 'equipment') opens Plans, then the page.
     const pressed = () => env.document.querySelector('#workouts-subtabs .workout-tab[aria-pressed="true"]').dataset.tab;
     const pageOf = (paneId) => env.document.getElementById(paneId).closest(PUSHED);
 
@@ -107,7 +102,7 @@ describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
         const { document, window } = env;
         window[loader] = vi.fn();
         window.loadWorkoutGroups = vi.fn();
-        document.querySelector(`.workout-tab[data-tab="${tab}"]`).click();
+        window.switchWorkoutTab(tab);
 
         expect(pressed()).toBe('groups');
         expect(document.getElementById('workout-groups-tab').classList.contains('active')).toBe(true);
@@ -212,6 +207,15 @@ describe('Workouts sub-tab strip (Phase 7, Task 2)', () => {
         expect(document.getElementById('workout-groups-tab').classList.contains('active')).toBe(true);
         expect(document.querySelector(PUSHED)).toBeNull();
         expect(window.localStorage.getItem('mt-workouts-subtab')).toBe('groups');
+    });
+
+    it('loadWorkouts with a stored stats reopens Progress', () => {
+        const { document, window } = env;
+        window.localStorage.setItem('mt-workouts-subtab', 'stats');
+        window.loadWorkouts();
+        expect(pressed()).toBe('stats');
+        expect(document.querySelector('.workout-tab[aria-pressed="true"]').textContent).toBe('Progress');
+        expect(document.getElementById('workout-stats-tab').classList.contains('active')).toBe(true);
     });
 
     it('loadWorkouts honors the persisted sub-tab instead of always reverting to history', () => {

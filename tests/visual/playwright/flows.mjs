@@ -142,7 +142,8 @@ const SECTIONS = [
   { name: 'Food log', tab: 'food', click: '.food-tab[data-tab="log"]', root: '#food-log-tab', ready: '#food-list > *', text: 'Greek yogurt' },
   { name: 'Food DB', tab: 'food', click: '.food-tab[data-tab="fooddb"]', root: '#food-fooddb-tab', text: 'Greek yogurt 2%' },
   { name: 'Workout plans', tab: 'workouts', click: '.workout-tab[data-tab="groups"]', root: '#workout-groups-tab', ready: '#workout-groups-list .wg-plan-card', text: 'Push/Pull' },
-  { name: 'Workout equipment', tab: 'workouts', click: '.workout-tab[data-tab="equipment"]', root: '#workout-equipment-tab', text: 'Ohio bar' },
+  // Equipment is a Library row at the end of Plans (kit TA1/TA3, med-u7er.4).
+  { name: 'Workout equipment', tab: 'workouts', click: ['.workout-tab[data-tab="groups"]', '#workout-groups-list [data-action="library-equipment"]'], root: '#workout-equipment-tab', text: 'Ohio bar' },
   { name: 'Vitals', tab: 'health', click: '.health-tab[data-tab="overview"]', root: '#health-overview-tab', ready: '#health-overview-content:not(.hidden)', text: '8,400' },
   { name: 'BP', tab: 'bp', root: '#bp-view', ready: '#bpChart svg', text: '122' },
   { name: 'Weight', tab: 'weight', root: '#weight-view', ready: '#weight-list > *', text: '82.4' },
@@ -159,7 +160,7 @@ async function sweep(page, withinMs) {
   for (const s of SECTIONS) {
     const start = Date.now();
     await page.evaluate((tab) => window.switchTab(tab), s.tab);
-    if (s.click) await page.locator(s.click).first().click({ timeout: withinMs });
+    for (const c of [].concat(s.click || [])) await page.locator(c).first().click({ timeout: withinMs });
     const left = () => Math.max(1, withinMs - (Date.now() - start));
     if (s.value) {
       const [sel, want] = s.value;
