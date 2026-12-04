@@ -741,6 +741,8 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     // (Argus 57059): the route keeps only its shape.
     console.warn('[cloud shim] unmapped route (C2 discovery): GET /api/aspirin');
     console.warn('[cloud shim] unmapped route (C2 discovery): Ibuprofen /api/x');
+    // A space inside the endpoint (Argus 57065): off the grammar, no tail.
+    console.warn('[cloud shim] unmapped route (C2 discovery): GET /api/aspirin my secret note');
     console.error('[cloud shim] ledger cut write failed', { body: '{"name":"Aspirin"}', recordId: RECORD }, 'typed: my secret note');
     // Firefox/Safari frame shape, no message header.
     const ff = new Error('Weight 80 kg');
@@ -755,7 +757,8 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       '[cloud-boot] post-unlock boot failed (TypeError /js/apishim.js at /js/cloud-boot.js:604:13)',
       '[cloud shim] unmapped route (C2 discovery): POST /api/:id/:id/:id',
       '[cloud shim] unmapped route (C2 discovery): GET /api/:id',
-      '[cloud shim] unmapped route (C2 discovery): :x /api/:id',
+      '[cloud shim] unmapped route (C2 discovery):',
+      '[cloud shim] unmapped route (C2 discovery):',
       '[cloud shim] ledger cut write failed',
       '[cloud-boot] background sync failed (Error at /js/sync.js:12:5)',
     ]);
@@ -799,6 +802,9 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       for (const m of src.matchAll(re)) hits.push(`${f.slice(root.length)}: ${m[0]}`);
     }
     expect(hits).toEqual(['cloud/js/apishim.js: console.warn(`[cloud shim] unmapped route (C2 discovery): ${']);
+    // ...and it is exactly the shape cloud-boot.js's grammar parses.
+    expect(readFileSync(`${root}cloud/js/apishim.js`, 'utf8'))
+      .toContain('console.warn(`[cloud shim] unmapped route (C2 discovery): ${method} ${path}`);');
   });
 
   it('never imports feedback-ui when no recipient is configured', async () => {

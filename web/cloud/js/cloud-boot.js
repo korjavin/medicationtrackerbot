@@ -15,21 +15,21 @@ window.__MEDTRACKER_CLOUD__ = true;
 // opt-in "Attach recent app error lines" (handed to mountFeedbackLauncher
 // below; no global). Filtered when captured, never later. Kept: a time, the
 // message string itself (a literal at every call site but the unmapped-route
-// one, cloud-boot.test.js pins that) cut to its first line, with any query
-// string dropped, every path segment past /api masked and the word before a
-// path kept only if it is an HTTP method; and of
-// the first Error argument only its class name, a /js/ import specifier and
-// its first stack frame as path:line:col (no host: the account subdomain
-// stays out). Never another argument, an error message or an object, so no
-// record content, record id, request body or typed text.
+// one, cloud-boot.test.js pins that) cut to its first line; the unmapped-route
+// tail parsed by a strict grammar (an HTTP method and a path, kept as its
+// shape) or dropped whole; and of the first Error argument only its class
+// name, a /js/ import specifier and its first stack frame as path:line:col
+// (no host: the account subdomain stays out). Never another argument, an
+// error message or an object, so no record content, record id, request body
+// or typed text.
 const ERROR_LINES_MAX = 20;
 const errorLines = [];
-// A path keeps only its shape: "/api" and one ":id" per further segment (a
-// segment can be anything the caller built the URL from, even a word).
+const UNMAPPED_ROUTE = '[cloud shim] unmapped route (C2 discovery):';
+// "/api" and one ":id" per further segment: a segment can be anything the
+// caller built the URL from, even a word.
 const errorLinePath = (path) => path.split('/')
     .map((seg, i) => (i === 0 || (i === 1 && seg === 'api') ? seg : ':id'))
     .join('/');
-const ERROR_LINE_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 const errorLineFrame = (stack) => {
     const lines = String(stack || '').split('\n');
     // V8 puts the message first ("TypeError: …", maybe several lines), then
@@ -45,12 +45,14 @@ const errorLineFrame = (stack) => {
     return '';
 };
 const errorLine = (args) => {
-    const msg = args[0].split('\n')[0].slice(0, 200)
-        .replace(/[?#]\S*/g, '')
-        // The word before a path is its method: kept only if it is one.
-        .replace(/(^|\s)(?:(\S+)\s+)?(\/\S*)/g, (_, sp, word, path) => sp
-            + (word === undefined ? '' : `${ERROR_LINE_METHODS.has(word) ? word : ':x'} `)
-            + errorLinePath(path));
+    let msg = args[0].split('\n')[0];
+    if (msg.startsWith(UNMAPPED_ROUTE)) {
+        // apishim.js: `${UNMAPPED_ROUTE} ${method} ${path}`. Anything off
+        // this grammar (a space in the path, an odd method) keeps no tail.
+        const m = /^ (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s?#]*)(?:[?#]\S*)?$/.exec(msg.slice(UNMAPPED_ROUTE.length));
+        msg = UNMAPPED_ROUTE + (m ? ` ${m[1]} ${errorLinePath(m[2])}` : '');
+    }
+    msg = msg.slice(0, 200);
     let line = `${new Date().toISOString()} ${msg}`;
     const err = args.slice(1).find((a) => a instanceof Error);
     if (err) {
