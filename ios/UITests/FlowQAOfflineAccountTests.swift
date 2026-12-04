@@ -72,6 +72,7 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         XCTAssertTrue(openApp(app, timeout: 90), "the account relaunch showed no tab bar; on screen: \(texts(app))")
         var online: [String: Double] = [:]
         for s in sections { online[s.0 + "/" + s.1.joined(separator: "/")] = visit(app, s, phase: "online") }
+        assertTodayFresh(app, phase: "online")
 
         // offline-food-log-today: browse Food back a day before the relaunch.
         visit(app, ("Food", ["Log"], "Greek yogurt"), phase: "online")
@@ -102,6 +103,7 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         XCTAssertFalse(webText(app, "No food logged this day").exists, "offline, Food reopened on the day browsed before")
         var offline: [String: Double] = ["Food/Log (today)": foodMs]
         for s in sections { offline[s.0 + "/" + s.1.joined(separator: "/")] = visit(app, s, phase: "offline") }
+        assertTodayFresh(app, phase: "offline")
 
         // A write stays enabled offline.
         let note = "QA B1 offline note"
@@ -206,6 +208,16 @@ final class FlowQAOfflineAccountTests: XCTestCase {
             XCTAssertLessThan(seconds, 5, "\(phase): \(name) took \(seconds) s to show its saved data")
         }
         return seconds
+    }
+
+    /// today-fresh-after-sync: Today shows the seeded weight (the tile prints
+    /// toFixed(1)) and Next up is not the empty "Nothing scheduled" card (the
+    /// seed schedules Lisinopril; Next up reads a dose or "Nothing due in the
+    /// next 2 hours", clock-dependent, so only the absence is asserted).
+    private func assertTodayFresh(_ app: XCUIApplication, phase: String) {
+        visit(app, ("Today", [], "135"), phase: phase)
+        XCTAssertTrue(webText(app, "82.1").waitForExistence(timeout: 5), "\(phase): Today does not show the weight 82.1; on screen: \(texts(app))")
+        XCTAssertFalse(webText(app, "Nothing scheduled").exists, "\(phase): Today shows \"Nothing scheduled\"")
     }
 
     /// The note ids a receipt's sync push carried (tlsfront `tags`).
