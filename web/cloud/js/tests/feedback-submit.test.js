@@ -51,6 +51,19 @@ describe('feedback-submit serialize + encrypt (Task 1)', () => {
     expect(doc.attachments[1]).toEqual({ type: 'audio', mime: 'audio/webm', data_b64: 'BAUGBw==' });
   });
 
+  it('without error lines the doc is byte-identical to the pre-med-kk1q.5 shape; with them it adds error_lines last', () => {
+    const meta = { created_at: '2026-12-04T00:00:00.000Z' };
+    const bundle = { text: 'hi', attachments: [{ type: 'image', mime: 'image/png', bytes: new Uint8Array([1, 2, 3]) }] };
+    const before = '{"v":1,"created_at":"2026-12-04T00:00:00.000Z","text":"hi","attachments":[{"type":"image","mime":"image/png","data_b64":"AQID"}]}';
+    const decode = (b) => new TextDecoder().decode(serializeFeedback(b, meta));
+    expect(decode(bundle)).toBe(before);
+    expect(decode({ ...bundle, errorLines: [] })).toBe(before);
+    expect(decode({ ...bundle, errorLines: ['t [cloud-boot] x'] }))
+      .toBe(before.slice(0, -1) + ',"error_lines":["t [cloud-boot] x"]}');
+    const many = Array.from({ length: 25 }, (_, i) => `line ${i}`);
+    expect(JSON.parse(decode({ ...bundle, errorLines: many })).error_lines).toEqual(many.slice(-20));
+  });
+
   it('defaults created_at and empty text/attachments', () => {
     const doc = JSON.parse(new TextDecoder().decode(serializeFeedback({}, {})));
     expect(doc.text).toBe('');

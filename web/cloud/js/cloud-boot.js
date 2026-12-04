@@ -10,6 +10,87 @@
 // network.
 window.__MEDTRACKER_CLOUD__ = true;
 
+// bd med-kk1q.5: the last 20 console.error/warn lines that start
+// "[cloud-boot]" or "[cloud shim]", in memory only, for the feedback sheet's
+// opt-in "Attach recent app error lines" (handed to mountFeedbackLauncher
+// below; no global). Filtered when captured, never later. Kept: a time, the
+// message string itself (a literal at every call site but the unmapped-route
+// one, cloud-boot.test.js pins that) cut to its first line; the unmapped-route
+// tail parsed by a strict grammar (an HTTP method and a path, kept as its
+// shape) or dropped whole; and of the first Error argument only its class
+// name, a /js/ import specifier and the module of its first stack frame, both
+// from a fixed allowlist (no host, no line:col). Never another argument, an
+// error message or an object, so no record content, record id, request body
+// or typed text.
+const ERROR_LINES_MAX = 20;
+const errorLines = [];
+const UNMAPPED_ROUTE = '[cloud shim] unmapped route (C2 discovery):';
+// "/api" and one ":id" per further segment: a segment can be anything the
+// caller built the URL from, even a word.
+const errorLinePath = (path) => path.split('/')
+    .map((seg, i) => (i === 0 || (i === 1 && seg === 'api') ? seg : ':id'))
+    .join('/');
+// The app's own modules (web/cloud/js, served at /js/): a frame is kept only
+// when it names one of these, so no text shaped like a frame can pass.
+// cloud-boot.test.js fails when this drifts from the directory.
+const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim cloud-boot connectors crypto devices '
+    + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
+    + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
+    + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
+    + 'mcp-pairing mcp-remote mcp-responder passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
+    + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
+    + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
+const errorLineFrame = (stack) => {
+    const lines = String(stack || '').split('\n');
+    // V8 puts the message first ("TypeError: …", maybe several lines), then
+    // "    at …" frames; Firefox/Safari list only "fn@url:line:col" frames.
+    const v8 = lines.some((l) => /^\s+at\s/.test(l));
+    for (const l of lines) {
+        if (v8 && !/^\s+at\s/.test(l)) continue;
+        const m = /(?:^\s+at\s(?:[^(]*\()?|@)([^\s()@]+):(\d+):(\d+)\)?\s*$/.exec(l);
+        if (!m) continue;
+        // Only one of the app's own modules; anything else (a document path,
+        // a traversal, a message line that looks like a frame) → none.
+        const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/js\/[^/]+)$/i.exec(m[1].replace(/[?#].*$/, ''));
+        // The module name only: line and column come from the stack text,
+        // which cannot prove it is a real frame (Argus 57125), so no digits.
+        if (path && ERROR_LINE_MODULES.has(path[1])) return path[1];
+    }
+    return '';
+};
+const errorLine = (args) => {
+    let msg = args[0].split('\n')[0];
+    if (msg.startsWith(UNMAPPED_ROUTE)) {
+        // apishim.js: `${UNMAPPED_ROUTE} ${method} ${path}`. Anything off
+        // this grammar (a space in the path, an odd method) keeps no tail.
+        const m = /^ (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s?#]*)(?:[?#]\S*)?$/.exec(msg.slice(UNMAPPED_ROUTE.length));
+        msg = UNMAPPED_ROUTE + (m ? ` ${m[1]} ${errorLinePath(m[2])}` : '');
+    }
+    msg = msg.slice(0, 200);
+    let line = `${new Date().toISOString()} ${msg}`;
+    const err = args.slice(1).find((a) => a instanceof Error);
+    if (err) {
+        const name = /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : 'Error';
+        const spec = ERROR_LINE_MODULES.has(err.specifier) ? ` ${err.specifier}` : '';
+        const frame = errorLineFrame(err.stack);
+        line += ` (${name}${spec}${frame ? ` at ${frame}` : ''})`;
+    }
+    return line;
+};
+for (const level of ['error', 'warn']) {
+    const write = console[level];
+    if (typeof write !== 'function') continue;
+    console[level] = function (...args) {
+        try {
+            if (typeof args[0] === 'string' && /^\[cloud(?:-boot| shim)\] /.test(args[0])) {
+                errorLines.push(errorLine(args));
+                if (errorLines.length > ERROR_LINES_MAX) errorLines.shift();
+            }
+        } catch (_) { /* the capture never breaks the log */ }
+        return write.apply(this, args);
+    };
+}
+
 // Immutable raw capability from the loaded response, captured before unlock,
 // dynamic imports or any later settings/DOM changes can substitute a policy.
 // module-state: immutable per-document public permission snapshot.
@@ -1130,7 +1211,7 @@ window.MedTrackerCloudReady = (async function boot() {
             .then(async ({ getFeedbackRecipient }) => {
                 if (!getFeedbackRecipient()) return;
                 const { mountFeedbackLauncher } = await import('/js/feedback-ui.js');
-                await mountFeedbackLauncher(ctx);
+                await mountFeedbackLauncher(ctx, undefined, { errorLines: () => errorLines.slice() });
                 // med-dni.3: install the reconnect/visibility autodrain and kick
                 // one drain so an item queued in a previous session (offline at
                 // capture time) is delivered on next open. Idempotent — the module

@@ -789,6 +789,17 @@
             // The row sits in the last Settings slot: bring it on screen.
             const row = document.getElementById('feedback-launcher');
             if (row) row.scrollIntoView({ block: 'center' });
+        } else if (step.errorLines) {
+            // The cloud Send feedback sheet with "Attach recent app error
+            // lines" (bd med-kk1q.5). The visual cloud server has no feedback
+            // recipient, so cloud-boot never mounts the row: mount it here with
+            // step.errorLines standing in for cloud-boot's ring buffer (the
+            // same getter shape). Nothing is sent: no scene taps Send.
+            const { mountFeedbackLauncher } = await import('/js/feedback-ui.js');
+            await mountFeedbackLauncher(null, window, { errorLines: () => step.errorLines.slice() });
+            const row = document.getElementById('feedback-launcher');
+            if (!row) throw new Error('errorLines: not mounted');
+            row.scrollIntoView({ block: 'center' });
         } else if (step.trial) {
             // The AI-trial card (kit A1) has no natural state on CI either (no
             // App Attest, and the seed vault has its own OpenAI key): stub what

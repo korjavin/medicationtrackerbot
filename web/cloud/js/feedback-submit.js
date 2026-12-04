@@ -1,8 +1,8 @@
 // feedback-submit.js — the single integration seam between the capture UI
 // (feedback-ui.js, med-dni.2) and the durable submit pipeline (med-dni.3).
 //
-// A `bundle` is `{ text: string, attachments: [{ type: 'image'|'audio',
-// mime: string, bytes: ArrayBuffer|Uint8Array }] }`. It carries ONLY
+// A `bundle` is `{ text: string, attachments: [{ type: 'image'|'audio'|'log',
+// mime: string, bytes: ArrayBuffer|Uint8Array }], errorLines?: string[] }`. It carries ONLY
 // user-authored content — no account id, no PII (decided: feedback is
 // anonymous). App/version metadata is added at submit time by med-dni.3, not
 // here and not by the UI.
@@ -52,6 +52,11 @@ export function serializeFeedback(bundle, meta) {
     text: (bundle && bundle.text) || '',
     attachments,
   };
+  // bd med-kk1q.5: the opt-in error lines, already filtered at capture
+  // (cloud-boot.js). Absent unless ticked, so an unticked doc is byte-identical
+  // to before; still v1 — cmd/feedbackpull reads both shapes.
+  const lines = bundle && Array.isArray(bundle.errorLines) ? bundle.errorLines.filter((l) => typeof l === 'string') : [];
+  if (lines.length) doc.error_lines = lines.slice(-20);
   return utf8(JSON.stringify(doc));
 }
 

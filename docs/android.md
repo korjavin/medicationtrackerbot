@@ -2026,7 +2026,7 @@ Data types (every type not listed: not collected, not shared):
 | Personal info → Email address | Yes | No | No | Optional | Account management | `invite-request` (the in-app "Request an invite" form) |
 | Personal info → User IDs | Yes | No | No | Optional | App functionality, Account management | `account-existence` (the account subdomain), `telegram-relay` (the Telegram chat id) |
 | Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token; Google also issues a Firebase installation id when the app asks for it), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
-| App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback` (the app log, only when "Attach the app log" is ticked) |
+| App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback` (the app log, only when "Attach the app log" is ticked), `feedback-error-lines` (account mode, only when "Attach recent app error lines" is ticked) |
 
 Optional assumes the submitted build ships on-device mode; account-only build
 → mark these rows Required: Health info, Fitness info, App interactions, User

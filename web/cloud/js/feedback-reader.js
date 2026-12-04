@@ -261,6 +261,13 @@ export function renderResults(list, results, onAck) {
     for (const att of Array.isArray(res.doc.attachments) ? res.doc.attachments : []) {
       li.append(renderAttachment(att));
     }
+    // The opt-in error lines (bd med-kk1q.5), plain text like the log.
+    if (Array.isArray(res.doc.error_lines) && res.doc.error_lines.length) {
+      const pre = document.createElement('pre');
+      pre.className = 'fr-attachment fr-log';
+      pre.textContent = res.doc.error_lines.map(String).join('\n');
+      li.append(pre);
+    }
     if (onAck) {
       const ack = document.createElement('button');
       ack.type = 'button';
