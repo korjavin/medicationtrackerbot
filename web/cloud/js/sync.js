@@ -923,6 +923,19 @@ export function allRecordTags() {
   return [...new Set(Object.values(RECORD_TAGS).flat())];
 }
 
+// Evicts the cached reads behind `tags` and asks for no refetch: for a restore,
+// whose caller reloads the page next (bd med-1qds) — a refetch would re-cache
+// before the restore is done. Never rejects, nor throws.
+export function evictTags(tags, win = typeof window !== 'undefined' ? window : undefined) {
+  return Promise.resolve()
+    .then(() => {
+      const ds = win && win.DataStore;
+      if (ds && typeof ds.invalidateTags === 'function') return ds.invalidateTags(tags);
+      return undefined;
+    })
+    .catch(() => {});
+}
+
 // Evicts the cached reads behind `tags`, then asks the current tab to refetch
 // them. The only place the two calls live: an eviction nobody is told about
 // leaves a tile on "—" until a tab switch (bd med-sjsa). cloud-boot.js's
