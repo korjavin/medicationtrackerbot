@@ -14,17 +14,21 @@
 // 3b. Generic: a second med scheduled under Detailed, then the pref switched → its stored row is
 //    rescheduled to "Medication time"; app killed → the posted text is generic, without the name.
 // 4. Offline cold start: airplane mode, force-stop, relaunch → the account renders from the SW.
-// 5. Last (bd med-nt9p.57; the reboot kills the UiAutomator driver): rows moved back to credential-
+// 5. Local mode with the app lock on (bd med-nt9p.60): a reminder tapped while locked → the system
+//    credential screen, no page → the PIN → that dose's take sheet (lockedTap). Then back to the account.
+// 6. Last (bd med-nt9p.57; the reboot kills the UiAutomator driver): rows moved back to credential-
 //    encrypted prefs migrate to device-protected storage on the next start; then a med due in ~4 min,
 //    a PIN, reboot → posted while still locked; the PIN unlocks → no second post, an alarm armed.
-// The locked tap (local mode's app lock) is not covered yet: see the ponytail note at its place.
 // In `all` it runs after smoke and reopens smoke's account; dispatched alone it claims the invite.
 // "Killed" is HOME + am kill (+ kill -9), not am force-stop: Android drops a force-stopped app's alarms.
 // results.reminders records the actual UI/settings fallback path, bridge reply and step diagnostics.
 import { execFile } from 'node:child_process';
 import { claimAccount, waitForVault } from './smoke.mjs';
+import { CREDENTIAL_FIELD } from './local-lock.mjs';
 
 const MODAL = 'med-confirm-modal';
+const PIN = '1234';
+const UNLOCK_SED = 's#<boolean name="wgLocalLock" value="[a-z]*" />##'; // LocalLock.KEY; the element only: it may share </map>'s line
 const GENERIC = 'Medication time'; // web/domain/reminders.js GENERIC_DOSE_TEXT, emoji dropped
 // Device-protected storage (bd med-nt9p.57); run-as starts in the credential-encrypted data dir.
 const DE_ROWS = `/data/user_de/0/${process.env.QA_PKG || 'com.example.medtracker'}/shared_prefs/reminders.xml`;
@@ -176,15 +180,11 @@ export default async function remindersOffline(ctx) {
       }
     });
 
+    await ctx.step('local, app lock on: a reminder tapped while locked opens its take sheet after the PIN', () =>
+      lockedTap(ctx, (r.locked = {})));
+
     await ctx.step('upgrade moves the rows to device-protected storage; after a reboot a reminder posts before the first unlock', () =>
       rebootLocked(ctx, page, (r.reboot = {})));
-
-    // ponytail: no locked-tap step (the local-mode app lock + a reminder tap while locked). Turning the
-    // lock on needs the system credential screen. In runs 39924844133 / 39930468307, `locksettings
-    // set-pin` + lock.set left the focus on the ImmersiveModeConfirmation window, so the PIN keys
-    // never reached the prompt (FLAG_SECURE: its shots are black). The harness then stalled until the
-    // 45-min job timeout, even past bounded waits. Follow-up bead: dismiss the immersive notice
-    // (`settings put secure immersive_mode_confirmations confirmed`) and find the stall.
   } finally {
     // Also retain the state-machine path when grantBoth itself fails; reboot may have closed ctx.
     r.permissionDiagnostics ||= permissionDiagnosticLines(await adb(['shell', 'run-as', pkg, 'cat', 'shared_prefs/diag.xml']))
@@ -213,6 +213,53 @@ async function openVault(ctx, r) {
   if (!page) throw new Error('no WebView page');
   await waitForVault(page);
   return page;
+}
+
+/**
+ * bd med-nt9p.60: local mode, app lock on, a reminder tapped while locked → the system credential
+ * screen with no page behind it → the PIN → the take sheet the tap held back (MainActivity
+ * deferredUrl/deferredPath). The page must run on the real clock: `?qa=today` pins it to 23:00, so in
+ * runs 39965589495 / 39972318600 / 39979034296 the "~2 min" med was hours ahead and the notification
+ * wait ran into the job timeout (logged "med scheduled 23:02" at 15:40; not an adb stall). The lock
+ * goes on through its pref with the app dead (lock.set's own check is local-lock's); the PIN is typed
+ * as local-lock types it.
+ */
+async function lockedTap(ctx, out) {
+  const { shell, pkg, device } = ctx;
+  try {
+    let page = await ctx.launchLocal('today'); // seeds the local vault if it is empty
+    await page.goto(`${ctx.LOCAL_ORIGIN}/`, { waitUntil: 'load' }); // the plain home: real clock
+    await ctx.waitLocalReady(page);
+    if (await page.evaluate(() => !!window.Date.wgQAPinned)) throw new Error('the page clock is still pinned');
+    out.pref = await setLockscreen(page, 'detailed'); // the name, not "Medication time": the golden vault's own meds may post too
+    const med = await addDueMed(ctx, page, out);
+    await killApp(ctx);
+    await shell(`run-as ${pkg} sed -i -e '${UNLOCK_SED}' -e 's#</map>#<boolean name="wgLocalLock" value="true" /></map>#' shared_prefs/shell.xml`);
+    out.prefs = (await shell(`run-as ${pkg} cat shared_prefs/shell.xml`)).match(/<boolean name="wgLocal\w+" value="\w+" \/>/g);
+    if (!out.prefs?.includes('<boolean name="wgLocalLock" value="true" />')) throw new Error(`lock pref not set: ${out.prefs}`);
+    await waitNotification(ctx, med, med.name, out);
+    out.setPin = await shell(`locksettings set-pin ${PIN}`);
+    await shell('settings put secure immersive_mode_confirmations confirmed'); // its notice took the focus in runs 39924844133 / 39930468307
+    await tapNotification(ctx, new RegExp(`.*${med.name}.*`), 'locked');
+    await ctx.waitFor(CREDENTIAL_FIELD, 30_000);
+    out.prompt = (await device.info(CREDENTIAL_FIELD)).pkg;
+    out.webViewWhileLocked = await device.wait({ clazz: 'android.webkit.WebView' }, { timeout: 1000 }).then(() => true, () => false);
+    await ctx.shot('locked-prompt'); // FLAG_SECURE: black
+    if (out.prompt === pkg) throw new Error('the credential entry is not the system one');
+    if (out.webViewWhileLocked) throw new Error('the page shows behind the lock');
+    await device.fill(CREDENTIAL_FIELD, PIN);
+    await shell('input keyevent KEYCODE_ENTER');
+    await ctx.waitFor({ clazz: 'android.webkit.WebView' }, 30_000);
+    page = await ctx.attachPage();
+    if (!page) throw new Error('no WebView page after the PIN');
+    await waitSheet(page, med.name, out);
+    await ctx.stableShot('locked-take-sheet');
+  } finally {
+    // Back to the account for the reboot step, as openVault does for a retry.
+    out.clearPin = await shell(`locksettings clear --old ${PIN}`).catch((e) => String(e?.message));
+    await shell(`am force-stop ${pkg}`);
+    await shell(`run-as ${pkg} sed -i -e '${UNLOCK_SED}' -e 's/"wgLocalMode" value="true"/"wgLocalMode" value="false"/' shared_prefs/shell.xml`);
+  }
 }
 
 /**
@@ -428,6 +475,8 @@ async function waitNotification(ctx, med, text, out, before, lateMin = 3) {
   const count = async () => Number((await ctx.shell(`dumpsys notification --noredact | grep -c "${text}"`).catch(() => '0')) || 0);
   const offset = (out.clockOffsetMs = (await deviceMs(ctx.shell)) - Date.now());
   const now = () => Date.now() + offset;
+  // bd med-nt9p.60: a slot from a pinned page clock (?qa=…) is hours off; fail now, not at the job timeout.
+  if (med.slotUnix * 1000 - now() > 10 * 60_000) throw new Error(`${med.hhmm} is ${Math.round(med.slotUnix - now() / 1000)} s ahead of the device clock: a pinned page clock?`);
   if (med.slotUnix * 1000 - now() > 10_000) {
     // Pending alarms print as Alarm{… type N origWhen <ms> … <pkg>} (stats sections print only tags);
     // the shell arms its earliest row, so one of ours must trigger between now and the slot.

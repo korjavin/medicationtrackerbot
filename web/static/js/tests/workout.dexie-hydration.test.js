@@ -271,6 +271,31 @@ describe('Workouts cold-start Dexie hydration (Task 3)', () => {
         expect(container.textContent).not.toContain('Loading...');
     });
 
+    // med-u7er.3: Progress Records paints from the warmed workout_records row.
+    it('loadWorkoutStatsTab paints cached Records rows on offline cold start', async () => {
+        const { window, document } = env;
+        setAuthCache(window);
+        installApiCacheMap(window, {
+            // Shape of GET /api/workout/records (listExerciseRecords, med-u7er.1).
+            workout_records: {
+                data: { records: [{ exercise_name: 'Bench press', weight_kg: 60, reps: 5, est_1rm: 70,
+                    date: '2026-11-19', low_confidence: false, weight_pr: true }] },
+                timestamp: Date.now() - 60_000
+            }
+        });
+
+        await window.hydrateSectionsFromDexie();
+        setOnline(window, false);
+        window.apiCallDirect = vi.fn(async () => { throw new Error('offline'); });
+
+        await window.loadWorkoutStatsTab();
+
+        const row = document.querySelector('#workout-stats-display .wg-workouts-records__row');
+        expect(row).not.toBeNull();
+        expect(row.textContent).toContain('Bench press');
+        expect(row.textContent).toContain('60 kg × 5');
+    });
+
     it('workout_next is readable via DataStore.getCached after hydration so Today can paint synchronously', async () => {
         // The Today next-workout cell reads workout_next from cache on first
         // paint (via _todayReadCaches in app.js). After hydration, the row is

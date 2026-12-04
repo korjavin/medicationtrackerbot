@@ -15,6 +15,6 @@ invariants:
   - The tap opens the app on that dose, ready to take, also from a cold start and while locked
 covered_by:
   web: manual  # partial: web/cloud/js/tests/sw.reminder-actions.test.js (the tap opens the dose); missing: a real Web Push delivery with the page closed, and the tap from a cold start or a locked screen, need a browser with a push service
-  android: manual  # partial: android/qa/scenarios/reminders-offline.mjs (fires with the process killed and before the first unlock, tap opens the dose; network on, no locked tap)
+  android: manual  # partial: android/qa/scenarios/reminders-offline.mjs (fires with the process killed and before the first unlock, tap opens the dose; #lockedTap: the tap under local mode's app lock opens the dose after the PIN; network on at fire time, no tap from the device lock screen)
   ios: manual  # partial: ios/UITests/FlowQARemindersTests.swift#testNotificationAndOfflineReminder tests a local notification after process termination and server shutdown, and its cold-start tap; simulator network stays on and locked-screen tap remains manual
 source: [med-nt9p.55]

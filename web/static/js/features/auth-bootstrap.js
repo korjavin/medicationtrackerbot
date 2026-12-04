@@ -414,6 +414,8 @@ window.AuthBootstrap = (function () {
             // Plans tab (med-jqrf.2): paints from this before its fresh read.
             { key: 'workout_plans', tags: ['workout'] },
             { key: 'workout_stats', tags: ['workout'] },
+            // Progress Records (med-u7er.3): paints offline from this.
+            { key: 'workout_records', tags: ['workout'] },
             { key: 'exercise_library', tags: ['exercise_library'] },
             // Vitals/Health Overview — TZ-qualified key (e.g. health_overview_Europe/Berlin).
             // The TZ fallback below handles the case where the current TZ has no
