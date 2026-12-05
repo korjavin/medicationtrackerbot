@@ -345,7 +345,7 @@ describe('feedback-ui', () => {
             expect(box.checked).toBe(false);
             const row = box.closest('.wg-setting');
             expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach the app log');
-            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, timings and error codes, your app version and phone model, Health import counts. No entries or names.');
+            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, error codes, app version and phone model. No entries or names.');
         });
 
         it('ticked: Send adds one text/plain log attachment carrying the diag.read reply', async () => {
@@ -431,6 +431,24 @@ describe('feedback-ui', () => {
             const row = box.closest('.wg-setting');
             expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach recent app error lines');
             expect(row.querySelector('.wg-setting__desc').textContent).toBe('What failed in the app, and when. Nothing you typed.');
+        });
+
+        it('"What\'s sent" shows only where Settings has the privacy section, and takes the user there', async () => {
+            await open(['t [cloud-boot] x']);
+            expect(q('[data-feedback-sent]').hidden).toBe(true);
+            click(q('[data-feedback-choice="cancel"]'));
+
+            const section = document.createElement('section');
+            section.className = 'wg-settings-privacy';
+            section.scrollIntoView = vi.fn();
+            document.body.appendChild(section);
+            await open(['t [cloud-boot] x']);
+            const link = q('[data-feedback-sent]');
+            expect(link.hidden).toBe(false);
+            click(link);
+            expect(q('#feedback-modal')).toBeNull();
+            expect(section.scrollIntoView).toHaveBeenCalled();
+            section.remove();
         });
 
         it('unticked: the bundle is exactly as before', async () => {

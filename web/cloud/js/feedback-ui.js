@@ -140,17 +140,25 @@ function openFeedbackModal() {
         return { row, input };
     };
 
+    const privacySection = () => {
+        const s = doc.querySelector('.wg-settings-privacy');
+        return s && !s.classList.contains('wg-settings-hidden') ? s : null;
+    };
+
     // "Attach the app log" (bd med-vjxz.4): only in a shell that answers
     // diag.read (shell.ops, cached per page; false on the web). Default
     // off; off, the bundle is exactly what it was before.
     let logBox = null;
+    let sentLink = null; // "What's sent": shown once a switch row is (set below)
     const native = w().MediaCapture && w().MediaCapture.__native;
     if (native && typeof native.has === 'function') {
         native.has('diag.read').then((has) => {
             if (!has || settled) return;
-            const made = switchRow('data-feedback-log', 'Attach the app log', 'App events, timings and error codes, your app version and phone model, Health import counts. No entries or names.');
+            // One short line (two at 390px); the rest is behind "What's sent".
+            const made = switchRow('data-feedback-log', 'Attach the app log', 'App events, error codes, app version and phone model. No entries or names.');
             logBox = made.input;
             capture.after(made.row);
+            if (sentLink) sentLink.hidden = !privacySection();
         }, () => { /* no shell answer — no switch */ });
     }
 
@@ -163,6 +171,21 @@ function openFeedbackModal() {
         errorBox = made.input;
         body.append(made.row);
     }
+
+    // "What's sent" -> Settings' "What can the operator see?" section (the
+    // full disclosure). Only where that section is on the page (cloud).
+    sentLink = doc.createElement('button');
+    sentLink.type = 'button';
+    sentLink.className = 'wg-link';
+    sentLink.setAttribute('data-feedback-sent', '');
+    sentLink.textContent = 'What\'s sent';
+    sentLink.hidden = !errorBox || !privacySection();
+    sentLink.addEventListener('click', () => {
+        const section = privacySection();
+        settle('cancel');
+        if (section) section.scrollIntoView({ block: 'start' });
+    });
+    body.appendChild(sentLink);
 
     const chip = doc.createElement('p');
     chip.className = 'wg-feedback-modal__chip';

@@ -2425,6 +2425,15 @@ input.wg-stepper__val::-webkit-inner-spin-button {
     gap: var(--space-sm);
 }
 
+/* "What's sent" (med-kk1q.8): .wg-link's display beats the UA [hidden] rule. */
+.wg-feedback-modal [hidden] {
+    display: none;
+}
+
+.wg-feedback-modal .wg-link {
+    align-self: flex-start;
+}
+
 .wg-feedback-modal__chip {
     margin: 0;
     font-family: var(--wg-font-ui);
