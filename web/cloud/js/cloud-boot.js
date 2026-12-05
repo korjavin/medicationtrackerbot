@@ -13,18 +13,63 @@ window.__MEDTRACKER_CLOUD__ = true;
 // bd med-kk1q.5: the last 20 console.error/warn lines that start
 // "[cloud-boot]" or "[cloud shim]", in memory only, for the feedback sheet's
 // opt-in "Attach recent app error lines" (handed to mountFeedbackLauncher
-// below; no global). Filtered when captured, never later. Kept: a time, the
-// message string itself (a literal at every call site but the unmapped-route
-// one, cloud-boot.test.js pins that) cut to its first line; the unmapped-route
-// tail parsed by a strict grammar (an HTTP method and a path, kept as its
-// shape) or dropped whole; and of the first Error argument only its class
-// name, a /js/ import specifier and the module of its first stack frame, both
-// from a fixed allowlist (no host, no line:col). Never another argument, an
-// error message or an object, so no record content, record id, request body
-// or typed text.
+// below; no global). Filtered when captured, never later; fails closed. Kept:
+// a time; the message's first line only when it is in ERROR_LINE_MESSAGES, a
+// fixed table of the call sites' literal messages (bd med-kk1q.7;
+// cloud-boot.test.js fails when the table and the call sites drift), else the
+// bare prefix plus "(unlisted message)" and not one character more; the
+// unmapped-route tail parsed by a strict grammar (an HTTP method and a path,
+// kept as its shape) or dropped whole; and of the first Error argument only
+// its class name, a /js/ import specifier and a stack module, both from a
+// fixed allowlist (no host, no line:col). The module reads "at /js/x.js" when
+// the first stack frame is that module (thrown there), "via /js/x.js" when the
+// first frame is elsewhere (a /domain/ module, a vendor file, a native frame)
+// and x is the first app module further up. Never another argument, an error
+// message or an object, so no record content, record id, request body or
+// typed text.
 const ERROR_LINES_MAX = 20;
 const errorLines = [];
 const UNMAPPED_ROUTE = '[cloud shim] unmapped route (C2 discovery):';
+// Every literal message a [cloud-boot]/[cloud shim] console.error/warn call
+// site logs (cloud-boot.js, apishim.js). A new call site adds its string
+// here or is captured as "(unlisted message)".
+const ERROR_LINE_MESSAGES = new Set([
+    '[cloud-boot] update banner failed',
+    '[cloud-boot] service worker registration failed',
+    '[cloud-boot] reminder action failed',
+    '[cloud-boot] reminder action url parse failed',
+    '[cloud-boot] warm unlock read failed',
+    '[cloud-boot] native push token delete failed',
+    '[cloud-boot] legacy sleep/stress conversion failed',
+    '[cloud-boot] exercise-library backfill failed',
+    '[cloud-boot] move pickup failed',
+    '[cloud-boot] time zone floor failed',
+    '[cloud-boot] first-run check failed',
+    '[cloud-boot] emergency kit state failed',
+    '[cloud-boot] join erase failed',
+    '[cloud-boot] auth-expired surface failed',
+    '[cloud-boot] update-required surface failed',
+    '[cloud-boot] tag eviction failed',
+    '[cloud-boot] reminder recompute failed',
+    '[cloud-boot] push subscription check failed',
+    '[cloud-boot] native push token register failed',
+    '[cloud-boot] dry-queue reminder recompute failed',
+    '[cloud-boot] mcp responder failed',
+    '[cloud-boot] post-drain reminder recompute failed',
+    '[cloud-boot] inbox wake drain failed',
+    '[cloud-boot] inbox key publish failed',
+    '[cloud-boot] initial inbox drain failed',
+    '[cloud-boot] inbox poller install failed',
+    '[cloud-boot] health import failed',
+    '[cloud-boot] feedback launcher mount failed',
+    '[cloud-boot] new-device check failed',
+    '[cloud-boot] background sync failed',
+    '[cloud-boot] post-unlock boot failed',
+    '[cloud-boot] degraded banner failed',
+    '[cloud shim] timezone resolve failed',
+    '[cloud shim] measure refire cancel failed',
+    '[cloud shim] ledger cut write failed',
+]);
 // "/api" and one ":id" per further segment: a segment can be anything the
 // caller built the URL from, even a word.
 const errorLinePath = (path) => path.split('/')
@@ -45,26 +90,32 @@ const errorLineFrame = (stack) => {
     // V8 puts the message first ("TypeError: …", maybe several lines), then
     // "    at …" frames; Firefox/Safari list only "fn@url:line:col" frames.
     const v8 = lines.some((l) => /^\s+at\s/.test(l));
+    // The first frame is V8's first "at" line (even one the regex cannot
+    // read, e.g. a native frame), elsewhere the first line the regex reads.
+    let first = true;
     for (const l of lines) {
         if (v8 && !/^\s+at\s/.test(l)) continue;
         const m = /(?:^\s+at\s(?:[^(]*\()?|@)([^\s()@]+):(\d+):(\d+)\)?\s*$/.exec(l);
-        if (!m) continue;
+        if (!m && !v8) continue;
         // Only one of the app's own modules; anything else (a document path,
         // a traversal, a message line that looks like a frame) → none.
-        const path = /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/js\/[^/]+)$/i.exec(m[1].replace(/[?#].*$/, ''));
+        const path = m && /^(?:[a-z][a-z0-9+.-]*:\/\/[^/\s]*)?(\/js\/[^/]+)$/i.exec(m[1].replace(/[?#].*$/, ''));
         // The module name only: line and column come from the stack text,
         // which cannot prove it is a real frame (Argus 57125), so no digits.
-        if (path && ERROR_LINE_MODULES.has(path[1])) return path[1];
+        if (path && ERROR_LINE_MODULES.has(path[1])) return `${first ? 'at' : 'via'} ${path[1]}`;
+        first = false;
     }
     return '';
 };
-const errorLine = (args) => {
+const errorLine = (prefix, args) => {
     let msg = args[0].split('\n')[0];
     if (msg.startsWith(UNMAPPED_ROUTE)) {
         // apishim.js: `${UNMAPPED_ROUTE} ${method} ${path}`. Anything off
         // this grammar (a space in the path, an odd method) keeps no tail.
         const m = /^ (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) (\/[^\s?#]*)(?:[?#]\S*)?$/.exec(msg.slice(UNMAPPED_ROUTE.length));
         msg = UNMAPPED_ROUTE + (m ? ` ${m[1]} ${errorLinePath(m[2])}` : '');
+    } else if (!ERROR_LINE_MESSAGES.has(msg)) {
+        msg = `${prefix} (unlisted message)`;
     }
     msg = msg.slice(0, 200);
     let line = `${new Date().toISOString()} ${msg}`;
@@ -73,7 +124,7 @@ const errorLine = (args) => {
         const name = /^[A-Za-z]{1,40}$/.test(err.name) ? err.name : 'Error';
         const spec = ERROR_LINE_MODULES.has(err.specifier) ? ` ${err.specifier}` : '';
         const frame = errorLineFrame(err.stack);
-        line += ` (${name}${spec}${frame ? ` at ${frame}` : ''})`;
+        line += ` (${name}${spec}${frame ? ` ${frame}` : ''})`;
     }
     return line;
 };
@@ -82,8 +133,9 @@ for (const level of ['error', 'warn']) {
     if (typeof write !== 'function') continue;
     console[level] = function (...args) {
         try {
-            if (typeof args[0] === 'string' && /^\[cloud(?:-boot| shim)\] /.test(args[0])) {
-                errorLines.push(errorLine(args));
+            const tag = typeof args[0] === 'string' && /^\[cloud(?:-boot| shim)\] /.exec(args[0]);
+            if (tag) {
+                errorLines.push(errorLine(tag[0].trimEnd(), args));
                 if (errorLines.length > ERROR_LINES_MAX) errorLines.shift();
             }
         } catch (_) { /* the capture never breaks the log */ }

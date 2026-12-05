@@ -322,6 +322,9 @@ so acking a copy would leave the real queue to be reprocessed on the next pull):
 go run ./cmd/feedbackpull -db cloud.db -identity dev.key -out ./inbox -delete
 ```
 
+Run `feedbackpull` built from current master: a binary older than bd med-kk1q.5
+prints a doc without its error lines, and `-delete` then removes the only copy.
+
 - `-db` (required) cloud sqlite path; `-identity` age private-key file (default
   `$FEEDBACK_AGE_IDENTITY`); `-out` attachment dir (default `./feedback`);
   `-limit` (default 100); `-delete` acks items after a successful decrypt+save;
