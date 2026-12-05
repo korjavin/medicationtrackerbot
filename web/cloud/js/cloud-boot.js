@@ -492,7 +492,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // file's absent ones (vault.js mergeRecords, receiver wins). Pending
         // writes stay queued: they are rows of the receiver, so they win too.
         async importAll(json, { mode } = {}) {
-            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, invalidateAndRefresh, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
+            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
                 import('/js/apishim.js'),
@@ -560,8 +560,10 @@ window.MedTrackerCloudReady = (async function boot() {
             // Every cached read predates the replace, and the caller reloads
             // next: evict them all before returning, or a row cached before the
             // import (Today's Sleep, say) outlives it (bd med-sjsa). Awaited, so
-            // the reload cannot win; never throws.
-            await invalidateAndRefresh(allRecordTags(), window);
+            // the reload cannot win; never throws. Here, not only at the end: a
+            // page killed during the upload still boots on evicted caches. No
+            // tab refresh: it would re-cache during the upload (bd med-1qds).
+            await evictTags(allRecordTags(), window);
             // Past this line the import HAS happened locally. Propagation to the
             // server is retryable (forceSnapshotPending stays set, next pullOnOpen
             // retries), so a throw here must not reach importexport.js — it would
@@ -585,15 +587,20 @@ window.MedTrackerCloudReady = (async function boot() {
             // the snapshot; a failure is left to the next boot's pass.
             // A merge reads this mirror too: only past a pull in this page load.
             try {
-                const [{ recordsPort, pulledThisSession }, { createVitalsDomain }] = await Promise.all([
+                const [{ recordsPort, pulledThisSession, ORIGIN_UI }, { createVitalsDomain }] = await Promise.all([
                     import('/js/sync.js'),
                     import('/domain/vitals.js'),
                 ]);
                 if (merge && !pulledThisSession()) throw new Error('mirror not pulled this session');
-                await createVitalsDomain({ records: recordsPort(ctx), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
+                // ORIGIN_UI: its writes ask the tab for no refetch, which could
+                // re-cache after the eviction below (bd med-1qds).
+                await createVitalsDomain({ records: recordsPort(ctx, ORIGIN_UI), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
             } catch (err) {
                 console.warn('[cloud] legacy sleep/stress conversion deferred to the next boot', err);
             }
+            // A read cached since the first eviction is from the unconverted
+            // store: evict again, converted or deferred (bd med-1qds).
+            await evictTags(allRecordTags(), window);
             return { upload };
         },
         async resetLocalSync() {

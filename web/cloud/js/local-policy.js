@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, localRecordsPort, invalidateAndRefresh, allRecordTags } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -759,15 +759,21 @@ export const LOCAL_VAULT = {
       throw e;
     }
     // Every cached read predates the replace; evicted before the caller's
-    // reload, as the cloud importAll does (bd med-sjsa).
-    await invalidateAndRefresh(allRecordTags(), win);
+    // reload, as the cloud importAll does (bd med-sjsa). No tab refresh: the
+    // caller reloads (bd med-1qds).
+    await evictTags(allRecordTags(), win);
     resetHealthAnchors(win.localStorage);
     // One sleep model, no stress (bd med-0xad.4), as the cloud importAll.
     try {
-      await createVitalsDomain({ records: localRecordsPort(), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
+      // ORIGIN_UI: its writes ask the tab for no refetch, which could re-cache
+      // after the eviction below (bd med-1qds).
+      await createVitalsDomain({ records: localRecordsPort(ORIGIN_UI), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
     } catch (e) {
       console.warn('[local] legacy sleep/stress conversion deferred to the next boot', e);
     }
+    // A read cached while the conversion ran is from the unconverted store:
+    // evict again, converted or deferred (bd med-1qds).
+    await evictTags(allRecordTags(), win);
   },
   // The move to an account (bd med-nt9p.32.16; since med-ta2n.5 only the P3
   // sheets call it — "Turn on sync" and "Your invite is here" → Sign in —

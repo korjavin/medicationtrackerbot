@@ -315,15 +315,54 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             ApiCache: { get: async (k) => rows.get(k) ?? null, set: async (k, v) => { rows.set(k, v); }, clear: async (k) => { rows.delete(k); } },
         };
         expect(tags).toEqual(expect.arrayContaining(['bp', 'weight', 'medications', 'history', 'food', 'workout', 'health', 'notes', 'settings', 'food_targets', 'feature_settings']));
+        // The real DataStore.invalidateTags, wrapped: right after the first
+        // eviction (the one after the replace) a read re-caches every tag, as a
+        // tab reading during the legacy conversion would. The second eviction,
+        // after the conversion, must drop those too (bd med-1qds).
+        const invalidate = window.DataStore.invalidateTags.bind(window.DataStore);
+        let evictions = 0;
+        // Counts the restore's whole-store evictions only.
+        window.DataStore.invalidateTags = async (t) => {
+            await invalidate(t);
+            if (t.length !== tags.length) return;
+            evictions += 1;
+            if (evictions === 1) for (const tag of tags) await window.DataStore.setCachedWithTags(`mid_${tag}`, { stale: true }, [tag]);
+        };
+        // The caller reloads next: the restore asks the tab for no refetch —
+        // the fixture's legacy sleep session converts through the records port,
+        // whose repaint (sync.js notifyRecordsChanged) reads the global window:
+        // the app's window here, as in the page.
+        // The boot's own ledger-cut write (medications/history) is not the
+        // restore's: let it land first.
+        await materializationSettled();
+        vi.stubGlobal('window', window);
+        const refresh = vi.spyOn(window.DataStore, 'requestTabRefresh');
         for (const mode of [undefined, 'merge']) {
+            evictions = 0;
             for (const t of tags) await window.DataStore.setCachedWithTags(`sjsa_${t}`, { stale: true }, [t]);
             expect(rows.size).toBe(tags.length);
             await window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: window, mode });
             cancelReminderRecompute({ accountId: 'local' });
+            expect(evictions).toBe(2);
             const left = [];
-            for (const t of tags) if (await window.DataStore.getCached(`sjsa_${t}`)) left.push(t);
+            for (const t of tags) {
+                if (await window.DataStore.getCached(`sjsa_${t}`)) left.push(t);
+                if (await window.DataStore.getCached(`mid_${t}`)) left.push(`mid_${t}`);
+            }
             expect(left).toEqual([]);
         }
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
+    // bd med-1qds: the restore is done once the replace lands; an eviction that
+    // fails must not turn it into "Import failed".
+    it('a restore succeeds when DataStore.invalidateTags rejects', async () => {
+        const { window } = env;
+        window.DataStore.invalidateTags = async () => { throw new Error('idb gone'); };
+        await window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: window });
+        cancelReminderRecompute({ accountId: 'local' });
+        const weights = (await window.apiCall('/api/weight?days=0&limit=1000')).map((r) => r.weight);
+        expect(weights.sort()).toEqual(VAULT_FIXTURE.data.weight.logs.map((r) => r.weight).sort());
     });
 
     // bd med-o7zq.38: a merge keeps what is here and adds the file's records;
