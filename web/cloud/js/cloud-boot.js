@@ -740,7 +740,7 @@ window.MedTrackerCloudReady = (async function boot() {
             err.specifier = specifier;
             throw err;
         };
-        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh }] = await Promise.all([
+        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh, allRecordTags }] = await Promise.all([
             import('/js/apishim.js').catch(tagSpecifier('/js/apishim.js')),
             import('/js/sync.js').catch(tagSpecifier('/js/sync.js')),
         ]);
@@ -851,12 +851,16 @@ window.MedTrackerCloudReady = (async function boot() {
         // that lands instead (onSettled below); until then a row read through
         // cachedFetch revalidates against the local shim. The eviction asks
         // the tab to refetch, or Today keeps "—" on the evicted tiles until a
-        // tab switch (bd med-sjsa).
+        // tab switch (bd med-sjsa). Every record tag, not a hand-picked few
+        // (bd med-0nnf): a boot whose first snapshot GET failed served its
+        // reads from the empty mirror, and Settings' bundle (feature flags,
+        // food targets), Trackers, Sleep/Steps, food and notes cached that
+        // until a reload.
         let evicted = false;
         const evictShimTags = async () => {
             if (evicted || !window.DataStore || !pulledThisSession()) return;
             evicted = true;
-            await invalidateAndRefresh(['bp', 'weight', 'medications', 'history', 'workout'], window);
+            await invalidateAndRefresh(allRecordTags(), window);
         };
         // bd med-ejgf: the shim reports needs_first_run false until this
         // device has pulled the account once, so W1 never writes flags or the
@@ -950,11 +954,9 @@ window.MedTrackerCloudReady = (async function boot() {
                     .then(async (status) => {
                         if (status.authExpired) { btn.disabled = false; return; }
                         banner.remove();
-                        // The drain may have pulled peer changes — repaint the
-                        // shim-served tags, same set as the boot drain above.
-                        if (window.DataStore && typeof window.DataStore.invalidateTags === 'function') {
-                            await window.DataStore.invalidateTags(['bp', 'weight', 'medications', 'history', 'workout']);
-                        }
+                        // The drain may have pulled peer changes — evict and
+                        // refetch every record tag, as the boot drain above.
+                        await invalidateAndRefresh(allRecordTags(), window);
                     })
                     .catch(() => { btn.disabled = false; });
             });
