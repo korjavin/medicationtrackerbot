@@ -274,7 +274,9 @@ func TestRelay_WakeInboxCoalescesABurst(t *testing.T) {
 }
 
 // fakeNativeSender records "<token>/<kind>" per send and reports the tokens in
-// gone as dead, like an APNs 410 / FCM UNREGISTERED.
+// gone as dead. It mirrors the NativePushSender contract of the real senders:
+// (true, nil) is what they return for APNs 410 Unregistered / 400
+// BadDeviceToken and FCM 404 UNREGISTERED; (false, nil) is a delivered push.
 type fakeNativeSender struct {
 	sent []string
 	gone map[string]bool
@@ -329,6 +331,27 @@ func TestRelay_WakeInboxFansOutToNativeTokens(t *testing.T) {
 	}
 	if len(toks) != 2 {
 		t.Fatalf("enabled tokens = %+v, want ios-1 and android-1", toks)
+	}
+
+	// bd med-lbjc: the dead token's row was deleted, not disabled — a
+	// re-register inserts a fresh row (new created_at; a disabled row would
+	// keep its old one) and is listed again.
+	later := time.Now().Add(time.Hour).UTC()
+	if err := store.UpsertNativePushToken(ctx, account.ID, cloudstore.NativePushIOS, "ios-dead", later); err != nil {
+		t.Fatalf("re-register ios-dead: %v", err)
+	}
+	toks, _ = store.ListNativePushTokens(ctx, account.ID)
+	var back bool
+	for _, tk := range toks {
+		if tk.Token == "ios-dead" {
+			back = true
+			if tk.CreatedAt.Unix() != later.Unix() {
+				t.Fatalf("re-registered ios-dead created_at = %v, want %v (row was kept, not deleted)", tk.CreatedAt, later)
+			}
+		}
+	}
+	if !back {
+		t.Fatalf("re-registered ios-dead not listed: %+v", toks)
 	}
 }
 

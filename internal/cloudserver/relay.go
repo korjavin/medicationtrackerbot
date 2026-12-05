@@ -174,7 +174,8 @@ type relayStore interface {
 	SweepExpiredInviteRequests(ctx context.Context, now time.Time) error
 	SweepExpiredShareLinks(ctx context.Context, now time.Time) (int, error)
 	ListNativePushTokens(ctx context.Context, accountID string) ([]cloudstore.NativePushToken, error)
-	DisableNativePushToken(ctx context.Context, platform, token string) error
+	DeleteNativePushToken(ctx context.Context, accountID, platform, token string) error
+	SweepDisabledNativePushTokens(ctx context.Context) (int64, error)
 }
 
 // Relay is the blind push-firing loop: it never decrypts or composes a
@@ -271,7 +272,7 @@ func (rl *Relay) Run(ctx context.Context) {
 }
 
 // RetentionSweep deletes invite requests and share links past their retention
-// (med-wz0o). The insert paths sweep too, but only when a row is created; this
+// (med-wz0o), and native push tokens left disabled by older servers (med-lbjc). The insert paths sweep too, but only when a row is created; this
 // keeps the documented retention on a quiet server. Both are idempotent DELETEs
 // by age, so racing an insert-time sweep is harmless. Exported for tests.
 func (rl *Relay) RetentionSweep(ctx context.Context) {
@@ -283,6 +284,12 @@ func (rl *Relay) RetentionSweep(ctx context.Context) {
 		slog.Error("retention sweep: share links", "error", err)
 	} else if n > 0 {
 		slog.Info("retention sweep: share links", "deleted", n)
+	}
+	// bd med-lbjc: dead native tokens disabled before deletion became the rule.
+	if n, err := rl.store.SweepDisabledNativePushTokens(ctx); err != nil {
+		slog.Error("retention sweep: disabled native push tokens", "error", err)
+	} else if n > 0 {
+		slog.Info("retention sweep: disabled native push tokens", "deleted", n)
 	}
 }
 
@@ -579,7 +586,8 @@ func (rl *Relay) fanWebPush(ctx context.Context, accountID string, payload []byt
 }
 
 // sendNative fans the content-free wake `kind` out to the account's APNs/FCM
-// tokens, disabling any the provider reports dead. Tokens are bearer-like
+// tokens, deleting any the provider reports dead (bd med-lbjc: the privacy
+// policy promises the row is gone, not parked). Tokens are bearer-like
 // device ids, so logs carry only their fingerprint.
 func (rl *Relay) sendNative(ctx context.Context, accountID, kind string) {
 	if len(rl.native) == 0 {
@@ -605,8 +613,10 @@ func (rl *Relay) sendNative(ctx context.Context, accountID, kind string) {
 			slog.Error("push relay: native send failed", "platform", t.Platform, "token_fp", endpointFingerprint(t.Token), "error", err)
 		case gone:
 			failed++
-			if err := rl.store.DisableNativePushToken(ctx, t.Platform, t.Token); err != nil {
-				slog.Error("push relay: disable native push token", "platform", t.Platform, "token_fp", endpointFingerprint(t.Token), "error", err)
+			// Scoped to the account that was sent to: if the device re-registered
+			// the token under another account mid-send, that row is not ours to drop.
+			if err := rl.store.DeleteNativePushToken(ctx, accountID, t.Platform, t.Token); err != nil {
+				slog.Error("push relay: delete dead native push token", "platform", t.Platform, "token_fp", endpointFingerprint(t.Token), "error", err)
 			}
 		default:
 			sent++
