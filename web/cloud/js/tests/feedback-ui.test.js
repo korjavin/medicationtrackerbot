@@ -440,14 +440,17 @@ describe('feedback-ui', () => {
 
             const section = document.createElement('section');
             section.className = 'wg-settings-privacy';
-            section.scrollIntoView = vi.fn();
             document.body.appendChild(section);
+            // Mirrors settings.js's window.SettingsView.openSettingsPage(name):
+            // pushes the [data-settings-page=name] page (here only recorded).
+            window.SettingsView = { openSettingsPage: vi.fn() };
             await open(['t [cloud-boot] x']);
             const link = q('[data-feedback-sent]');
             expect(link.hidden).toBe(false);
             click(link);
             expect(q('#feedback-modal')).toBeNull();
-            expect(section.scrollIntoView).toHaveBeenCalled();
+            expect(window.SettingsView.openSettingsPage).toHaveBeenCalledWith('operator');
+            delete window.SettingsView;
             section.remove();
         });
 

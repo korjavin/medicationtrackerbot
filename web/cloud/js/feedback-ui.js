@@ -140,9 +140,13 @@ function openFeedbackModal() {
         return { row, input };
     };
 
+    // The operator page ("What can the operator see?") is a pushed Settings
+    // page (SettingsView.openSettingsPage('operator')); offered only where its
+    // section is un-hidden (cloud) and Settings can open it.
     const privacySection = () => {
         const s = doc.querySelector('.wg-settings-privacy');
-        return s && !s.classList.contains('wg-settings-hidden') ? s : null;
+        const open = w().SettingsView && w().SettingsView.openSettingsPage;
+        return s && !s.classList.contains('wg-settings-hidden') && typeof open === 'function';
     };
 
     // "Attach the app log" (bd med-vjxz.4): only in a shell that answers
@@ -181,9 +185,8 @@ function openFeedbackModal() {
     sentLink.textContent = 'What\'s sent';
     sentLink.hidden = !errorBox || !privacySection();
     sentLink.addEventListener('click', () => {
-        const section = privacySection();
         settle('cancel');
-        if (section) section.scrollIntoView({ block: 'start' });
+        if (privacySection()) w().SettingsView.openSettingsPage('operator');
     });
     body.appendChild(sentLink);
 
