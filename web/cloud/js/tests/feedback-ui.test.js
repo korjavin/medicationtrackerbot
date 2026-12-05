@@ -333,17 +333,19 @@ describe('feedback-ui', () => {
             expect(q('[data-feedback-log]')).toBeNull();
         });
 
-        it('shows the unticked checkbox and its caption in a shell listing diag.read', async () => {
+        it('shows the off switch and its caption in a shell listing diag.read', async () => {
             shell(['diag.read'], 'log');
             await openWithText('x');
             const box = q('[data-feedback-log]');
             expect(box).toBeTruthy();
             expect(box.type).toBe('checkbox');
+            expect(box.getAttribute('role')).toBe('switch');
+            expect(box.getAttribute('aria-label')).toBe('Attach the app log');
+            expect(box.closest('label').className).toBe('wg-toggle');
             expect(box.checked).toBe(false);
-            const row = box.closest('label');
-            expect(row.textContent).toBe('Attach the app log');
-            expect(row.nextElementSibling.textContent).toBe(
-                'The last 200 lines of the app\'s diagnostic log: app events, timings, error codes, Health import counts, and your app version, phone model, system version and password-manager app (Android). No entries, no names, no account address.');
+            const row = box.closest('.wg-setting');
+            expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach the app log');
+            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, error codes, app version and phone model. No entries or names.');
         });
 
         it('ticked: Send adds one text/plain log attachment carrying the diag.read reply', async () => {
@@ -419,14 +421,37 @@ describe('feedback-ui', () => {
             expect(q('[data-feedback-errors]')).toBeNull();
         });
 
-        it('shows the unticked checkbox and the approved caption when a line was logged', async () => {
+        it('shows the off switch and the approved caption when a line was logged', async () => {
             await open(['t [cloud-boot] post-unlock boot failed']);
             const box = q('[data-feedback-errors]');
             expect(box.type).toBe('checkbox');
+            expect(box.getAttribute('role')).toBe('switch');
+            expect(box.getAttribute('aria-label')).toBe('Attach recent app error lines');
             expect(box.checked).toBe(false);
-            const row = box.closest('label');
-            expect(row.textContent).toBe('Attach recent app error lines');
-            expect(row.nextElementSibling.textContent).toBe('Up to 20 error lines the app logged since you opened it, about starting up or routing a request, each with a time and a code location. No entries, no names, nothing you typed, no account address.');
+            const row = box.closest('.wg-setting');
+            expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach recent app error lines');
+            expect(row.querySelector('.wg-setting__desc').textContent).toBe('What failed in the app, and when. Nothing you typed.');
+        });
+
+        it('"What\'s sent" shows only where Settings has the privacy section, and takes the user there', async () => {
+            await open(['t [cloud-boot] x']);
+            expect(q('[data-feedback-sent]').hidden).toBe(true);
+            click(q('[data-feedback-choice="cancel"]'));
+
+            const section = document.createElement('section');
+            section.className = 'wg-settings-privacy';
+            document.body.appendChild(section);
+            // Mirrors settings.js's window.SettingsView.openSettingsPage(name):
+            // pushes the [data-settings-page=name] page (here only recorded).
+            window.SettingsView = { openSettingsPage: vi.fn() };
+            await open(['t [cloud-boot] x']);
+            const link = q('[data-feedback-sent]');
+            expect(link.hidden).toBe(false);
+            click(link);
+            expect(q('#feedback-modal')).toBeNull();
+            expect(window.SettingsView.openSettingsPage).toHaveBeenCalledWith('operator');
+            delete window.SettingsView;
+            section.remove();
         });
 
         it('unticked: the bundle is exactly as before', async () => {

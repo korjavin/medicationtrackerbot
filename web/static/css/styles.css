@@ -2425,20 +2425,13 @@ input.wg-stepper__val::-webkit-inner-spin-button {
     gap: var(--space-sm);
 }
 
-/* "Attach the app log" checkbox row (med-vjxz.4): shell-only, under the
-   capture buttons; its caption reuses __chip. */
-.wg-feedback-modal__log {
-    display: flex;
-    align-items: center;
-    gap: var(--space-sm);
-    font-family: var(--wg-font-ui);
-    font-size: var(--font-size-md);
-    color: var(--wg-fg-1);
+/* "What's sent" (med-kk1q.8): .wg-link's display beats the UA [hidden] rule. */
+.wg-feedback-modal [hidden] {
+    display: none;
 }
 
-.wg-feedback-modal__log input[type="checkbox"] {
-    width: auto;
-    flex: none;
+.wg-feedback-modal .wg-link {
+    align-self: flex-start;
 }
 
 .wg-feedback-modal__chip {

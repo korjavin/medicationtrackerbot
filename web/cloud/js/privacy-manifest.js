@@ -762,7 +762,7 @@ export const PRIVACY_MANIFEST = [
     id: 'feedback',
     feature: 'In-app feedback',
     boundary: 'not-a-carve-out',
-    data: 'What you type, plus any screenshot or voice note you attach and, only if you tick it, the app\'s diagnostic log (app events, timings, error codes, Health import record counts, device header: app version and build, maker and model, OS and WebView version, autofill/credential provider package names; no health values, no account name) — age-encrypted in your browser to the developer\'s public key',
+    data: 'What you type, plus any screenshot or voice note you attach and, only if you turn it on, the app\'s diagnostic log (app events, timings, error codes, Health import record counts, device header: app version and build, maker and model, OS and WebView version, autofill/credential provider package names; no health values, no account name) — age-encrypted in your browser to the developer\'s public key',
     destination: 'The operator stores the ciphertext blindly; the developer decrypts it offline',
     operatorVisibility: 'ciphertext',
     retention: 'Queued until the developer drains it; the app version and feedback kind travel as plaintext metadata',
@@ -778,7 +778,7 @@ export const PRIVACY_MANIFEST = [
       // third-party calls that section promises. Caught by codex review.
       category: 'visible',
       title: 'Feedback you send from inside the app',
-      detail: 'Feedback sent from the app is encrypted in your browser to the developer\'s key before it is uploaded, so the operator stores it without being able to read it — but the developer can, including any screenshot or voice note you attach. It carries no account id. Only what you type and attach is sent; the app version and the kind of feedback travel unencrypted so the operator knows something arrived. If you tick \'Attach the app log\', the last 200 lines of the app\'s diagnostic log go with it, encrypted to the developer like the rest of your feedback. Feedback sent to the Telegram bot instead is a different path — see below.',
+      detail: 'Feedback sent from the app is encrypted in your browser to the developer\'s key before it is uploaded, so the operator stores it without being able to read it — but the developer can, including any screenshot or voice note you attach. It carries no account id. Only what you type and attach is sent; the app version and the kind of feedback travel unencrypted so the operator knows something arrived. If you turn on \'Attach the app log\', the last 200 lines of the app\'s diagnostic log go with it, encrypted to the developer like the rest of your feedback. Feedback sent to the Telegram bot instead is a different path — see below.',
     },
   },
   {
@@ -788,12 +788,12 @@ export const PRIVACY_MANIFEST = [
     id: 'feedback-error-lines',
     feature: 'In-app feedback: optional recent error lines',
     boundary: 'not-a-carve-out',
-    data: 'Only if you tick it on the feedback sheet: up to the last 20 "[cloud-boot]" / "[cloud shim]" console error lines since the app was opened, each a time, the fixed message text, the error class name and a code location (the app module\'s /js/ path from a fixed list; no line number, no host). Filtered when logged: never an error message, another argument, a record id, request body, query string or anything typed; an unmapped route keeps only its HTTP method and path shape (/api/:id/…). Age-encrypted in your browser to the developer\'s public key with the rest of the feedback',
+    data: 'Only if you turn it on in the feedback sheet: up to the last 20 "[cloud-boot]" / "[cloud shim]" console error lines since the app was opened, each a time, the fixed message text, the error class name and a code location (the app module\'s /js/ path from a fixed list; no line number, no host). Filtered when logged: never an error message, another argument, a record id, request body, query string or anything typed; an unmapped route keeps only its HTTP method and path shape (/api/:id/…). Age-encrypted in your browser to the developer\'s public key with the rest of the feedback',
     destination: 'The operator stores the ciphertext blindly; the developer decrypts it offline',
     operatorVisibility: 'ciphertext',
     retention: 'In page memory only until sent (never stored on the device, gone on reload); then queued with the feedback until the developer drains it',
     activation: 'user-initiated',
-    activationNote: 'when you tick "Attach recent app error lines" and send feedback; unticked on every open',
+    activationNote: 'when you turn on "Attach recent app error lines" and send feedback; starts off every time',
     byo: 'n/a',
     evidence: ['web/cloud/js/cloud-boot.js:25', 'web/cloud/js/feedback-submit.js:59'],
     code: { go: [], hosts: [] },
@@ -801,7 +801,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'Error lines you attach to feedback',
-      detail: 'On the Send feedback sheet you can tick \'Attach recent app error lines\'. Then up to the last 20 error lines the app logged since you opened it, about starting up or routing a request, go with your feedback, each with a time and a code location, encrypted in your browser to the developer\'s key like the rest of it. They name only what failed in the app itself, never an entry, a record id, anything you typed or your account address. The lines are kept in memory only and the box starts unticked every time.',
+      detail: 'On the Send feedback sheet you can turn on \'Attach recent app error lines\'. Then up to the last 20 error lines the app logged since you opened it, about starting up or routing a request, go with your feedback, each with a time and a code location, encrypted in your browser to the developer\'s key like the rest of it. They name only what failed in the app itself, never an entry, a record id, anything you typed or your account address. The lines are kept in memory only and the switch starts off every time.',
     },
   },
   {
