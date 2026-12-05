@@ -333,17 +333,19 @@ describe('feedback-ui', () => {
             expect(q('[data-feedback-log]')).toBeNull();
         });
 
-        it('shows the unticked checkbox and its caption in a shell listing diag.read', async () => {
+        it('shows the off switch and its caption in a shell listing diag.read', async () => {
             shell(['diag.read'], 'log');
             await openWithText('x');
             const box = q('[data-feedback-log]');
             expect(box).toBeTruthy();
             expect(box.type).toBe('checkbox');
+            expect(box.getAttribute('role')).toBe('switch');
+            expect(box.getAttribute('aria-label')).toBe('Attach the app log');
+            expect(box.closest('label').className).toBe('wg-toggle');
             expect(box.checked).toBe(false);
-            const row = box.closest('label');
-            expect(row.textContent).toBe('Attach the app log');
-            expect(row.nextElementSibling.textContent).toBe(
-                'The last 200 lines of the app\'s diagnostic log: app events, timings, error codes, Health import counts, and your app version, phone model, system version and password-manager app (Android). No entries, no names, no account address.');
+            const row = box.closest('.wg-setting');
+            expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach the app log');
+            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, timings and error codes, your app version and phone model, Health import counts. No entries or names.');
         });
 
         it('ticked: Send adds one text/plain log attachment carrying the diag.read reply', async () => {
@@ -419,14 +421,16 @@ describe('feedback-ui', () => {
             expect(q('[data-feedback-errors]')).toBeNull();
         });
 
-        it('shows the unticked checkbox and the approved caption when a line was logged', async () => {
+        it('shows the off switch and the approved caption when a line was logged', async () => {
             await open(['t [cloud-boot] post-unlock boot failed']);
             const box = q('[data-feedback-errors]');
             expect(box.type).toBe('checkbox');
+            expect(box.getAttribute('role')).toBe('switch');
+            expect(box.getAttribute('aria-label')).toBe('Attach recent app error lines');
             expect(box.checked).toBe(false);
-            const row = box.closest('label');
-            expect(row.textContent).toBe('Attach recent app error lines');
-            expect(row.nextElementSibling.textContent).toBe('Up to 20 error lines the app logged since you opened it, about starting up or routing a request, each with a time and a code location. No entries, no names, nothing you typed, no account address.');
+            const row = box.closest('.wg-setting');
+            expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach recent app error lines');
+            expect(row.querySelector('.wg-setting__desc').textContent).toBe('What failed in the app, and when. Nothing you typed.');
         });
 
         it('unticked: the bundle is exactly as before', async () => {

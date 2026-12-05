@@ -113,42 +113,55 @@ function openFeedbackModal() {
     }
     body.appendChild(capture);
 
+    // Kit S3 bare switch row (same markup as local-policy.js's App lock toggle):
+    // the input stays the thing the submit reads (.checked); off by default.
+    const switchRow = (attr, title, caption) => {
+        const row = doc.createElement('div');
+        row.className = 'wg-setting wg-setting--bare';
+        const text = doc.createElement('span');
+        text.className = 'wg-setting__body';
+        const t = doc.createElement('span');
+        t.className = 'wg-setting__title';
+        t.textContent = title;
+        const d = doc.createElement('span');
+        d.className = 'wg-setting__desc';
+        d.textContent = caption;
+        text.append(t, d);
+        const toggle = doc.createElement('label');
+        toggle.className = 'wg-toggle';
+        const input = doc.createElement('input');
+        input.type = 'checkbox';
+        input.className = 'wg-toggle__input';
+        input.setAttribute('role', 'switch');
+        input.setAttribute('aria-label', title);
+        input.setAttribute(attr, '');
+        toggle.appendChild(input);
+        row.append(text, toggle);
+        return { row, input };
+    };
+
     // "Attach the app log" (bd med-vjxz.4): only in a shell that answers
     // diag.read (shell.ops, cached per page; false on the web). Default
-    // unticked; unticked, the bundle is exactly what it was before.
+    // off; off, the bundle is exactly what it was before.
     let logBox = null;
     const native = w().MediaCapture && w().MediaCapture.__native;
     if (native && typeof native.has === 'function') {
         native.has('diag.read').then((has) => {
             if (!has || settled) return;
-            const row = doc.createElement('label');
-            row.className = 'wg-feedback-modal__log';
-            logBox = doc.createElement('input');
-            logBox.type = 'checkbox';
-            logBox.setAttribute('data-feedback-log', '');
-            row.append(logBox, doc.createTextNode('Attach the app log'));
-            const caption = doc.createElement('p');
-            caption.className = 'wg-feedback-modal__chip';
-            caption.textContent = 'The last 200 lines of the app\'s diagnostic log: app events, timings, error codes, Health import counts, and your app version, phone model, system version and password-manager app (Android). No entries, no names, no account address.';
-            capture.after(row, caption);
-        }, () => { /* no shell answer — no checkbox */ });
+            const made = switchRow('data-feedback-log', 'Attach the app log', 'App events, timings and error codes, your app version and phone model, Health import counts. No entries or names.');
+            logBox = made.input;
+            capture.after(made.row);
+        }, () => { /* no shell answer — no switch */ });
     }
 
     // "Attach recent app error lines" (bd med-kk1q.5): only when cloud-boot
-    // logged at least one. Unticked on every open; unticked, the bundle is
+    // logged at least one. Off on every open; off, the bundle is
     // exactly what it was before.
     let errorBox = null;
     if (readErrorLines && readErrorLines().length) {
-        const row = doc.createElement('label');
-        row.className = 'wg-feedback-modal__log';
-        errorBox = doc.createElement('input');
-        errorBox.type = 'checkbox';
-        errorBox.setAttribute('data-feedback-errors', '');
-        row.append(errorBox, doc.createTextNode('Attach recent app error lines'));
-        const caption = doc.createElement('p');
-        caption.className = 'wg-feedback-modal__chip';
-        caption.textContent = 'Up to 20 error lines the app logged since you opened it, about starting up or routing a request, each with a time and a code location. No entries, no names, nothing you typed, no account address.';
-        body.append(row, caption);
+        const made = switchRow('data-feedback-errors', 'Attach recent app error lines', 'What failed in the app, and when. Nothing you typed.');
+        errorBox = made.input;
+        body.append(made.row);
     }
 
     const chip = doc.createElement('p');
