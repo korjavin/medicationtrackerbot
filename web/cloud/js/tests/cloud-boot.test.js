@@ -878,10 +878,13 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       .toEqual(cases.map(([, where]) => `[cloud-boot] move pickup failed (TypeError${where ? ` ${where}` : ''})`));
   });
 
-  // Tagged literal first arguments in a source text; a template with ${ is
-  // not a literal (the interpolation test below owns those).
-  const taggedLiterals = (src) => [...src.matchAll(/console\.(?:error|warn)\(\s*(`|'|")(\[cloud(?:-boot| shim)\] [^`'"\n]*)\1\s*[,)]/g)]
-    .map((m) => m[2]).filter((s) => !s.includes('${'));
+  // Tagged literal first arguments in a source text: each quote form with its
+  // own delimiter and escapes (Argus 58883), the value read by evaluating the
+  // matched literal. A template with ${ is not a literal (the interpolation
+  // test below owns those).
+  const taggedLiterals = (src) => [...src.matchAll(/console\.(?:error|warn)\(\s*('(?:[^'\\\n]|\\.)*'|"(?:[^"\\\n]|\\.)*"|`(?:[^`\\$]|\\[\s\S]|\$(?!\{))*`)\s*[,)]/g)]
+    // eslint-disable-next-line no-new-func
+    .map((m) => new Function(`return ${m[1]};`)()).filter((s) => /^\[cloud(?:-boot| shim)\] /.test(s));
   const webRoot = fileURLToPath(new URL('../../../', import.meta.url));
   const webSources = () => {
     const files = [];
@@ -908,6 +911,10 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     // argument, so a new unlisted call site fails the equality above.
     expect(taggedLiterals("console.warn('[cloud shim] a', e);\nconsole.error(\"[cloud-boot] b\");\nconsole.error(\n  `[cloud-boot] c`, x)"))
       .toEqual(['[cloud shim] a', '[cloud-boot] b', '[cloud-boot] c']);
+    // ...including a literal that holds another quote character or an escape.
+    expect(taggedLiterals("console.warn(\"[cloud-boot] couldn't save\", e);\nconsole.error('[cloud-boot] say \"hi\"');\n"
+      + "console.error('[cloud shim] it\\'s gone');\nconsole.error(`[cloud-boot] a 'b' \"c\"`);\nconsole.error(`[cloud-boot] ${x}`);"))
+      .toEqual(['[cloud-boot] couldn\'t save', '[cloud-boot] say "hi"', '[cloud shim] it\'s gone', '[cloud-boot] a \'b\' "c"']);
     const { console, lines } = await bootWithErrorLines();
     for (const msg of found) {
       console.error(msg, new Error('x'));
