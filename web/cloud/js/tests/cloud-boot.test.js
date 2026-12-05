@@ -338,8 +338,12 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
   // pull in this page load landed; an offline boot keeps the ApiCache rows and
   // evicts after the first drain that lands, once. bd med-sjsa: each eviction
   // then asks the tab to refetch (sync.js invalidateAndRefresh, 'cloud-write'),
-  // or Today keeps "—" on the evicted tiles until a tab switch.
-  it('evicts the shim-served tags only once a pull lands, on the boot pull or a later drain, then requests a tab refresh', async () => {
+  // or Today keeps "—" on the evicted tiles until a tab switch. bd med-0nnf:
+  // every record tag (sync.js allRecordTags, from the real RECORD_TAGS map) —
+  // a boot whose first snapshot GET failed cached Settings' bundle, Trackers,
+  // health, food and notes from the empty mirror, and five tags left those
+  // stale until a reload.
+  it('evicts every record tag only once a pull lands, on the boot pull or a later drain, then requests a tab refresh', async () => {
     for (const pulledAtBoot of [true, false]) {
       let pulled = pulledAtBoot;
       let drainOpts;
@@ -349,6 +353,9 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       shimCall.floorTimeZone = async () => true;
       await runBoot({
         setupWindow: (w) => {
+          // Mirrors data-store.js: invalidateTags(tags) evicts the ApiCache rows
+          // behind the tags; requestTabRefresh(tags, source) asks the open tab
+          // to refetch them (what sync.js invalidateAndRefresh calls).
           w.DataStore = {
             invalidateTags: async (tags) => { evicted.push(['evict', tags]); },
             requestTabRefresh: (tags, source) => { evicted.push(['refresh', tags, source]); },
@@ -365,12 +372,14 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
             getSyncStatus: async () => ({ authExpired: false }),
             readAllLiveRecords: async () => [],
             invalidateAndRefresh,
+            allRecordTags,
           },
           'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
           'mcp-responder.js': { refreshResponder: () => {} },
         },
       });
-      const tags = ['bp', 'weight', 'medications', 'history', 'workout'];
+      const tags = allRecordTags();
+      expect(tags).toEqual(expect.arrayContaining(['settings', 'feature_settings', 'food_targets', 'trackers', 'health', 'food', 'notes', 'gamification']));
       const once = [['evict', tags], ['refresh', tags, 'cloud-write']];
       await new Promise((r) => setTimeout(r, 0));
       expect(evicted).toEqual(pulledAtBoot ? once : []);
@@ -380,6 +389,60 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       await drainOpts.onSettled();
       await new Promise((r) => setTimeout(r, 0));
       expect(evicted).toEqual(once);
+    }
+  });
+
+  // bd med-0nnf: Re-authenticate's drain may pull peer changes, so it evicts
+  // every record tag AND asks the tab to refetch, as the boot eviction does —
+  // a bare invalidateTags left Today on "—" (the med-sjsa defect).
+  it('Re-authenticate evicts every record tag and requests a tab refresh', async () => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body><div id="app-banners"></div></body></html>');
+    vi.stubGlobal('document', dom.window.document);
+    try {
+      const calls = [];
+      let authExpired = true;
+      const shimCall = async () => null;
+      shimCall.unifyLegacy = async () => {};
+      shimCall.floorTimeZone = async () => true;
+      await runBoot({
+        setupWindow: (w) => {
+          // Mirrors data-store.js invalidateTags / requestTabRefresh (see above).
+          w.DataStore = {
+            invalidateTags: async (tags) => { calls.push(['evict', tags]); },
+            requestTabRefresh: (tags, source) => { calls.push(['refresh', tags, source]); },
+          };
+        },
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => shimCall },
+          'sync.js': {
+            pullOnOpen: async () => {},
+            // An expired session: the boot pull never reached the tail.
+            pulledThisSession: () => false,
+            hasCaughtUp: async () => false,
+            startReconnectAutoDrain: () => () => {},
+            // sync.js getSyncStatus: authExpired until reauthenticate succeeds.
+            getSyncStatus: async () => ({ authExpired }),
+            // sync.js reauthenticate: the ceremony, then a drain; resolves the new status.
+            reauthenticate: async () => { authExpired = false; return { authExpired: false }; },
+            invalidateAndRefresh,
+            allRecordTags,
+          },
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      const flush = () => new Promise((r) => setTimeout(r, 0));
+      for (let i = 0; i < 5 && !dom.window.document.querySelector('#auth-expired-banner button'); i++) await flush();
+      expect(calls).toEqual([]); // no pull landed: nothing evicted at boot
+      dom.window.document.querySelector('#auth-expired-banner button').click();
+      for (let i = 0; i < 5; i++) await flush();
+      const tags = allRecordTags();
+      expect(calls).toEqual([['evict', tags], ['refresh', tags, 'cloud-write']]);
+      expect(dom.window.document.getElementById('auth-expired-banner')).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      dom.window.close();
     }
   });
 

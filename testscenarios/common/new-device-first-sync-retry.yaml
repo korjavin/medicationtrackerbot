@@ -1,0 +1,20 @@
+id: new-device-first-sync-retry
+title: A new device whose first sync fails once shows the account's data after the retry, no reload
+platforms: [web, android, ios]
+preconditions:
+  - An account with food targets, a tracker, sleep and steps for today, food logged today and diary notes
+  - A second device that has never opened this account
+steps:
+  - Add the second device to the account (Settings → Devices → Add a device)
+  - The first sync on the new device fails (flaky network at first open), then the network comes back
+  - Stay on Today while it syncs; then open Food, Vitals and the Diary
+invariants:
+  - Once the retry has synced, Today shows the Trackers card and calories "of <target> kcal", not "No target"
+  - Sleep, Steps and today's food show the account's values, not "—" or "No sleep data"
+  - The Diary lists the account's notes
+  - None of this needs a reload or switching tabs
+covered_by:
+  web: manual # partial: web/cloud/js/tests/cloud-boot.test.js pins the boot eviction of every record tag; the failed-first-snapshot run on two devices is not automated
+  android: manual
+  ios: manual
+source: [med-0nnf]
