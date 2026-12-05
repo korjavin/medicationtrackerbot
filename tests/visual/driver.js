@@ -795,6 +795,15 @@
             // recipient, so cloud-boot never mounts the row: mount it here with
             // step.errorLines standing in for cloud-boot's ring buffer (the
             // same getter shape). Nothing is sent: no scene taps Send.
+            // step.diagRead also shows "Attach the app log" (bd med-kk1q.8),
+            // which a real shell offers when shell.ops lists diag.read: mirror
+            // the native.has(op) -> Promise<boolean> contract feedback-ui reads.
+            // Nothing reads the log: no scene taps Send.
+            const mc = window.MediaCapture;
+            if (step.diagRead && mc && mc.__native) {
+                const has = mc.__native.has;
+                mc.__native.has = (op) => (op === 'diag.read' ? Promise.resolve(true) : has(op));
+            }
             const { mountFeedbackLauncher } = await import('/js/feedback-ui.js');
             await mountFeedbackLauncher(null, window, { errorLines: () => step.errorLines.slice() });
             const row = document.getElementById('feedback-launcher');
