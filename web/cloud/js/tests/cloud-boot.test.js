@@ -750,7 +750,7 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     // A frame in a document path carrying a token: not a /js/ module, no frame.
     const doc = new Error('x');
     doc.stack = 'Error: x\n    at open (https://anna.app.example.com/s/tok9secret/page:3:4)';
-    console.error('[cloud-boot] share open failed', doc);
+    console.error('[cloud-boot] reminder action failed', doc);
     // Firefox-style stack whose "message" line ends like a frame: no frame.
     const fake = new Error('y');
     fake.stack = 'note typed by user@/x:1:2';
@@ -785,7 +785,7 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       '[cloud shim] unmapped route (C2 discovery):',
       '[cloud shim] ledger cut write failed',
       '[cloud-boot] background sync failed (Error at /js/sync.js)',
-      '[cloud-boot] share open failed (Error)',
+      '[cloud-boot] reminder action failed (Error)',
       '[cloud-boot] join erase failed (Error)',
       '[cloud-boot] move pickup failed (Error at /js/sync.js)',
       '[cloud-boot] move pickup failed (Error)',
@@ -805,10 +805,11 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
 
   it('caps the buffer at the last 20 lines and hands out a copy', async () => {
     const { console, lines } = await bootWithErrorLines();
-    for (let i = 0; i < 25; i++) console.error(`[cloud-boot] line ${i}`);
+    for (let i = 0; i < 24; i++) console.error('[cloud-boot] move pickup failed');
+    console.error('[cloud-boot] join erase failed');
     const got = lines();
     expect(got).toHaveLength(20);
-    expect(got.at(-1)).toMatch(/\[cloud-boot\] line 24$/);
+    expect(got.at(-1)).toMatch(/\[cloud-boot\] join erase failed$/);
     got.length = 0;
     expect(lines()).toHaveLength(20);
   });
@@ -822,10 +823,67 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
     expect(listed).toEqual(onDisk);
   });
 
-  it('only the unmapped-route line interpolates into a captured prefix (the filter keeps the message string)', () => {
-    // Any other [cloud-boot]/[cloud shim] error/warn must pass a literal first
-    // argument; values go in later arguments, which the buffer never keeps.
-    const root = fileURLToPath(new URL('../../../', import.meta.url));
+  // bd med-kk1q.7: the table is the guard, not a source scan. Each of these
+  // carries a record id and typed text past the prefix; none of it may land.
+  it('captures a message not in the table as its prefix plus a fixed marker, whatever built it', async () => {
+    const { console, lines } = await bootWithErrorLines();
+    const RECORD = 'rec_8f3a2c';
+    const e = new Error(`gone ${RECORD}`);
+    e.stack = 'flush@https://anna.app.example.com/js/sync.js:12:5';
+    // A message built in a variable.
+    const msg = `[cloud-boot] save failed for ${RECORD}: my secret note`;
+    console.error(msg, e);
+    // An apostrophe before the interpolation.
+    console.warn(`[cloud shim] couldn't apply ${RECORD} my secret note`);
+    // Through .apply, and an aliased console method.
+    console.error.apply(console, [`[cloud-boot] ${RECORD} my secret note`]);
+    const warn = console.warn;
+    warn(`[cloud shim] ledger cut write failed ${RECORD} my secret note`);
+    // A listed message with typed text on a second line keeps only line one.
+    console.error(`[cloud-boot] move pickup failed\n${RECORD} my secret note`);
+    expect(lines().slice(-5).map((l) => l.replace(/^\S+ /, ''))).toEqual([
+      '[cloud-boot] (unlisted message) (Error at /js/sync.js)',
+      '[cloud shim] (unlisted message)',
+      '[cloud-boot] (unlisted message)',
+      '[cloud shim] (unlisted message)',
+      '[cloud-boot] move pickup failed',
+    ]);
+    const all = JSON.stringify(lines());
+    for (const leak of [RECORD, 'secret', 'save', 'couldn', 'gone']) expect(all).not.toContain(leak);
+  });
+
+  it('says "at" only for the first stack frame and "via" for a later app module', async () => {
+    const { console, lines } = await bootWithErrorLines();
+    const H = 'https://anna.app.example.com';
+    const cases = [
+      // V8: first frame is the module → at.
+      ['TypeError: x\n    at run (' + H + '/js/sync.js:1:2)\n    at go (' + H + '/js/cloud-boot.js:3:4)', 'at /js/sync.js'],
+      // V8: thrown in a /domain/ module, a vendor file or a native frame → via.
+      ['TypeError: x\n    at f (' + H + '/domain/meds.js:1:2)\n    at run (' + H + '/js/sync.js:1:2)', 'via /js/sync.js'],
+      ['TypeError: x\n    at g (' + H + '/vendor/dexie.mjs:1:2)\n    at run (' + H + '/js/apishim.js:1:2)', 'via /js/apishim.js'],
+      ['TypeError: x\n    at Array.map (<anonymous>)\n    at run (' + H + '/js/sync.js:1:2)', 'via /js/sync.js'],
+      // Firefox/Safari: same rule on fn@url:line:col frames.
+      ['flush@' + H + '/js/sync.js:1:2\nboot@' + H + '/js/cloud-boot.js:3:4', 'at /js/sync.js'],
+      ['f@' + H + '/domain/meds.js:1:2\nflush@' + H + '/js/sync.js:3:4', 'via /js/sync.js'],
+      // No app module anywhere → no location.
+      ['TypeError: x\n    at f (' + H + '/domain/meds.js:1:2)', ''],
+      ['f@' + H + '/domain/meds.js:1:2', ''],
+    ];
+    for (const [stack] of cases) {
+      const e = new TypeError('x');
+      e.stack = stack;
+      console.error('[cloud-boot] move pickup failed', e);
+    }
+    expect(lines().slice(-cases.length).map((l) => l.replace(/^\S+ /, '')))
+      .toEqual(cases.map(([, where]) => `[cloud-boot] move pickup failed (TypeError${where ? ` ${where}` : ''})`));
+  });
+
+  // Tagged literal first arguments in a source text; a template with ${ is
+  // not a literal (the interpolation test below owns those).
+  const taggedLiterals = (src) => [...src.matchAll(/console\.(?:error|warn)\(\s*(`|'|")(\[cloud(?:-boot| shim)\] [^`'"\n]*)\1\s*[,)]/g)]
+    .map((m) => m[2]).filter((s) => !s.includes('${'));
+  const webRoot = fileURLToPath(new URL('../../../', import.meta.url));
+  const webSources = () => {
     const files = [];
     const walk = (dir) => {
       for (const ent of readdirSync(dir, { withFileTypes: true })) {
@@ -833,16 +891,42 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
         if (ent.isDirectory()) { if (!['tests', 'vendor', 'node_modules'].includes(ent.name)) walk(p); } else if (ent.name.endsWith('.js')) files.push(p);
       }
     };
-    walk(root.replace(/\/$/, ''));
+    walk(webRoot.replace(/\/$/, ''));
+    return files.map((f) => ({ file: f.slice(webRoot.length), src: readFileSync(f, 'utf8') }));
+  };
+
+  it('the message table holds exactly the literal messages of the tagged call sites, each captured unchanged', async () => {
+    const found = [...new Set(webSources().flatMap(({ src }) => taggedLiterals(src)))].sort();
+    const m = /const ERROR_LINE_MESSAGES = new Set\((\[[\s\S]*?\])\);/.exec(readFileSync(`${webRoot}cloud/js/cloud-boot.js`, 'utf8'));
+    // eslint-disable-next-line no-new-func
+    const table = new Function(`return ${m[1]};`)().sort();
+    // Fails on a call site missing from the table and on a table entry no
+    // call site logs.
+    expect(found).toEqual(table);
+    expect(found.length).toBeGreaterThan(30);
+    // The scan sees a new tagged call in each quote style and with a later
+    // argument, so a new unlisted call site fails the equality above.
+    expect(taggedLiterals("console.warn('[cloud shim] a', e);\nconsole.error(\"[cloud-boot] b\");\nconsole.error(\n  `[cloud-boot] c`, x)"))
+      .toEqual(['[cloud shim] a', '[cloud-boot] b', '[cloud-boot] c']);
+    const { console, lines } = await bootWithErrorLines();
+    for (const msg of found) {
+      console.error(msg, new Error('x'));
+      expect(lines().at(-1).replace(/^\S+ /, '')).toBe(`${msg} (Error)`);
+    }
+  });
+
+  it('only the unmapped-route line interpolates into a captured prefix', () => {
+    // Any other tagged error/warn passes a literal first argument; values go
+    // in later arguments, which the buffer never keeps. (A miss here is an
+    // unlisted line, not data: the table above is the guard.)
     const hits = [];
-    for (const f of files) {
-      const src = readFileSync(f, 'utf8');
+    for (const { file, src } of webSources()) {
       const re = /console\.(?:error|warn)\(\s*(`|'|")\[cloud(?:-boot| shim)\][^`'"\n]*?(?:\$\{|\1\s*\+)/g;
-      for (const m of src.matchAll(re)) hits.push(`${f.slice(root.length)}: ${m[0]}`);
+      for (const m of src.matchAll(re)) hits.push(`${file}: ${m[0]}`);
     }
     expect(hits).toEqual(['cloud/js/apishim.js: console.warn(`[cloud shim] unmapped route (C2 discovery): ${']);
     // ...and it is exactly the shape cloud-boot.js's grammar parses.
-    expect(readFileSync(`${root}cloud/js/apishim.js`, 'utf8'))
+    expect(readFileSync(`${webRoot}cloud/js/apishim.js`, 'utf8'))
       .toContain('console.warn(`[cloud shim] unmapped route (C2 discovery): ${method} ${path}`);');
   });
 
