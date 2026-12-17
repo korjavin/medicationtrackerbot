@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -680,7 +681,8 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
-		{FireAt: past, Delivery: DeliveryTelegram, TGText: "client reminder", TGCallback: "s:100"},
+		// Stemless: a due row with a stem now survives the replace (med-dmd9).
+		{FireAt: past, Delivery: DeliveryTelegram, TGText: "client reminder"},
 	}, now); err != nil {
 		t.Fatalf("ReplaceSchedule (first): %v", err)
 	}
@@ -716,6 +718,143 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 	}
 	if refire.Delivery != DeliveryTelegram || refire.TGCallback != "w:6:20260720" || len(refire.CT) != 0 {
 		t.Errorf("relay_refire round-tripped wrong: %+v", refire)
+	}
+}
+
+// TestReplaceScheduleKeepsDueStemRows pins med-dmd9: a fenced replace keeps an
+// unsent client row that is already due and carries a stem (the client leaves a
+// due dose out of its horizon), unless the batch plans the same (stem, fire_at)
+// again. Stemless due rows and future rows are wiped as before; a stale fence
+// changes nothing.
+func TestReplaceScheduleKeepsDueStemRows(t *testing.T) {
+	r := setupRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	acc, err := r.CreateAccount(ctx, "acc-keepdue", "keen-heron-kdu019", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	if _, err := r.AppendOps(ctx, acc.ID, []OpInput{{RecordTypeTag: "note:n", Nonce: []byte("n"), CT: []byte("c")}, {RecordTypeTag: "note:n", Nonce: []byte("n"), CT: []byte("c")}}, 0, true, now); err != nil {
+		t.Fatalf("AppendOps: %v", err)
+	}
+	slot := now.Add(-5 * time.Second) // T; the PUT lands at T+5s
+	snoozeEnd := now.Add(-2 * time.Second)
+	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
+		{FireAt: slot, Delivery: DeliveryTelegram, TGText: "Time to take: A, B", TGCallback: "s:100", TGMedIDs: "1,2"},
+		{FireAt: snoozeEnd, Delivery: DeliveryTelegram, TGText: "Time to take: C", TGCallback: "s:100", TGMedIDs: "3"},
+		{FireAt: slot, Delivery: DeliveryTelegram, TGText: "Low stock"},
+		{FireAt: now.Add(time.Hour), Delivery: DeliveryTelegram, TGText: "future", TGCallback: "s:300"},
+	}, slot); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	texts := func() []string {
+		t.Helper()
+		due, err := r.DueScheduledPushes(ctx, now.Add(2*time.Hour))
+		if err != nil {
+			t.Fatalf("DueScheduledPushes: %v", err)
+		}
+		var out []string
+		for _, p := range due {
+			out = append(out, p.TGText)
+		}
+		return out
+	}
+	fence := func(seq int64) *ScheduleFence { return &ScheduleFence{BasedOnSeq: seq, Generation: 2} }
+
+	// The PUT without the due slot: both due stem rows stay; the stemless due
+	// row and the future row are wiped.
+	next := []ScheduledPushInput{{FireAt: now.Add(2 * time.Hour), Delivery: DeliveryTelegram, TGText: "next", TGCallback: "s:400"}}
+	if err := r.ReplaceScheduleFenced(ctx, acc.ID, next, fence(2), true, now); err != nil {
+		t.Fatalf("fenced replace: %v", err)
+	}
+	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Time to take: C|next" {
+		t.Fatalf("after replace = %q, want both due s:100 rows kept and the new row", got)
+	}
+
+	// A stale fence changes nothing: no delete, no insert.
+	if err := r.ReplaceScheduleFenced(ctx, acc.ID, nil, fence(1), true, now); !errors.Is(err, ErrScheduleStale) {
+		t.Fatalf("stale replace = %v, want ErrScheduleStale", err)
+	}
+	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Time to take: C|next" {
+		t.Fatalf("after stale replace = %q, want unchanged", got)
+	}
+
+	// A batch that plans the same (stem, fire_at) again replaces that row only:
+	// one row per pair, the snooze-end row at its own time stays.
+	replan := []ScheduledPushInput{{FireAt: slot, Delivery: DeliveryTelegram, TGText: "replanned", TGCallback: "s:100", TGMedIDs: "1,2"}}
+	if err := r.ReplaceScheduleFenced(ctx, acc.ID, replan, fence(2), true, now); err != nil {
+		t.Fatalf("replan replace: %v", err)
+	}
+	if got := strings.Join(texts(), "|"); got != "replanned|Time to take: C" {
+		t.Fatalf("after replan = %q, want the snooze-end row and the replanned row", got)
+	}
+}
+
+// med-dmd9 rules C and D at the store: CancelClientPushes drops a stem's unsent
+// client rows at any fire time and nothing else; RetargetDueClientPush narrows
+// only the stem's due unsent client rows.
+func TestCancelAndRetargetClientPushes(t *testing.T) {
+	r := setupRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	acc, err := r.CreateAccount(ctx, "acc-clientrows", "keen-heron-clr019", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
+		{FireAt: now.Add(-time.Second), Delivery: DeliveryTelegram, TGText: "due", TGCallback: "s:100", TGMedIDs: "1,2"},
+		{FireAt: now.Add(time.Hour), Delivery: DeliveryTelegram, TGText: "snooze end", TGCallback: "s:100", TGMedIDs: "1"},
+		{FireAt: now.Add(-time.Second), Delivery: DeliveryTelegram, TGText: "other", TGCallback: "s:200", TGMedIDs: "5"},
+	}, now); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	if err := r.RescheduleRelayRefire(ctx, acc.ID, now.Add(time.Hour), "refire", "s:100", "1,2", 0); err != nil {
+		t.Fatalf("RescheduleRelayRefire: %v", err)
+	}
+	rows := func() map[string]ScheduledPush {
+		t.Helper()
+		due, err := r.DueScheduledPushes(ctx, now.Add(2*time.Hour))
+		if err != nil {
+			t.Fatalf("DueScheduledPushes: %v", err)
+		}
+		out := map[string]ScheduledPush{}
+		for _, p := range due {
+			out[p.Origin+"/"+p.TGCallback+"/"+p.FireAt.Format(time.RFC3339)] = p
+		}
+		return out
+	}
+	key := func(origin, stem string, at time.Time) string { return origin + "/" + stem + "/" + at.Format(time.RFC3339) }
+
+	if err := r.RetargetDueClientPush(ctx, acc.ID, "s:100", "Time to take: B", "2", now); err != nil {
+		t.Fatalf("RetargetDueClientPush: %v", err)
+	}
+	got := rows()
+	if p := got[key(PushOriginClient, "s:100", now.Add(-time.Second))]; p.TGMedIDs != "2" || p.TGText != "Time to take: B" {
+		t.Errorf("due row = %+v, want narrowed to 2", p)
+	}
+	if p := got[key(PushOriginClient, "s:100", now.Add(time.Hour))]; p.TGMedIDs != "1" || p.TGText != "snooze end" {
+		t.Errorf("future snooze-end row = %+v, want untouched", p)
+	}
+	if p := got[key(PushOriginRelayRefire, "s:100", now.Add(time.Hour))]; p.TGMedIDs != "1,2" {
+		t.Errorf("relay row = %+v, want untouched by the client retarget", p)
+	}
+
+	// Up to now: the due row goes, the later snooze-end row stays.
+	if err := r.CancelClientPushes(ctx, acc.ID, "s:100", now); err != nil {
+		t.Fatalf("CancelClientPushes: %v", err)
+	}
+	got = rows()
+	if len(got) != 3 {
+		t.Fatalf("after cancel = %v, want the snooze-end row, the s:200 client row and the relay row", got)
+	}
+	if _, ok := got[key(PushOriginClient, "s:100", now.Add(time.Hour))]; !ok {
+		t.Errorf("cancel dropped the later snooze-end row: %v", got)
+	}
+	if _, ok := got[key(PushOriginClient, "s:200", now.Add(-time.Second))]; !ok {
+		t.Errorf("cancel touched another stem: %v", got)
+	}
+	if _, ok := got[key(PushOriginRelayRefire, "s:100", now.Add(time.Hour))]; !ok {
+		t.Errorf("cancel touched the relay row: %v", got)
 	}
 }
 
