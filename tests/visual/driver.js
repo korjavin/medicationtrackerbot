@@ -649,6 +649,13 @@
             // seeded records → "Turn on sync?"; account mode → "Switch account?".
             // Nothing leaves until a tap.
             window.InviteSheet.offer(step.offer);
+        } else if (step.measureOffer) {
+            // Kit RO1/RO2 (med-inf4.9): the reminder offer as a fresh account
+            // sees it (no pref: the domain's default hour). The seed has both
+            // prefs, so the real Features switch never offers here; the gate
+            // is pinned by cloud.shim-contract.settings. Never awaited: the
+            // dialog resolves on a tap, and nothing is written.
+            window.askReminderHour(step.measureOffer, {}, true);
         } else if (step.reminderHint) {
             // Kit RD3 (bd med-mt0l): the take sheet as a reminder tap opens it
             // (the deeplink's ids + slot), with the one-time lock-screen hint

@@ -56,6 +56,29 @@ describe('cloud shim contract — reminders', () => {
         expect(weightStatus.preferred_reminder_hour).toBe(9);
     });
 
+    // med-inf4.9: the toggle routes take an optional whole hour 0-23; anything
+    // else is a 400 with nothing written; absent keeps the stored hour.
+    it('toggle routes validate preferred_reminder_hour', async () => {
+        const records = createInMemoryRecordsPort();
+        const router = createApiRouter(null, {
+            records, origin: ORIGIN_UI, timeZone: 'UTC', effects: { scheduleReminderRecompute: vi.fn() },
+        });
+        for (const path of ['/api/bp/reminder/toggle', '/api/weight/reminder/toggle']) {
+            for (const bad of [24, -1, 7.5, '7', null]) {
+                await expect(router(path, 'POST', { enabled: true, preferred_reminder_hour: bad })).rejects.toMatchObject({ status: 400 });
+            }
+        }
+        expect(await records.list('bpreminderpref')).toEqual([]);
+        expect(await records.list('weightreminderpref')).toEqual([]);
+
+        expect(await router('/api/bp/reminder/toggle', 'POST', { enabled: true, preferred_reminder_hour: 0 }))
+            .toMatchObject({ enabled: true, preferred_reminder_hour: 0, pref_set: true });
+        expect(await router('/api/bp/reminder/toggle', 'POST', { enabled: false }))
+            .toMatchObject({ enabled: false, preferred_reminder_hour: 0 });
+        expect(await router('/api/weight/reminder/toggle', 'POST', { enabled: true, preferred_reminder_hour: 23 }))
+            .toMatchObject({ enabled: true, preferred_reminder_hour: 23 });
+    });
+
     // bd med-ckm5.4: only the user's own writes may open the notification
     // permission sheet; an agent's or the inbox drain's write never does.
     it('only UI-origin writes ask for notification permission', async () => {

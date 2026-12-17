@@ -7083,6 +7083,11 @@ body:has(.wg-callbar--dock) .wg-toasts {
     flex-direction: column;
 }
 
+/* Kit RO3 (med-inf4.9): the BP / Weight reminder row body opens the time dialog. */
+.wg-setting__body[role="button"] {
+    cursor: pointer;
+}
+
 /* Utility — hide a settings-view element without inline styles. Used by
    `sync.js` to toggle the sync status bar off before the first update
    tick and by any future empty-state gating. */

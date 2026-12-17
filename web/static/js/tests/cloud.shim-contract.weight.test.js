@@ -538,7 +538,7 @@ describe('cloud shim contract — weight flows (features/weight.js over web/doma
             }] });
             await plan({ cadence: { weigh_in: 'daily' } });
             expect(await status()).toEqual({
-                enabled: true, preferred_reminder_hour: 7, cadence: 'daily', snoozed_until: until, dont_remind_until: until,
+                enabled: true, preferred_reminder_hour: 7, cadence: 'daily', snoozed_until: until, dont_remind_until: until, pref_set: true,
             });
             // One user write at now(), not a floored derived write (rule 12).
             const [rec] = await env.records.list('weightreminderpref');
