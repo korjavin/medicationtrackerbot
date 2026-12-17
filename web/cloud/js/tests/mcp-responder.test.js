@@ -256,7 +256,10 @@ describe('mcp-responder dispatch', () => {
   // (med-inf4.17): an hour-only write keeps the stored enabled, an out-of-range
   // hour is a 400 with nothing written.
   it.each(['bp', 'weight'])('health.%s.reminder.toggle sets the hour alone and rejects hour 24', async (kind) => {
-    const dispatcher = makeDispatcher();
+    const records = createInMemoryRecordsPort();
+    const put = vi.spyOn(records, 'put');
+    const now = () => Date.parse('2026-07-06T12:00:00.000Z');
+    const dispatcher = createDispatcher({ router: makeRouter(now, records), now });
     const call = (op, body) => handleRequest(dispatcher, {
       jsonrpc: '2.0', id: 1, method: 'mcp_call',
       params: { op, mode: 'write', intent: 'set the reminder hour', body },
@@ -271,8 +274,11 @@ describe('mcp-responder dispatch', () => {
     expect(hourOnly.error).toBeUndefined();
     expect(hourOnly.result.result).toMatchObject({ enabled: true, preferred_reminder_hour: 7, pref_set: true });
 
+    const writes = put.mock.calls.length;
     const bad = await call(toggle, { preferred_reminder_hour: 24 });
-    expect(bad.error).toBeDefined();
+    expect(bad.error.code).toBe(-32602);
+    expect(bad.error.message).toContain('preferred_reminder_hour must be an integer 0-23');
+    expect(put.mock.calls.length).toBe(writes);
     expect(await status()).toMatchObject({ enabled: true, preferred_reminder_hour: 7 });
   });
 
