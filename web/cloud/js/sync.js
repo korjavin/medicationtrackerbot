@@ -1303,7 +1303,7 @@ async function pullTail(ctx) {
     // reads it (bd med-ejgf); lastSyncedAt is also stamped by any accepted
     // push, so it cannot say that. resetLocalSync clears both with sync_meta.
     if (!(await writeMetaIfEpoch(epoch, body.next ? { lastSyncedAt: Date.now() } : { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;
-    if (!body.next) tailPulledThisSession = true;
+    if (!body.next) tailPulls += 1;
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);
     if (!body.next) break;
   }
@@ -1656,9 +1656,10 @@ export async function hasCaughtUp() {
 // hasCaughtUp stays set forever; a writer that must not run on a stale
 // mirror (the legacy sleep conversion, bd med-0xad.4) asks this instead: an
 // offline boot, or one held by a pending forced snapshot, never sets it.
-let tailPulledThisSession = false;
+// A count, so requestFreshDrain can tell whether ITS drain reached the tail.
+let tailPulls = 0;
 export function pulledThisSession() {
-  return tailPulledThisSession;
+  return tailPulls > 0;
 }
 
 // Max re-post attempts when a concurrent writer keeps interleaving (below).
@@ -1988,10 +1989,14 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
 // A drain that starts at or after this call, awaited to the end (pull to
 // refresh, bd med-y7b4.6). requestDrain alone hands back a drain already in
 // flight, whose GET may predate the request; wait it out, then join the rerun
-// it queued (or start one) through the same single slot.
+// it queued (or start one) through the same single slot. Resolves true when
+// that drain reached the end of the server's tail (the mirror is current);
+// false offline, on a failed pull, or with a forced snapshot still pending.
 export async function requestFreshDrain(ctx) {
   if (drainInFlight) await drainInFlight.catch(() => {});
-  return requestDrain(ctx);
+  const before = tailPulls;
+  await requestDrain(ctx);
+  return tailPulls !== before;
 }
 
 // Installed by startReconnectAutoDrain: runs after every requestDrain settles.

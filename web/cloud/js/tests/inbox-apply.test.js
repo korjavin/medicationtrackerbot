@@ -3000,12 +3000,58 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
         vi.stubGlobal('fetch', fetch);
         const calls = () => fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)]);
 
-        await drainNotificationActions({ accountId: 'a' }, { local: shell([press({ medIds: ['med-a'] })]), records, relay: true, now: () => DRAIN_MS });
+        const fresh = async () => true; // the pull reached the tail
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press({ medIds: ['med-a'] })]), records, relay: true, now: () => DRAIN_MS, fresh });
         expect(calls()).toEqual([['/api/telegram/rearm-refire', { callback: `s:${SLOT_UNIX}`, med_ids: 'med-b', keep_fire_at: true }]]);
 
         fetch.mockClear();
-        await drainNotificationActions({ accountId: 'a' }, { local: shell([press({ id: 'p2', medIds: ['med-b'] })]), records, relay: true, now: () => DRAIN_MS });
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press({ id: 'p2', medIds: ['med-b'] })]), records, relay: true, now: () => DRAIN_MS, fresh });
         expect(calls()).toEqual([['/api/telegram/cancel-refire', { callback: `s:${SLOT_UNIX}` }]]);
+    });
+
+    // An account writes only on a current mirror: fresh is sync.js
+    // requestFreshDrain (true once a pull that started after the call reached
+    // the tail). Here the pull brings another device's rename of med-a. fetch
+    // mirrors the relay's 204 to reminders.js postRefire, as above.
+    it('account: a queued Take writes nothing until the pull lands, then applies on the pulled state', async () => {
+        const records = fakeRecords(seed());
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 204 })));
+        let land;
+        const pulled = new Promise((r) => { land = r; });
+        const local = shell([press({ medIds: ['med-a'] })]);
+        const before = JSON.stringify(records.dump());
+        const drain = drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: () => pulled });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(JSON.stringify(records.dump())).toBe(before);
+        expect(local.ackActions).not.toHaveBeenCalled();
+
+        const [stale] = await records.list('medication');
+        await records.put('medication', { ...stale, name: 'Lisinopril XR', clientTs: 5 });
+        land(true);
+        await drain;
+        const med = (await records.list('medication')).find((m) => m.recordId === 'med-a');
+        expect([med.name, med.inventory_count]).toEqual(['Lisinopril XR', 29]);
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+    });
+
+    it('account offline (no fresh pull): the press stays queued, unacked, nothing written; the next drain applies it', async () => {
+        const records = fakeRecords(seed());
+        const fetch = vi.fn(async () => ({ ok: true, status: 204 }));
+        vi.stubGlobal('fetch', fetch);
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const local = shell([press({ medIds: ['med-a'] })]);
+        const before = JSON.stringify(records.dump());
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => false });
+        expect(JSON.stringify(records.dump())).toBe(before);
+        expect(local.ackActions).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(toast).not.toHaveBeenCalled();
+
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => true });
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast).toHaveBeenCalledTimes(1);
     });
 
     it('malformed presses are acked and dropped, nothing written, no value echoed', async () => {

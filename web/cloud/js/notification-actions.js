@@ -14,7 +14,7 @@
 import { createInboxApplier, INTAKE_SLOT_ACTION } from './inbox-apply.js';
 import { reconcileMedChains } from './apishim.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
-import { recordsPort } from './sync.js';
+import { recordsPort, requestFreshDrain } from './sync.js';
 
 const SNOOZE_MINUTES = 30; // the button reads "Snooze 30 min"
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -39,7 +39,8 @@ let again = false;
 
 // opts: { local } the LocalNotifications capability (already gated), { records }
 // the port (local mode passes its own; an account uses its sync port), relay
-// (false in local mode: no relay chain to reconcile), now (tests).
+// (false in local mode: no relay chain to reconcile), now (tests), fresh (an
+// account's pull gate, below; tests pass their own).
 export function drainNotificationActions(ctx, opts) {
   if (running) {
     again = true;
@@ -54,7 +55,7 @@ export function drainNotificationActions(ctx, opts) {
   return running;
 }
 
-async function drainOnce(ctx, { local, records, relay = true, now = Date.now }) {
+async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fresh = relay ? () => requestFreshDrain(ctx) : null }) {
   let queued;
   try {
     queued = await local.actions();
@@ -63,6 +64,18 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now }) 
     return;
   }
   if (!Array.isArray(queued) || !queued.length) return;
+  // An account writes only on a current mirror (the pulledThisSession rule,
+  // docs/cloud-mode.md): a Take on a stale copy would rewrite the medication
+  // record over another device's edit (stock mirror) and cancel the relay
+  // chain of a dose another device undid. The drain runs on resume, on a
+  // live press and on an offline boot, before any pull lands, so it pulls
+  // first. No tail reached (offline, failed, forced snapshot pending): the
+  // presses stay queued, unacked, for the next drain. Local mode has no
+  // server to pull from.
+  if (fresh && !(await fresh())) {
+    console.warn('[notifications] no fresh pull; queued actions kept for the next drain');
+    return;
+  }
 
   const apply = createInboxApplier(ctx, {
     records: records || recordsPort(ctx),

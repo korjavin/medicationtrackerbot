@@ -1581,6 +1581,23 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     expect(opsGets).toBe(2); // and no extra one after
   });
 
+  // The notification-press drain's gate (bd med-inf4.5): write only after a
+  // pull that reached the tail.
+  it('requestFreshDrain resolves true when its pull reached the tail, false offline', async () => {
+    let online = true;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (!online) throw new TypeError('offline');
+      if (String(url).startsWith('/api/sync/ops') && (!init || init.method !== 'POST')) {
+        return new Response(JSON.stringify({ ops: [], next: false }), { status: 200 });
+      }
+      if (String(url) === '/api/sync/snapshot') return new Response('{}', { status: 200 });
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    expect(await requestFreshDrain(ctx)).toBe(true);
+    online = false;
+    expect(await requestFreshDrain(ctx)).toBe(false);
+  });
+
   it('a post-teardown online event no longer drains', async () => {
     teardown = startReconnectAutoDrain(ctx);
     teardown();

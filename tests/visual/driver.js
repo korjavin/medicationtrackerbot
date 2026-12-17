@@ -728,7 +728,12 @@
             // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest due
             // slot's notification, replayed by the app's real drain over a stub
             // shell queue (no QA shell queues presses yet), pressed at the slot
-            // time. No relay calls. The receipt toast stays up for the shot.
+            // time. No relay calls, and relay: false also skips the account's
+            // pull gate (no fresh pull in a seeded QA vault). The receipt toast
+            // stays up for the shot. The stub mirrors the shell impl's
+            // actions() / ackActions(ids) (web/static/js/native/local-notifications.js
+            // :77-78, bridge contract v1, epic med-inf4): the open vault's queue
+            // of { id, action, slotUnix, medIds, atUnix }; an ack removes those ids.
             const rows = await window.apiCall(`/api/doses?status=due,snoozed&to=${new Date().toISOString()}`);
             const due = Array.isArray(rows) ? rows : [];
             const plannedAt = due.map((r) => r.plannedAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
