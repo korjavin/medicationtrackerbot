@@ -47,7 +47,14 @@ function defaultTimeZone() {
   return (typeof Intl !== 'undefined' && Intl.DateTimeFormat().resolvedOptions().timeZone) || 'UTC';
 }
 
-export async function computeReminderEntries(ctx, { records: recordsOverride, timeZone: tzOverride } = {}) {
+export async function computeReminderEntries(ctx, opts = {}) {
+  return (await computeReminders(ctx, opts)).entries;
+}
+
+// The horizon entries, plus `repeats()`: the device-only repeat rows and
+// openTags for the same records (domain buildRepeats), computed only when a
+// shell can take them.
+async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOverride } = {}) {
   const records = recordsOverride || recordsPort(ctx);
   const now = () => Date.now();
   const remindersDomain = createRemindersDomain({ records, now });
@@ -97,7 +104,7 @@ export async function computeReminderEntries(ctx, { records: recordsOverride, ti
   const tzPlan = tzplans.find((r) => r.recordId === TZPLAN_RECORD_ID && !r.deleted) || null;
   const weighInPushText = await computeWeighInPushText(records, remindersDomain, timeZone, now, features);
 
-  const entries = await remindersDomain.buildHorizon({
+  const input = {
     // Low-stock math reads the derived stock (bd med-wi09.13), never the
     // inventory_count mirror.
     medications: withDerivedStock(medications.filter((m) => !m.deleted), { stock, restocks, intakes }),
@@ -117,11 +124,14 @@ export async function computeReminderEntries(ctx, { records: recordsOverride, ti
     // Trackers switched off (med-s93c): a hidden feature must not push.
     trackers: features.trackers ? trackers.filter((r) => !r.deleted) : [],
     trackerLogs: trackerLogs.filter((r) => !r.deleted),
-  });
+  };
+  const entries = await remindersDomain.buildHorizon(input);
 
   const digest = await computeDigestEntry(records, timeZone, now(), features);
   if (digest) entries.push(digest);
-  return entries;
+  // ponytail: no reminderrepeatpref read yet — every kind at 'default' until
+  // med-inf4.2 stores the pref and passes it here.
+  return { entries, repeats: () => remindersDomain.buildRepeats(input) };
 }
 
 // Read inside each failure-isolated helper below, never in the shared
@@ -219,18 +229,18 @@ export async function recomputeAndPush(ctx, opts = {}) {
   const basis = opts.relay !== false && typeof records.horizonBasis === 'function'
     ? await records.horizonBasis()
     : null;
-  const [entries, pref] = await Promise.all([
-    computeReminderEntries(ctx, opts),
+  const [{ entries, repeats }, pref] = await Promise.all([
+    computeReminders(ctx, opts),
     domain.getDeliveryPref(),
   ]);
   if (opts.askPermission) askPermissionIfNeeded(ctx, opts, entries, pref);
   if (opts.relay === false) {
-    await scheduleLocalNotifications(entries, { delivery: 'webpush' }, { generic: pref.lockscreen === 'generic' });
+    await scheduleLocalNotifications(entries, { delivery: 'webpush' }, { generic: pref.lockscreen === 'generic' }, repeats);
     return;
   }
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
-  const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' });
+  const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats);
   // After the one drain, writes that still cannot flush (quota, wedged, 426,
   // stranded import) no longer block the PUT (Archie 5808): it goes fenced
   // with the cursor captured above, which never claims more than was pulled,
@@ -310,23 +320,69 @@ const LAPSE_TEXT = 'Open the app to keep reminders running'; // sw.js STALE_SYNC
 // delivery schedules nothing on the device, as it sends no Web Push on the web.
 // generic: bodies are the entries' name-free genericText (the lock-screen
 // privacy pref, both modes since med-5vy0); otherwise the full text.
-export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(Date.now() / 1000), { generic = false } = {}) {
+//
+// device (epic med-inf4, a shell with notifications.actions only): null keeps
+// today's list exactly. Otherwise { repeats, adhocTags, cap } from the domain's
+// computeReminderRepeats and the shell: every row carries `tag` (the callback
+// stem; an ad-hoc workout's from adhocTags; none for low stock, digest, lapse),
+// primaries still fill first up to cap − 1 exactly as without repeats, and the
+// repeats take the room left, nearest first — so a heavy schedule never loses
+// a first reminder to a repeat.
+export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(Date.now() / 1000), { generic = false, device = null } = {}) {
   if (pref.delivery === 'telegram') return [];
-  const items = entries
-    .filter((e) => e.fireAtUnix > nowUnix)
-    .sort((a, b) => a.fireAtUnix - b.fireAtUnix)
-    .slice(0, LOCAL_NOTIFICATION_CAP - 1)
-    .map((e) => ({
+  const cap = device ? device.cap : LOCAL_NOTIFICATION_CAP;
+  // Ad-hoc primaries at one minute take that minute's session tags in turn.
+  const adhocUsed = {};
+  const adhocTag = (e) => {
+    const tags = device.adhocTags[e.fireAtUnix] || [];
+    const i = adhocUsed[e.fireAtUnix] || 0;
+    adhocUsed[e.fireAtUnix] = i + 1;
+    return tags[i];
+  };
+  const toItem = (e) => {
+    const item = {
       fireAtUnix: e.fireAtUnix,
       title: 'Med Tracker',
       body: ((generic ? e.genericText : e.pushText) || e.text || '').replace(/\*\*/g, ''),
       section: KIND_SECTION[e.kind] || 'today', // for shells before bd med-w6gx.20, which ignore url
       url: reminderDeeplink(e), // the tap target: the take sheet for a dose, else the section
-    }));
+    };
+    const tag = device && (e.tag || e.callback || (e.kind === 'workout' && adhocTag(e)));
+    if (tag) item.tag = tag;
+    return item;
+  };
+  const future = (list) => list.filter((e) => e.fireAtUnix > nowUnix).sort((a, b) => a.fireAtUnix - b.fireAtUnix);
+  const primaries = future(entries).slice(0, cap - 1);
+  const repeats = device ? future(device.repeats).slice(0, cap - 1 - primaries.length) : [];
+  const items = [...primaries, ...repeats].sort((a, b) => a.fireAtUnix - b.fireAtUnix).map(toItem);
   if (items.length) {
     items.push({ fireAtUnix: items[items.length - 1].fireAtUnix + 60, title: 'Med Tracker', body: LAPSE_TEXT, section: 'today', url: '/?tab=today' });
   }
   return items;
+}
+
+// The device half of the schedule, or null for today's list: only a shell that
+// lists notifications.actions (LocalNotifications.supportsActions) gets tags,
+// openTags and repeats (epic med-inf4 D). Repeats only where the phone is the
+// sole channel (rule H): local mode (passed in as delivery 'webpush') or an
+// account on Web Push only; 'both' gets tags + openTags and no repeats. Never
+// throws and never hangs: any failure falls back to today's list.
+const GATE_TIMEOUT_MS = 3000;
+async function deviceSchedule(local, pref, repeats) {
+  try {
+    if (typeof local.supportsActions !== 'function' || !repeats) return null;
+    if ((await withTimeout(Promise.resolve(local.supportsActions()), GATE_TIMEOUT_MS)) !== true) return null;
+    const d = await repeats();
+    return {
+      cap: Number.isInteger(local.cap) && local.cap > 1 ? local.cap : LOCAL_NOTIFICATION_CAP,
+      repeats: pref.delivery === 'webpush' ? d.repeats : [],
+      adhocTags: d.adhocTags,
+      openTags: d.openTags,
+    };
+  } catch (e) {
+    console.error('[reminders] device repeats failed, scheduling primaries only', e);
+    return null;
+  }
 }
 
 // Serialized like push.js pushChains: each schedule is a replace-all, so two in
@@ -344,14 +400,19 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-function scheduleLocalNotifications(entries, pref, opts) {
+function scheduleLocalNotifications(entries, pref, opts, repeats) {
   const local = globalThis.LocalNotifications;
   let supported = false;
   try { supported = local?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
   if (!supported) return Promise.resolve();
-  const items = localNotificationItems(entries, pref, undefined, opts);
+  let items = [];
   localChain = localChain
-    .then(() => withTimeout(local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS))
+    .then(async () => {
+      const device = await deviceSchedule(local, pref, repeats);
+      items = localNotificationItems(entries, pref, undefined, { ...opts, device });
+      // An old shell gets exactly today's call: schedule(items).
+      return withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
+    })
     .then((scheduled) => recordLocalSchedule({ ok: true, items: items.length, scheduled }))
     .catch((e) => {
       recordLocalSchedule({ ok: false, items: items.length, error: (e && e.message) || String(e) });

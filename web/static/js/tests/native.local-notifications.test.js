@@ -186,4 +186,21 @@ describe('native/local-notifications.js ios ops', () => {
             { op: 'notifications.test', args: {} },
         ]);
     });
+
+    // bd med-inf4.1: the repeat gate and cap come off the capability, never the
+    // platform in feature code. A shell that cannot answer shell.ops has no actions.
+    it('cap (ios 64, android 200), supportsActions via shell.ops, schedule adds openTags only when given', async () => {
+        const { w, sent } = load({ ios: true });
+        const ln = w.LocalNotifications;
+        expect(ln.cap).toBe(64);
+        expect(await ln.supportsActions()).toBe(false);
+        const items = [{ fireAtUnix: 1, title: 't', body: 'b', section: 'meds', tag: 's:1' }];
+        await ln.schedule(items, ['s:1']).catch(() => {});
+        expect(sent).toEqual([
+            { op: 'shell.ops', args: {} },
+            { op: 'notifications.schedule', args: { items, openTags: ['s:1'] } },
+        ]);
+        dom.window.close();
+        expect(loadAndroid().w.LocalNotifications.cap).toBe(200);
+    });
 });

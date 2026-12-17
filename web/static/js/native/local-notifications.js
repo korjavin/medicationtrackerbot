@@ -11,7 +11,10 @@
 //                         {fireAtUnix, title, body, section, url}, at most 64 (iOS cap);
 //                         url is the tap target (bd med-w6gx.20, reminderDeeplink:
 //                         '/?action=medication_confirm&ids=..&scheduled=..' or
-//                         '/?tab=<section>'), section the fallback of older shells
+//                         '/?tab=<section>'), section the fallback of older shells.
+//                         A shell listing notifications.actions (epic med-inf4)
+//                         also gets a `tag` per row and a top-level openTags
+//                         array; any other shell gets exactly { items }
 //   test()              → one notification a second from now
 //
 // Load order: after native/index.js.
@@ -47,9 +50,20 @@
             leaveFallback: 'Update Med Tracker, or open iOS Settings → Med Tracker → Switch account, then choose Only on this device.',
         },
         isSupported: function () { return true; },
+        // Pending reminders the device keeps (epic med-inf4 E): iOS's 64-request
+        // limit; Android's Notifications.kt accepts 200. Used only once
+        // supportsActions() is true; an older shell keeps the 64 list.
+        cap: android ? 200 : 64,
+        // Does this shell take tagged rows, openTags and repeats (bridge
+        // contract v1, epic med-inf4 D)? Answered by shell.ops, never by platform.
+        supportsActions: function () { return foundation.has('notifications.actions'); },
         permission: function () { return foundation.call('notifications.permission'); },
         requestPermission: function () { return foundation.call('notifications.requestPermission'); },
-        schedule: function (items) { return foundation.call('notifications.schedule', { items: items }); },
+        // openTags only from a shell with supportsActions(); without it the
+        // call is today's { items } exactly.
+        schedule: function (items, openTags) {
+            return foundation.call('notifications.schedule', openTags ? { items: items, openTags: openTags } : { items: items });
+        },
         test: function () { return foundation.call('notifications.test'); },
     };
     foundation.registerImpl('LocalNotifications', 'ios', shell);
