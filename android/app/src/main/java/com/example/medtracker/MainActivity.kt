@@ -206,6 +206,16 @@ class MainActivity : Activity() {
     }
 
     /**
+     * A Take / Snooze press queued for [host] (Notifications.Act, bd med-inf4.6): cancelable document
+     * event wg:notification-action on that vault's page, so an unlocked page drains now. Never behind
+     * the app lock or on another vault's page; without it the queue waits for the next drain.
+     */
+    fun notificationAction(host: String) {
+        if (vaultHost != host || !showingAccount || loadFailed || concealed) return
+        web.evaluateJavascript("document.dispatchEvent(new CustomEvent('wg:notification-action',{cancelable:true}))", null)
+    }
+
+    /**
      * The page's back.state (bd med-y7b4.5, web/static/js/native/back.js): null until the current page
      * reports it (pages without the app: /unlock, /claim, error pages), reset on every main-frame load.
      */

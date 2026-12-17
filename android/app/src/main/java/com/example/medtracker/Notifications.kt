@@ -12,6 +12,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.UserManager
@@ -19,6 +20,7 @@ import android.provider.Settings
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
 
 /**
  * Local notifications from the web app's reminder horizon (bd med-nt9p.7),
@@ -70,7 +72,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 reply(true, null)
             }
             // The native action queue (bridge contract v1, epic med-inf4): listed in shell.ops, which is the
-            // page's gate for repeats. Nothing writes the queue yet (the buttons are med-inf4.6).
+            // page's gate for repeats. [Act] (the Take / Snooze buttons, med-inf4.6) fills it.
             "notifications.actions" -> reply(host()?.let { actions(activity, it) } ?: JSONArray(), null)
             "notifications.ackActions" -> {
                 host()?.let { ack(activity, it, args?.optJSONArray("ids")) }
@@ -212,6 +214,25 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         }
     }
 
+    /**
+     * A Take / Snooze 30 min press (med-inf4.6). Not exported: only our own immutable PendingIntents
+     * reach it. The press is complete here — queued for the page, the tag's notification gone, the
+     * rows edited and re-armed; never the vault, the WebView, an activity (Android 12+ forbids
+     * trampolines) or the network. Direct-boot aware: Snooze works before the first unlock; Take
+     * asks for the unlock first (setAuthenticationRequired).
+     */
+    class Act : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val host = intent.getStringExtra(EXTRA_HOST) ?: return
+            val action = intent.getStringExtra(EXTRA_ACTION) ?: return
+            val row = runCatching { JSONObject(intent.getStringExtra(EXTRA_ROW) ?: "") }.getOrNull() ?: return
+            val queued = press(context, host, action, row, System.currentTimeMillis() / 1000)
+            // The action name only: no tag, med ids or text.
+            Log.i("Notifications", "button $action queued=$queued")
+            if (queued) Push.live?.get()?.notificationAction(host)
+        }
+    }
+
     companion object {
         /** No 64 cap like iOS; a sane ceiling anyway (the page sends at most 64). */
         const val CAP = 200
@@ -232,11 +253,27 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val STALE = 3600L
 
         private const val PREFS = "reminders"
-        /** The native action queue, per vault host: credential-encrypted, apart from [store] (no vault data there). */
-        private const val QUEUE = "reminderActions"
+        /**
+         * The native action queue, one key per vault host ("actions@<host>") in [store] beside the rows:
+         * a Snooze must queue before the first unlock. Only what the shade showed: the dose slot, its
+         * med ids, the press time and, for a Snooze, the row it brings back.
+         */
+        private const val QUEUE = "actions@"
+        /** Queue bound: the oldest press goes first. */
+        const val QUEUE_CAP = 50
+        /** Snooze 30 min. */
+        const val SNOOZE = 1800L
+        /** What notifications.actions answers per press (bridge contract v1). */
+        private val FIELDS = listOf("id", "action", "slotUnix", "medIds", "atUnix")
+        /** A queued press's id (bridge contract v1): shell-minted, 1-64 of [A-Za-z0-9_-] (a UUID here). */
+        private val ID = Regex("[A-Za-z0-9_-]{1,64}")
+        private const val EXTRA_HOST = "host"
+        private const val EXTRA_ACTION = "action"
+        private const val EXTRA_ROW = "row"
         /** A reminder tag (bridge contract v1): 1-64 of [A-Za-z0-9:_-] with at least one ':', which a push kind (Push.kt) never has, so a tag never takes a push's (kind, 0) slot. */
         private val TAG = Regex("(?=[^:]*:)[A-Za-z0-9:_-]{1,64}")
-        private val BUTTONS = setOf("take", "snooze")
+        /** Button order and fixed, name-free labels (lock screen at Detailed too). */
+        private val BUTTONS = linkedMapOf("take" to "Take", "snooze" to "Snooze 30 min")
         private var migrated = false
 
         /**
@@ -290,9 +327,12 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 if (keep.length() >= CAP) break
                 row(items.optJSONObject(i) ?: continue, now)?.let { keep.put(it) }
             }
-            store(c).edit().putString(HOST, host).putString(ROWS, keep.toString()).commit()
+            // Every press the page has not acked yet edits the new list too, or a schedule built before
+            // the press would bring the taken / snoozed rows back.
+            val rows = queued(store(c), host).fold(keep, ::edit)
+            store(c).edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
             if (openTags != null) {
-                val live = tags(openTags) + (0 until keep.length()).mapNotNull { keep.getJSONObject(it).optString("tag").ifEmpty { null } }
+                val live = tags(openTags) + (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optString("tag").ifEmpty { null } }
                 val nm = manager(c)
                 stale(nm.activeNotifications.map { it.tag }, live).forEach { nm.cancel(it, 0) }
             }
@@ -317,7 +357,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 if (ids.all { it is String && it.length in 1..64 }) row.put("medIds", JSONArray(ids))
             }
             (item.opt("actions") as? JSONArray)?.let { a ->
-                val acts = (0 until a.length()).mapNotNull { a.opt(it) as? String }.filter { it in BUTTONS }.distinct()
+                val acts = (0 until a.length()).mapNotNull { a.opt(it) as? String }.filter { it in BUTTONS.keys }.distinct()
                 if (acts.isNotEmpty()) row.put("actions", JSONArray(acts))
             }
             return row
@@ -342,20 +382,89 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         internal fun stale(posted: List<String?>, live: Set<String>): Set<String> =
             posted.filterNotNull().filter { ':' in it && it !in live }.toSet()
 
-        private fun queue(c: Context) = c.getSharedPreferences(QUEUE, Context.MODE_PRIVATE)
+        private fun objects(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.optJSONObject(it) }
+        private fun strings(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.opt(it) as? String }
 
-        /** notifications.actions: the open vault's queued button presses, oldest first. */
-        fun actions(c: Context, host: String): JSONArray =
-            runCatching { JSONArray(queue(c).getString(host, "[]")) }.getOrDefault(JSONArray())
+        /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
+        private fun queued(s: SharedPreferences, host: String): List<JSONObject> =
+            objects(runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull())
 
-        /** notifications.ackActions: the page replayed these ids; drop them from the vault's queue. */
+        /**
+         * notifications.actions: the open vault's queued button presses, oldest first, contract fields only.
+         * Only objects with a shell-minted id (1-64 of [A-Za-z0-9_-]): ackActions removes by id, so any
+         * other stored entry (or an unparsable queue) would stay forever — it is removed here, logged by count only.
+         */
+        fun actions(c: Context, host: String): JSONArray {
+            val s = store(c)
+            val raw = runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull()
+            val good = objects(raw).filter { (it.opt("id") as? String)?.let(ID::matches) == true }
+            if (raw == null || good.size != raw.length()) {
+                s.edit().putString(QUEUE + host, JSONArray(good).toString()).commit()
+                Log.w("Notifications", "dropped ${(raw?.length() ?: 1) - good.size} malformed queued action(s)")
+            }
+            return JSONArray(good.map { a -> JSONObject().apply { FIELDS.forEach { put(it, a.opt(it)) } } })
+        }
+
+        /** notifications.ackActions: the page replayed these ids; drop them, and with them their edits. */
         fun ack(c: Context, host: String, ids: JSONArray?) {
-            val drop = (0 until (ids?.length() ?: 0)).mapNotNull { ids?.opt(it) as? String }.toSet()
+            val drop = strings(ids).toSet()
             if (drop.isEmpty()) return
-            val all = actions(c, host)
-            val keep = JSONArray()
-            for (i in 0 until all.length()) all.optJSONObject(i)?.takeUnless { it.optString("id") in drop }?.let { keep.put(it) }
-            queue(c).edit().putString(host, keep.toString()).commit()
+            val s = store(c)
+            s.edit().putString(QUEUE + host, JSONArray(queued(s, host).filter { it.optString("id") !in drop }).toString()).commit()
+        }
+
+        /** The buttons a posted row gets: only a med row naming its dose (tag, slotUnix, medIds) and asking for them. */
+        internal fun buttons(row: JSONObject): List<String> {
+            if (tag(row.opt("tag")) == null || row.optLong("slotUnix") <= 0 || strings(row.optJSONArray("medIds")).isEmpty()) return emptyList()
+            val asked = strings(row.optJSONArray("actions"))
+            return BUTTONS.keys.filter { it in asked }
+        }
+
+        /**
+         * The one edit a press makes to a row list, shared by [press] and [schedule] (an incoming list
+         * gets every un-acked press again). Only rows of the press's tag change. take: drop those whose
+         * medIds all lie within the press's. snooze: drop those before atUnix + [SNOOZE] and add the
+         * pressed row once at that time. Applying it again to its own result changes nothing.
+         */
+        internal fun edit(rows: JSONArray, a: JSONObject): JSONArray {
+            val tag = a.optString("tag")
+            val back = a.optLong("atUnix") + SNOOZE
+            val meds = strings(a.optJSONArray("medIds")).toSet()
+            val snooze = a.optString("action") == "snooze"
+            val out = JSONArray(objects(rows).filterNot { r ->
+                r.optString("tag") == tag &&
+                    if (snooze) r.optLong("fireAtUnix") < back else meds.containsAll(strings(r.optJSONArray("medIds")))
+            })
+            val copy = a.optJSONObject("row")
+            if (snooze && copy != null && objects(out).none { it.optString("tag") == tag && it.optLong("fireAtUnix") == back }) {
+                out.put(JSONObject(copy.toString()).put("fireAtUnix", back))
+            }
+            return out
+        }
+
+        /** Appends a press; a newer one replaces the same tag's un-acked press of the same action; at most [QUEUE_CAP]. */
+        internal fun enqueue(queue: List<JSONObject>, a: JSONObject): List<JSONObject> =
+            (queue.filterNot { it.optString("tag") == a.optString("tag") && it.optString("action") == a.optString("action") } + a)
+                .takeLast(QUEUE_CAP)
+
+        /**
+         * A button press ([Act]): queue it for the vault the row came from, take the tag's notification
+         * out of the shade, edit the rows and re-arm. False (nothing done) for another vault's row
+         * (switched since it posted), an unknown action or a row that names no dose.
+         */
+        internal fun press(c: Context, host: String, action: String, row: JSONObject, now: Long): Boolean {
+            val s = store(c)
+            if (s.getString(HOST, null) != host || action !in buttons(row)) return false
+            val tag = row.getString("tag")
+            val a = JSONObject().put("id", UUID.randomUUID().toString()).put("action", action).put("tag", tag)
+                .put("slotUnix", row.getLong("slotUnix")).put("medIds", JSONArray(strings(row.optJSONArray("medIds"))))
+                .put("atUnix", now)
+            if (action == "snooze") a.put("row", row)
+            s.edit().putString(QUEUE + host, JSONArray(enqueue(queued(s, host), a)).toString())
+                .putString(ROWS, edit(rows(c), a).toString()).commit()
+            manager(c).cancel(tag, 0)
+            arm(c)
+            return true
         }
 
         /**
@@ -365,8 +474,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          */
         fun clear(c: Context) {
             manager(c).cancelAll()
-            store(c).edit().remove(HOST).remove(ROWS).remove(POSTED).commit()
-            queue(c).edit().clear().commit()
+            val s = store(c)
+            val e = s.edit().remove(HOST).remove(ROWS).remove(POSTED)
+            s.all.keys.filter { it.startsWith(QUEUE) }.forEach { e.remove(it) }
+            e.commit()
             arm(c)
         }
 
@@ -408,7 +519,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val tap = Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             val body = row.optString("body")
-            nm.notify(tag, id, Notification.Builder(c, CHANNEL)
+            val n = Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(row.optString("title").takeIf { it.isNotEmpty() } ?: "Med Tracker")
                 .setContentText(body)
@@ -416,7 +527,22 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setAutoCancel(true)
                 .setContentIntent(PendingIntent.getActivity(c, 0, tap, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                .build())
+            if (tag != null) buttons(row).forEach { n.addAction(button(c, host, tag, it, row)) }
+            nm.notify(tag, id, n.build())
+        }
+
+        /**
+         * Take (behind the device unlock) / Snooze 30 min (no unlock) for [Act]. The data URI (tag +
+         * action) is the intent's identity and the request code differs per (tag, action), so no two
+         * buttons share a PendingIntent and one press never carries another row's extras.
+         */
+        private fun button(c: Context, host: String, tag: String, action: String, row: JSONObject): Notification.Action {
+            val i = Intent(c, Act::class.java).setData(Uri.fromParts("wgreminder", tag, action))
+                .putExtra(EXTRA_HOST, host).putExtra(EXTRA_ACTION, action).putExtra(EXTRA_ROW, row.toString())
+            val pi = PendingIntent.getBroadcast(c, "$tag/$action".hashCode(), i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            return Notification.Action.Builder(null as Icon?, BUTTONS.getValue(action), pi)
+                .setAuthenticationRequired(action == "take")
+                .build()
         }
 
         /** A reminder tap for this vault: the sanitized "/?…" path it opens, else null (another vault's, or not a tap). */
