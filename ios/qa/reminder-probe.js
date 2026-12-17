@@ -16,8 +16,8 @@
       const local = await wait(() => window.LocalNotifications?.isSupported?.() && window.LocalNotifications, 'native notifications');
       const original = local.schedule.bind(local);
       let observed;
-      local.schedule = async items => {
-        const count = await original(items);
+      local.schedule = async (items, openTags) => {
+        const count = await original(items, openTags);
         observed = { items, count }; return count;
       };
       const at = new Date(Math.ceil((Date.now() + 150000) / 60000) * 60000);
@@ -33,7 +33,51 @@
     } catch (e) { state.phase = 'error'; state.error = String(e?.message || e); }
     publish();
   }
+  // bd med-inf4.7: two delivered rows of one tag share a thread; a schedule
+  // with the tag only in openTags keeps the newest; one without it clears both.
+  // Straight to the bridge: the page sends no tags until med-inf4.1 is live.
+  async function tags() {
+    try {
+      state.phase = 'tags-running'; publish();
+      const call = (op, args) => window.webkit.messageHandlers.wgNative.postMessage({ op, args });
+      const shade = () => call('notifications.qaDelivered', {});
+      // The page's own schedule (its openTags never hold a QA tag) may replace
+      // the pending rows or clear the delivered ones mid-run: retry the run
+      // under a fresh tag, which clears the last one's.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const tag = 'qa:tag' + attempt;
+          const mine = async () => (await shade()).filter(x => x.tag === tag);
+          const now = Math.floor(Date.now() / 1000);
+          const row = (dt, body) => ({ fireAtUnix: now + dt, title: 'QA tag', body, url: '/?tab=today', tag });
+          const count = await call('notifications.schedule', { items: [row(2, 'QA tag older'), row(5, 'QA tag newer')], openTags: [] });
+          if (count !== 2) throw new Error('tagged rows scheduled: ' + count);
+          const both = await wait(async () => { const d = await mine(); return d.length === 2 && d; }, 'two delivered', 20000);
+          if (new Set(both.map(d => d.thread)).size !== 1 || !both[0].thread.startsWith(tag + '-')) throw new Error('not one thread');
+          await call('notifications.schedule', { items: [], openTags: [tag] });
+          const kept = await wait(async () => { const d = await mine(); return d.length === 1 && d; }, 'newest kept', 10000);
+          if (kept[0].body !== 'QA tag newer') throw new Error('kept the older one');
+          await call('notifications.schedule', { items: [], openTags: [] });
+          await wait(async () => (await mine()).length === 0, 'kept one cleared', 10000);
+          // Two delivered of one tag, then a schedule without it: both go at once.
+          const again = Math.floor(Date.now() / 1000);
+          await call('notifications.schedule', { items: [row(again - now + 2, 'QA tag A'), row(again - now + 4, 'QA tag B')], openTags: [] });
+          await wait(async () => (await mine()).length === 2, 'two delivered again', 20000);
+          await call('notifications.schedule', { items: [], openTags: [] });
+          await wait(async () => (await mine()).length === 0, 'both cleared', 10000);
+          break;
+        } catch (e) { if (attempt >= 3 || /thread|older|scheduled/.test(e.message)) throw e; }
+      }
+      state.phase = 'tags-done';
+    } catch (e) { state.phase = 'error'; state.error = String(e?.message || e); }
+    publish();
+  }
   document.addEventListener('DOMContentLoaded', () => {
+    const group = document.createElement('button'); group.textContent = 'QA tag group';
+    // Top-left, under the status bar: right:0 top:45px covered Today's Settings button.
+    group.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;font-size:8px';
+    group.addEventListener('click', tags);
+    document.body.append(group);
     const button = document.createElement('button'); button.textContent = 'QA schedule reminder';
     button.style.cssText = 'position:fixed;right:0;top:0;z-index:2147483647;font-size:8px';
     button.addEventListener('click', schedule);
