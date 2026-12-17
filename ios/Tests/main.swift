@@ -399,6 +399,71 @@ precondition(ReminderTag.actions(queueDefaults, vault: "abc.app.example.com").is
 queueDefaults.removePersistentDomain(forName: "wg-reminder-tag-check")
 print("ReminderTag: ok")
 
+// Take / Snooze 30 min (bd med-inf4.8): the same cases as Android's NotificationsTest (med-inf4.6).
+func med(_ at: Double, tag: String = "s:100", meds: [String] = ["a", "b"]) -> [String: Any] {
+    ["fireAtUnix": at, "body": "b", "tag": tag, "slotUnix": 100, "medIds": meds, "actions": ["take", "snooze"]]
+}
+func pressed(_ action: String, _ at: Int, meds: [String] = ["a", "b"], tag: String = "s:100") -> [String: Any] {
+    var p: [String: Any] = ["id": "x", "action": action, "tag": tag, "slotUnix": 100, "medIds": meds, "atUnix": at]
+    if action == "snooze" { p["row"] = med(Double(at), tag: tag) }
+    return p
+}
+func times(_ rows: [[String: Any]], _ tag: String = "s:100") -> [Double] {
+    rows.filter { $0["tag"] as? String == tag }.map { ($0["fireAtUnix"] as? NSNumber)?.doubleValue ?? -1 }
+}
+func same(_ a: [[String: Any]], _ b: [[String: Any]]) -> Bool { NSArray(array: a).isEqual(to: b) }
+// take drops only rows whose meds lie within the press; another tag is untouched; idempotent.
+let takeOut = ReminderTag.edit([med(1000, meds: ["a"]), med(2000), med(3000, meds: ["a", "c"]), med(1000, tag: "s:200")], pressed("take", 900))
+precondition(times(takeOut) == [3000] && times(takeOut, "s:200") == [1000], "\(takeOut)")
+precondition(same(ReminderTag.edit(takeOut, pressed("take", 900)), takeOut), "re-applying take changes nothing")
+// snooze drops rows before +30 min and adds the pressed row once there.
+let snoozeOut = ReminderTag.edit([med(1000), med(2000), med(2799), med(4000), med(1500, tag: "s:200")], pressed("snooze", 1000))
+precondition(times(snoozeOut) == [4000, 2800] && times(snoozeOut, "s:200") == [1500], "\(snoozeOut)")
+precondition((snoozeOut.last?["actions"] as? [String]) == ["take", "snooze"], "the snoozed row keeps its dose and buttons")
+precondition(same(ReminderTag.edit(snoozeOut, pressed("snooze", 1000)), snoozeOut), "re-applying snooze changes nothing")
+precondition(times(ReminderTag.edit([med(2000), med(4000)], pressed("snooze", 1000))) == [4000, 2800],
+             "a schedule without the pressed row (it fired) still gets the one copy")
+precondition(same(ReminderTag.edit([med(1), ["fireAtUnix": 1, "body": "plain"]], ["action": "take"]), [med(1), ["fireAtUnix": 1, "body": "plain"]]),
+             "a press without a tag edits nothing")
+precondition(ReminderTag.edit([["fireAtUnix": 5, "body": "plain"]], pressed("take", 1)).count == 1, "untagged rows are untouched")
+// Buttons only on dose rows naming their slot and meds.
+precondition(ReminderTag.buttons(ReminderTag.row(med(1))) == ["take", "snooze"])
+precondition(ReminderTag.buttons(ReminderTag.row(med(1).merging(["actions": ["snooze", "open"]]) { $1 })) == ["snooze"])
+for (what, row) in [("old page: no actions", med(1).filter { $0.key != "actions" }), ("no medIds", med(1).filter { $0.key != "medIds" }),
+                    ("empty medIds", med(1, meds: [])), ("no slotUnix", med(1).filter { $0.key != "slotUnix" }),
+                    ("no tag", med(1).filter { $0.key != "tag" }), ("BP", ["fireAtUnix": 1, "body": "b", "tag": "bp:100"])] as [(String, [String: Any])] {
+    precondition(ReminderTag.buttons(ReminderTag.row(row)).isEmpty, what)
+}
+precondition(ReminderTag.titles.map(\.1) == ["Take", "Snooze 30 min"], "fixed, name-free titles")
+// A press on a delivered reminder: only a button it has; the snooze carries the row it brings back.
+let info: [AnyHashable: Any] = ["url": "/?tab=today", "vault": "local", "tag": "s:100", "slotUnix": 100, "medIds": ["a"], "actions": ["take", "snooze"]]
+let snoozeEntry = ReminderTag.press(info, action: "snooze", title: "T", body: "B", at: 500, id: "id-1")
+precondition(snoozeEntry?["atUnix"] as? Int == 500 && (snoozeEntry?["row"] as? [String: Any])?["body"] as? String == "B")
+precondition(ReminderTag.press(info, action: "take", title: "T", body: "B", at: 500, id: "id-2")?["row"] == nil)
+precondition(ReminderTag.press(info.filter { $0.key != "actions" as AnyHashable }, action: "take", title: "T", body: "B", at: 1, id: "i") == nil,
+             "an old page's reminder has no buttons")
+precondition(ReminderTag.press(info, action: "delete", title: "T", body: "B", at: 1, id: "i") == nil)
+// Queue bound and replace rule.
+var q: [[String: Any]] = []
+for i in 0..<60 { q = ReminderTag.enqueue(q, pressed("take", i, tag: "s:\(i)")) }
+precondition(q.count == ReminderTag.queueCap && q.first?["tag"] as? String == "s:10", "the oldest go first")
+q = ReminderTag.enqueue(q, pressed("snooze", 100, tag: "s:20"))
+q = ReminderTag.enqueue(q, pressed("take", 101, tag: "s:20"))
+precondition(q.filter { $0["tag"] as? String == "s:20" && $0["action"] as? String == "take" }.count == 1 && q.last?["atUnix"] as? Int == 101)
+precondition(q.filter { $0["tag"] as? String == "s:20" && $0["action"] as? String == "snooze" }.count == 1, "a snooze of the tag stays")
+// notifications.actions answers contract fields of entries with a valid id; the rest leaves storage (Archie, Zulip 80777).
+let goodEntry: [String: Any] = ["id": "ok-1", "action": "take", "slotUnix": 1, "medIds": ["m"], "atUnix": 2, "tag": "s:1"]
+queueDefaults.set([goodEntry,["action": "take"], "x", ["id": "bad id"], ["id": 7]] as [Any], forKey: ReminderTag.queueKey("local"))
+let answered = ReminderTag.actions(queueDefaults, vault: "local")
+precondition(answered.count == 1 && Set(answered[0].keys) == ReminderTag.fields && answered[0]["id"] as? String == "ok-1", "\(answered)")
+precondition((queueDefaults.array(forKey: ReminderTag.queueKey("local")) as? [[String: Any]])?.map { $0["id"] as? String } == ["ok-1"],
+             "the stored queue then holds only the good entry")
+queueDefaults.set("not a list", forKey: ReminderTag.queueKey("local"))
+precondition(ReminderTag.actions(queueDefaults, vault: "local").isEmpty && queueDefaults.object(forKey: ReminderTag.queueKey("local")) == nil)
+precondition(ReminderTag.isID(UUID().uuidString) && !ReminderTag.isID(String(repeating: "a", count: 65)) && !ReminderTag.isID(""))
+queueDefaults.removePersistentDomain(forName: "wg-reminder-tag-check")
+print("ReminderTag buttons: ok")
+
 // shell.ops (bd med-o7zq.35): per mode, the move ops on their own side.
 let localOps = LocalOrigin.ops(local: true), accountOps = LocalOrigin.ops(local: false)
 precondition(localOps.contains("move.stash") && !localOps.contains("move.take") && !localOps.contains("move.clear"))

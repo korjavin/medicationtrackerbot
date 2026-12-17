@@ -59,7 +59,7 @@ enum ReminderTag {
         var tag: String?
         var slotUnix: Int?
         var medIds: [String]?
-        var actions: [String]? // the buttons are bd med-inf4.8
+        var actions: [String]? // the buttons: `buttons(_:)`
     }
 
     static func row(_ item: [String: Any]) -> Row {
@@ -111,19 +111,108 @@ enum ReminderTag {
         return delivered.map(\.id).filter { !kept.contains($0) }
     }
 
-    /// The native action queue, per vault ([{ id, action, slotUnix, medIds, atUnix }]).
-    /// Nothing appends to it yet (the buttons are bd med-inf4.8).
+    // MARK: Take / Snooze 30 min (bd med-inf4.8, twin of Android's med-inf4.6)
+
+    /// The one notification category with both buttons.
+    static let category = "wg-dose"
+    /// Button order, action identifiers and fixed, name-free titles (lock screen too).
+    static let titles = [("take", "Take"), ("snooze", "Snooze 30 min")]
+    static let snooze = 1800.0
+    /// Queue bound: the oldest press goes first.
+    static let queueCap = 50
+    /// What notifications.actions answers per press (bridge contract v1).
+    static let fields: Set<String> = ["id", "action", "slotUnix", "medIds", "atUnix"]
+    private static let idChars = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+    /// The buttons a row gets: only a dose row naming its slot and meds (tag,
+    /// slotUnix, medIds) and asking for them. BP / weight / workout rows and
+    /// an old page's rows never do.
+    static func buttons(_ row: Row) -> [String] {
+        guard row.tag != nil, (row.slotUnix ?? 0) > 0, !(row.medIds ?? []).isEmpty else { return [] }
+        return titles.map(\.0).filter { row.actions?.contains($0) == true }
+    }
+
+    /// A press on a delivered reminder (its userInfo, title and body): the
+    /// queue entry, or nil when that reminder has no such button. A snooze
+    /// carries the row it brings back. `id` is shell-minted.
+    static func press(_ info: [AnyHashable: Any], action: String, title: String, body: String,
+                      at now: Int, id: String) -> [String: Any]? {
+        var item: [String: Any] = [:]
+        for (k, v) in info { if let k = k as? String { item[k] = v } }
+        let r = row(item)
+        guard buttons(r).contains(action), let tag = r.tag, let slot = r.slotUnix, let meds = r.medIds else { return nil }
+        var entry: [String: Any] = ["id": id, "action": action, "tag": tag, "slotUnix": slot, "medIds": meds, "atUnix": now]
+        if action == "snooze" {
+            entry["row"] = ["title": title, "body": body, "url": item["url"] as? String ?? ReminderPath.fallback,
+                            "tag": tag, "slotUnix": slot, "medIds": meds, "actions": r.actions ?? []] as [String: Any]
+        }
+        return entry
+    }
+
+    /// The one edit a press makes to a row list (schedule items, or pending
+    /// requests as their userInfo), shared by the press handler and schedule().
+    /// Only rows of the press's tag change. take: drop those whose medIds all
+    /// lie within the press's. snooze: drop those before atUnix + 30 min and
+    /// add the pressed row once at that time. Idempotent.
+    static func edit(_ rows: [[String: Any]], _ press: [String: Any]) -> [[String: Any]] {
+        guard let tag = press["tag"] as? String else { return rows }
+        let at = { (r: [String: Any]) in (r["fireAtUnix"] as? NSNumber)?.doubleValue ?? 0 }
+        let back = ((press["atUnix"] as? NSNumber)?.doubleValue ?? 0) + snooze
+        let meds = Set(press["medIds"] as? [String] ?? [])
+        let snoozing = press["action"] as? String == "snooze"
+        var out = rows.filter { r in
+            guard r["tag"] as? String == tag else { return true }
+            return snoozing ? at(r) >= back : !meds.isSuperset(of: r["medIds"] as? [String] ?? [])
+        }
+        if snoozing, var copy = press["row"] as? [String: Any],
+           !out.contains(where: { $0["tag"] as? String == tag && at($0) == back }) {
+            copy["fireAtUnix"] = back
+            out.append(copy)
+        }
+        return out
+    }
+
+    /// Appends a press; a newer one replaces the same tag's un-acked press of
+    /// the same action; at most `queueCap`.
+    static func enqueue(_ queue: [[String: Any]], _ press: [String: Any]) -> [[String: Any]] {
+        let same = { (a: [String: Any]) in a["tag"] as? String == press["tag"] as? String && a["action"] as? String == press["action"] as? String }
+        return Array((queue.filter { !same($0) } + [press]).suffix(queueCap))
+    }
+
+    /// The native action queue, per vault ([{ id, action, slotUnix, medIds, atUnix }
+    /// plus the edit's tag and row]).
     static func queueKey(_ vault: String) -> String { "wgReminderActions." + vault }
 
+    /// A shell-minted id: 1-64 of [A-Za-z0-9_-].
+    static func isID(_ value: Any?) -> Bool {
+        guard let s = value as? String else { return false }
+        return (1...64).contains(s.unicodeScalars.count) && s.unicodeScalars.allSatisfy { idChars.contains($0) }
+    }
+
+    /// The vault's stored presses, oldest first. Only objects with a valid id:
+    /// ackActions removes by id, so any other entry (or an unreadable queue)
+    /// would stay forever; it is removed from storage here, never logged.
+    static func queued(_ defaults: UserDefaults, vault: String) -> [[String: Any]] {
+        guard let raw = defaults.object(forKey: queueKey(vault)) else { return [] }
+        let list = raw as? [Any] ?? []
+        let good = list.compactMap { $0 as? [String: Any] }.filter { isID($0["id"]) }
+        if good.count != list.count || list.isEmpty { store(defaults, vault: vault, good) }
+        return good
+    }
+
+    static func store(_ defaults: UserDefaults, vault: String, _ queue: [[String: Any]]) {
+        if queue.isEmpty { drop(defaults, vault: vault) } else { defaults.set(queue, forKey: queueKey(vault)) }
+    }
+
+    /// notifications.actions: the contract fields only.
     static func actions(_ defaults: UserDefaults, vault: String) -> [[String: Any]] {
-        defaults.array(forKey: queueKey(vault)) as? [[String: Any]] ?? []
+        queued(defaults, vault: vault).map { $0.filter { fields.contains($0.key) } }
     }
 
     static func ack(_ defaults: UserDefaults, vault: String, ids: Any?) {
         guard let list = ids as? [String] else { return }
         let gone = Set(list)
-        let left = actions(defaults, vault: vault).filter { !gone.contains($0["id"] as? String ?? "") }
-        if left.isEmpty { drop(defaults, vault: vault) } else { defaults.set(left, forKey: queueKey(vault)) }
+        store(defaults, vault: vault, queued(defaults, vault: vault).filter { !gone.contains($0["id"] as? String ?? "") })
     }
 
     static func drop(_ defaults: UserDefaults, vault: String) {

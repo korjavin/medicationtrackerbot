@@ -1,0 +1,21 @@
+id: reminder-take-snooze-buttons
+title: A dose reminder carries Take and Snooze 30 min; Snooze brings it back once, Take ends it behind the device unlock
+platforms: [android, ios]
+preconditions:
+  - The app shell supports notification actions (Android with med-inf4.6, iOS with med-inf4.8)
+  - A medication slot is due with reminder repeats on; a BP reminder is also set
+  - The phone has a passcode / PIN
+steps:
+  - Let the dose reminder fire and press Snooze 30 min on it, app closed
+  - Wait 30 minutes
+  - Lock the phone, let the next reminder of that dose fire and press Take on the lock screen
+  - Unlock when asked, then open the app
+invariants:
+  - The dose reminder shows exactly the buttons "Take" and "Snooze 30 min", never a medication name in them; the BP reminder shows none
+  - Snooze removes the reminder and no repeat of it fires until 30 minutes after the press, when it fires once with both buttons
+  - Take on a locked phone asks for Face ID / passcode / PIN first; nothing is recorded or removed before the unlock
+  - After Take the reminder is gone and nothing further fires for that dose; on the next open the dose is taken at the press time
+covered_by:
+  android: manual  # partial: android/qa/scenarios/reminder-buttons.mjs (emulator) presses both buttons, checks the queue, the alarm at +30 min and the PIN ask
+  ios: manual  # partial: FlowQARemindersTests presses both buttons in the Simulator shade (queue, pending rows, page event); ios/Tests/main.swift covers the edit, queue bound and replace rule; Face ID / passcode and the 30-minute return need a device
+source: [med-inf4.6, med-inf4.8]

@@ -72,7 +72,64 @@
     } catch (e) { state.phase = 'error'; state.error = String(e?.message || e); }
     publish();
   }
+  // bd med-inf4.8: Take / Snooze 30 min. The page's own schedule and drain are
+  // held (its replace-all would wipe the QA rows, its drain would ack the
+  // presses); the probe calls the bridge itself. FlowQARemindersTests presses
+  // the buttons in the shade: phases buttons-snooze → buttons-take → buttons-done.
+  const raw = (op, args) => window.webkit.messageHandlers.wgNative.postMessage({ op, args });
+  let held;
+  async function buttons() {
+    const local = window.LocalNotifications;
+    held = { schedule: local.schedule, actions: local.actions, ackActions: local.ackActions };
+    Object.assign(local, { schedule: async () => 0, actions: async () => [], ackActions: async () => true });
+    let events = 0;
+    document.addEventListener('wg:notification-action', () => { events += 1; });
+    try {
+      state.phase = 'buttons-running'; publish();
+      const now = Math.floor(Date.now() / 1000);
+      const dose = (tag, dt, body) => ({ fireAtUnix: now + dt, title: 'QA', body, url: '/?tab=today', tag, slotUnix: now, medIds: ['qa-m1'], actions: ['take', 'snooze'] });
+      const items = [dose('qa:snz', 8, 'QA dose snooze'), dose('qa:snz', 120, 'QA dose repeat'),
+        { fireAtUnix: now + 600, title: 'QA', body: 'QA bp', url: '/?tab=health', tag: 'bp:qa' },
+        (({ actions, ...old }) => old)(dose('qa:old', 600, 'QA old dose'))]; // an old page's row: no actions
+      const count = await raw('notifications.schedule', { items, openTags: [] });
+      if (count !== 4) throw new Error('scheduled: ' + count);
+      const pending = await raw('notifications.qaPending', {});
+      const cat = (body) => pending.find(p => p.body === body)?.category;
+      state.categories = { dose: cat('QA dose snooze'), bp: cat('QA bp'), old: cat('QA old dose') };
+      if (state.categories.dose !== 'wg-dose' || state.categories.bp || state.categories.old) throw new Error('categories ' + JSON.stringify(state.categories));
+      state.phase = 'buttons-snooze'; state.body = 'QA dose snooze'; publish();
+      const [snz] = await wait(async () => { const q = await raw('notifications.actions', {}); return q.length === 1 && q; }, 'snooze queued', 300000);
+      if (snz.action !== 'snooze' || snz.slotUnix !== now || JSON.stringify(snz.medIds) !== '["qa-m1"]' || !/^[A-Za-z0-9_-]{1,64}$/.test(snz.id)) throw new Error('snooze entry ' + JSON.stringify(snz));
+      if (JSON.stringify(Object.keys(snz).sort()) !== '["action","atUnix","id","medIds","slotUnix"]') throw new Error('fields ' + Object.keys(snz));
+      await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === 'qa:snz'), 'snoozed left the shade', 15000);
+      const back = (await raw('notifications.qaPending', {})).filter(p => p.tag === 'qa:snz').map(p => p.fireAtUnix);
+      if (JSON.stringify(back) !== JSON.stringify([snz.atUnix + 1800])) throw new Error('snooze pending ' + JSON.stringify(back));
+      state.events = events;
+      if (events !== 1) throw new Error('wg:notification-action ' + events);
+      // A schedule built before the press (still holding the repeat) is edited again.
+      await raw('notifications.schedule', { items: [dose('qa:snz', 120, 'QA dose repeat')], openTags: ['qa:snz'] });
+      const again = (await raw('notifications.qaPending', {})).filter(p => p.tag === 'qa:snz').map(p => p.fireAtUnix);
+      if (JSON.stringify(again) !== JSON.stringify([snz.atUnix + 1800])) throw new Error('reschedule pending ' + JSON.stringify(again));
+      const t = Math.floor(Date.now() / 1000);
+      await raw('notifications.schedule', { items: [{ ...dose('qa:take', 0, 'QA dose take'), fireAtUnix: t + 8 }, { ...dose('qa:take', 0, 'QA take repeat'), fireAtUnix: t + 600 }], openTags: [] });
+      state.phase = 'buttons-take'; state.body = 'QA dose take'; publish();
+      const take = await wait(async () => (await raw('notifications.actions', {})).find(a => a.action === 'take'), 'take queued', 300000);
+      if (JSON.stringify(take.medIds) !== '["qa-m1"]') throw new Error('take entry ' + JSON.stringify(take));
+      await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === 'qa:take'), 'taken left the shade', 15000);
+      const left = (await raw('notifications.qaPending', {})).filter(p => p.tag === 'qa:take');
+      if (left.length) throw new Error('take left pending ' + JSON.stringify(left));
+      await raw('notifications.ackActions', { ids: (await raw('notifications.actions', {})).map(a => a.id) });
+      if ((await raw('notifications.actions', {})).length) throw new Error('ack left the queue');
+      state.phase = 'buttons-done';
+    } catch (e) { state.phase = 'error'; state.error = String(e?.message || e); }
+    Object.assign(local, held);
+    publish();
+  }
   document.addEventListener('DOMContentLoaded', () => {
+    const press = document.createElement('button'); press.textContent = 'QA buttons';
+    press.style.cssText = 'position:fixed;left:0;top:15px;z-index:2147483647;font-size:8px';
+    press.addEventListener('click', buttons);
+    document.body.append(press);
     const group = document.createElement('button'); group.textContent = 'QA tag group';
     // Top-left, under the status bar: right:0 top:45px covered Today's Settings button.
     group.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;font-size:8px';
