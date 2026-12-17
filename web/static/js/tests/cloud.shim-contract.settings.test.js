@@ -1000,4 +1000,19 @@ describe('cloud shim contract — the measure reminder offer and time dialog (me
         });
         expect(document.getElementById('weight-reminders-toggle').checked).toBe(true);
     });
+
+    it('RO3: Save while another device turned the reminder off keeps it off (hour-only write)', async () => {
+        const { window, document, records } = setup({
+            bpreminderpref: [{ recordId: 'bpreminderpref', clientTs: 1, deleted: false, enabled: true, preferred_reminder_hour: 20 }],
+        });
+        document.getElementById('bp-reminders-toggle').checked = true;
+        document.getElementById('bp-reminders-toggle').closest('mt-setting-toggle').querySelector('.wg-setting__body').click();
+        const d = await openDialog();
+        // The other device's off lands through sync while the dialog is open.
+        await records.put('bpreminderpref', { ...(await pref('bpreminderpref')), clientTs: Date.now(), enabled: false });
+        step(d, 'Earlier', 2);
+        d.querySelector('.mt-confirm-modal__confirm').click();
+        await vi.waitFor(async () => expect(await pref('bpreminderpref')).toMatchObject({ enabled: false, preferred_reminder_hour: 18 }));
+        expect(await window.apiCall('/api/bp/reminder/status', 'GET')).toMatchObject({ enabled: false, preferred_reminder_hour: 18 });
+    });
 });

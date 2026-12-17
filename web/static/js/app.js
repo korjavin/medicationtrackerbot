@@ -152,10 +152,9 @@ function hideWebpushStatus(status) {
 // BP / weight reminder switches (rule 9): the switch reads settings_bundle
 // (features/settings.js applyBundle), so the flip lands there first through
 // applyOptimistic; a failed POST rolls the bundle and the switch back to
-// `was`. `hour` (optional) rides along as preferred_reminder_hour (med-inf4.9).
-async function saveReminderToggle(input, url, statusKey, hour, was = !input.checked) {
-    const enabled = input.checked;
-    const patch = hour === undefined ? { enabled } : { enabled, preferred_reminder_hour: hour };
+// `was`. `patch` is the POST body; without `enabled` the domain keeps the
+// stored value (the RO3 hour-only write, med-inf4.9).
+async function saveReminderToggle(input, url, statusKey, patch = { enabled: input.checked }, was = !input.checked) {
     const ds = window.DataStore;
     let handle = null;
     let ok = false;
@@ -248,11 +247,14 @@ async function offerMeasureReminder(kind) {
     const input = document.getElementById(m.input);
     const was = input.checked;
     input.checked = hour !== null;
-    await saveReminderToggle(input, m.url, m.key, hour === null ? undefined : hour, was);
+    await saveReminderToggle(input, m.url, m.key,
+        hour === null ? { enabled: false } : { enabled: true, preferred_reminder_hour: hour }, was);
 }
 
 // RO3: tapping the BP / Weight row body opens the same dialog (Cancel / Save)
-// to change the hour; `enabled` is sent as it stands, the mutes are untouched.
+// to change the hour. The write carries the hour only, so the domain keeps the
+// stored `enabled` and mutes, even if another device changed them while the
+// dialog was open.
 async function editMeasureReminderHour(kind) {
     const m = MEASURE_REMINDERS[kind];
     const status = await apiCall(m.statusUrl, 'GET');
@@ -260,7 +262,7 @@ async function editMeasureReminderHour(kind) {
     const hour = await askReminderHour(kind, status, false);
     if (hour === null) return;
     const input = document.getElementById(m.input);
-    await saveReminderToggle(input, m.url, m.key, hour, input.checked);
+    await saveReminderToggle(input, m.url, m.key, { preferred_reminder_hour: hour }, input.checked);
 }
 
 for (const kind of Object.keys(MEASURE_REMINDERS)) {

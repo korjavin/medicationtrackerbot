@@ -77,6 +77,11 @@ describe('cloud shim contract — reminders', () => {
             .toMatchObject({ enabled: false, preferred_reminder_hour: 0 });
         expect(await router('/api/weight/reminder/toggle', 'POST', { enabled: true, preferred_reminder_hour: 23 }))
             .toMatchObject({ enabled: true, preferred_reminder_hour: 23 });
+        // An hour-only write (RO3) keeps the stored enabled, either value.
+        expect(await router('/api/weight/reminder/toggle', 'POST', { preferred_reminder_hour: 6 }))
+            .toMatchObject({ enabled: true, preferred_reminder_hour: 6 });
+        expect(await router('/api/bp/reminder/toggle', 'POST', { preferred_reminder_hour: 5 }))
+            .toMatchObject({ enabled: false, preferred_reminder_hour: 5 });
     });
 
     // bd med-ckm5.4: only the user's own writes may open the notification
