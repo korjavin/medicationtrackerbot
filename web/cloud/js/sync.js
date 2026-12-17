@@ -1908,10 +1908,11 @@ export async function reauthenticate(ctx) {
   // pullOnOpen runs would flush the same pending set under the same predicted
   // seqs (duplicate ops + a guaranteed mis-predict retry).
   while (drainInFlight) await drainInFlight;
+  const tailBefore = tailPulls;
   drainInFlight = pullOnOpen(ctx).finally(() => {
     drainInFlight = null;
     drainSettled(ctx);
-    if (onDrainSettled) onDrainSettled({ resumed: false });
+    if (onDrainSettled) onDrainSettled({ resumed: false, tail: tailPulls !== tailBefore });
   });
   await drainInFlight;
   return getSyncStatus(ctx);

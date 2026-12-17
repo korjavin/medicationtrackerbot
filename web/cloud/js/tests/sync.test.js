@@ -1221,11 +1221,13 @@ describe('reconnect auto-drain (med-deq.2)', () => {
 
   // bd med-ejgf: cloud-boot re-asks first run from onSettled; a boot 401
   // recovered by Re-authenticate must reach it with no further wake.
+  // It reports tail too, so notification presses held by the expiry replay
+  // (bd med-inf4.5, cloud-boot retryHeldPresses).
   it('a reauthenticate drain runs the onSettled hook too', async () => {
-    let settled = 0;
-    teardown = startReconnectAutoDrain(ctx, { onSettled: () => { settled++; } });
+    const settled = [];
+    teardown = startReconnectAutoDrain(ctx, { onSettled: (info) => { settled.push(info); } });
     await reauthenticate(ctx);
-    expect(settled).toBe(1);
+    expect(settled).toEqual([{ resumed: false, tail: true }]);
     expect(await hasCaughtUp()).toBe(true);
   });
 
