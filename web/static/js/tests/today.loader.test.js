@@ -403,6 +403,9 @@ describe('Today loader — features/today-loader.js', () => {
 
         it.each([[true, 1], [false, 0]])('trackers %s → %i offline refetch of the stale list', async (on, calls) => {
             setOnline(window, false);
+            // The apishim's seam (web/cloud/js/apishim.js installApiShim sets
+            // window.offlineAwareApiCall): reads are local, so Today refetches offline.
+            window.offlineAwareApiCall = vi.fn(async () => null);
             window.featureSettings = { ...FEATURES_MED_ONLY, trackers: on };
             window.MedTrackerDB = makeApiCache({
                 settings_bundle: {
@@ -637,7 +640,7 @@ describe('Today loader — features/today-loader.js', () => {
     });
 });
 
-// bd med-tebc (testscenarios/common/offline-today-saved-values.yaml): account
+// bd med-tebc (testscenarios/common/offline-cold-open.yaml): account
 // mode, the real app over the cloud shim. The boot pull's eviction (every
 // record tag since med-0nnf) lands while another tab is current, so Today's
 // rows are gone; then the device goes offline and Today opens. The shim
@@ -714,5 +717,27 @@ describe('Today offline over the cloud shim — rows evicted on another tab', ()
         expect.soft(tile('sleep')).toBe('7h 00m');
         expect.soft(tile('steps')).toBe('8,123');
         expect(window.fetch).not.toHaveBeenCalled();
+    });
+
+    // A failed food read (apiCall → null) must not cache an empty day over
+    // the saved one: the food spec returns null, so fetchFresh keeps the row.
+    it('a failed food read leaves the cached day untouched', async () => {
+        env = loadCloudShimFrontendEnv();
+        const { window } = env;
+        installApiCache(window);
+        window.eval(fs.readFileSync(TODAY_JS, 'utf8'));
+        await window.apiCall('/api/food/log', 'POST', {
+            eaten_at: `${localDay(0)}T00:01:00`, weight: 100, carbs: 20, protein: 5, fat: 2, calories: 130, name: 'Toast', barcode: '', per_100g: false
+        });
+        const key = window.todayFoodKey(new Date());
+        const spec = window.TodayLoader.todayFetchSpecs(key)[key];
+        await window.DataStore.fetchFresh(key, spec.fetch, spec.tags);
+        const saved = await window.DataStore.getCached(key);
+        expect(saved.groups.flatMap((g) => g.logs).map((l) => l.calories)).toEqual([130]);
+
+        const apiCall = window.apiCall;
+        window.apiCall = (url, ...rest) => (String(url).startsWith('/api/food/log?') ? Promise.resolve(null) : apiCall(url, ...rest));
+        expect(await window.DataStore.fetchFresh(key, spec.fetch, spec.tags)).toBeNull();
+        expect(await window.DataStore.getCached(key)).toEqual(saved);
     });
 });
