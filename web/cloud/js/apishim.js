@@ -163,22 +163,32 @@ function workoutReminderStem(session) {
 // med-inf4.5), which reconciles exactly as an in-app action does.
 // ensure (an undo, bd med-inf4.14): the take before it ended the chain, so
 // under a Telegram channel the relay restarts it when none is pending. Never
-// for webpush: the relay's re-fire row is a Telegram message.
-export async function reconcileMedChains({ intake, reminders, cancelMedRefire, rearmMedRefire }, slotList, { ensure = false } = {}) {
+// for webpush: the relay's re-fire row is a Telegram message. Never with med
+// reminders off (the medreminderpref the schedule honours), and, given the
+// medications port, only active meds count as due (the schedule's liveMeds):
+// an archived or deleted med's stored dose is history, not a nag.
+export async function reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire }, slotList, { ensure = false } = {}) {
   const slots = [...new Set(slotList)].filter(Number.isFinite);
   if (!slots.length) return;
   const rows = await intake.occurrences({ fromMs: Math.min(...slots), toMs: Math.max(...slots) });
   let pref = null;
+  let active = null;
+  let medsOn = null;
   for (const slotMs of slots) {
-    const due = rows.filter((r) => r.state === 'due' && Date.parse(r.plannedAt) === slotMs);
+    let due = rows.filter((r) => r.state === 'due' && Date.parse(r.plannedAt) === slotMs);
+    if (medications && due.length) {
+      active = active || await medications.list().then((ms) => new Set(ms.map((m) => String(m.id)))).catch(() => null);
+      if (active) due = due.filter((r) => active.has(String(r.medId)));
+    }
     if (!due.length) { cancelMedRefire(slotMs); continue; }
+    if (ensure && medsOn === null) medsOn = await reminders.getStatus().then((s) => !!(s && s.enabled)).catch(() => false);
     // Text only for a Telegram channel, as push.js gates tg_text: verbosity
     // is also the lock-screen choice, and a webpush-only user's names must
     // never reach the relay. No text → the relay's generic medRefireText.
     pref = pref || await reminders.getDeliveryPref().catch(() => ({ delivery: 'webpush', verbosity: 'generic' }));
     const telegram = pref.delivery === 'telegram' || pref.delivery === 'both';
     const text = telegram ? doseRefireText(due.map((r) => r.name), pref.verbosity) : undefined;
-    rearmMedRefire(slotMs, due.map((r) => r.medId), { keepFireAt: true, text, ensure: ensure && telegram });
+    rearmMedRefire(slotMs, due.map((r) => r.medId), { keepFireAt: true, text, ensure: ensure && telegram && medsOn && !!active });
   }
 }
 
@@ -344,7 +354,7 @@ export function createApiRouter(ctx, {
   // domain module's signature (they all take timeZone as a captured string).
   // reconcileMedChains below, over this router's domains (reassigned by
   // buildDomains, so read at call time) and relay effects.
-  const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, cancelMedRefire, rearmMedRefire }, slotList, opts);
+  const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire }, slotList, opts);
   let timeZone = deviceTimeZone;
   let bp; let weight; let notes; let settings; let vitals; let reminders;
   let medications; let intake; let tzplan; let foodDb; let food; let aiClient; let exerciseTag; let equipment; let trackers;

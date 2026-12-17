@@ -186,13 +186,14 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
     // the last one cancels it.
     // A webpush-only user's verbosity is their lock-screen choice: no Telegram
     // channel, so no text (no names) is uploaded at all.
-    const fiveDoseEnv = (slotIso, delivery, verbosity) => {
+    const fiveDoseEnv = (slotIso, delivery, verbosity, { medRemindersOff = false, archived = [] } = {}) => {
         const ids = [1, 2, 3, 4, 5];
         return loadCloudShimFrontendEnv({
             seedRecords: {
-                medication: ids.map((id) => seedMedication({ recordId: id, name: `Med${id}` })),
+                medication: ids.map((id) => seedMedication({ recordId: id, name: `Med${id}`, ...(archived.includes(id) ? { archived: true } : {}) })),
                 intake: ids.map((id) => seedIntake({ recordId: `intake-${id}`, medication_id: id, scheduled_at: slotIso })),
-                reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery, verbosity }]
+                reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery, verbosity }],
+                ...(medRemindersOff ? { medreminderpref: [{ recordId: 'medreminderpref', clientTs: 1, deleted: false, enabled: false }] } : {})
             }
         });
     };
@@ -283,6 +284,41 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
                 delete globalThis.fetch;
             }
         });
+
+    // Breakage P2-1 / P3-1: med reminders off, or the undone dose's med
+    // archived, means the schedule never nags for it, so the undo must not
+    // start a relay chain either.
+    it.each([
+        ['med reminders are off', { medRemindersOff: true }, '3'],
+        ['the undone dose\'s med is archived', { archived: [3] }, null],
+    ])('undo after a full take sends no ensure when %s', async (_label, opts, rearmIds) => {
+        const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
+        env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic', opts);
+        const { window } = env;
+        // Relay stub: POST /api/telegram/{cancel,rearm}-refire answer 204 with
+        // no body (internal/cloudserver/telegram.go CancelRefire / RearmRefire).
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+        globalThis.fetch = fetchMock;
+        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+            .map(([, init]) => JSON.parse(init.body));
+        try {
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [1, 2, 3, 4, 5].map((id) => `intake-${id}`) });
+            await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
+            if (rearmIds) {
+                // Still due in the app: the pending chain (if any) is retargeted, never created.
+                await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([{
+                    callback: `s:${slotMs / 1000}`, med_ids: rearmIds, keep_fire_at: true, text: TEXT.generic
+                }]));
+            } else {
+                // An archived med's dose is not due for the relay: the slot is cancelled again.
+                await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(2));
+                expect(refire('rearm-refire')).toEqual([]);
+            }
+        } finally {
+            delete globalThis.fetch;
+        }
+    });
 
     // The take's cancel is still in flight (a slow relay) when the user hits
     // Undo: as on master, each refire post is fire-and-forget. The undo's
