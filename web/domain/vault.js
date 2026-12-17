@@ -299,7 +299,14 @@ export function managedTypesForImport(vault) {
   // med-5vy0.4, or one whose source held only the Detailed floor) leaves this
   // device's delivery pref alone.
   if (!deliveryPrefFromVault(data.settings)) types.delete(DELIVERYPREF_RECORD_TYPE);
+  // A file without a reminder_repeat object (any backup older than
+  // med-inf4.2) leaves this device's repeat pref alone (med-inf4.12).
+  if (!hasRepeatPrefBlock(data.settings)) types.delete(REPEATPREF_RECORD_TYPE);
   return types;
+}
+
+function hasRepeatPrefBlock(settings) {
+  return !!(settings && settings.reminder_repeat && typeof settings.reminder_repeat === 'object');
 }
 
 // settings.reminder_delivery -> the record body, or null when absent or not
@@ -995,9 +1002,9 @@ export function vaultToRecords(vault, { now } = {}) {
   // At now(), so it beats any Detailed floor (clientTs 0) on any device.
   const deliveryPref = deliveryPrefFromVault(settings);
   if (deliveryPref) push(DELIVERYPREF_RECORD_TYPE, DELIVERYPREF_RECORD_TYPE, deliveryPref);
-  // A file without it (any backup before med-inf4.2) restores no record: every
-  // kind reads 'default'.
-  if (settings.reminder_repeat && typeof settings.reminder_repeat === 'object') {
+  // A file without it (any backup before med-inf4.2) writes no record and
+  // keeps the device's (managedTypesForImport, med-inf4.12).
+  if (hasRepeatPrefBlock(settings)) {
     push(REPEATPREF_RECORD_TYPE, REPEATPREF_RECORD_TYPE, repeatPrefBody(settings.reminder_repeat));
   }
 

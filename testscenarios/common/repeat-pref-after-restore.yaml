@@ -1,0 +1,18 @@
+id: repeat-pref-after-restore
+title: Repeat until done stays off after restoring a backup made before the repeat setting existed
+platforms: [android, ios]  # the switch shows only on a shell that lists notifications.actions
+preconditions:
+  - A phone app build that shows Settings → Reminders → Repeat until done, with the switch turned off
+  - A vault file exported before med-inf4.2 (no settings.reminder_repeat)
+steps:
+  - Restore the old vault file with Replace
+  - Open Settings → Reminders & notifications
+  - Let a reminder go unanswered past its first repeat time
+  - Restore a newer vault file that carries reminder_repeat
+invariants:
+  - After the old file's restore, Repeat until done still reads off and the unanswered reminder does not repeat
+  - A file that carries reminder_repeat replaces the device's setting with the file's values
+covered_by:
+  android: manual  # partial: web/static/js/tests/cloud.vault-roundtrip.test.js "a file without it keeps the device pref on replace" checks the domain replace only; the UI restore, the switch after restore and the absent repeat stay manual
+  ios: manual  # partial: same domain test as android; the UI restore, the switch after restore and the absent repeat stay manual
+source: [med-inf4.12]
