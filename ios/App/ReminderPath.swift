@@ -44,9 +44,10 @@ enum ReminderPath {
 enum ReminderTag {
     private static let chars = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789:_-")
 
-    /// 1-64 of [A-Za-z0-9:_-] (the page's callback stem, e.g. s:<slotUnix>), else nil.
+    /// 1-64 of [A-Za-z0-9:_-] with at least one ':' (the page's callback stem,
+    /// e.g. s:<slotUnix>; a push kind never has one, as on Android), else nil.
     static func tag(_ value: Any?) -> String? {
-        guard let s = value as? String, (1...64).contains(s.unicodeScalars.count),
+        guard let s = value as? String, (1...64).contains(s.unicodeScalars.count), s.contains(":"),
               s.unicodeScalars.allSatisfy({ chars.contains($0) }) else { return nil }
         return s
     }

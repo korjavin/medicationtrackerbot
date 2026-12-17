@@ -347,10 +347,11 @@ precondition(ReminderPath.legacy(42) == "/?tab=today")
 print("ReminderPath: ok")
 
 // ReminderTag (bd med-inf4.7, bridge contract v1): row fields, shade cleanup, action queue.
-for good in ["s:1767258000", "w:adhoc:abc_1-2", "bp:1", String(repeating: "a", count: 64)] {
+for good in ["s:1767258000", "w:adhoc:abc_1-2", "bp:1", ":", "s:" + String(repeating: "a", count: 62)] {
     precondition(ReminderTag.tag(good) == good, good)
 }
-for bad in [nil, "", String(repeating: "a", count: 65), "s 1", "s/1", "s:é", "s:1\n", 42] as [Any?] {
+for bad in [nil, "", "s:" + String(repeating: "a", count: 63), "s 1", "s/1", "s:é", "s:1\n", 42,
+            "transfer_claimed", String(repeating: "a", count: 64)] as [Any?] { // no ':' (a push kind): never a tag
     precondition(ReminderTag.tag(bad) == nil, "\(String(describing: bad))")
 }
 let fullRow = ReminderTag.row(["tag": "s:100", "slotUnix": 100, "medIds": ["m1", "m2"], "actions": ["take", "snooze"]])
@@ -370,7 +371,8 @@ let ids = [ReminderTag.identifier("s:1", at: 100, index: 0), ReminderTag.identif
            ReminderTag.identifier("s:1", at: 1e300, index: 4)]
 precondition(Set(ids).count == ids.count && ids[3] == "wg-3", "\(ids)")
 precondition(ReminderTag.openTags(nil) == nil && ReminderTag.openTags("s:1") == nil, "no openTags: no cleanup")
-precondition(ReminderTag.openTags([String]()) == [] && ReminderTag.openTags(["s:1", "bad tag", 3, "s:1"] as [Any]) == ["s:1"])
+precondition(ReminderTag.openTags([String]()) == [] && ReminderTag.openTags(["s:1", "bad tag", 3, "s:1", "nocolon"] as [Any]) == ["s:1"])
+precondition(ReminderTag.row(["tag": "s1", "slotUnix": 1]) == ReminderTag.Row(), "a colon-less tag keeps the row plain")
 func delivered(_ id: String, _ tag: String, _ at: Double) -> ReminderTag.Delivered {
     ReminderTag.Delivered(id: id, tag: tag, date: Date(timeIntervalSince1970: 1_000 + at))
 }
