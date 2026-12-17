@@ -284,6 +284,40 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             }
         });
 
+    // The take's cancel is still in flight (a slow relay) when the user hits
+    // Undo: the undo's rearm waits for it, or the late cancel would delete the
+    // chain the undo restored.
+    it('undo while the take\'s cancel-refire is still in flight posts its rearm after the cancel lands', async () => {
+        const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
+        env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic');
+        const { window } = env;
+        // Relay stub: both refire endpoints answer 204 with no body
+        // (internal/cloudserver/telegram.go CancelRefire / RearmRefire); the
+        // cancel's answer is held until the test releases it.
+        let releaseCancel;
+        const fetchMock = vi.fn((url) => (url === '/api/telegram/cancel-refire'
+            ? new Promise((resolve) => { releaseCancel = () => resolve({ ok: true, status: 204 }); })
+            : Promise.resolve({ ok: true, status: 204 })));
+        globalThis.fetch = fetchMock;
+        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+            .map(([, init]) => JSON.parse(init.body));
+        try {
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [1, 2, 3, 4, 5].map((id) => `intake-${id}`) });
+            await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(refire('rearm-refire')).toEqual([]);
+            releaseCancel();
+            await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([{
+                callback: `s:${slotMs / 1000}`, med_ids: '3', keep_fire_at: true, ensure: true, text: TEXT.generic
+            }]));
+        } finally {
+            // The per-stem queue is module state: never leave it blocked.
+            if (releaseCancel) releaseCancel();
+            delete globalThis.fetch;
+        }
+    });
+
     it('confirm-schedule of an upcoming, not-yet-materialized slot records it TAKEN once (Meds "Take N", med-xso6.18)', async () => {
         env = loadCloudShimFrontendEnv({
             seedRecords: {

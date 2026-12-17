@@ -518,12 +518,24 @@ function postRefire(path, callback, extra, fetchImpl) {
   // The try guards a fetch that throws SYNCHRONOUSLY (an environment with no
   // global fetch at all) — this is fire-and-forget and must never escape into
   // the caller, which is in the middle of an already-durable vault write.
-  try {
-    post().catch(() => post()).catch(warn);
-  } catch (e) {
-    warn(e);
-  }
+  const run = () => {
+    try {
+      return post().catch(() => post()).catch(warn);
+    } catch (e) {
+      warn(e);
+      return Promise.resolve();
+    }
+  };
+  // One stem's posts reach the relay in call order, retries included: a take's
+  // slow cancel landing after its undo's rearm (ensure) would delete the chain
+  // the undo restored (bd med-inf4.14). Nothing in flight → posts at once.
+  // ponytail: per page only; two devices acting on one slot stay unordered.
+  const prev = refireInFlight.get(callback);
+  const p = prev ? prev.then(run) : run();
+  refireInFlight.set(callback, p);
+  p.then(() => { if (refireInFlight.get(callback) === p) refireInFlight.delete(callback); });
 }
+const refireInFlight = new Map();
 
 // medStem builds the "s:<slotUnix>" callback stem for a dose slot instant in ms,
 // or "" when the instant is not a usable slot.
