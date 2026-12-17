@@ -618,7 +618,9 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       now.onsuccess = () => {
         try {
           for (const { recordId, token } of now.result) {
-            if (tokens.get(recordId) === token) continue;
+            // has(): an older bundle's row carries no token, so get() alone
+            // would read a brand-new tokenless row as "already read".
+            if (tokens.has(recordId) && tokens.get(recordId) === token) continue;
             const kept = store.get(recordId); // queued before the clear, so it reads the pre-clear row
             kept.onsuccess = () => { if (kept.result) store.put(kept.result); };
           }
