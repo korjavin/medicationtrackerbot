@@ -20,7 +20,9 @@ const BP = 'QA bp reminder';
 const OLD = 'QA old page dose';
 const TAG = 'qa:inf46';
 const PIN = '1234';
-const DE_PREFS = `/data/user_de/0/${process.env.QA_PKG || 'com.example.medtracker'}/shared_prefs/reminders.xml`;
+/** A queued Take in the prefs XML (a row's "actions":["take",…] is not one: run 50122316239). */
+const TAKE_ON_DISK = '&quot;action&quot;:&quot;take&quot;';
+const DE_PREFS =`/data/user_de/0/${process.env.QA_PKG || 'com.example.medtracker'}/shared_prefs/reminders.xml`;
 
 // No retry: the run moves the clock and the PIN, and opens the run's invite.
 export const retry = false;
@@ -209,7 +211,7 @@ export default async function reminderButtons(ctx) {
         .filter((l) => /keyguard|showing|occluded/i.test(l)).map((l) => l.trim()).slice(0, 12);
       expect(r.keyguard.some((l) => /showing=true|mShowing=true|KeyguardShowing=true/i.test(l)), `keyguard not showing: ${JSON.stringify(r.keyguard)}`);
       // The stored queue itself, not the page: run 50115182044 hung 26 min on a page call while locked.
-      r.beforeUnlock = { posted: await posted(TAG), takeOnDisk: (await shell(`run-as ${pkg} cat ${DE_PREFS}`).catch(() => '')).includes('&quot;take&quot;') };
+      r.beforeUnlock = { posted: await posted(TAG), takeOnDisk: (await shell(`run-as ${pkg} cat ${DE_PREFS}`).catch(() => '')).includes(TAKE_ON_DISK) };
       expect(r.beforeUnlock.posted, 'Take ran without the unlock: the notification is gone');
       expect(!r.beforeUnlock.takeOnDisk, 'Take queued without the unlock');
       await shell(`input text ${PIN}`);
@@ -275,7 +277,7 @@ export default async function reminderButtons(ctx) {
       for (const end = Date.now() + 15_000; await posted(tag); await sleep(1000)) expect(Date.now() < end, 'the taken notification stayed');
       await shell('cmd statusbar collapse');
       e.processAfterPress = (await shell(`pidof ${pkg}`).catch(() => '')) ? 'alive (receiver)' : 'none';
-      e.queuedOnDisk = (await shell(`run-as ${pkg} cat ${DE_PREFS}`).catch(() => '')).includes('&quot;take&quot;');
+      e.queuedOnDisk = (await shell(`run-as ${pkg} cat ${DE_PREFS}`).catch(() => '')).includes(TAKE_ON_DISK);
       expect(e.queuedOnDisk, 'the Take is not in the stored queue');
       page = await ctx.launchLocal(undefined, { extra: false });
       for (const end = Date.now() + 60_000; ; await sleep(2000)) {
