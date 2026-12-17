@@ -37,6 +37,11 @@ export function refuseReason(a) {
 let running = null;
 let again = false;
 
+// True while the last drain kept its presses queued for want of a fresh pull;
+// cloud-boot replays them after the next pull that reaches the tail.
+let held = false;
+export const heldForPull = () => held;
+
 // opts: { local } the LocalNotifications capability (already gated), { records }
 // the port (local mode passes its own; an account uses its sync port), relay
 // (false in local mode: no relay chain to reconcile), now (tests), fresh (an
@@ -56,6 +61,7 @@ export function drainNotificationActions(ctx, opts) {
 }
 
 async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fresh = relay ? () => requestFreshDrain(ctx) : null }) {
+  held = false;
   let queued;
   try {
     queued = await local.actions();
@@ -73,6 +79,7 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
   // presses stay queued, unacked, for the next drain. Local mode has no
   // server to pull from.
   if (fresh && !(await fresh())) {
+    held = true;
     console.warn('[notifications] no fresh pull; queued actions kept for the next drain');
     return;
   }

@@ -20,7 +20,7 @@ import { createVitalsDomain } from '../../../domain/vitals.js';
 import { vaultToRecords } from '../../../domain/vault.js';
 import { withMaterializationStopped, MaterializationPausedError } from '../materialize-gate.js';
 import { commandToken, parseCommand } from '../../../domain/tgcommand.js';
-import { drainNotificationActions } from '../notification-actions.js';
+import { drainNotificationActions, heldForPull } from '../notification-actions.js';
 
 const SLOT_UNIX = 1767225600; // 2026-01-01T00:00:00Z
 const SLOT_ISO = new Date(SLOT_UNIX * 1000).toISOString();
@@ -3047,11 +3047,13 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
         expect(local.ackActions).not.toHaveBeenCalled();
         expect(fetch).not.toHaveBeenCalled();
         expect(toast).not.toHaveBeenCalled();
+        expect(heldForPull()).toBe(true); // cloud-boot replays after the next tail pull
 
         await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => true });
         expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
         expect(local.ackActions).toHaveBeenCalledWith(['p1']);
         expect(toast).toHaveBeenCalledTimes(1);
+        expect(heldForPull()).toBe(false);
     });
 
     it('malformed presses are acked and dropped, nothing written, no value echoed', async () => {

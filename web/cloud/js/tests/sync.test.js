@@ -1303,7 +1303,7 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     await fireDebounce();
     await vi.waitFor(() => expect(settled).toHaveLength(3));
-    expect(settled[2]).toEqual({ resumed: true, arrived: false, failed: null });
+    expect(settled[2]).toEqual({ resumed: true, arrived: false, failed: null, tail: true });
   });
 
   // Two returns overlapping (return, Home, return while the first pull runs):
@@ -1331,9 +1331,10 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     await fireDebounce(); // the second return queues its own rerun
     release();
     await vi.waitFor(() => expect(settled).toHaveLength(2));
-    expect(settled[0]).toEqual({ resumed: true, arrived: false, failed: null });
+    expect(settled[0]).toEqual({ resumed: true, arrived: false, failed: null, tail: true });
     expect(settled[1].resumed).toBe(true);
     expect(settled[1].failed).toMatch(/^\w+$/);
+    expect(settled[1].tail).toBe(false); // the rejected pull never reached the tail
     expect(JSON.stringify(settled)).not.toMatch(/weight|kg|json/i);
   });
 

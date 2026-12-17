@@ -1024,7 +1024,19 @@ window.MedTrackerCloudReady = (async function boot() {
                 if (document.visibilityState === 'visible' && navigator.onLine === false) diagResume('sync pull skipped offline');
             });
         }
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // Notification presses held queued for want of a fresh pull (bd
+        // med-inf4.5: offline at the press or the resume) replay after the
+        // next pull that reached the tail, e.g. on reconnect with the page
+        // open. Never awaited by the drain: the recompute's own fresh pull
+        // waits on it. Only after a held drain and a tail pull, so neither a
+        // drain that applied nor the gate's own failed pull can loop here.
+        const retryHeldPresses = (info) => {
+            if (!info?.tail || !window.LocalNotifications) return;
+            import('/js/notification-actions.js')
+                .then(({ heldForPull }) => heldForPull() && import('/js/reminders.js').then(({ recomputeAndPush }) => recomputeAndPush(ctx)))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        };
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.

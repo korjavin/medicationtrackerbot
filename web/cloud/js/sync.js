@@ -1952,7 +1952,7 @@ function drainSettled(ctx) {
 // and a burst of wakes mid-drain coalesces into one follow-up run. Pass
 // { wake: true } from the SSE path: it pulls but never retries a stranded
 // import (see pullOnOpen). { resume: true } marks the pull of a return to the
-// front; onSettled gets { resumed, arrived, failed } for that drain alone.
+// front; onSettled gets { resumed, arrived, failed, tail } for that drain alone.
 export function requestDrain(ctx, { wake = false, resume = false } = {}) {
   // An event landing mid-drain coalesces into a run that may already have
   // missed it (a drain stuck on a dying fetch when connectivity returned, or a
@@ -1968,6 +1968,7 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
   // error name (never its message). Taken before the queued rerun starts and
   // can move the shared flags.
   const before = getRecordsChangeCount();
+  const tailBefore = tailPulls;
   let rejected = null;
   drainInFlight = pullOnOpen(ctx, { retryForcedSnapshot: !wake })
     .catch((e) => { rejected = typeof e?.name === 'string' && /^\w{1,40}$/.test(e.name) ? e.name : 'Error'; }) // also lands in sync status; retried on the next event
@@ -1981,7 +1982,8 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
       // event-driven drains — the boot-time check already ran. Hand it to
       // the caller so the UI can surface it instead of queueing silently.
       if (authExpired && onDrainAuthExpired) onDrainAuthExpired();
-      if (onDrainSettled) onDrainSettled({ resumed: resume, arrived, failed });
+      // tail: this drain reached the end of the server's tail (the mirror is current).
+      if (onDrainSettled) onDrainSettled({ resumed: resume, arrived, failed, tail: tailPulls !== tailBefore });
     });
   return drainInFlight;
 }
