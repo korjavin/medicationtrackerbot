@@ -355,6 +355,44 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         }
     });
 
+    // bd med-acmu (from med-dmd9's breakage review): an early take of one dose
+    // in a shared slot leaves its mate upcoming, not due. A cancel there would
+    // end the slot's reminder for the mate (the relay deletes a client row
+    // within 120 s of its slot), so none is posted while the slot still holds
+    // an open dose; the schedule upload names the rest.
+    it('an early take of one of two slot doses posts no cancel-refire; taking the other does', async () => {
+        const slotMs = Math.ceil((Date.now() + 60 * 1000) / 60000) * 60000;
+        const hhmm = new Date(slotMs).toISOString().slice(11, 16);
+        env = loadCloudShimFrontendEnv({
+            timeZone: 'UTC',
+            seedRecords: {
+                medication: [1, 2].map((id) => seedMedication({
+                    recordId: id, name: `Med${id}`, schedule: JSON.stringify({ type: 'daily', times: [hhmm] }), created_at: new Date(slotMs - DAY_MS).toISOString()
+                })),
+                reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery: 'telegram', verbosity: 'generic' }]
+            }
+        });
+        const { window } = env;
+        // Relay stub: both refire endpoints answer 204 with no body
+        // (internal/cloudserver/telegram.go CancelRefire / RearmRefire).
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+        globalThis.fetch = fetchMock;
+        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+            .map(([, init]) => JSON.parse(init.body));
+        try {
+            const take = (medIds) => window.apiCall('/api/medications/confirm-schedule', 'POST', { scheduled_at: new Date(slotMs).toISOString(), medication_ids: medIds });
+            await take([1]);
+            expect((await env.records.list('intake')).map((i) => [i.medication_id, i.status])).toEqual([[1, 'TAKEN']]);
+            expect(refire('cancel-refire')).toEqual([]);
+            expect(refire('rearm-refire')).toEqual([]);
+
+            await take([2]);
+            await vi.waitFor(() => expect(refire('cancel-refire')).toEqual([{ callback: `s:${slotMs / 1000}` }]));
+        } finally {
+            delete globalThis.fetch;
+        }
+    });
+
     it('confirm-schedule of an upcoming, not-yet-materialized slot records it TAKEN once (Meds "Take N", med-xso6.18)', async () => {
         env = loadCloudShimFrontendEnv({
             seedRecords: {

@@ -225,7 +225,7 @@ type ScheduleChain struct {
 // ScheduleChains is the chain state a schedule PUT carries. Window is how far
 // past its slot a chain may run (the relay's re-fire cap): inserts, retargets
 // and keeps act inside it. DeleteWindow (shorter) bounds the deletes that act
-// on "not listed", so a client clock behind the server's, which already drops
+// on "not listed", so a client clock ahead of the server's, which already drops
 // a slot near the 6 h edge, cannot end a chain the relay still runs. A new
 // chain is inserted only for a slot at or after InsertNotBefore (no deploy
 // catch-up).

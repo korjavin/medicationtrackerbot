@@ -167,20 +167,29 @@ function workoutReminderStem(session) {
 // reminders off (the medreminderpref the schedule honours), and, given the
 // medications port, only active meds count as due (the schedule's liveMeds):
 // an archived or deleted med's stored dose is history, not a nag.
-export async function reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire }, slotList, { ensure = false } = {}) {
+// openSlots (med-acmu, cloud reminders.js openMedSlots): a slot that still
+// holds an open dose as the horizon reads it (an early take of one dose in a
+// shared slot leaves its mate upcoming) gets no cancel: the schedule upload
+// names the rest. Absent or failing: cancel as before.
+export async function reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire, openSlots }, slotList, { ensure = false } = {}) {
   const slots = [...new Set(slotList)].filter(Number.isFinite);
   if (!slots.length) return;
   const rows = await intake.occurrences({ fromMs: Math.min(...slots), toMs: Math.max(...slots) });
   let pref = null;
   let active = null;
   let medsOn = null;
+  let open = null;
   for (const slotMs of slots) {
     let due = rows.filter((r) => r.state === 'due' && Date.parse(r.plannedAt) === slotMs);
     if (medications && due.length) {
       active = active || await medications.list().then((ms) => new Set(ms.map((m) => String(m.id)))).catch(() => null);
       if (active) due = due.filter((r) => active.has(String(r.medId)));
     }
-    if (!due.length) { cancelMedRefire(slotMs); continue; }
+    if (!due.length) {
+      if (openSlots) open = open || await openSlots(slots).catch(() => new Set());
+      if (!open || !open.has(slotMs)) cancelMedRefire(slotMs);
+      continue;
+    }
     if (ensure && medsOn === null) medsOn = await reminders.getStatus().then((s) => !!(s && s.enabled)).catch(() => false);
     // Text only for a Telegram channel, as push.js gates tg_text: verbosity
     // is also the lock-screen choice, and a webpush-only user's names must
@@ -354,7 +363,8 @@ export function createApiRouter(ctx, {
   // domain module's signature (they all take timeZone as a captured string).
   // reconcileMedChains below, over this router's domains (reassigned by
   // buildDomains, so read at call time) and relay effects.
-  const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire }, slotList, opts);
+  const openSlots = async (slotList) => reminderEffects.openMedSlots(ctx, slotList, { records, timeZone });
+  const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire, openSlots }, slotList, opts);
   let timeZone = deviceTimeZone;
   let bp; let weight; let notes; let settings; let vitals; let reminders;
   let medications; let intake; let tzplan; let foodDb; let food; let aiClient; let exerciseTag; let equipment; let trackers;

@@ -16,7 +16,7 @@ invariants:
   - An Undo on a slot more than 6 hours old schedules no Telegram reminder
   - "The chain follows the vault after a lost request: Undo while offline, then reopen the app online; Telegram reminds about the undone dose about an hour after that reopen (and Take, Undo, Take in quick succession leaves no reminder for the taken dose after the next reopen)"
 covered_by:
-  web: manual  # partial: web/static/js/tests/cloud.shim-contract.meds-history.test.js asserts the undo's rearm-refire body per delivery; internal/cloudserver/telegram_test.go#TestRearmRefire and internal/cloudstore/repo_test.go#TestEnsureRelayRefire assert the relay row (~1h, 6h cap, pending row kept); internal/cloudserver/chain_reconcile_test.go asserts the relay sets chains from the schedule upload (med-93k0); the page sending them is med-acmu. Telegram actually delivering and repeating needs a device check
+  web: manual  # partial: web/static/js/tests/cloud.shim-contract.meds-history.test.js asserts the undo's rearm-refire body per delivery; internal/cloudserver/telegram_test.go#TestRearmRefire and internal/cloudstore/repo_test.go#TestEnsureRelayRefire assert the relay row (~1h, 6h cap, pending row kept); internal/cloudserver/chain_reconcile_test.go asserts the relay sets chains from the schedule upload (med-93k0); web/cloud/js/tests/push.med-ids.test.js asserts the page lists the slot after an offline Undo (med-acmu). Telegram actually delivering and repeating needs a device check
   android: manual  # partial: same page and relay tests as web (the shell takes no part); Telegram delivery needs a device check
   ios: manual  # partial: same page and relay tests as web (the shell takes no part); Telegram delivery needs a device check
-source: [med-inf4.14, med-93k0]
+source: [med-inf4.14, med-93k0, med-acmu]
