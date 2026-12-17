@@ -184,9 +184,12 @@ export default async function reminderButtons(ctx) {
       await ctx.shot('shade-snooze-back');
       await shell('cmd statusbar collapse');
     });
-  } finally {
+  } catch (e) {
     await restoreClock();
+    throw e;
   }
+  // The clock stays advanced until the end: the shell's postedThrough mark sits at the snoozed post,
+  // and a clock moved back under it never posts the e2e step's dose (run 50124222834).
 
   try {
     await ctx.step('Take on a locked phone asks for the PIN; then gone, queued, no alarm left', async () => {
@@ -231,6 +234,7 @@ export default async function reminderButtons(ctx) {
   } finally {
     r.clearPin = await shell(`locksettings clear --old ${PIN}`).catch((e) => String(e?.message));
     if (r.lockAfter && r.lockAfter !== 'null') await shell(`settings put secure lock_screen_lock_after_timeout ${r.lockAfter}`);
+    if (!r.ack) await restoreClock(); // the step failed: no later step restores it
   }
 
   try {
@@ -331,6 +335,7 @@ export default async function reminderButtons(ctx) {
       await ctx.shot('after-switch');
     });
   } finally {
+    await restoreClock();
     ctx.log('reminderButtons', JSON.stringify(r, null, 2));
   }
 }
