@@ -34,8 +34,13 @@ export function refuseReason(a) {
 // once more, so a press queued mid-drain is not left for the next open.
 let running = null;
 let again = false;
+// Press ids this page already showed a receipt for, per shell queue (the page
+// has one). ponytail: grows by one id per press for the page's life; a reload
+// clears it.
+const receiptedBy = new WeakMap();
 
-// opts: { local } the LocalNotifications capability (already gated), { records }
+// opts: { local } the LocalNotifications capability (already gated; a wrapper
+// names the real one as local.queue), { records }
 // the port (local mode passes its own; an account uses its sync port), relay
 // (false in local mode: no relay chain to reconcile), now (tests).
 export function drainNotificationActions(ctx, opts) {
@@ -78,14 +83,19 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now }) 
     foodAI: {}, activityAI: {}, agent: {},
   });
 
+  const queueKey = local.queue || local; // reminders.js wraps the capability per call
+  if (!receiptedBy.has(queueKey)) receiptedBy.set(queueKey, new Set());
+  const receipted = receiptedBy.get(queueKey);
   const ack = [];
   const taken = [];
   for (const a of queued) {
     const reason = refuseReason(a);
     if (reason) {
       console.warn('[notifications] queued action refused:', reason);
-      // An id outside the grammar is never sent back to the shell.
-      if (reason !== 'bad_id' && reason !== 'not_object') ack.push(a.id);
+      // Any string id goes back as the shell minted it (never logged). No string
+      // id → no handle to ack: the shell mints every id, so that is a shell bug
+      // that the warning surfaces on each drain.
+      if (a && typeof a === 'object' && typeof a.id === 'string') ack.push(a.id);
       continue;
     }
     // Never a taken_at in the future: a clock ahead at the press is clamped
@@ -101,7 +111,13 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now }) 
         at_unix: atUnix,
         snooze_minutes: SNOOZE_MINUTES,
       });
-      for (const t of (res && res.taken) || []) taken.push({ ...t, atMs: atUnix * 1000 });
+      // res.taken is every named dose TAKEN at this press's instant, so a retry
+      // after a partial throw still lists the doses an earlier attempt wrote;
+      // receipted keeps a lost ack from showing them twice on this page.
+      if (!receipted.has(a.id)) {
+        for (const t of (res && res.taken) || []) taken.push({ ...t, atMs: atUnix * 1000 });
+        receipted.add(a.id);
+      }
       ack.push(a.id);
     } catch (e) {
       // Left queued: the next drain applies it again (idempotent by occId).

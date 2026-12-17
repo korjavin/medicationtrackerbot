@@ -418,7 +418,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
 
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: raced, records, now }),
-        ).resolves.toEqual({ taken: [] }); // the other drainer's write, not this one's
+        ).resolves.toMatchObject({ taken: [{ medId: 'med-a' }, { medId: 'med-b' }] }); // taken at this tap's instant, whichever drainer wrote it
         expect(raced.confirm).toHaveBeenCalledTimes(2);
     });
 
@@ -3017,15 +3017,42 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             press({ id: 'bad2', medIds: 'med-a' }),
             press({ id: 'bad3', medIds: many }),
             press({ id: 'bad4', slotUnix: -1 }),
+            press({ id: 'bad.id/5' }),
+            'not-an-object',
+            press({ id: 7 }),
         ]);
         const before = JSON.stringify(records.dump());
         await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
 
         expect(JSON.stringify(records.dump())).toBe(before);
-        expect(local.ackActions).toHaveBeenCalledWith(['bad1', 'bad2', 'bad3', 'bad4']);
+        // Any string id goes back to the shell that minted it; no string id, no handle.
+        expect(local.ackActions).toHaveBeenCalledWith(['bad1', 'bad2', 'bad3', 'bad4', 'bad.id/5']);
         const logged = JSON.stringify(warn.mock.calls);
-        for (const v of ['nap', 'med-a', 'm50']) expect(logged).not.toContain(v);
+        for (const v of ['nap', 'med-a', 'm50', 'bad.id/5', 'not-an-object']) expect(logged).not.toContain(v);
         expect(toast).not.toHaveBeenCalled();
+    });
+
+    it('A taken, B throws: the press stays queued, and the retry\'s one receipt and Undo cover A and B', async () => {
+        const records = fakeRecords(seed());
+        const put = records.put;
+        let fail = true;
+        records.put = async (type, record) => {
+            if (type === 'intake' && record.recordId === `intake-med-b-${SLOT_UNIX}` && fail) { fail = false; throw new Error('store busy'); }
+            return put(type, record);
+        };
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const local = shell([press()]);
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+        expect(local.ackActions).not.toHaveBeenCalled();
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(toast).not.toHaveBeenCalled();
+
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast).toHaveBeenCalledTimes(1);
+        expect(toast.mock.calls[0][0]).toBe('2 doses taken');
+        toast.mock.calls[0][2].action.onClick();
+        expect(tlAct).toHaveBeenCalledWith('undo', [{ occIds: [`intake-med-a-${SLOT_UNIX}`, `intake-med-b-${SLOT_UNIX}`] }]);
     });
 
     it('an applier throw leaves the press queued; the next drain applies and acks it', async () => {

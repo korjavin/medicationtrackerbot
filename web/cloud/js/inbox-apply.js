@@ -345,7 +345,6 @@ export async function applyIntakeSlotAction(event, { intake, records, now = Date
         // seen+1, only when the tap is newer than the dose's last explicit
         // action (else stale_callback → out of date below).
         await intake.confirm(dose.recordId, atMs);
-        taken.push({ occId: String(dose.recordId), medId: String(medId) });
       } else {
         // Snooze from the TAP, not from the drain. If that window already
         // elapsed while the app was closed, snoozing is meaningless — the
@@ -403,6 +402,9 @@ export async function applyIntakeSlotAction(event, { intake, records, now = Date
     for (const medId of named) {
       const dose = after.get(medId);
       if (unresolved.includes(medId) || dose === 'gone') continue;
+      // { taken } (the phone replay's receipt): the same evidence, so a retry
+      // after a partial failure lists what the earlier attempt wrote too.
+      if (dose && dose.status === 'TAKEN' && dose.taken_at === atIso) taken.push({ occId: String(dose.recordId), medId: String(medId) });
       if (dose && dose.status === 'TAKEN') settled[dose.taken_at === atIso ? 'confirmed' : 'already'] += 1;
       else if (stale.has(medId)) settled.stale += 1;
       else if (dose && dose.status === 'SKIPPED') settled.skipped += 1;

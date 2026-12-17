@@ -279,6 +279,7 @@ async function drainQueuedActions(ctx, opts) {
     const relay = opts.relay !== false;
     // A bridge call that never answers must not wedge the schedule.
     const bounded = {
+      queue: local, // the drain's per-queue receipt memory keys on the real capability
       actions: () => withTimeout(Promise.resolve(local.actions()), LOCAL_SCHEDULE_TIMEOUT_MS),
       ackActions: (ids) => withTimeout(Promise.resolve(local.ackActions(ids)), LOCAL_SCHEDULE_TIMEOUT_MS),
     };
