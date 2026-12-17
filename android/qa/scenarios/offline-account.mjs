@@ -87,9 +87,34 @@ export default async function offlineAccount(ctx) {
       await ctx.step(`${phase}: ${name} renders saved rows without network wait`, async () => {
         const t0 = Date.now();
         let nextUp;
-        await go(tab);
-        for (const b of [].concat(button || [])) await page.locator(b).click();
-        await page.locator(selector).filter({ hasText: expected }).waitFor({ timeout: 15_000 });
+        // bd med-h5ig: per-hop ms since t0 and the page's requests during the step (start, end or failure).
+        const hops = [];
+        const mark = (hop) => hops.push({ hop, ms: Date.now() - t0 });
+        const requests = new Map();
+        const onRequest = (q) => requests.set(q, { method: q.method(), url: q.url(), start: Date.now() - t0 });
+        const onFinished = (q) => { const e = requests.get(q); if (e) e.end = Date.now() - t0; };
+        const onFailed = (q) => { const e = requests.get(q); if (e) { e.end = Date.now() - t0; e.failure = q.failure()?.errorText || 'failed'; } };
+        page.on('request', onRequest);
+        page.on('requestfinished', onFinished);
+        page.on('requestfailed', onFailed);
+        const rec = r.sections[phase][name] = { hops, requests: [] };
+        try {
+          await go(tab);
+          mark(`tab ${tab} visible`);
+          for (const b of [].concat(button || [])) {
+            await page.locator(b).waitFor({ state: 'visible', timeout: 15_000 });
+            mark(`${b} visible`);
+            await page.locator(b).click();
+            mark(`${b} clicked`);
+          }
+          await page.locator(selector).filter({ hasText: expected }).waitFor({ timeout: 15_000 });
+          mark(`${selector} matched`);
+        } finally {
+          page.off('request', onRequest);
+          page.off('requestfinished', onFinished);
+          page.off('requestfailed', onFailed);
+          rec.requests = [...requests.values()];
+        }
         if (name === 'today') {
           for (const [tile, value] of [['bp', /135[\s\S]*85/], ['weight', /82[.,]1/], ['fuel', /130/], ['sleep', /7h 30m/], ['steps', /10,200/]]) {
             await page.locator(`[data-section="${tile}"]`).filter({ hasText: value }).waitFor({ timeout: 15_000 });
@@ -104,7 +129,7 @@ export default async function offlineAccount(ctx) {
         }
         const text = await page.locator(selector).innerText();
         if (/Failed to load|No sleep data yet|No food logged today|No notes yet/.test(text)) throw new Error(`${name} rendered empty/error: ${text}`);
-        r.sections[phase][name] = { ms: Date.now() - t0, text: text.slice(0, 5000), nextUp };
+        Object.assign(rec, { ms: Date.now() - t0, text: text.slice(0, 5000), nextUp });
         // Under the sync engine's 10s timedFetch deadline (sync.js SYNC_FETCH_TIMEOUT_MS).
         // This bounds cached rendering on this emulator; it is not a physical-phone latency claim.
         if (phase === 'offline' && r.sections[phase][name].ms >= 5000) throw new Error(`${name} waited ${r.sections[phase][name].ms}ms for cached rows`);
