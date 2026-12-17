@@ -43,6 +43,11 @@ final class FlowQARemindersTests: XCTestCase {
         XCTAssertTrue(app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Wake-ups: off (not connected yet)'")).firstMatch.waitForExistence(timeout: 30), "no token must show Wake-ups off")
         shot("enabled")
 
+        // bd med-inf4.7: a tag's delivered repeats group, and the next schedule tidies them.
+        let group = app.webViews.buttons["QA tag group"]
+        XCTAssertTrue(group.waitForExistence(timeout: 60)); group.tap()
+        _ = try waitState(app, phase: "tags-done", timeout: 120)
+
         let setup = app.webViews.buttons["QA schedule reminder"]
         XCTAssertTrue(setup.waitForExistence(timeout: 30)); setup.tap()
         let state = try waitState(app, timeout: 90)
@@ -79,13 +84,13 @@ final class FlowQARemindersTests: XCTestCase {
         return false
     }
 
-    private func waitState(_ app: XCUIApplication, timeout: TimeInterval) throws -> [String: Any] {
+    private func waitState(_ app: XCUIApplication, phase done: String = "done", timeout: TimeInterval) throws -> [String: Any] {
         let end = Date().addingTimeInterval(timeout)
         let node = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'QA reminder {'")).firstMatch
         while Date() < end {
             if node.exists, let data = String(node.label.dropFirst("QA reminder ".count)).data(using: .utf8),
                let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                if state["phase"] as? String == "done" { return state }
+                if state["phase"] as? String == done { return state }
                 if state["phase"] as? String == "error" { throw NSError(domain: "ReminderQA", code: 1, userInfo: [NSLocalizedDescriptionKey: QA.json(state)]) }
             }
             Thread.sleep(forTimeInterval: 0.5)

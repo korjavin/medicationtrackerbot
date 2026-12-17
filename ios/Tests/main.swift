@@ -346,6 +346,48 @@ precondition(ReminderPath.legacy("settings") == "/?tab=today" && ReminderPath.le
 precondition(ReminderPath.legacy(42) == "/?tab=today")
 print("ReminderPath: ok")
 
+// ReminderTag (bd med-inf4.7, bridge contract v1): row fields, shade cleanup, action queue.
+for good in ["s:1767258000", "w:adhoc:abc_1-2", "bp:1", String(repeating: "a", count: 64)] {
+    precondition(ReminderTag.tag(good) == good, good)
+}
+for bad in [nil, "", String(repeating: "a", count: 65), "s 1", "s/1", "s:é", "s:1\n", 42] as [Any?] {
+    precondition(ReminderTag.tag(bad) == nil, "\(String(describing: bad))")
+}
+let fullRow = ReminderTag.row(["tag": "s:100", "slotUnix": 100, "medIds": ["m1", "m2"], "actions": ["take", "snooze"]])
+precondition(fullRow == ReminderTag.Row(tag: "s:100", slotUnix: 100, medIds: ["m1", "m2"], actions: ["take", "snooze"]))
+precondition(ReminderTag.row(["fireAtUnix": 1, "body": "x"]) == ReminderTag.Row(), "an old page's row stays plain")
+let badRow = ReminderTag.row(["tag": "s 1", "slotUnix": 1.5, "medIds": [String](), "actions": ["take", "take"]])
+precondition(badRow == ReminderTag.Row(), "each invalid field dropped")
+precondition(ReminderTag.row(["slotUnix": -1, "medIds": [7], "actions": ["delete"]]) == ReminderTag.Row())
+precondition(ReminderTag.row(["tag": "s:1", "medIds": "m1"]) == ReminderTag.Row(tag: "s:1"), "one bad field leaves the rest")
+precondition(ReminderTag.openTags(nil) == nil && ReminderTag.openTags("s:1") == nil, "no openTags: no cleanup")
+precondition(ReminderTag.openTags([String]()) == [] && ReminderTag.openTags(["s:1", "bad tag", 3, "s:1"] as [Any]) == ["s:1"])
+func delivered(_ id: String, _ tag: String, _ at: Double) -> ReminderTag.Delivered {
+    ReminderTag.Delivered(id: id, tag: tag, date: Date(timeIntervalSince1970: 1_000 + at))
+}
+let shade = [delivered("a1", "s:1", 0), delivered("a2", "s:1", 1800), delivered("b1", "s:2", 0), delivered("c1", "w:x:1", 60)]
+// removal set = delivered tags − (row tags ∪ openTags), and the newest per kept tag stays.
+precondition(Set(ReminderTag.stale(shade, keep: ["s:1", "w:x:1"])) == ["a1", "b1"])
+precondition(Set(ReminderTag.stale(shade, keep: [])) == ["a1", "a2", "b1", "c1"], "nothing open: all tagged go")
+precondition(Set(ReminderTag.stale([delivered("a2", "s:1", 1800), delivered("a1", "s:1", 0)], keep: ["s:1"])) == ["a1"], "order-independent")
+precondition(ReminderTag.stale([], keep: ["s:1"]).isEmpty)
+let queueDefaults = UserDefaults(suiteName: "wg-reminder-tag-check")!
+queueDefaults.removePersistentDomain(forName: "wg-reminder-tag-check")
+precondition(ReminderTag.actions(queueDefaults, vault: "local").isEmpty, "an empty queue answers []")
+queueDefaults.set([["id": "q1", "action": "take"], ["id": "q2", "action": "snooze"]], forKey: ReminderTag.queueKey("local"))
+queueDefaults.set([["id": "q1", "action": "take"]], forKey: ReminderTag.queueKey("abc.app.example.com"))
+ReminderTag.ack(queueDefaults, vault: "local", ids: ["q1", "zz"])
+precondition(ReminderTag.actions(queueDefaults, vault: "local").map { $0["id"] as? String } == ["q2"])
+precondition(ReminderTag.actions(queueDefaults, vault: "abc.app.example.com").count == 1, "per vault")
+ReminderTag.ack(queueDefaults, vault: "local", ids: "q2") // not an array: no-op
+precondition(ReminderTag.actions(queueDefaults, vault: "local").count == 1)
+ReminderTag.ack(queueDefaults, vault: "local", ids: ["q2"])
+precondition(queueDefaults.object(forKey: ReminderTag.queueKey("local")) == nil, "an emptied queue is removed")
+ReminderTag.drop(queueDefaults, vault: "abc.app.example.com")
+precondition(ReminderTag.actions(queueDefaults, vault: "abc.app.example.com").isEmpty)
+queueDefaults.removePersistentDomain(forName: "wg-reminder-tag-check")
+print("ReminderTag: ok")
+
 // shell.ops (bd med-o7zq.35): per mode, the move ops on their own side.
 let localOps = LocalOrigin.ops(local: true), accountOps = LocalOrigin.ops(local: false)
 precondition(localOps.contains("move.stash") && !localOps.contains("move.take") && !localOps.contains("move.clear"))
@@ -367,6 +409,11 @@ precondition(accountOps.contains("app.openSettings") && localOps.contains("app.o
 // bd med-w6gx.33: Food exists in both modes, so Gallery's PHPicker does too.
 precondition(accountOps.contains("media.pickPhoto") && localOps.contains("media.pickPhoto"))
 precondition(accountOps.contains("account.leave.forget") && !localOps.contains("account.leave.forget"))
+// bd med-inf4.7: the action queue in both modes (shell.ops is the page's gate for repeats).
+for op in ["notifications.actions", "notifications.ackActions"] {
+    precondition(accountOps.contains(op) && localOps.contains(op), op)
+}
+precondition(!accountOps.contains("notifications.qaDelivered"), "the QA probe op is never listed")
 print("LocalOrigin.ops: ok")
 
 // account.leave without a url (bd med-r1j2.18): the no-arg and {then: "local"} landings unchanged.

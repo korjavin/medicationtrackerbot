@@ -42,6 +42,8 @@ enum LocalOrigin {
                             "health.writeAccess", "health.write", "health.delete", // Health write-back (bd med-8f4s.3)
                             "notifications.permission", "notifications.requestPermission",
                             "notifications.schedule", "notifications.test",
+                            // the action queue; listed = the page's gate for reminder repeats (epic med-inf4)
+                            "notifications.actions", "notifications.ackActions",
                             "notifications.openSettings", // the denied note's "Open iOS Settings" (bd med-ckm5.15)
                             "invite.pending", "invite.clear", // the pending-invite slot (bd med-ta2n.11, InviteSlot)
                             // "Join and erase" (bd med-r1j2.7, JoinErase): listed in local mode too,

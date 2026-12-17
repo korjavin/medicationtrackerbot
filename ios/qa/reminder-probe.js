@@ -33,7 +33,41 @@
     } catch (e) { state.phase = 'error'; state.error = String(e?.message || e); }
     publish();
   }
+  // bd med-inf4.7: two delivered rows of one tag share a thread; a schedule
+  // with the tag only in openTags keeps the newest; one without it clears both.
+  // Straight to the bridge: the page sends no tags until med-inf4.1 is live.
+  async function tags() {
+    try {
+      state.phase = 'tags-running'; publish();
+      const call = (op, args) => window.webkit.messageHandlers.wgNative.postMessage({ op, args });
+      const shade = () => call('notifications.qaDelivered', {});
+      // The page's own schedule (no openTags) may replace the pending rows
+      // before they fire: retry under a fresh tag, which clears the last one's.
+      let tag, both;
+      for (let attempt = 1; !both; attempt++) {
+        tag = 'qa:tag' + attempt;
+        const now = Math.floor(Date.now() / 1000);
+        const row = (dt, body) => ({ fireAtUnix: now + dt, title: 'QA tag', body, url: '/?tab=today', tag });
+        const count = await call('notifications.schedule', { items: [row(2, 'QA tag older'), row(5, 'QA tag newer')], openTags: [] });
+        if (count !== 2) throw new Error('tagged rows scheduled: ' + count);
+        both = await wait(async () => { const d = await shade(); return d.length === 2 && d.every(x => x.tag === tag) && d; }, 'two delivered', 20000)
+          .catch(e => { if (attempt >= 3) throw e; });
+      }
+      if (new Set(both.map(d => d.thread)).size !== 1 || !both[0].thread.startsWith(tag + '-')) throw new Error('not one thread');
+      await call('notifications.schedule', { items: [], openTags: [tag] });
+      const kept = await wait(async () => { const d = await shade(); return d.length === 1 && d; }, 'newest kept');
+      if (kept[0].body !== 'QA tag newer') throw new Error('kept the older one');
+      await call('notifications.schedule', { items: [], openTags: [] });
+      await wait(async () => (await shade()).length === 0, 'both cleared');
+      state.phase = 'tags-done';
+    } catch (e) { state.phase = 'error'; state.error = String(e?.message || e); }
+    publish();
+  }
   document.addEventListener('DOMContentLoaded', () => {
+    const group = document.createElement('button'); group.textContent = 'QA tag group';
+    group.style.cssText = 'position:fixed;right:0;top:45px;z-index:2147483647;font-size:8px';
+    group.addEventListener('click', tags);
+    document.body.append(group);
     const button = document.createElement('button'); button.textContent = 'QA schedule reminder';
     button.style.cssText = 'position:fixed;right:0;top:0;z-index:2147483647;font-size:8px';
     button.addEventListener('click', schedule);

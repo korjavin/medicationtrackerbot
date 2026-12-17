@@ -18,6 +18,9 @@ const ANDROID = path.join(ANDROID_DIR, fs.readdirSync(ANDROID_DIR, { recursive: 
 const PLATFORM_ONLY = {
     chrome: 'Android system bars',
     'clipboard.read': 'Android: WebView has no clipboard-read permission UI; iOS and the web read navigator.clipboard from the tap',
+    // Until the Android twin med-inf4.4 lands; that PR removes both (the stale-entry check fails otherwise).
+    'notifications.actions': 'iOS first: reminder action queue (epic med-inf4); Android twin med-inf4.4',
+    'notifications.ackActions': 'iOS first: reminder action queue (epic med-inf4); Android twin med-inf4.4',
     'media.pickPhoto': 'iOS: WKWebView cannot skip the Photo Library / Take Photo / Choose File sheet for <input accept=image/*>; Android opens the system photo picker from onShowFileChooser (med-nt9p.67)',
 };
 
