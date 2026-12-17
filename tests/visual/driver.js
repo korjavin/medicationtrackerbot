@@ -771,6 +771,21 @@
             const ln = window.LocalNotifications;
             if (!ln) throw new Error('shellSignedIn: no LocalNotifications');
             ln.__native = Object.assign(Object.create(ln.__native || {}), { platform: 'ios' });
+        } else if (step.repeatShell) {
+            // Kit RP1 (bd med-inf4.3): "Repeat until done" shows only on a shell
+            // that lists notifications.actions, which no QA pass has. For this
+            // load, a stub mirroring native/local-notifications.js's shell impl:
+            // supportsActions() is foundation.has's Promise, permission granted,
+            // schedule answers 0 like run.mjs's nativeStub. Settings opens after it.
+            window.LocalNotifications = Object.assign(Object.create(window.LocalNotifications), {
+                isSupported: () => true,
+                supportsActions: async () => true,
+                permission: async () => 'granted',
+                requestPermission: async () => 'granted',
+                schedule: async () => 0,
+                test: async () => true,
+                copy: { os: 'Android', device: 'phone', settingsPath: 'Android Settings → Apps → Med Tracker → Notifications' },
+            });
         } else if (step.localFeedback) {
             // Settings → Send feedback in local mode (bd med-ta2n.20) mounts
             // only where the shell has App Attest and base.post, which no QA

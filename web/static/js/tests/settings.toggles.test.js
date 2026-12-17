@@ -187,7 +187,7 @@ describe('Settings Reminders section (notifications page)', () => {
             const reminders = doc.querySelector('[data-settings-page="notifications"] .wg-settings-reminders');
             expect(eyebrows(reminders)).toBe('Remind me about');
             expect(Array.from(reminders.querySelectorAll('.wg-list mt-setting-toggle')).map((t) => t.getAttribute('input-id')))
-                .toEqual(['bp-reminders-toggle', 'weight-reminders-toggle']);
+                .toEqual(['bp-reminders-toggle', 'weight-reminders-toggle', 'reminder-repeat-toggle']);
             // Kit S8: medication times live per medication, one tap away in Meds.
             expect(reminders.querySelector('#settings-reminders-meds .wg-setting__desc').textContent).toBe('Set per medication in Meds');
             // Kit rule 7: the page has no native <select> (bd med-ckm5.8).

@@ -356,6 +356,7 @@ function bindCloudReminderDelivery() {
             }
             await recomputeAndPush(cloudCtx);
             applyWebpushStatus(status, 'Reminder delivery updated.', 'success');
+            paintReminderRepeat().catch(() => {});
         } catch (err) {
             applyWebpushStatus(status, err.message || 'Failed to update reminder delivery', 'error');
         }
@@ -366,6 +367,64 @@ function bindCloudReminderDelivery() {
 
     bindChoices(deliveryEl, save);
     bindChoices(verbosityEl, save);
+}
+
+// "Repeat until done" (kit RP1, bd med-inf4.3): one switch over the four kinds
+// of the repeat pref (/api/reminders/repeat, med-inf4.2). Shown only where this
+// phone repeats: a shell that lists notifications.actions, in local mode or with
+// Push only delivery. On writes 'default' for every kind, Off writes 'off'; it
+// reads Off only when every kind is 'off' (no record, or a mix, reads On).
+const REPEAT_KINDS = ['med', 'workout', 'bp', 'weight'];
+let _reminderRepeatBound = false; // module-state: bind the switch once across repeated loadSettings() calls
+
+// supportsActions() answers from shell.ops, asynchronously; a shell that
+// never answers leaves the row hidden (the paint is never awaited).
+async function phoneRepeats() {
+    try {
+        return localNotificationsSupported() && (await window.LocalNotifications.supportsActions?.()) === true;
+    } catch (e) {
+        return false;
+    }
+}
+
+async function paintReminderRepeat() {
+    const input = document.getElementById('reminder-repeat-toggle');
+    const row = input?.closest('mt-setting-toggle');
+    if (!row || settingsRenderBlocked()) return;
+    let show = await phoneRepeats();
+    if (show && !document.documentElement.classList.contains('wg-local-vault')) {
+        const delivery = await apiCall('/api/settings/reminder-delivery', 'GET').catch(() => null);
+        show = delivery?.delivery === 'webpush';
+    }
+    const pref = show ? await apiCall('/api/reminders/repeat', 'GET').catch(() => null) : null;
+    if (settingsRenderBlocked()) return;
+    row.hidden = !pref;
+    if (pref) input.checked = !REPEAT_KINDS.every((k) => pref[k] === 'off');
+    if (_reminderRepeatBound) return;
+    _reminderRepeatBound = true;
+    input.addEventListener('change', () => saveReminderRepeat(input));
+}
+
+// Optimistic write (rule 9): a failed POST rolls the cache and the switch back.
+async function saveReminderRepeat(input) {
+    const on = input.checked;
+    const body = Object.fromEntries(REPEAT_KINDS.map((k) => [k, on ? 'default' : 'off']));
+    const ds = window.DataStore;
+    const handle = typeof ds?.applyOptimistic === 'function'
+        ? await ds.applyOptimistic('reminder_repeat', () => body, ['reminder_repeat'])
+        : null;
+    let saved = null;
+    try {
+        saved = await apiCall('/api/reminders/repeat', 'POST', body);
+    } catch (e) {
+        console.error('Failed to save reminder repeat:', e);
+    }
+    if (saved) {
+        await handle?.commit(saved);
+    } else {
+        await handle?.rollback();
+        input.checked = !on;
+    }
 }
 
 // A .wg-choices group standing in for a <select> (kit rule 7, bd med-ckm5.8):
@@ -1412,6 +1471,7 @@ async function loadSettings({ source } = {}) {
         paintSyncCard();
         paintSyncSection();
     }
+    paintReminderRepeat().catch(() => {});
     const applyBundle = async (rawBundle) => {
         if (settingsRenderBlocked()) return;
         const bundle = window.AuthBootstrap.normalizeSettingsBundle(rawBundle);
