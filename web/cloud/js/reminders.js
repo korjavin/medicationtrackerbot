@@ -331,6 +331,14 @@ const LAPSE_TEXT = 'Open the app to keep reminders running'; // sw.js STALE_SYNC
 export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(Date.now() / 1000), { generic = false, device = null } = {}) {
   if (pref.delivery === 'telegram') return [];
   const cap = device ? device.cap : LOCAL_NOTIFICATION_CAP;
+  // Ad-hoc primaries at one minute take that minute's session tags in turn.
+  const adhocUsed = {};
+  const adhocTag = (e) => {
+    const tags = device.adhocTags[e.fireAtUnix] || [];
+    const i = adhocUsed[e.fireAtUnix] || 0;
+    adhocUsed[e.fireAtUnix] = i + 1;
+    return tags[i];
+  };
   const toItem = (e) => {
     const item = {
       fireAtUnix: e.fireAtUnix,
@@ -339,7 +347,7 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
       section: KIND_SECTION[e.kind] || 'today', // for shells before bd med-w6gx.20, which ignore url
       url: reminderDeeplink(e), // the tap target: the take sheet for a dose, else the section
     };
-    const tag = device && (e.tag || e.callback || (e.kind === 'workout' && device.adhocTags[e.fireAtUnix]));
+    const tag = device && (e.tag || e.callback || (e.kind === 'workout' && adhocTag(e)));
     if (tag) item.tag = tag;
     return item;
   };

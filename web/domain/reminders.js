@@ -819,8 +819,8 @@ export const REPEAT_SCHEDULE = {
   medWindow: 4 * 60, // a dose repeats until slot + 4 h
   workoutWindow: 2 * 60, // a workout until its scheduled start + 2 h
   ahead: 24 * 60, // repeats only for reminders already open or firing within 24 h
-  openMed: 7 * 24 * 60, // openTags: due / snoozed doses of the last 7 days
-  openWorkout: 24 * 60, // openTags: open workouts whose reminder fired in the last 24 h
+  // openTags look back as far as the device keeps a reminder worth keeping:
+  open: 7 * 24 * 60, // due / snoozed doses and open workouts of the last 7 days
 };
 
 // computeReminderRepeats is the device-only companion of computeReminderHorizon
@@ -831,8 +831,10 @@ export const REPEAT_SCHEDULE = {
 //               kind, deeplink fields) plus `tag`, the reminder's callback stem;
 //   openTags  — the tag of every reminder still unsatisfied now, with or
 //               without rows left: the shell keeps those notifications posted;
-//   adhocTags — { [fireAtUnix]: tag } for ad-hoc workout primaries, whose
-//               horizon entries carry no callback stem.
+//   adhocTags — { [fireAtUnix]: [tag, …] } for ad-hoc workout primaries, whose
+//               horizon entries carry no callback stem: one tag per session,
+//               in the horizon's order (identical entries at one minute take
+//               them in turn).
 // Pure, writes nothing. Medication repeats read their OWN projection, over
 // [now − 7 d, now + 24 h]; the horizon's projection window is not touched.
 export function computeReminderRepeats({
@@ -860,7 +862,7 @@ export function computeReminderRepeats({
   const medById = medsById(meds);
   const bySlot = new Map();
   for (const r of openDoseRows({
-    meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs: now - S.openMed * MIN, toMs: ahead,
+    meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs: now - S.open * MIN, toMs: ahead,
   })) {
     const slotMs = Date.parse(r.plannedAt);
     if (!bySlot.has(slotMs)) bySlot.set(slotMs, []);
@@ -903,16 +905,18 @@ export function computeReminderRepeats({
     const step = off('workout') ? 0 : S.workout * MIN;
     const exercisesByVariant = groupExercisesByVariant(workoutExercises);
     const repeatWorkout = (fireMs, startMs, text, tag) => {
-      if (fireMs > ahead || fireMs <= now - S.openWorkout * MIN) return;
+      if (fireMs > ahead || fireMs <= now - S.open * MIN) return;
       if (fireMs <= now) openTags.add(tag);
       if (!step) return;
       for (let t = fireMs + step; t <= startMs + S.workoutWindow * MIN; t += step) {
         if (t > now) repeats.push({ fireAtUnix: unix(t), kind: 'workout', text, genericText: GENERIC_WORKOUT_TEXT, tag });
       }
     };
-    // Yesterday through tomorrow covers every fire inside [now − 24 h, now + 24 h].
+    // Local days from a week back through tomorrow cover every fire inside
+    // [now − 7 d, now + 24 h].
+    const backDays = Math.ceil(S.open / (24 * 60)) + 1;
     const { groupOccurrences, adhoc } = workoutScheduleOccurrences({
-      workoutGroups, workoutVariants, workoutRotations, workoutSessions, timeZone, now, fromDay: -1, days: 3,
+      workoutGroups, workoutVariants, workoutRotations, workoutSessions, timeZone, now, fromDay: -backDays, days: backDays + 2,
     });
     for (const o of groupOccurrences) {
       if (!workoutOccurrenceOpen(o)) continue;
@@ -922,9 +926,7 @@ export function computeReminderRepeats({
     }
     for (const a of adhoc) {
       const tag = `w:adhoc:${a.session.recordId ?? a.session.id}`;
-      // ponytail: two ad-hoc sessions at the same minute share one primary tag;
-      // key by session if that ever matters.
-      adhocTags[unix(a.scheduledMs)] = tag;
+      (adhocTags[unix(a.scheduledMs)] ||= []).push(tag);
       repeatWorkout(a.scheduledMs, a.scheduledMs, WORKOUT_ADHOC_TEXT, tag);
     }
   }

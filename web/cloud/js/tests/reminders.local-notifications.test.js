@@ -824,6 +824,15 @@ describe('localNotificationItems', () => {
     expect(some[1]).toMatchObject({ tag: 'bp:0' });
   });
 
+  it('two ad-hoc workouts at the same minute keep one session tag each', () => {
+    const at = NOW_UNIX + 600;
+    const entries = [{ fireAtUnix: at, kind: 'workout', text: 'w' }, { fireAtUnix: at, kind: 'workout', text: 'w' }];
+    const items = localNotificationItems(entries, { delivery: 'webpush' }, NOW_UNIX, {
+      device: { cap: 64, repeats: [], adhocTags: { [at]: ['w:adhoc:a', 'w:adhoc:b'] } },
+    });
+    expect(items.slice(0, 2).map((i) => i.tag)).toEqual(['w:adhoc:a', 'w:adhoc:b']);
+  });
+
   it('nothing due: nothing scheduled, no lapse notice', () => {
     expect(localNotificationItems([{ fireAtUnix: NOW_UNIX - 1, kind: 'bp', text: 'x' }], {}, NOW_UNIX)).toEqual([]);
   });

@@ -749,8 +749,16 @@ describe('computeReminderRepeats — device repeat rows', () => {
                 workoutSessions: [{ recordId: 'wk-abc', id: 9, group_id: -1, status: 'pending', scheduled_date: '2026-07-07T00:00:00Z', scheduled_time: '19:00', deleted: false }],
             });
             expect(res.repeats.filter((r) => r.tag === 'w:adhoc:wk-abc').map((r) => hhmm(r.fireAtUnix * 1000))).toEqual(['19:30', '20:00', '20:30', '21:00']);
-            expect(res.adhocTags[(DAY + 19 * H) / 1000]).toBe('w:adhoc:wk-abc');
+            expect(res.adhocTags[(DAY + 19 * H) / 1000]).toEqual(['w:adhoc:wk-abc']);
             expect(res.openTags).toContain('w:1:20260707');
+        });
+
+        it('an open workout stays in openTags after its repeats end, for a week', () => {
+            const tags = (now) => computeReminderRepeats({
+                timeZone: 'UTC', now, workoutGroups: [{ ...group, days_of_week: '[2]' }], workoutVariants: [variant], workoutStatus: { enabled: true },
+            }).openTags;
+            expect(tags(DAY + 3 * 24 * H)).toContain('w:1:20260707');
+            expect(tags(DAY + 8 * 24 * H)).not.toContain('w:1:20260707');
         });
     });
 
