@@ -223,6 +223,7 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
 // (app shells) is per device and unfenced. A records port without
 // horizonBasis (local mode, test fakes) sends the legacy unfenced body.
 export async function recomputeAndPush(ctx, opts = {}) {
+  await drainQueuedActions(ctx, opts);
   const domain = remindersDomain(ctx, opts);
   if (opts.relay !== false) await floorExistingAccountPref(ctx, opts, domain);
   const records = opts.records || recordsPort(ctx);
@@ -260,6 +261,31 @@ export async function recomputeAndPush(ctx, opts = {}) {
     rebuildAfterPull(ctx, opts)?.catch((e) => console.error('[reminders] rebuild after pull failed', e));
   }
   await local; // never rejects, bounded by LOCAL_SCHEDULE_TIMEOUT_MS
+}
+
+// A phone notification's Take / Snooze presses (bd med-inf4.5), replayed into
+// the vault before the schedule is built from it — only from a shell that
+// lists notifications.actions; any other never has actions() called. Never
+// throws: a failed drain leaves the presses queued and the schedule goes on.
+// Local mode replays into its own records; an account into its sync port
+// (never the caller's, which may be the UI router's: that write is not the
+// user's tap here, and the tab must repaint).
+async function drainQueuedActions(ctx, opts) {
+  try {
+    const local = globalThis.LocalNotifications;
+    if (local?.isSupported?.() !== true || typeof local.supportsActions !== 'function' || typeof local.actions !== 'function') return;
+    if ((await withTimeout(Promise.resolve(local.supportsActions()), GATE_TIMEOUT_MS)) !== true) return;
+    const { drainNotificationActions } = await import('./notification-actions.js');
+    const relay = opts.relay !== false;
+    // A bridge call that never answers must not wedge the schedule.
+    const bounded = {
+      actions: () => withTimeout(Promise.resolve(local.actions()), LOCAL_SCHEDULE_TIMEOUT_MS),
+      ackActions: (ids) => withTimeout(Promise.resolve(local.ackActions(ids)), LOCAL_SCHEDULE_TIMEOUT_MS),
+    };
+    await drainNotificationActions(ctx, { local: bounded, relay, records: relay ? undefined : opts.records });
+  } catch (e) {
+    console.error('[reminders] notification action drain failed', e);
+  }
 }
 
 // One pull (which also flushes the pending queue) and one rebuild. The rebuild
@@ -349,6 +375,13 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
     };
     const tag = device && (e.tag || e.callback || (e.kind === 'workout' && adhocTag(e)));
     if (tag) item.tag = tag;
+    // Take / Snooze 30 min on a dose reminder (bd med-inf4.5): the slot and
+    // its meds ride the row, so the shell's queued press names them.
+    if (device && e.kind === 'medication' && Number.isInteger(e.slotUnix) && Array.isArray(e.medicationIds) && e.medicationIds.length) {
+      item.slotUnix = e.slotUnix;
+      item.medIds = e.medicationIds.map(String);
+      item.actions = ['take', 'snooze'];
+    }
     return item;
   };
   const future = (list) => list.filter((e) => e.fireAtUnix > nowUnix).sort((a, b) => a.fireAtUnix - b.fireAtUnix);

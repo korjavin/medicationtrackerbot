@@ -82,7 +82,7 @@ const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim c
     + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
     + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
-    + 'mcp-pairing mcp-remote mcp-responder passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
+    + 'mcp-pairing mcp-remote mcp-responder notification-actions passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
     + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
 const errorLineFrame = (stack) => {
@@ -1086,12 +1086,15 @@ window.MedTrackerCloudReady = (async function boot() {
         let localNotifications = false;
         try { localNotifications = window.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub */ }
         if (localNotifications) {
+            const reschedule = () => import('/js/reminders.js')
+                .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
             document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState !== 'visible') return;
-                import('/js/reminders.js')
-                    .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
-                    .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+                if (document.visibilityState === 'visible') reschedule();
             });
+            // A Take / Snooze pressed on a notification while this page is
+            // live (bd med-inf4.5): the recompute replays it first.
+            window.LocalNotifications.onAction?.(reschedule);
         }
         // Safari evicts the push subscription of a PWA left unopened for a few
         // days, and nothing used to notice — reminders stopped forever, with no
