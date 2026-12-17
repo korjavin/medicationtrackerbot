@@ -129,6 +129,19 @@ func TestKeepDueRow_CancelRefireDropsIt(t *testing.T) {
 		t.Fatalf("rows left = %+v, %v; want none", due, err)
 	}
 
+	// 2d: an early take of A in a shared A+B slot, ten minutes before it, sends
+	// a cancel; the future [A,B] row stays, so B still gets its reminder if the
+	// upload that would replace the row is lost (breakage P2-1, ruling 2).
+	k = newKeepDueFixture(t)
+	k.slot = time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second)
+	k.stem = fmt.Sprintf("s:%d", k.slot.Unix())
+	k.seed(t, k.entry(k.slot, "Time to take: A, B", "1,2"))
+	k.post(t, "/api/telegram/cancel-refire", fmt.Sprintf(`{"callback":%q}`, k.stem))
+	due, err = k.store.DueScheduledPushes(t.Context(), time.Now().Add(time.Hour))
+	if err != nil || len(due) != 1 || !due[0].FireAt.Equal(k.slot) {
+		t.Fatalf("rows left = %+v, %v; want the future slot row", due, err)
+	}
+
 	// The slot's only dose snoozed in the app: the PUT carrying the snooze-end
 	// row lands before the cancel. The cancel drops the kept slot row, never
 	// the later snooze-end row (Argus 81186).
@@ -163,6 +176,53 @@ func TestKeepDueRow_PartialTakeNarrowsIt(t *testing.T) {
 	}
 	if p := k.pendingRefire(t); p == nil || p.TGMedIDs != "2" {
 		t.Fatalf("re-fire = %+v, want med 2 only", p)
+	}
+}
+
+// Ruling 2 (P3-2): the retarget reaches the still-future slot row only within
+// slotCancelGrace of the slot, the same bound the cancel uses.
+func TestKeepDueRow_RetargetNearSlotNarrowsFutureRow(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		ahead   time.Duration
+		wantIDs string
+	}{
+		{"inside the grace", 30 * time.Second, "2"},
+		{"outside the grace", 10 * time.Minute, "1,2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			k := newKeepDueFixture(t)
+			k.slot = time.Now().UTC().Add(c.ahead).Truncate(time.Second)
+			k.stem = fmt.Sprintf("s:%d", k.slot.Unix())
+			k.seed(t, k.entry(k.slot, "Time to take: A, B", "1,2"))
+			k.post(t, "/api/telegram/rearm-refire", fmt.Sprintf(`{"callback":%q,"med_ids":"2","keep_fire_at":true,"text":"Time to take: B"}`, k.stem))
+			due, err := k.store.DueScheduledPushes(t.Context(), time.Now().Add(time.Hour))
+			if err != nil || len(due) != 1 || due[0].TGMedIDs != c.wantIDs {
+				t.Fatalf("rows = %+v, %v; want one row carrying %q", due, err, c.wantIDs)
+			}
+		})
+	}
+}
+
+func TestClientRowBound(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0).UTC()
+	stem := func(prefix string, d time.Duration) string { return fmt.Sprintf("%s%d", prefix, now.Add(d).Unix()) }
+	for _, c := range []struct {
+		stem string
+		want time.Time
+	}{
+		{stem("s:", slotCancelGrace), now.Add(slotCancelGrace)},
+		{stem("s:", time.Second), now.Add(time.Second)},
+		{stem("bp:", time.Minute), now.Add(time.Minute)},
+		{stem("wt:", time.Minute), now.Add(time.Minute)},
+		{stem("s:", slotCancelGrace+time.Second), now}, // too early: the row stays
+		{stem("s:", 0), now},
+		{stem("s:", -time.Hour), now}, // past slot: due rows only
+		{"w:6:20270115", now},         // a day, not an instant
+	} {
+		if got := clientRowBound(c.stem, now); !got.Equal(c.want) {
+			t.Errorf("clientRowBound(%q) = %v, want %v", c.stem, got, c.want)
+		}
 	}
 }
 

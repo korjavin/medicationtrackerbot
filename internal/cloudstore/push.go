@@ -277,8 +277,9 @@ func (r *Repo) ReplaceScheduleFenced(ctx context.Context, accountID string, entr
 		// the pair, never the stem alone: a slot holds several rows by design (a
 		// snoozed dose fires at its own snooze end under the slot's stem). All
 		// deletes run before any insert, so the batch never deletes its own rows.
+		// Only an entry already due can match a kept row; later ones are skipped.
 		for _, e := range entries {
-			if e.TGCallback == "" {
+			if e.TGCallback == "" || e.FireAt.After(now) {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
@@ -525,10 +526,11 @@ func (r *Repo) EnsureRelayRefire(ctx context.Context, accountID, tgCallback, tgT
 
 // CancelClientPushes drops accountID's unsent client rows for tgCallback that
 // fire at or before upTo — the app saying nothing in that slot is due, so a due
-// row the schedule replace kept must not send (med-dmd9). The caller passes the
-// later of now and the stem's slot instant: the slot's own row goes even while
-// still future (a take just before the slot), but a later snooze-end row, which
-// a PUT racing ahead of this cancel may have just uploaded, survives. Separate
+// row the schedule replace kept must not send (med-dmd9). The caller's bound
+// (cloudserver clientRowBound) is now, or the slot instant when the slot is
+// near: the slot's own row goes even while still future (a take just before
+// the slot), but a later snooze-end row, which a PUT racing ahead of this
+// cancel may have just uploaded, survives. Separate
 // from CancelRelayRefire on purpose: a Telegram tap on one message must not
 // delete another dose's just-due snooze-end row in the same slot.
 func (r *Repo) CancelClientPushes(ctx context.Context, accountID, tgCallback string, upTo time.Time) error {
@@ -539,14 +541,15 @@ func (r *Repo) CancelClientPushes(ctx context.Context, accountID, tgCallback str
 }
 
 // RetargetDueClientPush narrows accountID's unsent client rows for tgCallback
-// that are already due at now to tgMedIDs and tgText, as RetargetRelayRefire
+// that fire at or before upTo to tgMedIDs and tgText, as RetargetRelayRefire
 // does for the relay row: a partial take must not send the taken dose's name
-// from a row the schedule replace kept (med-dmd9). Rows still in the future
-// (another dose's snooze end) are left alone. ct cannot be narrowed.
-func (r *Repo) RetargetDueClientPush(ctx context.Context, accountID, tgCallback, tgText, tgMedIDs string, now time.Time) error {
+// from a row the schedule replace kept (med-dmd9). The caller passes the same
+// bound as CancelClientPushes, so later rows (another dose's snooze end) are
+// left alone. ct cannot be narrowed.
+func (r *Repo) RetargetDueClientPush(ctx context.Context, accountID, tgCallback, tgText, tgMedIDs string, upTo time.Time) error {
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
-		tgText, tgMedIDs, accountID, PushOriginClient, tgCallback, storedb.TimeToUnix(now))
+		tgText, tgMedIDs, accountID, PushOriginClient, tgCallback, storedb.TimeToUnix(upTo))
 	return err
 }
 

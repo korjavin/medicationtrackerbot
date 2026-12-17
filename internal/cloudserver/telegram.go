@@ -1508,18 +1508,8 @@ func (t *TelegramAPI) CancelRefire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// med-dmd9: the schedule replace keeps a due client row of this stem until
-	// the relay sends it; nothing in the slot is due, so it must not send. Up to
-	// the slot instant too (a take just before the slot, the PUT landing after
-	// it), never past it: a snooze-end row a racing PUT just uploaded stays.
-	upTo := time.Now().UTC()
-	for _, prefix := range []string{tgclient.CallbackSlotPrefix, tgclient.CallbackBPPrefix, tgclient.CallbackWeightPrefix} {
-		if rest, ok := strings.CutPrefix(req.Callback, prefix); ok {
-			if slotUnix, err := strconv.ParseInt(rest, 10, 64); err == nil && time.Unix(slotUnix, 0).After(upTo) {
-				upTo = time.Unix(slotUnix, 0).UTC()
-			}
-		}
-	}
-	if err := t.store.CancelClientPushes(r.Context(), sess.AccountID, req.Callback, upTo); err != nil {
+	// the relay sends it; nothing in the slot is due, so it must not send.
+	if err := t.store.CancelClientPushes(r.Context(), sess.AccountID, req.Callback, clientRowBound(req.Callback, time.Now().UTC())); err != nil {
 		slog.Error("telegram cancel refire: client rows", "error", err, "account", sess.AccountID)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -1528,6 +1518,36 @@ func (t *TelegramAPI) CancelRefire(w http.ResponseWriter, r *http.Request) {
 		slog.Warn("telegram cancel refire: delete live reminder", "error", err, "account", sess.AccountID)
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// slotCancelGrace is how close to its slot instant an in-app cancel or retarget
+// also reaches the slot's still-future client row (med-dmd9 ruling 2): a take
+// just before the slot whose upload lands after it. Earlier than this the row
+// stays, because the page also cancels when a shared slot's other dose is only
+// upcoming, and the upload that would restore that dose can be lost.
+const slotCancelGrace = 120 * time.Second
+
+// clientRowBound is the latest fire time an in-app cancel or retarget of stem
+// touches among its client rows: the slot instant when it is at most
+// slotCancelGrace ahead, else now. Never past the slot, so a later snooze-end
+// row a racing upload just added stays. A w: stem names a day, not an
+// instant, and always gets now.
+func clientRowBound(stem string, now time.Time) time.Time {
+	for _, prefix := range []string{tgclient.CallbackSlotPrefix, tgclient.CallbackBPPrefix, tgclient.CallbackWeightPrefix} {
+		rest, ok := strings.CutPrefix(stem, prefix)
+		if !ok {
+			continue
+		}
+		slotUnix, err := strconv.ParseInt(rest, 10, 64)
+		if err != nil {
+			break
+		}
+		if ahead := time.Unix(slotUnix, 0).Sub(now); ahead > 0 && ahead <= slotCancelGrace {
+			return time.Unix(slotUnix, 0).UTC()
+		}
+		break
+	}
+	return now
 }
 
 // rearmRefireRequest re-arms the chain a Confirm tap just cancelled, for the rare
@@ -1616,7 +1636,7 @@ func (t *TelegramAPI) RearmRefire(w http.ResponseWriter, r *http.Request) {
 		}
 		// med-dmd9: a due client row the schedule replace kept sends at the next
 		// tick; narrow it too, so a partial take does not name the taken dose.
-		if err := t.store.RetargetDueClientPush(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs, now); err != nil {
+		if err := t.store.RetargetDueClientPush(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs, clientRowBound(req.Callback, now)); err != nil {
 			slog.Error("telegram retarget due client row", "error", err, "account", sess.AccountID)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
