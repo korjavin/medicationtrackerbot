@@ -983,6 +983,29 @@ describe('a pull that brought records reschedules the device (med-inf4.11)', () 
     expect(requestFreshDrain).not.toHaveBeenCalled();
   });
 
+  // The loop: full recompute → 409 → rebuildAfterPull → requestFreshDrain →
+  // onSettled → recomputeOnArrival. Even with every drain bringing records and
+  // the relay answering stale every time, it ends: the arrival's run is
+  // device-only, so it neither PUTs nor drains.
+  it('a 409-stale rebuild ends after a bounded number of recomputes', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    globalThis.LocalNotifications = shell;
+    pushSchedule.mockResolvedValue({ stale: true });
+    requestFreshDrain.mockImplementation(async () => {
+      recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records)); // cloud-boot onSettled, in the drain's finally
+      return true;
+    });
+    await recomputeAndPush(ctx, opts(records));
+    await vi.advanceTimersByTimeAsync(10000);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(3));
+    await vi.advanceTimersByTimeAsync(10000);
+    // The first run, its afterPull rebuild, the arrival's device-only run.
+    expect(shell.schedule).toHaveBeenCalledTimes(3);
+    expect(pushSchedule).toHaveBeenCalledTimes(2);
+    expect(requestFreshDrain).toHaveBeenCalledTimes(1);
+  });
+
   // A queued phone press the arrival's run replays: a write is this device's
   // own and goes to the relay (through the deferred rebuild when writes are
   // still pending); a replay that wrote nothing stays device-only.
