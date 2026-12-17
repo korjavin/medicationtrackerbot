@@ -377,7 +377,7 @@ function bindCloudReminderDelivery() {
 // Push only delivery. On writes 'default' for every kind, Off writes 'off'; it
 // reads Off only when every kind is 'off' (no record, or a mix, reads On).
 const REPEAT_KINDS = ['med', 'workout', 'bp', 'weight'];
-let _repeatSaveSeq = 0; // bumped when a switch save starts and when it ends
+let _repeatSaveSeq = 0; // module-state: bumped when a switch save starts and ends, so a read that overlapped one is dropped
 let _reminderRepeatBound = false; // module-state: bind the switch once across repeated loadSettings() calls
 
 // supportsActions() answers from shell.ops, asynchronously; a shell that
