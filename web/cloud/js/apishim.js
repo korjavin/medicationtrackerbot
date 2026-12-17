@@ -1719,7 +1719,7 @@ export function createApiRouter(ctx, {
     }
     // The weekly review's choice (med-8tur.4, docs/gamification.md §0.3.4): the
     // user write of next week's intention / cadence / pause. A weigh-in cadence
-    // pick IS the weigh-in reminder's cadence (daily is opt-in here), and a
+    // pick IS the weigh-in reminder's cadence and turns it on (med-zzqb), and a
     // pause silences that week's weigh-in nudges — so the horizon recomputes.
     // Only an explicit weigh_in in the request touches the reminder pref.
     // ponytail: the pref is global, so a Sunday pick (next week's plan) moves
