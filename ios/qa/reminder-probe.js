@@ -74,7 +74,8 @@
   }
   document.addEventListener('DOMContentLoaded', () => {
     const group = document.createElement('button'); group.textContent = 'QA tag group';
-    group.style.cssText = 'position:fixed;right:0;top:45px;z-index:2147483647;font-size:8px';
+    // Top-left, under the status bar: right:0 top:45px covered Today's Settings button.
+    group.style.cssText = 'position:fixed;left:0;top:0;z-index:2147483647;font-size:8px';
     group.addEventListener('click', tags);
     document.body.append(group);
     const button = document.createElement('button'); button.textContent = 'QA schedule reminder';
