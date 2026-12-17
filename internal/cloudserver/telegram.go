@@ -1582,21 +1582,25 @@ func (t *TelegramAPI) RearmRefire(w http.ResponseWriter, r *http.Request) {
 	if text == "" {
 		text = medRefireText
 	}
+	now := time.Now().UTC()
+	inWindow := now.Sub(time.Unix(slotUnix, 0).UTC()) <= maxMedRefireWindow
 	if req.KeepFireAt {
-		found, err := t.store.RetargetRelayRefire(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs)
+		var err error
+		if req.Ensure && inWindow {
+			// Atomic retarget-or-insert: a row armed concurrently keeps its time.
+			_, err = t.store.EnsureRelayRefire(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs, now.Add(time.Hour))
+		} else {
+			_, err = t.store.RetargetRelayRefire(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs)
+		}
 		if err != nil {
-			slog.Error("telegram retarget refire", "error", err, "account", sess.AccountID)
+			slog.Error("telegram retarget refire", "error", err, "account", sess.AccountID, "ensure", req.Ensure)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
-		if found || !req.Ensure {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		// Ensure with no pending chain: fall through to the plain re-arm.
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	now := time.Now().UTC()
-	if now.Sub(time.Unix(slotUnix, 0).UTC()) > maxMedRefireWindow {
+	if !inWindow {
 		w.WriteHeader(http.StatusNoContent) // past the cap: nothing to re-arm
 		return
 	}
