@@ -479,7 +479,8 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   and omit it.
 - **bp_reminder** / **weight_reminder** — the user-set half of the
   `bp_reminder_state` / `weight_reminder_state` rows: `enabled` (bool),
-  `preferred_reminder_hour` (int 0–23), `snoozed_until` (RFC3339|null),
+  `preferred_reminder_hour` (int 0–23; absent = the default, BP 20 / weight 9 — a
+  declined one-time offer stores no hour), `snoozed_until` (RFC3339|null),
   `dont_remind_until` (RFC3339|null). The transient scheduler/Telegram columns
   (`last_notification_sent_at`, `notification_message_id`) and the row metadata are
   **not** carried. Cloud's `bpreminderpref` / `weightreminderpref` records keep the
