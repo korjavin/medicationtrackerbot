@@ -2206,8 +2206,9 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
 // The storage half of writeRecord, shared with localRecordsPort. Atomic w.r.t.
 // replaceAllRecords' clear (see withRecordsLock): the record and its 'pending'
 // row must both be visible, or neither, when a concurrent bootstrap snapshots
-// what to preserve. The lock is also what makes putIfAbsent atomic: nothing can
-// land a row between the absence check and the put.
+// what to preserve. The lock serializes this tab only; putIfAbsent's absence
+// check and put are atomic across tabs because they share one readwrite
+// transaction (bd med-ynmd), like the ifMatchTs / update modes.
 async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, skewMs, pending }) {
   let stamped = record;
   let wrote = true;
@@ -2252,11 +2253,11 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     return stamped;
   };
   await withRecordsLock(async () => {
-    if (ifMatchTs !== undefined || update) {
-      // Compare-and-swap in ONE readwrite transaction (bd med-q6l3): the module
-      // lock serializes this tab only, and IndexedDB's readwrite transactions
-      // on 'records' are what serialize tabs, so another tab's Start cannot land
-      // between the comparison and the put.
+    if (ifAbsent || ifMatchTs !== undefined || update) {
+      // Compare-and-swap in ONE readwrite transaction (bd med-q6l3, med-ynmd for
+      // ifAbsent): the module lock serializes this tab only, and IndexedDB's
+      // readwrite transactions on 'records' are what serialize tabs, so another
+      // tab's write cannot land between the comparison and the put.
       const next = await withStore('records', 'readwrite', (store) => new Promise((resolve, reject) => {
         const req = store.get(record.recordId);
         req.onsuccess = () => {
