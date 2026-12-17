@@ -1,0 +1,18 @@
+id: measure-reminders-after-import
+title: BP and weight reminders that are on fire after a vault import from the old bot
+platforms: [web]  # web domain, read by both shells' horizon too (parity:n/a)
+preconditions:
+  - A vault file exported by the old bot, with BP and weight reminders enabled and snoozed_until / dont_remind_until set as RFC3339 strings (past, future or null)
+steps:
+  - Import the vault file into an account (or local mode)
+  - Open Settings → Reminders and check BP and weight reminders read on
+  - Wait for the next BP / weight slot
+  - Toggle the BP reminder off and on; export the vault and import it again
+invariants:
+  - A past, null or unreadable mute instant never mutes; the reminder fires at its next slot
+  - A mute instant still in the future mutes exactly until that instant, then the reminder fires
+  - A toggle keeps an active mute and stores the mute instants as numbers
+  - An export writes the mute instants as RFC3339 strings (or null), and re-importing it keeps an active mute
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.reminders.test.js  # "string mute instants from a bot vault (med-g00w)"
+source: [med-g00w]
