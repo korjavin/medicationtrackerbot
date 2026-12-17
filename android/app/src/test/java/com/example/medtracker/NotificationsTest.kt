@@ -156,12 +156,125 @@ class NotificationsTest {
     fun actionQueueIsPerVaultAndAckRemoves() {
         val c = RuntimeEnvironment.getApplication()
         assertEquals(0, Notifications.actions(c, "a.test").length())
-        c.getSharedPreferences("reminderActions", Context.MODE_PRIVATE).edit()
-            .putString("a.test", """[{"id":"1"},{"id":"2"},{"id":"3"}]""").commit()
+        c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).edit()
+            .putString("actions@a.test", """[{"id":"1"},{"id":"2"},{"id":"3"}]""").commit()
         assertEquals(0, Notifications.actions(c, "b.test").length())
         Notifications.ack(c, "a.test", JSONArray(listOf("1", "3", "9")))
         assertEquals("""[{"id":"2"}]""", Notifications.actions(c, "a.test").toString())
         Notifications.clear(c)
         assertEquals(0, Notifications.actions(c, "a.test").length())
+    }
+
+    // Take / Snooze 30 min (bd med-inf4.6).
+    private fun med(at: Long, tag: String = "s:100", meds: List<String> = listOf("a", "b"), body: String = "b") =
+        JSONObject().put("fireAtUnix", at).put("body", body).put("tag", tag).put("slotUnix", 100L)
+            .put("medIds", JSONArray(meds)).put("actions", JSONArray(listOf("take", "snooze")))
+    private fun press(action: String, at: Long, meds: List<String> = listOf("a", "b"), tag: String = "s:100") =
+        JSONObject().put("id", "x").put("action", action).put("tag", tag).put("slotUnix", 100L)
+            .put("medIds", JSONArray(meds)).put("atUnix", at).apply { if (action == "snooze") put("row", med(at, tag)) }
+    private fun times(rows: JSONArray, tag: String = "s:100") =
+        (0 until rows.length()).map { rows.getJSONObject(it) }.filter { it.optString("tag") == tag }.map { it.getLong("fireAtUnix") }
+
+    @Test
+    fun takeDropsOnlyRowsWhoseMedsAreInsideThePress() {
+        val rows = JSONArray(listOf(med(1000, meds = listOf("a")), med(2000), med(3000, meds = listOf("a", "c")), med(1000, tag = "s:200")))
+        val out = Notifications.edit(rows, press("take", 900))
+        assertEquals(listOf(3000L), times(out))
+        assertEquals("another tag is untouched", listOf(1000L), times(out, "s:200"))
+        assertEquals("re-applying changes nothing", out.toString(), Notifications.edit(out, press("take", 900)).toString())
+    }
+
+    @Test
+    fun snoozeDropsRowsBeforeThirtyMinutesAndAddsOne() {
+        val rows = JSONArray(listOf(med(1000), med(2000), med(2799), med(4000), med(1500, tag = "s:200")))
+        val out = Notifications.edit(rows, press("snooze", 1000))
+        assertEquals(listOf(4000L, 2800L), times(out))
+        assertEquals(listOf(1500L), times(out, "s:200"))
+        val back = (0 until out.length()).map { out.getJSONObject(it) }.single { it.getLong("fireAtUnix") == 2800L }
+        assertEquals("the snoozed row keeps its dose and buttons", """["take","snooze"]""", back.getJSONArray("actions").toString())
+        assertEquals(out.toString(), Notifications.edit(out, press("snooze", 1000)).toString())
+        // An incoming schedule without the pressed row (it fired already) still gets the one copy.
+        assertEquals(listOf(4000L, 2800L), times(Notifications.edit(JSONArray(listOf(med(2000), med(4000))), press("snooze", 1000))))
+    }
+
+    @Test
+    fun buttonsOnlyOnMedRowsNamingTheirDose() {
+        assertEquals(listOf("take", "snooze"), Notifications.buttons(med(1)))
+        assertEquals(listOf("snooze"), Notifications.buttons(med(1).put("actions", JSONArray(listOf("snooze", "open")))))
+        assertTrue("old page: no actions", Notifications.buttons(med(1).apply { remove("actions") }).isEmpty())
+        assertTrue("no medIds", Notifications.buttons(med(1).apply { remove("medIds") }).isEmpty())
+        assertTrue("empty medIds", Notifications.buttons(med(1, meds = emptyList())).isEmpty())
+        assertTrue("no slotUnix", Notifications.buttons(med(1).apply { remove("slotUnix") }).isEmpty())
+        assertTrue("no tag", Notifications.buttons(med(1).apply { remove("tag") }).isEmpty())
+        val bp = JSONObject().put("fireAtUnix", 1).put("body", "b").put("tag", "bp:100")
+        assertTrue("BP / weight / workout rows get none", Notifications.buttons(bp).isEmpty())
+    }
+
+    @Test
+    fun queueIsBoundedAndANewerPressReplacesTheSameTagAndAction() {
+        var q = emptyList<JSONObject>()
+        for (i in 0 until 60) q = Notifications.enqueue(q, press("take", i.toLong(), tag = "s:$i"))
+        assertEquals(Notifications.QUEUE_CAP, q.size)
+        assertEquals("the oldest go first", "s:10", q.first().getString("tag"))
+        q = Notifications.enqueue(q, press("snooze", 100, tag = "s:20"))
+        q = Notifications.enqueue(q, press("take", 101, tag = "s:20"))
+        assertEquals(1, q.count { it.getString("tag") == "s:20" && it.getString("action") == "take" })
+        assertEquals(101L, q.last().getLong("atUnix"))
+        assertEquals("a snooze of the tag stays", 1, q.count { it.getString("tag") == "s:20" && it.getString("action") == "snooze" })
+    }
+
+    @Test
+    fun pressQueuesCancelsAndEditsAndScheduleReappliesUntilAck() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        val now = System.currentTimeMillis() / 1000
+        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 600), med(now + 3600))))
+        nm.notify("s:100", 0, Notification.Builder(c, Notifications.CHANNEL).setSmallIcon(android.R.drawable.ic_popup_reminder).build())
+        assertFalse("another vault's row does nothing", Notifications.press(c, "b.test", "take", med(now), now))
+        assertFalse("a row without buttons does nothing", Notifications.press(c, "a.test", "take", med(now).apply { remove("actions") }, now))
+        assertEquals(1, nm.activeNotifications.size)
+        assertTrue(Notifications.press(c, "a.test", "snooze", med(now), now))
+        assertEquals("the tag left the shade", 0, nm.activeNotifications.size)
+        val q = Notifications.actions(c, "a.test")
+        assertEquals(1, q.length())
+        val a = q.getJSONObject(0)
+        assertEquals(setOf("id", "action", "slotUnix", "medIds", "atUnix"), a.keys().asSequence().toSet())
+        assertEquals("snooze", a.getString("action"))
+        assertEquals(now, a.getLong("atUnix"))
+        assertEquals(0, Notifications.actions(c, "b.test").length())
+        // A schedule built before the press (still holding now + 600) is edited again.
+        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 600), med(now + 3600))))
+        val stored = { JSONArray(c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", "[]")) }
+        assertEquals(listOf(now + 3600, now + Notifications.SNOOZE), times(stored()))
+        Notifications.ack(c, "a.test", JSONArray(listOf(a.getString("id"))))
+        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 600), med(now + 3600))))
+        assertEquals("ack lifts the edit", listOf(now + 600, now + 3600), times(stored()))
+        Notifications.press(c, "a.test", "take", med(now), now)
+        Notifications.clear(c)
+        assertEquals("the queue does not survive clear()", 0, Notifications.actions(c, "a.test").length())
+    }
+
+    @Test
+    fun postedMedRowCarriesTakeBehindUnlockAndSnoozeWithout() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val now = System.currentTimeMillis() / 1000
+        val bp = JSONObject().put("fireAtUnix", now + 2).put("body", "bp").put("tag", "bp:100")
+        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 2), bp, med(now + 2, tag = "s:300").apply { remove("actions") })))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        val byTag = nm.activeNotifications.associate { it.tag to it.notification }
+        val buttons = byTag.getValue("s:100").actions
+        assertEquals(listOf("Take", "Snooze 30 min"), buttons.map { it.title.toString() })
+        assertTrue(buttons[0].isAuthenticationRequired)
+        assertFalse(buttons[1].isAuthenticationRequired)
+        val (t, s) = buttons.map { shadowOf(it.actionIntent) }
+        assertTrue("broadcasts", t.isBroadcastIntent && s.isBroadcastIntent)
+        assertNotEquals("one request code per (tag, action)", t.requestCode, s.requestCode)
+        assertNotEquals("one intent identity per (tag, action)", t.savedIntent.data, s.savedIntent.data)
+        assertEquals(listOf("take", "snooze"), listOf(t, s).map { it.savedIntent.getStringExtra("action") })
+        assertNull("BP gets no buttons", byTag.getValue("bp:100").actions)
+        assertNull("an old page's row gets no buttons", byTag.getValue("s:300").actions)
     }
 }
