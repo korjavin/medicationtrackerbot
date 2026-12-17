@@ -5353,8 +5353,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
     // pending row in one transaction, as the fixed writer does) is created
     // right before this tab's clearing transaction, so it commits after the
     // replace read the pending queue and before the clear.
-    it('a record + pending row committed between the replace\'s reads and its clear survives and is pushed', async () => {
-      const mine = { recordId: 'note-b', recordType: 'note', clientTs: Date.now(), deleted: false, text: 'tab B' };
+    const replaceRacing = async (mine) => {
       let otherTab = null;
       const realTx = IDBDatabase.prototype.transaction;
       vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode) {
@@ -5362,7 +5361,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
         if (this !== other && mode === 'readwrite' && scope.includes('records') && scope.includes('pending') && !otherTab) {
           const tx = realTx.call(other, ['records', 'pending'], 'readwrite');
           tx.objectStore('records').put(mine);
-          tx.objectStore('pending').put({ recordId: 'note-b', recordType: 'note', token: 'tab-b' });
+          tx.objectStore('pending').put({ recordId: mine.recordId, recordType: mine.recordType, token: 'tab-b' });
           otherTab = txDone(tx);
         }
         return realTx.call(this, names, mode);
@@ -5370,13 +5369,27 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       await replaceAllRecords([{ recordId: 'bp-old', recordType: 'bp', clientTs: 1, deleted: false, systolic: 120 }]);
       await otherTab;
       vi.mocked(IDBDatabase.prototype.transaction).mockRestore();
-
       expect(otherTab).not.toBe(null);
+    };
+
+    it('a record + pending row committed between the replace\'s reads and its clear survives and is pushed', async () => {
+      await replaceRacing({ recordId: 'note-b', recordType: 'note', clientTs: Date.now(), deleted: false, text: 'tab B' });
       expect((await getAll('records')).map((r) => r.recordId).sort()).toEqual(['bp-old', 'note-b']);
       expect((await getAll('pending')).map((p) => p.recordId)).toEqual(['note-b']);
       expect(await flushConfirmed(ctx)).toBe(true);
       expect(pushed).toEqual(['note:note-b']);
       expect(await getAll('pending')).toEqual([]);
+    });
+
+    // A row the replace read and overlays, re-marked by the other tab before
+    // the clear: the newer record is the one kept, not the overlaid copy.
+    it('a pending row re-marked between the replace\'s reads and its clear keeps the newer record', async () => {
+      const first = await writeRecord(ctx, 'note', { recordId: 'note-b', text: 'v1' }, ORIGIN_UI, { flush: false });
+      await replaceRacing({ ...first, clientTs: first.clientTs + 1, text: 'v2' });
+      expect((await getAll('records')).find((r) => r.recordId === 'note-b')).toMatchObject({ text: 'v2' });
+      expect(await getAll('pending')).toEqual([{ recordId: 'note-b', recordType: 'note', token: 'tab-b' }]);
+      expect(await flushConfirmed(ctx)).toBe(true);
+      expect(pushed).toEqual(['note:note-b']);
     });
 
     // A crash between the record put and the pending put: the pending put
