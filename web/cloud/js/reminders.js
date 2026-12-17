@@ -224,8 +224,14 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
 // stored) means the same: pull, rebuild, PUT once (fenced, pending or not). The device's own scheduler
 // (app shells) is per device and unfenced. A records port without
 // horizonBasis (local mode, test fakes) sends the legacy unfenced body.
+//
+// opts.deviceOnly (bd med-inf4.11, a pull's arrivals): this device's own
+// schedule only, no relay PUT — the writing device PUTs its horizon, and every
+// accepted PUT drops the relay's unsent due rows. Unlike relay: false it keeps
+// the delivery pref. A run that replayed a notification press is this
+// device's write, so it PUTs as usual.
 export async function recomputeAndPush(ctx, opts = {}) {
-  await drainQueuedActions(ctx, opts);
+  const replayed = await drainQueuedActions(ctx, opts);
   const domain = remindersDomain(ctx, opts);
   if (opts.relay !== false) await floorExistingAccountPref(ctx, opts, domain);
   const records = opts.records || recordsPort(ctx);
@@ -244,6 +250,10 @@ export async function recomputeAndPush(ctx, opts = {}) {
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
   const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats);
+  if (opts.deviceOnly && !replayed) {
+    await local;
+    return;
+  }
   // After the one drain, writes that still cannot flush (quota, wedged, 426,
   // stranded import) no longer block the PUT (Archie 5808): it goes fenced
   // with the cursor captured above, which never claims more than was pulled,
@@ -269,14 +279,15 @@ export async function recomputeAndPush(ctx, opts = {}) {
 // the vault before the schedule is built from it — only from a shell that
 // lists notifications.actions; any other never has actions() called. Never
 // throws: a failed drain leaves the presses queued and the schedule goes on.
+// Resolves to the number of presses that wrote (0 when none ran).
 // Local mode replays into its own records; an account into its sync port
 // (never the caller's, which may be the UI router's: that write is not the
 // user's tap here, and the tab must repaint).
 async function drainQueuedActions(ctx, opts) {
   try {
     const local = globalThis.LocalNotifications;
-    if (local?.isSupported?.() !== true || typeof local.supportsActions !== 'function' || typeof local.actions !== 'function') return;
-    if ((await withTimeout(Promise.resolve(local.supportsActions()), GATE_TIMEOUT_MS)) !== true) return;
+    if (local?.isSupported?.() !== true || typeof local.supportsActions !== 'function' || typeof local.actions !== 'function') return 0;
+    if ((await withTimeout(Promise.resolve(local.supportsActions()), GATE_TIMEOUT_MS)) !== true) return 0;
     const { drainNotificationActions } = await import('./notification-actions.js');
     const relay = opts.relay !== false;
     // A bridge call that never answers must not wedge the schedule.
@@ -284,9 +295,10 @@ async function drainQueuedActions(ctx, opts) {
       actions: () => withTimeout(Promise.resolve(local.actions()), LOCAL_SCHEDULE_TIMEOUT_MS),
       ackActions: (ids) => withTimeout(Promise.resolve(local.ackActions(ids)), LOCAL_SCHEDULE_TIMEOUT_MS),
     };
-    await drainNotificationActions(ctx, { local: bounded, relay, records: relay ? undefined : opts.records });
+    return (await drainNotificationActions(ctx, { local: bounded, relay, records: relay ? undefined : opts.records })) || 0;
   } catch (e) {
     console.error('[reminders] notification action drain failed', e);
+    return 0;
   }
 }
 
@@ -488,15 +500,17 @@ export function scheduleReminderRecompute(ctx, opts = {}, debounceMs = DEBOUNCE_
 // A drain that brought records (bd med-inf4.11, cloud-boot onSettled's
 // { arrived }): a pref changed or a dose taken on another device reaches this
 // device's own schedule now, not at the next return to the front. Any record
-// type, through the debounce, so a burst of drains is one recompute. App shells
-// only: on the web the relay horizon is the writing device's to PUT. Ends: the
-// recompute's own fenced rebuild drain recomputes again only if that drain
-// brought records too, and a drain with nothing arrived schedules nothing.
+// type, through the debounce. App shells only, and device-only: the relay
+// horizon is the writing device's to PUT (opts.deviceOnly above). A pending
+// recompute is never reset or replaced: it reads the arrived records when it
+// runs, so a stream of arrivals neither delays a take's recompute nor turns a
+// UI write's full one into device-only. A later write replaces this one.
 export function recomputeOnArrival(ctx, info, opts = {}) {
   if (!info?.arrived) return;
   let supported = false;
   try { supported = globalThis.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
-  if (supported) scheduleReminderRecompute(ctx, opts);
+  if (!supported || timers.has((ctx && ctx.accountId) || ctx)) return;
+  scheduleReminderRecompute(ctx, { ...opts, deviceOnly: true });
 }
 
 // postRefire is the one request shape both re-fire controls make: a med slot

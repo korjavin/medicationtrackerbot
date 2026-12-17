@@ -1037,7 +1037,8 @@ window.MedTrackerCloudReady = (async function boot() {
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
         // Records a drain brought from another device reschedule this phone's
-        // own notifications (bd med-inf4.11; the gate lives in reminders.js).
+        // own notifications, device-only: no relay PUT (bd med-inf4.11; the
+        // gate lives in reminders.js).
         // The return-to-front recompute below starts with the resume pull and
         // usually builds from the mirror before that pull lands.
         const recomputeOnArrival = (info) => {

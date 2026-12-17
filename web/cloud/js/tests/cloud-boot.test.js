@@ -1124,6 +1124,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     // recomputeAndPush calls, debounced counts anything still going through the
     // 2s scheduler — which, on the boot + drain paths, must stay at zero.
     let recomputes = 0;
+    const recomputeOpts = [];
     let debounced = 0;
     let tokenRegisters = 0;
     await runBoot({
@@ -1140,7 +1141,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
         },
         'reminders.js': {
           scheduleReminderRecompute: () => { debounced += 1; },
-          recomputeAndPush: async () => { recomputes += 1; },
+          recomputeAndPush: async (_c, opts) => { recomputes += 1; recomputeOpts.push(opts); },
         },
         'push.js': {
           ensurePushSubscription: async () => ({}),
@@ -1171,6 +1172,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
       streamOpts: () => streamOpts,
       syncDrains,
       recomputes: () => recomputes,
+      recomputeOpts,
       debounced: () => debounced,
       tokenRegisters: () => tokenRegisters,
       dispatch: (data) => handlers.forEach((h) => h({ data, ports: [port] })),
@@ -1272,6 +1274,9 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
 
     // No path here may leave the horizon sitting behind a droppable timer.
     expect(boot.debounced()).toBe(0);
+    // A Telegram tap is this account's write: every one of these is a full
+    // recompute that PUTs the relay, never device-only (bd med-inf4.11).
+    expect(boot.recomputeOpts).toEqual([undefined, undefined, undefined]);
   });
 
   it('still installs the poller and the wake listener when the initial drain rejects', async () => {

@@ -962,25 +962,62 @@ describe('a pull that brought records reschedules the device (med-inf4.11)', () 
     expect(pushSchedule.mock.calls.length).toBe(puts);
   });
 
-  // The loop: recomputeAndPush → 409 → rebuildAfterPull → requestFreshDrain →
-  // onSettled → recomputeOnArrival. It ends at the first rebuild drain that
-  // brought nothing, even with the relay answering stale every time.
-  it('a 409-stale horizon ends after a bounded number of recomputes', async () => {
+  // The writing device PUTs its horizon; every accepted PUT drops the relay's
+  // unsent due rows (internal/cloudstore/push.go ReplaceScheduleFenced), so an
+  // arrival must never PUT — and so never reaches rebuildAfterPull's drain.
+  it('an arrival sends no PUT /api/push/schedule', async () => {
     const records = createInMemoryRecordsPort(repeatVault());
-    globalThis.LocalNotifications = shellFake(true);
-    pushSchedule.mockResolvedValue({ stale: true });
-    let arrivals = 1; // the first rebuild drain pulls the newer device's records, later ones nothing
-    requestFreshDrain.mockImplementation(async () => {
-      recomputeOnArrival(ctx, { arrived: arrivals-- > 0, tail: true }, opts(records)); // cloud-boot onSettled
-      return true;
+    const shell = shellFake(true);
+    await scheduledOnce(records, shell);
+    pushSchedule.mockClear();
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
+    expect(pushSchedule).not.toHaveBeenCalled();
+    expect(requestFreshDrain).not.toHaveBeenCalled();
+  });
+
+  it('an arrival while a UI recompute is pending: exactly one full recompute, with the UI opts', async () => {
+    const maybeAsk = vi.fn(async () => false);
+    globalThis.NotifyPermission = { maybeAsk };
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    globalThis.LocalNotifications = shell;
+    scheduleReminderRecompute(ctx, { ...opts(records), askPermission: true }); // apishim's UI-origin write
+    await vi.advanceTimersByTimeAsync(1000);
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+    expect(shell.schedule).toHaveBeenCalledTimes(1);
+    expect(maybeAsk).toHaveBeenCalledTimes(1);
+    delete globalThis.NotifyPermission;
+  });
+
+  it('10 arrivals 1 s apart after a take: the take\'s recompute runs within the debounce', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    await scheduledOnce(records, shell);
+    pushSchedule.mockClear();
+    // effects: the relay chain calls are network-only (reminders.js postRefire).
+    const router = createApiRouter(ctx, {
+      records, timeZone: 'UTC', effects: { cancelMedRefire: vi.fn(), cancelReminderRefire: vi.fn(), rearmMedRefire: vi.fn() },
     });
-    await recomputeAndPush(ctx, opts(records));
-    await vi.advanceTimersByTimeAsync(10000);
-    await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(4));
-    await vi.advanceTimersByTimeAsync(10000);
-    // initial, its rebuild, the arrival's debounced one, its rebuild.
-    expect(pushSchedule).toHaveBeenCalledTimes(4);
-    expect(requestFreshDrain).toHaveBeenCalledTimes(2);
+    await router('/api/doses/act', 'POST', { occ_ids: [`intake-1-${SLOT_0800}`, `intake-2-${SLOT_0800}`], action: 'take' });
+    for (let i = 0; i < 2; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    }
+    // 2 s after the take: its full recompute ran, the slot is done on the device.
+    await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+    const [items, openTags] = shell.schedule.mock.calls[1];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).not.toContain(`s:${SLOT_0800}`);
+    for (let i = 2; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    }
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(pushSchedule).toHaveBeenCalledTimes(1); // the arrivals' runs were device-only
   });
 });
 
