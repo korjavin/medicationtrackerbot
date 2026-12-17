@@ -15,7 +15,6 @@ const BP = 'QA bp reminder';
 const OLD = 'QA old page dose';
 const TAG = 'qa:inf46';
 const PIN = '1234';
-const BOUNCER = { pkg: 'com.android.systemui', res: /(pinEntry|keyguard_pin_view|bouncer)/ };
 
 // No retry: the run moves the clock and the PIN.
 export const retry = false;
@@ -166,9 +165,13 @@ export default async function reminderButtons(ctx) {
       await showButton('Take');
       await ctx.shot('locked-shade-take');
       await device.tap({ text: 'Take' });
-      // The keyguard bouncer (a PIN pad, not an EditText) is up: the press waits for the unlock.
-      await ctx.waitFor(BOUNCER, 15_000);
+      // The keyguard bouncer ("Enter your PIN", run 50087476178's shot) is up; uiautomator cannot read the
+      // keyguard, so the proof is the window policy's keyguard state plus nothing done before the unlock.
+      await sleep(3000);
       await ctx.shot('locked-take-asks-pin');
+      r.keyguard = (await shell('dumpsys window policy').catch(() => '')).split('\n')
+        .filter((l) => /keyguard|showing|occluded/i.test(l)).map((l) => l.trim()).slice(0, 12);
+      expect(r.keyguard.some((l) => /showing=true|mShowing=true|KeyguardShowing=true/i.test(l)), `keyguard not showing: ${JSON.stringify(r.keyguard)}`);
       r.beforeUnlock = { posted: await posted(TAG), queue: (await call('notifications.actions')).result };
       expect(r.beforeUnlock.posted, 'Take ran without the unlock: the notification is gone');
       expect(!r.beforeUnlock.queue.some((a) => a.action === 'take'), 'Take queued without the unlock');
