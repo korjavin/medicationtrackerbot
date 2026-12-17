@@ -252,6 +252,30 @@ describe('mcp-responder dispatch', () => {
     expect(ok.result.result).toMatchObject({ content: 'hi' });
   });
 
+  // The toggle ops advertise preferred_reminder_hour with `enabled` optional
+  // (med-inf4.17): an hour-only write keeps the stored enabled, an out-of-range
+  // hour is a 400 with nothing written.
+  it.each(['bp', 'weight'])('health.%s.reminder.toggle sets the hour alone and rejects hour 24', async (kind) => {
+    const dispatcher = makeDispatcher();
+    const call = (op, body) => handleRequest(dispatcher, {
+      jsonrpc: '2.0', id: 1, method: 'mcp_call',
+      params: { op, mode: 'write', intent: 'set the reminder hour', body },
+    });
+    const toggle = `health.${kind}.reminder.toggle`;
+    const status = async () => (await handleRequest(dispatcher, {
+      jsonrpc: '2.0', id: 2, method: 'mcp_call', params: { op: `health.${kind}.reminder.status`, params: {} },
+    })).result.result;
+
+    expect((await call(toggle, { enabled: true })).error).toBeUndefined();
+    const hourOnly = await call(toggle, { preferred_reminder_hour: 7 });
+    expect(hourOnly.error).toBeUndefined();
+    expect(hourOnly.result.result).toMatchObject({ enabled: true, preferred_reminder_hour: 7, pref_set: true });
+
+    const bad = await call(toggle, { preferred_reminder_hour: 24 });
+    expect(bad.error).toBeDefined();
+    expect(await status()).toMatchObject({ enabled: true, preferred_reminder_hour: 7 });
+  });
+
   // The wired write ops advertise only `body_schema`, so an agent following the
   // catalog sends its payload in `body`. That payload must reach the domain call
   // rather than being dropped for an empty `params`.

@@ -690,8 +690,8 @@ export const CATALOG = [
     "path": "/api/bp/reminder/status",
     "risk": "read",
     "description": "Get the BP reminder state: enabled flag, the hour of day the reminder fires, and the snooze / don't-remind deadlines.",
-    "response_summary": "ReminderState object with enabled, preferred_reminder_hour, snoozed_until and dont_remind_until.",
-    "response_example": "{\"enabled\": true, \"preferred_reminder_hour\": 20, \"snoozed_until\": null, \"dont_remind_until\": null}"
+    "response_summary": "ReminderState object with enabled, preferred_reminder_hour, snoozed_until, dont_remind_until and pref_set (read-only: true once the user or an agent has answered; the UI uses it for the one-time offer).",
+    "response_example": "{\"enabled\": true, \"preferred_reminder_hour\": 20, \"snoozed_until\": null, \"dont_remind_until\": null, \"pref_set\": true}"
   },
   {
     "id": "health.bp.reminder.test",
@@ -708,20 +708,20 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/bp/reminder/toggle",
     "risk": "write",
-    "description": "Enable or disable the daily BP measurement reminder.",
-    "response_summary": "Object {enabled, status:\"success\"}.",
-    "required": [
-      "enabled"
-    ],
+    "description": "Enable / disable the daily BP measurement reminder and / or set the hour it fires. Send either field or both; an hour outside 0-23 is rejected with nothing written.",
+    "response_summary": "The updated reminder state, same shape as health.bp.reminder.status.",
     "body_schema": {
       "type": "object",
-      "required": [
-        "enabled"
-      ],
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "true to enable BP reminders, false to turn them off"
+          "description": "true to enable BP reminders, false to turn them off; omit to keep the stored value"
+        },
+        "preferred_reminder_hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23,
+          "description": "Whole local hour the reminder fires; omit to keep the stored hour"
         }
       }
     }
@@ -1009,8 +1009,8 @@ export const CATALOG = [
     "path": "/api/weight/reminder/status",
     "risk": "read",
     "description": "Get the weight reminder state. Reminders are temporarily muted while snoozed_until \u003e now or dont_remind_until \u003e now (use this to decide whether to prompt the user). preferred_reminder_hour is the local hour the scheduler fires at.",
-    "response_summary": "Object {enabled (bool), preferred_reminder_hour (0-23), snoozed_until (RFC3339 or null), dont_remind_until (RFC3339 or null)}.",
-    "response_example": "{\"enabled\": true, \"preferred_reminder_hour\": 9, \"snoozed_until\": null, \"dont_remind_until\": null}"
+    "response_summary": "Object {enabled (bool), preferred_reminder_hour (0-23), snoozed_until (RFC3339 or null), dont_remind_until (RFC3339 or null), cadence (\"daily\" or \"weekly\"), pref_set (bool, read-only: true once the user or an agent has answered; the UI uses it for the one-time offer)}.",
+    "response_example": "{\"enabled\": true, \"preferred_reminder_hour\": 9, \"cadence\": \"weekly\", \"snoozed_until\": null, \"dont_remind_until\": null, \"pref_set\": true}"
   },
   {
     "id": "health.weight.reminder.toggle",
@@ -1018,20 +1018,20 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/weight/reminder/toggle",
     "risk": "write",
-    "description": "Enable or disable the weight measurement reminder.",
-    "response_summary": "Object {enabled, status:\"success\"}.",
-    "required": [
-      "enabled"
-    ],
+    "description": "Enable / disable the weight measurement reminder and / or set the hour it fires. Send either field or both; an hour outside 0-23 is rejected with nothing written.",
+    "response_summary": "The updated reminder state, same shape as health.weight.reminder.status.",
     "body_schema": {
       "type": "object",
-      "required": [
-        "enabled"
-      ],
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "true to enable weight reminders, false to turn them off"
+          "description": "true to enable weight reminders, false to turn them off; omit to keep the stored value"
+        },
+        "preferred_reminder_hour": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 23,
+          "description": "Whole local hour the reminder fires; omit to keep the stored hour"
         }
       }
     }
