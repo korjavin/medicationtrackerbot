@@ -186,13 +186,14 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
     // the last one cancels it.
     // A webpush-only user's verbosity is their lock-screen choice: no Telegram
     // channel, so no text (no names) is uploaded at all.
-    const fiveDoseEnv = (slotIso, delivery, verbosity) => {
+    const fiveDoseEnv = (slotIso, delivery, verbosity, { medRemindersOff = false, archived = [] } = {}) => {
         const ids = [1, 2, 3, 4, 5];
         return loadCloudShimFrontendEnv({
             seedRecords: {
-                medication: ids.map((id) => seedMedication({ recordId: id, name: `Med${id}` })),
+                medication: ids.map((id) => seedMedication({ recordId: id, name: `Med${id}`, ...(archived.includes(id) ? { archived: true } : {}) })),
                 intake: ids.map((id) => seedIntake({ recordId: `intake-${id}`, medication_id: id, scheduled_at: slotIso })),
-                reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery, verbosity }]
+                reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery, verbosity }],
+                ...(medRemindersOff ? { medreminderpref: [{ recordId: 'medreminderpref', clientTs: 1, deleted: false, enabled: false }] } : {})
             }
         });
     };
@@ -249,6 +250,144 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             const last = refire('rearm-refire')[1];
             expect(last.med_ids.split(',').sort()).toEqual(['1', '5']);
             expect(last).toEqual(expect.objectContaining({ callback: `s:${slotMs / 1000}`, keep_fire_at: true, text: TEXT.generic }));
+        } finally {
+            delete globalThis.fetch;
+        }
+    });
+
+    // bd med-inf4.14: a full take ended the chain, so the undo asks the relay
+    // to restart it (ensure) — only under a Telegram channel, since the relay's
+    // re-fire row is a Telegram message. Take/skip/snooze bodies never carry it
+    // (pinned exactly above and in the snooze tests).
+    it.each([['telegram', true], ['both', true], ['webpush', false]])(
+        'undo after a full take restarts the re-fire with ensure (%s)', async (delivery, ensure) => {
+            const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
+            env = fiveDoseEnv(new Date(slotMs).toISOString(), delivery, 'generic');
+            const { window } = env;
+            // Relay stub: POST /api/telegram/{cancel,rearm}-refire answer 204 with
+            // no body (internal/cloudserver/telegram.go CancelRefire / RearmRefire);
+            // the client fires and forgets, so only the request bodies matter.
+            const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+            globalThis.fetch = fetchMock;
+            const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+                .map(([, init]) => JSON.parse(init.body));
+            try {
+                await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [1, 2, 3, 4, 5].map((id) => `intake-${id}`) });
+                await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+                expect(refire('rearm-refire')).toEqual([]);
+                await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
+                await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([{
+                    callback: `s:${slotMs / 1000}`, med_ids: '3', keep_fire_at: true,
+                    ...(ensure ? { ensure: true, text: TEXT.generic } : {})
+                }]));
+            } finally {
+                delete globalThis.fetch;
+            }
+        });
+
+    // Breakage P2-1 / P3-1: med reminders off, or the undone dose's med
+    // archived, means the schedule never nags for it, so the undo must not
+    // start a relay chain either.
+    it.each([
+        ['med reminders are off', { medRemindersOff: true }, '3'],
+        ['the undone dose\'s med is archived', { archived: [3] }, null],
+    ])('undo after a full take sends no ensure when %s', async (_label, opts, rearmIds) => {
+        const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
+        env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic', opts);
+        const { window } = env;
+        // Relay stub: POST /api/telegram/{cancel,rearm}-refire answer 204 with
+        // no body (internal/cloudserver/telegram.go CancelRefire / RearmRefire).
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+        globalThis.fetch = fetchMock;
+        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+            .map(([, init]) => JSON.parse(init.body));
+        try {
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [1, 2, 3, 4, 5].map((id) => `intake-${id}`) });
+            await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
+            if (rearmIds) {
+                // Still due in the app: the pending chain (if any) is retargeted, never created.
+                await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([{
+                    callback: `s:${slotMs / 1000}`, med_ids: rearmIds, keep_fire_at: true, text: TEXT.generic
+                }]));
+            } else {
+                // An archived med's dose is not due for the relay: the slot is cancelled again.
+                await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(2));
+                expect(refire('rearm-refire')).toEqual([]);
+            }
+        } finally {
+            delete globalThis.fetch;
+        }
+    });
+
+    // The take's cancel is still in flight (a slow relay) when the user hits
+    // Undo: as on master, each refire post is fire-and-forget. The undo's
+    // rearm goes out at once and is never re-sent. Known limit: a cancel that
+    // reaches the relay after it still ends the chain (relay-side ordering is
+    // a follow-up).
+    it('undo while the take\'s cancel-refire is still in flight posts its rearm once, with no re-send', async () => {
+        const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
+        env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic');
+        const { window } = env;
+        // Relay stub: both refire endpoints answer 204 with no body
+        // (internal/cloudserver/telegram.go CancelRefire / RearmRefire); the
+        // cancel's answer is held until the test releases it.
+        let releaseCancel;
+        const fetchMock = vi.fn((url) => (url === '/api/telegram/cancel-refire'
+            ? new Promise((resolve) => { releaseCancel = () => resolve({ ok: true, status: 204 }); })
+            : Promise.resolve({ ok: true, status: 204 })));
+        globalThis.fetch = fetchMock;
+        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+            .map(([, init]) => JSON.parse(init.body));
+        try {
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [1, 2, 3, 4, 5].map((id) => `intake-${id}`) });
+            await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
+            const rearm = { callback: `s:${slotMs / 1000}`, med_ids: '3', keep_fire_at: true, ensure: true, text: TEXT.generic };
+            await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([rearm]));
+            releaseCancel();
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(refire('rearm-refire')).toEqual([rearm]);
+            expect(refire('cancel-refire')).toHaveLength(1);
+        } finally {
+            if (releaseCancel) releaseCancel();
+            delete globalThis.fetch;
+        }
+    });
+
+    // bd med-acmu (from med-dmd9's breakage review): an early take of one dose
+    // in a shared slot leaves its mate upcoming, not due. A cancel there would
+    // end the slot's reminder for the mate (the relay deletes a client row
+    // within 120 s of its slot), so none is posted while the slot still holds
+    // an open dose; the schedule upload names the rest.
+    it('an early take of one of two slot doses posts no cancel-refire; taking the other does', async () => {
+        const slotMs = Math.ceil((Date.now() + 60 * 1000) / 60000) * 60000;
+        const hhmm = new Date(slotMs).toISOString().slice(11, 16);
+        env = loadCloudShimFrontendEnv({
+            timeZone: 'UTC',
+            seedRecords: {
+                medication: [1, 2].map((id) => seedMedication({
+                    recordId: id, name: `Med${id}`, schedule: JSON.stringify({ type: 'daily', times: [hhmm] }), created_at: new Date(slotMs - DAY_MS).toISOString()
+                })),
+                reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery: 'telegram', verbosity: 'generic' }]
+            }
+        });
+        const { window } = env;
+        // Relay stub: both refire endpoints answer 204 with no body
+        // (internal/cloudserver/telegram.go CancelRefire / RearmRefire).
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+        globalThis.fetch = fetchMock;
+        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+            .map(([, init]) => JSON.parse(init.body));
+        try {
+            const take = (medIds) => window.apiCall('/api/medications/confirm-schedule', 'POST', { scheduled_at: new Date(slotMs).toISOString(), medication_ids: medIds });
+            await take([1]);
+            expect((await env.records.list('intake')).map((i) => [i.medication_id, i.status])).toEqual([[1, 'TAKEN']]);
+            expect(refire('cancel-refire')).toEqual([]);
+            expect(refire('rearm-refire')).toEqual([]);
+
+            await take([2]);
+            await vi.waitFor(() => expect(refire('cancel-refire')).toEqual([{ callback: `s:${slotMs / 1000}` }]));
         } finally {
             delete globalThis.fetch;
         }

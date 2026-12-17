@@ -82,7 +82,7 @@ const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim c
     + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
     + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
-    + 'mcp-pairing mcp-remote mcp-responder passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
+    + 'mcp-pairing mcp-remote mcp-responder notification-actions passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
     + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
 const errorLineFrame = (stack) => {
@@ -1024,7 +1024,30 @@ window.MedTrackerCloudReady = (async function boot() {
                 if (document.visibilityState === 'visible' && navigator.onLine === false) diagResume('sync pull skipped offline');
             });
         }
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // Notification presses held queued for want of a fresh pull (bd
+        // med-inf4.5: offline at the press or the resume) replay after the
+        // next pull that reached the tail, e.g. on reconnect with the page
+        // open. Never awaited by the drain: the recompute's own fresh pull
+        // waits on it. Only after a held drain and a tail pull, so neither a
+        // drain that applied nor the gate's own failed pull can loop here.
+        const retryHeldPresses = (info) => {
+            if (!info?.tail || !window.LocalNotifications) return;
+            import('/js/notification-actions.js')
+                .then(({ heldForPull }) => heldForPull() && import('/js/reminders.js').then(({ recomputeAndPush }) => recomputeAndPush(ctx)))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        };
+        // Records a drain brought from another device reschedule this phone's
+        // own notifications, device-only: no relay PUT (bd med-inf4.11; the
+        // gate lives in reminders.js).
+        // The return-to-front recompute below starts with the resume pull and
+        // usually builds from the mirror before that pull lands.
+        const recomputeOnArrival = (info) => {
+            if (!info?.arrived) return;
+            import('/js/reminders.js')
+                .then((m) => m.recomputeOnArrival(ctx, info))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        };
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
@@ -1086,12 +1109,15 @@ window.MedTrackerCloudReady = (async function boot() {
         let localNotifications = false;
         try { localNotifications = window.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub */ }
         if (localNotifications) {
+            const reschedule = () => import('/js/reminders.js')
+                .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
             document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState !== 'visible') return;
-                import('/js/reminders.js')
-                    .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
-                    .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+                if (document.visibilityState === 'visible') reschedule();
             });
+            // A Take / Snooze pressed on a notification while this page is
+            // live (bd med-inf4.5): the recompute replays it first.
+            window.LocalNotifications.onAction?.(reschedule);
         }
         // Safari evicts the push subscription of a PWA left unopened for a few
         // days, and nothing used to notice — reminders stopped forever, with no

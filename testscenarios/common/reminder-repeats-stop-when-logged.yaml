@@ -9,13 +9,15 @@ steps:
   - Let the slot's reminder fire, and leave it unanswered for one repeat interval
   - Open the app and take (or skip) every dose of the slot
   - Wait past the next repeat instant for that slot
+  - "Changed on another device, app open: with the app open on the phone, take the slot's doses (or turn medication repeats Off) on another device, let the phone sync, and wait past the next repeat instant"
 invariants:
   - While the dose is open, the phone re-sends the reminder (strict-time meds every 30 min, others every 60 min, until slot + 4 h)
   - After the take or skip, no repeat for that slot arrives on this phone
   - The slot's notification is removed from the shade once it is done
   - A slot with one dose still open keeps repeating and names only that dose
   - Telegram and Web Push on other devices never receive a repeat row
+  - A take or a repeats-Off made on another device stops this phone's repeats once a sync brings it in, without leaving or reopening the app
 covered_by:
-  android: manual  # partial: web/cloud/js/tests/reminders.local-notifications.test.js drives a take and a skip through /api/doses/act and asserts the next schedule call has no repeat rows and no open tag for the slot; the shell honouring the list (med-inf4.4) needs a device check
+  android: manual  # partial: web/cloud/js/tests/reminders.local-notifications.test.js drives a take and a skip through /api/doses/act and asserts the next schedule call has no repeat rows and no open tag for the slot, and (med-inf4.11) a pulled take or repeats-Off reschedules within the debounce; the shell honouring the list (med-inf4.4) needs a device check
   ios: manual  # partial: same page-side test as android; the iOS shell half is med-inf4.7
-source: [med-inf4.1]
+source: [med-inf4.1, med-inf4.11]

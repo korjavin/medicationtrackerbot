@@ -7,12 +7,13 @@
 // settings.*.test.js files keep running unshimmed.
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
+import { applyIncomingReplica, createInMemoryRecordsPort, installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { userContentCount } from '../../../domain/vault.js';
-import { installApiShim } from '../../../cloud/js/apishim.js';
+import { createApiRouter, installApiShim } from '../../../cloud/js/apishim.js';
 import { createSettingsDomain } from '../../../domain/settings.js';
 import { createAIClient } from '../../../cloud/js/aiclient.js';
+import { computeReminderEntries } from '../../../cloud/js/reminders.js';
 
 describe('cloud shim contract — settings flows (features/settings.js over web/domain/settings.js)', () => {
     let env;
@@ -853,5 +854,238 @@ describe('cloud shim contract — settings flows (features/settings.js over web/
             }
             expect((await env.records.list('integrations'))[0].openai.url).toBe('https://c.example/v1');
         });
+    });
+});
+
+// med-inf4.9 (kit RO1–RO3): the one-time BP / weight reminder offer after the
+// user's own Features switch off → on, and the time dialog on the Reminders
+// row. Real app.js / settings.js over the real shim and domain.
+describe('cloud shim contract — the measure reminder offer and time dialog (med-inf4.9)', () => {
+    let env;
+    const setup = (seedRecords) => {
+        env = loadCloudShimFrontendEnv({ seedRecords, timeZone: 'UTC' });
+        installApiCache(env.window);
+        env.window.rebuildCanonicalBottomNav = vi.fn();
+        return env;
+    };
+    afterEach(() => { env?.cleanup(); env = null; });
+
+    const dialog = () => env.document.querySelector('mt-modal.mt-confirm-modal');
+    const openDialog = () => vi.waitFor(() => { if (!dialog()) throw new Error('no dialog'); return dialog(); });
+    const pref = async (type) => (await env.records.list(type)).find((r) => r.recordId === type && !r.deleted);
+    // The user's own Features switch (app.js change handler).
+    const flip = async (kind, on) => {
+        const input = env.document.getElementById(`${kind}-feature-toggle`);
+        input.checked = on;
+        input.dispatchEvent(new env.window.Event('change'));
+        await vi.waitFor(() => expect(env.window.featureSettings[kind]).toBe(on));
+        await new Promise((r) => setTimeout(r, 0));
+    };
+    const step = (d, label, n) => { for (let i = 0; i < n; i++) d.querySelector(`.wg-stepper__btn[aria-label="${label}"]`).click(); };
+
+    it('BP off → on with no pref: the offer (20:00) → Remind me at 07:00 enables it, the horizon fires at 07:00, no second offer', async () => {
+        const { window, document, records } = setup();
+        await flip('bp', false);
+        expect(dialog()).toBeNull(); // off never offers
+        await flip('bp', true);
+        const d = await openDialog();
+        expect(d.querySelector('.wg-dialog__title').textContent).toBe('Remind you to measure blood pressure?');
+        expect(d.querySelector('.wg-stepper__val').textContent).toBe('20:00');
+        expect(d.querySelector('.mt-confirm-modal__message').textContent).toBe('Daily, unless you measured recently.');
+        expect(d.querySelector('.mt-confirm-modal__cancel').textContent).toBe('Not now');
+        // Kit RO1: the actions row sits under the body, not beside the title.
+        expect(d.lastElementChild.classList.contains('wg-dialog__acts')).toBe(true);
+        expect(await pref('bpreminderpref')).toBeUndefined(); // showing writes nothing
+
+        step(d, 'Earlier', 13);
+        expect(d.querySelector('.wg-stepper__val').textContent).toBe('07:00');
+        d.querySelector('.mt-confirm-modal__confirm').click();
+        await vi.waitFor(() => expect(document.getElementById('bp-reminders-toggle').checked).toBe(true));
+        const status = await window.apiCall('/api/bp/reminder/status', 'GET');
+        expect(status).toMatchObject({ enabled: true, preferred_reminder_hour: 7, pref_set: true });
+        expect((await pref('bpreminderpref')).pref_set).toBeUndefined(); // never stored
+        const bp = (await computeReminderEntries({}, { records, timeZone: 'UTC' })).filter((e) => e.kind === 'bp');
+        expect(bp.length).toBeGreaterThan(0);
+        for (const e of bp) expect(new Date(e.fireAtUnix * 1000).getUTCHours()).toBe(7);
+
+        await flip('bp', false);
+        await flip('bp', true);
+        expect(dialog()).toBeNull();
+    });
+
+    // med-inf4.16: a decline is a floor (CLAUDE.md rule 12) — exactly
+    // { enabled: false } at clientTs 0 via putIfAbsent, no hour/cadence/mutes.
+    const FLOOR = (type) => ({ recordId: type, deleted: false, clientTs: 0, enabled: false, recordType: type });
+
+    it('weight: Not now writes the floored enabled false (the answer), and the next off → on offers nothing', async () => {
+        const { document, records } = setup();
+        const putIfAbsent = vi.spyOn(records, 'putIfAbsent');
+        await flip('weight', false);
+        await flip('weight', true);
+        const d = await openDialog();
+        expect(d.querySelector('.wg-dialog__title').textContent).toBe('Remind you to weigh in?');
+        expect(d.querySelector('.wg-stepper__val').textContent).toBe('09:00');
+        expect(d.querySelector('.mt-confirm-modal__message').textContent).toBe('A week after your last weigh-in.');
+        d.querySelector('.mt-confirm-modal__cancel').click();
+        await vi.waitFor(async () => expect(await pref('weightreminderpref')).toEqual(FLOOR('weightreminderpref')));
+        expect(putIfAbsent).toHaveBeenCalledWith('weightreminderpref', expect.objectContaining({ clientTs: 0 }));
+        expect(document.getElementById('weight-reminders-toggle').checked).toBe(false);
+
+        await flip('weight', false);
+        await flip('weight', true);
+        expect(dialog()).toBeNull();
+    });
+
+    it('BP: a dismiss (Esc) writes the same floor; the status reads the defaults', async () => {
+        const { window, document } = setup();
+        await flip('bp', false);
+        await flip('bp', true);
+        const d = await openDialog();
+        d.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await vi.waitFor(async () => expect(await pref('bpreminderpref')).toEqual(FLOOR('bpreminderpref')));
+        expect(await window.apiCall('/api/bp/reminder/status', 'GET')).toMatchObject({ enabled: false, preferred_reminder_hour: 20, pref_set: true });
+        expect(document.getElementById('bp-reminders-toggle').checked).toBe(false);
+        await flip('bp', false);
+        await flip('bp', true);
+        expect(dialog()).toBeNull();
+    });
+
+    it('two devices: B (empty mirror) declines while A holds enabled 07:00 — both converge on A\'s reminder', async () => {
+        const aRec = { recordId: 'bpreminderpref', recordType: 'bpreminderpref', deleted: false, clientTs: Date.now(), enabled: true, preferred_reminder_hour: 7 };
+        const { window, records } = setup(); // device B
+        await flip('bp', false);
+        await flip('bp', true);
+        (await openDialog()).querySelector('.mt-confirm-modal__cancel').click();
+        await vi.waitFor(async () => expect(await pref('bpreminderpref')).toEqual(FLOOR('bpreminderpref')));
+        const bRec = await pref('bpreminderpref');
+
+        // Each device applies the other's record through sync's strict-> LWW.
+        expect(applyIncomingReplica(aRec, bRec)).toBe(aRec); // on A
+        const onB = applyIncomingReplica(bRec, aRec);
+        expect(onB).toBe(aRec);
+        await records.put('bpreminderpref', onB);
+        expect(await window.apiCall('/api/bp/reminder/status', 'GET')).toMatchObject({ enabled: true, preferred_reminder_hour: 7 });
+    });
+
+    it('a record that landed while the offer was open survives Not now unchanged', async () => {
+        const { records } = setup();
+        const putIfAbsent = vi.spyOn(records, 'putIfAbsent');
+        await flip('weight', false);
+        await flip('weight', true);
+        const d = await openDialog();
+        const other = { recordId: 'weightreminderpref', deleted: false, clientTs: Date.now(), enabled: true, preferred_reminder_hour: 7, cadence: 'daily' };
+        await records.put('weightreminderpref', other); // another device's pick arrives via sync
+        d.querySelector('.mt-confirm-modal__cancel').click();
+        await vi.waitFor(() => expect(putIfAbsent).toHaveBeenCalledWith('weightreminderpref', expect.anything()));
+        expect(await pref('weightreminderpref')).toEqual({ ...other, recordType: 'weightreminderpref' });
+    });
+
+    it('the decline route: ignores enabled and the hour, returns the stored status when it loses, schedules no recompute', async () => {
+        // Router seam with the recompute effect injected, as in cloud.shim-contract.reminders.test.js.
+        const scheduleReminderRecompute = vi.fn();
+        const records = createInMemoryRecordsPort({
+            bpreminderpref: [{ recordId: 'bpreminderpref', deleted: false, clientTs: 5, enabled: true, preferred_reminder_hour: 7 }],
+        });
+        const router = createApiRouter(null, { records, timeZone: 'UTC', effects: { scheduleReminderRecompute } });
+        const res = await router('/api/bp/reminder/toggle', 'POST', { enabled: false, declined: true, preferred_reminder_hour: 99 });
+        expect(res).toMatchObject({ enabled: true, preferred_reminder_hour: 7, pref_set: true });
+        expect((await records.list('bpreminderpref'))[0]).toMatchObject({ clientTs: 5, enabled: true });
+
+        const weight = await router('/api/weight/reminder/toggle', 'POST', { enabled: true, declined: true });
+        expect(weight).toMatchObject({ enabled: false, preferred_reminder_hour: 9, cadence: 'weekly', pref_set: true });
+        expect(scheduleReminderRecompute).not.toHaveBeenCalled();
+
+        // Remind me / the switch stay real writes at now() and recompute.
+        const before = Date.now();
+        await router('/api/weight/reminder/toggle', 'POST', { enabled: true, preferred_reminder_hour: 8 });
+        expect((await records.list('weightreminderpref'))[0]).toMatchObject({ enabled: true, preferred_reminder_hour: 8 });
+        expect((await records.list('weightreminderpref'))[0].clientTs).toBeGreaterThanOrEqual(before);
+        expect(scheduleReminderRecompute).toHaveBeenCalledTimes(1);
+    });
+
+    it('an existing pref record (either value) means no offer', async () => {
+        setup({
+            bpreminderpref: [{ recordId: 'bpreminderpref', clientTs: 1, deleted: false, enabled: false, preferred_reminder_hour: 20 }],
+            weightreminderpref: [{ recordId: 'weightreminderpref', clientTs: 1, deleted: false, enabled: true, preferred_reminder_hour: 9 }],
+        });
+        for (const kind of ['bp', 'weight']) {
+            await flip(kind, false);
+            await flip(kind, true);
+        }
+        expect(dialog()).toBeNull();
+    });
+
+    it('first run (toggleFeatureSetting called directly) never offers', async () => {
+        const { window } = setup();
+        await window.toggleFeatureSetting('bp', true);
+        await new Promise((r) => setTimeout(r, 0));
+        expect(dialog()).toBeNull();
+    });
+
+    it('a failed Remind me write rolls back: switch off, no record, the offer comes back on the next off → on', async () => {
+        allowConsoleNoise();
+        const { window, document } = setup();
+        await flip('bp', false);
+        await flip('bp', true);
+        const realApiCall = window.apiCall;
+        // apiCall's failure contract (core/api.js): it surfaces the error itself
+        // and resolves null.
+        window.apiCall = vi.fn(async (url, method, body) => (url === '/api/bp/reminder/toggle' ? null : realApiCall(url, method, body)));
+        (await openDialog()).querySelector('.mt-confirm-modal__confirm').click();
+        await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalledWith('/api/bp/reminder/toggle', 'POST', { enabled: true, preferred_reminder_hour: 20 }));
+        await new Promise((r) => setTimeout(r, 0));
+        expect(document.getElementById('bp-reminders-toggle').checked).toBe(false);
+        expect(await pref('bpreminderpref')).toBeUndefined();
+
+        window.apiCall = realApiCall;
+        await flip('bp', false);
+        await flip('bp', true);
+        (await openDialog()).querySelector('.mt-confirm-modal__confirm').click();
+        await vi.waitFor(async () => expect(await pref('bpreminderpref')).toMatchObject({ enabled: true, preferred_reminder_hour: 20 }));
+    });
+
+    it('RO3: tapping the Weight row body changes the hour of an enabled reminder; enabled and the mutes stay', async () => {
+        const snoozed = Date.now() + 60 * 60 * 1000;
+        const { window, document } = setup({
+            weightreminderpref: [{ recordId: 'weightreminderpref', clientTs: 1, deleted: false, enabled: true, preferred_reminder_hour: 9, snoozed_until: snoozed, dont_remind_until: null }],
+        });
+        document.getElementById('weight-reminders-toggle').checked = true;
+        const body = document.getElementById('weight-reminders-toggle').closest('mt-setting-toggle').querySelector('.wg-setting__body');
+        expect(body.getAttribute('role')).toBe('button');
+
+        body.click();
+        let d = await openDialog();
+        expect(d.querySelector('.wg-dialog__title').textContent).toBe('Weight reminder');
+        expect(d.querySelector('.mt-confirm-modal__cancel').textContent).toBe('Cancel');
+        expect(d.querySelector('.mt-confirm-modal__confirm').textContent).toBe('Save');
+        step(d, 'Later', 1);
+        d.querySelector('.mt-confirm-modal__cancel').click();
+        await new Promise((r) => setTimeout(r, 0));
+        expect((await pref('weightreminderpref')).preferred_reminder_hour).toBe(9); // Cancel writes nothing
+
+        body.click();
+        d = await openDialog();
+        step(d, 'Later', 1);
+        d.querySelector('.mt-confirm-modal__confirm').click();
+        await vi.waitFor(async () => expect((await pref('weightreminderpref')).preferred_reminder_hour).toBe(10));
+        expect(await window.apiCall('/api/weight/reminder/status', 'GET')).toMatchObject({
+            enabled: true, preferred_reminder_hour: 10, snoozed_until: snoozed, dont_remind_until: 0, // muteMs: none = 0
+        });
+        expect(document.getElementById('weight-reminders-toggle').checked).toBe(true);
+    });
+
+    it('RO3: Save while another device turned the reminder off keeps it off (hour-only write)', async () => {
+        const { window, document, records } = setup({
+            bpreminderpref: [{ recordId: 'bpreminderpref', clientTs: 1, deleted: false, enabled: true, preferred_reminder_hour: 20 }],
+        });
+        document.getElementById('bp-reminders-toggle').checked = true;
+        document.getElementById('bp-reminders-toggle').closest('mt-setting-toggle').querySelector('.wg-setting__body').click();
+        const d = await openDialog();
+        // The other device's off lands through sync while the dialog is open.
+        await records.put('bpreminderpref', { ...(await pref('bpreminderpref')), clientTs: Date.now(), enabled: false });
+        step(d, 'Earlier', 2);
+        d.querySelector('.mt-confirm-modal__confirm').click();
+        await vi.waitFor(async () => expect(await pref('bpreminderpref')).toMatchObject({ enabled: false, preferred_reminder_hour: 18 }));
+        expect(await window.apiCall('/api/bp/reminder/status', 'GET')).toMatchObject({ enabled: false, preferred_reminder_hour: 18 });
     });
 });

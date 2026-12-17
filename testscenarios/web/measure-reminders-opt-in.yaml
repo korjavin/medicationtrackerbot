@@ -1,5 +1,5 @@
 id: measure-reminders-opt-in
-title: BP and weight reminders stay off until you turn them on; a weigh-in cadence pick turns weight on
+title: BP and weight reminders stay off until you turn them on; a weigh-in cadence pick or the one-time offer turns them on
 platforms: [web]  # web-rendered on both shells; push delivery is the shells' own scenarios (parity:n/a)
 preconditions:
   - Account mode or local mode; the user never touched the BP or weight reminder switch
@@ -8,19 +8,30 @@ steps:
   - Turn the BP reminder on, then off; turn the weight reminder on
   - In the weekly review, pick a weigh-in cadence (Daily or Weekly), then open Settings → Notifications
   - In the weekly review, pick an intention, Pause, or a number of BP days
+  - On a fresh account, in Settings → Features switch Blood pressure off, then on; step the hour to 07:00 and tap Remind me
+  - Switch Weight off, then on; tap Not now. Switch both off and on again
+  - In Settings → Notifications tap the Blood pressure row (not its switch), step the hour, Save
+  - On device A turn the BP reminder on at 07:00; on device B, before it syncs (offline), switch Blood pressure off, then on and tap Not now; bring B online
 invariants:
   - With no choice made, both switches read off and no BP or weight reminder is scheduled
   - A switch flip shows at once and schedules (or stops) that reminder; a failed save puts the switch back
   - A weigh-in cadence pick, Daily or Weekly, turns the weight reminder on at that cadence and Settings shows it on without a reload, even offline
   - A pick over a weight reminder the user switched off turns it back on, and keeps an active snooze or "don't remind me today"
   - An intention, Pause or BP-days pick changes neither reminder
+  - The Features switch off → on offers the matching reminder once (BP from 20:00, weight from 09:00), only while that reminder was never set on any device; never at first run, a sync, an import or a boot
+  - The offer enables nothing until Remind me; Remind me schedules it at the picked hour; Not now (or dismissing the dialog) keeps it off and the offer never returns
+  - A failed Remind me puts the switch back and the offer comes back on the next switch on
+  - A Not now on a device that has not synced never switches off or re-times a reminder set on another device; after sync both devices show it on at 07:00
+  - The row's time dialog changes the hour only; the switch and an active snooze stay as they were
 covered_by:
   # partial: the switch and pick invariants are pinned by
-  # cloud.shim-contract.settings ("weigh-in cadence pick", "reminder switches"),
+  # cloud.shim-contract.settings ("weigh-in cadence pick", "reminder switches",
+  # "the measure reminder offer and time dialog", incl. the two-device decline floor),
   # cloud.shim-contract.weight ("a weigh-in cadence pick turns the weigh-in reminder on"),
-  # cloud.shim-contract.reminders (default off) and journey.render (BP-days tap sends no weigh_in).
+  # cloud.shim-contract.reminders (default off, preferred_reminder_hour validation)
+  # and journey.render (BP-days tap sends no weigh_in).
   # Missing: a real push arriving on a device after the opt-in. The weekly review is not
   # reachable in the UI since the Journey screen was hidden (med-8xw5), so its steps are
   # test-only until it returns.
   web: manual  # partial: tests above; a real push after opt-in is the device check
-source: [med-zzqb]
+source: [med-zzqb, med-inf4.9, med-inf4.16]

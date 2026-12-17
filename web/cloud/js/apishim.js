@@ -151,6 +151,56 @@ function workoutReminderStem(session) {
   return p ? `w:${session.group_id}:${p[1]}${p[2]}${p[3]}` : '';
 }
 
+// The relay's hourly re-fire chain for a dose slot (ReplaceSchedule keeps
+// it) after an app write: stopped once nothing in the slot is still due — a
+// snoozed dose is not due (bd med-4j49), its snooze-end reminder restarts
+// the chain naming every open dose of the slot. Otherwise (a take/skip/snooze
+// that left slot-mates due, bd med-lmd6) the pending re-fire keeps its time
+// but names only them, in text at the user's Telegram verbosity. One
+// occurrences read spans every acted slot, so a bulk write over N slots
+// reads the evidence once, not N times (breakage F3). Exported for the phone
+// notification's Take / Snooze replay (notification-actions.js, bd
+// med-inf4.5), which reconciles exactly as an in-app action does.
+// ensure (an undo, bd med-inf4.14): the take before it ended the chain, so
+// under a Telegram channel the relay restarts it when none is pending. Never
+// for webpush: the relay's re-fire row is a Telegram message. Never with med
+// reminders off (the medreminderpref the schedule honours), and, given the
+// medications port, only active meds count as due (the schedule's liveMeds):
+// an archived or deleted med's stored dose is history, not a nag.
+// openSlots (med-acmu, cloud reminders.js openMedSlots): a slot that still
+// holds an open dose as the horizon reads it (an early take of one dose in a
+// shared slot leaves its mate upcoming) gets no cancel: the schedule upload
+// names the rest. Absent or failing: cancel as before.
+export async function reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire, openSlots }, slotList, { ensure = false } = {}) {
+  const slots = [...new Set(slotList)].filter(Number.isFinite);
+  if (!slots.length) return;
+  const rows = await intake.occurrences({ fromMs: Math.min(...slots), toMs: Math.max(...slots) });
+  let pref = null;
+  let active = null;
+  let medsOn = null;
+  let open = null;
+  for (const slotMs of slots) {
+    let due = rows.filter((r) => r.state === 'due' && Date.parse(r.plannedAt) === slotMs);
+    if (medications && due.length) {
+      active = active || await medications.list().then((ms) => new Set(ms.map((m) => String(m.id)))).catch(() => null);
+      if (active) due = due.filter((r) => active.has(String(r.medId)));
+    }
+    if (!due.length) {
+      if (openSlots) open = open || await openSlots(slots).catch(() => new Set());
+      if (!open || !open.has(slotMs)) cancelMedRefire(slotMs);
+      continue;
+    }
+    if (ensure && medsOn === null) medsOn = await reminders.getStatus().then((s) => !!(s && s.enabled)).catch(() => false);
+    // Text only for a Telegram channel, as push.js gates tg_text: verbosity
+    // is also the lock-screen choice, and a webpush-only user's names must
+    // never reach the relay. No text → the relay's generic medRefireText.
+    pref = pref || await reminders.getDeliveryPref().catch(() => ({ delivery: 'webpush', verbosity: 'generic' }));
+    const telegram = pref.delivery === 'telegram' || pref.delivery === 'both';
+    const text = telegram ? doseRefireText(due.map((r) => r.name), pref.verbosity) : undefined;
+    rearmMedRefire(slotMs, due.map((r) => r.medId), { keepFireAt: true, text, ensure: ensure && telegram && medsOn && !!active });
+  }
+}
+
 const loggedOnce = new Set();
 function debugOnce(key, ...args) {
   if (loggedOnce.has(key)) return;
@@ -311,30 +361,10 @@ export function createApiRouter(ctx, {
   // reads through these bindings, so reassigning them in buildDomains() is what
   // makes the resolved zone reach the whole router without touching a single
   // domain module's signature (they all take timeZone as a captured string).
-  // The relay's hourly re-fire chain for a dose slot (ReplaceSchedule keeps
-  // it) after an app write: stopped once nothing in the slot is still due — a
-  // snoozed dose is not due (bd med-4j49), its snooze-end reminder restarts
-  // the chain naming every open dose of the slot. Otherwise (a take/skip/snooze
-  // that left slot-mates due, bd med-lmd6) the pending re-fire keeps its time
-  // but names only them, in text at the user's Telegram verbosity. One
-  // occurrences read spans every acted slot, so a bulk write over N slots
-  // reads the evidence once, not N times (breakage F3).
-  async function reconcileMedChains(slotList) {
-    const slots = [...new Set(slotList)].filter(Number.isFinite);
-    if (!slots.length) return;
-    const rows = await intake.occurrences({ fromMs: Math.min(...slots), toMs: Math.max(...slots) });
-    let pref = null;
-    for (const slotMs of slots) {
-      const due = rows.filter((r) => r.state === 'due' && Date.parse(r.plannedAt) === slotMs);
-      if (!due.length) { cancelMedRefire(slotMs); continue; }
-      // Text only for a Telegram channel, as push.js gates tg_text: verbosity
-      // is also the lock-screen choice, and a webpush-only user's names must
-      // never reach the relay. No text → the relay's generic medRefireText.
-      pref = pref || await reminders.getDeliveryPref().catch(() => ({ delivery: 'webpush', verbosity: 'generic' }));
-      const text = pref.delivery === 'telegram' || pref.delivery === 'both' ? doseRefireText(due.map((r) => r.name), pref.verbosity) : undefined;
-      rearmMedRefire(slotMs, due.map((r) => r.medId), { keepFireAt: true, text });
-    }
-  }
+  // reconcileMedChains below, over this router's domains (reassigned by
+  // buildDomains, so read at call time) and relay effects.
+  const openSlots = async (slotList) => reminderEffects.openMedSlots(ctx, slotList, { records, timeZone });
+  const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire, openSlots }, slotList, opts);
   let timeZone = deviceTimeZone;
   let bp; let weight; let notes; let settings; let vitals; let reminders;
   let medications; let intake; let tzplan; let foodDb; let food; let aiClient; let exerciseTag; let equipment; let trackers;
@@ -1089,9 +1119,10 @@ export function createApiRouter(ctx, {
       scheduleReminderRecompute(ctx, { records, timeZone }, args.action === 'snooze' ? 0 : undefined);
       // A dose confirmed in the app never taps Telegram: reconcile the relay
       // chain for each acted slot (reconcileMedChains). An undo re-opens a
-      // dose, so it re-widens a chain an earlier take narrowed (bd med-lmd6).
+      // dose, so it re-widens a chain an earlier take narrowed (bd med-lmd6),
+      // or restarts one the take ended (ensure, bd med-inf4.14).
       if (['take', 'skip', 'snooze', 'undo'].includes(args.action)) {
-        await reconcileMedChains(res.doses.map((d) => Date.parse(d.scheduled_at)));
+        await reconcileChains(res.doses.map((d) => Date.parse(d.scheduled_at)), { ensure: args.action === 'undo' });
       }
       return res;
     };
@@ -1153,7 +1184,7 @@ export function createApiRouter(ctx, {
         // re-fire to them instead (bd med-lmd6).
         if (path === '/api/medications/confirm-schedule' && body && body.scheduled_at) {
           const slotMs = Date.parse(body.scheduled_at);
-          if (Number.isFinite(slotMs)) await reconcileMedChains([slotMs]);
+          if (Number.isFinite(slotMs)) await reconcileChains([slotMs]);
           else cancelMedRefire(slotMs);
         }
         scheduleReminderRecompute(ctx, { records, timeZone });
@@ -1804,13 +1835,28 @@ export function createApiRouter(ctx, {
       return narrator.narrateWorkout(await workout.getStats());
     }
 
+    // Optional preferred_reminder_hour (med-inf4.9): a whole local hour 0-23,
+    // anything else is a 400 with nothing written; absent keeps the stored hour.
+    // An absent `enabled` likewise keeps the stored value (the hour-only write).
+    // `declined: true` (UI-only, med-inf4.16; not in the MCP schema) is the
+    // offer's Not now: a floored enabled-false that ignores enabled and the
+    // hour and schedules no recompute (it changes no schedule).
+    if ((path === '/api/bp/reminder/toggle' || path === '/api/weight/reminder/toggle') && method === 'POST') {
+      if ((body || {}).declined === true) {
+        return reminders.declineMeasureReminder(path === '/api/bp/reminder/toggle' ? 'bp' : 'weight');
+      }
+      const hour = (body || {}).preferred_reminder_hour;
+      if (hour !== undefined && !(Number.isInteger(hour) && hour >= 0 && hour <= 23)) {
+        throw apiError(400, 'preferred_reminder_hour must be an integer 0-23');
+      }
+    }
     if (path === '/api/bp/reminder/toggle' && method === 'POST') {
-      const status = await reminders.setBPEnabled(!!(body && body.enabled));
+      const status = await reminders.setBPEnabled((body || {}).enabled, (body || {}).preferred_reminder_hour);
       scheduleReminderRecompute(ctx, { records, timeZone });
       return status;
     }
     if (path === '/api/weight/reminder/toggle' && method === 'POST') {
-      const status = await reminders.setWeightEnabled(!!(body && body.enabled));
+      const status = await reminders.setWeightEnabled((body || {}).enabled, (body || {}).preferred_reminder_hour);
       scheduleReminderRecompute(ctx, { records, timeZone });
       return status;
     }

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -56,7 +57,7 @@ type pushStore interface {
 	UpsertPushSubscription(ctx context.Context, accountID, endpoint, p256dh, auth string, now time.Time) error
 	DeletePushSubscription(ctx context.Context, accountID, endpoint string) error
 	CredentialExists(ctx context.Context, accountID string, credentialID []byte) (bool, error)
-	ReplaceScheduleFenced(ctx context.Context, accountID string, entries []cloudstore.ScheduledPushInput, fence *cloudstore.ScheduleFence, ledgerV2 bool, now time.Time) error
+	ReplaceScheduleChains(ctx context.Context, accountID string, entries []cloudstore.ScheduledPushInput, fence *cloudstore.ScheduleFence, chains *cloudstore.ScheduleChains, ledgerV2 bool, now time.Time) (cloudstore.ChainsResult, error)
 	GetByEndpoint(ctx context.Context, accountID, endpoint string) (*cloudstore.PushSubscription, error)
 	Disable(ctx context.Context, endpoint string) error
 	AccountVAPIDKeysByID(ctx context.Context, accountID string) (cloudstore.AccountVAPIDKeys, error)
@@ -73,7 +74,13 @@ type PushAPI struct {
 	sender        PushSender
 	sessionSecret string
 	limiter       *rateLimiter
+	// tg deletes the live message of a chain a schedule PUT ended (med-93k0);
+	// nil when Telegram is off.
+	tg TelegramSender
 }
+
+// SetTelegram wires the reminder deleter the schedule PUT's chain step uses.
+func (a *PushAPI) SetTelegram(tg TelegramSender) { a.tg = tg }
 
 // NewPushAPI builds the push handlers. sender delivers the immediate
 // this-device test push (Task 1); it is the same PushSender the relay uses.
@@ -324,6 +331,63 @@ type putScheduleRequest struct {
 	// stored fence untouched).
 	BasedOnSeq *int64 `json:"based_on_seq"`
 	Generation *int64 `json:"generation"`
+	// Chains (med-93k0): the med slots with a dose still due, the state the
+	// relay sets the account's re-fire chains from. Absent (an older client)
+	// = no chain work; present, even empty = apply (fenced and up to date only,
+	// cloudstore.ReplaceScheduleChains).
+	Chains *[]scheduleChainWire `json:"chains"`
+}
+
+// scheduleChainWire is one due med slot: the same trust shape as a
+// rearm-refire body (opaque ids, client-composed text).
+type scheduleChainWire struct {
+	Callback string `json:"callback"`
+	MedIDs   string `json:"med_ids"`
+	Text     string `json:"text"`
+}
+
+// maxScheduleChains caps the chains list: at most a 6 h window of due slots,
+// far under this.
+const maxScheduleChains = 64
+
+// chainInsertNotBefore is the no-deploy-catch-up cutoff (med-93k0 R4 a2): a
+// chains PUT starts a new chain only for a slot at or after it, so the deploy
+// itself starts no reminders for doses already due. The first chains-sending
+// bundle is med-acmu's: 00:00 UTC of the day after its expected deploy
+// (2026-12-21); a later deploy moves it again before merge. Delete it (and
+// its test) in any PR once a day past it.
+var chainInsertNotBefore = time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+
+// chainDeleteMargin shortens the window for the deletes that act on "not
+// listed" (med-93k0 P2-1): a client clock ahead of the server's drops a slot
+// near the 6 h edge from its list while the relay's chain still runs.
+const chainDeleteMargin = 30 * time.Minute
+
+// parseScheduleChains validates a PUT's chains list (nil when absent).
+func parseScheduleChains(wire *[]scheduleChainWire) (*cloudstore.ScheduleChains, bool) {
+	if wire == nil {
+		return nil, true
+	}
+	if len(*wire) > maxScheduleChains {
+		return nil, false
+	}
+	out := &cloudstore.ScheduleChains{Window: maxMedRefireWindow, DeleteWindow: maxMedRefireWindow - chainDeleteMargin, InsertNotBefore: chainInsertNotBefore, Items: make([]cloudstore.ScheduleChain, 0, len(*wire))}
+	for _, c := range *wire {
+		rest, ok := strings.CutPrefix(c.Callback, tgclient.CallbackSlotPrefix)
+		if !ok || !tgclient.ValidCallbackStem(c.Callback) || !validTGMedIDs(c.MedIDs) || len(c.Text) > maxScheduleTGTextLen {
+			return nil, false
+		}
+		slotUnix, err := strconv.ParseInt(rest, 10, 64)
+		if err != nil || slotUnix <= 0 {
+			return nil, false
+		}
+		text := c.Text
+		if text == "" {
+			text = medRefireText
+		}
+		out.Items = append(out.Items, cloudstore.ScheduleChain{Callback: c.Callback, SlotUnix: slotUnix, MedIDs: c.MedIDs, Text: text})
+	}
+	return out, true
 }
 
 // PutSchedule replaces the caller's session account's pending push schedule:
@@ -414,7 +478,14 @@ func (a *PushAPI) PutSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if err := a.store.ReplaceScheduleFenced(r.Context(), session.AccountID, entries, fence, ledgerV2(r), time.Now().UTC()); err != nil {
+	chains, ok := parseScheduleChains(req.Chains)
+	if !ok {
+		http.Error(w, "schedule chain invalid", http.StatusBadRequest)
+		return
+	}
+
+	res, err := a.store.ReplaceScheduleChains(r.Context(), session.AccountID, entries, fence, chains, ledgerV2(r), time.Now().UTC())
+	if err != nil {
 		if errors.Is(err, cloudstore.ErrUpdateRequired) {
 			writeUpdateRequired(w, session.AccountID, "push/schedule")
 			return
@@ -426,6 +497,20 @@ func (a *PushAPI) PutSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 		slog.Error("push: replace schedule", "accountID", session.AccountID, "error", err)
 		http.Error(w, "server error", http.StatusInternalServerError)
+		return
+	}
+	// The ended chains' live messages go after the commit, best effort, as
+	// CancelRefire deletes them.
+	if a.tg != nil {
+		for _, id := range res.DeleteMessageIDs {
+			if err := a.tg.DeleteReminder(r.Context(), session.AccountID, id); err != nil {
+				slog.Warn("push: delete ended chain message", "accountID", session.AccountID, "error", err)
+			}
+		}
+	}
+	if res.Stale {
+		// Horizon replaced, chains not applied: the client pulls and PUTs again.
+		writeJSON(w, http.StatusOK, map[string]string{"chains": "stale"})
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

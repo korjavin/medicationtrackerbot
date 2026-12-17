@@ -359,6 +359,9 @@ function bindCloudReminderDelivery() {
         } catch (err) {
             applyWebpushStatus(status, err.message || 'Failed to update reminder delivery', 'error');
         }
+        // Whatever the relay push did: the choice is stored and the phone already
+        // repeats, so the switch must follow it (med-inf4.15).
+        paintReminderRepeat().catch(() => {});
         setChoicesDisabled(deliveryEl, false);
         setChoicesDisabled(verbosityEl, false);
         setTimeout(() => hideWebpushStatus(status), 3000);
@@ -366,6 +369,77 @@ function bindCloudReminderDelivery() {
 
     bindChoices(deliveryEl, save);
     bindChoices(verbosityEl, save);
+}
+
+// "Repeat until done" (kit RP1, bd med-inf4.3): one switch over the four kinds
+// of the repeat pref (/api/reminders/repeat, med-inf4.2). Shown only where this
+// phone repeats: a shell that lists notifications.actions, in local mode or with
+// Push only delivery. On writes 'default' for every kind, Off writes 'off'; it
+// reads Off only when every kind is 'off' (no record, or a mix, reads On).
+const REPEAT_KINDS = ['med', 'workout', 'bp', 'weight'];
+let _repeatSaveSeq = 0; // module-state: bumped when a switch save starts and ends, so a read that overlapped one is dropped
+let _reminderRepeatBound = false; // module-state: bind the switch once across repeated loadSettings() calls
+
+// supportsActions() answers from shell.ops, asynchronously; a shell that
+// never answers leaves the row hidden (the paint is never awaited).
+async function phoneRepeats() {
+    try {
+        return localNotificationsSupported() && (await window.LocalNotifications.supportsActions?.()) === true;
+    } catch (e) {
+        return false;
+    }
+}
+
+async function paintReminderRepeat() {
+    const input = document.getElementById('reminder-repeat-toggle');
+    const row = input?.closest('mt-setting-toggle');
+    if (!row || settingsRenderBlocked()) return;
+    const seq = _repeatSaveSeq;
+    let show = await phoneRepeats();
+    if (show && !document.documentElement.classList.contains('wg-local-vault')) {
+        const delivery = await apiCall('/api/settings/reminder-delivery', 'GET').catch(() => null);
+        show = delivery?.delivery === 'webpush';
+    }
+    const pref = show ? await apiCall('/api/reminders/repeat', 'GET').catch(() => null) : null;
+    if (settingsRenderBlocked()) return;
+    row.hidden = !pref;
+    // A save in flight, or one that began or ended since this read started, makes
+    // the read stale: the switch holds the user's choice, not the old stored one.
+    if (pref && !input.disabled && seq === _repeatSaveSeq) input.checked = !REPEAT_KINDS.every((k) => pref[k] === 'off');
+    if (_reminderRepeatBound) return;
+    _reminderRepeatBound = true;
+    input.addEventListener('change', () => saveReminderRepeat(input));
+}
+
+// Optimistic write (rule 9): a failed POST rolls the cache and the switch back.
+// The switch is disabled until the write settles, so two flips never race.
+async function saveReminderRepeat(input) {
+    const on = input.checked;
+    input.disabled = true;
+    _repeatSaveSeq++;
+    const body = Object.fromEntries(REPEAT_KINDS.map((k) => [k, on ? 'default' : 'off']));
+    const ds = window.DataStore;
+    let handle = null;
+    let saved = null;
+    try {
+        if (typeof ds?.applyOptimistic === 'function') {
+            handle = await ds.applyOptimistic('reminder_repeat', () => body, ['reminder_repeat']);
+        }
+        saved = await apiCall('/api/reminders/repeat', 'POST', body);
+    } catch (e) {
+        console.error('Failed to save reminder repeat:', e);
+    }
+    try {
+        if (saved) {
+            await handle?.commit(saved);
+        } else {
+            await handle?.rollback();
+            input.checked = !on;
+        }
+    } finally {
+        input.disabled = false;
+        _repeatSaveSeq++;
+    }
 }
 
 // A .wg-choices group standing in for a <select> (kit rule 7, bd med-ckm5.8):
@@ -1412,6 +1486,7 @@ async function loadSettings({ source } = {}) {
         paintSyncCard();
         paintSyncSection();
     }
+    paintReminderRepeat().catch(() => {});
     const applyBundle = async (rawBundle) => {
         if (settingsRenderBlocked()) return;
         const bundle = window.AuthBootstrap.normalizeSettingsBundle(rawBundle);
@@ -1993,7 +2068,7 @@ async function toggleFeatureSetting(feature, enabled) {
         // apiCall returns null on failure and has already surfaced the error.
         // Revert the DOM toggle to the last-known state so the UI doesn't lie.
         updateFeatureToggles();
-        return;
+        return false;
     }
     window.SettingsState.setFeature(feature, enabled);
     if (typeof window.rebuildCanonicalBottomNav === 'function') {
@@ -2005,6 +2080,7 @@ async function toggleFeatureSetting(feature, enabled) {
         console.warn(`Failed to invalidate settings cache after toggling ${feature}:`, e);
     }
     updateFeatureTabVisibility();
+    return true;
 }
 
 function updateFeatureTabVisibility() {

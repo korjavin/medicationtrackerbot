@@ -810,6 +810,230 @@ describe('Reminders & notifications page (kit S8, med-ckm5.8)', () => {
         }
     });
 
+    // Kit RP1 (bd med-inf4.3): one "Repeat until done" switch over the repeat pref.
+    describe('Repeat until done', () => {
+        const ALL = (v) => ({ med: v, workout: v, bp: v, weight: v });
+        // Mirrors web/cloud/js/apishim.js: GET /api/settings/reminder-delivery
+        // returns reminders.getDeliveryPref() ({ delivery, verbosity, lockscreen });
+        // GET /api/reminders/repeat returns all four kinds, POST patches the
+        // named kinds and answers the new pref.
+        function boot({ actions = true, local = false, delivery = 'webpush', stored = ALL('default'), postFails = false } = {}) {
+            const env = loadFrontendEnv();
+            const { window, document } = env;
+            window.__MEDTRACKER_CLOUD__ = true;
+            if (local) document.documentElement.classList.add('wg-local-vault');
+            // Mirrors web/static/js/native/local-notifications.js: isSupported()
+            // in an app shell, supportsActions() = foundation.has('notifications.actions'),
+            // a Promise off shell.ops (native/index.js has).
+            window.LocalNotifications = {
+                isSupported: () => true, supportsActions: async () => actions,
+                permission: async () => 'granted', copy: { os: 'Android', device: 'phone' },
+            };
+            const posts = [];
+            let pref = { ...stored };
+            window.apiCall = vi.fn(async (url, method, body) => {
+                if (url === '/api/settings/reminder-delivery') return { delivery, verbosity: 'generic', lockscreen: 'generic' };
+                if (url === '/api/reminders/repeat' && method === 'GET') return { ...pref };
+                if (url === '/api/reminders/repeat' && method === 'POST') {
+                    posts.push(body);
+                    if (postFails) return null; // apiCall's offline / 5xx answer
+                    pref = { ...pref, ...body };
+                    return { ...pref };
+                }
+                throw new Error('offline');
+            });
+            const row = () => document.getElementById('reminder-repeat-toggle').closest('mt-setting-toggle');
+            return { ...env, posts, row, input: () => document.getElementById('reminder-repeat-toggle') };
+        }
+
+        it('shows the stored value on a shell with notifications.actions and Push only', async () => {
+            allowConsoleNoise();
+            const { window, row, input, cleanup } = boot({ stored: { med: 'off', workout: 'default', bp: 'off', weight: 'off' } });
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                expect(row().querySelector('.wg-setting__title').textContent).toBe('Repeat until done');
+                expect(row().querySelector('.wg-setting__desc').textContent).toBe('Ask again until it is logged');
+                expect(input().checked).toBe(true); // a mix reads On
+            } finally { cleanup(); }
+        });
+
+        it('reads Off when every kind is off; switching On writes default for all four', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot({ stored: ALL('off') });
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                expect(input().checked).toBe(false);
+                input().click();
+                await vi.waitFor(() => expect(posts).toEqual([ALL('default')]));
+                expect(input().checked).toBe(true);
+            } finally { cleanup(); }
+        });
+
+        it('switching Off writes off for all four; a failed POST rolls the switch back', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot({ postFails: true });
+            try {
+                const optimistic = vi.spyOn(window.DataStore, 'applyOptimistic');
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                expect(input().checked).toBe(true);
+                input().click();
+                await vi.waitFor(() => expect(posts).toEqual([ALL('off')]));
+                await vi.waitFor(() => expect(input().checked).toBe(true));
+                expect(optimistic).toHaveBeenCalledWith('reminder_repeat', expect.any(Function), ['reminder_repeat']);
+            } finally { cleanup(); }
+        });
+
+        it('stays disabled while a write is in flight, so a second flip cannot race it', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot();
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                const answer = window.apiCall;
+                let release;
+                const held = new Promise((r) => { release = r; });
+                window.apiCall = vi.fn(async (url, method, body) => {
+                    if (method === 'POST') await held; // a slow POST
+                    return answer(url, method, body);
+                });
+                input().click();
+                expect(input().disabled).toBe(true);
+                input().click(); // ignored: a disabled checkbox fires no change
+                expect(input().checked).toBe(false);
+                release();
+                await vi.waitFor(() => expect(input().disabled).toBe(false));
+                expect(posts).toEqual([ALL('off')]);
+                expect(input().checked).toBe(false);
+            } finally { cleanup(); }
+        });
+
+        it('local mode shows it whatever the stored delivery pref says', async () => {
+            allowConsoleNoise();
+            const { window, row, cleanup } = boot({ local: true, delivery: 'telegram' });
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+            } finally { cleanup(); }
+        });
+
+        it.each([
+            ['an older shell without notifications.actions', { actions: false }],
+            ['Telegram only delivery', { delivery: 'telegram' }],
+            ['Push and Telegram delivery', { delivery: 'both' }],
+        ])('hidden on %s', async (_name, opts) => {
+            allowConsoleNoise();
+            const { window, row, cleanup } = boot(opts);
+            try {
+                await window.loadSettings();
+                await new Promise((r) => setTimeout(r, 20));
+                expect(row().hidden).toBe(true);
+                expect(window.apiCall).not.toHaveBeenCalledWith('/api/reminders/repeat', 'GET');
+            } finally { cleanup(); }
+        });
+
+        // Stand-in for web/cloud/js/reminders.js: setDeliveryPref stores the
+        // choice and returns it; recomputeAndPush schedules local repeats before
+        // pushSchedule can reject, so a rejection leaves the choice stored.
+        function stubDelivery(window, state, recomputeAndPush) {
+            const answer = window.apiCall;
+            window.apiCall = vi.fn(async (url, method, body) => (
+                url === '/api/settings/reminder-delivery'
+                    ? { delivery: state.delivery, verbosity: 'generic', lockscreen: 'generic' }
+                    : answer(url, method, body)));
+            stubCloudModules(window, {
+                push: { subscribe: vi.fn(), unsubscribe: vi.fn(), getSubscription: vi.fn().mockResolvedValue({}) },
+                reminders: {
+                    sendTestPush: vi.fn(),
+                    recomputeAndPush,
+                    remindersDomain: () => ({
+                        getDeliveryPref: async () => ({ delivery: state.delivery, verbosity: 'generic' }),
+                        setDeliveryPref: async (p) => { state.delivery = p.delivery; return p; },
+                    }),
+                },
+            });
+            window.MedTrackerCloud = { ctx: { accountId: 'acc-1' } };
+        }
+
+        it('shows the switch after a delivery change whose relay push fails', async () => {
+            allowConsoleNoise();
+            const { window, document, row, cleanup } = boot({ delivery: 'telegram' });
+            try {
+                const state = { delivery: 'telegram' };
+                stubDelivery(window, state, vi.fn(async () => { throw new Error('relay down'); }));
+                await window.loadSettings();
+                await new Promise((r) => setTimeout(r, 20));
+                expect(row().hidden).toBe(true);
+                document.querySelector('#cloud-reminder-delivery .wg-choice[data-value="webpush"]').click();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                expect(document.getElementById('cloud-reminder-delivery-status').textContent).toContain('relay down');
+            } finally { cleanup(); }
+        });
+
+        it('a repaint during an in-flight save keeps the switch at the chosen value', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot();
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                const answer = window.apiCall;
+                let release;
+                const held = new Promise((r) => { release = r; });
+                window.apiCall = vi.fn(async (url, method, body) => {
+                    if (method === 'POST') await held; // a slow POST
+                    return answer(url, method, body);
+                });
+                input().click(); // user chose Off
+                expect(input().disabled).toBe(true);
+                await window.loadSettings(); // a repaint reads the stored On
+                await new Promise((r) => setTimeout(r, 20));
+                expect(input().checked).toBe(false);
+                release();
+                await vi.waitFor(() => expect(input().disabled).toBe(false));
+                expect(posts).toEqual([ALL('off')]);
+                expect(input().checked).toBe(false);
+            } finally { cleanup(); }
+        });
+
+        it('a stale read that returns after the save committed does not overwrite the chosen value', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot();
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                const answer = window.apiCall;
+                let release;
+                const held = new Promise((r) => { release = r; });
+                let holdNext = true;
+                window.apiCall = vi.fn(async (url, method, body) => {
+                    const stale = answer(url, method, body); // read before the POST lands: still On
+                    if (holdNext && url === '/api/reminders/repeat' && method === 'GET') { holdNext = false; await held; }
+                    return stale;
+                });
+                await window.loadSettings(); // a repaint whose GET is held
+                input().click(); // user chose Off; the save commits while that GET waits
+                await vi.waitFor(() => expect(posts).toEqual([ALL('off')]));
+                await vi.waitFor(() => expect(input().disabled).toBe(false));
+                release();
+                await new Promise((r) => setTimeout(r, 20));
+                expect(input().checked).toBe(false);
+            } finally { cleanup(); }
+        });
+
+        it('hidden on the web (no LocalNotifications impl)', async () => {
+            allowConsoleNoise();
+            const { window, document, cleanup } = loadFrontendEnv();
+            try {
+                window.apiCall = vi.fn(async () => { throw new Error('offline'); });
+                await window.loadSettings();
+                await new Promise((r) => setTimeout(r, 0));
+                expect(document.getElementById('reminder-repeat-toggle').closest('mt-setting-toggle').hidden).toBe(true);
+            } finally { cleanup(); }
+        });
+    });
+
     it('"Remind me about" summarises the reminder times; Medications closes the page onto Meds', async () => {
         allowConsoleNoise();
         const { window, document, cleanup } = loadFrontendEnv();

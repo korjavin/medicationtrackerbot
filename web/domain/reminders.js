@@ -547,6 +547,35 @@ function openDoseRows({ meds, medById, intakes, scheds, transitions, tzPlan, tim
   }).filter((r) => ['upcoming', 'snoozed', 'due'].includes(r.state) && medById.has(String(r.medId)));
 }
 
+// How far back a due slot is listed for the relay's chains (med-acmu): its
+// re-fire window (internal/cloudserver/push.go maxMedRefireWindow).
+export const DUE_SLOT_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+// computeMedSlots: the open doses (openDoseRows, the horizon's own reading of
+// "which doses still want a reminder") of [fromMs, toMs] whose state is in
+// `states`, one item per slot { slotMs, medicationIds, names }, newest slot
+// first. Same gates as the horizon: callers pass horizonInputs, so med
+// reminders turned off reads as no slots; archived and deleted meds and
+// tombstoned slots never appear.
+export function computeMedSlots({
+  medications = [], intakes = [], scheds = [], transitions = [], tzPlan, timeZone, cutMs = null, now, fromMs, toMs, states,
+} = {}) {
+  const meds = liveMeds(medications);
+  const medById = medsById(meds);
+  const bySlot = new Map();
+  for (const r of openDoseRows({ meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs })) {
+    const slotMs = Date.parse(r.plannedAt);
+    if (!states.includes(r.state) || !(slotMs >= fromMs && slotMs <= toMs)) continue;
+    if (!bySlot.has(slotMs)) bySlot.set(slotMs, { slotMs, medicationIds: [], names: [] });
+    const slot = bySlot.get(slotMs);
+    if (slot.medicationIds.includes(r.medId)) continue;
+    const med = medById.get(String(r.medId));
+    slot.medicationIds.push(r.medId);
+    slot.names.push(med ? medDisplayName(med) : r.name);
+  }
+  return [...bySlot.values()].sort((a, b) => b.slotMs - a.slotMs);
+}
+
 function latestReadingMs(readings) {
   const last = [...readings].sort((a, b) => new Date(b.measured_at || b.measuredAt) - new Date(a.measured_at || a.measuredAt))[0];
   return last ? new Date(last.measured_at || last.measuredAt).getTime() : 0;
@@ -995,21 +1024,26 @@ export function createRemindersDomain({ records, now }) {
       preferred_reminder_hour: rec && rec.preferred_reminder_hour !== undefined ? rec.preferred_reminder_hour : 20,
       snoozed_until: muteMs(rec && rec.snoozed_until),
       dont_remind_until: muteMs(rec && rec.dont_remind_until),
+      // The user has answered (any value): the one-time offer (med-inf4.9)
+      // shows only while this is false. Read-only, never stored.
+      pref_set: !!rec,
     };
   }
 
   // Writing a pref always carries the mute instants forward — a toggle must not
   // silently clear an active snooze, and a snooze must not clear `enabled`.
   async function putBPPref(patch) {
-    const current = await getBPStatus();
+    const { pref_set, ...current } = await getBPStatus();
     await records.put(BP_REMINDERPREF_RECORD_TYPE, {
       recordId: BP_REMINDERPREF_RECORD_ID, clientTs: now(), deleted: false, ...current, ...patch,
     });
     return getBPStatus();
   }
 
+  // `enabled` / `preferred_reminder_hour` undefined keep the stored value.
   async function setBPEnabled(enabled, preferred_reminder_hour) {
-    const patch = { enabled: !!enabled };
+    const patch = {};
+    if (enabled !== undefined) patch.enabled = !!enabled;
     if (preferred_reminder_hour !== undefined) patch.preferred_reminder_hour = preferred_reminder_hour;
     return putBPPref(patch);
   }
@@ -1034,11 +1068,12 @@ export function createRemindersDomain({ records, now }) {
       cadence: rec && WEIGHT_CADENCES.includes(rec.cadence) ? rec.cadence : 'weekly',
       snoozed_until: muteMs(rec && rec.snoozed_until),
       dont_remind_until: muteMs(rec && rec.dont_remind_until),
+      pref_set: !!rec, // see getBPStatus
     };
   }
 
   async function putWeightPref(patch) {
-    const current = await getWeightStatus();
+    const { pref_set, ...current } = await getWeightStatus();
     await records.put(WEIGHT_REMINDERPREF_RECORD_TYPE, {
       recordId: WEIGHT_REMINDERPREF_RECORD_ID, clientTs: now(), deleted: false, ...current, ...patch,
     });
@@ -1055,9 +1090,23 @@ export function createRemindersDomain({ records, now }) {
   }
 
   async function setWeightEnabled(enabled, preferred_reminder_hour) {
-    const patch = { enabled: !!enabled };
+    const patch = {};
+    if (enabled !== undefined) patch.enabled = !!enabled;
     if (preferred_reminder_hour !== undefined) patch.preferred_reminder_hour = preferred_reminder_hour;
     return putWeightPref(patch);
+  }
+
+  // The reminder offer's Not now / dismiss (med-inf4.16): not a choice but the
+  // default state plus "asked", so a FLOOR (CLAUDE.md rule 12): putIfAbsent at
+  // clientTs 0 holding only enabled false. No hour, cadence or mutes: the
+  // getters default them, and two devices declining write the same bytes. Any
+  // real write on any device wins, and a stale mirror cannot switch off a
+  // reminder another device set. A lost race changes nothing.
+  async function declineMeasureReminder(kind) {
+    const [type, getStatus] = kind === 'bp'
+      ? [BP_REMINDERPREF_RECORD_TYPE, getBPStatus] : [WEIGHT_REMINDERPREF_RECORD_TYPE, getWeightStatus];
+    await records.putIfAbsent(type, { recordId: type, deleted: false, clientTs: 0, enabled: false });
+    return getStatus();
   }
 
   async function snoozeWeightReminder(durationMs = SNOOZE_MS) {
@@ -1226,9 +1275,30 @@ export function createRemindersDomain({ records, now }) {
     return computeReminderRepeats({ ...(await horizonInputs(input)), now: now(), repeatPref });
   }
 
+  // The med slots still due, [now - DUE_SLOT_WINDOW_MS, now], newest first:
+  // the schedule upload's chains (med-acmu). A snoozed dose is not due (its
+  // snooze-end entry is in the horizon); a future slot is not listed.
+  async function buildDueSlots(input) {
+    const t = now();
+    return computeMedSlots({ ...(await horizonInputs(input)), now: t, fromMs: t - DUE_SLOT_WINDOW_MS, toMs: t, states: ['due'] });
+  }
+
+  // The slots of slotList that still hold an open dose, upcoming or due (a
+  // snoozed one restarts its chain at its snooze end): an in-app action
+  // sends no cancel-refire for them (med-acmu, from med-dmd9's review).
+  async function buildOpenSlots(input, slotList) {
+    const slots = slotList.filter(Number.isFinite);
+    if (!slots.length) return new Set();
+    const open = computeMedSlots({
+      ...(await horizonInputs(input)), now: now(), fromMs: Math.min(...slots), toMs: Math.max(...slots), states: ['upcoming', 'due'],
+    });
+    return new Set(open.map((s) => s.slotMs).filter((ms) => slots.includes(ms)));
+  }
+
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
-    snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder,
+    snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder,
     getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
+    buildDueSlots, buildOpenSlots,
   };
 }

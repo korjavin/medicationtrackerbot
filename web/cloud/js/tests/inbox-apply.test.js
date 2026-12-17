@@ -3,7 +3,7 @@
 // properties that matter — a re-drain converging instead of double-decrementing
 // inventory, and a 09:00 tap recording 09:00 — are properties of that domain's
 // behavior, not of this module's bookkeeping.
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIntakeDomain, dosesAtInstant } from '../../../domain/medintake.js';
 import { boundary } from '../../../domain/lineage.js';
 import { applyIntakeSlotAction, OUT_OF_DATE_TEXT, applyWorkoutSessionAction, applyMeasureReminderAction, applyTGCommand, applyTGPhoto, applyTGText, createInboxApplier, createInboxRouter, makeTGPrefsPort, makeTGHistoryPort, INTAKE_SLOT_ACTION, TG_COMMAND, TG_PHOTO, TG_TEXT, VITALS_IMPORT, WORKOUT_SESSION_ACTION, MEASURE_REMINDER_ACTION } from '../inbox-apply.js';
@@ -20,6 +20,7 @@ import { createVitalsDomain } from '../../../domain/vitals.js';
 import { vaultToRecords } from '../../../domain/vault.js';
 import { withMaterializationStopped, MaterializationPausedError } from '../materialize-gate.js';
 import { commandToken, parseCommand } from '../../../domain/tgcommand.js';
+import { drainNotificationActions, heldForPull } from '../notification-actions.js';
 
 const SLOT_UNIX = 1767225600; // 2026-01-01T00:00:00Z
 const SLOT_ISO = new Date(SLOT_UNIX * 1000).toISOString();
@@ -384,7 +385,62 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
             // snoozed_until lands ~10min after the TAP (domain adds the remaining
             // minutes to its own now), never 10min after the drain.
             expect(Date.parse(i.snoozed_until)).toBe((TAP_UNIX + 600) * 1000);
+            // med-inf4.13: the snooze branch is stamped at the tap too; clientTs is the write's.
+            expect(Date.parse(i.snoozed_at)).toBe(TAP_UNIX * 1000);
+            expect(i.clientTs).toBe(now());
         }
+    });
+
+    // med-inf4.13: tapped Snooze at T, snoozed in the app on another device at
+    // T+15 for an hour, replayed at T+20 — the newer in-app snooze stands.
+    it('a replayed snooze never replaces a newer snooze', async () => {
+        const s = seed();
+        const newer = { snoozed_at: new Date((TAP_UNIX + 15 * 60) * 1000).toISOString(), snoozed_until: new Date((TAP_UNIX + 75 * 60) * 1000).toISOString() };
+        s.intake = s.intake.map((i) => (i.scheduled_at === SLOT_ISO ? { ...i, ...newer } : i));
+        const records = fakeRecords(s);
+        const now = () => (TAP_UNIX + 20 * 60) * 1000;
+        await applyIntakeSlotAction(snoozeEvent, { intake: domainFor(records, now), records, now });
+
+        const atSlot = (await records.list('intake')).filter((i) => i.scheduled_at === SLOT_ISO);
+        expect(atSlot).toHaveLength(2);
+        for (const i of atSlot) expect(i).toMatchObject(newer);
+    });
+
+    describe('domain snooze(id, minutes, atMs) (med-inf4.13)', () => {
+        const id = `intake-med-a-${SLOT_UNIX}`;
+        const nowMs = (TAP_UNIX + 20 * 60) * 1000;
+        const rowOf = async (records) => (await records.list('intake')).find((i) => i.recordId === id);
+
+        it('a row snoozed after the press: writes nothing, returns the standing snooze', async () => {
+            const s = seed();
+            const until = new Date((TAP_UNIX + 75 * 60) * 1000).toISOString();
+            s.intake[0] = { ...s.intake[0], snoozed_at: new Date((TAP_UNIX + 15 * 60) * 1000).toISOString(), snoozed_until: until, clientTs: 5 };
+            const records = fakeRecords(s);
+            const put = vi.spyOn(records, 'put');
+            const res = await domainFor(records, () => nowMs).snooze(id, 10, TAP_UNIX * 1000);
+            expect(put).not.toHaveBeenCalled();
+            expect(res).toEqual({ status: 'snoozed', snoozed_until: until });
+            expect((await rowOf(records)).clientTs).toBe(5);
+        });
+
+        it('no earlier snooze: snoozed_at is the press, clamped to now', async () => {
+            const records = fakeRecords(seed());
+            await domainFor(records, () => nowMs).snooze(id, 10, TAP_UNIX * 1000);
+            expect(Date.parse((await rowOf(records)).snoozed_at)).toBe(TAP_UNIX * 1000);
+            const ahead = fakeRecords(seed());
+            await domainFor(ahead, () => nowMs).snooze(id, 10, nowMs + 60_000); // a press clock ahead
+            expect(Date.parse((await rowOf(ahead)).snoozed_at)).toBe(nowMs);
+        });
+
+        it('an in-app snooze (no atMs) stamps now and is never skipped, as before', async () => {
+            const s = seed();
+            s.intake[0] = { ...s.intake[0], snoozed_at: new Date(nowMs + 60_000).toISOString(), snoozed_until: new Date(nowMs + 120_000).toISOString() };
+            const records = fakeRecords(s);
+            await domainFor(records, () => nowMs).snooze(id, 10);
+            const row = await rowOf(records);
+            expect(Date.parse(row.snoozed_at)).toBe(nowMs);
+            expect(Date.parse(row.snoozed_until)).toBe(nowMs + 10 * 60_000);
+        });
     });
 
     it('ignores a snooze whose window already elapsed while the app was closed', async () => {
@@ -417,7 +473,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
 
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: raced, records, now }),
-        ).resolves.toBeUndefined();
+        ).resolves.toEqual({ taken: [], wrote: 0 }); // the other drainer's write, not this one's
         expect(raced.confirm).toHaveBeenCalledTimes(2);
     });
 
@@ -541,7 +597,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
                 { ...confirmEvent, message_id: 9 },
                 { intake: domainFor(records, now), records, now, editReply },
             ),
-        ).resolves.toBeUndefined();
+        ).resolves.toHaveProperty('taken');
         warn.mockRestore();
         // The confirm still landed.
         const atSlot = (await records.list('intake')).filter((i) => i.scheduled_at === SLOT_ISO);
@@ -553,7 +609,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
         const now = () => DRAIN_MS;
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: domainFor(records, now), records, now }),
-        ).resolves.toBeUndefined();
+        ).resolves.toEqual({ taken: [], wrote: 0 });
     });
 
     // --- bd med-eas.67 / med-kbpf: confirm the reminder's NAMED meds by identity ---
@@ -2864,5 +2920,285 @@ describe('inbox-apply.js — taps on lineage-cancelled slots', () => {
 
         await intake.confirm(stepId, a * 1000);
         expect((await records.list('intake'))[0]).toMatchObject({ recordId: stepId, status: 'TAKEN' });
+    });
+});
+
+// bd med-inf4.5 — a Take / Snooze 30 min pressed on a phone notification is
+// queued by the shell and replayed by the unlocked page through the same
+// applyIntakeSlotAction a Telegram tap uses.
+describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the page', () => {
+    const MIN = 60;
+    const press = (over = {}) => ({ id: 'p1', action: 'take', slotUnix: SLOT_UNIX, medIds: ['med-a', 'med-b'], atUnix: TAP_UNIX, ...over });
+    // Mirrors the shell impl's actions() / ackActions(ids)
+    // (web/static/js/native/local-notifications.js:77-78, bridge contract v1 in
+    // bd med-inf4): the queue for the open vault; an ack removes those ids.
+    // keepOnAck: an ack the shell lost, so the next drain sees the press again.
+    const shell = (queue, { keepOnAck = false } = {}) => {
+        let q = [...queue];
+        return {
+            actions: vi.fn(async () => q.map((a) => ({ ...a }))),
+            ackActions: vi.fn(async (ids) => { if (!keepOnAck) q = q.filter((a) => !ids.includes(a.id)); }),
+        };
+    };
+    const intakeOf = async (records, id) => (await records.listRaw('intake')).find((i) => i.recordId === id);
+    const hhmm = (unix) => { const d = new Date(unix * 1000); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    let toast;
+    let tlAct;
+    beforeEach(() => {
+        // Mirror the page globals the receipt uses: safeToast(msg, type, opts)
+        // (core/utils.js → SyncManager.showToast, web/static/js/sync.js:234)
+        // and the timeline's write meds.js _tlAct(action, batches) (:774).
+        toast = vi.fn();
+        tlAct = vi.fn(async () => []);
+        globalThis.safeToast = toast;
+        globalThis._tlAct = tlAct;
+    });
+    afterEach(() => {
+        delete globalThis.safeToast;
+        delete globalThis._tlAct;
+        delete globalThis.queueMedsReminderOutOfDate;
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    it('a take for A and B drained 3 h later lands at the press time, once, with one receipt and an Undo', async () => {
+        const records = fakeRecords(seed());
+        const now = () => (TAP_UNIX + 3 * 3600) * 1000;
+        const local = shell([press()], { keepOnAck: true });
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now });
+
+        for (const med of ['med-a', 'med-b']) {
+            const row = await intakeOf(records, `intake-${med}-${SLOT_UNIX}`);
+            expect(row.status).toBe('TAKEN');
+            expect(Date.parse(row.taken_at)).toBe(TAP_UNIX * 1000);
+        }
+        const meds = await records.list('medication');
+        expect(meds.map((m) => m.inventory_count)).toEqual([29, 19]);
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast).toHaveBeenCalledTimes(1);
+        const [title, type, opts] = toast.mock.calls[0];
+        expect([title, type, opts.detail]).toEqual(['2 doses taken', 'success', `From the notification · ${hhmm(TAP_UNIX)}`]);
+        opts.action.onClick();
+        expect(tlAct).toHaveBeenCalledWith('undo', [{ occIds: [`intake-med-a-${SLOT_UNIX}`, `intake-med-b-${SLOT_UNIX}`] }]);
+
+        // The ack was lost: the next drain replays it and changes nothing.
+        const before = JSON.stringify(records.dump());
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now });
+        expect(JSON.stringify(records.dump())).toBe(before);
+        expect(toast).toHaveBeenCalledTimes(1);
+        expect(local.ackActions).toHaveBeenCalledTimes(2);
+    });
+
+    it('one dose names it; a med archived since gets nothing and the out-of-date landing; acked', async () => {
+        const s = seed();
+        s.medication[1] = { ...s.medication[1], archived: true };
+        s.intake = s.intake.filter((i) => i.medication_id !== 'med-b');
+        const records = fakeRecords(s);
+        const queue = vi.fn();
+        globalThis.queueMedsReminderOutOfDate = queue;
+        const local = shell([press()]);
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(await intakeOf(records, `intake-med-b-${SLOT_UNIX}`)).toBeUndefined();
+        expect(queue).toHaveBeenCalledWith({ medId: 'med-b', scheduled: SLOT_ISO, count: 1 });
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast.mock.calls[0][0]).toBe('Lisinopril taken');
+    });
+
+    it('a dose skipped in the app after the press stays skipped, with no receipt for it', async () => {
+        const records = fakeRecords(seed());
+        const id = `intake-med-a-${SLOT_UNIX}`;
+        await domainFor(records, () => (TAP_UNIX + 5 * MIN) * 1000).act({ occIds: [id], action: 'skip' });
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press({ medIds: ['med-a'] })]), records, relay: false, now: () => DRAIN_MS });
+
+        expect((await intakeOf(records, id)).status).toBe('SKIPPED');
+        expect(toast).not.toHaveBeenCalled();
+    });
+
+    it('a press stamped 2 h ahead is taken at the drain\'s now, and a later in-app undo is not stale', async () => {
+        const records = fakeRecords(seed());
+        const nowMs = DRAIN_MS;
+        const id = `intake-med-a-${SLOT_UNIX}`;
+        await drainNotificationActions({ accountId: 'a' }, {
+            local: shell([press({ medIds: ['med-a'], atUnix: nowMs / 1000 + 2 * 3600 })]), records, relay: false, now: () => nowMs,
+        });
+        expect(Date.parse((await intakeOf(records, id)).taken_at)).toBe(nowMs);
+
+        await domainFor(records, () => nowMs + MIN * 1000).act({ occIds: [id], action: 'undo' });
+        expect((await intakeOf(records, id)).status).toBe('UNTAKEN');
+    });
+
+    it('Snooze 30 min from the press: drained after 15 min it ends at press + 30; drained after 40 min it writes nothing', async () => {
+        const at = SLOT_UNIX;
+        const id = `intake-med-a-${SLOT_UNIX}`;
+        const early = fakeRecords(seed());
+        const local = shell([press({ action: 'snooze', medIds: ['med-a'], atUnix: at })]);
+        await drainNotificationActions({ accountId: 'a' }, { local, records: early, relay: false, now: () => (at + 15 * MIN) * 1000 });
+        expect(Date.parse((await intakeOf(early, id)).snoozed_until)).toBe((at + 30 * MIN) * 1000);
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+
+        const late = fakeRecords(seed());
+        const lateShell = shell([press({ action: 'snooze', medIds: ['med-a'], atUnix: at })]);
+        await drainNotificationActions({ accountId: 'a' }, { local: lateShell, records: late, relay: false, now: () => (at + 40 * MIN) * 1000 });
+        expect((await intakeOf(late, id)).snoozed_until).toBeNull();
+        expect(lateShell.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast).not.toHaveBeenCalled();
+    });
+
+    // The relay chain is reconciled like an in-app action (apishim
+    // reconcileMedChains), never rearm-refire without keep_fire_at.
+    it('webpush with a linked bot: one med still due retargets keep_fire_at; nothing due cancels once', async () => {
+        const records = fakeRecords({ ...seed(), reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery: 'webpush', verbosity: 'detailed' }] });
+        // Mirrors the relay's 204 to reminders.js postRefire (:500), which only checks res.ok.
+        const fetch = vi.fn(async () => ({ ok: true, status: 204 }));
+        vi.stubGlobal('fetch', fetch);
+        const calls = () => fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)]);
+
+        const fresh = async () => true; // the pull reached the tail
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press({ medIds: ['med-a'] })]), records, relay: true, now: () => DRAIN_MS, fresh });
+        expect(calls()).toEqual([['/api/telegram/rearm-refire', { callback: `s:${SLOT_UNIX}`, med_ids: 'med-b', keep_fire_at: true }]]);
+
+        fetch.mockClear();
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press({ id: 'p2', medIds: ['med-b'] })]), records, relay: true, now: () => DRAIN_MS, fresh });
+        expect(calls()).toEqual([['/api/telegram/cancel-refire', { callback: `s:${SLOT_UNIX}` }]]);
+    });
+
+    // An account writes only on a current mirror: fresh is sync.js
+    // requestFreshDrain (true once a pull that started after the call reached
+    // the tail). Here the pull brings another device's rename of med-a. fetch
+    // mirrors the relay's 204 to reminders.js postRefire, as above.
+    it('account: a queued Take writes nothing until the pull lands, then applies on the pulled state', async () => {
+        const records = fakeRecords(seed());
+        vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 204 })));
+        let land;
+        const pulled = new Promise((r) => { land = r; });
+        const local = shell([press({ medIds: ['med-a'] })]);
+        const before = JSON.stringify(records.dump());
+        const drain = drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: () => pulled });
+        await new Promise((r) => setTimeout(r, 0));
+        expect(JSON.stringify(records.dump())).toBe(before);
+        expect(local.ackActions).not.toHaveBeenCalled();
+
+        const [stale] = await records.list('medication');
+        await records.put('medication', { ...stale, name: 'Lisinopril XR', clientTs: 5 });
+        land(true);
+        expect(await drain).toBe(1); // one press applied: reminders.js PUTs even on a device-only run (bd med-inf4.11)
+        const med = (await records.list('medication')).find((m) => m.recordId === 'med-a');
+        expect([med.name, med.inventory_count]).toEqual(['Lisinopril XR', 29]);
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+    });
+
+    it('account offline (no fresh pull): the press stays queued, unacked, nothing written; the next drain applies it', async () => {
+        const records = fakeRecords(seed());
+        const fetch = vi.fn(async () => ({ ok: true, status: 204 }));
+        vi.stubGlobal('fetch', fetch);
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const local = shell([press({ medIds: ['med-a'] })]);
+        const before = JSON.stringify(records.dump());
+        expect(await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => false })).toBe(0);
+        expect(JSON.stringify(records.dump())).toBe(before);
+        expect(local.ackActions).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(toast).not.toHaveBeenCalled();
+        expect(heldForPull()).toBe(true); // cloud-boot replays after the next tail pull
+
+        expect(await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => true })).toBe(1);
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast).toHaveBeenCalledTimes(1);
+        expect(heldForPull()).toBe(false);
+    });
+
+    it('malformed presses are acked and dropped, nothing written, no value echoed', async () => {
+        const records = fakeRecords(seed());
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const many = Array.from({ length: 51 }, (_, i) => `m${i}`);
+        const local = shell([
+            press({ id: 'bad1', action: 'nap' }),
+            press({ id: 'bad2', medIds: 'med-a' }),
+            press({ id: 'bad3', medIds: many }),
+            press({ id: 'bad4', slotUnix: -1 }),
+            press({ id: 'bad.id/5' }),
+            'not-an-object',
+            press({ id: 7 }),
+            press({ id: undefined }),
+        ]);
+        const before = JSON.stringify(records.dump());
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+
+        expect(JSON.stringify(records.dump())).toBe(before);
+        // Any string or numeric id goes back as the shell sent it; no id, no handle.
+        expect(local.ackActions).toHaveBeenCalledWith(['bad1', 'bad2', 'bad3', 'bad4', 'bad.id/5', 7]);
+        const logged = JSON.stringify(warn.mock.calls);
+        for (const v of ['nap', 'med-a', 'm50', 'bad.id/5', 'not-an-object']) expect(logged).not.toContain(v);
+        expect(toast).not.toHaveBeenCalled();
+    });
+
+    it('A taken, B throws: A\'s receipt now, the press stays queued; the retry takes B and shows only B', async () => {
+        const records = fakeRecords(seed());
+        const put = records.put;
+        let fail = true;
+        records.put = async (type, record) => {
+            if (type === 'intake' && record.recordId === `intake-med-b-${SLOT_UNIX}` && fail) { fail = false; throw new Error('store busy'); }
+            return put(type, record);
+        };
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const local = shell([press()]);
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+        expect(local.ackActions).not.toHaveBeenCalled();
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(toast).toHaveBeenCalledTimes(1);
+        expect(toast.mock.calls[0][0]).toBe('Lisinopril taken');
+        toast.mock.calls[0][2].action.onClick();
+        expect(tlAct).toHaveBeenLastCalledWith('undo', [{ occIds: [`intake-med-a-${SLOT_UNIX}`] }]);
+
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast).toHaveBeenCalledTimes(2);
+        expect(toast.mock.calls[1][0]).toBe('Metformin taken');
+        toast.mock.calls[1][2].action.onClick();
+        expect(tlAct).toHaveBeenLastCalledWith('undo', [{ occIds: [`intake-med-b-${SLOT_UNIX}`] }]);
+    });
+
+    it('a lost ack and a reload: the press is drained again by a fresh page, writes nothing, shows no receipt', async () => {
+        const records = fakeRecords(seed());
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press()], { keepOnAck: true }), records, relay: false, now: () => DRAIN_MS });
+        expect(toast).toHaveBeenCalledTimes(1);
+        const before = JSON.stringify(records.dump());
+        // A reload: a new capability object, nothing kept from the last page.
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press()]), records, relay: false, now: () => DRAIN_MS + 3600 * 1000 });
+        expect(JSON.stringify(records.dump())).toBe(before);
+        expect(toast).toHaveBeenCalledTimes(1);
+    });
+
+    it('an applier throw leaves the press queued; the next drain applies and acks it', async () => {
+        const records = fakeRecords(seed());
+        const listRaw = records.listRaw;
+        let fail = true;
+        records.listRaw = async (type) => {
+            if (type === 'intake' && fail) { fail = false; throw new Error('store busy'); }
+            return listRaw(type);
+        };
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const local = shell([press()]);
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+        expect(local.ackActions).not.toHaveBeenCalled();
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('PENDING');
+
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+    });
+
+    it('presses at different minutes drained together: "N doses taken", "From notifications", one Undo', async () => {
+        const records = fakeRecords(seed());
+        await drainNotificationActions({ accountId: 'a' }, {
+            local: shell([press({ medIds: ['med-a'] }), press({ id: 'p2', medIds: ['med-b'], atUnix: TAP_UNIX + 7 * MIN })]), records, relay: false, now: () => DRAIN_MS,
+        });
+        expect(toast).toHaveBeenCalledTimes(1);
+        expect(toast.mock.calls[0][0]).toBe('2 doses taken');
+        expect(toast.mock.calls[0][2].detail).toBe('From notifications');
     });
 });

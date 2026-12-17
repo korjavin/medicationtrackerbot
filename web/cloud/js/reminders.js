@@ -17,7 +17,7 @@ import {
 import { createSettingsDomain } from '../../domain/settings.js';
 import { createGamificationDomain } from '../../domain/gamification.js';
 import { withDerivedStock } from '../../domain/stock.js';
-import { recordsPort, requestFreshDrain, LEDGER_GENERATION } from './sync.js';
+import { recordsPort, localRecordsPort, requestFreshDrain, LEDGER_GENERATION } from './sync.js';
 import { pushSchedule, sendTestPush } from './push.js';
 import { KIND_SECTION, reminderDeeplink } from './reminder-deeplink.js';
 
@@ -133,7 +133,30 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
   return {
     entries,
     repeats: async () => remindersDomain.buildRepeats(input, await remindersDomain.getRepeatPref()),
+    // The med slots still due (med-acmu), only for a fenced relay PUT.
+    dueSlots: () => remindersDomain.buildDueSlots(input),
   };
+}
+
+// The slots of slotList that still hold an open dose as the horizon reads it
+// (domain buildOpenSlots): reconcileMedChains sends no cancel-refire for them
+// (med-acmu). Same records and zone precedence as computeReminders.
+export async function openMedSlots(ctx, slotList, { records: recordsOverride, timeZone: tzOverride } = {}) {
+  const records = recordsOverride || recordsPort(ctx);
+  const now = () => Date.now();
+  const settingsDomain = createSettingsDomain({ records, now, timeZone: tzOverride || defaultTimeZone() });
+  const [general, medications, intakes, tzplans] = await Promise.all([
+    settingsDomain.getGeneral(),
+    records.list(MEDICATION_RECORD_TYPE),
+    records.listRaw(INTAKE_RECORD_TYPE), // RAW, as computeReminders reads it
+    records.list(TZPLAN_RECORD_TYPE),
+  ]);
+  return createRemindersDomain({ records, now }).buildOpenSlots({
+    medications: medications.filter((m) => !m.deleted),
+    intakes,
+    timeZone: general.timezone,
+    tzPlan: tzplans.find((r) => r.recordId === TZPLAN_RECORD_ID && !r.deleted) || null,
+  }, slotList);
 }
 
 // Read inside each failure-isolated helper below, never in the shared
@@ -224,14 +247,24 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
 // stored) means the same: pull, rebuild, PUT once (fenced, pending or not). The device's own scheduler
 // (app shells) is per device and unfenced. A records port without
 // horizonBasis (local mode, test fakes) sends the legacy unfenced body.
+//
+// opts.deviceOnly (bd med-inf4.11, a pull's arrivals): this device's own
+// schedule only, no relay PUT — the writing device PUTs its horizon, and every
+// accepted PUT drops the relay's unsent due rows. Unlike relay: false it keeps
+// the delivery pref. A run that replayed a notification press is this
+// device's write, so it PUTs as usual.
 export async function recomputeAndPush(ctx, opts = {}) {
+  const wrote = await drainQueuedActions(ctx, opts);
+  // A press that wrote is this device's write: the run goes full, and so does
+  // its deferred rebuild (rebuildAfterPull passes these opts on).
+  if (wrote && opts.deviceOnly) opts = { ...opts, deviceOnly: false };
   const domain = remindersDomain(ctx, opts);
   if (opts.relay !== false) await floorExistingAccountPref(ctx, opts, domain);
   const records = opts.records || recordsPort(ctx);
   const basis = opts.relay !== false && typeof records.horizonBasis === 'function'
     ? await records.horizonBasis()
     : null;
-  const [{ entries, repeats }, pref] = await Promise.all([
+  const [{ entries, repeats, dueSlots }, pref] = await Promise.all([
     computeReminders(ctx, opts),
     domain.getDeliveryPref(),
   ]);
@@ -243,6 +276,10 @@ export async function recomputeAndPush(ctx, opts = {}) {
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
   const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats);
+  if (opts.deviceOnly) {
+    await local;
+    return;
+  }
   // After the one drain, writes that still cannot flush (quota, wedged, 426,
   // stranded import) no longer block the PUT (Archie 5808): it goes fenced
   // with the cursor captured above, which never claims more than was pulled,
@@ -257,11 +294,42 @@ export async function recomputeAndPush(ctx, opts = {}) {
     return;
   }
   const fence = basis ? { based_on_seq: basis.seq, generation: LEDGER_GENERATION } : null;
-  const res = await pushSchedule(ctx, entries, pref, fence);
+  // The due med slots ride every fenced PUT (med-acmu): the relay sets its
+  // re-fire chains from them, repairing a lost or reordered cancel/rearm post.
+  const res = await pushSchedule(ctx, entries, pref, fence, fence ? await dueSlots() : null);
+  // A 409, or 200 {"chains":"stale"} (horizon stored, chains not applied):
+  // one pull and one rebuild, never a loop (rebuildAfterPull's afterPull).
   if (res && res.stale) {
     rebuildAfterPull(ctx, opts)?.catch((e) => console.error('[reminders] rebuild after pull failed', e));
   }
   await local; // never rejects, bounded by LOCAL_SCHEDULE_TIMEOUT_MS
+}
+
+// A phone notification's Take / Snooze presses (bd med-inf4.5), replayed into
+// the vault before the schedule is built from it — only from a shell that
+// lists notifications.actions; any other never has actions() called. Never
+// throws: a failed drain leaves the presses queued and the schedule goes on.
+// Resolves to the number of dose writes the presses made (0 when none ran).
+// Local mode replays into an external-origin local port; an account into its
+// sync port (never the caller's, which may be the UI router's: that write is
+// not the user's tap here, and the tab must repaint — med-inf4.13).
+async function drainQueuedActions(ctx, opts) {
+  try {
+    const local = globalThis.LocalNotifications;
+    if (local?.isSupported?.() !== true || typeof local.supportsActions !== 'function' || typeof local.actions !== 'function') return 0;
+    if ((await withTimeout(Promise.resolve(local.supportsActions()), GATE_TIMEOUT_MS)) !== true) return 0;
+    const { drainNotificationActions } = await import('./notification-actions.js');
+    const relay = opts.relay !== false;
+    // A bridge call that never answers must not wedge the schedule.
+    const bounded = {
+      actions: () => withTimeout(Promise.resolve(local.actions()), LOCAL_SCHEDULE_TIMEOUT_MS),
+      ackActions: (ids) => withTimeout(Promise.resolve(local.ackActions(ids)), LOCAL_SCHEDULE_TIMEOUT_MS),
+    };
+    return (await drainNotificationActions(ctx, { local: bounded, relay, records: relay ? undefined : localRecordsPort() })) || 0;
+  } catch (e) {
+    console.error('[reminders] notification action drain failed', e);
+    return 0;
+  }
 }
 
 // One pull (which also flushes the pending queue) and one rebuild. The rebuild
@@ -351,6 +419,13 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
     };
     const tag = device && (e.tag || e.callback || (e.kind === 'workout' && adhocTag(e)));
     if (tag) item.tag = tag;
+    // Take / Snooze 30 min on a dose reminder (bd med-inf4.5): the slot and
+    // its meds ride the row, so the shell's queued press names them.
+    if (device && e.kind === 'medication' && Number.isInteger(e.slotUnix) && Array.isArray(e.medicationIds) && e.medicationIds.length) {
+      item.slotUnix = e.slotUnix;
+      item.medIds = e.medicationIds.map(String);
+      item.actions = ['take', 'snooze'];
+    }
     return item;
   };
   const future = (list) => list.filter((e) => e.fireAtUnix > nowUnix).sort((a, b) => a.fireAtUnix - b.fireAtUnix);
@@ -452,6 +527,22 @@ export function scheduleReminderRecompute(ctx, opts = {}, debounceMs = DEBOUNCE_
   timers.set(key, timer);
 }
 
+// A drain that brought records (bd med-inf4.11, cloud-boot onSettled's
+// { arrived }): a pref changed or a dose taken on another device reaches this
+// device's own schedule now, not at the next return to the front. Any record
+// type, through the debounce. App shells only, and device-only: the relay
+// horizon is the writing device's to PUT (opts.deviceOnly above). A pending
+// recompute is never reset or replaced: it reads the arrived records when it
+// runs, so a stream of arrivals neither delays a take's recompute nor turns a
+// UI write's full one into device-only. A later write replaces this one.
+export function recomputeOnArrival(ctx, info, opts = {}) {
+  if (!info?.arrived) return;
+  let supported = false;
+  try { supported = globalThis.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
+  if (!supported || timers.has((ctx && ctx.accountId) || ctx)) return;
+  scheduleReminderRecompute(ctx, { ...opts, deviceOnly: true });
+}
+
 // postRefire is the one request shape both re-fire controls make: a med slot
 // stem, session-authed, 204 on success.
 //
@@ -485,6 +576,10 @@ function postRefire(path, callback, extra, fetchImpl) {
   // The try guards a fetch that throws SYNCHRONOUSLY (an environment with no
   // global fetch at all) — this is fire-and-forget and must never escape into
   // the caller, which is in the middle of an already-durable vault write.
+  // Known limit (bd med-inf4.14, shared with every refire post): posts are
+  // unordered, so a take's cancel that reaches the relay after its undo's
+  // rearm (ensure) deletes the chain the undo restored. A fix needs relay-side
+  // per-slot ordering.
   try {
     post().catch(() => post()).catch(warn);
   } catch (e) {
@@ -529,9 +624,13 @@ export function cancelReminderRefire(stem, { fetchImpl } = {}) {
 // text (bd med-lmd6) is the client-composed body at the user's Telegram
 // verbosity (domain doseRefireText); omitted, the relay uses its generic
 // "Medication reminder", as does a relay that predates the field.
-export function rearmMedRefire(slotMs, medIds = [], { fetchImpl, keepFireAt = false, text } = {}) {
+// ensure (bd med-inf4.14, an undo of a taken dose, with keepFireAt): when the
+// take already ended the chain, the relay starts one ~1h out instead of
+// no-oping; a relay that predates it ignores the field and no-ops as before.
+export function rearmMedRefire(slotMs, medIds = [], { fetchImpl, keepFireAt = false, ensure = false, text } = {}) {
   const extra = { med_ids: (medIds || []).join(',') };
   if (keepFireAt) extra.keep_fire_at = true;
+  if (ensure) extra.ensure = true;
   if (text) extra.text = text;
   postRefire('rearm-refire', medStem(slotMs), extra, fetchImpl);
 }

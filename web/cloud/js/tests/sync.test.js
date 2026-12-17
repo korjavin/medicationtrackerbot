@@ -1221,12 +1221,39 @@ describe('reconnect auto-drain (med-deq.2)', () => {
 
   // bd med-ejgf: cloud-boot re-asks first run from onSettled; a boot 401
   // recovered by Re-authenticate must reach it with no further wake.
+  // It reports tail too, so notification presses held by the expiry replay
+  // (bd med-inf4.5, cloud-boot retryHeldPresses).
   it('a reauthenticate drain runs the onSettled hook too', async () => {
-    let settled = 0;
-    teardown = startReconnectAutoDrain(ctx, { onSettled: () => { settled++; } });
+    const settled = [];
+    teardown = startReconnectAutoDrain(ctx, { onSettled: (info) => { settled.push(info); } });
     await reauthenticate(ctx);
-    expect(settled).toBe(1);
+    expect(settled).toEqual([{ resumed: false, arrived: false, tail: true }]);
     expect(await hasCaughtUp()).toBe(true);
+  });
+
+  // bd med-inf4.11: a peer change the re-auth pull applies reports arrived,
+  // so cloud-boot reschedules the phone's notifications from it.
+  it('a reauthenticate drain that applies a peer change reports arrived', async () => {
+    const pref = { recordId: 'reminderrepeatpref', clientTs: 5000, deleted: false, med: 'off' };
+    const { nonce, ct } = await encryptRecord({
+      kData: ctx.kData, accountId, recordType: 'reminderrepeatpref', recordId: 'reminderrepeatpref', seq: 1,
+      plaintext: new TextEncoder().encode(JSON.stringify(pref)),
+    });
+    const op = { seq: 1, record_type_tag: 'reminderrepeatpref:reminderrepeatpref', nonce: toBase64(nonce), ct: toBase64(new Uint8Array(ct)) };
+    // The ops GET as the server answers it (internal/cloudserver sync ops page): one peer op, last page.
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).startsWith('/api/sync/ops') && (!init || init.method !== 'POST')) {
+        countOpsGet();
+        return new Response(JSON.stringify({ ops: opsGets === 1 ? [op] : [], next: false }), { status: 200 });
+      }
+      if (String(url) === '/api/sync/snapshot') return new Response('{}', { status: 200 });
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    const settled = [];
+    teardown = startReconnectAutoDrain(ctx, { onSettled: (info) => { settled.push(info); } });
+    await reauthenticate(ctx);
+    expect(settled).toEqual([{ resumed: false, arrived: true, tail: true }]);
+    expect((await listRecords('reminderrepeatpref'))[0].med).toBe('off');
   });
 
   it('a visibility regain while online triggers the same drain', async () => {
@@ -1303,7 +1330,7 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     await fireDebounce();
     await vi.waitFor(() => expect(settled).toHaveLength(3));
-    expect(settled[2]).toEqual({ resumed: true, arrived: false, failed: null });
+    expect(settled[2]).toEqual({ resumed: true, arrived: false, failed: null, tail: true });
   });
 
   // Two returns overlapping (return, Home, return while the first pull runs):
@@ -1331,9 +1358,10 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     await fireDebounce(); // the second return queues its own rerun
     release();
     await vi.waitFor(() => expect(settled).toHaveLength(2));
-    expect(settled[0]).toEqual({ resumed: true, arrived: false, failed: null });
+    expect(settled[0]).toEqual({ resumed: true, arrived: false, failed: null, tail: true });
     expect(settled[1].resumed).toBe(true);
     expect(settled[1].failed).toMatch(/^\w+$/);
+    expect(settled[1].tail).toBe(false); // the rejected pull never reached the tail
     expect(JSON.stringify(settled)).not.toMatch(/weight|kg|json/i);
   });
 
@@ -1579,6 +1607,23 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     expect(opsGets).toBe(2); // the pull the refresh asked for ran before it resolved
     await idle();
     expect(opsGets).toBe(2); // and no extra one after
+  });
+
+  // The notification-press drain's gate (bd med-inf4.5): write only after a
+  // pull that reached the tail.
+  it('requestFreshDrain resolves true when its pull reached the tail, false offline', async () => {
+    let online = true;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (!online) throw new TypeError('offline');
+      if (String(url).startsWith('/api/sync/ops') && (!init || init.method !== 'POST')) {
+        return new Response(JSON.stringify({ ops: [], next: false }), { status: 200 });
+      }
+      if (String(url) === '/api/sync/snapshot') return new Response('{}', { status: 200 });
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    expect(await requestFreshDrain(ctx)).toBe(true);
+    online = false;
+    expect(await requestFreshDrain(ctx)).toBe(false);
   });
 
   it('a post-teardown online event no longer drains', async () => {
@@ -3115,6 +3160,55 @@ describe('derived writes are put-if-absent, not floor-then-hope (med-qhpu)', () 
     }
 
     expect(await getRaw(SLOT)).toMatchObject({ status: 'in_progress', started_at: started.started_at, clientTs: 9000 });
+  });
+
+  // bd med-ynmd — putIfAbsent's absence check and its put must share one
+  // readwrite transaction too. Another tab's real write is queued on its own
+  // connection the moment this tab opens its write transaction on 'records':
+  // after the check when check and put are two transactions, so the floor
+  // overwrote it; before the check when they are one, so the check sees it.
+  it('putIfAbsent racing another tab\'s real write keeps the real row and queues nothing', async () => {
+    await seed([]);
+    await recordsPort(ctx).list('workoutsession'); // bootstrap done before the race
+    const real = { recordId: SLOT, recordType: 'workoutsession', clientTs: 9000, deleted: false, id: 42, status: 'completed' };
+
+    const tabB = await openDb();
+    let otherTab = null;
+    // Real IDBDatabase.transaction (fake-indexeddb implements the W3C
+    // IndexedDB API: readwrite transactions with overlapping scope run in
+    // creation order), only observed to inject tabB's put first.
+    const realTx = IDBDatabase.prototype.transaction;
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode) {
+      if (this !== tabB && mode === 'readwrite' && [].concat(names).includes('records') && !otherTab) {
+        const tx = realTx.call(tabB, 'records', 'readwrite');
+        tx.objectStore('records').put(real);
+        otherTab = new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+      }
+      return realTx.call(this, names, mode);
+    });
+    let stored;
+    try {
+      stored = await recordsPort(ctx).putIfAbsent('workoutsession', derived());
+      await otherTab;
+    } finally {
+      spy.mockRestore();
+      tabB.close();
+    }
+
+    expect(otherTab).not.toBeNull();
+    expect(await getRaw(SLOT)).toMatchObject({ status: 'completed', clientTs: 9000, id: 42 });
+    expect(stored).toMatchObject({ status: 'completed', clientTs: 9000, id: 42 });
+    const db = await openDb();
+    try {
+      const pending = await new Promise((resolve, reject) => {
+        const req = db.transaction('pending', 'readonly').objectStore('pending').get(SLOT);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => reject(req.error);
+      });
+      expect(pending).toBeNull();
+    } finally {
+      db.close();
+    }
   });
 
   // bd med-w0fe — putIfAbsent is not the only reader that must see a tombstone:

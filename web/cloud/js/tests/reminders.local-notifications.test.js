@@ -5,11 +5,31 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
-import { recomputeAndPush, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
+import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
+import { recomputeAndPush, recomputeOnArrival, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
 vi.mock('../push.js', () => ({ pushSchedule: vi.fn(async () => {}), sendTestPush: vi.fn() }));
+// The rebuild's drain (sync.js requestFreshDrain: one drain through the single
+// slot, onSettled fired in its finally, resolves true when it reached the
+// tail) is network; the 409 test below scripts what each drain brought.
+// recordsPort: the account's sync port (sync.js recordsPort, IndexedDB-backed);
+// a ctx carrying testPort gets that in-memory port instead, so an account
+// press replay (which writes through recordsPort(ctx)) runs here.
+// localRecordsPort(origin): local mode's port (sync.js localRecordsPort, the
+// same IndexedDB store whatever the origin; only the origin decides whether a
+// write repaints); a test that sets localStore.port gets that in-memory store.
+const localStore = vi.hoisted(() => ({ port: null }));
+vi.mock('../sync.js', async (importOriginal) => {
+  const real = await importOriginal();
+  return {
+    ...real,
+    requestFreshDrain: vi.fn(async () => true),
+    recordsPort: (c) => (c && c.testPort) || real.recordsPort(c),
+    localRecordsPort: vi.fn((origin) => localStore.port || real.localRecordsPort(origin)),
+  };
+});
 
 const NOW_UNIX = 1767225600; // 2026-01-01T00:00:00Z
 const NOW_MS = NOW_UNIX * 1000;
@@ -808,6 +828,296 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(slotTagged(items)).toEqual([]);
     expect(openTags).toContain(`s:${SLOT_0800}`);
     expect(items.filter((i) => i.tag === 'w:adhoc:adhoc-7').length).toBeGreaterThan(1);
+  });
+});
+
+// bd med-inf4.5 — Take / Snooze on dose rows, and the queued presses replayed
+// at the top of every recompute.
+describe('notification actions: rows and the replay before the schedule (med-inf4.5)', () => {
+  const ctx = { accountId: 'acct-actions' };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(REPEAT_NOW);
+    pushSchedule.mockReset();
+    pushSchedule.mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete globalThis.LocalNotifications;
+    localStore.port = null;
+    vi.restoreAllMocks();
+  });
+  // shellFake plus the queue ops of the same shell impl
+  // (web/static/js/native/local-notifications.js:77-78): actions() is the
+  // open vault's queue, ackActions(ids) removes those.
+  const withQueue = (actions, queue = []) => {
+    let q = [...queue];
+    return {
+      ...shellFake(actions),
+      actions: vi.fn(async () => q),
+      ackActions: vi.fn(async (ids) => { q = q.filter((a) => !ids.includes(a.id)); }),
+    };
+  };
+
+  it('gate off: actions() is never called and no row carries actions', async () => {
+    const shell = withQueue(false, [{ id: 'p1', action: 'take', slotUnix: SLOT_0800, medIds: ['1'], atUnix: SLOT_0800 }]);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records: fakeRecords(repeatVault()), timeZone: 'UTC' });
+    expect(shell.actions).not.toHaveBeenCalled();
+    expect(shell.schedule.mock.calls[0][0].some((i) => 'actions' in i || 'medIds' in i)).toBe(false);
+  });
+
+  it('gate on: every dose row (first and repeat) carries slotUnix, string medIds and Take / Snooze; no other kind does', async () => {
+    const shell = withQueue(true);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records: fakeRecords(repeatVault()), timeZone: 'UTC' });
+    const items = shell.schedule.mock.calls[0][0];
+    const doses = items.filter((i) => i.tag && i.tag.startsWith('s:'));
+    expect(doses.length).toBeGreaterThan(1);
+    for (const i of doses) {
+      expect(i.actions).toEqual(['take', 'snooze']);
+      expect(i.slotUnix).toBe(Number(i.tag.slice(2)));
+      expect(i.medIds.every((m) => typeof m === 'string')).toBe(true);
+    }
+    expect(slotTagged(items)[0].medIds).toEqual(['1', '2']);
+    expect(items.filter((i) => !(i.tag && i.tag.startsWith('s:'))).some((i) => 'actions' in i)).toBe(false);
+    expect(shell.actions).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Take queued on the phone is replayed first: the schedule after it has no repeats or open tag for the slot', async () => {
+    const vault = repeatVault();
+    vault.settings = [{ ...vault.settings[0], timezone: 'UTC' }];
+    const records = createInMemoryRecordsPort(vault);
+    localStore.port = records;
+    // The caller's port is the UI router's (apishim portFactory(ORIGIN_UI),
+    // forwarded by LOCAL_EFFECTS.scheduleReminderRecompute): same store, but a
+    // write through it never repaints. The replay must not use it (med-inf4.13).
+    const uiPort = { ...records, put: vi.fn(records.put) };
+    localRecordsPort.mockClear();
+    const shell = withQueue(true, [{ id: 'p1', action: 'take', slotUnix: SLOT_0800, medIds: ['1', '2'], atUnix: SLOT_0800 + 5 * 60 }]);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records: uiPort, timeZone: 'UTC', relay: false });
+
+    expect(uiPort.put.mock.calls.filter(([type]) => type === 'intake')).toEqual([]);
+    expect(localRecordsPort).toHaveBeenCalled();
+    expect(localRecordsPort.mock.calls.some(([origin]) => origin === ORIGIN_UI)).toBe(false);
+    expect(shell.ackActions).toHaveBeenCalledWith(['p1']);
+    const [items, openTags] = shell.schedule.mock.calls[0];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).not.toContain(`s:${SLOT_0800}`);
+    const taken = (await records.list('intake')).filter((i) => i.scheduled_at === new Date(SLOT_0800 * 1000).toISOString());
+    expect(taken.map((i) => [i.status, Date.parse(i.taken_at)])).toEqual([['TAKEN', (SLOT_0800 + 300) * 1000], ['TAKEN', (SLOT_0800 + 300) * 1000]]);
+  });
+});
+
+// bd med-inf4.11 — records a drain brought from another device (cloud-boot
+// onSettled's { arrived }) reschedule the phone within the debounce. A record
+// put straight into the port is a pulled one: no apishim write, so no
+// recompute of its own.
+describe('a pull that brought records reschedules the device (med-inf4.11)', () => {
+  const ctx = { accountId: 'acct-arrival' };
+  const opts = (records) => ({ records, timeZone: 'UTC' });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(REPEAT_NOW);
+    pushSchedule.mockReset();
+    pushSchedule.mockResolvedValue(undefined);
+    requestFreshDrain.mockReset();
+    requestFreshDrain.mockResolvedValue(true);
+  });
+  afterEach(() => {
+    cancelReminderRecompute(ctx);
+    vi.useRealTimers();
+    delete globalThis.LocalNotifications;
+    vi.restoreAllMocks();
+  });
+  const scheduledOnce = async (records, shell) => {
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, opts(records));
+    expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
+  };
+
+  it('repeats turned off on the tablet: the next schedule has no med repeat rows', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    await scheduledOnce(records, shell);
+    await records.put('reminderrepeatpref', { recordId: 'reminderrepeatpref', deleted: false, med: 'off', clientTs: REPEAT_NOW });
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
+    expect(slotTagged(shell.schedule.mock.calls[1][0])).toEqual([]);
+  });
+
+  it('the due dose taken on the tablet: no repeat rows and no open tag for its slot', async () => {
+    const tablet = createInMemoryRecordsPort(repeatVault());
+    const tabletCtx = { accountId: 'acct-arrival-tablet' };
+    // effects: the relay chain calls are network-only (reminders.js postRefire).
+    const router = createApiRouter(tabletCtx, {
+      records: tablet, timeZone: 'UTC', effects: { cancelMedRefire: vi.fn(), cancelReminderRefire: vi.fn(), rearmMedRefire: vi.fn() },
+    });
+    await router('/api/doses/act', 'POST', { occ_ids: [`intake-1-${SLOT_0800}`, `intake-2-${SLOT_0800}`], action: 'take' });
+    cancelReminderRecompute(tabletCtx); // the tablet's own schedule is not under test
+
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    await scheduledOnce(records, shell);
+    for (const r of await tablet.listRaw('intake')) await records.put('intake', r);
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
+    const [items, openTags] = shell.schedule.mock.calls[1];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).not.toContain(`s:${SLOT_0800}`);
+  });
+
+  it('a drain with nothing arrived schedules nothing; on the web an arrival recomputes nothing', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    await scheduledOnce(records, shell);
+    const puts = pushSchedule.mock.calls.length;
+    recomputeOnArrival(ctx, { arrived: false, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(shell.schedule).toHaveBeenCalledTimes(1);
+
+    globalThis.LocalNotifications = { isSupported: () => false };
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    delete globalThis.LocalNotifications;
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(pushSchedule.mock.calls.length).toBe(puts);
+  });
+
+  // The writing device PUTs its horizon; every accepted PUT drops the relay's
+  // unsent due rows (internal/cloudstore/push.go ReplaceScheduleFenced), so an
+  // arrival must never PUT — and so never reaches rebuildAfterPull's drain.
+  it('an arrival sends no PUT /api/push/schedule', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    await scheduledOnce(records, shell);
+    pushSchedule.mockClear();
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
+    expect(pushSchedule).not.toHaveBeenCalled();
+    expect(requestFreshDrain).not.toHaveBeenCalled();
+  });
+
+  // The loop: full recompute → 409 → rebuildAfterPull → requestFreshDrain →
+  // onSettled → recomputeOnArrival. Even with every drain bringing records and
+  // the relay answering stale every time, it ends: the arrival's run is
+  // device-only, so it neither PUTs nor drains.
+  it('a 409-stale rebuild ends after a bounded number of recomputes', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    globalThis.LocalNotifications = shell;
+    pushSchedule.mockResolvedValue({ stale: true });
+    requestFreshDrain.mockImplementation(async () => {
+      recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records)); // cloud-boot onSettled, in the drain's finally
+      return true;
+    });
+    await recomputeAndPush(ctx, opts(records));
+    await vi.advanceTimersByTimeAsync(10000);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(3));
+    await vi.advanceTimersByTimeAsync(10000);
+    // The first run, its afterPull rebuild, the arrival's device-only run.
+    expect(shell.schedule).toHaveBeenCalledTimes(3);
+    expect(pushSchedule).toHaveBeenCalledTimes(2);
+    expect(requestFreshDrain).toHaveBeenCalledTimes(1);
+  });
+
+  // A queued phone press the arrival's run replays: a write is this device's
+  // own and goes to the relay (through the deferred rebuild when writes are
+  // still pending); a replay that wrote nothing stays device-only.
+  describe('with a queued notification press', () => {
+    const vault = () => {
+      const v = repeatVault();
+      v.settings = [{ ...v.settings[0], timezone: 'UTC' }];
+      return v;
+    };
+    // shellFake plus the queue ops of web/static/js/native/local-notifications.js:77-78.
+    const withQueue = (queue) => {
+      let q = [...queue];
+      return { ...shellFake(true), actions: vi.fn(async () => q), ackActions: vi.fn(async (ids) => { q = q.filter((a) => !ids.includes(a.id)); }) };
+    };
+    const take = { id: 'p1', action: 'take', slotUnix: SLOT_0800, medIds: ['1', '2'], atUnix: SLOT_0800 + 5 * 60 };
+    beforeEach(() => {
+      // The relay's 204 to reminders.js postRefire (cancel-refire after the take).
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 204 })));
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('a take replayed with writes still pending PUTs through the rebuild, not device-only', async () => {
+      const records = createInMemoryRecordsPort(vault());
+      // sync.js recordsPort.horizonBasis: the pulled cursor and the unflushed write count.
+      records.horizonBasis = async () => ({ seq: 5, pending: 1 });
+      const pctx = { accountId: 'acct-arrival-press', testPort: records };
+      const shell = withQueue([take]);
+      globalThis.LocalNotifications = shell;
+      recomputeOnArrival(pctx, { arrived: true, tail: true }, opts(records));
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+      expect(shell.ackActions).toHaveBeenCalledWith(['p1']);
+      expect(requestFreshDrain).toHaveBeenCalledTimes(2); // the press's pull gate, then the rebuild's drain
+    });
+
+    it('a replay that wrote nothing (the doses were already taken) sends no PUT', async () => {
+      const v = vault();
+      const at = new Date((SLOT_0800 + 5 * 60) * 1000).toISOString();
+      const iso = new Date(SLOT_0800 * 1000).toISOString();
+      v.intake = ['1', '2'].map((m) => ({ recordId: `intake-${m}-${SLOT_0800}`, deleted: false, medication_id: Number(m), scheduled_at: iso, status: 'TAKEN', taken_at: at }));
+      const records = createInMemoryRecordsPort(v);
+      const pctx = { accountId: 'acct-arrival-noop', testPort: records };
+      const shell = withQueue([take]);
+      globalThis.LocalNotifications = shell;
+      recomputeOnArrival(pctx, { arrived: true, tail: true }, opts(records));
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(1));
+      expect(shell.ackActions).toHaveBeenCalledWith(['p1']);
+      expect(pushSchedule).not.toHaveBeenCalled();
+    });
+  });
+
+  it('an arrival while a UI recompute is pending: exactly one full recompute, with the UI opts', async () => {
+    const maybeAsk = vi.fn(async () => false);
+    globalThis.NotifyPermission = { maybeAsk };
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    globalThis.LocalNotifications = shell;
+    scheduleReminderRecompute(ctx, { ...opts(records), askPermission: true }); // apishim's UI-origin write
+    await vi.advanceTimersByTimeAsync(1000);
+    recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+    expect(shell.schedule).toHaveBeenCalledTimes(1);
+    expect(maybeAsk).toHaveBeenCalledTimes(1);
+    delete globalThis.NotifyPermission;
+  });
+
+  it('10 arrivals 1 s apart after a take: the take\'s recompute runs within the debounce', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    await scheduledOnce(records, shell);
+    pushSchedule.mockClear();
+    // effects: the relay chain calls are network-only (reminders.js postRefire).
+    const router = createApiRouter(ctx, {
+      records, timeZone: 'UTC', effects: { cancelMedRefire: vi.fn(), cancelReminderRefire: vi.fn(), rearmMedRefire: vi.fn() },
+    });
+    await router('/api/doses/act', 'POST', { occ_ids: [`intake-1-${SLOT_0800}`, `intake-2-${SLOT_0800}`], action: 'take' });
+    for (let i = 0; i < 2; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    }
+    // 2 s after the take: its full recompute ran, the slot is done on the device.
+    await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+    const [items, openTags] = shell.schedule.mock.calls[1];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).not.toContain(`s:${SLOT_0800}`);
+    for (let i = 2; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(1000);
+      recomputeOnArrival(ctx, { arrived: true, tail: true }, opts(records));
+    }
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(pushSchedule).toHaveBeenCalledTimes(1); // the arrivals' runs were device-only
   });
 });
 

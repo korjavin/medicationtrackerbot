@@ -140,10 +140,16 @@
             </intent-filter>
         </activity>
         <!-- directBootAware (bd med-nt9p.57): reminders fire on a rebooted phone before the first
-             unlock; their rows live in device-protected storage. Only these two receivers —
+             unlock; their rows live in device-protected storage. Only these receivers —
              MainActivity (WebView, vault) waits for the unlock. -->
         <receiver
             android:name=".Notifications$Fire"
+            android:directBootAware="true"
+            android:exported="false" />
+        <!-- Take / Snooze 30 min on a dose reminder (bd med-inf4.6): only our immutable PendingIntents.
+             Direct-boot aware so Snooze works before the first unlock (Take asks for the unlock). -->
+        <receiver
+            android:name=".Notifications$Act"
             android:directBootAware="true"
             android:exported="false" />
         <receiver

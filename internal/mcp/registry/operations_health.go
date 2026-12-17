@@ -91,8 +91,8 @@ output({"deleted": 7})`,
 			Path:            "/api/bp/reminder/status",
 			Risk:            RiskRead,
 			Description:     "Get the BP reminder state: enabled flag, the hour of day the reminder fires, and the snooze / don't-remind deadlines.",
-			ResponseSummary: "ReminderState object with enabled, preferred_reminder_hour, snoozed_until and dont_remind_until.",
-			ResponseExample: `{"enabled": true, "preferred_reminder_hour": 20, "snoozed_until": null, "dont_remind_until": null}`,
+			ResponseSummary: "ReminderState object with enabled, preferred_reminder_hour, snoozed_until, dont_remind_until and pref_set (read-only: true once the user or an agent has answered; the UI uses it for the one-time offer).",
+			ResponseExample: `{"enabled": true, "preferred_reminder_hour": 20, "snoozed_until": null, "dont_remind_until": null, "pref_set": true}`,
 			Example: `result = api.call("health.bp.reminder.status")
 output(result)`,
 		},
@@ -104,15 +104,15 @@ output(result)`,
 			Risk:   RiskWrite,
 			BodySchema: json.RawMessage(`{
   "type": "object",
-  "required": ["enabled"],
   "properties": {
-    "enabled": {"type": "boolean", "description": "true to enable BP reminders, false to turn them off"}
+    "enabled": {"type": "boolean", "description": "true to enable BP reminders, false to turn them off; omit to keep the stored value"},
+    "preferred_reminder_hour": {"type": "integer", "minimum": 0, "maximum": 23, "description": "Whole local hour the reminder fires; omit to keep the stored hour"}
   }
 }`),
-			Description:     "Enable or disable the daily BP measurement reminder.",
-			ResponseSummary: "Object {enabled, status:\"success\"}.",
-			Example: `api.call("health.bp.reminder.toggle", body={"enabled": True})
-output({"enabled": True})`,
+			Description:     "Enable / disable the daily BP measurement reminder and / or set the hour it fires. Send either field or both; an hour outside 0-23 is rejected with nothing written.",
+			ResponseSummary: "The updated reminder state, same shape as health.bp.reminder.status.",
+			Example: `api.call("health.bp.reminder.toggle", body={"preferred_reminder_hour": 7})
+output({"preferred_reminder_hour": 7})`,
 		},
 		{
 			ID:              "health.bp.reminder.snooze",
@@ -259,8 +259,8 @@ output({"deleted": 11})`,
 			Path:            "/api/weight/reminder/status",
 			Risk:            RiskRead,
 			Description:     "Get the weight reminder state. Reminders are temporarily muted while snoozed_until > now or dont_remind_until > now (use this to decide whether to prompt the user). preferred_reminder_hour is the local hour the scheduler fires at.",
-			ResponseSummary: "Object {enabled (bool), preferred_reminder_hour (0-23), snoozed_until (RFC3339 or null), dont_remind_until (RFC3339 or null)}.",
-			ResponseExample: `{"enabled": true, "preferred_reminder_hour": 9, "snoozed_until": null, "dont_remind_until": null}`,
+			ResponseSummary: "Object {enabled (bool), preferred_reminder_hour (0-23), snoozed_until (RFC3339 or null), dont_remind_until (RFC3339 or null), cadence (\"daily\" or \"weekly\"), pref_set (bool, read-only: true once the user or an agent has answered; the UI uses it for the one-time offer)}.",
+			ResponseExample: `{"enabled": true, "preferred_reminder_hour": 9, "cadence": "weekly", "snoozed_until": null, "dont_remind_until": null, "pref_set": true}`,
 			Example: `result = api.call("health.weight.reminder.status")
 output(result)`,
 		},
@@ -272,15 +272,15 @@ output(result)`,
 			Risk:   RiskWrite,
 			BodySchema: json.RawMessage(`{
   "type": "object",
-  "required": ["enabled"],
   "properties": {
-    "enabled": {"type": "boolean", "description": "true to enable weight reminders, false to turn them off"}
+    "enabled": {"type": "boolean", "description": "true to enable weight reminders, false to turn them off; omit to keep the stored value"},
+    "preferred_reminder_hour": {"type": "integer", "minimum": 0, "maximum": 23, "description": "Whole local hour the reminder fires; omit to keep the stored hour"}
   }
 }`),
-			Description:     "Enable or disable the weight measurement reminder.",
-			ResponseSummary: "Object {enabled, status:\"success\"}.",
-			Example: `api.call("health.weight.reminder.toggle", body={"enabled": True})
-output({"enabled": True})`,
+			Description:     "Enable / disable the weight measurement reminder and / or set the hour it fires. Send either field or both; an hour outside 0-23 is rejected with nothing written.",
+			ResponseSummary: "The updated reminder state, same shape as health.weight.reminder.status.",
+			Example: `api.call("health.weight.reminder.toggle", body={"preferred_reminder_hour": 7})
+output({"preferred_reminder_hour": 7})`,
 		},
 		{
 			ID:              "health.weight.reminder.snooze",
