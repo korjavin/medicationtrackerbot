@@ -285,10 +285,11 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         });
 
     // The take's cancel is still in flight (a slow relay) when the user hits
-    // Undo: the undo's rearm goes out at once (a page closed now keeps it) and
-    // again after the cancel lands, or the late cancel would delete the chain
-    // the undo restored.
-    it('undo while the take\'s cancel-refire is still in flight re-sends its rearm after the cancel lands', async () => {
+    // Undo: as on master, each refire post is fire-and-forget. The undo's
+    // rearm goes out at once and is never re-sent. Known limit: a cancel that
+    // reaches the relay after it still ends the chain (relay-side ordering is
+    // a follow-up).
+    it('undo while the take\'s cancel-refire is still in flight posts its rearm once, with no re-send', async () => {
         const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
         env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic');
         const { window } = env;
@@ -308,45 +309,12 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
             const rearm = { callback: `s:${slotMs / 1000}`, med_ids: '3', keep_fire_at: true, ensure: true, text: TEXT.generic };
             await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([rearm]));
-            await new Promise((resolve) => setTimeout(resolve, 50));
-            expect(refire('rearm-refire')).toHaveLength(1);
             releaseCancel();
-            await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([rearm, rearm]));
-            const urls = fetchMock.mock.calls.map(([url]) => url).filter((u) => u.includes('-refire'));
-            expect(urls.at(-1)).toBe('/api/telegram/rearm-refire');
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            expect(refire('rearm-refire')).toEqual([rearm]);
+            expect(refire('cancel-refire')).toHaveLength(1);
         } finally {
-            // The per-stem queue is module state: never leave it blocked.
             if (releaseCancel) releaseCancel();
-            delete globalThis.fetch;
-        }
-    });
-
-    // A cancel that never answers (a hung relay connection) never holds back
-    // the slot's later posts: the undo's rearm and a later take's cancel go out
-    // at once.
-    it('a hung cancel-refire never holds back the slot\'s later posts', async () => {
-        const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
-        env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic');
-        const { window } = env;
-        // Relay stub (internal/cloudserver/telegram.go CancelRefire / RearmRefire
-        // answer 204): the first cancel never answers; everything else is 204.
-        let hung = false;
-        const fetchMock = vi.fn((url) => {
-            if (url === '/api/telegram/cancel-refire' && !hung) { hung = true; return new Promise(() => {}); }
-            return Promise.resolve({ ok: true, status: 204 });
-        });
-        globalThis.fetch = fetchMock;
-        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
-            .map(([, init]) => JSON.parse(init.body));
-        const all = [1, 2, 3, 4, 5].map((id) => `intake-${id}`);
-        try {
-            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: all });
-            await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
-            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
-            await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([expect.objectContaining({ med_ids: '3', ensure: true })]));
-            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: ['intake-3'] });
-            await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(2));
-        } finally {
             delete globalThis.fetch;
         }
     });
