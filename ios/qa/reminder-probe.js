@@ -58,6 +58,12 @@
           const kept = await wait(async () => { const d = await mine(); return d.length === 1 && d; }, 'newest kept', 10000);
           if (kept[0].body !== 'QA tag newer') throw new Error('kept the older one');
           await call('notifications.schedule', { items: [], openTags: [] });
+          await wait(async () => (await mine()).length === 0, 'kept one cleared', 10000);
+          // Two delivered of one tag, then a schedule without it: both go at once.
+          const again = Math.floor(Date.now() / 1000);
+          await call('notifications.schedule', { items: [row(again - now + 2, 'QA tag A'), row(again - now + 4, 'QA tag B')], openTags: [] });
+          await wait(async () => (await mine()).length === 2, 'two delivered again', 20000);
+          await call('notifications.schedule', { items: [], openTags: [] });
           await wait(async () => (await mine()).length === 0, 'both cleared', 10000);
           break;
         } catch (e) { if (attempt >= 3 || /thread|older|scheduled/.test(e.message)) throw e; }
