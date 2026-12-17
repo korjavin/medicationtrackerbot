@@ -37,6 +37,16 @@ export default async function reminderButtons(ctx) {
   const active = async () => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|'))
     .filter((k) => k[1] === pkg && k[3] !== 'ranker_group').map((k) => k[3]);
   const posted = async (tag) => (await active()).includes(tag);
+  /** The shade shows `label` on the dose reminder: expand it (a swipe down on its text) when collapsed or grouped. */
+  const showButton = async (label) => {
+    for (let i = 0; i < 3; i++) {
+      if (await device.wait({ text: label }, { timeout: 5000 }).then(() => true, () => false)) return;
+      const b = (await device.info({ text: new RegExp(MED) })).bounds;
+      await shell(`input swipe ${b.x + 40} ${b.y + 5} ${b.x + 40} ${b.y + 500} 300`);
+      await sleep(1500);
+    }
+    await ctx.waitFor({ text: label }, 5000);
+  };
   /** The button titles of the records posted under `tag` (dumpsys: actions={ [0] "Take" -> … }). */
   const buttons = async (tag) => (await shell('dumpsys notification --noredact')).split('NotificationRecord(')
     .filter((rec) => rec.includes(`pkg=${pkg}`) && new RegExp(`tag=${tag}[\\s)]`).test(rec))
@@ -92,7 +102,7 @@ export default async function reminderButtons(ctx) {
     await sleep(1500);
     expect(JSON.stringify(await active()) === JSON.stringify([TAG]), `shade before the press: ${JSON.stringify(await active())}`);
     await shell('cmd statusbar expand-notifications');
-    await ctx.waitFor({ text: 'Snooze 30 min' }, 15_000);
+    await showButton('Snooze 30 min');
     await ctx.shot('shade-dose-buttons');
     const pressed = await deviceNow();
     await device.tap({ text: 'Snooze 30 min' });
@@ -136,7 +146,7 @@ export default async function reminderButtons(ctx) {
       await shell('input keyevent KEYCODE_WAKEUP');
       await sleep(1500);
       await shell('cmd statusbar expand-notifications');
-      await ctx.waitFor({ text: 'Take' }, 15_000);
+      await showButton('Take');
       await ctx.shot('locked-shade-take');
       await device.tap({ text: 'Take' });
       // The keyguard bouncer (a PIN pad, not an EditText) is up: the press waits for the unlock.
