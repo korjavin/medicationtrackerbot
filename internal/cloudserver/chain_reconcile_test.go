@@ -204,8 +204,16 @@ func TestChains_PastTheWindowUntouched(t *testing.T) { // acceptance 6
 	c.stem = old
 	c.seed(t, c.entry(time.Now().UTC().Add(-time.Second), "Time to take: A", "1"))
 	c.put204(t, putBody(0, "", "[]"))
-	if got := c.rows(t, old, cloudstore.PushOriginClient); len(got) != 1 {
-		t.Fatalf("client rows = %+v, want the old slot's snooze-end row kept", got)
+	// Acceptance 13: unchanged, sent at the next tick, no chain after it.
+	if got := c.rows(t, old, cloudstore.PushOriginClient); len(got) != 1 || got[0].TGMedIDs != "1" || got[0].TGText != "Time to take: A" {
+		t.Fatalf("client rows = %+v, want the old slot's snooze-end row kept unchanged", got)
+	}
+	c.relay.Tick(t.Context())
+	if s := c.sends(); len(s) != 1 || !strings.Contains(s[0], "Time to take: A") {
+		t.Fatalf("sends = %v, want the old slot's snooze-end reminder once", s)
+	}
+	if got := c.rows(t, old, cloudstore.PushOriginRelayRefire); len(got) != 0 {
+		t.Fatalf("re-fires = %+v, want no chain past the window", got)
 	}
 }
 
