@@ -1038,10 +1038,12 @@ export function createRemindersDomain({ records, now }) {
   }
 
   // setWeightCadence is the weigh-in cadence contract the weekly review picks
-  // (daily is opt-in there, med-8tur.4); the caller recomputes the horizon.
+  // (med-8tur.4); the caller recomputes the horizon. An explicit pick — daily
+  // or weekly — is an opt-in to the reminder, so cadence and enabled land in
+  // one user write (med-zzqb); putWeightPref carries the mute instants forward.
   async function setWeightCadence(cadence) {
     if (!WEIGHT_CADENCES.includes(cadence)) return getWeightStatus();
-    return putWeightPref({ cadence });
+    return putWeightPref({ cadence, enabled: true });
   }
 
   async function setWeightEnabled(enabled, preferred_reminder_hour) {
