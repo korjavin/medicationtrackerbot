@@ -7,10 +7,10 @@
 // settings.*.test.js files keep running unshimmed.
 import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
+import { applyIncomingReplica, createInMemoryRecordsPort, installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { userContentCount } from '../../../domain/vault.js';
-import { installApiShim } from '../../../cloud/js/apishim.js';
+import { createApiRouter, installApiShim } from '../../../cloud/js/apishim.js';
 import { createSettingsDomain } from '../../../domain/settings.js';
 import { createAIClient } from '../../../cloud/js/aiclient.js';
 import { computeReminderEntries } from '../../../cloud/js/reminders.js';
@@ -868,7 +868,7 @@ describe('cloud shim contract — the measure reminder offer and time dialog (me
         env.window.rebuildCanonicalBottomNav = vi.fn();
         return env;
     };
-    afterEach(() => { env.cleanup(); env = null; });
+    afterEach(() => { env?.cleanup(); env = null; });
 
     const dialog = () => env.document.querySelector('mt-modal.mt-confirm-modal');
     const openDialog = () => vi.waitFor(() => { if (!dialog()) throw new Error('no dialog'); return dialog(); });
@@ -913,8 +913,13 @@ describe('cloud shim contract — the measure reminder offer and time dialog (me
         expect(dialog()).toBeNull();
     });
 
-    it('weight: Not now writes enabled false (the answer), and the next off → on offers nothing', async () => {
-        const { document } = setup();
+    // med-inf4.16: a decline is a floor (CLAUDE.md rule 12) — exactly
+    // { enabled: false } at clientTs 0 via putIfAbsent, no hour/cadence/mutes.
+    const FLOOR = (type) => ({ recordId: type, deleted: false, clientTs: 0, enabled: false, recordType: type });
+
+    it('weight: Not now writes the floored enabled false (the answer), and the next off → on offers nothing', async () => {
+        const { document, records } = setup();
+        const putIfAbsent = vi.spyOn(records, 'putIfAbsent');
         await flip('weight', false);
         await flip('weight', true);
         const d = await openDialog();
@@ -922,12 +927,80 @@ describe('cloud shim contract — the measure reminder offer and time dialog (me
         expect(d.querySelector('.wg-stepper__val').textContent).toBe('09:00');
         expect(d.querySelector('.mt-confirm-modal__message').textContent).toBe('A week after your last weigh-in.');
         d.querySelector('.mt-confirm-modal__cancel').click();
-        await vi.waitFor(async () => expect(await pref('weightreminderpref')).toMatchObject({ enabled: false, preferred_reminder_hour: 9 }));
+        await vi.waitFor(async () => expect(await pref('weightreminderpref')).toEqual(FLOOR('weightreminderpref')));
+        expect(putIfAbsent).toHaveBeenCalledWith('weightreminderpref', expect.objectContaining({ clientTs: 0 }));
         expect(document.getElementById('weight-reminders-toggle').checked).toBe(false);
 
         await flip('weight', false);
         await flip('weight', true);
         expect(dialog()).toBeNull();
+    });
+
+    it('BP: a dismiss (Esc) writes the same floor; the status reads the defaults', async () => {
+        const { window, document } = setup();
+        await flip('bp', false);
+        await flip('bp', true);
+        const d = await openDialog();
+        d.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await vi.waitFor(async () => expect(await pref('bpreminderpref')).toEqual(FLOOR('bpreminderpref')));
+        expect(await window.apiCall('/api/bp/reminder/status', 'GET')).toMatchObject({ enabled: false, preferred_reminder_hour: 20, pref_set: true });
+        expect(document.getElementById('bp-reminders-toggle').checked).toBe(false);
+        await flip('bp', false);
+        await flip('bp', true);
+        expect(dialog()).toBeNull();
+    });
+
+    it('two devices: B (empty mirror) declines while A holds enabled 07:00 — both converge on A\'s reminder', async () => {
+        const aRec = { recordId: 'bpreminderpref', recordType: 'bpreminderpref', deleted: false, clientTs: Date.now(), enabled: true, preferred_reminder_hour: 7 };
+        const { window, records } = setup(); // device B
+        await flip('bp', false);
+        await flip('bp', true);
+        (await openDialog()).querySelector('.mt-confirm-modal__cancel').click();
+        await vi.waitFor(async () => expect(await pref('bpreminderpref')).toEqual(FLOOR('bpreminderpref')));
+        const bRec = await pref('bpreminderpref');
+
+        // Each device applies the other's record through sync's strict-> LWW.
+        expect(applyIncomingReplica(aRec, bRec)).toBe(aRec); // on A
+        const onB = applyIncomingReplica(bRec, aRec);
+        expect(onB).toBe(aRec);
+        await records.put('bpreminderpref', onB);
+        expect(await window.apiCall('/api/bp/reminder/status', 'GET')).toMatchObject({ enabled: true, preferred_reminder_hour: 7 });
+    });
+
+    it('a record that landed while the offer was open survives Not now unchanged', async () => {
+        const { records } = setup();
+        const putIfAbsent = vi.spyOn(records, 'putIfAbsent');
+        await flip('weight', false);
+        await flip('weight', true);
+        const d = await openDialog();
+        const other = { recordId: 'weightreminderpref', deleted: false, clientTs: Date.now(), enabled: true, preferred_reminder_hour: 7, cadence: 'daily' };
+        await records.put('weightreminderpref', other); // another device's pick arrives via sync
+        d.querySelector('.mt-confirm-modal__cancel').click();
+        await vi.waitFor(() => expect(putIfAbsent).toHaveBeenCalledWith('weightreminderpref', expect.anything()));
+        expect(await pref('weightreminderpref')).toEqual({ ...other, recordType: 'weightreminderpref' });
+    });
+
+    it('the decline route: ignores enabled and the hour, returns the stored status when it loses, schedules no recompute', async () => {
+        // Router seam with the recompute effect injected, as in cloud.shim-contract.reminders.test.js.
+        const scheduleReminderRecompute = vi.fn();
+        const records = createInMemoryRecordsPort({
+            bpreminderpref: [{ recordId: 'bpreminderpref', deleted: false, clientTs: 5, enabled: true, preferred_reminder_hour: 7 }],
+        });
+        const router = createApiRouter(null, { records, timeZone: 'UTC', effects: { scheduleReminderRecompute } });
+        const res = await router('/api/bp/reminder/toggle', 'POST', { enabled: false, declined: true, preferred_reminder_hour: 99 });
+        expect(res).toMatchObject({ enabled: true, preferred_reminder_hour: 7, pref_set: true });
+        expect((await records.list('bpreminderpref'))[0]).toMatchObject({ clientTs: 5, enabled: true });
+
+        const weight = await router('/api/weight/reminder/toggle', 'POST', { enabled: true, declined: true });
+        expect(weight).toMatchObject({ enabled: false, preferred_reminder_hour: 9, cadence: 'weekly', pref_set: true });
+        expect(scheduleReminderRecompute).not.toHaveBeenCalled();
+
+        // Remind me / the switch stay real writes at now() and recompute.
+        const before = Date.now();
+        await router('/api/weight/reminder/toggle', 'POST', { enabled: true, preferred_reminder_hour: 8 });
+        expect((await records.list('weightreminderpref'))[0]).toMatchObject({ enabled: true, preferred_reminder_hour: 8 });
+        expect((await records.list('weightreminderpref'))[0].clientTs).toBeGreaterThanOrEqual(before);
+        expect(scheduleReminderRecompute).toHaveBeenCalledTimes(1);
     });
 
     it('an existing pref record (either value) means no offer', async () => {

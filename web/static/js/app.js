@@ -154,7 +154,9 @@ function hideWebpushStatus(status) {
 // applyOptimistic; a failed POST rolls the bundle and the switch back to
 // `was`. `patch` is the POST body; without `enabled` the domain keeps the
 // stored value (the RO3 hour-only write, med-inf4.9).
-async function saveReminderToggle(input, url, statusKey, patch = { enabled: input.checked }, was = !input.checked) {
+// `body` (default: the patch) is what is POSTed; `patch` is the optimistic
+// bundle change, so a UI-only route flag never lands in the bundle.
+async function saveReminderToggle(input, url, statusKey, patch = { enabled: input.checked }, was = !input.checked, body = patch) {
     const ds = window.DataStore;
     let handle = null;
     let ok = false;
@@ -166,7 +168,7 @@ async function saveReminderToggle(input, url, statusKey, patch = { enabled: inpu
                 ['settings', 'food_targets', 'feature_settings']);
         }
         // apiCall surfaces its own failure (null).
-        ok = !!(await apiCall(url, 'POST', patch));
+        ok = !!(await apiCall(url, 'POST', body));
     } catch (e) {
         console.error('Failed to save reminder switch:', e);
     }
@@ -235,10 +237,11 @@ function askReminderHour(kind, status, offer) {
 
 // RO1/RO2: after the user's own Features switch off → on, offer the reminder
 // once — only while no pref record exists (pref_set false, any device). Remind
-// me enables it at the picked hour; Not now (or a dismiss) writes enabled
-// false, the answer that stops the offer everywhere. Nothing is enabled
-// without the Remind me tap. A failed write keeps the offer open for the next
-// switch on.
+// me enables it at the picked hour; Not now (or a dismiss) writes a floored
+// enabled false (med-inf4.16: `declined`, under any real write, so a device
+// that has not pulled cannot switch off a reminder set elsewhere), the answer
+// that stops the offer everywhere. Nothing is enabled without the Remind me
+// tap. A failed write keeps the offer open for the next switch on.
 async function offerMeasureReminder(kind) {
     const m = MEASURE_REMINDERS[kind];
     const status = await apiCall(m.statusUrl, 'GET');
@@ -247,8 +250,8 @@ async function offerMeasureReminder(kind) {
     const input = document.getElementById(m.input);
     const was = input.checked;
     input.checked = hour !== null;
-    await saveReminderToggle(input, m.url, m.key,
-        hour === null ? { enabled: false } : { enabled: true, preferred_reminder_hour: hour }, was);
+    const patch = hour === null ? { enabled: false } : { enabled: true, preferred_reminder_hour: hour };
+    await saveReminderToggle(input, m.url, m.key, patch, was, hour === null ? { ...patch, declined: true } : patch);
 }
 
 // RO3: tapping the BP / Weight row body opens the same dialog (Cancel / Save)

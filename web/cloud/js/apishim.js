@@ -1828,7 +1828,13 @@ export function createApiRouter(ctx, {
     // Optional preferred_reminder_hour (med-inf4.9): a whole local hour 0-23,
     // anything else is a 400 with nothing written; absent keeps the stored hour.
     // An absent `enabled` likewise keeps the stored value (the hour-only write).
+    // `declined: true` (UI-only, med-inf4.16; not in the MCP schema) is the
+    // offer's Not now: a floored enabled-false that ignores enabled and the
+    // hour and schedules no recompute (it changes no schedule).
     if ((path === '/api/bp/reminder/toggle' || path === '/api/weight/reminder/toggle') && method === 'POST') {
+      if ((body || {}).declined === true) {
+        return reminders.declineMeasureReminder(path === '/api/bp/reminder/toggle' ? 'bp' : 'weight');
+      }
       const hour = (body || {}).preferred_reminder_hour;
       if (hour !== undefined && !(Number.isInteger(hour) && hour >= 0 && hour <= 23)) {
         throw apiError(400, 'preferred_reminder_hour must be an integer 0-23');
