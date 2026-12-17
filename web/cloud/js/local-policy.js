@@ -127,6 +127,9 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
   win.document.addEventListener('visibilitychange', () => {
     if (win.document.visibilityState === 'visible') run();
   });
+  // A Take / Snooze pressed on a notification while this page is live (bd
+  // med-inf4.5): the recompute replays it first.
+  localNotifications().onAction?.(run);
   // Permission just granted: the outcome from before it no longer says
   // anything, so Settings shows "Scheduling…" until this one lands.
   win.document.addEventListener(RESCHEDULE_EVENT, () => {

@@ -275,6 +275,47 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     expect(runs).toBe(1);
   });
 
+  // bd med-inf4.5: notification presses held queued for want of a fresh pull
+  // (offline) are replayed by a recompute after the next drain that reached
+  // the tail, e.g. reconnecting with the page open; never otherwise.
+  it('replays held notification presses after a tail pull, only when the last drain held them', async () => {
+    let drainOpts;
+    let held = false;
+    let recomputes = 0;
+    await runBoot({
+      // LocalNotifications as the shell impl exposes it (web/static/js/native/local-notifications.js);
+      // isSupported false keeps the boot's own resume wiring out of this test.
+      setupWindow(win) { win.LocalNotifications = { isSupported: () => false }; },
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => async () => null },
+        'sync.js': {
+          pullOnOpen: async () => {},
+          pulledThisSession: () => false,
+          hasCaughtUp: async () => true,
+          startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+          getSyncStatus: async () => ({ authExpired: false }),
+        },
+        'notification-actions.js': { heldForPull: () => held },
+        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => { recomputes++; } },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    await flush();
+    const base = recomputes; // the boot's own recompute
+    await drainOpts.onSettled({ resumed: false, arrived: false, failed: null, tail: true });
+    await flush();
+    expect(recomputes).toBe(base); // nothing held
+    held = true;
+    await drainOpts.onSettled({ resumed: false, arrived: false, failed: 'offline', tail: false });
+    await flush();
+    expect(recomputes).toBe(base); // still offline
+    await drainOpts.onSettled({ resumed: false, arrived: false, failed: null, tail: true });
+    await flush();
+    expect(recomputes).toBe(base + 1);
+  });
+
   // bd med-vjxz.1: in the app shells, the first drain to settle after a return
   // to the front logs its outcome as words, never record ids or error text.
   it('logs the resume pull outcome to the shell diagnostic log, words only', async () => {

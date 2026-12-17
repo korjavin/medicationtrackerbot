@@ -1307,7 +1307,7 @@ async function pullTail(ctx) {
     // reads it (bd med-ejgf); lastSyncedAt is also stamped by any accepted
     // push, so it cannot say that. resetLocalSync clears both with sync_meta.
     if (!(await writeMetaIfEpoch(epoch, body.next ? { lastSyncedAt: Date.now() } : { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;
-    if (!body.next) tailPulledThisSession = true;
+    if (!body.next) tailPulls += 1;
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);
     if (!body.next) break;
   }
@@ -1660,9 +1660,10 @@ export async function hasCaughtUp() {
 // hasCaughtUp stays set forever; a writer that must not run on a stale
 // mirror (the legacy sleep conversion, bd med-0xad.4) asks this instead: an
 // offline boot, or one held by a pending forced snapshot, never sets it.
-let tailPulledThisSession = false;
+// A count, so requestFreshDrain can tell whether ITS drain reached the tail.
+let tailPulls = 0;
 export function pulledThisSession() {
-  return tailPulledThisSession;
+  return tailPulls > 0;
 }
 
 // Max re-post attempts when a concurrent writer keeps interleaving (below).
@@ -1911,10 +1912,11 @@ export async function reauthenticate(ctx) {
   // pullOnOpen runs would flush the same pending set under the same predicted
   // seqs (duplicate ops + a guaranteed mis-predict retry).
   while (drainInFlight) await drainInFlight;
+  const tailBefore = tailPulls;
   drainInFlight = pullOnOpen(ctx).finally(() => {
     drainInFlight = null;
     drainSettled(ctx);
-    if (onDrainSettled) onDrainSettled({ resumed: false });
+    if (onDrainSettled) onDrainSettled({ resumed: false, tail: tailPulls !== tailBefore });
   });
   await drainInFlight;
   return getSyncStatus(ctx);
@@ -1955,7 +1957,7 @@ function drainSettled(ctx) {
 // and a burst of wakes mid-drain coalesces into one follow-up run. Pass
 // { wake: true } from the SSE path: it pulls but never retries a stranded
 // import (see pullOnOpen). { resume: true } marks the pull of a return to the
-// front; onSettled gets { resumed, arrived, failed } for that drain alone.
+// front; onSettled gets { resumed, arrived, failed, tail } for that drain alone.
 export function requestDrain(ctx, { wake = false, resume = false } = {}) {
   // An event landing mid-drain coalesces into a run that may already have
   // missed it (a drain stuck on a dying fetch when connectivity returned, or a
@@ -1971,6 +1973,7 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
   // error name (never its message). Taken before the queued rerun starts and
   // can move the shared flags.
   const before = getRecordsChangeCount();
+  const tailBefore = tailPulls;
   let rejected = null;
   drainInFlight = pullOnOpen(ctx, { retryForcedSnapshot: !wake })
     .catch((e) => { rejected = typeof e?.name === 'string' && /^\w{1,40}$/.test(e.name) ? e.name : 'Error'; }) // also lands in sync status; retried on the next event
@@ -1984,7 +1987,8 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
       // event-driven drains — the boot-time check already ran. Hand it to
       // the caller so the UI can surface it instead of queueing silently.
       if (authExpired && onDrainAuthExpired) onDrainAuthExpired();
-      if (onDrainSettled) onDrainSettled({ resumed: resume, arrived, failed });
+      // tail: this drain reached the end of the server's tail (the mirror is current).
+      if (onDrainSettled) onDrainSettled({ resumed: resume, arrived, failed, tail: tailPulls !== tailBefore });
     });
   return drainInFlight;
 }
@@ -1992,10 +1996,14 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
 // A drain that starts at or after this call, awaited to the end (pull to
 // refresh, bd med-y7b4.6). requestDrain alone hands back a drain already in
 // flight, whose GET may predate the request; wait it out, then join the rerun
-// it queued (or start one) through the same single slot.
+// it queued (or start one) through the same single slot. Resolves true when
+// that drain reached the end of the server's tail (the mirror is current);
+// false offline, on a failed pull, or with a forced snapshot still pending.
 export async function requestFreshDrain(ctx) {
   if (drainInFlight) await drainInFlight.catch(() => {});
-  return requestDrain(ctx);
+  const before = tailPulls;
+  await requestDrain(ctx);
+  return tailPulls !== before;
 }
 
 // Installed by startReconnectAutoDrain: runs after every requestDrain settles.

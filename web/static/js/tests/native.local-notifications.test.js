@@ -203,4 +203,21 @@ describe('native/local-notifications.js ios ops', () => {
         dom.window.close();
         expect(loadAndroid().w.LocalNotifications.cap).toBe(200);
     });
+
+    // bd med-inf4.5: the action queue ops (bridge contract v1, epic med-inf4)
+    // and the live-page event the shell fires after a button press.
+    it('actions / ackActions post their op; onAction runs on wg:notification-action', async () => {
+        const { w, sent } = load({ ios: true });
+        const ln = w.LocalNotifications;
+        await ln.actions().catch(() => {});
+        await ln.ackActions(['p1']).catch(() => {});
+        expect(sent).toEqual([
+            { op: 'notifications.actions', args: {} },
+            { op: 'notifications.ackActions', args: { ids: ['p1'] } },
+        ]);
+        let n = 0;
+        ln.onAction(() => { n += 1; });
+        w.document.dispatchEvent(new w.CustomEvent('wg:notification-action'));
+        expect(n).toBe(1);
+    });
 });
