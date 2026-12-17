@@ -87,9 +87,25 @@ export default async function offlineAccount(ctx) {
       await ctx.step(`${phase}: ${name} renders saved rows without network wait`, async () => {
         const t0 = Date.now();
         let nextUp;
+        // bd med-h5ig: per-hop ms since t0. A step with several clicks bounds from its last click's
+        // target being visible (bt0): run 50143528658 showed the extra Plans click + emulator click
+        // latency, not a cached read, filling the 5 s (equipment read + render: 0.21 s after the click).
+        const hops = [];
+        const mark = (hop) => hops.push({ hop, ms: Date.now() - t0 });
+        const rec = r.sections[phase][name] = { hops };
+        const buttons = [].concat(button || []);
+        let bt0 = t0;
         await go(tab);
-        for (const b of [].concat(button || [])) await page.locator(b).click();
+        mark(`tab ${tab} visible`);
+        for (const [i, b] of buttons.entries()) {
+          await page.locator(b).waitFor({ state: 'visible', timeout: 15_000 });
+          mark(`${b} visible`);
+          if (i > 0 && i === buttons.length - 1) bt0 = Date.now();
+          await page.locator(b).click();
+          mark(`${b} clicked`);
+        }
         await page.locator(selector).filter({ hasText: expected }).waitFor({ timeout: 15_000 });
+        mark(`${selector} matched`);
         if (name === 'today') {
           for (const [tile, value] of [['bp', /135[\s\S]*85/], ['weight', /82[.,]1/], ['fuel', /130/], ['sleep', /7h 30m/], ['steps', /10,200/]]) {
             await page.locator(`[data-section="${tile}"]`).filter({ hasText: value }).waitFor({ timeout: 15_000 });
@@ -104,10 +120,11 @@ export default async function offlineAccount(ctx) {
         }
         const text = await page.locator(selector).innerText();
         if (/Failed to load|No sleep data yet|No food logged today|No notes yet/.test(text)) throw new Error(`${name} rendered empty/error: ${text}`);
-        r.sections[phase][name] = { ms: Date.now() - t0, text: text.slice(0, 5000), nextUp };
+        const t1 = Date.now();
+        Object.assign(rec, { ms: t1 - t0, boundMs: t1 - bt0, text: text.slice(0, 5000), nextUp });
         // Under the sync engine's 10s timedFetch deadline (sync.js SYNC_FETCH_TIMEOUT_MS).
         // This bounds cached rendering on this emulator; it is not a physical-phone latency claim.
-        if (phase === 'offline' && r.sections[phase][name].ms >= 5000) throw new Error(`${name} waited ${r.sections[phase][name].ms}ms for cached rows`);
+        if (phase === 'offline' && rec.boundMs >= 5000) throw new Error(`${name} waited ${rec.boundMs}ms for cached rows (step ${rec.ms}ms)`);
         if (name === 'vitals-sleep') {
           const sleepText = await page.locator('.wg-sleep-card').innerText();
           if (!/7[.,]5/.test(sleepText)) throw new Error(`saved 450 minute sleep missing: ${sleepText}`);
