@@ -197,8 +197,9 @@ the same computed fields.
 `web/domain/gamification.js` (window, DST policy, row shapes and the plan-week
 rule — the live week, or from Sunday on the coming one — are in the code
 comments); `POST /api/gamification/week-plan` is the user write, and a
-weigh-in cadence pick sets `weightreminderpref.cadence` and recomputes the
-horizon. A paused week drops `change_7d` / `too_fast` from `getGoalLine`,
+weigh-in cadence pick sets `weightreminderpref.cadence` and `enabled: true`
+in one write (the pick is an opt-in to the weigh-in reminder, med-zzqb) and
+recomputes the horizon. A paused week drops `change_7d` / `too_fast` from `getGoalLine`,
 skips that week's weigh-in pushes (`computeReminderHorizon`
 `weighInPausedWeeks`), and reads as recovery for experiments — which only
 *defers* a verdict and blocks a new start. The digest (`formatWeeklyDigest`)

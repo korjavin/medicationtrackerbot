@@ -11,6 +11,7 @@ import {
 } from '../../../domain/weight.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { computeReminderEntries } from '../../../cloud/js/reminders.js';
 import { createInMemoryRecordsPort, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 
 function installApiCache(window, seed = {}) {
@@ -496,6 +497,52 @@ describe('cloud shim contract — weight flows (features/weight.js over web/doma
             const summary = await window.apiCall('/api/weight/goal');
             expect(summary.highest_weight).toBe(82.4);
             for (const k of ['height_cm', 'bmi', 'bmi_band']) expect(summary).not.toHaveProperty(k);
+        });
+    });
+
+    // med-zzqb: the weigh-in reminder is off until the user opts in, and an
+    // explicit weigh-in cadence pick in the weekly review IS an opt-in.
+    describe('a weigh-in cadence pick turns the weigh-in reminder on', () => {
+        const status = () => env.window.apiCall('/api/weight/reminder/status', 'GET');
+        const plan = (body) => env.window.apiCall('/api/gamification/week-plan', 'POST', body);
+        // The horizon the debounced recompute pushes (apishim week-plan →
+        // scheduleReminderRecompute → computeReminderEntries), read from the same records.
+        const weightEntries = async () => (await computeReminderEntries({}, { records: env.records, timeZone: 'UTC' }))
+            .filter((e) => e.kind === 'weight');
+
+        for (const cadence of ['daily', 'weekly']) {
+            it(`no pref record + a ${cadence} pick → enabled, ${cadence}, weight slots on the horizon`, async () => {
+                expect(await status()).toMatchObject({ enabled: false });
+                expect(await weightEntries()).toEqual([]);
+
+                expect((await plan({ cadence: { weigh_in: cadence } })).ok).toBe(true);
+                expect(await status()).toMatchObject({ enabled: true, cadence });
+                expect((await weightEntries()).length).toBeGreaterThan(0);
+            });
+        }
+
+        it('an intention, a pause or a BP-days pick leaves the reminder off', async () => {
+            await plan({ choice: 'weigh_before_coffee' });
+            await plan({ choice: 'pause' });
+            await plan({ cadence: { bp_days: 3 } });
+            expect(await status()).toMatchObject({ enabled: false, cadence: 'weekly' });
+            expect(await env.records.list('weightreminderpref')).toEqual([]);
+            expect(await weightEntries()).toEqual([]);
+        });
+
+        it('a pick over a switched-off pref turns it on and keeps the mute instants', async () => {
+            const until = Date.now() + 60 * 60 * 1000;
+            setupEnv({ weightreminderpref: [{
+                recordId: 'weightreminderpref', clientTs: 1, deleted: false, enabled: false,
+                preferred_reminder_hour: 7, cadence: 'weekly', snoozed_until: until, dont_remind_until: until,
+            }] });
+            await plan({ cadence: { weigh_in: 'daily' } });
+            expect(await status()).toEqual({
+                enabled: true, preferred_reminder_hour: 7, cadence: 'daily', snoozed_until: until, dont_remind_until: until,
+            });
+            // One user write at now(), not a floored derived write (rule 12).
+            const [rec] = await env.records.list('weightreminderpref');
+            expect(rec.clientTs).toBeGreaterThan(1);
         });
     });
 });

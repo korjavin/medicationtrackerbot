@@ -149,17 +149,36 @@ function hideWebpushStatus(status) {
     status.classList.remove(...WEBPUSH_STATUS_VARIANT_CLASSES);
 }
 
-// BP Reminders Toggle Handler
-document.getElementById('bp-reminders-toggle').addEventListener('change', async function () {
-    const enabled = this.checked;
-    const response = await apiCall('/api/bp/reminder/toggle', 'POST', { enabled });
-    if (response) {
-        await window.DataStore.invalidateTags(['settings']);
-        console.log('BP reminders toggled:', enabled);
-    } else {
-        // apiCall already showed the error alert; revert the toggle UI
-        this.checked = !enabled;
+// BP / weight reminder switches (rule 9): the switch reads settings_bundle
+// (features/settings.js applyBundle), so the flip lands there first through
+// applyOptimistic; a failed POST rolls the bundle and the switch back.
+async function saveReminderToggle(input, url, statusKey) {
+    const enabled = input.checked;
+    const ds = window.DataStore;
+    let handle = null;
+    let ok = false;
+    try {
+        if (ds && typeof ds.applyOptimistic === 'function') {
+            // settings_bundle keeps its loadSWR tags (features/settings.js).
+            handle = await ds.applyOptimistic('settings_bundle',
+                (prev) => (prev ? { ...prev, [statusKey]: { ...(prev[statusKey] || {}), enabled } } : prev),
+                ['settings', 'food_targets', 'feature_settings']);
+        }
+        // apiCall surfaces its own failure (null).
+        ok = !!(await apiCall(url, 'POST', { enabled }));
+    } catch (e) {
+        console.error('Failed to save reminder switch:', e);
     }
+    if (ok) {
+        await handle?.commit();
+    } else {
+        await handle?.rollback();
+        input.checked = !enabled;
+    }
+}
+
+document.getElementById('bp-reminders-toggle').addEventListener('change', function () {
+    return saveReminderToggle(this, '/api/bp/reminder/toggle', 'bpReminderStatus');
 });
 
 document.getElementById('food-intake-toggle').addEventListener('change', async function () {
@@ -225,17 +244,8 @@ document.getElementById('gam-mode-ed-safe-toggle').addEventListener('change', as
     });
 })();
 
-// Weight Reminders Toggle Handler
-document.getElementById('weight-reminders-toggle').addEventListener('change', async function () {
-    const enabled = this.checked;
-    const response = await apiCall('/api/weight/reminder/toggle', 'POST', { enabled });
-    if (response) {
-        await window.DataStore.invalidateTags(['settings']);
-        console.log('Weight reminders toggled:', enabled);
-    } else {
-        // apiCall already showed the error alert; revert the toggle UI
-        this.checked = !enabled;
-    }
+document.getElementById('weight-reminders-toggle').addEventListener('change', function () {
+    return saveReminderToggle(this, '/api/weight/reminder/toggle', 'weightReminderStatus');
 });
 
 // Listen for service worker messages

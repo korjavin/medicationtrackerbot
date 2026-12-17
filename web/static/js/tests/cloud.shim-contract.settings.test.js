@@ -299,6 +299,69 @@ describe('cloud shim contract — settings flows (features/settings.js over web/
         expect(await todayWeight()).toBe('ok');
     });
 
+    // med-zzqb: the weigh-in reminder is off until the user opts in; a weigh-in
+    // cadence pick in the weekly review is an opt-in, and Settings shows it
+    // without a reload (journey.js projects it into settings_bundle).
+    it('a weigh-in cadence pick turns the Settings weight switch on without a reload', async () => {
+        allowConsoleNoise(); // loadSettings touches routes this suite does not map
+        const { window, document } = env;
+        window.rebuildCanonicalBottomNav = vi.fn();
+        await window.loadSettings();
+        const sw = document.getElementById('weight-reminders-toggle');
+        expect(sw.checked).toBe(false);
+
+        // The harness does not load features/journey.js, nor the (hidden)
+        // Journey screen's mount; eval both to render the real weekly review.
+        const mount = document.createElement('div');
+        mount.id = 'journey-content';
+        document.body.appendChild(mount);
+        window.eval(fs.readFileSync(new URL('../features/journey.js', import.meta.url), 'utf8'));
+        const review = await window.apiCall('/api/gamification/weekly-review', 'GET');
+        window.Gamification.render({ enabled: true, weekly_review: review });
+        mount.querySelector('[data-cadence="weigh_in"] [data-value="daily"]').click();
+
+        await vi.waitFor(async () => expect(await window.apiCall('/api/weight/reminder/status', 'GET'))
+            .toMatchObject({ enabled: true, cadence: 'daily' }));
+        await vi.waitFor(async () => expect((await window.DataStore.getCached('settings_bundle')).weightReminderStatus)
+            .toMatchObject({ enabled: true, cadence: 'daily' }));
+
+        // Opening Settings next paints from that cached bundle first; offline
+        // (every GET fails, apiCall answers null — core/api.js) it is all there is.
+        window.apiCall = vi.fn(async () => null);
+        await window.loadSettings();
+        expect(sw.checked).toBe(true);
+    });
+
+    // med-zzqb: both reminder switches write through applyOptimistic on
+    // settings_bundle (rule 9); a failed POST rolls the switch back.
+    it('the BP / weight reminder switches persist through the shim; a failed POST restores the switch', async () => {
+        allowConsoleNoise();
+        const { window, document } = env;
+        window.rebuildCanonicalBottomNav = vi.fn();
+        await window.loadSettings();
+        const optimistic = vi.spyOn(window.DataStore, 'applyOptimistic');
+        for (const [id, url] of [['bp-reminders-toggle', '/api/bp/reminder/status'], ['weight-reminders-toggle', '/api/weight/reminder/status']]) {
+            const sw = document.getElementById(id);
+            sw.checked = true;
+            sw.dispatchEvent(new window.Event('change'));
+            await vi.waitFor(async () => expect((await window.apiCall(url, 'GET')).enabled).toBe(true));
+            expect(sw.checked).toBe(true);
+        }
+        expect(optimistic.mock.calls.map((c) => c[0])).toEqual(['settings_bundle', 'settings_bundle']);
+        expect((await window.DataStore.getCached('settings_bundle')).weightReminderStatus.enabled).toBe(true);
+
+        // apiCall answers null on a failed write (core/api.js); the switch and
+        // the bundle go back to ON.
+        const realApiCall = window.apiCall;
+        window.apiCall = vi.fn(async (url, method, body) => (method === 'POST' ? null : realApiCall(url, method, body)));
+        const sw = document.getElementById('weight-reminders-toggle');
+        sw.checked = false;
+        sw.dispatchEvent(new window.Event('change'));
+        await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalledWith('/api/weight/reminder/toggle', 'POST', { enabled: false }));
+        await vi.waitFor(() => expect(sw.checked).toBe(true));
+        expect((await realApiCall('/api/weight/reminder/status', 'GET')).enabled).toBe(true);
+    });
+
     // med-8tur.12: the Journey mode switches persist through the shim and gate
     // the routes — ED-safe hides the Goal Line, narration off turns the probe
     // off and every narrate POST into {text:null}.

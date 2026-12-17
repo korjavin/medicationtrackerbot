@@ -581,6 +581,9 @@ describe('Journey render', () => {
         goal: { status: 'ok', change_7d: -0.4, too_fast: true, projected: { date: '2026-11-14', plus_minus_weeks: 3, reason: null } },
     };
 
+    // Fakes DataStore.applyOptimistic (data-store.js:163: mutator(prev) over
+    // the cached row, a handle with commit/rollback) and offlineAwareApiCall
+    // (core/api.js: resolves the route's JSON, rejects when offline).
     function stubWrite(env, response, caches = {}) {
         const seeds = { gamification_weekly: WEEKLY, gamification_goal_line: GOAL_LINE, ...caches };
         const projected = {};
@@ -640,12 +643,36 @@ describe('Journey render', () => {
         expect(w.handle.commit).not.toHaveBeenCalled();
     });
 
-    it('a cadence change alone keeps the pick (no choice in the body)', async () => {
+    // med-zzqb: a weigh_in in the body turns the weigh-in reminder on, so a
+    // BP-days tap sends bp_days alone and never touches the Settings bundle.
+    it('a cadence change alone keeps the pick (no choice in the body) and sends only the tapped segment', async () => {
         const w = stubWrite(env, { ok: true, plan: { week: '2026-W26', intention: null, cadence: { weigh_in: 'weekly', bp_days: 2 }, paused: false } });
         env.window.Gamification.render(journey({ weekly_review: WEEKLY }));
         env.document.querySelector('[data-cadence="bp_days"] [data-value="2"]').click();
         await flush(); await flush();
-        expect(w.posted[0].body).toEqual({ cadence: { weigh_in: 'weekly', bp_days: 2 } });
+        expect(w.posted[0].body).toEqual({ cadence: { bp_days: 2 } });
+        expect(env.window.DataStore.applyOptimistic.mock.calls.map((c) => c[0])).not.toContain('settings_bundle');
+    });
+
+    // med-zzqb: the Settings weight switch reads settings_bundle; a weigh-in
+    // pick projects enabled + cadence there and settles it with the write.
+    it('a weigh-in pick projects the reminder ON into settings_bundle; a failed one rolls it back', async () => {
+        const bundle = { weightReminderStatus: { enabled: false, cadence: 'weekly', preferred_reminder_hour: 9 } };
+        let w = stubWrite(env, { ok: true, plan: { week: '2026-W26', intention: null, cadence: { weigh_in: 'weekly', bp_days: null }, paused: false } }, { settings_bundle: bundle });
+        env.window.Gamification.render(journey({ weekly_review: { ...WEEKLY, options: { ...WEEKLY.options, weigh_in_current: 'daily' } } }));
+        env.document.querySelector('[data-cadence="weigh_in"] [data-value="weekly"]').click();
+        await flush(); await flush();
+        expect(w.posted[0].body).toEqual({ cadence: { weigh_in: 'weekly' } });
+        expect(env.window.DataStore.applyOptimistic).toHaveBeenCalledWith('settings_bundle', expect.any(Function), ['settings', 'food_targets', 'feature_settings']);
+        expect(w.projectedFor('settings_bundle').weightReminderStatus).toEqual({ enabled: true, cadence: 'weekly', preferred_reminder_hour: 9 });
+        expect(w.handles.settings_bundle.commit).toHaveBeenCalled();
+
+        w = stubWrite(env, new Error('offline'), { settings_bundle: bundle });
+        env.window.Gamification.render(journey({ weekly_review: WEEKLY }));
+        env.document.querySelector('[data-cadence="weigh_in"] [data-value="daily"]').click();
+        await flush(); await flush();
+        expect(w.handles.settings_bundle.rollback).toHaveBeenCalled();
+        expect(w.handles.settings_bundle.commit).not.toHaveBeenCalled();
     });
 
     // Send-back #2: a daily opt-in must survive the repaint — the committed
@@ -665,7 +692,9 @@ describe('Journey render', () => {
         expect(env.document.querySelector('[data-cadence="weigh_in"] [aria-pressed="true"]').dataset.value).toBe('daily');
         env.document.querySelector('[data-cadence="bp_days"] [data-value="2"]').click();
         await flush(); await flush();
-        expect(w.posted[1].body.cadence.weigh_in).toBe('daily');
+        // The BP-days edit carries no weigh_in: the server keeps the reminder's
+        // daily cadence (gamification.js putWeekPlan currentWeighInCadence).
+        expect(w.posted[1].body).toEqual({ cadence: { bp_days: 2 } });
     });
 
     // Send-back #3: a committed this-week pick clears the Today Goal Line
