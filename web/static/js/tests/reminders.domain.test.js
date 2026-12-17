@@ -753,12 +753,16 @@ describe('computeReminderRepeats — device repeat rows', () => {
             expect(res.openTags).toContain('w:1:20260707');
         });
 
-        it('an open workout stays in openTags after its repeats end, for a week', () => {
+        // Archie 80600: workouts are bounded like doses, fire within the last 7 days.
+        it('an open workout (recurring or ad-hoc) stays in openTags 6 days after its fire, not 8', () => {
             const tags = (now) => computeReminderRepeats({
                 timeZone: 'UTC', now, workoutGroups: [{ ...group, days_of_week: '[2]' }], workoutVariants: [variant], workoutStatus: { enabled: true },
+                workoutSessions: [{ recordId: 'wk-old', id: 9, group_id: -1, status: 'pending', scheduled_date: '2026-07-07T00:00:00Z', scheduled_time: '17:45', deleted: false }],
             }).openTags;
-            expect(tags(DAY + 3 * 24 * H)).toContain('w:1:20260707');
-            expect(tags(DAY + 8 * 24 * H)).not.toContain('w:1:20260707');
+            const fire = DAY + 17.75 * H; // both fire at 17:45
+            expect(tags(fire + 6 * 24 * H)).toEqual(expect.arrayContaining(['w:1:20260707', 'w:adhoc:wk-old']));
+            expect(tags(fire + 8 * 24 * H)).not.toContain('w:1:20260707');
+            expect(tags(fire + 8 * 24 * H)).not.toContain('w:adhoc:wk-old');
         });
     });
 
