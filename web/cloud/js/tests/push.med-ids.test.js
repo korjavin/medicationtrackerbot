@@ -8,13 +8,23 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { recomputeAndPush, cancelMedRefire, rearmMedRefire } from '../reminders.js';
 import { requestFreshDrain, markUpdateRequired } from '../sync.js';
+import { createApiRouter } from '../apishim.js';
 
 // Only the drain is stubbed (relay fencing, bd med-wi09.14): a test drives what
-// "the pull landed" means for its fake records port.
+// "the pull landed" means for its fake records port. The NK too, so a webpush
+// upload builds without IndexedDB (sync.js getOrCreateNK returns the key the
+// ciphertext is sealed under; the identity seal below never reads it).
 vi.mock('../sync.js', async (importOriginal) => ({
   ...(await importOriginal()),
   requestFreshDrain: vi.fn(async () => {}),
   markUpdateRequired: vi.fn(),
+  getOrCreateNK: vi.fn(async () => 'nk'),
+}));
+// Identity seal (crypto.js encryptPushPayload returns the ciphertext bytes;
+// here the plaintext bytes), as push.weigh-in.test.js does.
+vi.mock('../crypto.js', async (importOriginal) => ({
+  ...(await importOriginal()),
+  encryptPushPayload: vi.fn(async (_nk, plaintext) => plaintext),
 }));
 
 const NOW_UNIX = 1767225600; // 2026-01-01T00:00:00Z
@@ -348,5 +358,194 @@ describe('relay fencing: the schedule PUT is built from acknowledged state', () 
     expect(puts).toHaveLength(1);
     expect('based_on_seq' in puts[0]).toBe(false);
     expect('generation' in puts[0]).toBe(false);
+  });
+});
+
+// bd med-acmu — every fenced PUT lists the med slots still due (`chains`), the
+// state the relay sets its re-fire chains from, so a lost or reordered
+// cancel/rearm post is repaired by the next upload. Wire shape:
+// internal/cloudserver/push.go putScheduleRequest.Chains / scheduleChainWire.
+describe('chains: the fenced schedule PUT lists the med slots still due (med-acmu)', () => {
+  const ctx = { accountId: 'acct-chains' };
+  const NOW = Date.UTC(2026, 0, 1, 9, 10); // 09:10Z
+  const at = (hhmm) => Date.UTC(2026, 0, 1, Number(hhmm.slice(0, 2)), Number(hhmm.slice(3)));
+  const stem = (hhmm) => `s:${at(hhmm) / 1000}`;
+  const med = (recordId, name, times, extra = {}) => ({
+    recordId, deleted: false, name, dosage: '10mg', schedule: JSON.stringify({ type: 'daily', times: [].concat(times) }), ...extra,
+  });
+  // The deterministic slot id (lineage.js slotId), as the vault writes it.
+  const intake = (medId, hhmm, extra = {}) => ({
+    recordId: `intake-${medId}-${at(hhmm) / 1000}`, deleted: false, medication_id: medId,
+    scheduled_at: new Date(at(hhmm)).toISOString(), status: 'PENDING', ...extra,
+  });
+  const pref = (delivery, verbosity = 'detailed') => [{ recordId: 'reminderdeliverypref', deleted: false, delivery, verbosity }];
+  // sync.js recordsPort.horizonBasis: pulled cursor, nothing pending.
+  const fenced = (seed) => ({ ...fakeRecords(seed), horizonBasis: async () => ({ seq: 7, pending: 0 }) });
+  let puts;
+  let posts;
+  // Relay stub: PUT /api/push/schedule answers 204 (push.go PutSchedule); the
+  // refire posts answer 204 (telegram.go CancelRefire / RearmRefire).
+  const relay = (answer = () => ({ ok: true, status: 204 })) => vi.fn(async (url, init) => {
+    if (url === '/api/push/schedule') {
+      puts.push(JSON.parse(init.body));
+      return answer(puts.length);
+    }
+    posts.push([url, JSON.parse(init.body)]);
+    return { ok: true, status: 204 };
+  });
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    puts = [];
+    posts = [];
+    requestFreshDrain.mockReset();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete globalThis.fetch;
+    vi.restoreAllMocks();
+  });
+
+  // Acceptance 1: due 10 min ago listed; taken, 7 h old and snoozed not.
+  it.each([
+    ['telegram', 'detailed', '\u{1F48A} Time to take: A (10mg)'],
+    ['both', 'generic', '\u{1F48A} Medication time'],
+  ])('%s, %s: exactly the slot due 10 min ago, with its id and text', async (delivery, verbosity, text) => {
+    globalThis.fetch = relay();
+    await recomputeAndPush(ctx, {
+      timeZone: 'UTC',
+      records: fenced({
+        medication: [med(2, 'A', '09:00'), med(3, 'B', '08:00'), med(4, 'C', '02:00'), med(5, 'D', '07:00')],
+        intake: [
+          intake(3, '08:00', { status: 'TAKEN', taken_at: new Date(at('08:05')).toISOString() }),
+          intake(5, '07:00', { snoozed_until: new Date(at('09:30')).toISOString() }),
+        ],
+        reminderdeliverypref: pref(delivery, verbosity),
+      }),
+    });
+
+    expect(puts).toHaveLength(1);
+    expect(puts[0].chains).toEqual([{ callback: stem('09:00'), med_ids: '2', text }]);
+  });
+
+  // Acceptance 2, through the app's own take.
+  it('two due doses in one slot, one taken in the app: the next PUT lists the slot with the other id only', async () => {
+    globalThis.fetch = relay();
+    const records = fenced({ medication: [med(2, 'A', '09:00'), med(9, 'B', '09:00')], reminderdeliverypref: pref('telegram') });
+    const router = createApiRouter(ctx, { records, timeZone: 'UTC', effects: { scheduleReminderRecompute: vi.fn() } });
+
+    await router('/api/doses/act', 'POST', { action: 'take', occ_ids: [intake(2, '09:00').recordId] });
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+
+    expect(puts.at(-1).chains).toEqual([{ callback: stem('09:00'), med_ids: '9', text: '\u{1F48A} Time to take: B (10mg)' }]);
+  });
+
+  // Acceptance 3: webpush ends a chain left from before a delivery switch.
+  it('webpush: chains is [] and the body carries no name and no med id', async () => {
+    globalThis.fetch = relay();
+    await recomputeAndPush(ctx, {
+      timeZone: 'UTC', records: fenced({ medication: [med(2, 'Alphamed', '09:00')], reminderdeliverypref: pref('webpush') }),
+    });
+
+    expect(puts[0].chains).toEqual([]);
+    for (const e of puts[0].entries) {
+      expect(e.tg_text).toBeUndefined();
+      expect(e.tg_med_ids).toBeUndefined();
+    }
+    expect(JSON.stringify(puts[0])).not.toContain('Alphamed');
+  });
+
+  // Acceptance 4.
+  it('an unfenced PUT (no horizonBasis: local records) has no chains field', async () => {
+    globalThis.fetch = relay();
+    await recomputeAndPush(ctx, {
+      timeZone: 'UTC', records: fakeRecords({ medication: [med(2, 'A', '09:00')], reminderdeliverypref: pref('telegram') }),
+    });
+
+    expect(puts).toHaveLength(1);
+    expect('chains' in puts[0]).toBe(false);
+  });
+
+  // Acceptance 5: 200 {"chains":"stale"} (push.go PutSchedule: horizon
+  // stored, chains not applied) takes the 409 path, once.
+  it('200 {"chains":"stale"}: one pull and one more PUT, no third', async () => {
+    globalThis.fetch = relay(() => new Response('{"chains":"stale"}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    await recomputeAndPush(ctx, { timeZone: 'UTC', records: fenced({ medication: [med(2, 'A', '09:00')], reminderdeliverypref: pref('telegram') }) });
+    await vi.waitFor(() => expect(puts).toHaveLength(2));
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(puts).toHaveLength(2);
+    expect(requestFreshDrain).toHaveBeenCalledTimes(1);
+    expect(puts[1].chains).toEqual([{ callback: stem('09:00'), med_ids: '2', text: '\u{1F48A} Time to take: A (10mg)' }]);
+  });
+
+  // Acceptance 6: the undo's rearm never reached the relay; the boot upload
+  // still names the re-opened dose.
+  it('an offline Undo (both rearm posts fail), then a boot recompute online: the PUT lists the slot', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    globalThis.fetch = relay();
+    const records = fenced({ medication: [med(2, 'A', '09:00')], reminderdeliverypref: pref('telegram') });
+    const router = createApiRouter(ctx, { records, timeZone: 'UTC', effects: { scheduleReminderRecompute: vi.fn() } });
+    const occ = intake(2, '09:00').recordId;
+
+    await router('/api/doses/act', 'POST', { action: 'take', occ_ids: [occ] });
+    const offline = vi.fn(async (url) => { posts.push([url]); throw new TypeError('Failed to fetch'); });
+    globalThis.fetch = offline;
+    await router('/api/doses/act', 'POST', { action: 'undo', occ_ids: [occ] });
+    await vi.waitFor(() => expect(offline.mock.calls.filter(([url]) => url === '/api/telegram/rearm-refire')).toHaveLength(2));
+
+    globalThis.fetch = relay();
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+
+    expect(puts.at(-1).chains).toEqual([{ callback: stem('09:00'), med_ids: '2', text: '\u{1F48A} Time to take: A (10mg)' }]);
+  });
+
+  // Acceptance 6b: the horizon's own gates, no second predicate.
+  it('med reminders turned off: chains is [] with a dose due 10 min ago', async () => {
+    globalThis.fetch = relay();
+    await recomputeAndPush(ctx, {
+      timeZone: 'UTC',
+      records: fenced({
+        medication: [med(2, 'A', '09:00')],
+        reminderdeliverypref: pref('telegram'),
+        medreminderpref: [{ recordId: 'medreminderpref', deleted: false, enabled: false }],
+      }),
+    });
+
+    expect(puts[0].chains).toEqual([]);
+  });
+
+  it('a due dose of an archived med and one of a deleted med are not listed', async () => {
+    globalThis.fetch = relay();
+    await recomputeAndPush(ctx, {
+      timeZone: 'UTC',
+      records: fenced({
+        medication: [med(2, 'A', '09:00'), med(3, 'Arch', '09:00', { archived: true }), med(4, 'Gone', '08:30', { deleted: true })],
+        reminderdeliverypref: pref('telegram'),
+      }),
+    });
+
+    expect(puts[0].chains).toEqual([{ callback: stem('09:00'), med_ids: '2', text: '\u{1F48A} Time to take: A (10mg)' }]);
+  });
+
+  // The relay answers 400 to the whole upload above 64 items
+  // (push.go maxScheduleChains), which would freeze the horizon.
+  it('70 due slots inside 6 h: the body carries the 64 newest', async () => {
+    globalThis.fetch = relay();
+    const times = Array.from({ length: 70 }, (_, i) => new Date(at('03:20') + i * 5 * 60000).toISOString().slice(11, 16));
+    await recomputeAndPush(ctx, { timeZone: 'UTC', records: fenced({ medication: [med(2, 'A', times)], reminderdeliverypref: pref('telegram') }) });
+
+    const newest = times.slice(-64).reverse().map(stem);
+    expect(puts[0].chains.map((c) => c.callback)).toEqual(newest);
+  });
+
+  it('a slot whose ids fail the tg_med_ids rule is sent with med_ids "", not dropped', async () => {
+    globalThis.fetch = relay();
+    await recomputeAndPush(ctx, {
+      timeZone: 'UTC', records: fenced({ medication: [med('med-x', 'X', '09:00')], reminderdeliverypref: pref('telegram', 'generic') }),
+    });
+
+    expect(puts[0].chains).toEqual([{ callback: stem('09:00'), med_ids: '', text: '\u{1F48A} Medication time' }]);
   });
 });

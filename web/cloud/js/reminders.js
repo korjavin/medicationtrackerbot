@@ -133,7 +133,30 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
   return {
     entries,
     repeats: async () => remindersDomain.buildRepeats(input, await remindersDomain.getRepeatPref()),
+    // The med slots still due (med-acmu), only for a fenced relay PUT.
+    dueSlots: () => remindersDomain.buildDueSlots(input),
   };
+}
+
+// The slots of slotList that still hold an open dose as the horizon reads it
+// (domain buildOpenSlots): reconcileMedChains sends no cancel-refire for them
+// (med-acmu). Same records and zone precedence as computeReminders.
+export async function openMedSlots(ctx, slotList, { records: recordsOverride, timeZone: tzOverride } = {}) {
+  const records = recordsOverride || recordsPort(ctx);
+  const now = () => Date.now();
+  const settingsDomain = createSettingsDomain({ records, now, timeZone: tzOverride || defaultTimeZone() });
+  const [general, medications, intakes, tzplans] = await Promise.all([
+    settingsDomain.getGeneral(),
+    records.list(MEDICATION_RECORD_TYPE),
+    records.listRaw(INTAKE_RECORD_TYPE), // RAW, as computeReminders reads it
+    records.list(TZPLAN_RECORD_TYPE),
+  ]);
+  return createRemindersDomain({ records, now }).buildOpenSlots({
+    medications: medications.filter((m) => !m.deleted),
+    intakes,
+    timeZone: general.timezone,
+    tzPlan: tzplans.find((r) => r.recordId === TZPLAN_RECORD_ID && !r.deleted) || null,
+  }, slotList);
 }
 
 // Read inside each failure-isolated helper below, never in the shared
@@ -241,7 +264,7 @@ export async function recomputeAndPush(ctx, opts = {}) {
   const basis = opts.relay !== false && typeof records.horizonBasis === 'function'
     ? await records.horizonBasis()
     : null;
-  const [{ entries, repeats }, pref] = await Promise.all([
+  const [{ entries, repeats, dueSlots }, pref] = await Promise.all([
     computeReminders(ctx, opts),
     domain.getDeliveryPref(),
   ]);
@@ -271,7 +294,11 @@ export async function recomputeAndPush(ctx, opts = {}) {
     return;
   }
   const fence = basis ? { based_on_seq: basis.seq, generation: LEDGER_GENERATION } : null;
-  const res = await pushSchedule(ctx, entries, pref, fence);
+  // The due med slots ride every fenced PUT (med-acmu): the relay sets its
+  // re-fire chains from them, repairing a lost or reordered cancel/rearm post.
+  const res = await pushSchedule(ctx, entries, pref, fence, fence ? await dueSlots() : null);
+  // A 409, or 200 {"chains":"stale"} (horizon stored, chains not applied):
+  // one pull and one rebuild, never a loop (rebuildAfterPull's afterPull).
   if (res && res.stale) {
     rebuildAfterPull(ctx, opts)?.catch((e) => console.error('[reminders] rebuild after pull failed', e));
   }

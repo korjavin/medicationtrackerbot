@@ -9,6 +9,7 @@ import { encryptPushPayload, toBase64 } from './crypto.js';
 import { getOrCreateNK, hasRichNotifications, disableRichNotifications, WRITE_HEADERS, markUpdateRequired } from './sync.js';
 import { openDb } from './localdb.js';
 import { reminderDeeplink } from './reminder-deeplink.js';
+import { doseRefireText } from '../../domain/reminders.js';
 import { isIOS, isMobile } from './platform.js';
 
 const REMINDERS_KEY = 'demoReminders';
@@ -360,11 +361,15 @@ const pushChains = new Map();
 // the caller built the horizon from acknowledged state; without it the PUT is
 // the legacy unfenced replace. Resolves { stale: true } on the relay's 409 (a
 // newer horizon is stored — pull and rebuild), undefined on success.
-export function pushSchedule(ctx, reminders, pref = {}, fence = null) {
+// dueSlots (med-acmu, domain buildDueSlots, newest first) rides a fenced body
+// only, as `chains`: the relay sets its med re-fire chains from it. A 200
+// {"chains":"stale"} (horizon stored, chains not applied) resolves
+// { stale: true } like the 409.
+export function pushSchedule(ctx, reminders, pref = {}, fence = null, dueSlots = null) {
   const key = (ctx && ctx.accountId) || ctx;
   const run = (pushChains.get(key) || Promise.resolve())
     .catch(() => {})
-    .then(() => pushScheduleInner(ctx, reminders, pref, fence));
+    .then(() => pushScheduleInner(ctx, reminders, pref, fence, dueSlots));
   // Store a settled-swallowing tail so a rejected push can't wedge the chain,
   // but return the real promise so callers still see the failure.
   pushChains.set(key, run.catch(() => {}));
@@ -379,8 +384,33 @@ export function pushSchedule(ctx, reminders, pref = {}, fence = null) {
 // Mirrors maxScheduleTGMedIDsLen in internal/cloudserver/push.go: a list the
 // relay would 400 must never sink the whole replace-all schedule.
 const MAX_TG_MED_IDS_LEN = 2048;
+// Mirrors maxScheduleChains in internal/cloudserver/push.go: a longer list
+// gets the whole upload a 400, so only the newest slots are sent.
+const MAX_SCHEDULE_CHAINS = 64;
 
-async function pushScheduleInner(ctx, reminders, pref = {}, fence = null) {
+// The all-or-nothing med id rule of a Telegram row (see tg_med_ids below):
+// the joined list, or '' when the relay would reject it.
+function tgMedIds(medicationIds) {
+  const ids = medicationIds.map(String);
+  const joined = ids.join(',');
+  return ids.every((id) => /^\d+$/.test(id)) && joined.length <= MAX_TG_MED_IDS_LEN ? joined : '';
+}
+
+// The body's `chains` (med-acmu): the due slots at the Telegram verbosity
+// under a Telegram channel; [] for webpush (ends a chain left from before a
+// delivery switch: no names, no ids). A slot whose ids fail the rule is sent
+// with med_ids '' rather than dropped, which would read as "not due" and end
+// its chain.
+function scheduleChains(dueSlots, delivery, verbosity) {
+  if (delivery === 'webpush') return [];
+  return [...dueSlots].sort((a, b) => b.slotMs - a.slotMs).slice(0, MAX_SCHEDULE_CHAINS).map((s) => ({
+    callback: `s:${Math.floor(s.slotMs / 1000)}`,
+    med_ids: tgMedIds(s.medicationIds),
+    text: doseRefireText(s.names, verbosity),
+  }));
+}
+
+async function pushScheduleInner(ctx, reminders, pref = {}, fence = null, dueSlots = null) {
   const delivery = ['webpush', 'telegram', 'both'].includes(pref.delivery) ? pref.delivery : 'webpush';
   const verbosity = pref.verbosity === 'generic' ? 'generic' : 'detailed';
   // The sealed body follows the lock-screen value (getDeliveryPref's
@@ -424,9 +454,8 @@ async function pushScheduleInner(ctx, reminders, pref = {}, fence = null) {
       // would reject (non-numeric, or a list over its cap) drops the whole
       // list; the tap then applies nothing and the user confirms in the app.
       if (r.callback && Array.isArray(r.medicationIds) && r.medicationIds.length) {
-        const ids = r.medicationIds.map(String);
-        const joined = ids.join(',');
-        if (ids.every((id) => /^\d+$/.test(id)) && joined.length <= MAX_TG_MED_IDS_LEN) entry.tg_med_ids = joined;
+        const joined = tgMedIds(r.medicationIds);
+        if (joined) entry.tg_med_ids = joined;
       }
     }
     entries.push(entry);
@@ -434,10 +463,12 @@ async function pushScheduleInner(ctx, reminders, pref = {}, fence = null) {
   // X-Ledger: 2 (WRITE_HEADERS): the schedule encodes the dose engine's view,
   // so it takes the sync writer gate (med-wi09.22); a 426 raises the same
   // "Update required — reload" surface as a sync write.
+  const body = fence ? { entries, ...fence } : { entries };
+  if (fence && dueSlots) body.chains = scheduleChains(dueSlots, delivery, verbosity);
   const res = await fetch('/api/push/schedule', {
     method: 'PUT',
     headers: WRITE_HEADERS,
-    body: JSON.stringify(fence ? { entries, ...fence } : { entries }),
+    body: JSON.stringify(body),
   });
   if (res.status === 409) return { stale: true };
   // Only the server's own gate body: a 426 from a proxy must not pause every
@@ -447,6 +478,8 @@ async function pushScheduleInner(ctx, reminders, pref = {}, fence = null) {
     throw new Error('Update required — reload to keep syncing');
   }
   if (!res.ok) throw new Error('Could not schedule the reminder.');
+  // 204 otherwise; 200 {"chains":"stale"} (internal/cloudserver/push.go PutSchedule).
+  if (res.status === 200 && (await res.json?.().catch(() => null))?.chains === 'stale') return { stale: true };
 }
 
 async function addDemoReminder(ctx, minutes, text) {

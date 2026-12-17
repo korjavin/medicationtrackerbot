@@ -547,6 +547,35 @@ function openDoseRows({ meds, medById, intakes, scheds, transitions, tzPlan, tim
   }).filter((r) => ['upcoming', 'snoozed', 'due'].includes(r.state) && medById.has(String(r.medId)));
 }
 
+// How far back a due slot is listed for the relay's chains (med-acmu): its
+// re-fire window (internal/cloudserver/push.go maxMedRefireWindow).
+export const DUE_SLOT_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+// computeMedSlots: the open doses (openDoseRows, the horizon's own reading of
+// "which doses still want a reminder") of [fromMs, toMs] whose state is in
+// `states`, one item per slot { slotMs, medicationIds, names }, newest slot
+// first. Same gates as the horizon: callers pass horizonInputs, so med
+// reminders turned off reads as no slots; archived and deleted meds and
+// tombstoned slots never appear.
+export function computeMedSlots({
+  medications = [], intakes = [], scheds = [], transitions = [], tzPlan, timeZone, cutMs = null, now, fromMs, toMs, states,
+} = {}) {
+  const meds = liveMeds(medications);
+  const medById = medsById(meds);
+  const bySlot = new Map();
+  for (const r of openDoseRows({ meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs })) {
+    const slotMs = Date.parse(r.plannedAt);
+    if (!states.includes(r.state) || !(slotMs >= fromMs && slotMs <= toMs)) continue;
+    if (!bySlot.has(slotMs)) bySlot.set(slotMs, { slotMs, medicationIds: [], names: [] });
+    const slot = bySlot.get(slotMs);
+    if (slot.medicationIds.includes(r.medId)) continue;
+    const med = medById.get(String(r.medId));
+    slot.medicationIds.push(r.medId);
+    slot.names.push(med ? medDisplayName(med) : r.name);
+  }
+  return [...bySlot.values()].sort((a, b) => b.slotMs - a.slotMs);
+}
+
 function latestReadingMs(readings) {
   const last = [...readings].sort((a, b) => new Date(b.measured_at || b.measuredAt) - new Date(a.measured_at || a.measuredAt))[0];
   return last ? new Date(last.measured_at || last.measuredAt).getTime() : 0;
@@ -1246,9 +1275,30 @@ export function createRemindersDomain({ records, now }) {
     return computeReminderRepeats({ ...(await horizonInputs(input)), now: now(), repeatPref });
   }
 
+  // The med slots still due, [now - DUE_SLOT_WINDOW_MS, now], newest first:
+  // the schedule upload's chains (med-acmu). A snoozed dose is not due (its
+  // snooze-end entry is in the horizon); a future slot is not listed.
+  async function buildDueSlots(input) {
+    const t = now();
+    return computeMedSlots({ ...(await horizonInputs(input)), now: t, fromMs: t - DUE_SLOT_WINDOW_MS, toMs: t, states: ['due'] });
+  }
+
+  // The slots of slotList that still hold an open dose, upcoming or due (a
+  // snoozed one restarts its chain at its snooze end): an in-app action
+  // sends no cancel-refire for them (med-acmu, from med-dmd9's review).
+  async function buildOpenSlots(input, slotList) {
+    const slots = slotList.filter(Number.isFinite);
+    if (!slots.length) return new Set();
+    const open = computeMedSlots({
+      ...(await horizonInputs(input)), now: now(), fromMs: Math.min(...slots), toMs: Math.max(...slots), states: ['upcoming', 'due'],
+    });
+    return new Set(open.map((s) => s.slotMs).filter((ms) => slots.includes(ms)));
+  }
+
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
     snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder,
     getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
+    buildDueSlots, buildOpenSlots,
   };
 }

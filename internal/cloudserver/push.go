@@ -352,12 +352,14 @@ const maxScheduleChains = 64
 
 // chainInsertNotBefore is the no-deploy-catch-up cutoff (med-93k0 R4 a2): a
 // chains PUT starts a new chain only for a slot at or after it, so the deploy
-// itself starts no reminders for doses already due. Delete it (and its test)
-// in any PR once a day past it.
-var chainInsertNotBefore = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+// itself starts no reminders for doses already due. The first chains-sending
+// bundle is med-acmu's: 00:00 UTC of the day after its expected deploy
+// (2026-12-21); a later deploy moves it again before merge. Delete it (and
+// its test) in any PR once a day past it.
+var chainInsertNotBefore = time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
 
 // chainDeleteMargin shortens the window for the deletes that act on "not
-// listed" (med-93k0 P2-1): a client clock behind the server's drops a slot
+// listed" (med-93k0 P2-1): a client clock ahead of the server's drops a slot
 // near the 6 h edge from its list while the relay's chain still runs.
 const chainDeleteMargin = 30 * time.Minute
 
