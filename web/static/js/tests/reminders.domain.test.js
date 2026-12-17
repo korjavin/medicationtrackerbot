@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { computeReminderHorizon, computeReminderRepeats } from '../../../domain/reminders.js';
 
 describe('domain/reminders.js — horizon scheduling', () => {
     it('computes correct BP and weight reminder entries using configured timeZone, not system timezone', () => {
@@ -661,5 +661,123 @@ describe('domain/reminders.js — snoozed doses', () => {
             [(now + 10 * 60_000) / 1000, `s:${slot / 1000}`, slot / 1000, [1, 3]],
             [(now + 2 * 3600_000) / 1000, `s:${slot / 1000}`, slot / 1000, [1, 2, 3]],
         ]);
+    });
+});
+
+// bd med-inf4.1 — device repeat rows: computed beside the horizon, never in it.
+describe('computeReminderRepeats — device repeat rows', () => {
+    const H = 3600_000;
+    const M = 60_000;
+    const DAY = Date.UTC(2026, 6, 7); // Tue
+    const SLOT = DAY + 8 * H;
+    const hhmm = (ms) => new Date(ms).toISOString().slice(11, 16);
+    const med = (recordId, name, policy) => ({
+        recordId, name, deleted: false, tz_shift_policy: policy, created_at: '2026-06-01T00:00:00Z',
+        schedule: JSON.stringify({ type: 'daily', times: ['08:00'] }),
+    });
+    const MEDS = [med(1, 'Strict', 'strict'), med(2, 'Flex', 'flexible')];
+    const intake = (medId, fields) => ({
+        recordId: `intake-${medId}-${SLOT / 1000}`, deleted: false, medication_id: medId,
+        scheduled_at: new Date(SLOT).toISOString(), source: 'schedule', ...fields,
+    });
+    const taken = (medId) => intake(medId, { status: 'TAKEN', taken_at: new Date(SLOT + 5 * M).toISOString() });
+    const run = (now, args = {}) => computeReminderRepeats({ medications: MEDS, intakes: [], timeZone: 'UTC', now, ...args });
+    // Today's 08:00 slot only: tomorrow's (firing within 24 h) repeats too.
+    const medRows = (res) => res.repeats.filter((r) => r.kind === 'medication' && r.slotUnix === SLOT / 1000);
+
+    it('a strict + flexible slot repeats every 30 min to slot + 4 h; 60 min once the strict dose is taken; nothing once both are', () => {
+        const now = SLOT + 10 * M;
+        const open = run(now);
+        expect(medRows(open).map((r) => hhmm(r.fireAtUnix * 1000)))
+            .toEqual(['08:30', '09:00', '09:30', '10:00', '10:30', '11:00', '11:30', '12:00']);
+        for (const r of medRows(open)) {
+            expect(r).toMatchObject({ tag: `s:${SLOT / 1000}`, slotUnix: SLOT / 1000, medicationIds: [1, 2], genericText: '\u{1F48A} Medication time' });
+        }
+        expect(open.openTags).toContain(`s:${SLOT / 1000}`);
+
+        const strictTaken = run(now, { intakes: [taken(1)] });
+        expect(medRows(strictTaken).map((r) => hhmm(r.fireAtUnix * 1000))).toEqual(['09:00', '10:00', '11:00', '12:00']);
+        expect(medRows(strictTaken)[0]).toMatchObject({ medicationIds: [2], text: '\u{1F48A} Time to take: Flex' });
+
+        const done = run(now, { intakes: [taken(1), intake(2, { status: 'SKIPPED' })] });
+        expect(medRows(done)).toEqual([]);
+        expect(done.openTags).not.toContain(`s:${SLOT / 1000}`);
+    });
+
+    it('past slot + 4 h a still-due slot has no rows but keeps its tag open', () => {
+        const res = run(DAY + 13 * H);
+        expect(medRows(res).filter((r) => r.slotUnix === SLOT / 1000)).toEqual([]);
+        expect(res.openTags).toContain(`s:${SLOT / 1000}`);
+    });
+
+    it('a snoozed slot repeats from the snooze end, never before it', () => {
+        const snoozed = intake(1, { status: 'PENDING', snoozed_until: new Date(SLOT + 50 * M).toISOString() });
+        const res = run(SLOT + 20 * M, { medications: [MEDS[0]], intakes: [snoozed] });
+        expect(medRows(res).map((r) => hhmm(r.fireAtUnix * 1000))).toEqual(['09:20', '09:50', '10:20', '10:50', '11:20', '11:50']);
+        expect(res.openTags).toContain(`s:${SLOT / 1000}`);
+        // Once the snooze has run out the grid stays on the snooze end.
+        expect(medRows(run(SLOT + 70 * M, { medications: [MEDS[0]], intakes: [snoozed] }))[0].fireAtUnix * 1000).toBe(SLOT + 80 * M);
+    });
+
+    it("med pref 'off': no med rows, the tag still open, the horizon untouched", () => {
+        const off = run(SLOT + 10 * M, { repeatPref: { med: 'off' } });
+        expect(medRows(off)).toEqual([]);
+        expect(off.openTags).toContain(`s:${SLOT / 1000}`);
+        // The horizon itself is the same function call it always was: no repeat in it.
+        const horizon = computeReminderHorizon({ medications: MEDS, intakes: [], timeZone: 'UTC', now: SLOT + 10 * M });
+        expect(horizon.some((e) => e.tag)).toBe(false);
+    });
+
+    describe('workouts', () => {
+        const group = { id: 1, name: 'Push', active: true, is_rotating: false, days_of_week: '[0,1,2,3,4,5,6]', scheduled_time: '18:00', notification_advance_minutes: 15 };
+        const variant = { id: 10, group_id: 1, name: 'A', rotation_order: 0 };
+        const session = (fields) => ({ recordId: 'session-1-2026-07-07', id: 3, group_id: 1, scheduled_date: '2026-07-07T00:00:00Z', scheduled_time: '18:00', deleted: false, ...fields });
+        const rows = (workoutSessions = [], now = DAY + 6 * H) => computeReminderRepeats({
+            timeZone: 'UTC', now, workoutGroups: [group], workoutVariants: [variant], workoutSessions, workoutStatus: { enabled: true },
+        }).repeats.filter((r) => r.tag === 'w:1:20260707').map((r) => hhmm(r.fireAtUnix * 1000));
+
+        it('every 30 min after the 17:45 fire until start + 2 h while pending; none once acted on or deleted', () => {
+            expect(rows()).toEqual(['18:15', '18:45', '19:15', '19:45']);
+            expect(rows([session({ status: 'pending' })])).toEqual(['18:15', '18:45', '19:15', '19:45']);
+            for (const status of ['in_progress', 'completed', 'skipped']) expect(rows([session({ status })])).toEqual([]);
+            expect(rows([{ recordId: 'session-1-2026-07-07', clientTs: 1, deleted: true }])).toEqual([]);
+        });
+
+        it('an ad-hoc session repeats under w:adhoc:<recordId>; a fired open workout is in openTags', () => {
+            const res = computeReminderRepeats({
+                timeZone: 'UTC', now: DAY + 18 * H, workoutGroups: [group], workoutVariants: [variant], workoutStatus: { enabled: true },
+                workoutSessions: [{ recordId: 'wk-abc', id: 9, group_id: -1, status: 'pending', scheduled_date: '2026-07-07T00:00:00Z', scheduled_time: '19:00', deleted: false }],
+            });
+            expect(res.repeats.filter((r) => r.tag === 'w:adhoc:wk-abc').map((r) => hhmm(r.fireAtUnix * 1000))).toEqual(['19:30', '20:00', '20:30', '21:00']);
+            expect(res.adhocTags[(DAY + 19 * H) / 1000]).toBe('w:adhoc:wk-abc');
+            expect(res.openTags).toContain('w:1:20260707');
+        });
+    });
+
+    describe('BP / weight', () => {
+        const now = DAY + 21 * H;
+        const bpSlot = (DAY + 20 * H) / 1000;
+        const bpRows = (bpStatus, bps = [], repeatPref) => computeReminderRepeats({ timeZone: 'UTC', now, bps, bpStatus, repeatPref })
+            .repeats.filter((r) => r.tag === `bp:${bpSlot}`).map((r) => hhmm(r.fireAtUnix * 1000));
+        const ON = { enabled: true, preferred_reminder_hour: 20 };
+
+        it('an unsatisfied 20:00 slot re-asks once at 22:00; a reading, a mute or pref off stops it', () => {
+            expect(bpRows(ON)).toEqual(['22:00']);
+            expect(computeReminderRepeats({ timeZone: 'UTC', now, bpStatus: ON }).openTags).toContain(`bp:${bpSlot}`);
+            const reading = [{ measured_at: new Date(DAY + 10 * H).toISOString() }];
+            expect(bpRows(ON, reading)).toEqual([]);
+            expect(computeReminderRepeats({ timeZone: 'UTC', now, bps: reading, bpStatus: ON }).openTags).not.toContain(`bp:${bpSlot}`);
+            expect(bpRows({ ...ON, snoozed_until: DAY + 22.5 * H })).toEqual([]);
+            expect(bpRows(ON, [], { bp: 'off' })).toEqual([]);
+        });
+
+        it('a weigh-in repeat stays on its local day and carries the Web Push body', () => {
+            const weigh = (hour) => computeReminderRepeats({
+                timeZone: 'UTC', now: DAY + 21.5 * H, weighInPushText: 'goal',
+                weightStatus: { enabled: true, preferred_reminder_hour: hour, cadence: 'daily' },
+            }).repeats.filter((r) => r.tag === `wt:${(DAY + hour * H) / 1000}`).map((r) => [hhmm(r.fireAtUnix * 1000), r.pushText]);
+            expect(weigh(21)).toEqual([['23:00', 'goal']]);
+            expect(weigh(22)).toEqual([]); // 00:00 is the next local day
+        });
     });
 });

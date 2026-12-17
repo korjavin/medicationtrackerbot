@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
 import { recomputeAndPush, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
+import { createApiRouter } from '../apishim.js';
+import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
 vi.mock('../push.js', () => ({ pushSchedule: vi.fn(async () => {}), sendTestPush: vi.fn() }));
 
@@ -306,6 +308,14 @@ const repeatVault = (delivery = 'webpush') => ({
   workoutsession: [{ recordId: 'adhoc-7', id: 7, deleted: false, group_id: -1, status: 'pending', scheduled_date: '2026-01-01T00:00:00Z', scheduled_time: '12:00' }],
 });
 
+// Mirrors the shell impl object of web/static/js/native/local-notifications.js:51-67
+// (isSupported, cap, supportsActions = foundation.has('notifications.actions'),
+// schedule(items, openTags?)); `actions` is what shell.ops would answer.
+const shellFake = (actions, cap = 200) => ({
+  isSupported: () => true, cap, supportsActions: async () => actions, schedule: vi.fn(async () => 0),
+});
+const slotTagged = (items) => items.filter((i) => i.tag === `s:${SLOT_0800}`);
+
 describe('pushSchedule is unchanged by device repeats (med-inf4.1)', () => {
   const ctx = { accountId: 'acct-pin' };
   beforeEach(() => {
@@ -327,6 +337,10 @@ describe('pushSchedule is unchanged by device repeats (med-inf4.1)', () => {
       intake: [{ recordId: `intake-2-${SLOT_0800}`, deleted: false, medication_id: 2, scheduled_at: new Date(SLOT_0800 * 1000).toISOString(), status: 'PENDING', source: 'schedule', snoozed_until: new Date(REPEAT_NOW + 30 * 60_000).toISOString() }],
     };
     await recomputeAndPush(ctx, { records: fakeRecords(vault), timeZone: 'UTC' });
+    globalThis.LocalNotifications = shellFake(true);
+    await recomputeAndPush(ctx, { records: fakeRecords(vault), timeZone: 'UTC' });
+    expect(globalThis.LocalNotifications.schedule.mock.calls[0][0].some((i) => i.tag === `s:${SLOT_0800}`)).toBe(true);
+    expect(pushSchedule.mock.calls[1][1]).toEqual(pushSchedule.mock.calls[0][1]);
     const master = pushSchedule.mock.calls[0][1];
     expect(master).toMatchInlineSnapshot(`
       [
@@ -703,6 +717,80 @@ describe('pushSchedule is unchanged by device repeats (med-inf4.1)', () => {
   });
 });
 
+describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
+  const ctx = { accountId: 'acct-repeat' };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(REPEAT_NOW);
+    pushSchedule.mockReset();
+    pushSchedule.mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete globalThis.LocalNotifications;
+    vi.restoreAllMocks();
+  });
+  const scheduleWith = async (shell, delivery, opts = {}) => {
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records: fakeRecords(repeatVault(delivery)), timeZone: 'UTC', ...opts });
+    return shell.schedule.mock.calls[0];
+  };
+
+  it('gate off (no actions op, or a shell without supportsActions): today\'s call exactly, cap 64, no tags', async () => {
+    const legacy = await scheduleWith({ isSupported: () => true, schedule: vi.fn(async () => 0) }, 'webpush');
+    const gateOff = await scheduleWith(shellFake(false), 'webpush');
+    expect(gateOff).toEqual(legacy);
+    expect(gateOff).toHaveLength(1);
+    expect(gateOff[0].some((i) => 'tag' in i)).toBe(false);
+  });
+
+  it('webpush: tagged primaries, repeats for the open 08:00 slot, openTags beside the items', async () => {
+    const [items, openTags] = await scheduleWith(shellFake(true), 'webpush');
+    expect(slotTagged(items).map((i) => i.fireAtUnix - SLOT_0800)).toEqual([30, 60, 90, 120, 150, 180, 210, 240].map((m) => m * 60));
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(items.find((i) => i.section === 'workouts' && i.fireAtUnix === Date.UTC(2026, 0, 1, 12) / 1000).tag).toBe('w:adhoc:adhoc-7');
+    expect(items[items.length - 1]).toEqual(expect.objectContaining({ body: 'Open the app to keep reminders running' }));
+    expect(items[items.length - 1].tag).toBeUndefined();
+  });
+
+  it("'both': tags + openTags, no repeat rows; 'telegram': nothing; local mode: repeats whatever the channel", async () => {
+    const [both, openTags] = await scheduleWith(shellFake(true), 'both');
+    expect(slotTagged(both)).toEqual([]);
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(both.filter((i) => i.tag).length).toBeGreaterThan(0);
+    expect((await scheduleWith(shellFake(true), 'telegram'))[0]).toEqual([]);
+    const [local] = await scheduleWith(shellFake(true), 'telegram', { relay: false });
+    expect(slotTagged(local)).toHaveLength(8);
+  });
+
+  // The debounced recompute after an in-app take (apishim doseAct) is what
+  // removes the slot's repeats from the device.
+  it('a take through /api/doses/act drops the slot\'s repeats and its open tag on the next schedule', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+    expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
+
+    // effects: the relay chain calls are network-only (reminders.js postRefire); the recompute stays real.
+    const router = createApiRouter(ctx, {
+      records, timeZone: 'UTC', effects: { cancelMedRefire: vi.fn(), cancelReminderRefire: vi.fn(), rearmMedRefire: vi.fn() },
+    });
+    await router('/api/doses/act', 'POST', { occ_ids: [`intake-1-${SLOT_0800}`], action: 'take' });
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
+    // Flex alone is flexible: hourly.
+    expect(slotTagged(shell.schedule.mock.calls[1][0]).map((i) => i.fireAtUnix - SLOT_0800)).toEqual([60, 120, 180, 240].map((m) => m * 60));
+
+    await router('/api/doses/act', 'POST', { occ_ids: [`intake-2-${SLOT_0800}`], action: 'skip' });
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(3));
+    const [items, openTags] = shell.schedule.mock.calls[2];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).not.toContain(`s:${SLOT_0800}`);
+  });
+});
+
 describe('localNotificationItems', () => {
   it('keeps the earliest 63 future reminders plus a lapse notice a minute after the last', () => {
     const entries = [];
@@ -713,6 +801,27 @@ describe('localNotificationItems', () => {
     expect(items[62].fireAtUnix).toBe(NOW_UNIX + 63 * 60);
     expect(items[63]).toMatchObject({ fireAtUnix: NOW_UNIX + 64 * 60, section: 'today', url: '/?tab=today' });
     expect(items.find((i) => i.body === 'r2')).toMatchObject({ section: 'workouts', url: '/?tab=workouts' });
+  });
+
+  it('device budget: primaries fill cap − 1 first, repeats take the room left nearest first, lapse notice last', () => {
+    const primaries = (n) => Array.from({ length: n }, (_, i) => ({ fireAtUnix: NOW_UNIX + (i + 1) * 3600, kind: 'bp', text: `p${i}`, callback: `bp:${i}` }));
+    const repeats = Array.from({ length: 30 }, (_, i) => ({ fireAtUnix: NOW_UNIX + 1800 + i * 3600, kind: 'bp', text: `r${i}`, tag: `bp:r${i}` }));
+    const device = { cap: 64, repeats, adhocTags: {} };
+
+    const full = localNotificationItems(primaries(63), { delivery: 'webpush' }, NOW_UNIX, { device });
+    expect(full).toHaveLength(64);
+    expect(full.filter((i) => i.body.startsWith('r'))).toEqual([]);
+    expect(full.slice(0, 63).map((i) => i.body)).toEqual(primaries(63).map((p) => p.text));
+
+    const some = localNotificationItems(primaries(40), { delivery: 'webpush' }, NOW_UNIX, { device });
+    expect(some).toHaveLength(64);
+    expect(some.filter((i) => i.body.startsWith('r')).map((i) => i.body)).toEqual(repeats.slice(0, 23).map((r) => r.text));
+    expect(some.filter((i) => i.body.startsWith('p'))).toHaveLength(40);
+    const times = some.map((i) => i.fireAtUnix);
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    expect(some[63]).toMatchObject({ body: 'Open the app to keep reminders running', fireAtUnix: Math.max(...times.slice(0, 63)) + 60 });
+    expect(some[0]).toMatchObject({ tag: 'bp:r0' });
+    expect(some[1]).toMatchObject({ tag: 'bp:0' });
   });
 
   it('nothing due: nothing scheduled, no lapse notice', () => {

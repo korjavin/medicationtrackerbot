@@ -491,6 +491,126 @@ export function workoutScheduleOccurrences({
   return { groupOccurrences, adhoc, scheduleGroups };
 }
 
+const BP_TEXT = '\u{1F4CA} **Time to measure your blood pressure**\n\nPlease take a moment to measure and record your BP.';
+const WEIGHT_DAILY_TEXT = '\u{2696}\u{FE0F} **Time to weigh in**\n\nA quick daily weigh-in keeps your trend current.';
+const WEIGHT_WEEKLY_TEXT = "\u{2696}\u{FE0F} **Time to track your weight**\n\nIt's been about a week since your last measurement. Regular tracking helps you stay on top of your goals!";
+
+function liveMeds(medications) {
+  return medications.filter((m) => !m.deleted && !m.archived);
+}
+
+function medsById(meds) {
+  return new Map(meds.map((m) => [String(m.recordId ?? m.id), m])); // String keys: med-wi09.16
+}
+
+// openDoseRows is the one reading of "which doses still want a reminder":
+// the occurrence projection's upcoming / snoozed / due rows over
+// [fromMs, toMs] (bd med-wi09.1) — the same rows Home's next-intake, the
+// Schedule tab and GET /api/doses read, so a reminder can never name a dose the
+// app does not show. The projection already hides a tombstoned slot (a dose
+// deleted on purpose: deleteFutureIntakes, or medications.js's
+// cancelPendingIntakesForMedication on archive — bd med-x7x2), which is why
+// `intakes` must arrive RAW. History (`scheds` / `transitions`, bd
+// med-wi09.12) adds the old-generation doses a boundary kept past a switch —
+// no stored row carries them any more — and hides the slots it cancelled.
+// medById holds live, unarchived meds only: a stored future row of a deleted
+// or archived med is history, not a nag. A dose already handled (taken early,
+// skipped) has its evidence at its own id, so the projection lists it as
+// taken/skipped, not open: the projection is the only rule here — no ±band
+// (bd med-wi09.12).
+function openDoseRows({ meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs }) {
+  const { occurrences: regenerated } = regenerateWindow({
+    medications: meds, scheds, transitions, intakes, tzPlan, timeZone, cutMs, fromMs, toMs, nowMs: now,
+  });
+  return projectOccurrences({
+    medications: meds, intakes, tzPlan, timeZone, nowMs: now, fromMs, toMs,
+    lineage: lineageTable([...transitions, ...scheds]),
+    regenerated,
+    cutMs,
+    regenFromMs: regenerationStartMs({ transitions, intakes, timeZone, cutMs, nowMs: now }),
+  }).filter((r) => ['upcoming', 'snoozed', 'due'].includes(r.state) && medById.has(String(r.medId)));
+}
+
+function latestReadingMs(readings) {
+  const last = [...readings].sort((a, b) => new Date(b.measured_at || b.measuredAt) - new Date(a.measured_at || a.measuredAt))[0];
+  return last ? new Date(last.measured_at || last.measuredAt).getTime() : 0;
+}
+
+// measureSlotRules: the BP and weight slot rules the horizon fires by, and the
+// device repeats re-ask by — one per enabled kind, in that order. A slot at
+// `hour` local is satisfied by a recent enough reading (MEASURE_SATISFIED_MS;
+// a daily weigh-in: any reading on the slot's local day), muted while inside
+// the pref's snooze / don't-bug window, and a weigh-in is paused in a week the
+// user paused in the weekly review (docs/gamification.md §0.3.4).
+function measureSlotRules({ bps = [], weights = [], bpStatus, weightStatus, timeZone, weighInPushText = null, weighInPausedWeeks = [] }) {
+  const rules = [];
+  if (bpStatus.enabled) {
+    const lastMs = latestReadingMs(bps);
+    rules.push({
+      kind: 'bp',
+      prefix: 'bp',
+      hour: bpStatus.preferred_reminder_hour !== undefined ? bpStatus.preferred_reminder_hour : 20,
+      mutedUntil: mutedUntil(bpStatus),
+      // No reading within 12h before the slot (one after it counts too).
+      satisfied: (ms) => !(ms - lastMs > MEASURE_SATISFIED_MS.bp),
+      paused: () => false,
+      entry: (fireAtUnix, extra) => ({ fireAtUnix, kind: 'bp', text: BP_TEXT, genericText: GENERIC_BP_TEXT, ...extra }),
+    });
+  }
+  if (weightStatus.enabled) {
+    const lastMs = latestReadingMs(weights);
+    const daily = weightStatus.cadence === 'daily';
+    const weighedDays = daily
+      ? new Set(weights.map((w) => new Date(w.measured_at || w.measuredAt).getTime())
+        .filter(Number.isFinite).map((ms) => localDayKey(ms, timeZone)))
+      : null;
+    rules.push({
+      kind: 'weight',
+      prefix: 'wt',
+      hour: weightStatus.preferred_reminder_hour !== undefined ? weightStatus.preferred_reminder_hour : 9,
+      mutedUntil: mutedUntil(weightStatus),
+      // weekly: a reading within 7 days before the slot; daily: any reading on
+      // the slot's local day.
+      satisfied: (ms) => (daily ? weighedDays.has(localDayKey(ms, timeZone)) : ms - lastMs <= MEASURE_SATISFIED_MS.wt),
+      paused: (ms) => {
+        const { year, month, day } = localDateParts(ms, timeZone);
+        return weighInPausedWeeks.includes(isoWeekKey(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`));
+      },
+      entry: (fireAtUnix, extra) => {
+        const e = { fireAtUnix, kind: 'weight', text: daily ? WEIGHT_DAILY_TEXT : WEIGHT_WEEKLY_TEXT, genericText: GENERIC_WEIGHT_TEXT, ...extra };
+        // Web-Push-only body (push.js); `text`/`genericText` stay goal-free for Telegram.
+        if (weighInPushText) e.pushText = weighInPushText;
+        return e;
+      },
+    });
+  }
+  return rules;
+}
+
+function groupExercisesByVariant(workoutExercises) {
+  const byVariant = new Map();
+  for (const e of workoutExercises.filter((x) => !x.deleted)) {
+    const list = byVariant.get(e.variant_id) || [];
+    list.push(e);
+    byVariant.set(e.variant_id, list);
+  }
+  for (const list of byVariant.values()) {
+    list.sort((a, b) => (a.order_index || 0) - (b.order_index || 0));
+  }
+  return byVariant;
+}
+
+// A recurring workout day still wants its reminder: not materialized yet, or
+// materialized and still pending (the bot only notifies a 'pending' session,
+// workout.go step 9; a tombstoned day reads 'deleted', bd med-w0fe).
+function workoutOccurrenceOpen(o) {
+  return o.status === undefined || o.status === 'pending';
+}
+
+function workoutStem(o) {
+  return `w:${o.group.id}:${o.dateStr.replaceAll('-', '')}`;
+}
+
 // computeReminderHorizon is pure: medications/intakes are raw records
 // (server field names), timeZone is an IANA string, now is ms epoch, tzPlan
 // is the optional active tzplan record (a passthrough, see tzplan.js).
@@ -504,40 +624,19 @@ export function computeReminderHorizon({
   workoutStatus = { enabled: false }, weighInPushText = null, weighInPausedWeeks = [],
   trackers = [], trackerLogs = [], scheds = [], transitions = [], cutMs = null,
 } = {}) {
-  const meds = medications.filter((m) => !m.deleted && !m.archived);
-  const medById = new Map(meds.map((m) => [String(m.recordId ?? m.id), m])); // String keys: med-wi09.16
+  const meds = liveMeds(medications);
+  const medById = medsById(meds);
   const entries = [];
 
-  // The med rows are the occurrence projection's upcoming set over the next
-  // FORECAST_DAYS (bd med-wi09.1) — the same rows Home's next-intake, the
-  // Schedule tab and GET /api/doses read, so a push can never name a dose the
-  // app does not show. The projection already hides a tombstoned slot (a dose
-  // deleted on purpose: deleteFutureIntakes, or medications.js's
-  // cancelPendingIntakesForMedication on archive — bd med-x7x2), which is why
-  // `intakes` must arrive RAW. History (`scheds` / `transitions`, bd
-  // med-wi09.12) adds the old-generation doses a boundary kept past a switch —
-  // no stored row carries them any more — and hides the slots it cancelled.
-  // A snoozed dose (bd med-4j49) fires at its snooze end with its own slot's
+  // The med rows are the open doses (openDoseRows) over the next
+  // FORECAST_DAYS. A snoozed dose (bd med-4j49) fires at its snooze end with its own slot's
   // callback, however long ago the slot was planned: the window reaches back
   // to the oldest slot whose snooze is still ahead.
   const fromMs = intakes.reduce((min, i) => (!i.deleted && Date.parse(i.snoozed_until) > now
     ? Math.min(min, Date.parse(i.scheduled_at)) : min), now);
-  const { occurrences: regenerated } = regenerateWindow({
-    medications: meds, scheds, transitions, intakes, tzPlan, timeZone, cutMs, fromMs, toMs: now + FORECAST_DAYS * 86400000, nowMs: now,
-  });
-  const targets = projectOccurrences({
-    medications: meds, intakes, tzPlan, timeZone, nowMs: now, fromMs, toMs: now + FORECAST_DAYS * 86400000,
-    lineage: lineageTable([...transitions, ...scheds]),
-    regenerated,
-    cutMs,
-    regenFromMs: regenerationStartMs({ transitions, intakes, timeZone, cutMs, nowMs: now }),
-  // medById holds live, unarchived meds only: a stored future row of a deleted
-  // or archived med is history, not a nag.
-  // A dose already handled (taken early, skipped) has its evidence at its own
-  // id, so the projection lists it as taken/skipped, not upcoming: the
-  // projection is the only rule here — no ±band (bd med-wi09.12).
-  }).filter((r) => ['upcoming', 'snoozed', 'due'].includes(r.state) && medById.has(String(r.medId)))
-    .map((r) => ({
+  const targets = openDoseRows({
+    meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs: now + FORECAST_DAYS * 86400000,
+  }).map((r) => ({
       medicationId: r.medId,
       medName: r.name,
       scheduledAtMs: Date.parse(r.plannedAt),
@@ -593,63 +692,14 @@ export function computeReminderHorizon({
   // rarely rebuilt in practice, is gone). The primary per-slot fire above is all
   // the client emits.
 
-  // BP reminders logic
-  const bpMutedUntil = mutedUntil(bpStatus);
-  if (bpStatus.enabled) {
-    const sortedBPs = [...bps].sort((a, b) => new Date(b.measured_at || b.measuredAt) - new Date(a.measured_at || a.measuredAt));
-    const lastBP = sortedBPs[0];
-    const lastBPMs = lastBP ? new Date(lastBP.measured_at || lastBP.measuredAt).getTime() : 0;
-    const preferredHour = bpStatus.preferred_reminder_hour !== undefined ? bpStatus.preferred_reminder_hour : 20;
-
+  // BP and weight reminders: one slot a day at the preferred hour, fired
+  // unless satisfied, muted or (weight) in a paused week — measureSlotRules.
+  for (const m of measureSlotRules({ bps, weights, bpStatus, weightStatus, timeZone, weighInPushText, weighInPausedWeeks })) {
     for (let d = 0; d < FORECAST_DAYS; d++) {
-      const targetMs = measureSlotMs(now, timeZone, preferredHour, d);
-
-      // Fire if no reading within 12h before target, and the target lands
-      // outside any active snooze / don't-bug window.
-      if (targetMs > now && targetMs > bpMutedUntil && targetMs - lastBPMs > MEASURE_SATISFIED_MS.bp) {
+      const targetMs = measureSlotMs(now, timeZone, m.hour, d);
+      if (targetMs > now && targetMs > m.mutedUntil && !m.satisfied(targetMs) && !m.paused(targetMs)) {
         const fireAtUnix = Math.floor(targetMs / 1000);
-        entries.push({ fireAtUnix, kind: 'bp', text: "📊 **Time to measure your blood pressure**\n\nPlease take a moment to measure and record your BP.", genericText: GENERIC_BP_TEXT, callback: `bp:${fireAtUnix}` });
-      }
-    }
-  }
-
-  // Weight reminders logic
-  const weightMutedUntil = mutedUntil(weightStatus);
-  if (weightStatus.enabled) {
-    const sortedWeights = [...weights].sort((a, b) => new Date(b.measured_at || b.measuredAt) - new Date(a.measured_at || a.measuredAt));
-    const lastWeight = sortedWeights[0];
-    const lastWeightMs = lastWeight ? new Date(lastWeight.measured_at || lastWeight.measuredAt).getTime() : 0;
-    const preferredHour = weightStatus.preferred_reminder_hour !== undefined ? weightStatus.preferred_reminder_hour : 9;
-    const daily = weightStatus.cadence === 'daily';
-    const weighedDays = daily
-      ? new Set(weights.map((w) => new Date(w.measured_at || w.measuredAt).getTime())
-        .filter(Number.isFinite).map((ms) => localDayKey(ms, timeZone)))
-      : null;
-    const text = daily
-      ? '⚖️ **Time to weigh in**\n\nA quick daily weigh-in keeps your trend current.'
-      : "⚖️ **Time to track your weight**\n\nIt's been about a week since your last measurement. Regular tracking helps you stay on top of your goals!";
-
-    for (let d = 0; d < FORECAST_DAYS; d++) {
-      const targetMs = measureSlotMs(now, timeZone, preferredHour, d);
-      // weekly: fire if no reading within 7 days before target; daily: fire
-      // unless the target's local day already has a reading.
-      const satisfied = daily
-        ? weighedDays.has(localDayKey(targetMs, timeZone))
-        : targetMs - lastWeightMs <= MEASURE_SATISFIED_MS.wt;
-
-      // A week the user paused in the weekly review (docs/gamification.md
-      // §0.3.4) sends no weigh-in nudge at all.
-      const { year, month, day } = localDateParts(targetMs, timeZone);
-      const pausedWeek = weighInPausedWeeks.includes(
-        isoWeekKey(`${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`));
-
-      // Same mute gate as BP: skip targets inside an active snooze / don't-bug window.
-      if (targetMs > now && targetMs > weightMutedUntil && !satisfied && !pausedWeek) {
-        const fireAtUnix = Math.floor(targetMs / 1000);
-        const entry = { fireAtUnix, kind: 'weight', text, genericText: GENERIC_WEIGHT_TEXT, callback: `wt:${fireAtUnix}` };
-        // Web-Push-only body (push.js); `text`/`genericText` stay goal-free for Telegram.
-        if (weighInPushText) entry.pushText = weighInPushText;
-        entries.push(entry);
+        entries.push(m.entry(fireAtUnix, { callback: `${m.prefix}:${fireAtUnix}` }));
       }
     }
   }
@@ -686,15 +736,7 @@ export function computeReminderHorizon({
   // can't see, so we emit only the single "workout starting" push — the same
   // accepted limitation as the medication re-reminders above (see the plan).
   if (workoutStatus.enabled) {
-    const exercisesByVariant = new Map();
-    for (const e of workoutExercises.filter((e) => !e.deleted)) {
-      const list = exercisesByVariant.get(e.variant_id) || [];
-      list.push(e);
-      exercisesByVariant.set(e.variant_id, list);
-    }
-    for (const list of exercisesByVariant.values()) {
-      list.sort((a, b) => (a.order_index || 0) - (b.order_index || 0));
-    }
+    const exercisesByVariant = groupExercisesByVariant(workoutExercises);
 
     const pushWorkout = (fireMs, text, callback) => {
       if (fireMs <= now) return;
@@ -714,11 +756,10 @@ export function computeReminderHorizon({
     // (the bot only notifies a 'pending' session, workout.go step 9) — and a
     // tombstoned day ('deleted') never fires (bd med-w0fe).
     for (const o of groupOccurrences) {
-      if (o.status !== undefined && o.status !== 'pending') continue;
+      if (!workoutOccurrenceOpen(o)) continue;
       const advance = o.group.notification_advance_minutes || 0;
       const text = workoutRecurringText(advance, o.group.name, o.variant.name, exercisesByVariant.get(o.variantId) || []);
-      const callback = `w:${o.group.id}:${o.dateStr.replaceAll('-', '')}`;
-      pushWorkout(o.scheduledMs - advance * 60 * 1000, text, callback);
+      pushWorkout(o.scheduledMs - advance * 60 * 1000, text, workoutStem(o));
     }
     for (const a of adhoc) pushWorkout(a.scheduledMs, WORKOUT_ADHOC_TEXT);
   }
@@ -756,6 +797,151 @@ export function computeReminderHorizon({
 
   entries.sort((a, b) => a.fireAtUnix - b.fireAtUnix);
   return entries.slice(0, MAX_HORIZON_ENTRIES);
+}
+
+// Device repeat schedule (epic med-inf4): every interval and window of the
+// repeat rows, in minutes. Per kind the user picks off / default
+// (reminderrepeatpref, absent = default); v1 has no 'more often' tier.
+export const REPEAT_LEVELS = ['off', 'default'];
+export const REPEAT_SCHEDULE = {
+  medStrict: 30, // a slot with an open tz_shift_policy 'strict' dose
+  med: 60, // any other slot
+  workout: 30,
+  measureAfter: [120], // BP / weight: once more 2 h after the slot
+  medWindow: 4 * 60, // a dose repeats until slot + 4 h
+  workoutWindow: 2 * 60, // a workout until its scheduled start + 2 h
+  ahead: 24 * 60, // repeats only for reminders already open or firing within 24 h
+  openMed: 7 * 24 * 60, // openTags: due / snoozed doses of the last 7 days
+  openWorkout: 24 * 60, // openTags: open workouts whose reminder fired in the last 24 h
+};
+
+// computeReminderRepeats is the device-only companion of computeReminderHorizon
+// (epic med-inf4 A–C): same inputs plus `repeatPref` ({ med, workout, bp,
+// weight }), never part of the horizon, so the relay (Telegram, Web Push) never
+// sees a repeat. Returns
+//   repeats   — rows shaped like horizon entries (text, genericText, pushText,
+//               kind, deeplink fields) plus `tag`, the reminder's callback stem;
+//   openTags  — the tag of every reminder still unsatisfied now, with or
+//               without rows left: the shell keeps those notifications posted;
+//   adhocTags — { [fireAtUnix]: tag } for ad-hoc workout primaries, whose
+//               horizon entries carry no callback stem.
+// Pure, writes nothing. Medication repeats read their OWN projection, over
+// [now − 7 d, now + 24 h]; the horizon's projection window is not touched.
+export function computeReminderRepeats({
+  medications = [], intakes = [], bps = [], weights = [],
+  workoutGroups = [], workoutVariants = [], workoutExercises = [],
+  workoutRotations = [], workoutSessions = [],
+  timeZone, now, tzPlan, bpStatus = { enabled: false }, weightStatus = { enabled: false },
+  workoutStatus = { enabled: false }, weighInPushText = null, weighInPausedWeeks = [],
+  scheds = [], transitions = [], cutMs = null, repeatPref = {},
+} = {}) {
+  const MIN = 60000;
+  const S = REPEAT_SCHEDULE;
+  const off = (kind) => repeatPref && repeatPref[kind] === 'off';
+  const ahead = now + S.ahead * MIN;
+  const unix = (ms) => Math.floor(ms / 1000);
+  const repeats = [];
+  const openTags = new Set();
+  const adhocTags = {};
+
+  // Medication: per slot, every N min (30 when an open dose is strict, else
+  // 60) after the slot — or, when every open dose is snoozed, after the
+  // earliest snooze end — until slot + 4 h. A row names the slot's doses open
+  // at its instant: not taken / skipped now, and not snoozed past it.
+  const meds = liveMeds(medications);
+  const medById = medsById(meds);
+  const bySlot = new Map();
+  for (const r of openDoseRows({
+    meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs: now - S.openMed * MIN, toMs: ahead,
+  })) {
+    const slotMs = Date.parse(r.plannedAt);
+    if (!bySlot.has(slotMs)) bySlot.set(slotMs, []);
+    bySlot.get(slotMs).push(r);
+  }
+  for (const [slotMs, rows] of bySlot) {
+    const tag = `s:${unix(slotMs)}`;
+    if (rows.some((r) => r.state !== 'upcoming')) openTags.add(tag);
+    if (off('med')) continue;
+    const strict = rows.some((r) => medById.get(String(r.medId)).tz_shift_policy === 'strict');
+    const step = (strict ? S.medStrict : S.med) * MIN;
+    // A dose's snooze end, kept after it passes so the grid stays put.
+    const ends = rows.map((r) => {
+      const ms = Date.parse(r.snoozedUntil);
+      return ms > slotMs ? ms : null;
+    });
+    const base = ends.includes(null) ? slotMs : Math.min(...ends);
+    for (let t = base + step; t <= slotMs + S.medWindow * MIN; t += step) {
+      // A snooze end fires as its own horizon entry (bd med-4j49).
+      if (t <= now || ends.includes(t)) continue;
+      const ids = [];
+      const names = [];
+      rows.forEach((r, i) => {
+        if (ends[i] !== null && ends[i] >= t) return;
+        if (ids.some((id) => String(id) === String(r.medId))) return;
+        ids.push(r.medId);
+        names.push(medDisplayName(medById.get(String(r.medId))));
+      });
+      if (!ids.length) continue;
+      repeats.push({
+        fireAtUnix: unix(t), slotUnix: unix(slotMs), kind: 'medication',
+        text: doseSlotText(names), genericText: GENERIC_DOSE_TEXT, medicationIds: ids, tag,
+      });
+    }
+  }
+
+  // Workout: every 30 min after the primary's fire instant until the scheduled
+  // start + 2 h, while the session is open by the primary's own predicate.
+  if (workoutStatus.enabled) {
+    const step = off('workout') ? 0 : S.workout * MIN;
+    const exercisesByVariant = groupExercisesByVariant(workoutExercises);
+    const repeatWorkout = (fireMs, startMs, text, tag) => {
+      if (fireMs > ahead || fireMs <= now - S.openWorkout * MIN) return;
+      if (fireMs <= now) openTags.add(tag);
+      if (!step) return;
+      for (let t = fireMs + step; t <= startMs + S.workoutWindow * MIN; t += step) {
+        if (t > now) repeats.push({ fireAtUnix: unix(t), kind: 'workout', text, genericText: GENERIC_WORKOUT_TEXT, tag });
+      }
+    };
+    // Yesterday through tomorrow covers every fire inside [now − 24 h, now + 24 h].
+    const { groupOccurrences, adhoc } = workoutScheduleOccurrences({
+      workoutGroups, workoutVariants, workoutRotations, workoutSessions, timeZone, now, fromDay: -1, days: 3,
+    });
+    for (const o of groupOccurrences) {
+      if (!workoutOccurrenceOpen(o)) continue;
+      const advance = o.group.notification_advance_minutes || 0;
+      const text = workoutRecurringText(advance, o.group.name, o.variant.name, exercisesByVariant.get(o.variantId) || []);
+      repeatWorkout(o.scheduledMs - advance * MIN, o.scheduledMs, text, workoutStem(o));
+    }
+    for (const a of adhoc) {
+      const tag = `w:adhoc:${a.session.recordId ?? a.session.id}`;
+      // ponytail: two ad-hoc sessions at the same minute share one primary tag;
+      // key by session if that ever matters.
+      adhocTags[unix(a.scheduledMs)] = tag;
+      repeatWorkout(a.scheduledMs, a.scheduledMs, WORKOUT_ADHOC_TEXT, tag);
+    }
+  }
+
+  // BP / weight: re-ask after the slot (once, at +2 h) while it is
+  // unsatisfied, on the slot's own local day, past any mute, never in a
+  // paused week. Today's slot and tomorrow's (firing within 24 h).
+  for (const m of measureSlotRules({ bps, weights, bpStatus, weightStatus, timeZone, weighInPushText, weighInPausedWeeks })) {
+    for (const d of [0, 1]) {
+      const slotMs = measureSlotMs(now, timeZone, m.hour, d);
+      if (m.satisfied(slotMs)) continue;
+      const tag = `${m.prefix}:${unix(slotMs)}`;
+      if (slotMs <= now) openTags.add(tag);
+      if (off(m.kind) || slotMs > ahead || m.paused(slotMs)) continue;
+      for (const after of S.measureAfter) {
+        const t = slotMs + after * MIN;
+        if (t > now && t > m.mutedUntil && localDayKey(t, timeZone) === localDayKey(slotMs, timeZone)) {
+          repeats.push(m.entry(unix(t), { tag }));
+        }
+      }
+    }
+  }
+
+  repeats.sort((a, b) => a.fireAtUnix - b.fireAtUnix);
+  return { repeats, openTags: [...openTags], adhocTags };
 }
 
 function findSingleton(all, recordId) {
@@ -925,10 +1111,11 @@ export function createRemindersDomain({ records, now }) {
     return getDeliveryPref();
   }
 
-  // buildHorizon returns [] when reminders are disabled — the caller uploads
-  // that empty med portion via a replace-all pushSchedule, per the plan's
+  // horizonInputs: the shared input of buildHorizon and buildRepeats. Med
+  // inputs are blanked when med reminders are off — the caller uploads that
+  // empty med portion via a replace-all pushSchedule, per the plan's
   // "disabled -> upload empty med portion" rule.
-  async function buildHorizon({
+  async function horizonInputs({
     medications, intakes, bps, weights, timeZone, tzPlan,
     workoutGroups = [], workoutVariants = [], workoutExercises = [],
     workoutRotations = [], workoutSessions = [], workoutEnabled = false,
@@ -958,7 +1145,7 @@ export function createRemindersDomain({ records, now }) {
       intakesToPass = [];
     }
 
-    return computeReminderHorizon({
+    return {
       medications: medsToPass,
       intakes: intakesToPass,
       scheds,
@@ -972,7 +1159,6 @@ export function createRemindersDomain({ records, now }) {
       workoutRotations,
       workoutSessions,
       timeZone,
-      now: now(),
       tzPlan,
       bpStatus,
       weightStatus,
@@ -981,12 +1167,22 @@ export function createRemindersDomain({ records, now }) {
       weighInPausedWeeks,
       trackers,
       trackerLogs,
-    });
+    };
+  }
+
+  async function buildHorizon(input) {
+    return computeReminderHorizon({ ...(await horizonInputs(input)), now: now() });
+  }
+
+  // The device-only repeat rows + openTags (computeReminderRepeats) for the
+  // same input; repeatPref { med, workout, bp, weight }, absent = 'default'.
+  async function buildRepeats(input, repeatPref = {}) {
+    return computeReminderRepeats({ ...(await horizonInputs(input)), now: now(), repeatPref });
   }
 
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
     snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder,
-    getDeliveryPref, setDeliveryPref, floorDeliveryPref, buildHorizon,
+    getDeliveryPref, setDeliveryPref, floorDeliveryPref, buildHorizon, buildRepeats,
   };
 }
