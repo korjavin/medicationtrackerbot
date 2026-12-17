@@ -1067,6 +1067,19 @@ export function createRemindersDomain({ records, now }) {
     return putWeightPref(patch);
   }
 
+  // The reminder offer's Not now / dismiss (med-inf4.16): not a choice but the
+  // default state plus "asked", so a FLOOR (CLAUDE.md rule 12): putIfAbsent at
+  // clientTs 0 holding only enabled false. No hour, cadence or mutes: the
+  // getters default them, and two devices declining write the same bytes. Any
+  // real write on any device wins, and a stale mirror cannot switch off a
+  // reminder another device set. A lost race changes nothing.
+  async function declineMeasureReminder(kind) {
+    const [type, getStatus] = kind === 'bp'
+      ? [BP_REMINDERPREF_RECORD_TYPE, getBPStatus] : [WEIGHT_REMINDERPREF_RECORD_TYPE, getWeightStatus];
+    await records.putIfAbsent(type, { recordId: type, deleted: false, clientTs: 0, enabled: false });
+    return getStatus();
+  }
+
   async function snoozeWeightReminder(durationMs = SNOOZE_MS) {
     return putWeightPref({ snoozed_until: now() + durationMs });
   }
@@ -1235,7 +1248,7 @@ export function createRemindersDomain({ records, now }) {
 
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
-    snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder,
+    snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder,
     getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
   };
 }
