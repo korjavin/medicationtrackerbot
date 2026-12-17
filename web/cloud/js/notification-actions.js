@@ -7,8 +7,10 @@
 // drainNotificationActions first, behind the shell gate (supportsActions), so
 // the schedule built right after reads the replayed doses.
 //
-// The queue is the shell's: a trust boundary. A press outside the grammar
-// below is acked and dropped, and the warning names only a reason code.
+// The queue is the shell's: a trust boundary. A press with an id but outside
+// the grammar below is acked and dropped; one with no id (or a non-object) is
+// skipped, the shell drops those on read (Archie's ruling, med-inf4.6 / .8).
+// The warning names only a reason code.
 import { createInboxApplier, INTAKE_SLOT_ACTION } from './inbox-apply.js';
 import { reconcileMedChains } from './apishim.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
