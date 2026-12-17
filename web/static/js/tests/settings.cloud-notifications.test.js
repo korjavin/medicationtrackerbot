@@ -997,6 +997,31 @@ describe('Reminders & notifications page (kit S8, med-ckm5.8)', () => {
             } finally { cleanup(); }
         });
 
+        it('a stale read that returns after the save committed does not overwrite the chosen value', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot();
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                const answer = window.apiCall;
+                let release;
+                const held = new Promise((r) => { release = r; });
+                let holdNext = true;
+                window.apiCall = vi.fn(async (url, method, body) => {
+                    const stale = answer(url, method, body); // read before the POST lands: still On
+                    if (holdNext && url === '/api/reminders/repeat' && method === 'GET') { holdNext = false; await held; }
+                    return stale;
+                });
+                await window.loadSettings(); // a repaint whose GET is held
+                input().click(); // user chose Off; the save commits while that GET waits
+                await vi.waitFor(() => expect(posts).toEqual([ALL('off')]));
+                await vi.waitFor(() => expect(input().disabled).toBe(false));
+                release();
+                await new Promise((r) => setTimeout(r, 20));
+                expect(input().checked).toBe(false);
+            } finally { cleanup(); }
+        });
+
         it('hidden on the web (no LocalNotifications impl)', async () => {
             allowConsoleNoise();
             const { window, document, cleanup } = loadFrontendEnv();
