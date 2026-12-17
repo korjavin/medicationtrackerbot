@@ -10,7 +10,7 @@ steps:
   - 'Visit every section: Today, Meds, Food (log and Food DB), Workouts (plans and equipment), Vitals, Weight, Diary, Settings'
 invariants:
   - Every section shows its saved data; none shows an empty or error state when it has data
-  - Today's Fuel, Sleep and Steps tiles show the saved values (never 0 or the empty dash), even when the last online visit synced while another section was open
+  - Today's Fuel, Sleep and Steps tiles match the saved food total, night and step count, even when the last online visit synced while another section was open
   - No section waits for the network before rendering
   - Writes stay enabled offline and sync later
 covered_by:
