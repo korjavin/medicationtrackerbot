@@ -16,6 +16,14 @@
 //                         also gets a `tag` per row and a top-level openTags
 //                         array; any other shell gets exactly { items }
 //   test()              → one notification a second from now
+//   actions()           → the Take / Snooze presses queued for the open vault,
+//                         [{ id, action: 'take' | 'snooze', slotUnix, medIds,
+//                         atUnix }] (bridge contract v1, epic med-inf4); only a
+//                         shell listing notifications.actions has it
+//   ackActions(ids)     → drops those from the queue
+//   onAction(fn)        → fn() on the document event wg:notification-action, which
+//                         the shell fires on a live page after a button press
+// The web impl has none of actions / ackActions / onAction.
 //
 // Load order: after native/index.js.
 (function () {
@@ -65,6 +73,12 @@
             return foundation.call('notifications.schedule', openTags ? { items: items, openTags: openTags } : { items: items });
         },
         test: function () { return foundation.call('notifications.test'); },
+        // Callers check supportsActions() first (web/cloud/js/reminders.js).
+        actions: function () { return foundation.call('notifications.actions'); },
+        ackActions: function (ids) { return foundation.call('notifications.ackActions', { ids: ids }); },
+        onAction: function (fn) {
+            document.addEventListener('wg:notification-action', function () { fn(); });
+        },
     };
     foundation.registerImpl('LocalNotifications', 'ios', shell);
     foundation.registerImpl('LocalNotifications', 'android', shell);

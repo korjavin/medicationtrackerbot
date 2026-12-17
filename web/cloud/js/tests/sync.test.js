@@ -1221,11 +1221,13 @@ describe('reconnect auto-drain (med-deq.2)', () => {
 
   // bd med-ejgf: cloud-boot re-asks first run from onSettled; a boot 401
   // recovered by Re-authenticate must reach it with no further wake.
+  // It reports tail too, so notification presses held by the expiry replay
+  // (bd med-inf4.5, cloud-boot retryHeldPresses).
   it('a reauthenticate drain runs the onSettled hook too', async () => {
-    let settled = 0;
-    teardown = startReconnectAutoDrain(ctx, { onSettled: () => { settled++; } });
+    const settled = [];
+    teardown = startReconnectAutoDrain(ctx, { onSettled: (info) => { settled.push(info); } });
     await reauthenticate(ctx);
-    expect(settled).toBe(1);
+    expect(settled).toEqual([{ resumed: false, tail: true }]);
     expect(await hasCaughtUp()).toBe(true);
   });
 
@@ -1303,7 +1305,7 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     document.dispatchEvent(new Event('visibilitychange'));
     await fireDebounce();
     await vi.waitFor(() => expect(settled).toHaveLength(3));
-    expect(settled[2]).toEqual({ resumed: true, arrived: false, failed: null });
+    expect(settled[2]).toEqual({ resumed: true, arrived: false, failed: null, tail: true });
   });
 
   // Two returns overlapping (return, Home, return while the first pull runs):
@@ -1331,9 +1333,10 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     await fireDebounce(); // the second return queues its own rerun
     release();
     await vi.waitFor(() => expect(settled).toHaveLength(2));
-    expect(settled[0]).toEqual({ resumed: true, arrived: false, failed: null });
+    expect(settled[0]).toEqual({ resumed: true, arrived: false, failed: null, tail: true });
     expect(settled[1].resumed).toBe(true);
     expect(settled[1].failed).toMatch(/^\w+$/);
+    expect(settled[1].tail).toBe(false); // the rejected pull never reached the tail
     expect(JSON.stringify(settled)).not.toMatch(/weight|kg|json/i);
   });
 
@@ -1579,6 +1582,23 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     expect(opsGets).toBe(2); // the pull the refresh asked for ran before it resolved
     await idle();
     expect(opsGets).toBe(2); // and no extra one after
+  });
+
+  // The notification-press drain's gate (bd med-inf4.5): write only after a
+  // pull that reached the tail.
+  it('requestFreshDrain resolves true when its pull reached the tail, false offline', async () => {
+    let online = true;
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (!online) throw new TypeError('offline');
+      if (String(url).startsWith('/api/sync/ops') && (!init || init.method !== 'POST')) {
+        return new Response(JSON.stringify({ ops: [], next: false }), { status: 200 });
+      }
+      if (String(url) === '/api/sync/snapshot') return new Response('{}', { status: 200 });
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    expect(await requestFreshDrain(ctx)).toBe(true);
+    online = false;
+    expect(await requestFreshDrain(ctx)).toBe(false);
   });
 
   it('a post-teardown online event no longer drains', async () => {
