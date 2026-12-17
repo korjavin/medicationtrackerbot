@@ -567,20 +567,20 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       }
     }
     const tokens = new Map(pending.map((p) => [p.recordId, p.token]));
-    for (const { recordId, derived } of pending) {
-      const r = await getRecord(recordId);
-      if (!r) continue;
-      const snap = snapshotById.get(recordId);
+    // A pending local row `r` against the snapshot: `row` is what to lay over
+    // the snapshot (null: the snapshot copy stands), `lose` whether its pending
+    // entry leaves the queue. Synchronous: it also runs inside the clearing tx.
+    const settle = (r, derived) => {
+      const snap = snapshotById.get(r.recordId);
       // A semantic-merge type (intake, med-wi09.11) is reduced, not overlaid: a
       // pending row the reducer rules stale leaves the queue like a floored one.
       const policy = snap ? MERGE_POLICY[r.recordType] : null;
       if (policy) {
         const won = policy(snap, r);
-        if (won === snap) losingPending.push(recordId);
+        if (won === snap) return { lose: true, row: null };
         // A repair type's pending winner must also out-stamp the snapshot.
-        else if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) overlay.push({ ...won, clientTs: repairStamp(snap, won) });
-        else overlay.push(won);
-        continue;
+        if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won) } };
+        return { lose: false, row: won };
       }
       // Same grow-only fold as applyIncoming (med-ooeh): the op that carried a
       // field may already be compacted into this snapshot, so neither side may
@@ -596,49 +596,65 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       // bundle) is unflagged and still overlays; it is indistinguishable from
       // a real edit, so it keeps that behavior until it flushes.
       if (snap && (r.clientTs <= FLOOR_MAX_CLIENT_TS || derived) && snap.clientTs > r.clientTs) {
-        losingPending.push(recordId);
-        if (merge) overlay.push(merge(snap, r));
-        continue;
+        return { lose: true, row: merge ? merge(snap, r) : null };
       }
-      overlay.push(merge ? merge(r, snap) : r);
+      return { lose: false, row: merge ? merge(r, snap) : r };
+    };
+    for (const { recordId, derived } of pending) {
+      const r = await getRecord(recordId);
+      if (!r) continue;
+      const { lose, row } = settle(r, derived);
+      if (lose) losingPending.push(recordId);
+      if (row) overlay.push(row);
     }
     // Pending changes share the records tx and its generation check (bd
     // med-0vdh); a losing row is cleared only if no newer write re-marked it.
     // Another tab's write may have committed since the reads above (bd
     // med-hw4s): a pending row that is new or re-marked (another token) is
-    // re-read here, and its record, read before the clear and put back after
-    // the snapshot and overlay, stays the local truth.
-    // A request (the clear on a full disk, say) throwing in that callback
+    // re-read here, its record read before the clear, settled against the
+    // snapshot like the rows above (a floored or derived copy loses to a
+    // newer snapshot row and leaves the queue), and laid after the snapshot
+    // and overlay.
+    // A request (the clear on a full disk, say) throwing in those callbacks
     // aborts the tx; `thrown` keeps its error for the caller.
     let thrown;
+    const guard = (tx, fn) => () => {
+      try {
+        fn();
+      } catch (err) {
+        thrown = err;
+        tx.abort();
+      }
+    };
     const held = await withTx(['records', 'pending', 'sync_meta'], (tx) => inGen(tx.objectStore('sync_meta'), epoch, () => {
       const store = tx.objectStore('records');
       const queue = tx.objectStore('pending');
-      const now = queue.getAll();
-      now.onsuccess = () => {
-        try {
-          for (const { recordId, token } of now.result) {
-            // has(): an older bundle's row carries no token, so get() alone
-            // would read a brand-new tokenless row as "already read".
-            if (tokens.has(recordId) && tokens.get(recordId) === token) continue;
-            const kept = store.get(recordId); // queued before the clear, so it reads the pre-clear row
-            kept.onsuccess = () => { if (kept.result) store.put(kept.result); };
-          }
-          store.clear();
-          for (const record of records) store.put(record);
-          for (const record of overlay) store.put(record);
-          for (const id of losingPending) {
-            const row = queue.get(id);
-            row.onsuccess = () => { if ((row.result || {}).token === tokens.get(id)) queue.delete(id); };
-          }
-          for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
-          if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
-          if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
-        } catch (err) {
-          thrown = err;
-          tx.abort();
-        }
+      const dropIfStill = (id, token) => {
+        const row = queue.get(id);
+        row.onsuccess = guard(tx, () => { if ((row.result || {}).token === token) queue.delete(id); });
       };
+      const now = queue.getAll();
+      now.onsuccess = guard(tx, () => {
+        for (const { recordId, token, derived } of now.result) {
+          // has(): an older bundle's row carries no token, so get() alone
+          // would read a brand-new tokenless row as "already read".
+          if (tokens.has(recordId) && tokens.get(recordId) === token) continue;
+          const kept = store.get(recordId); // queued before the clear, so it reads the pre-clear row
+          kept.onsuccess = guard(tx, () => {
+            if (!kept.result) return;
+            const { lose, row } = settle(kept.result, derived);
+            if (row) store.put(row);
+            if (lose) dropIfStill(recordId, token);
+          });
+        }
+        store.clear();
+        for (const record of records) store.put(record);
+        for (const record of overlay) store.put(record);
+        for (const id of losingPending) dropIfStill(id, tokens.get(id));
+        for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
+        if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
+        if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
+      });
     })).catch((err) => { throw thrown || err; });
     return held.ok;
   });

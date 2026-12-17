@@ -5354,7 +5354,8 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
     // right before this tab's clearing transaction, so it commits after the
     // replace read the pending queue and before the clear.
     // `row`: the pending row the other tab queues; an older bundle's has no token.
-    const replaceRacing = async (mine, row = { recordId: mine.recordId, recordType: mine.recordType, token: 'tab-b' }) => {
+    const BP_OLD = { recordId: 'bp-old', recordType: 'bp', clientTs: 1, deleted: false, systolic: 120 };
+    const replaceRacing = async (mine, row = { recordId: mine.recordId, recordType: mine.recordType, token: 'tab-b' }, snapshot = [BP_OLD]) => {
       let otherTab = null;
       const realTx = IDBDatabase.prototype.transaction;
       vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode) {
@@ -5367,7 +5368,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
         }
         return realTx.call(this, names, mode);
       });
-      await replaceAllRecords([{ recordId: 'bp-old', recordType: 'bp', clientTs: 1, deleted: false, systolic: 120 }]);
+      await replaceAllRecords(snapshot);
       await otherTab;
       vi.mocked(IDBDatabase.prototype.transaction).mockRestore();
       expect(otherTab).not.toBe(null);
@@ -5395,6 +5396,39 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       expect(await getAll('pending')).toEqual([{ recordId: 'note-b', recordType: 'note', token: 'tab-b' }]);
       expect(await flushConfirmed(ctx)).toBe(true);
       expect(pushed).toEqual(['note:note-b']);
+    });
+
+    // The late row is settled against the snapshot like the rows read first
+    // (CLAUDE.md rule 12): a floor or a flagged derived write the other tab's
+    // read path materialized loses to the snapshot's real row, and its pending
+    // entry leaves the queue.
+    it.each([
+      ['a derived (putIfAbsent) write', 0, { derived: true }],
+      ['an unflagged floored write', 0, {}],
+      ['a derived rewrite above the floor', 5, { derived: true }],
+    ])('%s racing the replace loses to the snapshot\'s newer row and leaves the queue', async (_, clientTs, flag) => {
+      const real = { recordId: 'note-x', recordType: 'note', clientTs: 9000, deleted: false, text: 'real' };
+      await replaceRacing(
+        { recordId: 'note-x', recordType: 'note', clientTs, deleted: false, text: 'default' },
+        { recordId: 'note-x', recordType: 'note', token: 'tab-b', ...flag },
+        [BP_OLD, real],
+      );
+      expect((await getAll('records')).find((r) => r.recordId === 'note-x')).toEqual(real);
+      expect(await getAll('pending')).toEqual([]);
+    });
+
+    // ...and a grow-only type folds both sides as the first pass does.
+    it('a late pending journal folds the snapshot\'s keystone under it', async () => {
+      const KEYSTONE = { id: 'exp-1', kind: 'experiment', earned_at: 111 };
+      const TRAIT = { steady: { earned_at: 222 } };
+      await replaceRacing(
+        { recordId: 'journal', recordType: 'gamificationjournal', clientTs: 5001, deleted: false, keystones: [], traits: TRAIT, chapter: null },
+        undefined,
+        [{ recordId: 'journal', recordType: 'gamificationjournal', clientTs: 5001, deleted: false, keystones: [KEYSTONE], traits: {}, chapter: { theme_id: 'snap', started_at: 1 } }],
+      );
+      const raw = (await getAll('records')).find((r) => r.recordId === 'journal');
+      expect(raw).toMatchObject({ clientTs: 5001, chapter: null, traits: TRAIT, keystones: [KEYSTONE] });
+      expect((await getAll('pending')).map((p) => p.recordId)).toEqual(['journal']);
     });
 
     // A crash between the record put and the pending put: the pending put
