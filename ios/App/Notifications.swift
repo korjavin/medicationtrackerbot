@@ -60,9 +60,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
                 reply(await permission(), nil)
             case "notifications.schedule":
+                let items = args["items"] as? [[String: Any]] ?? [], openTags = ReminderTag.openTags(args["openTags"])
                 do {
-                    reply(try await schedule(args["items"] as? [[String: Any]] ?? [],
-                                             openTags: ReminderTag.openTags(args["openTags"]), for: owner), nil)
+                    reply(try await serially { try await self.schedule(items, openTags: openTags, for: owner) }, nil)
                 } catch { reply(nil, error.localizedDescription) }
             // The native action queue (bridge contract v1, epic med-inf4): listed in
             // shell.ops, which is the page's gate for repeats. The Take / Snooze
@@ -166,6 +166,27 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                                             at: Int(Date().timeIntervalSince1970), id: UUID().uuidString),
               let tag = entry["tag"] as? String else { return }
         ReminderTag.store(.standard, vault: owner, ReminderTag.enqueue(ReminderTag.queued(.standard, vault: owner), entry))
+        _ = try? await serially { await self.apply(entry, tag: tag, owner: owner) }
+        Shell.current?.notificationAction(owner)
+    }
+
+    /// The tail of the schedule / press-edit chain.
+    private var tail: Task<Void, Never>?
+
+    /// Schedules and press edits run one at a time (Argus, Zulip 81443): a press
+    /// landing during a schedule's awaits edits the pending requests after it,
+    /// never under it (the schedule would re-add the rows it snapshot before).
+    private func serially<T: Sendable>(_ op: @escaping () async throws -> T) async throws -> T {
+        let before = tail
+        let run = Task { @MainActor in
+            await before?.value
+            return try await op()
+        }
+        tail = Task { _ = try? await run.value }
+        return try await run.value
+    }
+
+    private func apply(_ entry: [String: Any], tag: String, owner: String) async {
         let mine = { (c: UNNotificationContent) in c.userInfo["vault"] as? String == owner && c.userInfo["tag"] as? String == tag }
         let shown = await center.deliveredNotifications().filter { mine($0.request.content) }
         center.removeDeliveredNotifications(withIdentifiers: shown.map(\.request.identifier))
@@ -182,7 +203,6 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         for item in edited where item["id"] == nil && owner == openVault { // the snooze's copy
             _ = try? await add(item: item, row: ReminderTag.row(item), index: 0, now: now, vault: owner)
         }
-        Shell.current?.notificationAction(owner)
     }
 
     /// Removes this vault's delivered reminders whose tag is outside `keep`,
