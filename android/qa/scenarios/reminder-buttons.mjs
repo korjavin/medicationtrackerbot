@@ -154,7 +154,11 @@ export default async function reminderButtons(ctx) {
   try {
     await ctx.step('Take on a locked phone asks for the PIN; then gone, queued, no alarm left', async () => {
       r.setPin = await shell(`locksettings set-pin ${PIN}`);
-      await shell('input keyevent KEYCODE_SLEEP');
+      // Lock at once (run 50085375687's keyguard still showed the open padlock: KEYCODE_SLEEP is not the
+      // power button, and the lock-after-timeout grace kept it unlocked).
+      r.lockAfter = await shell('settings get secure lock_screen_lock_after_timeout');
+      await shell('settings put secure lock_screen_lock_after_timeout 0');
+      await shell('input keyevent KEYCODE_POWER');
       await sleep(2000);
       await shell('input keyevent KEYCODE_WAKEUP');
       await sleep(1500);
@@ -182,6 +186,7 @@ export default async function reminderButtons(ctx) {
     await ctx.shot('after-take');
   } finally {
     r.clearPin = await shell(`locksettings clear --old ${PIN}`).catch((e) => String(e?.message));
+    if (r.lockAfter && r.lockAfter !== 'null') await shell(`settings put secure lock_screen_lock_after_timeout ${r.lockAfter}`);
     if (r.clock) {
       await shell(`date @${(await deviceNow()) - 1800}`).catch(() => '');
       await shell(`settings put global auto_time ${r.clock.autoTime === '0' ? 0 : 1}`);
