@@ -61,12 +61,19 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             }
             "notifications.schedule" -> {
                 val h = host() ?: return reply(0, null)
-                reply(schedule(activity, h, args?.optJSONArray("items") ?: JSONArray()), null)
+                reply(schedule(activity, h, args?.optJSONArray("items") ?: JSONArray(), args?.optJSONArray("openTags")), null)
             }
             "notifications.test" -> {
                 val h = host() ?: return reply(null, "stale")
                 if (!notifying(activity)) return reply(null, "Notifications are off for Med Tracker.")
-                post(activity, h, TEST_ID, JSONObject().put("body", "Test notification").put("section", "today"))
+                post(activity, h, null, TEST_ID, JSONObject().put("body", "Test notification").put("section", "today"))
+                reply(true, null)
+            }
+            // The native action queue (bridge contract v1, epic med-inf4): listed in shell.ops, which is the
+            // page's gate for repeats. Nothing writes the queue yet (the buttons are med-inf4.6).
+            "notifications.actions" -> reply(host()?.let { actions(activity, it) } ?: JSONArray(), null)
+            "notifications.ackActions" -> {
+                host()?.let { ack(activity, it, args?.optJSONArray("ids")) }
                 reply(true, null)
             }
             else -> reply(null, "unsupported: $op")
@@ -169,19 +176,22 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val now = System.currentTimeMillis() / 1000
             val posted = s.getLong(POSTED, 0)
             val rows = rows(context)
-            var last = posted
-            // Its own id per posted reminder, so none replaces another still in the shade.
-            var id = s.getInt(NEXT_ID, 1)
-            for (i in 0 until rows.length()) {
-                val row = rows.optJSONObject(i) ?: continue
-                val at = row.optLong("fireAtUnix")
-                // Due (the alarm may wake a little early), not posted yet, not stale after a long power-off.
-                if (at > now + SLACK || at <= posted || at < now - STALE) continue
-                post(context, h, id, row)
-                id = id % 1_000_000 + 1
-                last = maxOf(last, at)
+            // Due (the alarm may wake a little early), not posted yet, not stale after a long power-off.
+            val due = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.filter {
+                val at = it.optLong("fireAtUnix")
+                at <= now + SLACK && at > posted && at >= now - STALE
             }
-            Log.i("Notifications", "fire posted through=$last of ${rows.length()} rows")
+            val last = maxOf(posted, due.maxOfOrNull { it.optLong("fireAtUnix") } ?: 0L)
+            // A row without a tag gets its own id, so none replaces another still in the shade; a tagged
+            // row posts under its tag, so a repeat replaces its predecessor (and alerts again).
+            var id = s.getInt(NEXT_ID, 1)
+            val shown = latestPerTag(due)
+            for (row in shown) {
+                val tag = row.optString("tag").ifEmpty { null }
+                post(context, h, tag, if (tag != null) 0 else id, row)
+                if (tag == null) id = id % 1_000_000 + 1
+            }
+            Log.i("Notifications", "fire posted ${shown.size} of ${due.size} due through=$last of ${rows.length()} rows")
             s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).commit()
             arm(context)
         }
@@ -222,6 +232,11 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val STALE = 3600L
 
         private const val PREFS = "reminders"
+        /** The native action queue, per vault host: credential-encrypted, apart from [store] (no vault data there). */
+        private const val QUEUE = "reminderActions"
+        /** A reminder tag (bridge contract v1): 1-64 of [A-Za-z0-9:_-] with at least one ':', which a push kind (Push.kt) never has, so a tag never takes a push's (kind, 0) slot. */
+        private val TAG = Regex("(?=[^:]*:)[A-Za-z0-9:_-]{1,64}")
+        private val BUTTONS = setOf("take", "snooze")
         private var migrated = false
 
         /**
@@ -263,31 +278,95 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Reminders", NotificationManager.IMPORTANCE_HIGH))
         fun channel(c: Context) = channel(manager(c))
 
-        /** Replaces every pending reminder; returns how many are now scheduled. */
-        fun schedule(c: Context, host: String, items: JSONArray): Int {
+        /**
+         * Replaces every pending reminder; returns how many are now scheduled. With openTags (a page
+         * that saw notifications.actions in shell.ops) a posted reminder whose tag is in neither the
+         * new rows nor openTags is done and leaves the shade; an old page sends none and cancels nothing.
+         */
+        fun schedule(c: Context, host: String, items: JSONArray, openTags: JSONArray? = null): Int {
             val now = System.currentTimeMillis() / 1000
             val keep = JSONArray()
             for (i in 0 until items.length()) {
                 if (keep.length() >= CAP) break
-                val item = items.optJSONObject(i) ?: continue
-                val at = item.optLong("fireAtUnix")
-                val body = item.optString("body").takeIf { it.isNotEmpty() } ?: continue
-                if (at <= now) continue
-                keep.put(JSONObject().put("fireAtUnix", at).put("title", item.optString("title")).put("body", body)
-                    .put("section", item.optString("section", "today")).put("url", item.optString("url")))
+                row(items.optJSONObject(i) ?: continue, now)?.let { keep.put(it) }
             }
             store(c).edit().putString(HOST, host).putString(ROWS, keep.toString()).commit()
+            if (openTags != null) {
+                val live = tags(openTags) + (0 until keep.length()).mapNotNull { keep.getJSONObject(it).optString("tag").ifEmpty { null } }
+                val nm = manager(c)
+                stale(nm.activeNotifications.map { it.tag }, live).forEach { nm.cancel(it, 0) }
+            }
             return arm(c)
         }
 
         /**
+         * A page item as a stored row; null when it cannot fire. The repeat fields (bridge contract v1)
+         * ride only on a valid tag: a bad tag keeps the row plain, a bad slotUnix / medIds / actions is
+         * dropped alone. Rejected values are never logged.
+         */
+        internal fun row(item: JSONObject, now: Long): JSONObject? {
+            val at = item.optLong("fireAtUnix")
+            val body = item.optString("body").takeIf { it.isNotEmpty() } ?: return null
+            if (at <= now) return null
+            val row = JSONObject().put("fireAtUnix", at).put("title", item.optString("title")).put("body", body)
+                .put("section", item.optString("section", "today")).put("url", item.optString("url"))
+            row.put("tag", tag(item.opt("tag")) ?: return row)
+            when (val slot = item.opt("slotUnix")) { is Int, is Long -> row.put("slotUnix", (slot as Number).toLong()) }
+            (item.opt("medIds") as? JSONArray)?.let { a ->
+                val ids = (0 until a.length()).map { a.opt(it) }
+                if (ids.all { it is String && it.length in 1..64 }) row.put("medIds", JSONArray(ids))
+            }
+            (item.opt("actions") as? JSONArray)?.let { a ->
+                val acts = (0 until a.length()).mapNotNull { a.opt(it) as? String }.filter { it in BUTTONS }.distinct()
+                if (acts.isNotEmpty()) row.put("actions", JSONArray(acts))
+            }
+            return row
+        }
+
+        private fun tag(v: Any?): String? = (v as? String)?.takeIf { TAG.matches(it) }
+
+        /** The valid tags of a page's openTags. */
+        internal fun tags(a: JSONArray?): Set<String> = (0 until (a?.length() ?: 0)).mapNotNull { tag(a?.opt(it)) }.toSet()
+
+        /** Several due rows of one tag (after Doze or a reboot): only the latest posts. Rows without a tag all do. */
+        internal fun latestPerTag(due: List<JSONObject>): List<JSONObject> {
+            val latest = due.filter { it.has("tag") }.groupBy { it.getString("tag") }.values
+                .map { rows -> rows.maxBy { it.optLong("fireAtUnix") } }.toSet()
+            return due.filter { !it.has("tag") || it in latest }
+        }
+
+        /**
+         * The posted tags to cancel: reminder tags (with ':') outside the live set (new rows ∪ openTags).
+         * Untagged notifications (old rows, the test) and push kinds (Push.kt, tag = kind) are left alone.
+         */
+        internal fun stale(posted: List<String?>, live: Set<String>): Set<String> =
+            posted.filterNotNull().filter { ':' in it && it !in live }.toSet()
+
+        private fun queue(c: Context) = c.getSharedPreferences(QUEUE, Context.MODE_PRIVATE)
+
+        /** notifications.actions: the open vault's queued button presses, oldest first. */
+        fun actions(c: Context, host: String): JSONArray =
+            runCatching { JSONArray(queue(c).getString(host, "[]")) }.getOrDefault(JSONArray())
+
+        /** notifications.ackActions: the page replayed these ids; drop them from the vault's queue. */
+        fun ack(c: Context, host: String, ids: JSONArray?) {
+            val drop = (0 until (ids?.length() ?: 0)).mapNotNull { ids?.opt(it) as? String }.toSet()
+            if (drop.isEmpty()) return
+            val all = actions(c, host)
+            val keep = JSONArray()
+            for (i in 0 until all.length()) all.optJSONObject(i)?.takeUnless { it.optString("id") in drop }?.let { keep.put(it) }
+            queue(c).edit().putString(host, keep.toString()).commit()
+        }
+
+        /**
          * Account or mode switch, local erase: the previous vault's reminders go — the scheduled
-         * rows and the ones already in the shade (their text and tap belong to that vault); the
-         * new page sends its own. Reminders are the app's only notifications.
+         * rows, the ones already in the shade (their text and tap belong to that vault) and its
+         * queued button presses; the new page sends its own. Reminders are the app's only notifications.
          */
         fun clear(c: Context) {
             manager(c).cancelAll()
             store(c).edit().remove(HOST).remove(ROWS).remove(POSTED).commit()
+            queue(c).edit().clear().commit()
             arm(c)
         }
 
@@ -319,7 +398,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             return if (permission(c) == "granted") due.count { it > now } else 0
         }
 
-        private fun post(c: Context, host: String, id: Int, row: JSONObject) {
+        /** Posts under (tag, id): a reminder row's tag with id 0, else no tag and the given id. */
+        private fun post(c: Context, host: String, tag: String?, id: Int, row: JSONObject) {
             val nm = manager(c)
             channel(nm)
             // A row from a page before med-9d1a has no url: its section.
@@ -328,7 +408,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val tap = Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             val body = row.optString("body")
-            nm.notify(id, Notification.Builder(c, CHANNEL)
+            nm.notify(tag, id, Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
                 .setContentTitle(row.optString("title").takeIf { it.isNotEmpty() } ?: "Med Tracker")
                 .setContentText(body)
