@@ -12,8 +12,9 @@ invariants:
   - Taking every dose of the slot in the app before the Telegram message arrives sends no Telegram message for it
   - Taking some of the slot's doses in the app before the message arrives sends a message that names only the untaken ones
   - Confirming one dose's Telegram message does not stop the reminder of another dose of the same slot whose snooze just ended
+  - "The chain follows the vault after a lost request: take the dose in the app while offline, then reopen the app online; Telegram stops reminding about it after that reopen"
 covered_by:
-  web: manual  # partial: internal/cloudserver/keep_due_rows_test.go drives the relay tick through each invariant; internal/cloudstore/repo_test.go#TestReplaceScheduleKeepsDueStemRows pins the replace. Telegram delivery on a real chat needs a device check
+  web: manual  # partial: internal/cloudserver/keep_due_rows_test.go drives the relay tick through each invariant; internal/cloudstore/repo_test.go#TestReplaceScheduleKeepsDueStemRows pins the replace; internal/cloudserver/chain_reconcile_test.go asserts the relay sets chains from the schedule upload (med-93k0); the page sending them is med-acmu. Telegram delivery on a real chat needs a device check
   android: manual  # partial: same relay tests as web (the shell takes no part); Telegram delivery needs a device check
   ios: manual  # partial: same relay tests as web (the shell takes no part); Telegram delivery needs a device check
-source: [med-dmd9]
+source: [med-dmd9, med-93k0]

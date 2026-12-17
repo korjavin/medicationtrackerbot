@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
+	"strings"
 	"time"
 
 	storedb "github.com/korjavin/medicationtrackerbot/internal/store/db"
@@ -205,7 +207,68 @@ var ErrScheduleStale = errors.New("cloudstore: schedule built from a stale seq")
 // this transaction, as in AppendOps, so a cut committed concurrently cannot
 // let a pre-v2 horizon replace a v2 one.
 func (r *Repo) ReplaceScheduleFenced(ctx context.Context, accountID string, entries []ScheduledPushInput, fence *ScheduleFence, ledgerV2 bool, now time.Time) error {
-	return r.db.WithTx(ctx, func(tx storedb.TX) error {
+	_, err := r.ReplaceScheduleChains(ctx, accountID, entries, fence, nil, ledgerV2, now)
+	return err
+}
+
+// ScheduleChain is one item of a PUT's chains list (med-93k0): the med slot
+// Callback ("s:<slotUnix>", SlotUnix parsed by the caller) has a dose still
+// due, named by MedIDs, with the Telegram body Text (never empty: the caller
+// substitutes its generic text).
+type ScheduleChain struct {
+	Callback string
+	SlotUnix int64
+	MedIDs   string
+	Text     string
+}
+
+// ScheduleChains is the chain state a schedule PUT carries. Window is how far
+// past its slot a chain may run (the relay's re-fire cap): inserts, retargets
+// and keeps act inside it. DeleteWindow (shorter) bounds the deletes that act
+// on "not listed", so a client clock behind the server's, which already drops
+// a slot near the 6 h edge, cannot end a chain the relay still runs. A new
+// chain is inserted only for a slot at or after InsertNotBefore (no deploy
+// catch-up).
+type ScheduleChains struct {
+	Items           []ScheduleChain
+	Window          time.Duration
+	DeleteWindow    time.Duration
+	InsertNotBefore time.Time
+}
+
+// ChainsResult reports what a replace did with its chains.
+type ChainsResult struct {
+	// Stale: chains were given and the fence passed, but the PUT was built
+	// before the account's latest seq, so they were not applied.
+	Stale bool
+	// DeleteMessageIDs are the live Telegram messages of the chains this
+	// replace ended, read before the delete; the caller deletes them after
+	// the commit, best effort.
+	DeleteMessageIDs []int64
+}
+
+// ReplaceScheduleChains is ReplaceScheduleFenced that also sets the account's
+// med re-fire chains from chains (med-93k0). nil chains (an older client) does
+// no chain work. Chains apply only on a fenced replace whose based_on_seq has
+// reached sync_state.last_seq (the upload saw everything the server holds);
+// otherwise the horizon is still replaced and, for a passed fence, the result
+// says Stale. Applying, in this transaction after the kept-row step:
+//   - an unsent, already due client row of an s: stem inside the window is
+//     narrowed to its listed ids and text, or deleted when its stem is not
+//     listed (the late-cancel guard med-dmd9 left open);
+//   - each listed stem inside the window gets EnsureRelayRefire semantics,
+//     but inserts only for a slot at or after InsertNotBefore;
+//   - each pending relay_refire row of an s: stem inside the window that is
+//     not listed and not planned by this batch is deleted, its live message
+//     id returned for the caller to delete.
+//
+// The two deletes act only inside the shorter DeleteWindow. Rows of a slot
+// past the window are never touched: a Telegram Snooze late in the window
+// arms a re-fire past it, and it must fire.
+func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entries []ScheduledPushInput, fence *ScheduleFence, chains *ScheduleChains, ledgerV2 bool, now time.Time) (ChainsResult, error) {
+	var res ChainsResult
+	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
+		res = ChainsResult{}
 		if !ledgerV2 {
 			cut, err := ledgerCutSet(ctx, tx, accountID)
 			if err != nil {
@@ -288,6 +351,21 @@ func (r *Repo) ReplaceScheduleFenced(ctx context.Context, accountID string, entr
 				return err
 			}
 		}
+		if chains != nil && fence != nil {
+			var lastSeq int64
+			if err := tx.QueryRowContext(ctx, `SELECT last_seq FROM sync_state WHERE account_id = ?`, accountID).Scan(&lastSeq); err != nil {
+				return err
+			}
+			if fence.BasedOnSeq < lastSeq {
+				res.Stale = true
+			} else {
+				ids, err := applyChains(ctx, tx, accountID, entries, chains, now)
+				if err != nil {
+					return err
+				}
+				res.DeleteMessageIDs = ids
+			}
+		}
 		for _, e := range entries {
 			delivery := e.Delivery
 			if delivery == "" {
@@ -307,6 +385,146 @@ func (r *Repo) ReplaceScheduleFenced(ctx context.Context, accountID string, entr
 		}
 		return nil
 	})
+	return res, err
+}
+
+// medSlotPrefix is tgclient.CallbackSlotPrefix (cloudstore does not import
+// tgclient): the med dose stem "s:<slotUnix>".
+const medSlotPrefix = "s:"
+
+// inChainWindow reports whether stem is a med slot stem whose slot is at most
+// window in the past (a future slot counts as inside).
+func inChainWindow(stem string, window time.Duration, now time.Time) bool {
+	rest, ok := strings.CutPrefix(stem, medSlotPrefix)
+	if !ok {
+		return false
+	}
+	slotUnix, err := strconv.ParseInt(rest, 10, 64)
+	return err == nil && now.Sub(time.Unix(slotUnix, 0)) <= window
+}
+
+// applyChains is ReplaceScheduleChains' chain step; see there. It runs after
+// the kept-row deletes and before the batch inserts, so it never touches the
+// batch's own rows.
+func applyChains(ctx context.Context, tx storedb.TX, accountID string, entries []ScheduledPushInput, chains *ScheduleChains, now time.Time) ([]int64, error) {
+	listed := make(map[string]ScheduleChain, len(chains.Items))
+	for _, c := range chains.Items {
+		listed[c.Callback] = c
+	}
+	planned := make(map[string]bool, len(entries))
+	for _, e := range entries {
+		planned[e.TGCallback] = true
+	}
+	nowUnix := storedb.TimeToUnix(now)
+
+	// Due client rows (med-dmd9 keeps them until the relay sends them): the
+	// listed ones carry the vault's current ids and text, the rest are no
+	// longer due.
+	stems, err := queryStems(ctx, tx,
+		`SELECT DISTINCT tg_callback FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND sent_at_unix IS NULL AND fire_at_unix <= ? AND tg_callback LIKE 's:%'`,
+		accountID, PushOriginClient, nowUnix)
+	if err != nil {
+		return nil, err
+	}
+	for _, stem := range stems {
+		c, ok := listed[stem]
+		if ok && inChainWindow(stem, chains.Window, now) {
+			_, err = tx.ExecContext(ctx,
+				`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
+				c.Text, c.MedIDs, accountID, PushOriginClient, stem, nowUnix)
+		} else if !ok && inChainWindow(stem, chains.DeleteWindow, now) {
+			_, err = tx.ExecContext(ctx,
+				`DELETE FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
+				accountID, PushOriginClient, stem, nowUnix)
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	// Running chains no longer listed end, with their live message.
+	stems, err = queryStems(ctx, tx,
+		`SELECT DISTINCT tg_callback FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND sent_at_unix IS NULL AND tg_callback LIKE 's:%'`,
+		accountID, PushOriginRelayRefire)
+	if err != nil {
+		return nil, err
+	}
+	var deleteIDs []int64
+	for _, stem := range stems {
+		if _, ok := listed[stem]; ok || planned[stem] || !inChainWindow(stem, chains.DeleteWindow, now) {
+			continue
+		}
+		msgID, err := liveMessageID(ctx, tx, accountID, stem)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
+			accountID, PushOriginRelayRefire, stem); err != nil {
+			return nil, err
+		}
+		if msgID != 0 {
+			deleteIDs = append(deleteIDs, msgID)
+		}
+	}
+
+	// Listed chains run: a pending re-fire keeps its fire time, a missing one
+	// starts an hour out (EnsureRelayRefire), only for a slot past the cutoff.
+	for _, c := range chains.Items {
+		if !inChainWindow(c.Callback, chains.Window, now) {
+			continue
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
+			c.Text, c.MedIDs, accountID, PushOriginRelayRefire, c.Callback)
+		if err != nil {
+			return nil, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return nil, err
+		} else if n > 0 || time.Unix(c.SlotUnix, 0).Before(chains.InsertNotBefore) {
+			continue
+		}
+		// The new chain supersedes the slot's live message, so its first send
+		// leaves one live reminder (as a relay re-fire does).
+		live, err := liveMessageID(ctx, tx, accountID, c.Callback)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_text, tg_callback, tg_med_ids, origin, supersedes_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			accountID, storedb.TimeToUnix(now.Add(time.Hour)), []byte{}, DeliveryTelegram, c.Text, c.Callback, c.MedIDs, PushOriginRelayRefire, live); err != nil {
+			return nil, err
+		}
+	}
+	return deleteIDs, nil
+}
+
+// liveMessageID is LastReminderMessageID inside a transaction.
+func liveMessageID(ctx context.Context, tx storedb.TX, accountID, stem string) (int64, error) {
+	var id int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(CASE WHEN sent_at_unix IS NULL THEN supersedes_message_id ELSE tg_message_id END), 0)
+		 FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ?`,
+		accountID, stem).Scan(&id)
+	return id, err
+}
+
+func queryStems(ctx context.Context, tx storedb.TX, query string, args ...any) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var s string
+		if err := rows.Scan(&s); err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
 }
 
 // DueScheduledPushes returns unsent entries across every account whose
