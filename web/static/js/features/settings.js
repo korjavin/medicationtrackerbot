@@ -356,10 +356,12 @@ function bindCloudReminderDelivery() {
             }
             await recomputeAndPush(cloudCtx);
             applyWebpushStatus(status, 'Reminder delivery updated.', 'success');
-            paintReminderRepeat().catch(() => {});
         } catch (err) {
             applyWebpushStatus(status, err.message || 'Failed to update reminder delivery', 'error');
         }
+        // Whatever the relay push did: the choice is stored and the phone already
+        // repeats, so the switch must follow it (med-inf4.15).
+        paintReminderRepeat().catch(() => {});
         setChoicesDisabled(deliveryEl, false);
         setChoicesDisabled(verbosityEl, false);
         setTimeout(() => hideWebpushStatus(status), 3000);
@@ -399,7 +401,8 @@ async function paintReminderRepeat() {
     const pref = show ? await apiCall('/api/reminders/repeat', 'GET').catch(() => null) : null;
     if (settingsRenderBlocked()) return;
     row.hidden = !pref;
-    if (pref) input.checked = !REPEAT_KINDS.every((k) => pref[k] === 'off');
+    // A disabled switch is mid-save: it holds the user's choice, not the stored one.
+    if (pref && !input.disabled) input.checked = !REPEAT_KINDS.every((k) => pref[k] === 'off');
     if (_reminderRepeatBound) return;
     _reminderRepeatBound = true;
     input.addEventListener('change', () => saveReminderRepeat(input));
