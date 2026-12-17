@@ -223,11 +223,16 @@ type ScheduleChain struct {
 }
 
 // ScheduleChains is the chain state a schedule PUT carries. Window is how far
-// past its slot a chain may run (the relay's re-fire cap); a new chain is
-// inserted only for a slot at or after InsertNotBefore (no deploy catch-up).
+// past its slot a chain may run (the relay's re-fire cap): inserts, retargets
+// and keeps act inside it. DeleteWindow (shorter) bounds the deletes that act
+// on "not listed", so a client clock behind the server's, which already drops
+// a slot near the 6 h edge, cannot end a chain the relay still runs. A new
+// chain is inserted only for a slot at or after InsertNotBefore (no deploy
+// catch-up).
 type ScheduleChains struct {
 	Items           []ScheduleChain
 	Window          time.Duration
+	DeleteWindow    time.Duration
 	InsertNotBefore time.Time
 }
 
@@ -257,8 +262,9 @@ type ChainsResult struct {
 //     not listed and not planned by this batch is deleted, its live message
 //     id returned for the caller to delete.
 //
-// Rows of a slot past the window are never touched: a Telegram Snooze late in
-// the window arms a re-fire past it, and it must fire.
+// The two deletes act only inside the shorter DeleteWindow. Rows of a slot
+// past the window are never touched: a Telegram Snooze late in the window
+// arms a re-fire past it, and it must fire.
 func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entries []ScheduledPushInput, fence *ScheduleFence, chains *ScheduleChains, ledgerV2 bool, now time.Time) (ChainsResult, error) {
 	var res ChainsResult
 	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
@@ -421,14 +427,12 @@ func applyChains(ctx context.Context, tx storedb.TX, accountID string, entries [
 		return nil, err
 	}
 	for _, stem := range stems {
-		if !inChainWindow(stem, chains.Window, now) {
-			continue
-		}
-		if c, ok := listed[stem]; ok {
+		c, ok := listed[stem]
+		if ok && inChainWindow(stem, chains.Window, now) {
 			_, err = tx.ExecContext(ctx,
 				`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
 				c.Text, c.MedIDs, accountID, PushOriginClient, stem, nowUnix)
-		} else {
+		} else if !ok && inChainWindow(stem, chains.DeleteWindow, now) {
 			_, err = tx.ExecContext(ctx,
 				`DELETE FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
 				accountID, PushOriginClient, stem, nowUnix)
@@ -447,14 +451,11 @@ func applyChains(ctx context.Context, tx storedb.TX, accountID string, entries [
 	}
 	var deleteIDs []int64
 	for _, stem := range stems {
-		if _, ok := listed[stem]; ok || planned[stem] || !inChainWindow(stem, chains.Window, now) {
+		if _, ok := listed[stem]; ok || planned[stem] || !inChainWindow(stem, chains.DeleteWindow, now) {
 			continue
 		}
-		var msgID int64
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COALESCE(MAX(CASE WHEN sent_at_unix IS NULL THEN supersedes_message_id ELSE tg_message_id END), 0)
-			 FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ?`,
-			accountID, stem).Scan(&msgID); err != nil {
+		msgID, err := liveMessageID(ctx, tx, accountID, stem)
+		if err != nil {
 			return nil, err
 		}
 		if _, err := tx.ExecContext(ctx,
@@ -484,13 +485,29 @@ func applyChains(ctx context.Context, tx storedb.TX, accountID string, entries [
 		} else if n > 0 || time.Unix(c.SlotUnix, 0).Before(chains.InsertNotBefore) {
 			continue
 		}
+		// The new chain supersedes the slot's live message, so its first send
+		// leaves one live reminder (as a relay re-fire does).
+		live, err := liveMessageID(ctx, tx, accountID, c.Callback)
+		if err != nil {
+			return nil, err
+		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_text, tg_callback, tg_med_ids, origin, supersedes_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
-			accountID, storedb.TimeToUnix(now.Add(time.Hour)), []byte{}, DeliveryTelegram, c.Text, c.Callback, c.MedIDs, PushOriginRelayRefire); err != nil {
+			`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_text, tg_callback, tg_med_ids, origin, supersedes_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			accountID, storedb.TimeToUnix(now.Add(time.Hour)), []byte{}, DeliveryTelegram, c.Text, c.Callback, c.MedIDs, PushOriginRelayRefire, live); err != nil {
 			return nil, err
 		}
 	}
 	return deleteIDs, nil
+}
+
+// liveMessageID is LastReminderMessageID inside a transaction.
+func liveMessageID(ctx context.Context, tx storedb.TX, accountID, stem string) (int64, error) {
+	var id int64
+	err := tx.QueryRowContext(ctx,
+		`SELECT COALESCE(MAX(CASE WHEN sent_at_unix IS NULL THEN supersedes_message_id ELSE tg_message_id END), 0)
+		 FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ?`,
+		accountID, stem).Scan(&id)
+	return id, err
 }
 
 func queryStems(ctx context.Context, tx storedb.TX, query string, args ...any) ([]string, error) {

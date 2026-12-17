@@ -356,6 +356,11 @@ const maxScheduleChains = 64
 // in any PR once a day past it.
 var chainInsertNotBefore = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
 
+// chainDeleteMargin shortens the window for the deletes that act on "not
+// listed" (med-93k0 P2-1): a client clock behind the server's drops a slot
+// near the 6 h edge from its list while the relay's chain still runs.
+const chainDeleteMargin = 30 * time.Minute
+
 // parseScheduleChains validates a PUT's chains list (nil when absent).
 func parseScheduleChains(wire *[]scheduleChainWire) (*cloudstore.ScheduleChains, bool) {
 	if wire == nil {
@@ -364,7 +369,7 @@ func parseScheduleChains(wire *[]scheduleChainWire) (*cloudstore.ScheduleChains,
 	if len(*wire) > maxScheduleChains {
 		return nil, false
 	}
-	out := &cloudstore.ScheduleChains{Window: maxMedRefireWindow, InsertNotBefore: chainInsertNotBefore, Items: make([]cloudstore.ScheduleChain, 0, len(*wire))}
+	out := &cloudstore.ScheduleChains{Window: maxMedRefireWindow, DeleteWindow: maxMedRefireWindow - chainDeleteMargin, InsertNotBefore: chainInsertNotBefore, Items: make([]cloudstore.ScheduleChain, 0, len(*wire))}
 	for _, c := range *wire {
 		rest, ok := strings.CutPrefix(c.Callback, tgclient.CallbackSlotPrefix)
 		if !ok || !tgclient.ValidCallbackStem(c.Callback) || !validTGMedIDs(c.MedIDs) || len(c.Text) > maxScheduleTGTextLen {

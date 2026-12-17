@@ -217,6 +217,74 @@ func TestChains_PastTheWindowUntouched(t *testing.T) { // acceptance 6
 	}
 }
 
+// Acceptance 14 (P2-1): the "not listed" deletes stop chainDeleteMargin short of
+// the window, where a client clock behind the server's already drops the slot.
+func TestChains_DeleteMarginNearTheEdge(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		age     time.Duration
+		deleted bool
+	}{
+		{"5h57m: inside the margin", 5*time.Hour + 57*time.Minute, false},
+		{"5h20m: before the margin", 5*time.Hour + 20*time.Minute, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newChainFixture(t)
+			c.slot = time.Now().UTC().Add(-tc.age).Truncate(time.Second)
+			c.stem = fmt.Sprintf("s:%d", c.slot.Unix())
+			c.seed(t, c.entry(time.Now().UTC().Add(-time.Second), "Time to take: A", "1"))
+			c.arm(t, c.stem, time.Now().Add(30*time.Minute), 777)
+			c.put204(t, putBody(0, "", "[]"))
+			relay := c.rows(t, c.stem, cloudstore.PushOriginRelayRefire)
+			client := c.rows(t, c.stem, cloudstore.PushOriginClient)
+			if tc.deleted {
+				if len(relay) != 0 || len(client) != 0 {
+					t.Fatalf("relay %+v client %+v, want both deleted", relay, client)
+				}
+				if d := c.deletes(); len(d) != 1 || !strings.Contains(d[0], `"message_id":777`) {
+					t.Fatalf("deleteMessage calls = %v, want 777", d)
+				}
+				return
+			}
+			if len(relay) != 1 || len(client) != 1 {
+				t.Fatalf("relay %+v client %+v, want both kept", relay, client)
+			}
+			if d := c.deletes(); len(d) != 0 {
+				t.Fatalf("deleteMessage calls = %v, want none", d)
+			}
+		})
+	}
+}
+
+// P3-3: a chain the PUT starts supersedes the slot's live message, so its
+// first send leaves one live reminder.
+func TestChains_InsertedChainSupersedesLiveMessage(t *testing.T) {
+	c := newChainFixture(t)
+	c.seed(t, c.entry(c.slot, "Time to take: A", "1"))
+	c.relay.Tick(t.Context()) // live message 1001
+	if s := c.sends(); len(s) != 1 {
+		t.Fatalf("primary sends = %v, want 1", s)
+	}
+	if _, err := c.store.CancelRelayRefire(t.Context(), c.accountID, c.stem); err != nil {
+		t.Fatalf("cancel: %v", err) // the chain lost, the message still live
+	}
+	c.put204(t, putBody(0, "", c.listed("1", "Time to take: A")))
+	got := c.rows(t, c.stem, cloudstore.PushOriginRelayRefire)
+	if len(got) != 1 || got[0].SupersedesMessageID != 1001 {
+		t.Fatalf("re-fires = %+v, want one superseding 1001", got)
+	}
+	if _, err := c.db.ExecContext(t.Context(), `UPDATE scheduled_pushes SET fire_at_unix = ? WHERE id = ?`, time.Now().Add(-time.Second).Unix(), got[0].ID); err != nil {
+		t.Fatalf("advance: %v", err)
+	}
+	c.relay.Tick(t.Context())
+	if s := c.sends(); len(s) != 1 {
+		t.Fatalf("sends = %v, want one", s)
+	}
+	if d := c.deletes(); len(d) != 1 || !strings.Contains(d[0], `"message_id":1001`) {
+		t.Fatalf("deleteMessage calls = %v, want the earlier 1001", d)
+	}
+}
+
 func TestChains_StemPlannedInHorizonKeepsChain(t *testing.T) { // acceptance 7
 	c := newChainFixture(t)
 	c.arm(t, c.stem, time.Now().Add(30*time.Minute), 0)
