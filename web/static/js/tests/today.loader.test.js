@@ -660,7 +660,10 @@ describe('Today offline over the cloud shim — rows evicted on another tab', ()
         const yesterday = localDay(1);
         // Record shapes as web/domain/vitals.js stores them: a sleep night
         // (store.SleepLog fields) and 'daystats-<day>' (store.DayStat).
+        // wrapApiCallDirect mirrors cloud-boot.js / local-boot.js routing
+        // apiCallDirect's /api/* into the shim (Workout's next-session read).
         env = loadCloudShimFrontendEnv({
+            wrapApiCallDirect: true,
             seedRecords: {
                 sleep: [{
                     recordId: `sleep_${yesterday}`, clientTs: Date.now(), deleted: false,
@@ -679,7 +682,7 @@ describe('Today offline over the cloud shim — rows evicted on another tab', ()
         const set = api.set;
         api.set = async (k, v) => { stamps.set(k, Date.now()); return set(k, v); };
         api.getWithMeta = async (k) => (cache.has(k) ? { data: cache.get(k), timestamp: stamps.get(k) ?? 0 } : null);
-        const features = { medication: false, bp: false, weight: false, food: true, workout: false, health: true, gamification: false };
+        const features = { medication: false, bp: false, weight: false, food: true, workout: true, health: true, gamification: false };
         for (const [name, enabled] of Object.entries(features)) {
             await window.apiCall(`/api/settings/features/${name}`, 'POST', { enabled });
         }
@@ -706,7 +709,7 @@ describe('Today offline over the cloud shim — rows evicted on another tab', ()
         // The user moves to Food; the boot eviction lands there (its refresh
         // goes to the current tab only, sync.js invalidateAndRefresh).
         window.AppStore.set('currentTab', 'food');
-        await window.DataStore.invalidateTags(['food', 'health']);
+        await window.DataStore.invalidateTags(['food', 'health', 'workout']);
 
         // Radios off, Today opens: the shim still answers, the network is not asked.
         setOnline(window, false);
@@ -716,6 +719,8 @@ describe('Today offline over the cloud shim — rows evicted on another tab', ()
         expect.soft(tile('fuel')).toBe('130');
         expect.soft(tile('sleep')).toBe('7h 00m');
         expect.soft(tile('steps')).toBe('8,123');
+        // Workout's next-session row (apiCallDirect) came back from the shim too.
+        expect(await window.DataStore.getCached('workout_next')).not.toBeNull();
         expect(window.fetch).not.toHaveBeenCalled();
     });
 
