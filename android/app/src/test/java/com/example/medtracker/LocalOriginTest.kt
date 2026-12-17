@@ -111,6 +111,9 @@ class LocalOriginTest {
         assertTrue(account.contains("notifications.openSettings") && local.contains("notifications.openSettings"))
         assertTrue(account.contains("app.openSettings") && local.contains("app.openSettings"))
         assertTrue(account.contains("back.state") && local.contains("back.state"))
+        // The page's gate for reminder repeats (bd med-inf4.4): both modes.
+        val queue = listOf("notifications.actions", "notifications.ackActions")
+        assertTrue(account.containsAll(queue) && local.containsAll(queue))
         assertTrue(account.contains("account.leave.forget") && !local.contains("account.leave.forget"))
         assertTrue(account.containsAll(listOf("move.take", "move.clear")))
         // The invite slot and F1's Paste (bd med-ta2n.12.1): both modes.
