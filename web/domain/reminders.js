@@ -995,21 +995,26 @@ export function createRemindersDomain({ records, now }) {
       preferred_reminder_hour: rec && rec.preferred_reminder_hour !== undefined ? rec.preferred_reminder_hour : 20,
       snoozed_until: muteMs(rec && rec.snoozed_until),
       dont_remind_until: muteMs(rec && rec.dont_remind_until),
+      // The user has answered (any value): the one-time offer (med-inf4.9)
+      // shows only while this is false. Read-only, never stored.
+      pref_set: !!rec,
     };
   }
 
   // Writing a pref always carries the mute instants forward — a toggle must not
   // silently clear an active snooze, and a snooze must not clear `enabled`.
   async function putBPPref(patch) {
-    const current = await getBPStatus();
+    const { pref_set, ...current } = await getBPStatus();
     await records.put(BP_REMINDERPREF_RECORD_TYPE, {
       recordId: BP_REMINDERPREF_RECORD_ID, clientTs: now(), deleted: false, ...current, ...patch,
     });
     return getBPStatus();
   }
 
+  // `enabled` / `preferred_reminder_hour` undefined keep the stored value.
   async function setBPEnabled(enabled, preferred_reminder_hour) {
-    const patch = { enabled: !!enabled };
+    const patch = {};
+    if (enabled !== undefined) patch.enabled = !!enabled;
     if (preferred_reminder_hour !== undefined) patch.preferred_reminder_hour = preferred_reminder_hour;
     return putBPPref(patch);
   }
@@ -1034,11 +1039,12 @@ export function createRemindersDomain({ records, now }) {
       cadence: rec && WEIGHT_CADENCES.includes(rec.cadence) ? rec.cadence : 'weekly',
       snoozed_until: muteMs(rec && rec.snoozed_until),
       dont_remind_until: muteMs(rec && rec.dont_remind_until),
+      pref_set: !!rec, // see getBPStatus
     };
   }
 
   async function putWeightPref(patch) {
-    const current = await getWeightStatus();
+    const { pref_set, ...current } = await getWeightStatus();
     await records.put(WEIGHT_REMINDERPREF_RECORD_TYPE, {
       recordId: WEIGHT_REMINDERPREF_RECORD_ID, clientTs: now(), deleted: false, ...current, ...patch,
     });
@@ -1055,7 +1061,8 @@ export function createRemindersDomain({ records, now }) {
   }
 
   async function setWeightEnabled(enabled, preferred_reminder_hour) {
-    const patch = { enabled: !!enabled };
+    const patch = {};
+    if (enabled !== undefined) patch.enabled = !!enabled;
     if (preferred_reminder_hour !== undefined) patch.preferred_reminder_hour = preferred_reminder_hour;
     return putWeightPref(patch);
   }

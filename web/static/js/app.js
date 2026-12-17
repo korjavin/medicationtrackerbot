@@ -151,9 +151,10 @@ function hideWebpushStatus(status) {
 
 // BP / weight reminder switches (rule 9): the switch reads settings_bundle
 // (features/settings.js applyBundle), so the flip lands there first through
-// applyOptimistic; a failed POST rolls the bundle and the switch back.
-async function saveReminderToggle(input, url, statusKey) {
-    const enabled = input.checked;
+// applyOptimistic; a failed POST rolls the bundle and the switch back to
+// `was`. `patch` is the POST body; without `enabled` the domain keeps the
+// stored value (the RO3 hour-only write, med-inf4.9).
+async function saveReminderToggle(input, url, statusKey, patch = { enabled: input.checked }, was = !input.checked) {
     const ds = window.DataStore;
     let handle = null;
     let ok = false;
@@ -161,11 +162,11 @@ async function saveReminderToggle(input, url, statusKey) {
         if (ds && typeof ds.applyOptimistic === 'function') {
             // settings_bundle keeps its loadSWR tags (features/settings.js).
             handle = await ds.applyOptimistic('settings_bundle',
-                (prev) => (prev ? { ...prev, [statusKey]: { ...(prev[statusKey] || {}), enabled } } : prev),
+                (prev) => (prev ? { ...prev, [statusKey]: { ...(prev[statusKey] || {}), ...patch } } : prev),
                 ['settings', 'food_targets', 'feature_settings']);
         }
         // apiCall surfaces its own failure (null).
-        ok = !!(await apiCall(url, 'POST', { enabled }));
+        ok = !!(await apiCall(url, 'POST', patch));
     } catch (e) {
         console.error('Failed to save reminder switch:', e);
     }
@@ -173,8 +174,109 @@ async function saveReminderToggle(input, url, statusKey) {
         await handle?.commit();
     } else {
         await handle?.rollback();
-        input.checked = !enabled;
+        input.checked = was;
     }
+    return ok;
+}
+
+// BP / weight reminder time (kit RO1–RO3, med-inf4.9).
+const MEASURE_REMINDERS = {
+    bp: {
+        url: '/api/bp/reminder/toggle', statusUrl: '/api/bp/reminder/status',
+        key: 'bpReminderStatus', input: 'bp-reminders-toggle',
+        offer: 'Remind you to measure blood pressure?', title: 'Blood pressure reminder',
+        note: () => 'Daily, unless you measured recently.',
+    },
+    weight: {
+        url: '/api/weight/reminder/toggle', statusUrl: '/api/weight/reminder/status',
+        key: 'weightReminderStatus', input: 'weight-reminders-toggle',
+        offer: 'Remind you to weigh in?', title: 'Weight reminder',
+        note: (s) => (s.cadence === 'daily' ? 'Every day.' : 'A week after your last weigh-in.'),
+    },
+};
+
+// The time dialog: an hour stepper (whole hours) in the safeForm shell,
+// starting at the status's hour (the domain defaults it: BP 20, weight 9).
+// Resolves the picked hour, or null for Not now / Cancel / a dismiss.
+function askReminderHour(kind, status, offer) {
+    const m = MEASURE_REMINDERS[kind];
+    let hour = Number.isInteger(status.preferred_reminder_hour) ? status.preferred_reminder_hour : (kind === 'bp' ? 20 : 9);
+    const val = document.createElement('span');
+    val.className = 'wg-stepper__val';
+    const paint = () => { val.textContent = `${String(hour).padStart(2, '0')}:00`; };
+    const stepBtn = (label, icon, delta) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'wg-stepper__btn';
+        btn.setAttribute('aria-label', label);
+        const ico = document.createElement('i');
+        ico.className = 'wg-ico';
+        const svg = window.WGIcons?.iconSvg(icon);
+        if (svg) ico.appendChild(svg);
+        btn.appendChild(ico);
+        btn.addEventListener('click', () => { hour = (hour + delta + 24) % 24; paint(); });
+        return btn;
+    };
+    const stepper = document.createElement('div');
+    stepper.className = 'wg-stepper';
+    stepper.append(stepBtn('Earlier', 'minus', -1), val, stepBtn('Later', 'plus', 1));
+    paint();
+    const note = document.createElement('p');
+    note.className = 'mt-confirm-modal__message';
+    note.textContent = m.note(status);
+    const content = document.createDocumentFragment();
+    content.append(stepper, note);
+    return safeForm('', content, {
+        title: offer ? m.offer : m.title, icon: 'bell', tone: 'info', actsBelow: true,
+        cancelLabel: offer ? 'Not now' : 'Cancel', confirmLabel: offer ? 'Remind me' : 'Save',
+        collect: () => hour,
+    });
+}
+
+// RO1/RO2: after the user's own Features switch off → on, offer the reminder
+// once — only while no pref record exists (pref_set false, any device). Remind
+// me enables it at the picked hour; Not now (or a dismiss) writes enabled
+// false, the answer that stops the offer everywhere. Nothing is enabled
+// without the Remind me tap. A failed write keeps the offer open for the next
+// switch on.
+async function offerMeasureReminder(kind) {
+    const m = MEASURE_REMINDERS[kind];
+    const status = await apiCall(m.statusUrl, 'GET');
+    if (!status || status.pref_set !== false) return;
+    const hour = await askReminderHour(kind, status, true);
+    const input = document.getElementById(m.input);
+    const was = input.checked;
+    input.checked = hour !== null;
+    await saveReminderToggle(input, m.url, m.key,
+        hour === null ? { enabled: false } : { enabled: true, preferred_reminder_hour: hour }, was);
+}
+
+// RO3: tapping the BP / Weight row body opens the same dialog (Cancel / Save)
+// to change the hour. The write carries the hour only, so the domain keeps the
+// stored `enabled` and mutes, even if another device changed them while the
+// dialog was open.
+async function editMeasureReminderHour(kind) {
+    const m = MEASURE_REMINDERS[kind];
+    const status = await apiCall(m.statusUrl, 'GET');
+    if (!status) return;
+    const hour = await askReminderHour(kind, status, false);
+    if (hour === null) return;
+    const input = document.getElementById(m.input);
+    await saveReminderToggle(input, m.url, m.key, { preferred_reminder_hour: hour }, input.checked);
+}
+
+for (const kind of Object.keys(MEASURE_REMINDERS)) {
+    const body = document.getElementById(MEASURE_REMINDERS[kind].input)
+        ?.closest('mt-setting-toggle')?.querySelector('.wg-setting__body');
+    if (!body) continue;
+    body.setAttribute('role', 'button');
+    body.tabIndex = 0;
+    body.addEventListener('click', () => editMeasureReminderHour(kind));
+    body.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        editMeasureReminderHour(kind);
+    });
 }
 
 document.getElementById('bp-reminders-toggle').addEventListener('change', function () {
@@ -185,12 +287,21 @@ document.getElementById('food-intake-toggle').addEventListener('change', async f
     await toggleFeatureSetting('food', this.checked);
 });
 
+// The Settings switch off → on is the only trigger of the reminder offer (kit
+// RO1/RO2): never first run (which calls toggleFeatureSetting directly), a
+// sync, an import or a boot. Not awaited — it waits on the dialog.
+async function toggleMeasureFeature(kind, enabled) {
+    if (await toggleFeatureSetting(kind, enabled) && enabled) {
+        offerMeasureReminder(kind).catch((e) => console.error('Reminder offer failed:', e));
+    }
+}
+
 document.getElementById('bp-feature-toggle').addEventListener('change', async function () {
-    await toggleFeatureSetting('bp', this.checked);
+    await toggleMeasureFeature('bp', this.checked);
 });
 
 document.getElementById('weight-feature-toggle').addEventListener('change', async function () {
-    await toggleFeatureSetting('weight', this.checked);
+    await toggleMeasureFeature('weight', this.checked);
 });
 
 document.getElementById('health-feature-toggle').addEventListener('change', async function () {

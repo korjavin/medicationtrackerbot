@@ -1825,13 +1825,22 @@ export function createApiRouter(ctx, {
       return narrator.narrateWorkout(await workout.getStats());
     }
 
+    // Optional preferred_reminder_hour (med-inf4.9): a whole local hour 0-23,
+    // anything else is a 400 with nothing written; absent keeps the stored hour.
+    // An absent `enabled` likewise keeps the stored value (the hour-only write).
+    if ((path === '/api/bp/reminder/toggle' || path === '/api/weight/reminder/toggle') && method === 'POST') {
+      const hour = (body || {}).preferred_reminder_hour;
+      if (hour !== undefined && !(Number.isInteger(hour) && hour >= 0 && hour <= 23)) {
+        throw apiError(400, 'preferred_reminder_hour must be an integer 0-23');
+      }
+    }
     if (path === '/api/bp/reminder/toggle' && method === 'POST') {
-      const status = await reminders.setBPEnabled(!!(body && body.enabled));
+      const status = await reminders.setBPEnabled((body || {}).enabled, (body || {}).preferred_reminder_hour);
       scheduleReminderRecompute(ctx, { records, timeZone });
       return status;
     }
     if (path === '/api/weight/reminder/toggle' && method === 'POST') {
-      const status = await reminders.setWeightEnabled(!!(body && body.enabled));
+      const status = await reminders.setWeightEnabled((body || {}).enabled, (body || {}).preferred_reminder_hour);
       scheduleReminderRecompute(ctx, { records, timeZone });
       return status;
     }

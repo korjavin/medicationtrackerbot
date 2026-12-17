@@ -2060,7 +2060,7 @@ async function toggleFeatureSetting(feature, enabled) {
         // apiCall returns null on failure and has already surfaced the error.
         // Revert the DOM toggle to the last-known state so the UI doesn't lie.
         updateFeatureToggles();
-        return;
+        return false;
     }
     window.SettingsState.setFeature(feature, enabled);
     if (typeof window.rebuildCanonicalBottomNav === 'function') {
@@ -2072,6 +2072,7 @@ async function toggleFeatureSetting(feature, enabled) {
         console.warn(`Failed to invalidate settings cache after toggling ${feature}:`, e);
     }
     updateFeatureTabVisibility();
+    return true;
 }
 
 function updateFeatureTabVisibility() {

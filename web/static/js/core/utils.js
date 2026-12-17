@@ -256,7 +256,8 @@ function safeChoose(msg, choices, opts) {
 // safeForm — the confirm modal shell around caller-built content (a DOM node).
 // Confirm calls opts.collect(); a null/undefined return keeps the dialog open,
 // anything else settles as the resolved value. Cancel resolves null.
-// opts: { title, confirmLabel, cancelLabel, collect }.
+// opts: { title, confirmLabel, cancelLabel, collect, icon, tone, actsBelow
+// (the kit's full-width actions row under the body: content with no field) }.
 function safeForm(msg, content, opts) {
     return new Promise((resolve) => {
         _mountConfirmModal(msg, resolve, { ...(opts || {}), content });
@@ -516,7 +517,7 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     // — typed or not — keeps the kit's full-width actions row below the body,
     // where a long destructive label ("Verify passkey & delete") still fits,
     // and so does choose + Continue (no keyboard; the D1 frame).
-    if (inputMode || (choiceMode && !pickMode) || contentMode) {
+    if (inputMode || (choiceMode && !pickMode) || (contentMode && !opts.actsBelow)) {
         const head = doc.createElement('div');
         head.className = 'mt-confirm-modal__head';
         actions.classList.add('mt-confirm-modal__head-acts');
