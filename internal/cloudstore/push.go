@@ -168,7 +168,8 @@ type ScheduledPushInput struct {
 // ReplaceSchedule replaces accountID's unsent schedule with entries in one
 // transaction (delete-then-insert), matching the client scheduler's
 // replace-all semantics. Already-sent entries are left untouched so the
-// relay's send history survives a client re-schedule. It also stamps the
+// relay's send history survives a client re-schedule, and so are unsent rows
+// already due that carry a stem (med-dmd9, see ReplaceScheduleFenced). It also stamps the
 // med-ei2 upload signal — sync_state.last_schedule_unix with now plus
 // sync_state.last_schedule_empty with whether this batch was empty (1) or
 // carried entries (0) — so the dry-queue predicate can tell 'reminders
@@ -259,9 +260,32 @@ func (r *Repo) ReplaceScheduleFenced(ctx context.Context, accountID string, entr
 		// Only wipe the account's own client rows: relay-inserted workout snooze
 		// re-fires (origin = 'relay_refire') must survive a client re-upload so a
 		// pending snooze isn't erased by the next sync.
+		//
+		// A client row already due that carries a stem is kept (med-dmd9): the
+		// client leaves a due dose out of its horizon, so a PUT landing between
+		// the slot time and the relay's next tick would otherwise drop that
+		// slot's Telegram reminder and its re-fire chain. The next tick sends it;
+		// an in-app take cancels it through CancelRefire. Stemless rows have no
+		// cancel path and are wiped as before.
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM scheduled_pushes WHERE account_id = ? AND sent_at_unix IS NULL AND origin = ?`, accountID, PushOriginClient); err != nil {
+			`DELETE FROM scheduled_pushes WHERE account_id = ? AND sent_at_unix IS NULL AND origin = ? AND (fire_at_unix > ? OR tg_callback = '')`,
+			accountID, PushOriginClient, storedb.TimeToUnix(now)); err != nil {
 			return err
+		}
+		// A batch that plans a kept row's exact (stem, fire_at) again (a client
+		// clock behind the server's) replaces it, so the slot sends once. Match
+		// the pair, never the stem alone: a slot holds several rows by design (a
+		// snoozed dose fires at its own snooze end under the slot's stem). All
+		// deletes run before any insert, so the batch never deletes its own rows.
+		for _, e := range entries {
+			if e.TGCallback == "" {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx,
+				`DELETE FROM scheduled_pushes WHERE account_id = ? AND sent_at_unix IS NULL AND origin = ? AND tg_callback = ? AND fire_at_unix = ?`,
+				accountID, PushOriginClient, e.TGCallback, storedb.TimeToUnix(e.FireAt)); err != nil {
+				return err
+			}
 		}
 		for _, e := range entries {
 			delivery := e.Delivery
@@ -497,6 +521,30 @@ func (r *Repo) EnsureRelayRefire(ctx context.Context, accountID, tgCallback, tgT
 		return err
 	})
 	return inserted, err
+}
+
+// CancelClientPushes drops accountID's unsent client rows for tgCallback at any
+// fire time — the app saying nothing in that slot is due, so a due row the
+// schedule replace kept must not send (med-dmd9). Separate from
+// CancelRelayRefire on purpose: a Telegram tap on one message must not delete
+// another dose's just-due snooze-end row in the same slot.
+func (r *Repo) CancelClientPushes(ctx context.Context, accountID, tgCallback string) error {
+	_, err := r.db.ExecContext(ctx,
+		`DELETE FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
+		accountID, PushOriginClient, tgCallback)
+	return err
+}
+
+// RetargetDueClientPush narrows accountID's unsent client rows for tgCallback
+// that are already due at now to tgMedIDs and tgText, as RetargetRelayRefire
+// does for the relay row: a partial take must not send the taken dose's name
+// from a row the schedule replace kept (med-dmd9). Rows still in the future
+// (another dose's snooze end) are left alone. ct cannot be narrowed.
+func (r *Repo) RetargetDueClientPush(ctx context.Context, accountID, tgCallback, tgText, tgMedIDs string, now time.Time) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
+		tgText, tgMedIDs, accountID, PushOriginClient, tgCallback, storedb.TimeToUnix(now))
+	return err
 }
 
 // MedIDsForCallback returns the comma-separated medication ids stored on the most

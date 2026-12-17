@@ -1507,6 +1507,13 @@ func (t *TelegramAPI) CancelRefire(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	// med-dmd9: the schedule replace keeps a due client row of this stem until
+	// the relay sends it; nothing in the slot is due, so it must not send.
+	if err := t.store.CancelClientPushes(r.Context(), sess.AccountID, req.Callback); err != nil {
+		slog.Error("telegram cancel refire: client rows", "error", err, "account", sess.AccountID)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	if err := t.DeleteReminder(r.Context(), sess.AccountID, msgID); err != nil {
 		slog.Warn("telegram cancel refire: delete live reminder", "error", err, "account", sess.AccountID)
 	}
@@ -1594,6 +1601,13 @@ func (t *TelegramAPI) RearmRefire(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			slog.Error("telegram retarget refire", "error", err, "account", sess.AccountID, "ensure", req.Ensure)
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		// med-dmd9: a due client row the schedule replace kept sends at the next
+		// tick; narrow it too, so a partial take does not name the taken dose.
+		if err := t.store.RetargetDueClientPush(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs, now); err != nil {
+			slog.Error("telegram retarget due client row", "error", err, "account", sess.AccountID)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}

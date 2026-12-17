@@ -1,0 +1,19 @@
+id: telegram-reminder-survives-schedule-upload-at-slot
+title: A schedule upload just after the slot time does not lose the Telegram reminder
+platforms: [web, android, ios]
+preconditions:
+  - Reminder delivery is Telegram, or Telegram and Web Push
+  - A medication slot due in a minute, not yet taken
+steps:
+  - At the slot time (the phone notification fires), open the app within the next 30 seconds, without taking the dose
+  - Wait a minute, then an hour
+invariants:
+  - Telegram sends the slot's reminder once, and keeps repeating about hourly while the dose stays untaken
+  - Taking every dose of the slot in the app before the Telegram message arrives sends no Telegram message for it
+  - Taking some of the slot's doses in the app before the message arrives sends a message that names only the untaken ones
+  - Confirming one dose's Telegram message does not stop the reminder of another dose of the same slot whose snooze just ended
+covered_by:
+  web: manual  # partial: internal/cloudserver/keep_due_rows_test.go drives the relay tick through each invariant; internal/cloudstore/repo_test.go#TestReplaceScheduleKeepsDueStemRows pins the replace. Telegram delivery on a real chat needs a device check
+  android: manual  # partial: same relay tests as web (the shell takes no part); Telegram delivery needs a device check
+  ios: manual  # partial: same relay tests as web (the shell takes no part); Telegram delivery needs a device check
+source: [med-dmd9]
