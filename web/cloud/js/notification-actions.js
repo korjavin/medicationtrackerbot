@@ -51,11 +51,16 @@ export function drainNotificationActions(ctx, opts) {
     again = true;
     return running;
   }
+  // Resolves to the number of dose writes the presses made (inbox-apply's
+  // wrote; a no-op replay is 0). bd med-inf4.11: a device-only recompute that
+  // wrote any still PUTs the relay.
   running = (async () => {
+    let wrote = 0;
     do {
       again = false;
-      await drainOnce(ctx, opts);
+      wrote += (await drainOnce(ctx, opts)) || 0;
     } while (again);
+    return wrote;
   })().finally(() => { running = null; });
   return running;
 }
@@ -102,6 +107,7 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
 
   const ack = [];
   const taken = [];
+  let wrote = 0;
   for (const a of queued) {
     const reason = refuseReason(a);
     if (reason) {
@@ -129,10 +135,12 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
       // (a lost ack, a reload) writes nothing and shows nothing.
       for (const t of (res && res.taken) || []) taken.push({ ...t, atMs: atUnix * 1000 });
       ack.push(a.id);
+      wrote += (res && res.wrote) || 0;
     } catch (e) {
       // Left queued: the next drain applies it again (idempotent by occId).
       // Doses this attempt took before the throw stand, so they get their
       // receipt now; the retry finds them settled and never lists them again.
+      wrote += (e && e.wrote) || 0;
       for (const t of (e && Array.isArray(e.taken) ? e.taken : [])) taken.push({ ...t, atMs: atUnix * 1000 });
       console.warn('[notifications] queued action not applied, kept for the next drain', e && e.code);
     }
@@ -145,6 +153,7 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
     }
   }
   if (taken.length) showReceipt(taken);
+  return wrote;
 }
 
 const hhmm = (ms) => {

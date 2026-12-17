@@ -1913,10 +1913,14 @@ export async function reauthenticate(ctx) {
   // seqs (duplicate ops + a guaranteed mis-predict retry).
   while (drainInFlight) await drainInFlight;
   const tailBefore = tailPulls;
+  // arrived as in requestDrain: what this re-auth pull brought reschedules the
+  // phone too (bd med-inf4.11, cloud-boot recomputeOnArrival).
+  const before = getRecordsChangeCount();
   drainInFlight = pullOnOpen(ctx).finally(() => {
     drainInFlight = null;
+    const arrived = getRecordsChangeCount() !== before;
     drainSettled(ctx);
-    if (onDrainSettled) onDrainSettled({ resumed: false, tail: tailPulls !== tailBefore });
+    if (onDrainSettled) onDrainSettled({ resumed: false, arrived, tail: tailPulls !== tailBefore });
   });
   await drainInFlight;
   return getSyncStatus(ctx);

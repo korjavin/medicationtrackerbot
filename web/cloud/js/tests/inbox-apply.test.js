@@ -418,7 +418,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
 
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: raced, records, now }),
-        ).resolves.toEqual({ taken: [] }); // the other drainer's write, not this one's
+        ).resolves.toEqual({ taken: [], wrote: 0 }); // the other drainer's write, not this one's
         expect(raced.confirm).toHaveBeenCalledTimes(2);
     });
 
@@ -554,7 +554,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
         const now = () => DRAIN_MS;
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: domainFor(records, now), records, now }),
-        ).resolves.toEqual({ taken: [] });
+        ).resolves.toEqual({ taken: [], wrote: 0 });
     });
 
     // --- bd med-eas.67 / med-kbpf: confirm the reminder's NAMED meds by identity ---
@@ -3028,7 +3028,7 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
         const [stale] = await records.list('medication');
         await records.put('medication', { ...stale, name: 'Lisinopril XR', clientTs: 5 });
         land(true);
-        await drain;
+        expect(await drain).toBe(1); // one press applied: reminders.js PUTs even on a device-only run (bd med-inf4.11)
         const med = (await records.list('medication')).find((m) => m.recordId === 'med-a');
         expect([med.name, med.inventory_count]).toEqual(['Lisinopril XR', 29]);
         expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
@@ -3042,14 +3042,14 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
         vi.spyOn(console, 'warn').mockImplementation(() => {});
         const local = shell([press({ medIds: ['med-a'] })]);
         const before = JSON.stringify(records.dump());
-        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => false });
+        expect(await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => false })).toBe(0);
         expect(JSON.stringify(records.dump())).toBe(before);
         expect(local.ackActions).not.toHaveBeenCalled();
         expect(fetch).not.toHaveBeenCalled();
         expect(toast).not.toHaveBeenCalled();
         expect(heldForPull()).toBe(true); // cloud-boot replays after the next tail pull
 
-        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => true });
+        expect(await drainNotificationActions({ accountId: 'a' }, { local, records, relay: true, now: () => DRAIN_MS, fresh: async () => true })).toBe(1);
         expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
         expect(local.ackActions).toHaveBeenCalledWith(['p1']);
         expect(toast).toHaveBeenCalledTimes(1);
