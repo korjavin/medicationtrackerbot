@@ -41,8 +41,15 @@ export default async function reminderButtons(ctx) {
   const showButton = async (label) => {
     for (let i = 0; i < 3; i++) {
       if (await device.wait({ text: label }, { timeout: 5000 }).then(() => true, () => false)) return;
-      const b = (await device.info({ text: new RegExp(MED) })).bounds;
-      await shell(`input swipe ${b.x + 40} ${b.y + 5} ${b.x + 40} ${b.y + 500} 300`);
+      // The lock screen shows it collapsed: its expand chevron (desc "Expand…"), else a swipe down on its text.
+      await shell('uiautomator dump /sdcard/qa-buttons.xml');
+      const xml = await shell('cat /sdcard/qa-buttons.xml');
+      const node = (attr) => xml.match(new RegExp(`${attr}[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`));
+      const chevron = node('content-desc="Expand[^"]*"');
+      const text = node(`text="${MED}"`);
+      if (chevron) await shell(`input tap ${(+chevron[1] + +chevron[3]) >> 1} ${(+chevron[2] + +chevron[4]) >> 1}`);
+      else if (text) await shell(`input swipe ${+text[1] + 40} ${text[2]} ${+text[1] + 40} ${+text[4] + 500} 300`);
+      (r.expands ||= []).push(chevron ? 'chevron' : text ? 'swipe' : 'none');
       await sleep(1500);
     }
     await ctx.waitFor({ text: label }, 5000);
