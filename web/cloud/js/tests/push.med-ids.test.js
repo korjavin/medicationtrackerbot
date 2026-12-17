@@ -540,6 +540,20 @@ describe('chains: the fenced schedule PUT lists the med slots still due (med-acm
     expect(puts[0].chains.map((c) => c.callback)).toEqual(newest);
   });
 
+  // push.go maxScheduleTGTextLen (1024 bytes): a longer item 400s the whole
+  // PUT, so the detailed text falls back to generic, slot and ids kept.
+  it('a due slot whose detailed text exceeds 1024 bytes is sent with the generic text', async () => {
+    globalThis.fetch = relay();
+    const long = Array.from({ length: 12 }, (_, i) => med(10 + i, `\u{1F48A}Ünïcödé-${'x'.repeat(80)}-${i}`, '09:00'));
+    await recomputeAndPush(ctx, {
+      timeZone: 'UTC', records: fenced({ medication: [...long, med(2, 'A', '12:00')], reminderdeliverypref: pref('telegram') }),
+    });
+
+    expect(puts[0].chains).toEqual([{ callback: stem('09:00'), med_ids: long.map((m) => m.recordId).join(','), text: '\u{1F48A} Medication time' }]);
+    // The valid future 12:00 reminder rides the same PUT.
+    expect(puts[0].entries.find((e) => e.tg_callback === stem('12:00')).tg_text).toBe('\u{1F48A} Time to take: A (10mg)');
+  });
+
   it('a slot whose ids fail the tg_med_ids rule is sent with med_ids "", not dropped', async () => {
     globalThis.fetch = relay();
     await recomputeAndPush(ctx, {

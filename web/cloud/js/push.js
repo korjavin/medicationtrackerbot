@@ -387,6 +387,14 @@ const MAX_TG_MED_IDS_LEN = 2048;
 // Mirrors maxScheduleChains in internal/cloudserver/push.go: a longer list
 // gets the whole upload a 400, so only the newest slots are sent.
 const MAX_SCHEDULE_CHAINS = 64;
+// Mirrors maxScheduleTGTextLen (bytes) in internal/cloudserver/push.go: a
+// longer chain text gets the whole upload a 400, so it falls back to generic.
+const MAX_CHAIN_TEXT_BYTES = 1024;
+
+function chainText(names, verbosity) {
+  const text = doseRefireText(names, verbosity);
+  return new TextEncoder().encode(text).length <= MAX_CHAIN_TEXT_BYTES ? text : doseRefireText(names, 'generic');
+}
 
 // The all-or-nothing med id rule of a Telegram row (see tg_med_ids below):
 // the joined list, or '' when the relay would reject it.
@@ -406,7 +414,7 @@ function scheduleChains(dueSlots, delivery, verbosity) {
   return [...dueSlots].sort((a, b) => b.slotMs - a.slotMs).slice(0, MAX_SCHEDULE_CHAINS).map((s) => ({
     callback: `s:${Math.floor(s.slotMs / 1000)}`,
     med_ids: tgMedIds(s.medicationIds),
-    text: doseRefireText(s.names, verbosity),
+    text: chainText(s.names, verbosity),
   }));
 }
 
