@@ -3162,6 +3162,55 @@ describe('derived writes are put-if-absent, not floor-then-hope (med-qhpu)', () 
     expect(await getRaw(SLOT)).toMatchObject({ status: 'in_progress', started_at: started.started_at, clientTs: 9000 });
   });
 
+  // bd med-ynmd — putIfAbsent's absence check and its put must share one
+  // readwrite transaction too. Another tab's real write is queued on its own
+  // connection the moment this tab opens its write transaction on 'records':
+  // after the check when check and put are two transactions, so the floor
+  // overwrote it; before the check when they are one, so the check sees it.
+  it('putIfAbsent racing another tab\'s real write keeps the real row and queues nothing', async () => {
+    await seed([]);
+    await recordsPort(ctx).list('workoutsession'); // bootstrap done before the race
+    const real = { recordId: SLOT, recordType: 'workoutsession', clientTs: 9000, deleted: false, id: 42, status: 'completed' };
+
+    const tabB = await openDb();
+    let otherTab = null;
+    // Real IDBDatabase.transaction (fake-indexeddb implements the W3C
+    // IndexedDB API: readwrite transactions with overlapping scope run in
+    // creation order), only observed to inject tabB's put first.
+    const realTx = IDBDatabase.prototype.transaction;
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode) {
+      if (this !== tabB && mode === 'readwrite' && [].concat(names).includes('records') && !otherTab) {
+        const tx = realTx.call(tabB, 'records', 'readwrite');
+        tx.objectStore('records').put(real);
+        otherTab = new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+      }
+      return realTx.call(this, names, mode);
+    });
+    let stored;
+    try {
+      stored = await recordsPort(ctx).putIfAbsent('workoutsession', derived());
+      await otherTab;
+    } finally {
+      spy.mockRestore();
+      tabB.close();
+    }
+
+    expect(otherTab).not.toBeNull();
+    expect(await getRaw(SLOT)).toMatchObject({ status: 'completed', clientTs: 9000, id: 42 });
+    expect(stored).toMatchObject({ status: 'completed', clientTs: 9000, id: 42 });
+    const db = await openDb();
+    try {
+      const pending = await new Promise((resolve, reject) => {
+        const req = db.transaction('pending', 'readonly').objectStore('pending').get(SLOT);
+        req.onsuccess = () => resolve(req.result ?? null);
+        req.onerror = () => reject(req.error);
+      });
+      expect(pending).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
   // bd med-w0fe — putIfAbsent is not the only reader that must see a tombstone:
   // the reminder horizon has to know the day was deliberately deleted, and
   // listRecords filters tombstones out. listRaw is that view.
