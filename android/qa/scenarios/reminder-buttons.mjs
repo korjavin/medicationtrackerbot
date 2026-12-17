@@ -47,9 +47,15 @@ export default async function reminderButtons(ctx) {
       const node = (attr) => xml.match(new RegExp(`${attr}[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`));
       const chevron = node('content-desc="Expand[^"]*"');
       const text = node(`text="${MED}"`);
+      // The keyguard often dumps without our nodes: then the first card's place on this screen (pixel_6,
+      // run 50085375687's shot: card y 0.24-0.33, chevron x 0.89) — a swipe down on it, then its chevron.
+      const [w, h] = ((await shell('wm size')).match(/(\d+)x(\d+)/) || []).slice(1).map(Number);
       if (chevron) await shell(`input tap ${(+chevron[1] + +chevron[3]) >> 1} ${(+chevron[2] + +chevron[4]) >> 1}`);
       else if (text) await shell(`input swipe ${+text[1] + 40} ${text[2]} ${+text[1] + 40} ${+text[4] + 500} 300`);
-      (r.expands ||= []).push(chevron ? 'chevron' : text ? 'swipe' : 'none');
+      else if (i === 0) await shell(`input swipe ${w * 0.3 | 0} ${h * 0.29 | 0} ${w * 0.3 | 0} ${h * 0.6 | 0} 300`);
+      else await shell(`input tap ${w * 0.893 | 0} ${h * 0.285 | 0}`);
+      (r.expands ||= []).push(chevron ? 'chevron' : text ? 'swipe' : i === 0 ? 'blind-swipe' : 'blind-chevron');
+      (r.dumpSizes ||= []).push(xml.length);
       await sleep(1500);
     }
     await ctx.waitFor({ text: label }, 5000);
