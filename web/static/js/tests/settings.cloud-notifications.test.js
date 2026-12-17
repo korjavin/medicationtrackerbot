@@ -934,6 +934,94 @@ describe('Reminders & notifications page (kit S8, med-ckm5.8)', () => {
             } finally { cleanup(); }
         });
 
+        // Stand-in for web/cloud/js/reminders.js: setDeliveryPref stores the
+        // choice and returns it; recomputeAndPush schedules local repeats before
+        // pushSchedule can reject, so a rejection leaves the choice stored.
+        function stubDelivery(window, state, recomputeAndPush) {
+            const answer = window.apiCall;
+            window.apiCall = vi.fn(async (url, method, body) => (
+                url === '/api/settings/reminder-delivery'
+                    ? { delivery: state.delivery, verbosity: 'generic', lockscreen: 'generic' }
+                    : answer(url, method, body)));
+            stubCloudModules(window, {
+                push: { subscribe: vi.fn(), unsubscribe: vi.fn(), getSubscription: vi.fn().mockResolvedValue({}) },
+                reminders: {
+                    sendTestPush: vi.fn(),
+                    recomputeAndPush,
+                    remindersDomain: () => ({
+                        getDeliveryPref: async () => ({ delivery: state.delivery, verbosity: 'generic' }),
+                        setDeliveryPref: async (p) => { state.delivery = p.delivery; return p; },
+                    }),
+                },
+            });
+            window.MedTrackerCloud = { ctx: { accountId: 'acc-1' } };
+        }
+
+        it('shows the switch after a delivery change whose relay push fails', async () => {
+            allowConsoleNoise();
+            const { window, document, row, cleanup } = boot({ delivery: 'telegram' });
+            try {
+                const state = { delivery: 'telegram' };
+                stubDelivery(window, state, vi.fn(async () => { throw new Error('relay down'); }));
+                await window.loadSettings();
+                await new Promise((r) => setTimeout(r, 20));
+                expect(row().hidden).toBe(true);
+                document.querySelector('#cloud-reminder-delivery .wg-choice[data-value="webpush"]').click();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                expect(document.getElementById('cloud-reminder-delivery-status').textContent).toContain('relay down');
+            } finally { cleanup(); }
+        });
+
+        it('a repaint during an in-flight save keeps the switch at the chosen value', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot();
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                const answer = window.apiCall;
+                let release;
+                const held = new Promise((r) => { release = r; });
+                window.apiCall = vi.fn(async (url, method, body) => {
+                    if (method === 'POST') await held; // a slow POST
+                    return answer(url, method, body);
+                });
+                input().click(); // user chose Off
+                expect(input().disabled).toBe(true);
+                await window.loadSettings(); // a repaint reads the stored On
+                await new Promise((r) => setTimeout(r, 20));
+                expect(input().checked).toBe(false);
+                release();
+                await vi.waitFor(() => expect(input().disabled).toBe(false));
+                expect(posts).toEqual([ALL('off')]);
+                expect(input().checked).toBe(false);
+            } finally { cleanup(); }
+        });
+
+        it('a stale read that returns after the save committed does not overwrite the chosen value', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot();
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                const answer = window.apiCall;
+                let release;
+                const held = new Promise((r) => { release = r; });
+                let holdNext = true;
+                window.apiCall = vi.fn(async (url, method, body) => {
+                    const stale = answer(url, method, body); // read before the POST lands: still On
+                    if (holdNext && url === '/api/reminders/repeat' && method === 'GET') { holdNext = false; await held; }
+                    return stale;
+                });
+                await window.loadSettings(); // a repaint whose GET is held
+                input().click(); // user chose Off; the save commits while that GET waits
+                await vi.waitFor(() => expect(posts).toEqual([ALL('off')]));
+                await vi.waitFor(() => expect(input().disabled).toBe(false));
+                release();
+                await new Promise((r) => setTimeout(r, 20));
+                expect(input().checked).toBe(false);
+            } finally { cleanup(); }
+        });
+
         it('hidden on the web (no LocalNotifications impl)', async () => {
             allowConsoleNoise();
             const { window, document, cleanup } = loadFrontendEnv();

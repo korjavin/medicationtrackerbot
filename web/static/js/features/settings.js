@@ -356,10 +356,12 @@ function bindCloudReminderDelivery() {
             }
             await recomputeAndPush(cloudCtx);
             applyWebpushStatus(status, 'Reminder delivery updated.', 'success');
-            paintReminderRepeat().catch(() => {});
         } catch (err) {
             applyWebpushStatus(status, err.message || 'Failed to update reminder delivery', 'error');
         }
+        // Whatever the relay push did: the choice is stored and the phone already
+        // repeats, so the switch must follow it (med-inf4.15).
+        paintReminderRepeat().catch(() => {});
         setChoicesDisabled(deliveryEl, false);
         setChoicesDisabled(verbosityEl, false);
         setTimeout(() => hideWebpushStatus(status), 3000);
@@ -375,6 +377,7 @@ function bindCloudReminderDelivery() {
 // Push only delivery. On writes 'default' for every kind, Off writes 'off'; it
 // reads Off only when every kind is 'off' (no record, or a mix, reads On).
 const REPEAT_KINDS = ['med', 'workout', 'bp', 'weight'];
+let _repeatSaveSeq = 0; // module-state: bumped when a switch save starts and ends, so a read that overlapped one is dropped
 let _reminderRepeatBound = false; // module-state: bind the switch once across repeated loadSettings() calls
 
 // supportsActions() answers from shell.ops, asynchronously; a shell that
@@ -391,6 +394,7 @@ async function paintReminderRepeat() {
     const input = document.getElementById('reminder-repeat-toggle');
     const row = input?.closest('mt-setting-toggle');
     if (!row || settingsRenderBlocked()) return;
+    const seq = _repeatSaveSeq;
     let show = await phoneRepeats();
     if (show && !document.documentElement.classList.contains('wg-local-vault')) {
         const delivery = await apiCall('/api/settings/reminder-delivery', 'GET').catch(() => null);
@@ -399,7 +403,9 @@ async function paintReminderRepeat() {
     const pref = show ? await apiCall('/api/reminders/repeat', 'GET').catch(() => null) : null;
     if (settingsRenderBlocked()) return;
     row.hidden = !pref;
-    if (pref) input.checked = !REPEAT_KINDS.every((k) => pref[k] === 'off');
+    // A save in flight, or one that began or ended since this read started, makes
+    // the read stale: the switch holds the user's choice, not the old stored one.
+    if (pref && !input.disabled && seq === _repeatSaveSeq) input.checked = !REPEAT_KINDS.every((k) => pref[k] === 'off');
     if (_reminderRepeatBound) return;
     _reminderRepeatBound = true;
     input.addEventListener('change', () => saveReminderRepeat(input));
@@ -410,6 +416,7 @@ async function paintReminderRepeat() {
 async function saveReminderRepeat(input) {
     const on = input.checked;
     input.disabled = true;
+    _repeatSaveSeq++;
     const body = Object.fromEntries(REPEAT_KINDS.map((k) => [k, on ? 'default' : 'off']));
     const ds = window.DataStore;
     let handle = null;
@@ -431,6 +438,7 @@ async function saveReminderRepeat(input) {
         }
     } finally {
         input.disabled = false;
+        _repeatSaveSeq++;
     }
 }
 
