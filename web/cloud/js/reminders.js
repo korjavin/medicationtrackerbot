@@ -526,22 +526,21 @@ function postRefire(path, callback, extra, fetchImpl) {
       return Promise.resolve();
     }
   };
-  // One stem's posts reach the relay in call order, retries included: a take's
-  // slow cancel landing after its undo's rearm (ensure) would delete the chain
-  // the undo restored (bd med-inf4.14). Nothing in flight → posts at once. A
-  // post stalled past REFIRE_WAIT_MS stops holding the queue, so one hung
-  // request never strands the slot's later posts.
-  // ponytail: per page only, and a stalled post that lands after the wait can
-  // still reorder; two devices acting on one slot stay unordered.
+  // Every post goes out at once (a page closed right after never loses it). If
+  // an earlier post for the same stem is still in flight, this one is sent
+  // AGAIN once that settles, retries included, so the latest action is the
+  // last the relay applies: a take's slow cancel landing after its undo's
+  // rearm (ensure) would otherwise delete the chain the undo restored (bd
+  // med-inf4.14). Every refire endpoint is idempotent, so the re-send is safe.
+  // ponytail: per page only; a predecessor that never settles gets no re-send
+  // after it, and two devices acting on one slot stay unordered.
   const prev = refireInFlight.get(callback);
-  const p = prev
-    ? Promise.race([prev, new Promise((resolve) => { setTimeout(resolve, REFIRE_WAIT_MS); })]).then(run)
-    : run();
+  const sent = run();
+  const p = prev ? Promise.all([sent, prev]).then(run) : sent;
   refireInFlight.set(callback, p);
   p.then(() => { if (refireInFlight.get(callback) === p) refireInFlight.delete(callback); });
 }
 const refireInFlight = new Map();
-const REFIRE_WAIT_MS = 15_000;
 
 // medStem builds the "s:<slotUnix>" callback stem for a dose slot instant in ms,
 // or "" when the instant is not a usable slot.
