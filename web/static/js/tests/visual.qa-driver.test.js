@@ -578,6 +578,10 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         const call = window.apiCall;
         window.apiCall = (path, ...args) => path.startsWith('/api/health/overview')
             ? Promise.resolve(overview) : call(path, ...args);
+        // Today's background refresh may still have a real overview read in
+        // flight (a materialization write after Today settled repaints it);
+        // drop it so the Health tab reads the stub, not that read.
+        await window.DataStore.clearCached(window.healthOverviewCacheKey());
         // Native save/import has its own Simulator proof. Here the real renderer
         // gets a correct API response, then only its DOM output is corrupted.
         const nativeScene = QA_FILES['/qa/scenes.json'].scenes.find((s) => s.name === 'health-kit-import');

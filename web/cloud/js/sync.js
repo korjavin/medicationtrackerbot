@@ -132,13 +132,13 @@ async function adoptLedgerCut(cutAt, epoch) {
 }
 
 // Serializes the record-store mutations that must not interleave:
-// replaceAllRecords() clears the whole store and re-lays a snapshot, while a
-// write lands as putRecord()→markPending(). If the clear straddles that pair
-// (record already in 'records', 'pending' row not yet written), the overlay
-// preservation in replaceAllRecords misses it, the clear wipes it, and
-// flushPending's getRecord() returns null → the write is silently lost and its
-// 'pending' row orphaned. A single-slot promise queue makes the two regions
-// mutually exclusive.
+// replaceAllRecords() reads the pending queue, then clears the whole store and
+// re-lays a snapshot; a write landing between the read and the clear would be
+// wiped and its 'pending' row orphaned (flushPending skips a row with no
+// record). A single-slot promise queue makes the two regions mutually
+// exclusive in this tab; across tabs, the write puts record and pending row in
+// one transaction and the replace re-reads 'pending' inside its clearing one
+// (bd med-hw4s).
 //
 // applyIncoming is held here too (bd med-qhpu): it is the OTHER get-then-put on
 // the same rows, so unlocked it could interleave with writeRecord's — and
@@ -337,7 +337,7 @@ async function getRecord(recordId) {
 // listRecords is fired ~8+ times per section-open and each call re-opened IDB,
 // getAll'd + structured-cloned + filtered + sorted a type's whole history. This
 // module-level cache holds the canonical filtered+sorted array per type,
-// invalidated PRECISELY at every physical write funnel (putRecord ←
+// invalidated PRECISELY at every physical write funnel (afterPut ←
 // writeRecord+applyIncoming, replaceAllRecords, resetLocalSync). recordsChangeCount
 // is a monotonic generation counter: it doubles as the race guard for uncached
 // reads and as the getRecordsChangeCount() signal the gamification bead (med-90w.2)
@@ -372,7 +372,7 @@ const rawMemo = new Map();
 // written since `token` — or ids null when that is unknown (a first ask, a
 // store replace or reset, a dropped connection, more writes than the journal
 // holds), and the reader must rebuild. Same coverage as recordsMemo: every
-// write goes through putRecord, replaceAllRecords or resetLocalSync.
+// write goes through afterPut, replaceAllRecords or resetLocalSync.
 const JOURNAL_MAX = 2000;
 let journalEpoch = 0;
 let journalSeq = 0;
@@ -468,12 +468,7 @@ onCachedDbDropped(({ wiped } = {}) => {
   updateRequired = false;
 });
 
-async function putRecord(record) {
-  await withStore('records', 'readwrite', (store) => store.put(record));
-  afterPut(record);
-}
-
-// putRecord unless `epoch` moved (bd med-0vdh): the check shares the put's tx,
+// Puts the record unless `epoch` moved (bd med-0vdh): the check shares the put's tx,
 // and so does the pending row when `queue` (a repair).
 async function putRecordIfEpoch(record, epoch, queue = false) {
   const stores = queue ? ['records', 'pending', 'sync_meta'] : ['records', 'sync_meta'];
@@ -572,20 +567,20 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       }
     }
     const tokens = new Map(pending.map((p) => [p.recordId, p.token]));
-    for (const { recordId, derived } of pending) {
-      const r = await getRecord(recordId);
-      if (!r) continue;
-      const snap = snapshotById.get(recordId);
+    // A pending local row `r` against the snapshot: `row` is what to lay over
+    // the snapshot (null: the snapshot copy stands), `lose` whether its pending
+    // entry leaves the queue. Synchronous: it also runs inside the clearing tx.
+    const settle = (r, derived) => {
+      const snap = snapshotById.get(r.recordId);
       // A semantic-merge type (intake, med-wi09.11) is reduced, not overlaid: a
       // pending row the reducer rules stale leaves the queue like a floored one.
       const policy = snap ? MERGE_POLICY[r.recordType] : null;
       if (policy) {
         const won = policy(snap, r);
-        if (won === snap) losingPending.push(recordId);
+        if (won === snap) return { lose: true, row: null };
         // A repair type's pending winner must also out-stamp the snapshot.
-        else if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) overlay.push({ ...won, clientTs: repairStamp(snap, won) });
-        else overlay.push(won);
-        continue;
+        if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won) } };
+        return { lose: false, row: won };
       }
       // Same grow-only fold as applyIncoming (med-ooeh): the op that carried a
       // field may already be compacted into this snapshot, so neither side may
@@ -601,30 +596,67 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       // bundle) is unflagged and still overlays; it is indistinguishable from
       // a real edit, so it keeps that behavior until it flushes.
       if (snap && (r.clientTs <= FLOOR_MAX_CLIENT_TS || derived) && snap.clientTs > r.clientTs) {
-        losingPending.push(recordId);
-        if (merge) overlay.push(merge(snap, r));
-        continue;
+        return { lose: true, row: merge ? merge(snap, r) : null };
       }
-      overlay.push(merge ? merge(r, snap) : r);
+      return { lose: false, row: merge ? merge(r, snap) : r };
+    };
+    for (const { recordId, derived } of pending) {
+      const r = await getRecord(recordId);
+      if (!r) continue;
+      const { lose, row } = settle(r, derived);
+      if (lose) losingPending.push(recordId);
+      if (row) overlay.push(row);
     }
     // Pending changes share the records tx and its generation check (bd
     // med-0vdh); a losing row is cleared only if no newer write re-marked it.
+    // Another tab's write may have committed since the reads above (bd
+    // med-hw4s): a pending row that is new or re-marked (another token) is
+    // re-read here, its record read before the clear, settled against the
+    // snapshot like the rows above (a floored or derived copy loses to a
+    // newer snapshot row and leaves the queue), and laid after the snapshot
+    // and overlay.
+    // A request (the clear on a full disk, say) throwing in those callbacks
+    // aborts the tx; `thrown` keeps its error for the caller.
+    let thrown;
+    const guard = (tx, fn) => () => {
+      try {
+        fn();
+      } catch (err) {
+        thrown = err;
+        tx.abort();
+      }
+    };
     const held = await withTx(['records', 'pending', 'sync_meta'], (tx) => inGen(tx.objectStore('sync_meta'), epoch, () => {
       const store = tx.objectStore('records');
-      store.clear();
-      for (const record of records) store.put(record);
-      for (const record of overlay) store.put(record);
       const queue = tx.objectStore('pending');
-      for (const id of losingPending) {
+      const dropIfStill = (id, token) => {
         const row = queue.get(id);
-        row.onsuccess = () => { if ((row.result || {}).token === tokens.get(id)) queue.delete(id); };
-      }
-      for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
-      if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
-      if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
-    }));
-    if (!held.ok) return false;
-    return true;
+        row.onsuccess = guard(tx, () => { if ((row.result || {}).token === token) queue.delete(id); });
+      };
+      const now = queue.getAll();
+      now.onsuccess = guard(tx, () => {
+        for (const { recordId, token, derived } of now.result) {
+          // has(): an older bundle's row carries no token, so get() alone
+          // would read a brand-new tokenless row as "already read".
+          if (tokens.has(recordId) && tokens.get(recordId) === token) continue;
+          const kept = store.get(recordId); // queued before the clear, so it reads the pre-clear row
+          kept.onsuccess = guard(tx, () => {
+            if (!kept.result) return;
+            const { lose, row } = settle(kept.result, derived);
+            if (row) store.put(row);
+            if (lose) dropIfStill(recordId, token);
+          });
+        }
+        store.clear();
+        for (const record of records) store.put(record);
+        for (const record of overlay) store.put(record);
+        for (const id of losingPending) dropIfStill(id, tokens.get(id));
+        for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
+        if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
+        if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
+      });
+    })).catch((err) => { throw thrown || err; });
+    return held.ok;
   });
   if (!replaced) return false;
   invalidateRecords();
@@ -704,17 +736,16 @@ export async function resetLocalSync(ctx) {
 // it still holds the token that push read, so another tab's same-millisecond
 // edit of the record (same clientTs) stays queued.
 const pendingRow = (recordId, recordType) => ({ recordId, recordType, token: crypto.randomUUID() });
-async function markPending(recordId, recordType, derived = false) {
-  await withStore('pending', 'readwrite', (store) => {
-    if (!derived) {
-      store.put(pendingRow(recordId, recordType));
-      return;
-    }
-    const req = store.get(recordId);
-    req.onsuccess = () => {
-      if (!req.result) store.put({ ...pendingRow(recordId, recordType), derived });
-    };
-  });
+// Queues the row inside the caller's readwrite transaction on 'pending'.
+function queuePending(store, recordId, recordType, derived) {
+  if (!derived) {
+    store.put(pendingRow(recordId, recordType));
+    return;
+  }
+  const req = store.get(recordId);
+  req.onsuccess = () => {
+    if (!req.result) store.put({ ...pendingRow(recordId, recordType), derived });
+  };
 }
 
 async function readPending() {
@@ -2190,7 +2221,7 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
   // Nothing changed — no op to push, nothing to repaint.
   if (!wrote) return stamped;
   // Local-first (med-eas.77): the write is already durable in 'pending'
-  // (stampAndPut's markPending) and apiCall returns the LOCAL stamped record, never a
+  // (stampAndPut's queuePending) and apiCall returns the LOCAL stamped record, never a
   // server ack — so the eager oplog push must NOT be awaited or the confirm
   // flow perceives the /api/sync/ops round-trip as latency. Fire it in the
   // background: flushPending keeps the pending row on any transient failure and
@@ -2206,9 +2237,9 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
 // The storage half of writeRecord, shared with localRecordsPort. Atomic w.r.t.
 // replaceAllRecords' clear (see withRecordsLock): the record and its 'pending'
 // row must both be visible, or neither, when a concurrent bootstrap snapshots
-// what to preserve. The lock serializes this tab only; putIfAbsent's absence
-// check and put are atomic across tabs because they share one readwrite
-// transaction (bd med-ynmd), like the ifMatchTs / update modes.
+// what to preserve. The lock serializes this tab only; every mode's check,
+// put and pending row are atomic across tabs because they share one readwrite
+// transaction (bd med-ynmd, med-hw4s).
 async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, skewMs, pending }) {
   let stamped = record;
   let wrote = true;
@@ -2252,33 +2283,44 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     if (!ifAbsent && ifMatchTs === undefined) fireLocalWrite(recordType, stamped);
     return stamped;
   };
+  // Both derived modes queue discardable entries: a floored materialization
+  // followed by two re-points is a derived row at clientTs 2 (bd med-qsq3).
+  const derived = ifAbsent || ifMatchTs !== undefined;
   await withRecordsLock(async () => {
-    if (ifAbsent || ifMatchTs !== undefined || update) {
-      // Compare-and-swap in ONE readwrite transaction (bd med-q6l3, med-ynmd for
-      // ifAbsent): the module lock serializes this tab only, and IndexedDB's
-      // readwrite transactions on 'records' are what serialize tabs, so another
-      // tab's write cannot land between the comparison and the put.
-      const next = await withStore('records', 'readwrite', (store) => new Promise((resolve, reject) => {
-        const req = store.get(record.recordId);
-        req.onsuccess = () => {
+    // Compare, put and pending row in ONE readwrite transaction (bd med-q6l3,
+    // med-ynmd, med-hw4s): the module lock serializes this tab only, and
+    // IndexedDB's readwrite transactions are what serialize tabs, so another
+    // tab's write cannot land between the comparison and the put, and no
+    // crash or other tab's replace can see the record without its pending row.
+    // A put throwing in the callback aborts the tx; `thrown` keeps its error.
+    let thrown;
+    const next = await withTx(pending ? ['records', 'pending'] : ['records'], (tx) => new Promise((resolve, reject) => {
+      const store = tx.objectStore('records');
+      const req = store.get(record.recordId);
+      req.onsuccess = () => {
+        let row;
+        try {
+          row = decide(req.result ?? null);
+        } catch (err) {
+          reject(err);
+          return;
+        }
+        if (row) {
           try {
-            const row = decide(req.result ?? null);
-            if (row) store.put(row);
-            resolve(row);
-          } catch (err) { reject(err); }
-        };
-        req.onerror = () => reject(req.error);
-      }));
-      wrote = Boolean(next);
-      if (wrote) afterPut(next);
-    } else {
-      const row = decide(await getRecord(record.recordId));
-      wrote = Boolean(row);
-      if (wrote) await putRecord(row);
-    }
-    // Both derived modes queue discardable entries: a floored materialization
-    // followed by two re-points is a derived row at clientTs 2 (bd med-qsq3).
-    if (wrote && pending) await markPending(record.recordId, recordType, ifAbsent || ifMatchTs !== undefined);
+            store.put(row);
+            if (pending) queuePending(tx.objectStore('pending'), record.recordId, recordType, derived);
+          } catch (err) {
+            thrown = err;
+            tx.abort();
+            return;
+          }
+        }
+        resolve(row);
+      };
+      req.onerror = () => reject(req.error);
+    })).catch((err) => { throw thrown || err; });
+    wrote = Boolean(next);
+    if (wrote) afterPut(next);
   });
   return { stamped, wrote };
 }
