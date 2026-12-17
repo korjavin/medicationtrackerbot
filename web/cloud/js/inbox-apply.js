@@ -254,9 +254,21 @@ function intakeReceiptLines({ confirmed, already, skipped, stale, notRecorded },
 // A Snooze lasts event.snooze_minutes when it is an integer 1-720 (a phone
 // notification's "Snooze 30 min", bd med-inf4.5), else the default; Telegram
 // sends none. Resolves { taken: [{ occId, medId, name }] }: the doses THIS call
-// confirmed (the phone's receipt and its Undo), empty when it wrote none.
-export async function applyIntakeSlotAction(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }) {
+// confirmed (the phone's receipt and its Undo), empty when it wrote none. A
+// throw after some confirms carries them as e.taken: those writes stand, and a
+// retry, finding them settled, never lists them again.
+export async function applyIntakeSlotAction(event, opts) {
   const taken = [];
+  try {
+    await applySlot(event, opts, taken);
+    return { taken };
+  } catch (e) {
+    if (taken.length && e && typeof e === 'object') e.taken = taken;
+    throw e;
+  }
+}
+
+async function applySlot(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }, taken) {
   const snoozeMinutes = Number.isInteger(event.snooze_minutes) && event.snooze_minutes >= 1 && event.snooze_minutes <= 720
     ? event.snooze_minutes : DEFAULT_SNOOZE_MINUTES;
   const slotUnix = event.slot_unix;
@@ -329,7 +341,7 @@ export async function applyIntakeSlotAction(event, { intake, records, now = Date
     } catch (e) {
       console.warn('[inbox] could not update the Telegram reply', e);
     }
-    return { taken };
+    return;
   }
 
   const unresolved = named.filter((medId) => before.get(medId) === null);
@@ -345,6 +357,7 @@ export async function applyIntakeSlotAction(event, { intake, records, now = Date
         // seen+1, only when the tap is newer than the dose's last explicit
         // action (else stale_callback → out of date below).
         await intake.confirm(dose.recordId, atMs);
+        taken.push({ occId: String(dose.recordId), medId: String(medId), name: nameOf.get(String(medId)) || null });
       } else {
         // Snooze from the TAP, not from the drain. If that window already
         // elapsed while the app was closed, snoozing is meaningless — the
@@ -402,9 +415,6 @@ export async function applyIntakeSlotAction(event, { intake, records, now = Date
     for (const medId of named) {
       const dose = after.get(medId);
       if (unresolved.includes(medId) || dose === 'gone') continue;
-      // { taken } (the phone replay's receipt): the same evidence, so a retry
-      // after a partial failure lists what the earlier attempt wrote too.
-      if (dose && dose.status === 'TAKEN' && dose.taken_at === atIso) taken.push({ occId: String(dose.recordId), medId: String(medId) });
       if (dose && dose.status === 'TAKEN') settled[dose.taken_at === atIso ? 'confirmed' : 'already'] += 1;
       else if (stale.has(medId)) settled.stale += 1;
       else if (dose && dose.status === 'SKIPPED') settled.skipped += 1;
@@ -433,7 +443,6 @@ export async function applyIntakeSlotAction(event, { intake, records, now = Date
     }
   }
   if (unresolved.length) onOutOfDate({ medId: String(unresolved[0]), scheduled: new Date(slotMs).toISOString(), count: unresolved.length });
-  return { taken: taken.map((t) => ({ ...t, name: nameOf.get(t.medId) || null })) };
 }
 
 // SNOOZE_MINUTES_BY_ACTION maps a workout Snooze button to its duration. Skip
@@ -1122,7 +1131,15 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     const { verbosity, delivery } = await reminders.getDeliveryPref().catch(() => ({ verbosity: 'generic', delivery: 'webpush' }));
     const intake = await intakeDomain();
     const result = await applyIntakeSlotAction(event, { intake, records, now, verbosity, delivery, editReply, rearmRefire, cancelRefire, onOutOfDate });
-    if (reconcileChains) await reconcileChains({ intake, reminders }, [event.slot_unix * 1000]);
+    if (reconcileChains) {
+      try {
+        await reconcileChains({ intake, reminders }, [event.slot_unix * 1000]);
+      } catch (e) {
+        // The writes stand; the retry only reconciles again (applyIntakeSlotAction's e.taken).
+        if (result.taken.length && e && typeof e === 'object') e.taken = result.taken;
+        throw e;
+      }
+    }
     return result;
   };
 }

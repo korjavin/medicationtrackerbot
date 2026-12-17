@@ -418,7 +418,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
 
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: raced, records, now }),
-        ).resolves.toMatchObject({ taken: [{ medId: 'med-a' }, { medId: 'med-b' }] }); // taken at this tap's instant, whichever drainer wrote it
+        ).resolves.toEqual({ taken: [] }); // the other drainer's write, not this one's
         expect(raced.confirm).toHaveBeenCalledTimes(2);
     });
 
@@ -3020,19 +3020,20 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             press({ id: 'bad.id/5' }),
             'not-an-object',
             press({ id: 7 }),
+            press({ id: undefined }),
         ]);
         const before = JSON.stringify(records.dump());
         await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
 
         expect(JSON.stringify(records.dump())).toBe(before);
-        // Any string id goes back to the shell that minted it; no string id, no handle.
-        expect(local.ackActions).toHaveBeenCalledWith(['bad1', 'bad2', 'bad3', 'bad4', 'bad.id/5']);
+        // Any string or numeric id goes back as the shell sent it; no id, no handle.
+        expect(local.ackActions).toHaveBeenCalledWith(['bad1', 'bad2', 'bad3', 'bad4', 'bad.id/5', 7]);
         const logged = JSON.stringify(warn.mock.calls);
         for (const v of ['nap', 'med-a', 'm50', 'bad.id/5', 'not-an-object']) expect(logged).not.toContain(v);
         expect(toast).not.toHaveBeenCalled();
     });
 
-    it('A taken, B throws: the press stays queued, and the retry\'s one receipt and Undo cover A and B', async () => {
+    it('A taken, B throws: A\'s receipt now, the press stays queued; the retry takes B and shows only B', async () => {
         const records = fakeRecords(seed());
         const put = records.put;
         let fail = true;
@@ -3045,14 +3046,28 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
         await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
         expect(local.ackActions).not.toHaveBeenCalled();
         expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
-        expect(toast).not.toHaveBeenCalled();
+        expect(toast).toHaveBeenCalledTimes(1);
+        expect(toast.mock.calls[0][0]).toBe('Lisinopril taken');
+        toast.mock.calls[0][2].action.onClick();
+        expect(tlAct).toHaveBeenLastCalledWith('undo', [{ occIds: [`intake-med-a-${SLOT_UNIX}`] }]);
 
         await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
         expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+        expect(toast).toHaveBeenCalledTimes(2);
+        expect(toast.mock.calls[1][0]).toBe('Metformin taken');
+        toast.mock.calls[1][2].action.onClick();
+        expect(tlAct).toHaveBeenLastCalledWith('undo', [{ occIds: [`intake-med-b-${SLOT_UNIX}`] }]);
+    });
+
+    it('a lost ack and a reload: the press is drained again by a fresh page, writes nothing, shows no receipt', async () => {
+        const records = fakeRecords(seed());
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press()], { keepOnAck: true }), records, relay: false, now: () => DRAIN_MS });
         expect(toast).toHaveBeenCalledTimes(1);
-        expect(toast.mock.calls[0][0]).toBe('2 doses taken');
-        toast.mock.calls[0][2].action.onClick();
-        expect(tlAct).toHaveBeenCalledWith('undo', [{ occIds: [`intake-med-a-${SLOT_UNIX}`, `intake-med-b-${SLOT_UNIX}`] }]);
+        const before = JSON.stringify(records.dump());
+        // A reload: a new capability object, nothing kept from the last page.
+        await drainNotificationActions({ accountId: 'a' }, { local: shell([press()]), records, relay: false, now: () => DRAIN_MS + 3600 * 1000 });
+        expect(JSON.stringify(records.dump())).toBe(before);
+        expect(toast).toHaveBeenCalledTimes(1);
     });
 
     it('an applier throw leaves the press queued; the next drain applies and acks it', async () => {
