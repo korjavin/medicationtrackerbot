@@ -203,7 +203,9 @@ function todayFetchSpecs(foodKey) {
                     ? `&tz=${encodeURIComponent(tzName)}`
                     : `&tz_offset=${tzOffset}`;
                 const groups = await apiCall(`/api/food/log?date=${dateStr}${tzParams}`, 'GET');
-                return { groups: groups || [] };
+                // apiCall returns null on failure: return null so fetchFresh
+                // keeps the cached day instead of caching an empty one.
+                return Array.isArray(groups) ? { groups } : null;
             }
         },
         gamification_goal_line: {
@@ -566,18 +568,17 @@ async function loadToday() {
         document.addEventListener('visibilitychange', repaint);
     }
 
-    // Trackers read from the local vault (the cloud shim), so a list from an
-    // earlier day refreshes even offline — the network refetch below stops here.
-    if (!ctx.online && _todayTrackersFromPastDay(ctx.swrCaches) && window.DataStore) {
-        await window.DataStore.fetchFresh('trackers', () => apiCall('/api/trackers', 'GET'), ['trackers']).catch(() => null);
-        await _todayRender(foodKey, true);
-    }
-
     // Refetch any cache that's missing — e.g. just evicted by a change poll.
     // Without this, a local mutation that clears next_intake would leave Today
     // showing "missing" until the user navigates away and back. fetchFresh
     // also registers tags so future invalidations work correctly.
-    if (!ctx.online || !window.DataStore) return;
+    // With the apishim installed (account and local mode) every Today read is
+    // answered from the local vault, so the pass runs offline too: a row the
+    // boot eviction removed on another tab comes back with no network
+    // (bd med-tebc; same test as cached-fetch.js isOnline). Without the shim,
+    // offline stops here.
+    const localReads = typeof window.offlineAwareApiCall === 'function';
+    if ((!ctx.online && !localReads) || !window.DataStore) return;
     // A refresh asked for while a pass is in flight may follow an eviction the
     // pass's missing list predates: it reruns once after the pass, however
     // many calls arrived meanwhile (bd med-sjsa).
@@ -657,8 +658,8 @@ async function loadToday() {
         // today's food log payload — so a bot write between sessions leaves a
         // stale `food_<date>_day` cache that the change-poll never invalidates.
         // Always refetch food while Today is mounted so calories stay in sync
-        // with the Food section (which already does true SWR).
-        if (!missing.includes(foodKey) && specs[foodKey] && !isFeatureDisabled(specs[foodKey].feature)) {
+        // with the Food section (which already does true SWR). Online only.
+        if (ctx.online && !missing.includes(foodKey) && specs[foodKey] && !isFeatureDisabled(specs[foodKey].feature)) {
             missing.push(foodKey);
         }
         // next_intake goes through cachedFetch so the helper's SWR window
