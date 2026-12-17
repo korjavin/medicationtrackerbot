@@ -101,7 +101,15 @@ export const DONT_BUG_MS = 24 * 60 * 60 * 1000;
 // (internal/scheduler/bp_reminders.go: skip while now < snoozed_until OR
 // now < dont_remind_until).
 function mutedUntil(status) {
-  return Math.max(status.snoozed_until || 0, status.dont_remind_until || 0);
+  return Math.max(muteMs(status.snoozed_until), muteMs(status.dont_remind_until));
+}
+
+// muteMs reads one mute instant as epoch ms. Cloud writers store numbers, but a
+// vault import keeps the bot's RFC3339 strings verbatim (med-g00w); NaN there
+// would mute every slot forever, so anything unreadable fails open to 0.
+function muteMs(v) {
+  const ms = typeof v === 'string' ? Date.parse(v) : v;
+  return typeof ms === 'number' && Number.isFinite(ms) ? ms : 0;
 }
 
 // Every entry carries a name-free twin of its `text`. Cloud mode forwards
@@ -975,8 +983,8 @@ export function createRemindersDomain({ records, now }) {
     return {
       enabled: rec ? !!rec.enabled : false,
       preferred_reminder_hour: rec && rec.preferred_reminder_hour !== undefined ? rec.preferred_reminder_hour : 20,
-      snoozed_until: (rec && rec.snoozed_until) || 0,
-      dont_remind_until: (rec && rec.dont_remind_until) || 0,
+      snoozed_until: muteMs(rec && rec.snoozed_until),
+      dont_remind_until: muteMs(rec && rec.dont_remind_until),
     };
   }
 
@@ -1014,8 +1022,8 @@ export function createRemindersDomain({ records, now }) {
       enabled: rec ? !!rec.enabled : false,
       preferred_reminder_hour: rec && rec.preferred_reminder_hour !== undefined ? rec.preferred_reminder_hour : 9,
       cadence: rec && WEIGHT_CADENCES.includes(rec.cadence) ? rec.cadence : 'weekly',
-      snoozed_until: (rec && rec.snoozed_until) || 0,
-      dont_remind_until: (rec && rec.dont_remind_until) || 0,
+      snoozed_until: muteMs(rec && rec.snoozed_until),
+      dont_remind_until: muteMs(rec && rec.dont_remind_until),
     };
   }
 

@@ -662,14 +662,20 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
 }
 
 // reminderToVault emits the four vault fields from a bp/weight reminder-pref
-// record. snoozed_until / dont_remind_until have no cloud feature behind them —
-// importAll writes them onto the body so they read back here unchanged.
+// record. The format types snoozed_until / dont_remind_until as RFC3339|null:
+// cloud snooze writers store ms numbers, an imported bot record keeps its
+// string verbatim (med-g00w), so a number is rendered and 0 means "no mute".
+function muteToVault(v) {
+  if (typeof v === 'number') return Number.isFinite(v) && v > 0 ? toRFC3339(v) : null;
+  return v ?? null;
+}
+
 function reminderToVault(rec) {
   return {
     enabled: !!rec.enabled,
     preferred_reminder_hour: rec.preferred_reminder_hour,
-    snoozed_until: rec.snoozed_until ?? null,
-    dont_remind_until: rec.dont_remind_until ?? null,
+    snoozed_until: muteToVault(rec.snoozed_until),
+    dont_remind_until: muteToVault(rec.dont_remind_until),
     // weight only (med-8tur.6): weekly | daily; absent = weekly.
     ...(rec.cadence ? { cadence: rec.cadence } : {}),
   };
@@ -1065,8 +1071,10 @@ export function vaultToRecords(vault, { now } = {}) {
   return out;
 }
 
-// reminderFromVault keeps the bot-only snoozed_until / dont_remind_until on the
-// record body (no cloud reader touches them) so the next export round-trips.
+// reminderFromVault keeps snoozed_until / dont_remind_until verbatim (RFC3339
+// strings) so the next export round-trips. getBPStatus / getWeightStatus read
+// them as mute instants and parse the strings (med-g00w); the next pref write
+// stores them back as ms numbers.
 function reminderFromVault(st) {
   return {
     enabled: !!st.enabled,

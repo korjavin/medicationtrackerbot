@@ -481,9 +481,10 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   `preferred_reminder_hour` (int 0–23), `snoozed_until` (RFC3339|null),
   `dont_remind_until` (RFC3339|null). The transient scheduler/Telegram columns
   (`last_notification_sent_at`, `notification_message_id`) and the row metadata are
-  **not** carried. Cloud has only `{enabled, preferred_reminder_hour}` in its
-  `bpreminderpref` / `weightreminderpref` records; the other two fields ride along on
-  the record body as passthrough so a bot→cloud→bot loop is lossless.
+  **not** carried. Cloud's `bpreminderpref` / `weightreminderpref` records keep the
+  two mute instants on the body: import stores the strings verbatim, cloud's own
+  snooze writes store epoch ms, the reader accepts both (an unparseable value is no
+  mute), and export renders a number as RFC3339 (`0` → `null`).
   `weight_reminder` may also carry `cadence` (`weekly` | `daily`, the weigh-in
   cadence — `web/domain/reminders.js` `WEIGHT_CADENCES`); absent means weekly.
 - **reminder_delivery** — the `reminderdeliverypref` singleton (bd med-5vy0.4,
