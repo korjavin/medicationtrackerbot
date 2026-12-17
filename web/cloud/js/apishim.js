@@ -966,6 +966,21 @@ export function createApiRouter(ctx, {
       }
     }
 
+    // Device repeats per reminder kind (med-inf4.2): GET reads all four kinds,
+    // POST { med?, workout?, bp?, weight? } patches the named ones; a value
+    // other than 'off' | 'default' is a 400 and writes nothing.
+    if (path === '/api/reminders/repeat') {
+      if (method === 'GET') return reminders.getRepeatPref();
+      if (method === 'POST') {
+        const pref = await reminders.setRepeatPref(body || {}).catch((err) => {
+          if (err && err.code === 'bad_request') err.status = 400;
+          throw err;
+        });
+        scheduleReminderRecompute(ctx, { records, timeZone }, 0);
+        return pref;
+      }
+    }
+
     // The Telegram agent glossary note (bd med-vcv.4): Settings' full-replace
     // view over the same vault singleton the free-text agent reads/appends
     // to (inbox-apply.js's TG_PREFS_TYPE). PATCH always replaces `note`
@@ -1719,7 +1734,7 @@ export function createApiRouter(ctx, {
     }
     // The weekly review's choice (med-8tur.4, docs/gamification.md §0.3.4): the
     // user write of next week's intention / cadence / pause. A weigh-in cadence
-    // pick IS the weigh-in reminder's cadence (daily is opt-in here), and a
+    // pick IS the weigh-in reminder's cadence and turns it on (med-zzqb), and a
     // pause silences that week's weigh-in nudges — so the horizon recomputes.
     // Only an explicit weigh_in in the request touches the reminder pref.
     // ponytail: the pref is global, so a Sunday pick (next week's plan) moves

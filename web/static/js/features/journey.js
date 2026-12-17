@@ -232,6 +232,16 @@
         const handle = optimistic
             ? await ds.applyOptimistic(WEEKLY_CACHE_KEY, (prev) => { projected = projectWeekPlan(prev, body); return projected; }, ['gamification'])
             : null;
+        // A weigh-in pick turns the weigh-in reminder on at that cadence
+        // (apishim week-plan → reminders.setWeightCadence, med-zzqb). The
+        // Settings switch reads settings_bundle (features/settings.js
+        // applyBundle), so the same projection lands there, with its loadSWR tags.
+        const weighIn = body.cadence && body.cadence.weigh_in;
+        const settingsHandle = optimistic && weighIn
+            ? await ds.applyOptimistic('settings_bundle', (prev) => (prev ? {
+                ...prev, weightReminderStatus: { ...(prev.weightReminderStatus || {}), enabled: true, cadence: weighIn },
+            } : prev), ['settings', 'food_targets', 'feature_settings'])
+            : null;
         const call = window.offlineAwareApiCall || window.apiCallDirect;
         let res = null;
         try {
@@ -243,6 +253,7 @@
                 if (ok) await handle.commit(projected ? { ...projected, plan: res.plan } : null);
                 else await handle.rollback();
             }
+            if (settingsHandle) await (ok ? settingsHandle.commit() : settingsHandle.rollback());
         } catch (_) { /* best-effort */ }
         if (ok && optimistic && scope !== 'next_week') {
             try {
@@ -255,7 +266,9 @@
 
     // Kit .wg-seg--sm (no native <select>, med-xso6.10). A tap on a new
     // option moves aria-pressed and fires onPick; the pressed option's
-    // data-value is what readCadence sends.
+    // data-value is what readCadence sends. A weigh-in tap posts even on the
+    // pressed option: the pressed one may be the default with the reminder
+    // off, and any explicit weigh-in pick turns it on (med-zzqb).
     function cadenceSeg(label, key, options, value, onPick) {
         const wrap = el('div', 'wg-journey-weekly__cadence-field');
         wrap.appendChild(el('span', 'wg-muted', label));
@@ -269,9 +282,9 @@
             opt.setAttribute('data-value', v);
             opt.setAttribute('aria-pressed', v === value ? 'true' : 'false');
             opt.addEventListener('click', () => {
-                if (opt.getAttribute('aria-pressed') === 'true') return;
+                if (opt.getAttribute('aria-pressed') === 'true' && key !== 'weigh_in') return;
                 seg.querySelectorAll('.wg-seg__opt').forEach((b) => b.setAttribute('aria-pressed', b === opt ? 'true' : 'false'));
-                onPick();
+                onPick(key);
             });
             seg.appendChild(opt);
         });
@@ -356,8 +369,13 @@
 
         const cad = (plan && plan.cadence) || {};
         const cadence = el('div', 'wg-journey-weekly__cadence');
-        // A cadence change alone keeps the week's pick (no `choice`).
-        const onCadence = () => { saveWeekPlan({ cadence: readCadence(section) }, wr.plan_scope); };
+        // A cadence change alone keeps the week's pick (no `choice`), and sends
+        // only the tapped segment: a weigh_in in the body turns the weigh-in
+        // reminder on (med-zzqb), so a BP-days tap must not carry one. The
+        // server keeps the reminder's cadence when weigh_in is absent.
+        const onCadence = (key) => {
+            saveWeekPlan({ cadence: { [key]: readCadence(section)[key] } }, wr.plan_scope);
+        };
         if (Array.isArray(opts.weigh_in) && opts.weigh_in.length) {
             cadence.appendChild(cadenceSeg('Weigh-in', 'weigh_in',
                 opts.weigh_in.map((v) => [v, v === 'daily' ? 'Daily' : 'Weekly']), opts.weigh_in_current || cad.weigh_in || 'weekly', onCadence));

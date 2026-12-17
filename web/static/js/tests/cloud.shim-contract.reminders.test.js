@@ -167,6 +167,42 @@ describe('cloud shim contract — reminders', () => {
         });
     });
 
+    // med-inf4.2 — the per-kind repeat pref: absent reads 'default', a POST
+    // patches only the kinds it names, anything but 'off' | 'default' is a 400.
+    describe('reminder repeat pref', () => {
+        const REPEAT = '/api/reminders/repeat';
+        const ALL_DEFAULT = { med: 'default', workout: 'default', bp: 'default', weight: 'default' };
+        const stored = () => env.records.list('reminderrepeatpref');
+
+        it('GET with no record reads every kind as default and writes nothing', async () => {
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual(ALL_DEFAULT);
+            expect(await stored()).toEqual([]);
+        });
+
+        it('POST patches the named kind; a second POST keeps it; a bad value is a 400 that writes nothing', async () => {
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'POST', { med: 'off' })).toEqual({ ...ALL_DEFAULT, med: 'off' });
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual({ ...ALL_DEFAULT, med: 'off' });
+            await env.window.offlineAwareApiCall(REPEAT, 'POST', { bp: 'off' });
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual({ ...ALL_DEFAULT, med: 'off', bp: 'off' });
+            const [before] = await stored();
+            expect(before.clientTs).toBeGreaterThan(1);
+
+            for (const bad of [{ med: 'more' }, { med: 'loud' }, { weight: 'default', med: true }]) {
+                await expect(env.window.offlineAwareApiCall(REPEAT, 'POST', bad)).rejects.toMatchObject({ status: 400 });
+            }
+            expect(await stored()).toEqual([before]);
+            // The switch (med-inf4.3) sends all four kinds in one POST.
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'POST', ALL_DEFAULT)).toEqual(ALL_DEFAULT);
+        });
+
+        it('an unknown stored value reads as default; a POST carries it and any unknown field forward', async () => {
+            setupEnv({ reminderrepeatpref: [{ recordId: 'reminderrepeatpref', clientTs: 5, deleted: false, med: 'more', workout: 'off', later: 1 }] });
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual({ ...ALL_DEFAULT, workout: 'off' });
+            await env.window.offlineAwareApiCall(REPEAT, 'POST', { workout: 'default' });
+            expect((await stored())[0]).toMatchObject({ med: 'more', workout: 'default', later: 1 });
+        });
+    });
+
     it('records port shows the singleton', async () => {
         const { window } = env;
         await window.offlineAwareApiCall('/api/bp/reminder/toggle', 'POST', { enabled: true });
@@ -700,6 +736,76 @@ describe('cloud shim horizon — weigh-in cadence + goal-aware web push', () => 
             await vi.advanceTimersByTimeAsync(2100);
             expect(pushSchedule).toHaveBeenCalled();
         } finally { env.cleanup(); }
+    });
+});
+
+// med-g00w — a bot vault import keeps the mute instants as RFC3339 strings;
+// read as NaN they muted every BP / weight slot forever.
+describe('cloud shim horizon — string mute instants from a bot vault (med-g00w)', () => {
+    // Mon Jun 15 2026, 06:00 UTC; BP fires 20:00 UTC, weight 09:00 UTC.
+    const NOW = Date.UTC(2026, 5, 15, 6, 0, 0);
+    beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    const prefs = (mute) => ({
+        bpreminderpref: [{ recordId: 'bpreminderpref', clientTs: NOW, deleted: false, enabled: true, preferred_reminder_hour: 20, snoozed_until: null, dont_remind_until: null, ...mute }],
+        weightreminderpref: [{ recordId: 'weightreminderpref', clientTs: NOW, deleted: false, enabled: true, preferred_reminder_hour: 9, snoozed_until: null, dont_remind_until: null, ...mute }],
+    });
+    const fires = async (records, kind) => (await computeReminderEntries({}, { records, timeZone: 'UTC' }))
+        .filter((e) => e.kind === kind).map((e) => e.fireAtUnix * 1000);
+
+    it('a past, garbage or null mute string leaves bp and weight firing', async () => {
+        for (const mute of [
+            { snoozed_until: '2026-06-01T10:00:00Z' },
+            { dont_remind_until: '2026-06-01T10:00:00+02:00' },
+            { snoozed_until: 'not a date', dont_remind_until: '' },
+            { snoozed_until: null, dont_remind_until: null },
+        ]) {
+            const records = createInMemoryRecordsPort(prefs(mute));
+            expect((await fires(records, 'bp'))[0]).toBe(Date.UTC(2026, 5, 15, 20));
+            expect((await fires(records, 'weight')).length).toBeGreaterThan(0);
+        }
+    });
+
+    it('a future mute string mutes exactly until that instant', async () => {
+        // 23:00 at +02:00 = 21:00Z on Jun 16: mutes the 15th and 16th BP slots.
+        const records = createInMemoryRecordsPort(prefs({ dont_remind_until: '2026-06-16T23:00:00+02:00' }));
+        expect((await fires(records, 'bp'))[0]).toBe(Date.UTC(2026, 5, 17, 20));
+        const weight = await fires(records, 'weight');
+        expect(weight.length).toBeGreaterThan(0);
+        expect(Math.min(...weight)).toBeGreaterThan(Date.UTC(2026, 5, 16, 21));
+    });
+
+    it('a bot vault imports to firing reminders, and a toggle stores numbers', async () => {
+        const file = recordsToVault([], { now: NOW });
+        file.data.settings.bp_reminder = { enabled: true, preferred_reminder_hour: 20, snoozed_until: '2026-06-01T10:00:00Z', dont_remind_until: null };
+        file.data.settings.weight_reminder = { enabled: true, preferred_reminder_hour: 9, snoozed_until: null, dont_remind_until: '2026-06-02T10:00:00Z' };
+        const seed = {};
+        for (const r of vaultToRecords(file, { now: NOW })) (seed[r.recordType] ||= []).push(r);
+        const env = loadCloudShimFrontendEnv({ seedRecords: seed });
+        try {
+            expect((await fires(env.records, 'bp')).length).toBeGreaterThan(0);
+            expect((await fires(env.records, 'weight')).length).toBeGreaterThan(0);
+
+            await env.window.offlineAwareApiCall('/api/bp/reminder/toggle', 'POST', { enabled: true });
+            const [stored] = await env.records.list('bpreminderpref');
+            expect(stored.snoozed_until).toBe(Date.parse('2026-06-01T10:00:00Z'));
+            expect(stored.dont_remind_until).toBe(0);
+        } finally { env.cleanup(); }
+    });
+
+    it('a cloud vault with a numeric future mute round-trips as RFC3339 and still mutes', async () => {
+        const until = Date.UTC(2026, 5, 16, 21);
+        const src = prefs({ snoozed_until: until, dont_remind_until: 0 });
+        const file = recordsToVault([
+            { recordType: 'bpreminderpref', ...src.bpreminderpref[0] },
+            { recordType: 'weightreminderpref', ...src.weightreminderpref[0] },
+        ], { now: NOW });
+        expect(file.data.settings.bp_reminder).toMatchObject({ snoozed_until: '2026-06-16T21:00:00Z', dont_remind_until: null });
+        const seed = {};
+        for (const r of vaultToRecords(file, { now: NOW })) (seed[r.recordType] ||= []).push(r);
+        const records = createInMemoryRecordsPort(seed);
+        expect((await fires(records, 'bp'))[0]).toBe(Date.UTC(2026, 5, 17, 20));
     });
 });
 

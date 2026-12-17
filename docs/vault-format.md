@@ -457,7 +457,8 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   "med_reminder_pref": { "enabled": bool } | null,
   "bp_reminder": { reminder_state } | null,
   "weight_reminder": { reminder_state } | null,
-  "reminder_delivery": { "delivery": "webpush"|"telegram"|"both", "verbosity": "generic"|"detailed" }  // absent when none stored
+  "reminder_delivery": { "delivery": "webpush"|"telegram"|"both", "verbosity": "generic"|"detailed" },  // absent when none stored
+  "reminder_repeat": { "med": "off"|"default", "workout": ..., "bp": ..., "weight": ... }  // absent when none stored
 }
 ```
 
@@ -481,9 +482,10 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   `preferred_reminder_hour` (int 0–23), `snoozed_until` (RFC3339|null),
   `dont_remind_until` (RFC3339|null). The transient scheduler/Telegram columns
   (`last_notification_sent_at`, `notification_message_id`) and the row metadata are
-  **not** carried. Cloud has only `{enabled, preferred_reminder_hour}` in its
-  `bpreminderpref` / `weightreminderpref` records; the other two fields ride along on
-  the record body as passthrough so a bot→cloud→bot loop is lossless.
+  **not** carried. Cloud's `bpreminderpref` / `weightreminderpref` records keep the
+  two mute instants on the body: import stores the strings verbatim, cloud's own
+  snooze writes store epoch ms, the reader accepts both (an unparseable value is no
+  mute), and export renders a number as RFC3339 (`0` → `null`).
   `weight_reminder` may also carry `cadence` (`weekly` | `daily`, the weigh-in
   cadence — `web/domain/reminders.js` `WEIGHT_CADENCES`); absent means weekly.
 - **reminder_delivery** — the `reminderdeliverypref` singleton (bd med-5vy0.4,
@@ -502,6 +504,16 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   Detailed floor (clientTs 0) gives way to the file's block. A file without a valid block (every backup before med-5vy0.4) leaves
   the destination's record alone on replace, like `protection`. Older importers
   read named `settings` fields only and drop the key.
+- **reminder_repeat** — the `reminderrepeatpref` singleton (bd med-inf4.2,
+  `web/domain/reminders.js` `getRepeatPref`): whether the phone repeats an unanswered
+  reminder, per kind. Each of `med`, `workout`, `bp`, `weight` is `"off"` or
+  `"default"`; a missing kind, or any other string, reads as `"default"` (so a value a
+  later version adds stays importable). Export carries each kind's stored string
+  verbatim and omits the key when no record is stored (nothing ever writes a default
+  record). Import writes the kinds whose value is a string, at import time; a
+  non-object block is ignored. The type is always managed: a file without the key
+  (every backup before med-inf4.2) leaves no record on replace, so every kind reads
+  `"default"` again. Older importers read named `settings` fields only and drop the key.
 - **integrations** — the user's own provider keys, stored **unmasked**:
   `openai: {api_key, url, model, vision_api_key, vision_url, vision_model}`,
   `food: {api_key, url, domain}`, `elevenlabs: {api_key, agent_id}`. This makes the
@@ -794,4 +806,4 @@ one refill, two zone transitions — one
 flexible-only + one applied plan with steps) so
 an exporter that drops all but the newest row fails the pin rather than passing it. The
 reminder blocks cover both shapes: `bp_reminder` has a non-null `snoozed_until`,
-`weight_reminder` has nulls.
+`weight_reminder` has nulls. `reminder_repeat` carries all four kinds with one `"off"`.
