@@ -287,6 +287,422 @@ describe('recomputeAndPush asks for notification permission in context', () => {
   });
 });
 
+// bd med-inf4.1 — device repeat rows. A fixture vault with every reminder kind:
+// two meds at 08:00 (one strict), a snoozed dose, BP + daily weigh-in, a
+// recurring and an ad-hoc workout.
+const REPEAT_NOW = Date.UTC(2026, 0, 1, 8, 10); // Thu 2026-01-01 08:10 UTC
+const SLOT_0800 = Date.UTC(2026, 0, 1, 8, 0) / 1000;
+const repeatVault = (delivery = 'webpush') => ({
+  medication: [
+    { recordId: 1, deleted: false, name: 'Strict', dosage: '1', tz_shift_policy: 'strict', schedule: '{"type":"daily","times":["08:00","20:00"]}', created_at: '2025-12-01T00:00:00Z' },
+    { recordId: 2, deleted: false, name: 'Flex', dosage: '2', tz_shift_policy: 'flexible', schedule: '{"type":"daily","times":["08:00"]}', created_at: '2025-12-01T00:00:00Z' },
+  ],
+  reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery, verbosity: 'detailed' }],
+  bpreminderpref: [{ recordId: 'bpreminderpref', deleted: false, enabled: true, preferred_reminder_hour: 20 }],
+  weightreminderpref: [{ recordId: 'weightreminderpref', deleted: false, enabled: true, preferred_reminder_hour: 9, cadence: 'daily' }],
+  settings: [{ recordId: 'settings', deleted: false, features: { workout: true } }],
+  workoutgroup: [{ recordId: 'g1', id: 1, deleted: false, name: 'Push', active: true, is_rotating: false, days_of_week: '[0,1,2,3,4,5,6]', scheduled_time: '18:00', notification_advance_minutes: 15 }],
+  workoutvariant: [{ recordId: 'v10', id: 10, deleted: false, group_id: 1, name: 'A', rotation_order: 0 }],
+  workoutsession: [{ recordId: 'adhoc-7', id: 7, deleted: false, group_id: -1, status: 'pending', scheduled_date: '2026-01-01T00:00:00Z', scheduled_time: '12:00' }],
+});
+
+describe('pushSchedule is unchanged by device repeats (med-inf4.1)', () => {
+  const ctx = { accountId: 'acct-pin' };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(REPEAT_NOW);
+    pushSchedule.mockReset();
+    pushSchedule.mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete globalThis.LocalNotifications;
+    vi.restoreAllMocks();
+  });
+
+  it('the relay gets the same entries array as on master, shell gate on or off', async () => {
+    // Flex's 08:00 dose snoozed to 08:40: a snooze-end entry rides the pin too.
+    const vault = {
+      ...repeatVault(),
+      intake: [{ recordId: `intake-2-${SLOT_0800}`, deleted: false, medication_id: 2, scheduled_at: new Date(SLOT_0800 * 1000).toISOString(), status: 'PENDING', source: 'schedule', snoozed_until: new Date(REPEAT_NOW + 30 * 60_000).toISOString() }],
+    };
+    await recomputeAndPush(ctx, { records: fakeRecords(vault), timeZone: 'UTC' });
+    const master = pushSchedule.mock.calls[0][1];
+    expect(master).toMatchInlineSnapshot(`
+      [
+        {
+          "callback": "s:1767254400",
+          "fireAtUnix": 1767256800,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767254400,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "wt:1767258000",
+          "fireAtUnix": 1767258000,
+          "genericText": "⚖️ Time for a scheduled measurement",
+          "kind": "weight",
+          "text": "⚖️ **Time to weigh in**
+
+      A quick daily weigh-in keeps your trend current.",
+        },
+        {
+          "fireAtUnix": 1767268800,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting now**",
+        },
+        {
+          "callback": "w:1:20260101",
+          "fireAtUnix": 1767289500,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting in 15 minutes**
+
+      **Push - A**",
+        },
+        {
+          "callback": "s:1767297600",
+          "fireAtUnix": 1767297600,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767297600,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "bp:1767297600",
+          "fireAtUnix": 1767297600,
+          "genericText": "📊 Time for a scheduled measurement",
+          "kind": "bp",
+          "text": "📊 **Time to measure your blood pressure**
+
+      Please take a moment to measure and record your BP.",
+        },
+        {
+          "callback": "s:1767340800",
+          "fireAtUnix": 1767340800,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767340800,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "wt:1767344400",
+          "fireAtUnix": 1767344400,
+          "genericText": "⚖️ Time for a scheduled measurement",
+          "kind": "weight",
+          "text": "⚖️ **Time to weigh in**
+
+      A quick daily weigh-in keeps your trend current.",
+        },
+        {
+          "callback": "w:1:20260102",
+          "fireAtUnix": 1767375900,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting in 15 minutes**
+
+      **Push - A**",
+        },
+        {
+          "callback": "s:1767384000",
+          "fireAtUnix": 1767384000,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767384000,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "bp:1767384000",
+          "fireAtUnix": 1767384000,
+          "genericText": "📊 Time for a scheduled measurement",
+          "kind": "bp",
+          "text": "📊 **Time to measure your blood pressure**
+
+      Please take a moment to measure and record your BP.",
+        },
+        {
+          "callback": "s:1767427200",
+          "fireAtUnix": 1767427200,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767427200,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "wt:1767430800",
+          "fireAtUnix": 1767430800,
+          "genericText": "⚖️ Time for a scheduled measurement",
+          "kind": "weight",
+          "text": "⚖️ **Time to weigh in**
+
+      A quick daily weigh-in keeps your trend current.",
+        },
+        {
+          "callback": "w:1:20260103",
+          "fireAtUnix": 1767462300,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting in 15 minutes**
+
+      **Push - A**",
+        },
+        {
+          "callback": "s:1767470400",
+          "fireAtUnix": 1767470400,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767470400,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "bp:1767470400",
+          "fireAtUnix": 1767470400,
+          "genericText": "📊 Time for a scheduled measurement",
+          "kind": "bp",
+          "text": "📊 **Time to measure your blood pressure**
+
+      Please take a moment to measure and record your BP.",
+        },
+        {
+          "callback": "s:1767513600",
+          "fireAtUnix": 1767513600,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767513600,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "wt:1767517200",
+          "fireAtUnix": 1767517200,
+          "genericText": "⚖️ Time for a scheduled measurement",
+          "kind": "weight",
+          "text": "⚖️ **Time to weigh in**
+
+      A quick daily weigh-in keeps your trend current.",
+        },
+        {
+          "callback": "w:1:20260104",
+          "fireAtUnix": 1767548700,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting in 15 minutes**
+
+      **Push - A**",
+        },
+        {
+          "callback": "s:1767556800",
+          "fireAtUnix": 1767556800,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767556800,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "bp:1767556800",
+          "fireAtUnix": 1767556800,
+          "genericText": "📊 Time for a scheduled measurement",
+          "kind": "bp",
+          "text": "📊 **Time to measure your blood pressure**
+
+      Please take a moment to measure and record your BP.",
+        },
+        {
+          "callback": "s:1767600000",
+          "fireAtUnix": 1767600000,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767600000,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "wt:1767603600",
+          "fireAtUnix": 1767603600,
+          "genericText": "⚖️ Time for a scheduled measurement",
+          "kind": "weight",
+          "text": "⚖️ **Time to weigh in**
+
+      A quick daily weigh-in keeps your trend current.",
+        },
+        {
+          "callback": "w:1:20260105",
+          "fireAtUnix": 1767635100,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting in 15 minutes**
+
+      **Push - A**",
+        },
+        {
+          "callback": "s:1767643200",
+          "fireAtUnix": 1767643200,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767643200,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "bp:1767643200",
+          "fireAtUnix": 1767643200,
+          "genericText": "📊 Time for a scheduled measurement",
+          "kind": "bp",
+          "text": "📊 **Time to measure your blood pressure**
+
+      Please take a moment to measure and record your BP.",
+        },
+        {
+          "callback": "s:1767686400",
+          "fireAtUnix": 1767686400,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767686400,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "wt:1767690000",
+          "fireAtUnix": 1767690000,
+          "genericText": "⚖️ Time for a scheduled measurement",
+          "kind": "weight",
+          "text": "⚖️ **Time to weigh in**
+
+      A quick daily weigh-in keeps your trend current.",
+        },
+        {
+          "callback": "w:1:20260106",
+          "fireAtUnix": 1767721500,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting in 15 minutes**
+
+      **Push - A**",
+        },
+        {
+          "callback": "s:1767729600",
+          "fireAtUnix": 1767729600,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767729600,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "bp:1767729600",
+          "fireAtUnix": 1767729600,
+          "genericText": "📊 Time for a scheduled measurement",
+          "kind": "bp",
+          "text": "📊 **Time to measure your blood pressure**
+
+      Please take a moment to measure and record your BP.",
+        },
+        {
+          "callback": "s:1767772800",
+          "fireAtUnix": 1767772800,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767772800,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "wt:1767776400",
+          "fireAtUnix": 1767776400,
+          "genericText": "⚖️ Time for a scheduled measurement",
+          "kind": "weight",
+          "text": "⚖️ **Time to weigh in**
+
+      A quick daily weigh-in keeps your trend current.",
+        },
+        {
+          "callback": "w:1:20260107",
+          "fireAtUnix": 1767807900,
+          "genericText": "🏋️ Time for your workout",
+          "kind": "workout",
+          "text": "🏋️ **Workout starting in 15 minutes**
+
+      **Push - A**",
+        },
+        {
+          "callback": "s:1767816000",
+          "fireAtUnix": 1767816000,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767816000,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "bp:1767816000",
+          "fireAtUnix": 1767816000,
+          "genericText": "📊 Time for a scheduled measurement",
+          "kind": "bp",
+          "text": "📊 **Time to measure your blood pressure**
+
+      Please take a moment to measure and record your BP.",
+        },
+        {
+          "callback": "s:1767859200",
+          "fireAtUnix": 1767859200,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767859200,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+      ]
+    `);
+  });
+});
+
 describe('localNotificationItems', () => {
   it('keeps the earliest 63 future reminders plus a lapse notice a minute after the last', () => {
     const entries = [];
