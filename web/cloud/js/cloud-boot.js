@@ -1036,7 +1036,17 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then(({ heldForPull }) => heldForPull() && import('/js/reminders.js').then(({ recomputeAndPush }) => recomputeAndPush(ctx)))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // Records a drain brought from another device reschedule this phone's
+        // own notifications (bd med-inf4.11; the gate lives in reminders.js).
+        // The return-to-front recompute below starts with the resume pull and
+        // usually builds from the mirror before that pull lands.
+        const recomputeOnArrival = (info) => {
+            if (!info?.arrived) return;
+            import('/js/reminders.js')
+                .then((m) => m.recomputeOnArrival(ctx, info))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        };
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.

@@ -485,6 +485,20 @@ export function scheduleReminderRecompute(ctx, opts = {}, debounceMs = DEBOUNCE_
   timers.set(key, timer);
 }
 
+// A drain that brought records (bd med-inf4.11, cloud-boot onSettled's
+// { arrived }): a pref changed or a dose taken on another device reaches this
+// device's own schedule now, not at the next return to the front. Any record
+// type, through the debounce, so a burst of drains is one recompute. App shells
+// only: on the web the relay horizon is the writing device's to PUT. Ends: the
+// recompute's own fenced rebuild drain recomputes again only if that drain
+// brought records too, and a drain with nothing arrived schedules nothing.
+export function recomputeOnArrival(ctx, info, opts = {}) {
+  if (!info?.arrived) return;
+  let supported = false;
+  try { supported = globalThis.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
+  if (supported) scheduleReminderRecompute(ctx, opts);
+}
+
 // postRefire is the one request shape both re-fire controls make: a med slot
 // stem, session-authed, 204 on success.
 //
