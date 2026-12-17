@@ -474,6 +474,31 @@ func (r *Repo) RetargetRelayRefire(ctx context.Context, accountID, tgCallback, t
 	return n > 0, err
 }
 
+// EnsureRelayRefire is RetargetRelayRefire that, when no pending re-fire exists,
+// inserts one at fireAt (an undo of a taken dose, med-inf4.14). One transaction,
+// so a row the relay or a Telegram tap arms concurrently is retargeted at its own
+// fire time, never replaced. Reports whether it inserted.
+func (r *Repo) EnsureRelayRefire(ctx context.Context, accountID, tgCallback, tgText, tgMedIDs string, fireAt time.Time) (bool, error) {
+	inserted := false
+	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
+		res, err := tx.ExecContext(ctx,
+			`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
+			tgText, tgMedIDs, accountID, PushOriginRelayRefire, tgCallback)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil || n > 0 {
+			return err
+		}
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_text, tg_callback, tg_med_ids, origin, supersedes_message_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+			accountID, storedb.TimeToUnix(fireAt), []byte{}, DeliveryTelegram, tgText, tgCallback, tgMedIDs, PushOriginRelayRefire)
+		inserted = err == nil
+		return err
+	})
+	return inserted, err
+}
+
 // MedIDsForCallback returns the comma-separated medication ids stored on the most
 // recent row for (accountID, tgCallback) — the reminder the user is tapping. That
 // is the pending re-fire the relay armed after the send while the chain is alive,

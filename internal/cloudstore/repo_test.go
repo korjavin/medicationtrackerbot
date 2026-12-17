@@ -833,6 +833,46 @@ func TestRescheduleRelayRefire(t *testing.T) {
 	}
 }
 
+// med-inf4.14: an undo's ensure inserts a re-fire only when none is pending. A
+// row armed before it (the relay's send, a Telegram Snooze tap racing the undo)
+// keeps its fire time and supersedes id; only the identity is retargeted.
+func TestEnsureRelayRefire(t *testing.T) {
+	r := setupRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	acc, err := r.CreateAccount(ctx, "acc-ensure", "keen-heron-ens014", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	past := now.Add(-time.Minute)
+
+	// No pending row: inserted at fireAt, relay-origin, Telegram, supersedes 0.
+	if inserted, err := r.EnsureRelayRefire(ctx, acc.ID, "s:100", "Time to take: Zinc", "9", past); err != nil || !inserted {
+		t.Fatalf("EnsureRelayRefire (none pending) = %v, %v; want inserted", inserted, err)
+	}
+	due, err := r.DueScheduledPushes(ctx, now)
+	if err != nil || len(due) != 1 || due[0].Origin != PushOriginRelayRefire || due[0].Delivery != DeliveryTelegram ||
+		due[0].TGMedIDs != "9" || due[0].TGText != "Time to take: Zinc" || due[0].SupersedesMessageID != 0 || !due[0].FireAt.Equal(past.Truncate(time.Second)) {
+		t.Fatalf("ensured row = %+v, %v", due, err)
+	}
+
+	// A row armed concurrently: retargeted, never replaced.
+	if err := r.RescheduleRelayRefire(ctx, acc.ID, past.Add(-time.Minute), "snoozed", "s:200", "2", 77); err != nil {
+		t.Fatalf("RescheduleRelayRefire: %v", err)
+	}
+	if inserted, err := r.EnsureRelayRefire(ctx, acc.ID, "s:200", "Time to take: Iron, Zinc", "2,9", now.Add(time.Hour)); err != nil || inserted {
+		t.Fatalf("EnsureRelayRefire (pending) = %v, %v; want retargeted", inserted, err)
+	}
+	if due, err = r.DueScheduledPushes(ctx, now); err != nil || len(due) != 2 {
+		t.Fatalf("after ensure on a pending row: %+v, %v; want 2 rows", due, err)
+	}
+	for _, p := range due {
+		if p.TGCallback == "s:200" && (p.TGMedIDs != "2,9" || p.SupersedesMessageID != 77 || !p.FireAt.Equal(past.Add(-time.Minute).Truncate(time.Second))) {
+			t.Errorf("pending row not kept in place: %+v", p)
+		}
+	}
+}
+
 // med-eas.79: a pending relay re-fire's supersedes id belongs to the chat that
 // was linked when it was scheduled. On a bot relink (UpsertBot) or new /start
 // (LinkChat) the chat id-space changes, so the pending re-fire must be cleared —

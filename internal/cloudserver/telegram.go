@@ -1524,6 +1524,11 @@ type rearmRefireRequest struct {
 	// Narrow the pending re-fire to MedIDs at its own fire time; with no
 	// pending chain there is nothing to keep, so nothing is scheduled.
 	KeepFireAt bool `json:"keep_fire_at"`
+	// Ensure (med-inf4.14): with KeepFireAt, an undo of a taken dose. When no
+	// pending chain exists (the take cancelled it), schedule one ~1h out as a
+	// plain rearm does, within the same 6h cap. Ignored without KeepFireAt; an
+	// older client never sends it.
+	Ensure bool `json:"ensure"`
 	// Text (med-lmd6): the client-composed body for the re-armed row, at the
 	// user's Telegram verbosity (names only at 'detailed') — the same trust
 	// shape as the schedule PUT's tg_text, same cap. Absent/empty (an older
@@ -1577,17 +1582,25 @@ func (t *TelegramAPI) RearmRefire(w http.ResponseWriter, r *http.Request) {
 	if text == "" {
 		text = medRefireText
 	}
+	now := time.Now().UTC()
+	inWindow := now.Sub(time.Unix(slotUnix, 0).UTC()) <= maxMedRefireWindow
 	if req.KeepFireAt {
-		if _, err := t.store.RetargetRelayRefire(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs); err != nil {
-			slog.Error("telegram retarget refire", "error", err, "account", sess.AccountID)
+		var err error
+		if req.Ensure && inWindow {
+			// Atomic retarget-or-insert: a row armed concurrently keeps its time.
+			_, err = t.store.EnsureRelayRefire(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs, now.Add(time.Hour))
+		} else {
+			_, err = t.store.RetargetRelayRefire(r.Context(), sess.AccountID, req.Callback, text, req.MedIDs)
+		}
+		if err != nil {
+			slog.Error("telegram retarget refire", "error", err, "account", sess.AccountID, "ensure", req.Ensure)
 			http.Error(w, "internal error", http.StatusInternalServerError)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	now := time.Now().UTC()
-	if now.Sub(time.Unix(slotUnix, 0).UTC()) > maxMedRefireWindow {
+	if !inWindow {
 		w.WriteHeader(http.StatusNoContent) // past the cap: nothing to re-arm
 		return
 	}
