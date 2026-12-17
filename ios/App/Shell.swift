@@ -441,6 +441,15 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         webView.evaluateJavaScript(js) { result, _ in finish(result as? Bool == true) }
     }
 
+    /// A Take / Snooze press queued for `owner` (Notifications, bd med-inf4.8):
+    /// document event wg:notification-action on that vault's live page, so it
+    /// drains now. Never behind the app lock or on another vault's page; without
+    /// it the queue waits for the page's next drain.
+    func notificationAction(_ owner: String) {
+        guard owner == vault, showingAccount, loadError == nil, !concealed else { return }
+        webView.evaluateJavaScript("document.dispatchEvent(new CustomEvent('wg:notification-action',{cancelable:true}))") { _, _ in }
+    }
+
     /// The lock screen's Unlock button.
     func unlock() {
         if let attempt = lock.begin() { authenticate(attempt) }

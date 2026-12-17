@@ -18,5 +18,5 @@ invariants:
   - A Snooze pressed on the notification (or in Telegram) never replaces a newer snooze made in the app after the press
 covered_by:
   android: manual  # partial: web/cloud/js/tests/inbox-apply.test.js drives queued presses through drainNotificationActions (taken_at, stock, receipt copy, Undo target, snooze window, relay reconcile, a newer snooze stands); reminders.local-notifications.test.js replays a queued Take before the schedule, through an external-origin local port in local mode; the shell's queue and buttons need a device check
-  ios: manual  # partial: same page-side tests as android; the iOS shell half is med-inf4.7 / med-inf4.8
+  ios: manual  # partial: same page-side tests as android; ios/Tests/main.swift covers the shell's edit, queue bound and replace rule (med-inf4.8), FlowQARemindersTests presses Snooze and Take in the Simulator shade and checks the queue, pending rows and page event; the app-closed replay and the Face ID ask need a device check
 source: [med-inf4.5, med-inf4.13]

@@ -48,6 +48,17 @@ final class FlowQARemindersTests: XCTestCase {
         XCTAssertTrue(group.waitForExistence(timeout: 60)); group.tap()
         _ = try waitState(app, phase: "tags-done", timeout: 120)
 
+        // bd med-inf4.8: Take / Snooze 30 min from the reminder itself (the probe
+        // checks the queue, the shade, the pending rows and the page event).
+        let buttons = app.webViews.buttons["QA buttons"]
+        XCTAssertTrue(buttons.waitForExistence(timeout: 60)); buttons.tap()
+        _ = try waitState(app, phase: "buttons-snooze", timeout: 120)
+        press(springboard, body: "QA dose snooze", "Snooze 30 min", also: "Take", step: "buttons-snooze")
+        _ = try waitState(app, phase: "buttons-take", timeout: 360)
+        press(springboard, body: "QA dose take", "Take", step: "buttons-take")
+        _ = try waitState(app, phase: "buttons-done", timeout: 360)
+        shot("buttons-done")
+
         let setup = app.webViews.buttons["QA schedule reminder"]
         XCTAssertTrue(setup.waitForExistence(timeout: 30)); setup.tap()
         let state = try waitState(app, timeout: 90)
@@ -82,6 +93,29 @@ final class FlowQARemindersTests: XCTestCase {
             }
         }
         return false
+    }
+
+    /// Long-presses the reminder showing `body` (its banner, else its row in
+    /// the notification centre) and taps its `label` button; `also` must show beside it.
+    private func press(_ springboard: XCUIApplication, body: String, _ label: String, also: String? = nil, step: String) {
+        let button = springboard.buttons[label]
+        let center = { (from: Double, to: Double) in
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+                .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)))
+        }
+        var opened = false
+        for attempt in 0..<3 where !button.exists {
+            if attempt > 0 { center(0.01, 0.7); opened = true } // the banner went: the notification centre has it
+            let note = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
+            guard note.waitForExistence(timeout: 60) else { continue }
+            note.press(forDuration: 1.5)
+            _ = button.waitForExistence(timeout: 10)
+        }
+        XCTAssertTrue(button.exists, "no \(label) on the \(body) reminder")
+        if let also { XCTAssertTrue(springboard.buttons[also].exists, "no \(also) beside \(label)") }
+        shot(step)
+        button.tap()
+        if opened { center(0.99, 0.1) }
     }
 
     private func waitState(_ app: XCUIApplication, phase done: String = "done", timeout: TimeInterval) throws -> [String: Any] {

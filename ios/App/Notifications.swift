@@ -38,6 +38,14 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// Before the app finishes launching, so a tap that cold-starts it is delivered.
     func install() {
         center.delegate = self
+        // Take / Snooze 30 min (bd med-inf4.8): neither opens the app (no
+        // .foreground); Take asks for the device unlock first.
+        center.setNotificationCategories([UNNotificationCategory(
+            identifier: ReminderTag.category,
+            actions: ReminderTag.titles.map { id, title in
+                UNNotificationAction(identifier: id, title: title, options: id == "take" ? [.authenticationRequired] : [])
+            },
+            intentIdentifiers: [], options: [])])
     }
 
     /// The bridge checked the caller is the open vault's page; `owner` pins
@@ -52,13 +60,13 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 _ = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
                 reply(await permission(), nil)
             case "notifications.schedule":
+                let items = args["items"] as? [[String: Any]] ?? [], openTags = ReminderTag.openTags(args["openTags"])
                 do {
-                    reply(try await schedule(args["items"] as? [[String: Any]] ?? [],
-                                             openTags: ReminderTag.openTags(args["openTags"]), for: owner), nil)
+                    reply(try await serially { try await self.schedule(items, openTags: openTags, for: owner) }, nil)
                 } catch { reply(nil, error.localizedDescription) }
             // The native action queue (bridge contract v1, epic med-inf4): listed in
-            // shell.ops, which is the page's gate for repeats. Nothing writes it yet
-            // (the buttons are bd med-inf4.8), so actions answers [].
+            // shell.ops, which is the page's gate for repeats. The Take / Snooze
+            // buttons (didReceive, bd med-inf4.8) fill it.
             case "notifications.actions":
                 guard let owner, owner == vault else { reply([Any](), nil); return }
                 reply(ReminderTag.actions(.standard, vault: owner), nil)
@@ -73,7 +81,16 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 reply(await center.deliveredNotifications().compactMap { n -> [String: Any]? in
                     let c = n.request.content
                     guard c.userInfo["vault"] as? String == owner, let tag = c.userInfo["tag"] as? String else { return nil }
-                    return ["tag": tag, "thread": c.threadIdentifier, "body": c.body, "at": n.date.timeIntervalSince1970]
+                    return ["tag": tag, "thread": c.threadIdentifier, "body": c.body, "at": n.date.timeIntervalSince1970,
+                            "category": c.categoryIdentifier]
+                }, nil)
+            // Its pending ones (bd med-inf4.8): fire time and category per tagged request.
+            case "notifications.qaPending":
+                guard let owner, owner == vault else { reply([Any](), nil); return }
+                reply(await center.pendingNotificationRequests().compactMap { r -> [String: Any]? in
+                    let c = r.content
+                    guard c.userInfo["vault"] as? String == owner, let tag = c.userInfo["tag"] as? String else { return nil }
+                    return ["tag": tag, "body": c.body, "fireAtUnix": c.userInfo["fireAtUnix"] ?? 0, "category": c.categoryIdentifier]
                 }, nil)
             #endif
             case "notifications.test":
@@ -105,7 +122,10 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     private func schedule(_ items: [[String: Any]], openTags: Set<String>?, for owner: String?) async throws -> Int {
         guard let owner, owner == vault else { return 0 } // the page that asked is gone
         center.removeAllPendingNotificationRequests()
-        let rows = items.prefix(Notifications.cap).map { ($0, ReminderTag.row($0)) }
+        // Every press the page has not acked yet edits the new list too, or a
+        // schedule built before the press would bring the taken / snoozed rows back.
+        let edited = ReminderTag.queued(.standard, vault: owner).reduce(items, ReminderTag.edit)
+        let rows = edited.prefix(Notifications.cap).map { ($0, ReminderTag.row($0)) }
         // Shade cleanup (contract v1 C): only a page that sends openTags asks for it.
         if let openTags { await tidy(keep: openTags.union(rows.compactMap { $0.1.tag }), for: owner) }
         // Without permission iOS refuses each add; the page re-schedules once it is granted.
@@ -114,14 +134,75 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         var count = 0
         for (i, (item, row)) in rows.enumerated() {
             guard owner == vault else { break }
-            guard let at = (item["fireAtUnix"] as? NSNumber)?.doubleValue, at > now,
-                  let body = item["body"] as? String else { continue }
-            try await add(id: ReminderTag.identifier(row.tag, at: at, index: i), after: at - now,
-                          title: item["title"] as? String, body: body,
-                          url: item["url"] as? String ?? ReminderPath.legacy(item["section"]), row: row, vault: owner)
-            count += 1
+            if try await add(item: item, row: row, index: i, now: now, vault: owner) { count += 1 }
         }
         return count
+    }
+
+    /// One schedule row as a request; false when it is past or has no body.
+    private func add(item: [String: Any], row: ReminderTag.Row, index: Int, now: Double, vault owner: String) async throws -> Bool {
+        guard let at = (item["fireAtUnix"] as? NSNumber)?.doubleValue, at > now,
+              let body = item["body"] as? String else { return false }
+        try await add(id: ReminderTag.identifier(row.tag, at: at, index: index), after: at - now, at: at,
+                      title: item["title"] as? String, body: body,
+                      url: item["url"] as? String ?? ReminderPath.legacy(item["section"]), row: row, vault: owner)
+        return true
+    }
+
+    /// The vault the shell has open, also before Shell exists: a button press
+    /// can start the app in the background, where no scene (and no Shell) runs.
+    private var openVault: String? {
+        vault ?? (UserDefaults.standard.bool(forKey: LocalOrigin.modeKey) ? LocalOrigin.host
+                  : UserDefaults.standard.string(forKey: Shell.hostKey))
+    }
+
+    /// A Take / Snooze press (bd med-inf4.8). Persist first (a background
+    /// action gets a few seconds), then the tag's delivered reminders go and
+    /// its pending ones take the press's edit; a live page hears of it.
+    /// Never the vault, the web view or the network. Logs nothing.
+    private func press(_ action: String, info: [AnyHashable: Any], title: String, body: String) async {
+        guard let owner = info["vault"] as? String, owner == openVault,
+              let entry = ReminderTag.press(info, action: action, title: title, body: body,
+                                            at: Int(Date().timeIntervalSince1970), id: UUID().uuidString),
+              let tag = entry["tag"] as? String else { return }
+        ReminderTag.store(.standard, vault: owner, ReminderTag.enqueue(ReminderTag.queued(.standard, vault: owner), entry))
+        _ = try? await serially { await self.apply(entry, tag: tag, owner: owner) }
+        Shell.current?.notificationAction(owner)
+    }
+
+    /// The tail of the schedule / press-edit chain.
+    private var tail: Task<Void, Never>?
+
+    /// Schedules and press edits run one at a time (Argus, Zulip 81443): a press
+    /// landing during a schedule's awaits edits the pending requests after it,
+    /// never under it (the schedule would re-add the rows it snapshot before).
+    private func serially<T: Sendable>(_ op: @escaping () async throws -> T) async throws -> T {
+        let before = tail
+        let run = Task { @MainActor in
+            await before?.value
+            return try await op()
+        }
+        tail = Task { _ = try? await run.value }
+        return try await run.value
+    }
+
+    private func apply(_ entry: [String: Any], tag: String, owner: String) async {
+        let mine = { (c: UNNotificationContent) in c.userInfo["vault"] as? String == owner && c.userInfo["tag"] as? String == tag }
+        let shown = await center.deliveredNotifications().filter { mine($0.request.content) }
+        center.removeDeliveredNotifications(withIdentifiers: shown.map(\.request.identifier))
+        let pending = await center.pendingNotificationRequests().filter { mine($0.content) }
+        let rows = pending.map { r -> [String: Any] in
+            var row = r.content.userInfo as? [String: Any] ?? [:]
+            row["id"] = r.identifier
+            return row
+        }
+        let edited = ReminderTag.edit(rows, entry)
+        let kept = Set(edited.compactMap { $0["id"] as? String })
+        center.removePendingNotificationRequests(withIdentifiers: pending.map(\.identifier).filter { !kept.contains($0) })
+        let now = Date().timeIntervalSince1970
+        for item in edited where item["id"] == nil && owner == openVault { // the snooze's copy
+            _ = try? await add(item: item, row: ReminderTag.row(item), index: 0, now: now, vault: owner)
+        }
     }
 
     /// Removes this vault's delivered reminders whose tag is outside `keep`,
@@ -148,7 +229,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         center.removeDeliveredNotifications(withIdentifiers: delivered.map(\.request.identifier))
     }
 
-    private func add(id: String, after seconds: TimeInterval, title: String? = nil, body: String, url: String,
+    private func add(id: String, after seconds: TimeInterval, at: Double? = nil, title: String? = nil, body: String, url: String,
                      row: ReminderTag.Row = ReminderTag.Row(), vault owner: String) async throws {
         let content = UNMutableNotificationContent()
         content.title = title ?? "Med Tracker"
@@ -164,6 +245,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
         if let slot = row.slotUnix { info["slotUnix"] = slot }
         if let ids = row.medIds { info["medIds"] = ids }
+        if let acts = row.actions { info["actions"] = acts }
+        // A press edits pending requests by fire time; a time-interval
+        // trigger's nextTriggerDate() counts from now, so the instant rides here.
+        if row.tag != nil, let at { info["fireAtUnix"] = at }
+        if !ReminderTag.buttons(row).isEmpty { content.categoryIdentifier = ReminderTag.category }
         content.userInfo = info
         // An interval, not calendar components: fireAtUnix is an instant, so a
         // time-zone change on the phone does not move it.
@@ -198,7 +284,18 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// (transfer_claimed → add-device), else Today (ReminderPath.fallback).
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
-        let info = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        let info = content.userInfo
+        // Take / Snooze 30 min (bd med-inf4.8): handled without opening the app.
+        let action = response.actionIdentifier
+        if ReminderTag.titles.contains(where: { $0.0 == action }) {
+            let title = content.title, body = content.body
+            Task { @MainActor in
+                await press(action, info: info, title: title, body: body)
+                completionHandler()
+            }
+            return
+        }
         let path = ReminderPath.sanitize(info["url"] as? String ?? Push.path(info["kind"]) ?? ReminderPath.legacy(info["section"]))
         let vault = info["vault"] as? String
         Task { @MainActor in
