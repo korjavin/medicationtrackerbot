@@ -17,6 +17,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -633,5 +634,85 @@ describe('Today loader — features/today-loader.js', () => {
             await run(dayIn('Pacific/Pago_Pago'), 'Pacific/Kiritimati');
             expect(goalLineFetches().length).toBe(1);
         });
+    });
+});
+
+// bd med-tebc (testscenarios/common/offline-today-saved-values.yaml): account
+// mode, the real app over the cloud shim. The boot pull's eviction (every
+// record tag since med-0nnf) lands while another tab is current, so Today's
+// rows are gone; then the device goes offline and Today opens. The shim
+// answers from the local vault, so Fuel, Sleep and Steps still show the saved
+// values, and nothing goes to the network.
+describe('Today offline over the cloud shim — rows evicted on another tab', () => {
+    let env;
+    afterEach(() => { env.cleanup(); env = null; });
+
+    const localDay = (offset) => {
+        const d = new Date();
+        d.setDate(d.getDate() - offset);
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    it('Fuel, Sleep and Steps keep the saved values offline', async () => {
+        const yesterday = localDay(1);
+        // Record shapes as web/domain/vitals.js stores them: a sleep night
+        // (store.SleepLog fields) and 'daystats-<day>' (store.DayStat).
+        env = loadCloudShimFrontendEnv({
+            seedRecords: {
+                sleep: [{
+                    recordId: `sleep_${yesterday}`, clientTs: Date.now(), deleted: false,
+                    start_time: `${yesterday}T22:00:00Z`, end_time: `${yesterday}T23:59:00Z`, timezone_offset: 0,
+                    day: yesterday, total_minutes: 420, deep_minutes: 80, user_modified: false
+                }],
+                daystats: [{ recordId: `daystats-${yesterday}`, clientTs: Date.now(), deleted: false, day: yesterday, steps: 8123, calories: 0, distance: 0 }]
+            }
+        });
+        const { window, document } = env;
+        // db.js ApiCache keeps the write time beside each entry (getWithMeta);
+        // installApiCache's map plus a stamp map mirrors it.
+        const cache = installApiCache(window);
+        const stamps = new Map();
+        const api = window.MedTrackerDB.ApiCache;
+        const set = api.set;
+        api.set = async (k, v) => { stamps.set(k, Date.now()); return set(k, v); };
+        api.getWithMeta = async (k) => (cache.has(k) ? { data: cache.get(k), timestamp: stamps.get(k) ?? 0 } : null);
+        const features = { medication: false, bp: false, weight: false, food: true, workout: false, health: true, gamification: false };
+        for (const [name, enabled] of Object.entries(features)) {
+            await window.apiCall(`/api/settings/features/${name}`, 'POST', { enabled });
+        }
+        window.featureSettings = { ...features };
+        window.featureSettingsLoaded = true;
+        window.eval(fs.readFileSync(TODAY_JS, 'utf8'));
+        await window.apiCall('/api/food/log', 'POST', {
+            eaten_at: `${localDay(0)}T00:01:00`, weight: 100, carbs: 20, protein: 5, fat: 2, calories: 130, name: 'Toast', barcode: '', per_100g: false
+        });
+
+        const tile = (section) => document.querySelector(`#today-content [data-section="${section}"] .wg-stat__value`)?.textContent;
+        const openToday = async () => {
+            window.AppStore.set('currentTab', 'today');
+            await window.loadToday();
+        };
+
+        // Online: Today paints the saved values and caches its rows.
+        setOnline(window, true);
+        await openToday();
+        expect(tile('fuel')).toBe('130');
+        expect(tile('sleep')).toBe('7h 00m');
+        expect(tile('steps')).toBe('8,123');
+
+        // The user moves to Food; the boot eviction lands there (its refresh
+        // goes to the current tab only, sync.js invalidateAndRefresh).
+        window.AppStore.set('currentTab', 'food');
+        await window.DataStore.invalidateTags(['food', 'health']);
+
+        // Radios off, Today opens: the shim still answers, the network is not asked.
+        setOnline(window, false);
+        window.fetch = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+        document.getElementById('today-content').replaceChildren();
+        await openToday();
+        expect.soft(tile('fuel')).toBe('130');
+        expect.soft(tile('sleep')).toBe('7h 00m');
+        expect.soft(tile('steps')).toBe('8,123');
+        expect(window.fetch).not.toHaveBeenCalled();
     });
 });
