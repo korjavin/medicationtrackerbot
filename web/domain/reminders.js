@@ -28,6 +28,14 @@ const WEIGHT_REMINDERPREF_RECORD_TYPE = 'weightreminderpref';
 const WEIGHT_REMINDERPREF_RECORD_ID = 'weightreminderpref';
 export const DELIVERYPREF_RECORD_TYPE = 'reminderdeliverypref';
 const DELIVERYPREF_RECORD_ID = 'reminderdeliverypref';
+// Device repeats per reminder kind (epic med-inf4 F): a singleton of its own,
+// never a field on the prefs above (their writers rebuild the record from
+// known fields, so an older bundle would erase it). v1 values are 'off' and
+// 'default'; absent or anything else reads as 'default'.
+export const REPEATPREF_RECORD_TYPE = 'reminderrepeatpref';
+const REPEATPREF_RECORD_ID = 'reminderrepeatpref';
+export const REPEAT_KINDS = ['med', 'workout', 'bp', 'weight'];
+export const REPEAT_VALUES = ['off', 'default'];
 
 export const DELIVERY_CHANNELS = ['webpush', 'telegram', 'both'];
 // Weigh-in reminder cadence (docs/gamification.md §0.3.3): 'weekly' (default)
@@ -1123,6 +1131,32 @@ export function createRemindersDomain({ records, now }) {
     return getDeliveryPref();
   }
 
+  // Repeat pref (epic med-inf4 F): { med, workout, bp, weight }, each 'off' |
+  // 'default'. No floor and no default write: absent means 'default'.
+  async function getRepeatPref() {
+    const rec = findSingleton(await records.list(REPEATPREF_RECORD_TYPE), REPEATPREF_RECORD_ID);
+    return Object.fromEntries(REPEAT_KINDS.map((k) => [k, rec && rec[k] === 'off' ? 'off' : 'default']));
+  }
+
+  // A user write at now(): patches only the kinds named and carries the rest
+  // of the stored body forward verbatim, so a field or value a newer client
+  // stored survives. A value outside REPEAT_VALUES throws bad_request and
+  // writes nothing; naming no kind writes nothing.
+  async function setRepeatPref(patch = {}) {
+    const named = REPEAT_KINDS.filter((k) => patch && patch[k] !== undefined);
+    const bad = named.find((k) => !REPEAT_VALUES.includes(patch[k]));
+    if (bad) throw Object.assign(new Error(`invalid repeat value for ${bad}`), { code: 'bad_request' });
+    if (named.length) {
+      const rec = findSingleton(await records.list(REPEATPREF_RECORD_TYPE), REPEATPREF_RECORD_ID);
+      const { recordType, ...prev } = rec || {};
+      await records.put(REPEATPREF_RECORD_TYPE, {
+        ...prev, recordId: REPEATPREF_RECORD_ID, clientTs: now(), deleted: false,
+        ...Object.fromEntries(named.map((k) => [k, patch[k]])),
+      });
+    }
+    return getRepeatPref();
+  }
+
   // horizonInputs: the shared input of buildHorizon and buildRepeats. Med
   // inputs are blanked when med reminders are off — the caller uploads that
   // empty med portion via a replace-all pushSchedule, per the plan's
@@ -1195,6 +1229,6 @@ export function createRemindersDomain({ records, now }) {
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
     snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder,
-    getDeliveryPref, setDeliveryPref, floorDeliveryPref, buildHorizon, buildRepeats,
+    getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
   };
 }
