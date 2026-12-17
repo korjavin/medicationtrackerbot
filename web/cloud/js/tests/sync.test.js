@@ -1227,8 +1227,33 @@ describe('reconnect auto-drain (med-deq.2)', () => {
     const settled = [];
     teardown = startReconnectAutoDrain(ctx, { onSettled: (info) => { settled.push(info); } });
     await reauthenticate(ctx);
-    expect(settled).toEqual([{ resumed: false, tail: true }]);
+    expect(settled).toEqual([{ resumed: false, arrived: false, tail: true }]);
     expect(await hasCaughtUp()).toBe(true);
+  });
+
+  // bd med-inf4.11: a peer change the re-auth pull applies reports arrived,
+  // so cloud-boot reschedules the phone's notifications from it.
+  it('a reauthenticate drain that applies a peer change reports arrived', async () => {
+    const pref = { recordId: 'reminderrepeatpref', clientTs: 5000, deleted: false, med: 'off' };
+    const { nonce, ct } = await encryptRecord({
+      kData: ctx.kData, accountId, recordType: 'reminderrepeatpref', recordId: 'reminderrepeatpref', seq: 1,
+      plaintext: new TextEncoder().encode(JSON.stringify(pref)),
+    });
+    const op = { seq: 1, record_type_tag: 'reminderrepeatpref:reminderrepeatpref', nonce: toBase64(nonce), ct: toBase64(new Uint8Array(ct)) };
+    // The ops GET as the server answers it (internal/cloudserver sync ops page): one peer op, last page.
+    vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+      if (String(url).startsWith('/api/sync/ops') && (!init || init.method !== 'POST')) {
+        countOpsGet();
+        return new Response(JSON.stringify({ ops: opsGets === 1 ? [op] : [], next: false }), { status: 200 });
+      }
+      if (String(url) === '/api/sync/snapshot') return new Response('{}', { status: 200 });
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+    const settled = [];
+    teardown = startReconnectAutoDrain(ctx, { onSettled: (info) => { settled.push(info); } });
+    await reauthenticate(ctx);
+    expect(settled).toEqual([{ resumed: false, arrived: true, tail: true }]);
+    expect((await listRecords('reminderrepeatpref'))[0].med).toBe('off');
   });
 
   it('a visibility regain while online triggers the same drain', async () => {
