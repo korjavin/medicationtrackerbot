@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
-import { requestFreshDrain } from '../sync.js';
+import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
 import { recomputeAndPush, recomputeOnArrival, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
@@ -17,9 +17,18 @@ vi.mock('../push.js', () => ({ pushSchedule: vi.fn(async () => {}), sendTestPush
 // recordsPort: the account's sync port (sync.js recordsPort, IndexedDB-backed);
 // a ctx carrying testPort gets that in-memory port instead, so an account
 // press replay (which writes through recordsPort(ctx)) runs here.
+// localRecordsPort(origin): local mode's port (sync.js localRecordsPort, the
+// same IndexedDB store whatever the origin; only the origin decides whether a
+// write repaints); a test that sets localStore.port gets that in-memory store.
+const localStore = vi.hoisted(() => ({ port: null }));
 vi.mock('../sync.js', async (importOriginal) => {
   const real = await importOriginal();
-  return { ...real, requestFreshDrain: vi.fn(async () => true), recordsPort: (c) => (c && c.testPort) || real.recordsPort(c) };
+  return {
+    ...real,
+    requestFreshDrain: vi.fn(async () => true),
+    recordsPort: (c) => (c && c.testPort) || real.recordsPort(c),
+    localRecordsPort: vi.fn((origin) => localStore.port || real.localRecordsPort(origin)),
+  };
 });
 
 const NOW_UNIX = 1767225600; // 2026-01-01T00:00:00Z
@@ -835,6 +844,7 @@ describe('notification actions: rows and the replay before the schedule (med-inf
   afterEach(() => {
     vi.useRealTimers();
     delete globalThis.LocalNotifications;
+    localStore.port = null;
     vi.restoreAllMocks();
   });
   // shellFake plus the queue ops of the same shell impl
@@ -878,10 +888,19 @@ describe('notification actions: rows and the replay before the schedule (med-inf
     const vault = repeatVault();
     vault.settings = [{ ...vault.settings[0], timezone: 'UTC' }];
     const records = createInMemoryRecordsPort(vault);
+    localStore.port = records;
+    // The caller's port is the UI router's (apishim portFactory(ORIGIN_UI),
+    // forwarded by LOCAL_EFFECTS.scheduleReminderRecompute): same store, but a
+    // write through it never repaints. The replay must not use it (med-inf4.13).
+    const uiPort = { ...records, put: vi.fn(records.put) };
+    localRecordsPort.mockClear();
     const shell = withQueue(true, [{ id: 'p1', action: 'take', slotUnix: SLOT_0800, medIds: ['1', '2'], atUnix: SLOT_0800 + 5 * 60 }]);
     globalThis.LocalNotifications = shell;
-    await recomputeAndPush(ctx, { records, timeZone: 'UTC', relay: false });
+    await recomputeAndPush(ctx, { records: uiPort, timeZone: 'UTC', relay: false });
 
+    expect(uiPort.put.mock.calls.filter(([type]) => type === 'intake')).toEqual([]);
+    expect(localRecordsPort).toHaveBeenCalled();
+    expect(localRecordsPort.mock.calls.some(([origin]) => origin === ORIGIN_UI)).toBe(false);
     expect(shell.ackActions).toHaveBeenCalledWith(['p1']);
     const [items, openTags] = shell.schedule.mock.calls[0];
     expect(slotTagged(items)).toEqual([]);
