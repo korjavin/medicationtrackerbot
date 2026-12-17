@@ -562,9 +562,13 @@ export function cancelReminderRefire(stem, { fetchImpl } = {}) {
 // text (bd med-lmd6) is the client-composed body at the user's Telegram
 // verbosity (domain doseRefireText); omitted, the relay uses its generic
 // "Medication reminder", as does a relay that predates the field.
-export function rearmMedRefire(slotMs, medIds = [], { fetchImpl, keepFireAt = false, text } = {}) {
+// ensure (bd med-inf4.14, an undo of a taken dose, with keepFireAt): when the
+// take already ended the chain, the relay starts one ~1h out instead of
+// no-oping; a relay that predates it ignores the field and no-ops as before.
+export function rearmMedRefire(slotMs, medIds = [], { fetchImpl, keepFireAt = false, ensure = false, text } = {}) {
   const extra = { med_ids: (medIds || []).join(',') };
   if (keepFireAt) extra.keep_fire_at = true;
+  if (ensure) extra.ensure = true;
   if (text) extra.text = text;
   postRefire('rearm-refire', medStem(slotMs), extra, fetchImpl);
 }

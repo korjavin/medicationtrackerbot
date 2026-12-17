@@ -3244,6 +3244,43 @@ func TestRearmRefire(t *testing.T) {
 		t.Fatalf("stale rearm queued %d rows, want the original 1", len(due))
 	}
 
+	// med-inf4.14: an undo sends keep_fire_at + ensure. A pending chain is
+	// retargeted at its own fire time; no chain (the take cancelled it) gets one
+	// ~1h out with the request's text and ids; past the 6h cap, nothing.
+	body = fmt.Sprintf(`{"callback":%q,"med_ids":"2,9","keep_fire_at":true,"ensure":true,"text":"Time to take: Iron, Zinc"}`, fresh)
+	if rec := doReq(t, router, http.MethodPost, "http://"+host+"/api/telegram/rearm-refire", host, session, []byte(body)); rec.Code != http.StatusNoContent {
+		t.Fatalf("ensure rearm (pending) status = %d", rec.Code)
+	}
+	if due, err = store.DueScheduledPushes(t.Context(), now.Add(3*time.Hour)); err != nil || len(due) != 1 || !due[0].FireAt.Equal(firstFire) || due[0].TGMedIDs != "2,9" {
+		t.Fatalf("ensure with a pending chain = %+v, %v; want the row retargeted at %v", due, err, firstFire)
+	}
+	body = fmt.Sprintf(`{"callback":%q,"med_ids":"9","keep_fire_at":true,"ensure":true,"text":"Time to take: Zinc"}`, stale)
+	if rec := doReq(t, router, http.MethodPost, "http://"+host+"/api/telegram/rearm-refire", host, session, []byte(body)); rec.Code != http.StatusNoContent {
+		t.Fatalf("ensure rearm (stale) status = %d", rec.Code)
+	}
+	if due, err = store.DueScheduledPushes(t.Context(), now.Add(3*time.Hour)); err != nil || len(due) != 1 {
+		t.Fatalf("ensure past the cap queued rows: %+v, %v", due, err)
+	}
+	body = fmt.Sprintf(`{"callback":%q,"med_ids":"9","keep_fire_at":true,"ensure":true,"text":"Time to take: Zinc"}`, other)
+	if rec := doReq(t, router, http.MethodPost, "http://"+host+"/api/telegram/rearm-refire", host, session, []byte(body)); rec.Code != http.StatusNoContent {
+		t.Fatalf("ensure rearm (no chain) status = %d", rec.Code)
+	}
+	if due, err = store.DueScheduledPushes(t.Context(), now.Add(3*time.Hour)); err != nil || len(due) != 2 {
+		t.Fatalf("ensure with no chain = %+v, %v; want a second row", due, err)
+	}
+	var ensured *cloudstore.ScheduledPush
+	for i := range due {
+		if due[i].TGCallback == other {
+			ensured = &due[i]
+		}
+	}
+	if ensured == nil || ensured.TGMedIDs != "9" || ensured.TGText != "Time to take: Zinc" || ensured.Delivery != cloudstore.DeliveryTelegram {
+		t.Fatalf("ensured row = %+v, want %q carrying 9 and the client text", ensured, other)
+	}
+	if d := ensured.FireAt.Sub(now); d < 55*time.Minute || d > 65*time.Minute {
+		t.Errorf("ensured re-fire in %v, want ~1h", d)
+	}
+
 	for _, bad := range []string{`{"callback":"w:6:20260720"}`, `{"callback":"s:abc"}`, `{"callback":""}`, `{"callback":"s:1767225600","med_ids":"2,abc"}`, `not json`} {
 		if r := doReq(t, router, http.MethodPost, "http://"+host+"/api/telegram/rearm-refire", host, session, []byte(bad)); r.Code != http.StatusBadRequest {
 			t.Errorf("rearm %q = %d, want 400", bad, r.Code)

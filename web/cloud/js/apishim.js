@@ -161,7 +161,10 @@ function workoutReminderStem(session) {
 // reads the evidence once, not N times (breakage F3). Exported for the phone
 // notification's Take / Snooze replay (notification-actions.js, bd
 // med-inf4.5), which reconciles exactly as an in-app action does.
-export async function reconcileMedChains({ intake, reminders, cancelMedRefire, rearmMedRefire }, slotList) {
+// ensure (an undo, bd med-inf4.14): the take before it ended the chain, so
+// under a Telegram channel the relay restarts it when none is pending. Never
+// for webpush: the relay's re-fire row is a Telegram message.
+export async function reconcileMedChains({ intake, reminders, cancelMedRefire, rearmMedRefire }, slotList, { ensure = false } = {}) {
   const slots = [...new Set(slotList)].filter(Number.isFinite);
   if (!slots.length) return;
   const rows = await intake.occurrences({ fromMs: Math.min(...slots), toMs: Math.max(...slots) });
@@ -173,8 +176,9 @@ export async function reconcileMedChains({ intake, reminders, cancelMedRefire, r
     // is also the lock-screen choice, and a webpush-only user's names must
     // never reach the relay. No text → the relay's generic medRefireText.
     pref = pref || await reminders.getDeliveryPref().catch(() => ({ delivery: 'webpush', verbosity: 'generic' }));
-    const text = pref.delivery === 'telegram' || pref.delivery === 'both' ? doseRefireText(due.map((r) => r.name), pref.verbosity) : undefined;
-    rearmMedRefire(slotMs, due.map((r) => r.medId), { keepFireAt: true, text });
+    const telegram = pref.delivery === 'telegram' || pref.delivery === 'both';
+    const text = telegram ? doseRefireText(due.map((r) => r.name), pref.verbosity) : undefined;
+    rearmMedRefire(slotMs, due.map((r) => r.medId), { keepFireAt: true, text, ensure: ensure && telegram });
   }
 }
 
@@ -340,7 +344,7 @@ export function createApiRouter(ctx, {
   // domain module's signature (they all take timeZone as a captured string).
   // reconcileMedChains below, over this router's domains (reassigned by
   // buildDomains, so read at call time) and relay effects.
-  const reconcileChains = (slotList) => reconcileMedChains({ intake, reminders, cancelMedRefire, rearmMedRefire }, slotList);
+  const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, cancelMedRefire, rearmMedRefire }, slotList, opts);
   let timeZone = deviceTimeZone;
   let bp; let weight; let notes; let settings; let vitals; let reminders;
   let medications; let intake; let tzplan; let foodDb; let food; let aiClient; let exerciseTag; let equipment; let trackers;
@@ -1095,9 +1099,10 @@ export function createApiRouter(ctx, {
       scheduleReminderRecompute(ctx, { records, timeZone }, args.action === 'snooze' ? 0 : undefined);
       // A dose confirmed in the app never taps Telegram: reconcile the relay
       // chain for each acted slot (reconcileMedChains). An undo re-opens a
-      // dose, so it re-widens a chain an earlier take narrowed (bd med-lmd6).
+      // dose, so it re-widens a chain an earlier take narrowed (bd med-lmd6),
+      // or restarts one the take ended (ensure, bd med-inf4.14).
       if (['take', 'skip', 'snooze', 'undo'].includes(args.action)) {
-        await reconcileChains(res.doses.map((d) => Date.parse(d.scheduled_at)));
+        await reconcileChains(res.doses.map((d) => Date.parse(d.scheduled_at)), { ensure: args.action === 'undo' });
       }
       return res;
     };

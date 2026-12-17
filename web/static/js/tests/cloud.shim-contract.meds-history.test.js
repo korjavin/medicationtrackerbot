@@ -254,6 +254,36 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         }
     });
 
+    // bd med-inf4.14: a full take ended the chain, so the undo asks the relay
+    // to restart it (ensure) — only under a Telegram channel, since the relay's
+    // re-fire row is a Telegram message. Take/skip/snooze bodies never carry it
+    // (pinned exactly above and in the snooze tests).
+    it.each([['telegram', true], ['both', true], ['webpush', false]])(
+        'undo after a full take restarts the re-fire with ensure (%s)', async (delivery, ensure) => {
+            const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
+            env = fiveDoseEnv(new Date(slotMs).toISOString(), delivery, 'generic');
+            const { window } = env;
+            // Relay stub: POST /api/telegram/{cancel,rearm}-refire answer 204 with
+            // no body (internal/cloudserver/telegram.go CancelRefire / RearmRefire);
+            // the client fires and forgets, so only the request bodies matter.
+            const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204 });
+            globalThis.fetch = fetchMock;
+            const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+                .map(([, init]) => JSON.parse(init.body));
+            try {
+                await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [1, 2, 3, 4, 5].map((id) => `intake-${id}`) });
+                await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+                expect(refire('rearm-refire')).toEqual([]);
+                await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
+                await vi.waitFor(() => expect(refire('rearm-refire')).toEqual([{
+                    callback: `s:${slotMs / 1000}`, med_ids: '3', keep_fire_at: true,
+                    ...(ensure ? { ensure: true, text: TEXT.generic } : {})
+                }]));
+            } finally {
+                delete globalThis.fetch;
+            }
+        });
+
     it('confirm-schedule of an upcoming, not-yet-materialized slot records it TAKEN once (Meds "Take N", med-xso6.18)', async () => {
         env = loadCloudShimFrontendEnv({
             seedRecords: {

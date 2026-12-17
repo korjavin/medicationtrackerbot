@@ -1,0 +1,21 @@
+id: undo-take-restores-telegram-reminders
+title: Undo of a taken dose restores its Telegram reminders
+platforms: [web, android, ios]
+preconditions:
+  - Reminder delivery is Telegram, or Telegram and Web Push
+  - A medication slot that became due less than 6 hours ago
+steps:
+  - Mark every dose of the slot taken (in the app, from a Telegram Confirm, or from a notification Take)
+  - Press Undo on one of them
+  - Wait about an hour
+invariants:
+  - The undone dose is due again in the app
+  - Telegram sends a reminder for the undone dose about an hour after the Undo, and keeps repeating while it stays untaken
+  - If a repeat for the slot was still pending, the Undo keeps its time and names the undone dose
+  - With delivery Web Push only, the Undo never schedules a Telegram message
+  - An Undo on a slot more than 6 hours old schedules no Telegram reminder
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # the undo's relay call; the relay half is internal/cloudserver/telegram_test.go#TestRearmRefire
+  android: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # the page bundle and relay are shared; the shell takes no part
+  ios: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # the page bundle and relay are shared; the shell takes no part
+source: [med-inf4.14]
