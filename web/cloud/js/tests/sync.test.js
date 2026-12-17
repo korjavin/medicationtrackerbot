@@ -5325,4 +5325,76 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
     await vi.waitFor(() => expect(posts).toBe(2));
     await vi.waitFor(async () => expect(await getAll('pending')).toEqual([]));
   });
+
+  // bd med-hw4s — a write and another tab's whole-mirror replace.
+  describe('a write racing another tab\'s replace keeps its record (med-hw4s)', () => {
+    let pushed;
+    beforeEach(async () => {
+      const tx = other.transaction('sync_meta', 'readwrite');
+      tx.objectStore('sync_meta').put(0, 'localLastSeq');
+      tx.objectStore('sync_meta').put(0, 'lastSnapshotSeq');
+      await txDone(tx);
+      pushed = [];
+      vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+        const u = String(url);
+        if (u === '/api/sync/ops' && init?.method === 'POST') {
+          const ops = JSON.parse(init.body).ops;
+          pushed.push(...ops.map((op) => op.record_type_tag));
+          return new Response(JSON.stringify({ assigned: ops.map((_, i) => pushed.length - ops.length + i + 1) }), { status: 200 });
+        }
+        if (u.startsWith('/api/sync/ops')) return new Response(JSON.stringify({ ops: [], next: false }), { status: 200 });
+        return new Response('{}', { status: 200 });
+      }));
+    });
+
+    // Real IDBDatabase.transaction (fake-indexeddb implements the W3C
+    // IndexedDB API: readwrite transactions with overlapping scope run in
+    // creation order), only observed: the other tab's atomic write (record +
+    // pending row in one transaction, as the fixed writer does) is created
+    // right before this tab's clearing transaction, so it commits after the
+    // replace read the pending queue and before the clear.
+    it('a record + pending row committed between the replace\'s reads and its clear survives and is pushed', async () => {
+      const mine = { recordId: 'note-b', recordType: 'note', clientTs: Date.now(), deleted: false, text: 'tab B' };
+      let otherTab = null;
+      const realTx = IDBDatabase.prototype.transaction;
+      vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode) {
+        const scope = [].concat(names);
+        if (this !== other && mode === 'readwrite' && scope.includes('records') && scope.includes('pending') && !otherTab) {
+          const tx = realTx.call(other, ['records', 'pending'], 'readwrite');
+          tx.objectStore('records').put(mine);
+          tx.objectStore('pending').put({ recordId: 'note-b', recordType: 'note', token: 'tab-b' });
+          otherTab = txDone(tx);
+        }
+        return realTx.call(this, names, mode);
+      });
+      await replaceAllRecords([{ recordId: 'bp-old', recordType: 'bp', clientTs: 1, deleted: false, systolic: 120 }]);
+      await otherTab;
+      vi.mocked(IDBDatabase.prototype.transaction).mockRestore();
+
+      expect(otherTab).not.toBe(null);
+      expect((await getAll('records')).map((r) => r.recordId).sort()).toEqual(['bp-old', 'note-b']);
+      expect((await getAll('pending')).map((p) => p.recordId)).toEqual(['note-b']);
+      expect(await flushConfirmed(ctx)).toBe(true);
+      expect(pushed).toEqual(['note:note-b']);
+      expect(await getAll('pending')).toEqual([]);
+    });
+
+    // A crash between the record put and the pending put: the pending put
+    // aborts the transaction instead of landing, so a split writer has already
+    // committed its record and a single-transaction one commits neither.
+    it('aborting the write\'s transaction at its pending put stores neither row', async () => {
+      const realPut = IDBObjectStore.prototype.put;
+      vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (...args) {
+        if (this.name === 'pending') {
+          this.transaction.abort();
+          return undefined;
+        }
+        return realPut.apply(this, args);
+      });
+      await writeRecord(ctx, 'note', { recordId: 'note-crash', text: 'lost?' }, ORIGIN_UI, { flush: false }).catch(() => {});
+      vi.mocked(IDBObjectStore.prototype.put).mockRestore();
+      expect(await getAll('records')).toEqual([]);
+      expect(await getAll('pending')).toEqual([]);
+    });
+  });
 });
