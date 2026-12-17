@@ -14,6 +14,8 @@ import {
   mergeRecords,
 } from '../../../../web/domain/vault.js';
 import { createVitalsDomain } from '../../../../web/domain/vitals.js';
+import { createRemindersDomain } from '../../../../web/domain/reminders.js';
+import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
@@ -259,6 +261,41 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     }
   });
 
+  // med-inf4.2: the repeat pref rides settings.reminder_repeat; export ->
+  // import keeps it, and a file without it (every older backup) restores no
+  // record, so every kind reads 'default' — on replace too.
+  it('carries the reminder repeat pref; a file without it restores every kind to default', async () => {
+    const PREF = 'reminderrepeatpref';
+    const readPref = (records) => {
+      const seed = {};
+      for (const r of records) (seed[r.recordType] ||= []).push(r);
+      return createRemindersDomain({ records: createInMemoryRecordsPort(seed), now: () => NOW }).getRepeatPref();
+    };
+    const of = (records) => records.filter((r) => r.recordType === PREF);
+    expect(of(vaultToRecords(fixture, { now: NOW }))).toEqual([{
+      recordType: PREF, recordId: PREF, clientTs: NOW, deleted: false, med: 'default', workout: 'off', bp: 'default', weight: 'default',
+    }]);
+    expect(managedTypesForImport(fixture).has(PREF)).toBe(true);
+    expect(hasUserContent(of(vaultToRecords(fixture, { now: NOW })))).toBe(false);
+
+    const source = [{ recordType: PREF, recordId: PREF, clientTs: 9, deleted: false, med: 'off' }];
+    const file = recordsToVault(source, { now: NOW });
+    expect(file.data.settings.reminder_repeat).toEqual({ med: 'off' });
+    expect(await readPref(vaultToRecords(file, { now: NOW }))).toEqual({ med: 'off', workout: 'default', bp: 'default', weight: 'default' });
+    expect(recordsToVault([], { now: NOW }).data.settings).not.toHaveProperty('reminder_repeat');
+
+    const legacy = JSON.parse(JSON.stringify(fixture));
+    delete legacy.data.settings.reminder_repeat;
+    expect(of(vaultToRecords(legacy, { now: NOW }))).toEqual([]);
+    expect(managedTypesForImport(legacy).has(PREF)).toBe(true); // replace wipes the destination's record
+    expect(await readPref(vaultToRecords(legacy, { now: NOW }))).toEqual({ med: 'default', workout: 'default', bp: 'default', weight: 'default' });
+    for (const bad of [null, 'off', 5]) {
+      const v = JSON.parse(JSON.stringify(legacy));
+      v.data.settings.reminder_repeat = bad;
+      expect(of(vaultToRecords(v, { now: NOW }))).toEqual([]);
+    }
+  });
+
   // Forward compat (docs/vault-format.md "Newer exporter, older importer"):
   // the importer reads named sections only, so a key it does not know — what
   // `protection` is to an older client — imports cleanly and is dropped.
@@ -372,8 +409,9 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
         if ('snoozed_at' in i) i.snoozed_until = null;
         for (const k of ['rev', 'acted_at', 'via', 'tz', 'snoozed_at']) delete i[k];
       }
-      // And the reminder delivery pref (med-5vy0.4).
+      // And the reminder delivery pref (med-5vy0.4), and the repeat pref (med-inf4.2).
       delete d.settings.reminder_delivery;
+      delete d.settings.reminder_repeat;
       // And the travel-prompt dismissals: the frozen export predates the
       // fixture's (med-wi09.26).
       delete d.settings.dismissed_tz_suggestions;

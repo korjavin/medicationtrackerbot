@@ -250,7 +250,27 @@ function intakeReceiptLines({ confirmed, already, skipped, stale, notRecorded },
 // reaches for an ambient fetch. There is no cancel here any more: the relay
 // cancels the chain the instant the Confirm is tapped, and this only puts ONE
 // re-fire back when a named dose is somehow still due afterwards.
-export async function applyIntakeSlotAction(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }) {
+//
+// A Snooze lasts event.snooze_minutes when it is an integer 1-720 (a phone
+// notification's "Snooze 30 min", bd med-inf4.5), else the default; Telegram
+// sends none. Resolves { taken: [{ occId, medId, name }] }: the doses THIS call
+// confirmed (the phone's receipt and its Undo), empty when it wrote none. A
+// throw after some confirms carries them as e.taken: those writes stand, and a
+// retry, finding them settled, never lists them again.
+export async function applyIntakeSlotAction(event, opts) {
+  const taken = [];
+  try {
+    await applySlot(event, opts, taken);
+    return { taken };
+  } catch (e) {
+    if (taken.length && e && typeof e === 'object') e.taken = taken;
+    throw e;
+  }
+}
+
+async function applySlot(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }, taken) {
+  const snoozeMinutes = Number.isInteger(event.snooze_minutes) && event.snooze_minutes >= 1 && event.snooze_minutes <= 720
+    ? event.snooze_minutes : DEFAULT_SNOOZE_MINUTES;
   const slotUnix = event.slot_unix;
   const slotMs = slotUnix * 1000;
   const atMs = event.at_unix * 1000;
@@ -337,11 +357,12 @@ export async function applyIntakeSlotAction(event, { intake, records, now = Date
         // seen+1, only when the tap is newer than the dose's last explicit
         // action (else stale_callback → out of date below).
         await intake.confirm(dose.recordId, atMs);
+        taken.push({ occId: String(dose.recordId), medId: String(medId), name: nameOf.get(String(medId)) || null });
       } else {
         // Snooze from the TAP, not from the drain. If that window already
         // elapsed while the app was closed, snoozing is meaningless — the
         // re-reminders it would have suppressed have already fired.
-        const minutes = (atMs + DEFAULT_SNOOZE_MINUTES * 60_000 - now()) / 60_000;
+        const minutes = (atMs + snoozeMinutes * 60_000 - now()) / 60_000;
         if (minutes <= 0) continue;
         await intake.snooze(dose.recordId, minutes);
       }
@@ -954,7 +975,12 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
   });
 }
 
-export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride } = {}) {
+// reconcileChains (a phone notification's Take / Snooze, bd med-inf4.5): called
+// as reconcileChains({ intake, reminders }, [slotMs]) after the slot action,
+// in place of the Telegram tap's own relay chain calls (pass no-op
+// rearmRefire / cancelRefire with it) — apishim's reconcileMedChains, the
+// in-app action's. A Telegram tap passes none.
+export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, reconcileChains = null, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride } = {}) {
   // A Telegram-drained /bp must repaint an open BP screen (med-d5t.10), so this
   // is explicitly external even though that is already the default. deferFlush:
   // an applied event's writes only queue to 'pending'; drainInbox pushes them
@@ -1103,6 +1129,17 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     // verbosity only affects the cosmetic receipt text — never gate the confirm
     // data-write on this read: a rejected pref read falls back to generic.
     const { verbosity, delivery } = await reminders.getDeliveryPref().catch(() => ({ verbosity: 'generic', delivery: 'webpush' }));
-    await applyIntakeSlotAction(event, { intake: await intakeDomain(), records, now, verbosity, delivery, editReply, rearmRefire, cancelRefire, onOutOfDate });
+    const intake = await intakeDomain();
+    const result = await applyIntakeSlotAction(event, { intake, records, now, verbosity, delivery, editReply, rearmRefire, cancelRefire, onOutOfDate });
+    if (reconcileChains) {
+      try {
+        await reconcileChains({ intake, reminders }, [event.slot_unix * 1000]);
+      } catch (e) {
+        // The writes stand; the retry only reconciles again (applyIntakeSlotAction's e.taken).
+        if (result.taken.length && e && typeof e === 'object') e.taken = result.taken;
+        throw e;
+      }
+    }
+    return result;
   };
 }

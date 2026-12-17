@@ -60,6 +60,8 @@ object LocalOrigin {
         "notifications.permission", "notifications.requestPermission", "notifications.schedule", "notifications.test",
         // The denied note's "Open Android Settings" (web #1218, bd med-ckm5.16).
         "notifications.openSettings",
+        // The native action queue (bd med-inf4.4): its listing is the page's gate for reminder repeats.
+        "notifications.actions", "notifications.ackActions",
         // The camera-denied "Allow camera in Settings" (bd med-r1j2.19): this app's system Settings page.
         "app.openSettings",
         // The pending-invite slot (bd med-ta2n.12.1, Invite.kt) and F1's Paste (Android only).

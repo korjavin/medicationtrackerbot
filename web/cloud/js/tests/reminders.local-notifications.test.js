@@ -789,6 +789,95 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(slotTagged(items)).toEqual([]);
     expect(openTags).not.toContain(`s:${SLOT_0800}`);
   });
+
+  // med-inf4.2: the stored pref reaches computeReminderRepeats through the
+  // recompute the POST schedules. Med off drops the slot's repeat rows but
+  // keeps its open tag (the dose is still due); the other kinds still repeat.
+  it('POST /api/reminders/repeat { med: off } drops the med repeat rows on the next schedule', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+    expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
+
+    const router = createApiRouter(ctx, { records, timeZone: 'UTC' });
+    await router('/api/reminders/repeat', 'POST', { med: 'off' });
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
+    const [items, openTags] = shell.schedule.mock.calls[1];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(items.filter((i) => i.tag === 'w:adhoc:adhoc-7').length).toBeGreaterThan(1);
+  });
+});
+
+// bd med-inf4.5 — Take / Snooze on dose rows, and the queued presses replayed
+// at the top of every recompute.
+describe('notification actions: rows and the replay before the schedule (med-inf4.5)', () => {
+  const ctx = { accountId: 'acct-actions' };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(REPEAT_NOW);
+    pushSchedule.mockReset();
+    pushSchedule.mockResolvedValue(undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete globalThis.LocalNotifications;
+    vi.restoreAllMocks();
+  });
+  // shellFake plus the queue ops of the same shell impl
+  // (web/static/js/native/local-notifications.js:77-78): actions() is the
+  // open vault's queue, ackActions(ids) removes those.
+  const withQueue = (actions, queue = []) => {
+    let q = [...queue];
+    return {
+      ...shellFake(actions),
+      actions: vi.fn(async () => q),
+      ackActions: vi.fn(async (ids) => { q = q.filter((a) => !ids.includes(a.id)); }),
+    };
+  };
+
+  it('gate off: actions() is never called and no row carries actions', async () => {
+    const shell = withQueue(false, [{ id: 'p1', action: 'take', slotUnix: SLOT_0800, medIds: ['1'], atUnix: SLOT_0800 }]);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records: fakeRecords(repeatVault()), timeZone: 'UTC' });
+    expect(shell.actions).not.toHaveBeenCalled();
+    expect(shell.schedule.mock.calls[0][0].some((i) => 'actions' in i || 'medIds' in i)).toBe(false);
+  });
+
+  it('gate on: every dose row (first and repeat) carries slotUnix, string medIds and Take / Snooze; no other kind does', async () => {
+    const shell = withQueue(true);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records: fakeRecords(repeatVault()), timeZone: 'UTC' });
+    const items = shell.schedule.mock.calls[0][0];
+    const doses = items.filter((i) => i.tag && i.tag.startsWith('s:'));
+    expect(doses.length).toBeGreaterThan(1);
+    for (const i of doses) {
+      expect(i.actions).toEqual(['take', 'snooze']);
+      expect(i.slotUnix).toBe(Number(i.tag.slice(2)));
+      expect(i.medIds.every((m) => typeof m === 'string')).toBe(true);
+    }
+    expect(slotTagged(items)[0].medIds).toEqual(['1', '2']);
+    expect(items.filter((i) => !(i.tag && i.tag.startsWith('s:'))).some((i) => 'actions' in i)).toBe(false);
+    expect(shell.actions).toHaveBeenCalledTimes(1);
+  });
+
+  it('a Take queued on the phone is replayed first: the schedule after it has no repeats or open tag for the slot', async () => {
+    const vault = repeatVault();
+    vault.settings = [{ ...vault.settings[0], timezone: 'UTC' }];
+    const records = createInMemoryRecordsPort(vault);
+    const shell = withQueue(true, [{ id: 'p1', action: 'take', slotUnix: SLOT_0800, medIds: ['1', '2'], atUnix: SLOT_0800 + 5 * 60 }]);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC', relay: false });
+
+    expect(shell.ackActions).toHaveBeenCalledWith(['p1']);
+    const [items, openTags] = shell.schedule.mock.calls[0];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).not.toContain(`s:${SLOT_0800}`);
+    const taken = (await records.list('intake')).filter((i) => i.scheduled_at === new Date(SLOT_0800 * 1000).toISOString());
+    expect(taken.map((i) => [i.status, Date.parse(i.taken_at)])).toEqual([['TAKEN', (SLOT_0800 + 300) * 1000], ['TAKEN', (SLOT_0800 + 300) * 1000]]);
+  });
 });
 
 describe('localNotificationItems', () => {
