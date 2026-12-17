@@ -724,6 +724,34 @@
                 window.handleDeepLinks();
                 await until(() => firstVisible('.wg-toast, .wg-timeline__stale, #med-confirm-modal'), STEP_MS, 'reminder landing');
             }
+        } else if (step.notificationTake) {
+            // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest due
+            // slot's notification, replayed by the app's real drain over a stub
+            // shell queue (no QA shell queues presses yet), pressed at the slot
+            // time. No relay calls, and relay: false also skips the account's
+            // pull gate (no fresh pull in a seeded QA vault). The receipt toast
+            // stays up for the shot. The stub mirrors the shell impl's
+            // actions() / ackActions(ids) (web/static/js/native/local-notifications.js
+            // :77-78, bridge contract v1, epic med-inf4): the open vault's queue
+            // of { id, action, slotUnix, medIds, atUnix }; an ack removes those ids.
+            const rows = await window.apiCall(`/api/doses?status=due,snoozed&to=${new Date().toISOString()}`);
+            const due = Array.isArray(rows) ? rows : [];
+            const plannedAt = due.map((r) => r.plannedAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+            if (!plannedAt) throw new Error('notificationTake: no due dose in the seed');
+            const slotUnix = Math.floor(Date.parse(plannedAt) / 1000);
+            const medIds = due.filter((r) => r.plannedAt === plannedAt).map((r) => String(r.medId));
+            const sm = window.SyncManager;
+            const show = sm.showToast.bind(sm);
+            sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
+            let queue = [{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix: slotUnix }];
+            const stub = {
+                actions: async () => queue,
+                ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
+            };
+            const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
+            const local = document.documentElement.classList.contains('wg-local-vault');
+            const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
+            await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
         } else if (step.inviteRequest) {
             // The W5 "Request an invite" sheet (bd med-ta2n.14). Its button
             // needs the shell's base.post op, which no QA pass has: open it
@@ -771,6 +799,25 @@
             const ln = window.LocalNotifications;
             if (!ln) throw new Error('shellSignedIn: no LocalNotifications');
             ln.__native = Object.assign(Object.create(ln.__native || {}), { platform: 'ios' });
+        } else if (step.repeatShell) {
+            // Kit RP1 (bd med-inf4.3): "Repeat until done" shows only on a shell
+            // that lists notifications.actions, which no QA pass has. For this
+            // load, a stub mirroring native/local-notifications.js's shell impl:
+            // supportsActions() is foundation.has's Promise, permission granted,
+            // schedule answers 0 like run.mjs's nativeStub. Settings opens after it.
+            window.LocalNotifications = Object.assign(Object.create(window.LocalNotifications), {
+                isSupported: () => true,
+                supportsActions: async () => true,
+                permission: async () => 'granted',
+                requestPermission: async () => 'granted',
+                schedule: async () => 0,
+                test: async () => true,
+                // The action queue (notifications.actions): empty, nothing pressed.
+                actions: async () => [],
+                ackActions: async () => true,
+                onAction: () => {},
+                copy: { os: 'Android', device: 'phone', settingsPath: 'Android Settings → Apps → Med Tracker → Notifications' },
+            });
         } else if (step.localFeedback) {
             // Settings → Send feedback in local mode (bd med-ta2n.20) mounts
             // only where the shell has App Attest and base.post, which no QA

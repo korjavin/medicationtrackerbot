@@ -511,9 +511,10 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   later version adds stays importable). Export carries each kind's stored string
   verbatim and omits the key when no record is stored (nothing ever writes a default
   record). Import writes the kinds whose value is a string, at import time; a
-  non-object block is ignored. The type is always managed: a file without the key
-  (every backup before med-inf4.2) leaves no record on replace, so every kind reads
-  `"default"` again. Older importers read named `settings` fields only and drop the key.
+  non-object block is ignored. A file without the key, or with a non-object one
+  (every backup before med-inf4.2), leaves the destination's record alone on replace,
+  like `reminder_delivery` (med-inf4.12). Older importers read named `settings`
+  fields only and drop the key.
 - **integrations** — the user's own provider keys, stored **unmasked**:
   `openai: {api_key, url, model, vision_api_key, vision_url, vision_model}`,
   `food: {api_key, url, domain}`, `elevenlabs: {api_key, agent_id}`. This makes the

@@ -262,9 +262,9 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
   });
 
   // med-inf4.2: the repeat pref rides settings.reminder_repeat; export ->
-  // import keeps it, and a file without it (every older backup) restores no
-  // record, so every kind reads 'default' — on replace too.
-  it('carries the reminder repeat pref; a file without it restores every kind to default', async () => {
+  // import keeps it. med-inf4.12: a file without it (every older backup)
+  // writes no record and leaves the device's pref alone on replace.
+  it('carries the reminder repeat pref; a file without it keeps the device pref on replace', async () => {
     const PREF = 'reminderrepeatpref';
     const readPref = (records) => {
       const seed = {};
@@ -287,13 +287,27 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     const legacy = JSON.parse(JSON.stringify(fixture));
     delete legacy.data.settings.reminder_repeat;
     expect(of(vaultToRecords(legacy, { now: NOW }))).toEqual([]);
-    expect(managedTypesForImport(legacy).has(PREF)).toBe(true); // replace wipes the destination's record
-    expect(await readPref(vaultToRecords(legacy, { now: NOW }))).toEqual({ med: 'default', workout: 'default', bp: 'default', weight: 'default' });
+    expect(managedTypesForImport(legacy).has(PREF)).toBe(false);
     for (const bad of [null, 'off', 5]) {
       const v = JSON.parse(JSON.stringify(legacy));
       v.data.settings.reminder_repeat = bad;
       expect(of(vaultToRecords(v, { now: NOW }))).toEqual([]);
+      expect(managedTypesForImport(v).has(PREF)).toBe(false);
     }
+
+    // Replace import as cloud-boot.js / local-policy.js importAll do it: the
+    // store's unmanaged records survive, the file's records land.
+    const allOff = { med: 'off', workout: 'off', bp: 'off', weight: 'off' };
+    const store = [{ recordType: PREF, recordId: PREF, clientTs: 5, deleted: false, ...allOff }];
+    const replace = (vault) => {
+      const managed = managedTypesForImport(vault);
+      return [...store.filter((r) => !managed.has(r.recordType)), ...vaultToRecords(vault, { now: NOW })];
+    };
+    expect(of(replace(legacy))).toEqual(store);
+    expect(await readPref(replace(legacy))).toEqual(allOff);
+    const withBlock = JSON.parse(JSON.stringify(legacy));
+    withBlock.data.settings.reminder_repeat = { med: 'default', workout: 'default', bp: 'default', weight: 'default' };
+    expect(await readPref(replace(withBlock))).toEqual({ med: 'default', workout: 'default', bp: 'default', weight: 'default' });
   });
 
   // Forward compat (docs/vault-format.md "Newer exporter, older importer"):

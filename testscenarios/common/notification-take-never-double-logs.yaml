@@ -1,0 +1,19 @@
+id: notification-take-never-double-logs
+title: A notification Take never logs a dose twice or overrides a later in-app choice
+platforms: [android, ios]
+preconditions:
+  - The app shell supports notification actions (Android with med-inf4.4 + med-inf4.6, iOS with med-inf4.7 + med-inf4.8)
+  - A medication slot is due now and not yet taken
+steps:
+  - Press Take on the notification with the app closed
+  - Before opening the app here, take (or skip) the same dose on another device or in this app's Telegram chat
+  - Open and unlock the app on the phone, then close and open it again
+invariants:
+  - The dose is taken exactly once; stock drops by one, not two
+  - A dose skipped in the app after the press stays skipped
+  - Opening the app again writes nothing more and shows no second receipt
+  - A press with the phone clock ahead never records a taken time in the future
+covered_by:
+  android: manual  # partial: web/cloud/js/tests/inbox-apply.test.js covers a re-drained press (no change, one receipt), a dose skipped after the press, a press stamped ahead (clamped) and malformed presses; cross-device merge order is the intake merge (docs/cloud-mode.md, Sync protocol rule 4)
+  ios: manual  # partial: same page-side tests as android
+source: [med-inf4.5]
