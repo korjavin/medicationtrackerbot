@@ -17,7 +17,7 @@ import {
 import { createSettingsDomain } from '../../domain/settings.js';
 import { createGamificationDomain } from '../../domain/gamification.js';
 import { withDerivedStock } from '../../domain/stock.js';
-import { recordsPort, requestFreshDrain, LEDGER_GENERATION } from './sync.js';
+import { recordsPort, localRecordsPort, requestFreshDrain, LEDGER_GENERATION } from './sync.js';
 import { pushSchedule, sendTestPush } from './push.js';
 import { KIND_SECTION, reminderDeeplink } from './reminder-deeplink.js';
 
@@ -283,9 +283,9 @@ export async function recomputeAndPush(ctx, opts = {}) {
 // lists notifications.actions; any other never has actions() called. Never
 // throws: a failed drain leaves the presses queued and the schedule goes on.
 // Resolves to the number of dose writes the presses made (0 when none ran).
-// Local mode replays into its own records; an account into its sync port
-// (never the caller's, which may be the UI router's: that write is not the
-// user's tap here, and the tab must repaint).
+// Local mode replays into an external-origin local port; an account into its
+// sync port (never the caller's, which may be the UI router's: that write is
+// not the user's tap here, and the tab must repaint — med-inf4.13).
 async function drainQueuedActions(ctx, opts) {
   try {
     const local = globalThis.LocalNotifications;
@@ -298,7 +298,7 @@ async function drainQueuedActions(ctx, opts) {
       actions: () => withTimeout(Promise.resolve(local.actions()), LOCAL_SCHEDULE_TIMEOUT_MS),
       ackActions: (ids) => withTimeout(Promise.resolve(local.ackActions(ids)), LOCAL_SCHEDULE_TIMEOUT_MS),
     };
-    return (await drainNotificationActions(ctx, { local: bounded, relay, records: relay ? undefined : opts.records })) || 0;
+    return (await drainNotificationActions(ctx, { local: bounded, relay, records: relay ? undefined : localRecordsPort() })) || 0;
   } catch (e) {
     console.error('[reminders] notification action drain failed', e);
     return 0;

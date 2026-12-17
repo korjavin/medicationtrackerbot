@@ -367,10 +367,11 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
       } else {
         // Snooze from the TAP, not from the drain. If that window already
         // elapsed while the app was closed, snoozing is meaningless — the
-        // re-reminders it would have suppressed have already fired.
+        // re-reminders it would have suppressed have already fired. atMs
+        // stamps snoozed_at at the tap, so a newer snooze stands (med-inf4.13).
         const minutes = (atMs + snoozeMinutes * 60_000 - now()) / 60_000;
         if (minutes <= 0) continue;
-        await intake.snooze(dose.recordId, minutes);
+        await intake.snooze(dose.recordId, minutes, atMs);
       }
       applied += 1;
       count.wrote += 1;

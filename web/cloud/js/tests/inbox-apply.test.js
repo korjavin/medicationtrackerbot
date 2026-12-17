@@ -385,7 +385,62 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
             // snoozed_until lands ~10min after the TAP (domain adds the remaining
             // minutes to its own now), never 10min after the drain.
             expect(Date.parse(i.snoozed_until)).toBe((TAP_UNIX + 600) * 1000);
+            // med-inf4.13: the snooze branch is stamped at the tap too; clientTs is the write's.
+            expect(Date.parse(i.snoozed_at)).toBe(TAP_UNIX * 1000);
+            expect(i.clientTs).toBe(now());
         }
+    });
+
+    // med-inf4.13: tapped Snooze at T, snoozed in the app on another device at
+    // T+15 for an hour, replayed at T+20 — the newer in-app snooze stands.
+    it('a replayed snooze never replaces a newer snooze', async () => {
+        const s = seed();
+        const newer = { snoozed_at: new Date((TAP_UNIX + 15 * 60) * 1000).toISOString(), snoozed_until: new Date((TAP_UNIX + 75 * 60) * 1000).toISOString() };
+        s.intake = s.intake.map((i) => (i.scheduled_at === SLOT_ISO ? { ...i, ...newer } : i));
+        const records = fakeRecords(s);
+        const now = () => (TAP_UNIX + 20 * 60) * 1000;
+        await applyIntakeSlotAction(snoozeEvent, { intake: domainFor(records, now), records, now });
+
+        const atSlot = (await records.list('intake')).filter((i) => i.scheduled_at === SLOT_ISO);
+        expect(atSlot).toHaveLength(2);
+        for (const i of atSlot) expect(i).toMatchObject(newer);
+    });
+
+    describe('domain snooze(id, minutes, atMs) (med-inf4.13)', () => {
+        const id = `intake-med-a-${SLOT_UNIX}`;
+        const nowMs = (TAP_UNIX + 20 * 60) * 1000;
+        const rowOf = async (records) => (await records.list('intake')).find((i) => i.recordId === id);
+
+        it('a row snoozed after the press: writes nothing, returns the standing snooze', async () => {
+            const s = seed();
+            const until = new Date((TAP_UNIX + 75 * 60) * 1000).toISOString();
+            s.intake[0] = { ...s.intake[0], snoozed_at: new Date((TAP_UNIX + 15 * 60) * 1000).toISOString(), snoozed_until: until, clientTs: 5 };
+            const records = fakeRecords(s);
+            const put = vi.spyOn(records, 'put');
+            const res = await domainFor(records, () => nowMs).snooze(id, 10, TAP_UNIX * 1000);
+            expect(put).not.toHaveBeenCalled();
+            expect(res).toEqual({ status: 'snoozed', snoozed_until: until });
+            expect((await rowOf(records)).clientTs).toBe(5);
+        });
+
+        it('no earlier snooze: snoozed_at is the press, clamped to now', async () => {
+            const records = fakeRecords(seed());
+            await domainFor(records, () => nowMs).snooze(id, 10, TAP_UNIX * 1000);
+            expect(Date.parse((await rowOf(records)).snoozed_at)).toBe(TAP_UNIX * 1000);
+            const ahead = fakeRecords(seed());
+            await domainFor(ahead, () => nowMs).snooze(id, 10, nowMs + 60_000); // a press clock ahead
+            expect(Date.parse((await rowOf(ahead)).snoozed_at)).toBe(nowMs);
+        });
+
+        it('an in-app snooze (no atMs) stamps now and is never skipped, as before', async () => {
+            const s = seed();
+            s.intake[0] = { ...s.intake[0], snoozed_at: new Date(nowMs + 60_000).toISOString(), snoozed_until: new Date(nowMs + 120_000).toISOString() };
+            const records = fakeRecords(s);
+            await domainFor(records, () => nowMs).snooze(id, 10);
+            const row = await rowOf(records);
+            expect(Date.parse(row.snoozed_at)).toBe(nowMs);
+            expect(Date.parse(row.snoozed_until)).toBe(nowMs + 10 * 60_000);
+        });
     });
 
     it('ignores a snooze whose window already elapsed while the app was closed', async () => {

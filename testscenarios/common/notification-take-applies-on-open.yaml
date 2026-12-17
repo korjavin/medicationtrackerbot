@@ -14,7 +14,9 @@ invariants:
   - Undo puts both doses back to due and returns the stock
   - A Snooze 30 min pressed instead shows no toast and snoozes the doses to the press time + 30 min (nothing if that has passed)
   - Telegram stops re-sending that slot once the app has opened (nothing left due)
+  - In "Only on this device" mode, Today and the timeline repaint the replayed doses as taken without a reload, also when the replay ran after an in-app write; a second tap on them in the app is not refused
+  - A Snooze pressed on the notification (or in Telegram) never replaces a newer snooze made in the app after the press
 covered_by:
-  android: manual  # partial: web/cloud/js/tests/inbox-apply.test.js drives queued presses through drainNotificationActions (taken_at, stock, receipt copy, Undo target, snooze window, relay reconcile); reminders.local-notifications.test.js replays a queued Take before the schedule; the shell's queue and buttons need a device check
+  android: manual  # partial: web/cloud/js/tests/inbox-apply.test.js drives queued presses through drainNotificationActions (taken_at, stock, receipt copy, Undo target, snooze window, relay reconcile, a newer snooze stands); reminders.local-notifications.test.js replays a queued Take before the schedule, through an external-origin local port in local mode; the shell's queue and buttons need a device check
   ios: manual  # partial: same page-side tests as android; the iOS shell half is med-inf4.7 / med-inf4.8
-source: [med-inf4.5]
+source: [med-inf4.5, med-inf4.13]

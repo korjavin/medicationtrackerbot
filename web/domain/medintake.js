@@ -1004,14 +1004,22 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // duration matches the server's 10-minute default.
   // A snooze is its own merge branch (snoozed_at), never an action: no rev
   // bump, no status change.
-  async function snooze(intakeId, durationMinutes) {
+  // atMs (a replayed tap, bd med-inf4.13): snoozed_at is the press instant
+  // (clamped to now), not the replay's; a row already snoozed at or after it
+  // carries a newer snooze, which stands — nothing is written, as the merge
+  // would keep it anyway. clientTs stays now().
+  async function snooze(intakeId, durationMinutes, atMs) {
     const intake = await getIntake(intakeId);
     if (!intake) throw notFound('intake not found');
     if (!OPEN_STATUSES.has(intake.status)) throw notPending();
     const minutes = durationMinutes > 0 ? durationMinutes : DEFAULT_SNOOZE_MINUTES;
     const nowMs = now();
+    const atSnoozeMs = Number.isFinite(atMs) ? Math.min(atMs, nowMs) : nowMs;
+    if (Number.isFinite(atMs) && intake.snoozed_at && Date.parse(intake.snoozed_at) >= atSnoozeMs) {
+      return { status: 'snoozed', snoozed_until: intake.snoozed_until ?? null };
+    }
     const snoozedUntil = new Date(nowMs + minutes * 60 * 1000).toISOString();
-    await putIntake(snoozed(intake, snoozedUntil, nowMs), intake);
+    await putIntake(snoozed(intake, snoozedUntil, nowMs, atSnoozeMs), intake);
     return { status: 'snoozed', snoozed_until: snoozedUntil };
   }
 
@@ -1020,9 +1028,9 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // first one here: stamped rev 0 (a snooze is not an action — a reminder
   // callback may still confirm it), the channel and the zone, like acted()
   // but without the rev bump.
-  function snoozed(intake, untilIso, nowMs) {
+  function snoozed(intake, untilIso, nowMs, atSnoozeMs = nowMs) {
     const stamp = typeof intake.rev === 'number' ? {} : { rev: intakeRev(intake), via, tz: timeZone };
-    return { ...intake, ...stamp, clientTs: nowMs, snoozed_until: untilIso, snoozed_at: new Date(nowMs).toISOString() };
+    return { ...intake, ...stamp, clientTs: nowMs, snoozed_until: untilIso, snoozed_at: new Date(atSnoozeMs).toISOString() };
   }
 
   // Ported from LogMedicationAt/CreateManualIntake: a manual past intake has
