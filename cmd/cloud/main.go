@@ -384,6 +384,7 @@ func main() {
 	var tgSender cloudserver.TelegramSender
 	if tgAPI != nil {
 		tgSender = tgAPI
+		pushAPI.SetTelegram(tgAPI)
 	}
 	relay := cloudserver.NewRelay(store, webPushSender, tgSender, cfg.dryQueueWarnHours)
 	relay.SetEventBroker(inboxBroker)
