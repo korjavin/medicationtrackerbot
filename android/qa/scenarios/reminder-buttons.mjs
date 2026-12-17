@@ -28,7 +28,7 @@ export const retry = false;
 const expect = (cond, what) => { if (!cond) throw new Error(what); };
 
 /** A raw bridge round trip from `page` (as invite-link.mjs): works on any page of the open vault. */
-const rawCall = (page, op, args) => page.evaluate(([o, a]) => new Promise((resolve) => {
+const rawCall = (page, op, args) => Promise.race([new Promise((resolve) => setTimeout(() => resolve({ ok: false, error: 'runner timeout' }), 20_000)), page.evaluate(([o, a]) => new Promise((resolve) => {
   const b = window.wgNative;
   if (!b) return resolve({ ok: false, error: 'no bridge' });
   const id = `qa-${Math.random()}`;
@@ -42,7 +42,7 @@ const rawCall = (page, op, args) => page.evaluate(([o, a]) => new Promise((resol
   b.addEventListener('message', on);
   b.postMessage(JSON.stringify({ op: o, args: a || {}, id }));
   setTimeout(() => resolve({ ok: false, error: 'timeout' }), 10_000);
-}), [op, args]).catch((e) => ({ ok: false, error: `page gone: ${String(e?.message).split('\n')[0]}` }));
+}), [op, args]).catch((e) => ({ ok: false, error: `page gone: ${String(e?.message).split('\n')[0]}` }))]);
 
 export default async function reminderButtons(ctx) {
   const { shell, pkg, sleep, device } = ctx;
@@ -208,13 +208,16 @@ export default async function reminderButtons(ctx) {
       r.keyguard = (await shell('dumpsys window policy').catch(() => '')).split('\n')
         .filter((l) => /keyguard|showing|occluded/i.test(l)).map((l) => l.trim()).slice(0, 12);
       expect(r.keyguard.some((l) => /showing=true|mShowing=true|KeyguardShowing=true/i.test(l)), `keyguard not showing: ${JSON.stringify(r.keyguard)}`);
-      r.beforeUnlock = { posted: await posted(TAG), queue: (await call('notifications.actions')).result };
+      // The stored queue itself, not the page: run 50115182044 hung 26 min on a page call while locked.
+      r.beforeUnlock = { posted: await posted(TAG), takeOnDisk: (await shell(`run-as ${pkg} cat ${DE_PREFS}`).catch(() => '')).includes('&quot;take&quot;') };
       expect(r.beforeUnlock.posted, 'Take ran without the unlock: the notification is gone');
-      expect(!r.beforeUnlock.queue.some((a) => a.action === 'take'), 'Take queued without the unlock');
+      expect(!r.beforeUnlock.takeOnDisk, 'Take queued without the unlock');
       await shell(`input text ${PIN}`);
       await shell('input keyevent KEYCODE_ENTER');
       for (const end = Date.now() + 20_000; await posted(TAG); await sleep(1000)) expect(Date.now() < end, 'the taken notification stayed');
-      r.afterTake = (await call('notifications.actions')).result;
+      const listed = await call('notifications.actions');
+      expect(listed.ok, `notifications.actions after the unlock: ${JSON.stringify(listed)}`);
+      r.afterTake = listed.result;
       const take = r.afterTake.filter((a) => a.action === 'take');
       expect(take.length === 1 && take[0].slotUnix === at && JSON.stringify(take[0].medIds) === '["qa-m1"]', `take entry ${JSON.stringify(r.afterTake)}`);
       r.alarmsAfterTake = await alarms();
