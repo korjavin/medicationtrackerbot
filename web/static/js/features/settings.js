@@ -406,24 +406,31 @@ async function paintReminderRepeat() {
 }
 
 // Optimistic write (rule 9): a failed POST rolls the cache and the switch back.
+// The switch is disabled until the write settles, so two flips never race.
 async function saveReminderRepeat(input) {
     const on = input.checked;
+    input.disabled = true;
     const body = Object.fromEntries(REPEAT_KINDS.map((k) => [k, on ? 'default' : 'off']));
     const ds = window.DataStore;
-    const handle = typeof ds?.applyOptimistic === 'function'
-        ? await ds.applyOptimistic('reminder_repeat', () => body, ['reminder_repeat'])
-        : null;
+    let handle = null;
     let saved = null;
     try {
+        if (typeof ds?.applyOptimistic === 'function') {
+            handle = await ds.applyOptimistic('reminder_repeat', () => body, ['reminder_repeat']);
+        }
         saved = await apiCall('/api/reminders/repeat', 'POST', body);
     } catch (e) {
         console.error('Failed to save reminder repeat:', e);
     }
-    if (saved) {
-        await handle?.commit(saved);
-    } else {
-        await handle?.rollback();
-        input.checked = !on;
+    try {
+        if (saved) {
+            await handle?.commit(saved);
+        } else {
+            await handle?.rollback();
+            input.checked = !on;
+        }
+    } finally {
+        input.disabled = false;
     }
 }
 

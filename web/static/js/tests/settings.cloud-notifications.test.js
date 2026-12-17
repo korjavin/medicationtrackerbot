@@ -886,6 +886,30 @@ describe('Reminders & notifications page (kit S8, med-ckm5.8)', () => {
             } finally { cleanup(); }
         });
 
+        it('stays disabled while a write is in flight, so a second flip cannot race it', async () => {
+            allowConsoleNoise();
+            const { window, row, input, posts, cleanup } = boot();
+            try {
+                await window.loadSettings();
+                await vi.waitFor(() => expect(row().hidden).toBe(false));
+                const answer = window.apiCall;
+                let release;
+                const held = new Promise((r) => { release = r; });
+                window.apiCall = vi.fn(async (url, method, body) => {
+                    if (method === 'POST') await held; // a slow POST
+                    return answer(url, method, body);
+                });
+                input().click();
+                expect(input().disabled).toBe(true);
+                input().click(); // ignored: a disabled checkbox fires no change
+                expect(input().checked).toBe(false);
+                release();
+                await vi.waitFor(() => expect(input().disabled).toBe(false));
+                expect(posts).toEqual([ALL('off')]);
+                expect(input().checked).toBe(false);
+            } finally { cleanup(); }
+        });
+
         it('local mode shows it whatever the stored delivery pref says', async () => {
             allowConsoleNoise();
             const { window, row, cleanup } = boot({ local: true, delivery: 'telegram' });
