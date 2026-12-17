@@ -167,6 +167,42 @@ describe('cloud shim contract — reminders', () => {
         });
     });
 
+    // med-inf4.2 — the per-kind repeat pref: absent reads 'default', a POST
+    // patches only the kinds it names, anything but 'off' | 'default' is a 400.
+    describe('reminder repeat pref', () => {
+        const REPEAT = '/api/reminders/repeat';
+        const ALL_DEFAULT = { med: 'default', workout: 'default', bp: 'default', weight: 'default' };
+        const stored = () => env.records.list('reminderrepeatpref');
+
+        it('GET with no record reads every kind as default and writes nothing', async () => {
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual(ALL_DEFAULT);
+            expect(await stored()).toEqual([]);
+        });
+
+        it('POST patches the named kind; a second POST keeps it; a bad value is a 400 that writes nothing', async () => {
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'POST', { med: 'off' })).toEqual({ ...ALL_DEFAULT, med: 'off' });
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual({ ...ALL_DEFAULT, med: 'off' });
+            await env.window.offlineAwareApiCall(REPEAT, 'POST', { bp: 'off' });
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual({ ...ALL_DEFAULT, med: 'off', bp: 'off' });
+            const [before] = await stored();
+            expect(before.clientTs).toBeGreaterThan(1);
+
+            for (const bad of [{ med: 'more' }, { med: 'loud' }, { weight: 'default', med: true }]) {
+                await expect(env.window.offlineAwareApiCall(REPEAT, 'POST', bad)).rejects.toMatchObject({ status: 400 });
+            }
+            expect(await stored()).toEqual([before]);
+            // The switch (med-inf4.3) sends all four kinds in one POST.
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'POST', ALL_DEFAULT)).toEqual(ALL_DEFAULT);
+        });
+
+        it('an unknown stored value reads as default; a POST carries it and any unknown field forward', async () => {
+            setupEnv({ reminderrepeatpref: [{ recordId: 'reminderrepeatpref', clientTs: 5, deleted: false, med: 'more', workout: 'off', later: 1 }] });
+            expect(await env.window.offlineAwareApiCall(REPEAT, 'GET')).toEqual({ ...ALL_DEFAULT, workout: 'off' });
+            await env.window.offlineAwareApiCall(REPEAT, 'POST', { workout: 'default' });
+            expect((await stored())[0]).toMatchObject({ med: 'more', workout: 'default', later: 1 });
+        });
+    });
+
     it('records port shows the singleton', async () => {
         const { window } = env;
         await window.offlineAwareApiCall('/api/bp/reminder/toggle', 'POST', { enabled: true });

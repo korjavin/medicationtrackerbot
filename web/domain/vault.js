@@ -36,7 +36,7 @@
 //     vault carries `weight.goals[]` oldest-first; only the newest is current.
 //   - singletons: bpgoal, weight-unit, settings, features, activelocation,
 //     taborder, foodtargets, integrations, medreminderpref, bpreminderpref,
-//     weightreminderpref, reminderdeliverypref, gamification, apitokens,
+//     weightreminderpref, reminderdeliverypref, reminderrepeatpref, gamification, apitokens,
 //     tzplan-current.
 //   - the active/pending tz plan stays at `tzplan-current` (what tzplan.js and
 //     medintake.js look up by exact recordId); every older plan lands on a
@@ -80,7 +80,9 @@ import {
   FIRSTRUN_RECORD_TYPE, FIRSTRUN_RECORD_ID, normalizeDismissedTzList, storedBodySettings,
 } from './settings.js';
 import { sortByEffective } from './medschedule.js';
-import { DELIVERYPREF_RECORD_TYPE, DELIVERY_CHANNELS, VERBOSITIES } from './reminders.js';
+import {
+  DELIVERYPREF_RECORD_TYPE, DELIVERY_CHANNELS, VERBOSITIES, REPEATPREF_RECORD_TYPE, REPEAT_KINDS,
+} from './reminders.js';
 
 export const VAULT_FORMAT = 'medtracker-vault';
 export const VAULT_VERSION = 1;
@@ -104,7 +106,7 @@ export const VAULT_MANAGED_TYPES = new Set([
   'bpreminderpref', 'weightreminderpref', 'gamification', 'apitokens',
   'gamificationmilestone', 'gamificationweek',
   'gamificationjournal', 'gamificationexperiment', 'gamificationtargets', 'gamificationmode',
-  'protection', DELIVERYPREF_RECORD_TYPE,
+  'protection', DELIVERYPREF_RECORD_TYPE, REPEATPREF_RECORD_TYPE,
 ]);
 
 // Settings / preference / catalog types: present on a vault that holds no user
@@ -116,6 +118,7 @@ const NON_CONTENT_TYPES = new Set([
   // something the user logged: they never count as content.
   'tzplan', 'tzhistory', 'tztransition', 'medsched', 'activelocation',
   'gamificationtargets', 'gamificationmode', 'protection', DELIVERYPREF_RECORD_TYPE,
+  REPEATPREF_RECORD_TYPE,
 ]);
 export const USER_CONTENT_TYPES = new Set([...VAULT_MANAGED_TYPES].filter((t) => !NON_CONTENT_TYPES.has(t)));
 
@@ -307,6 +310,11 @@ function deliveryPrefFromVault(settings) {
   const p = settings && settings.reminder_delivery;
   if (!p || !DELIVERY_CHANNELS.includes(p.delivery) || !VERBOSITIES.includes(p.verbosity)) return null;
   return { delivery: p.delivery === 'telegram' ? 'both' : p.delivery, verbosity: p.verbosity };
+}
+
+// The repeat pref's kinds whose value is a string; anything else is dropped.
+function repeatPrefBody(src) {
+  return Object.fromEntries(REPEAT_KINDS.filter((k) => typeof src[k] === 'string').map((k) => [k, src[k]]));
 }
 
 // A protection block with a backup stamp or a dismissal; anything else
@@ -564,6 +572,11 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
       verbosity: deliveryRec.verbosity,
     };
   }
+  // Repeat pref (med-inf4.2): the four kinds' stored strings, verbatim (a
+  // value a newer client stored rides along; readers map it to 'default').
+  // Absent when there is no record, so older exports stay byte-identical.
+  const repeatRec = singleton(REPEATPREF_RECORD_TYPE, REPEATPREF_RECORD_TYPE);
+  if (repeatRec) settings.reminder_repeat = repeatPrefBody(repeatRec);
   // include_secrets=0: omit the block entirely (absent, not `null`/`{}` — only
   // absent means "leave the destination's provider keys alone" on import).
   if (!includeSecrets) delete settings.integrations;
@@ -982,6 +995,11 @@ export function vaultToRecords(vault, { now } = {}) {
   // At now(), so it beats any Detailed floor (clientTs 0) on any device.
   const deliveryPref = deliveryPrefFromVault(settings);
   if (deliveryPref) push(DELIVERYPREF_RECORD_TYPE, DELIVERYPREF_RECORD_TYPE, deliveryPref);
+  // A file without it (any backup before med-inf4.2) restores no record: every
+  // kind reads 'default'.
+  if (settings.reminder_repeat && typeof settings.reminder_repeat === 'object') {
+    push(REPEATPREF_RECORD_TYPE, REPEATPREF_RECORD_TYPE, repeatPrefBody(settings.reminder_repeat));
+  }
 
   // --- gamification / api_tokens (passthrough singletons; absent api_tokens
   // leaves the destination's tokens alone — see managedTypesForImport) ---

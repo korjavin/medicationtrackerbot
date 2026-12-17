@@ -725,6 +725,12 @@
       "reminder_delivery": {
         "delivery": "webpush",
         "verbosity": "generic"
+      },
+      "reminder_repeat": {
+        "med": "default",
+        "workout": "off",
+        "bp": "default",
+        "weight": "default"
       }
     },
     "gamification": {

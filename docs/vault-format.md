@@ -457,7 +457,8 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   "med_reminder_pref": { "enabled": bool } | null,
   "bp_reminder": { reminder_state } | null,
   "weight_reminder": { reminder_state } | null,
-  "reminder_delivery": { "delivery": "webpush"|"telegram"|"both", "verbosity": "generic"|"detailed" }  // absent when none stored
+  "reminder_delivery": { "delivery": "webpush"|"telegram"|"both", "verbosity": "generic"|"detailed" },  // absent when none stored
+  "reminder_repeat": { "med": "off"|"default", "workout": ..., "bp": ..., "weight": ... }  // absent when none stored
 }
 ```
 
@@ -503,6 +504,16 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   Detailed floor (clientTs 0) gives way to the file's block. A file without a valid block (every backup before med-5vy0.4) leaves
   the destination's record alone on replace, like `protection`. Older importers
   read named `settings` fields only and drop the key.
+- **reminder_repeat** — the `reminderrepeatpref` singleton (bd med-inf4.2,
+  `web/domain/reminders.js` `getRepeatPref`): whether the phone repeats an unanswered
+  reminder, per kind. Each of `med`, `workout`, `bp`, `weight` is `"off"` or
+  `"default"`; a missing kind, or any other string, reads as `"default"` (so a value a
+  later version adds stays importable). Export carries each kind's stored string
+  verbatim and omits the key when no record is stored (nothing ever writes a default
+  record). Import writes the kinds whose value is a string, at import time; a
+  non-object block is ignored. The type is always managed: a file without the key
+  (every backup before med-inf4.2) leaves no record on replace, so every kind reads
+  `"default"` again. Older importers read named `settings` fields only and drop the key.
 - **integrations** — the user's own provider keys, stored **unmasked**:
   `openai: {api_key, url, model, vision_api_key, vision_url, vision_model}`,
   `food: {api_key, url, domain}`, `elevenlabs: {api_key, agent_id}`. This makes the
@@ -795,4 +806,4 @@ one refill, two zone transitions — one
 flexible-only + one applied plan with steps) so
 an exporter that drops all but the newest row fails the pin rather than passing it. The
 reminder blocks cover both shapes: `bp_reminder` has a non-null `snoozed_until`,
-`weight_reminder` has nulls.
+`weight_reminder` has nulls. `reminder_repeat` carries all four kinds with one `"off"`.

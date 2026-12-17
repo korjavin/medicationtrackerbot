@@ -789,6 +789,26 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(slotTagged(items)).toEqual([]);
     expect(openTags).not.toContain(`s:${SLOT_0800}`);
   });
+
+  // med-inf4.2: the stored pref reaches computeReminderRepeats through the
+  // recompute the POST schedules. Med off drops the slot's repeat rows but
+  // keeps its open tag (the dose is still due); the other kinds still repeat.
+  it('POST /api/reminders/repeat { med: off } drops the med repeat rows on the next schedule', async () => {
+    const records = createInMemoryRecordsPort(repeatVault());
+    const shell = shellFake(true);
+    globalThis.LocalNotifications = shell;
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+    expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
+
+    const router = createApiRouter(ctx, { records, timeZone: 'UTC' });
+    await router('/api/reminders/repeat', 'POST', { med: 'off' });
+    await vi.advanceTimersByTimeAsync(100);
+    await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
+    const [items, openTags] = shell.schedule.mock.calls[1];
+    expect(slotTagged(items)).toEqual([]);
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(items.filter((i) => i.tag === 'w:adhoc:adhoc-7').length).toBeGreaterThan(1);
+  });
 });
 
 describe('localNotificationItems', () => {

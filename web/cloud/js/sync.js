@@ -856,6 +856,10 @@ const RECORD_TAGS = {
   // derived `trackers` feature on, so it evicts the settings bundle too.
   tracker: ['trackers', 'settings', 'feature_settings'],
   trackerlog: ['trackers'],
+  // med-inf4.2: a repeat switch flipped on another device evicts the cached
+  // Settings read. The device schedule follows at its next recompute (app
+  // open, return to front, any write), as for every other reminder pref.
+  reminderrepeatpref: ['settings'],
   // ponytail: unmapped types (nk, firstrun, tzplan, *reminderpref, voiceprovisioning)
   // back no tag-cached screen, so they emit nothing. Add a row when one does.
 };

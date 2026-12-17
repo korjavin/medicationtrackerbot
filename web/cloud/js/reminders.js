@@ -129,9 +129,11 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
 
   const digest = await computeDigestEntry(records, timeZone, now(), features);
   if (digest) entries.push(digest);
-  // ponytail: no reminderrepeatpref read yet — every kind at 'default' until
-  // med-inf4.2 stores the pref and passes it here.
-  return { entries, repeats: () => remindersDomain.buildRepeats(input) };
+  // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
+  return {
+    entries,
+    repeats: async () => remindersDomain.buildRepeats(input, await remindersDomain.getRepeatPref()),
+  };
 }
 
 // Read inside each failure-isolated helper below, never in the shared
