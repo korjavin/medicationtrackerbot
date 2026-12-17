@@ -30,9 +30,12 @@ export default async function reminderButtons(ctx) {
   await shell(`appops set ${pkg} SCHEDULE_EXACT_ALARM allow`);
   const deviceNow = async () => Number(await shell('date +%s'));
   const has = async (text) => (await shell('dumpsys notification --noredact')).includes(text);
-  /** Active tags of our package (`cmd notification list`: user|pkg|id|tag|uid), never an archive. */
+  /**
+   * Active tags of our package (`cmd notification list`: user|pkg|id|tag|uid), never an archive;
+   * without the system's own auto-group summary (tag ranker_group), which is not the app's.
+   */
   const active = async () => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|'))
-    .filter((k) => k[1] === pkg).map((k) => k[3]);
+    .filter((k) => k[1] === pkg && k[3] !== 'ranker_group').map((k) => k[3]);
   const posted = async (tag) => (await active()).includes(tag);
   /** The button titles of the records posted under `tag` (dumpsys: actions={ [0] "Take" -> … }). */
   const buttons = async (tag) => (await shell('dumpsys notification --noredact')).split('NotificationRecord(')
