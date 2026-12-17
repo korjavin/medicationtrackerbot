@@ -165,6 +165,19 @@ class NotificationsTest {
         assertEquals(0, Notifications.actions(c, "a.test").length())
     }
 
+    @Test
+    fun actionsAnswersOnlyEntriesWithAnIdAndPrunesTheRest() {
+        val c = RuntimeEnvironment.getApplication()
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val good = """{"id":"ok-1","action":"take","slotUnix":1,"medIds":["m"],"atUnix":2}"""
+        prefs.edit().putString("actions@a.test", """[$good,{"action":"take"},"x",{"id":"bad id"},{"id":7}]""").commit()
+        assertEquals("[$good]", Notifications.actions(c, "a.test").toString())
+        assertEquals("[$good]", prefs.getString("actions@a.test", null))
+        prefs.edit().putString("actions@a.test", "not json").commit()
+        assertEquals(0, Notifications.actions(c, "a.test").length())
+        assertEquals("[]", prefs.getString("actions@a.test", null))
+    }
+
     // Take / Snooze 30 min (bd med-inf4.6).
     private fun med(at: Long, tag: String = "s:100", meds: List<String> = listOf("a", "b"), body: String = "b") =
         JSONObject().put("fireAtUnix", at).put("body", body).put("tag", tag).put("slotUnix", 100L)

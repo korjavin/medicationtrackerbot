@@ -265,6 +265,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         const val SNOOZE = 1800L
         /** What notifications.actions answers per press (bridge contract v1). */
         private val FIELDS = listOf("id", "action", "slotUnix", "medIds", "atUnix")
+        /** A queued press's id (bridge contract v1): shell-minted, 1-64 of [A-Za-z0-9_-] (a UUID here). */
+        private val ID = Regex("[A-Za-z0-9_-]{1,64}")
         private const val EXTRA_HOST = "host"
         private const val EXTRA_ACTION = "action"
         private const val EXTRA_ROW = "row"
@@ -387,9 +389,21 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private fun queued(s: SharedPreferences, host: String): List<JSONObject> =
             objects(runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull())
 
-        /** notifications.actions: the open vault's queued button presses, oldest first, contract fields only. */
-        fun actions(c: Context, host: String): JSONArray =
-            JSONArray(queued(store(c), host).map { a -> JSONObject().apply { FIELDS.forEach { put(it, a.opt(it)) } } })
+        /**
+         * notifications.actions: the open vault's queued button presses, oldest first, contract fields only.
+         * Only objects with a shell-minted id (1-64 of [A-Za-z0-9_-]): ackActions removes by id, so any
+         * other stored entry (or an unparsable queue) would stay forever — it is removed here, logged by count only.
+         */
+        fun actions(c: Context, host: String): JSONArray {
+            val s = store(c)
+            val raw = runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull()
+            val good = objects(raw).filter { (it.opt("id") as? String)?.let(ID::matches) == true }
+            if (raw == null || good.size != raw.length()) {
+                s.edit().putString(QUEUE + host, JSONArray(good).toString()).commit()
+                Log.w("Notifications", "dropped ${(raw?.length() ?: 1) - good.size} malformed queued action(s)")
+            }
+            return JSONArray(good.map { a -> JSONObject().apply { FIELDS.forEach { put(it, a.opt(it)) } } })
+        }
 
         /** notifications.ackActions: the page replayed these ids; drop them, and with them their edits. */
         fun ack(c: Context, host: String, ids: JSONArray?) {
