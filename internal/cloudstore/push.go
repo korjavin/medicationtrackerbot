@@ -523,15 +523,18 @@ func (r *Repo) EnsureRelayRefire(ctx context.Context, accountID, tgCallback, tgT
 	return inserted, err
 }
 
-// CancelClientPushes drops accountID's unsent client rows for tgCallback at any
-// fire time — the app saying nothing in that slot is due, so a due row the
-// schedule replace kept must not send (med-dmd9). Separate from
-// CancelRelayRefire on purpose: a Telegram tap on one message must not delete
-// another dose's just-due snooze-end row in the same slot.
-func (r *Repo) CancelClientPushes(ctx context.Context, accountID, tgCallback string) error {
+// CancelClientPushes drops accountID's unsent client rows for tgCallback that
+// fire at or before upTo — the app saying nothing in that slot is due, so a due
+// row the schedule replace kept must not send (med-dmd9). The caller passes the
+// later of now and the stem's slot instant: the slot's own row goes even while
+// still future (a take just before the slot), but a later snooze-end row, which
+// a PUT racing ahead of this cancel may have just uploaded, survives. Separate
+// from CancelRelayRefire on purpose: a Telegram tap on one message must not
+// delete another dose's just-due snooze-end row in the same slot.
+func (r *Repo) CancelClientPushes(ctx context.Context, accountID, tgCallback string, upTo time.Time) error {
 	_, err := r.db.ExecContext(ctx,
-		`DELETE FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
-		accountID, PushOriginClient, tgCallback)
+		`DELETE FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
+		accountID, PushOriginClient, tgCallback, storedb.TimeToUnix(upTo))
 	return err
 }
 

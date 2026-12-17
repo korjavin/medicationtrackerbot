@@ -128,6 +128,23 @@ func TestKeepDueRow_CancelRefireDropsIt(t *testing.T) {
 	if err != nil || len(due) != 0 {
 		t.Fatalf("rows left = %+v, %v; want none", due, err)
 	}
+
+	// The slot's only dose snoozed in the app: the PUT carrying the snooze-end
+	// row lands before the cancel. The cancel drops the kept slot row, never
+	// the later snooze-end row (Argus 81186).
+	k = newKeepDueFixture(t)
+	k.seed(t, k.entry(k.slot, "Time to take: A", "1"))
+	snoozeEnd := time.Now().UTC().Add(10 * time.Minute).Truncate(time.Second)
+	k.put(t, k.entry(snoozeEnd, "Time to take: A", "1"))
+	k.post(t, "/api/telegram/cancel-refire", fmt.Sprintf(`{"callback":%q}`, k.stem))
+	k.relay.Tick(t.Context())
+	if s := k.sends(); len(s) != 0 {
+		t.Fatalf("sends = %v, want none before the snooze ends", s)
+	}
+	due, err = k.store.DueScheduledPushes(t.Context(), time.Now().Add(time.Hour))
+	if err != nil || len(due) != 1 || !due[0].FireAt.Equal(snoozeEnd) {
+		t.Fatalf("rows left = %+v, %v; want only the snooze-end row", due, err)
+	}
 }
 
 func TestKeepDueRow_PartialTakeNarrowsIt(t *testing.T) {

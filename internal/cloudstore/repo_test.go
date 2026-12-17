@@ -839,12 +839,16 @@ func TestCancelAndRetargetClientPushes(t *testing.T) {
 		t.Errorf("relay row = %+v, want untouched by the client retarget", p)
 	}
 
-	if err := r.CancelClientPushes(ctx, acc.ID, "s:100"); err != nil {
+	// Up to now: the due row goes, the later snooze-end row stays.
+	if err := r.CancelClientPushes(ctx, acc.ID, "s:100", now); err != nil {
 		t.Fatalf("CancelClientPushes: %v", err)
 	}
 	got = rows()
-	if len(got) != 2 {
-		t.Fatalf("after cancel = %v, want the s:200 client row and the relay row", got)
+	if len(got) != 3 {
+		t.Fatalf("after cancel = %v, want the snooze-end row, the s:200 client row and the relay row", got)
+	}
+	if _, ok := got[key(PushOriginClient, "s:100", now.Add(time.Hour))]; !ok {
+		t.Errorf("cancel dropped the later snooze-end row: %v", got)
 	}
 	if _, ok := got[key(PushOriginClient, "s:200", now.Add(-time.Second))]; !ok {
 		t.Errorf("cancel touched another stem: %v", got)

@@ -1508,8 +1508,18 @@ func (t *TelegramAPI) CancelRefire(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// med-dmd9: the schedule replace keeps a due client row of this stem until
-	// the relay sends it; nothing in the slot is due, so it must not send.
-	if err := t.store.CancelClientPushes(r.Context(), sess.AccountID, req.Callback); err != nil {
+	// the relay sends it; nothing in the slot is due, so it must not send. Up to
+	// the slot instant too (a take just before the slot, the PUT landing after
+	// it), never past it: a snooze-end row a racing PUT just uploaded stays.
+	upTo := time.Now().UTC()
+	for _, prefix := range []string{tgclient.CallbackSlotPrefix, tgclient.CallbackBPPrefix, tgclient.CallbackWeightPrefix} {
+		if rest, ok := strings.CutPrefix(req.Callback, prefix); ok {
+			if slotUnix, err := strconv.ParseInt(rest, 10, 64); err == nil && time.Unix(slotUnix, 0).After(upTo) {
+				upTo = time.Unix(slotUnix, 0).UTC()
+			}
+		}
+	}
+	if err := t.store.CancelClientPushes(r.Context(), sess.AccountID, req.Callback, upTo); err != nil {
 		slog.Error("telegram cancel refire: client rows", "error", err, "account", sess.AccountID)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
