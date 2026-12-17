@@ -116,9 +116,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             guard owner == vault else { break }
             guard let at = (item["fireAtUnix"] as? NSNumber)?.doubleValue, at > now,
                   let body = item["body"] as? String else { continue }
-            // A tagged row's identifier is unique per row (tag + instant), never
-            // the tag alone: a reused one would replace the tag's earlier pending row.
-            try await add(id: row.tag.map { "wg-\($0)-\(Int(at))" } ?? "wg-\(i)", after: at - now,
+            try await add(id: ReminderTag.identifier(row.tag, at: at, index: i), after: at - now,
                           title: item["title"] as? String, body: body,
                           url: item["url"] as? String ?? ReminderPath.legacy(item["section"]), row: row, vault: owner)
             count += 1

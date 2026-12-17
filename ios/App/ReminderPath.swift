@@ -51,8 +51,9 @@ enum ReminderTag {
         return s
     }
 
-    /// A row's checked optional fields. A field that fails its check is nil
-    /// and the row stays a plain one; the rejected value is never logged.
+    /// A row's checked optional fields, as Android's Notifications.row: they
+    /// ride only on a valid tag (a bad tag keeps the row plain); a bad
+    /// slotUnix / medIds / actions is dropped alone. Rejected values are never logged.
     struct Row: Equatable {
         var tag: String?
         var slotUnix: Int?
@@ -61,14 +62,26 @@ enum ReminderTag {
     }
 
     static func row(_ item: [String: Any]) -> Row {
-        let slot = (item["slotUnix"] as? NSNumber).flatMap { Int(exactly: $0.doubleValue) }
+        guard let tag = Self.tag(item["tag"]) else { return Row() }
         let ids = item["medIds"] as? [String]
-        let actions = item["actions"] as? [String]
+        var actions: [String] = []
+        for case let a as String in item["actions"] as? [Any] ?? [] where ["take", "snooze"].contains(a) && !actions.contains(a) {
+            actions.append(a)
+        }
         return Row(
-            tag: tag(item["tag"]),
-            slotUnix: slot.flatMap { $0 > 0 ? $0 : nil },
-            medIds: ids.flatMap { (1...64).contains($0.count) && $0.allSatisfy({ (1...128).contains($0.count) }) ? $0 : nil },
-            actions: actions.flatMap { !$0.isEmpty && Set($0).count == $0.count && Set($0).isSubset(of: ["take", "snooze"]) ? $0 : nil })
+            tag: tag,
+            slotUnix: (item["slotUnix"] as? NSNumber).flatMap { Int(exactly: $0.doubleValue) },
+            medIds: ids.flatMap { $0.allSatisfy({ (1...64).contains($0.utf16.count) }) ? $0 : nil },
+            actions: actions.isEmpty ? nil : actions)
+    }
+
+    /// A row's request identifier (before the "-<vault>" suffix). Untagged:
+    /// "wg-<index>", as before. Tagged: unique per row (tag + instant + index),
+    /// never the tag alone — a reused one would replace the tag's earlier
+    /// pending row; the instant keeps it apart from a delivered row of an
+    /// earlier schedule, which it would otherwise replace once it fires.
+    static func identifier(_ tag: String?, at: Double, index: Int) -> String {
+        tag.map { "wg-\($0)-\(at)-\(index)" } ?? "wg-\(index)"
     }
 
     /// The schedule's top-level openTags; nil when absent (a page from before

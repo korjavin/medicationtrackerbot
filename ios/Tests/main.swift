@@ -356,10 +356,19 @@ for bad in [nil, "", String(repeating: "a", count: 65), "s 1", "s/1", "s:é", "s
 let fullRow = ReminderTag.row(["tag": "s:100", "slotUnix": 100, "medIds": ["m1", "m2"], "actions": ["take", "snooze"]])
 precondition(fullRow == ReminderTag.Row(tag: "s:100", slotUnix: 100, medIds: ["m1", "m2"], actions: ["take", "snooze"]))
 precondition(ReminderTag.row(["fireAtUnix": 1, "body": "x"]) == ReminderTag.Row(), "an old page's row stays plain")
-let badRow = ReminderTag.row(["tag": "s 1", "slotUnix": 1.5, "medIds": [String](), "actions": ["take", "take"]])
-precondition(badRow == ReminderTag.Row(), "each invalid field dropped")
-precondition(ReminderTag.row(["slotUnix": -1, "medIds": [7], "actions": ["delete"]]) == ReminderTag.Row())
-precondition(ReminderTag.row(["tag": "s:1", "medIds": "m1"]) == ReminderTag.Row(tag: "s:1"), "one bad field leaves the rest")
+precondition(ReminderTag.row(["tag": "s 1", "slotUnix": 100, "medIds": ["m1"], "actions": ["take"]]) == ReminderTag.Row(),
+             "the fields ride only on a valid tag")
+let badRow = ReminderTag.row(["tag": "s:1", "slotUnix": 1.5, "medIds": ["m1", String(repeating: "m", count: 65)], "actions": ["delete", 3] as [Any]])
+precondition(badRow == ReminderTag.Row(tag: "s:1"), "each invalid field dropped alone")
+precondition(ReminderTag.row(["tag": "s:1", "slotUnix": 1e300, "medIds": [7]]) == ReminderTag.Row(tag: "s:1"), "no trap past Int")
+precondition(ReminderTag.row(["tag": "s:1", "actions": ["snooze", "take", "snooze", "delete"]]).actions == ["snooze", "take"],
+             "actions filtered to take/snooze, as Android")
+precondition(ReminderTag.row(["tag": "s:1", "medIds": [String]()]).medIds == [], "as Android: an empty list is kept")
+// Request identifiers: unique per row, also for one tag and one second.
+let ids = [ReminderTag.identifier("s:1", at: 100, index: 0), ReminderTag.identifier("s:1", at: 100, index: 1),
+           ReminderTag.identifier("s:1", at: 100.5, index: 2), ReminderTag.identifier(nil, at: 100, index: 3),
+           ReminderTag.identifier("s:1", at: 1e300, index: 4)]
+precondition(Set(ids).count == ids.count && ids[3] == "wg-3", "\(ids)")
 precondition(ReminderTag.openTags(nil) == nil && ReminderTag.openTags("s:1") == nil, "no openTags: no cleanup")
 precondition(ReminderTag.openTags([String]()) == [] && ReminderTag.openTags(["s:1", "bad tag", 3, "s:1"] as [Any]) == ["s:1"])
 func delivered(_ id: String, _ tag: String, _ at: Double) -> ReminderTag.Delivered {
