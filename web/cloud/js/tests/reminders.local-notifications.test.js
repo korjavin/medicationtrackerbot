@@ -14,7 +14,13 @@ vi.mock('../push.js', () => ({ pushSchedule: vi.fn(async () => {}), sendTestPush
 // The rebuild's drain (sync.js requestFreshDrain: one drain through the single
 // slot, onSettled fired in its finally, resolves true when it reached the
 // tail) is network; the 409 test below scripts what each drain brought.
-vi.mock('../sync.js', async (importOriginal) => ({ ...(await importOriginal()), requestFreshDrain: vi.fn(async () => true) }));
+// recordsPort: the account's sync port (sync.js recordsPort, IndexedDB-backed);
+// a ctx carrying testPort gets that in-memory port instead, so an account
+// press replay (which writes through recordsPort(ctx)) runs here.
+vi.mock('../sync.js', async (importOriginal) => {
+  const real = await importOriginal();
+  return { ...real, requestFreshDrain: vi.fn(async () => true), recordsPort: (c) => (c && c.testPort) || real.recordsPort(c) };
+});
 
 const NOW_UNIX = 1767225600; // 2026-01-01T00:00:00Z
 const NOW_MS = NOW_UNIX * 1000;
@@ -975,6 +981,58 @@ describe('a pull that brought records reschedules the device (med-inf4.11)', () 
     await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(2));
     expect(pushSchedule).not.toHaveBeenCalled();
     expect(requestFreshDrain).not.toHaveBeenCalled();
+  });
+
+  // A queued phone press the arrival's run replays: a write is this device's
+  // own and goes to the relay (through the deferred rebuild when writes are
+  // still pending); a replay that wrote nothing stays device-only.
+  describe('with a queued notification press', () => {
+    const vault = () => {
+      const v = repeatVault();
+      v.settings = [{ ...v.settings[0], timezone: 'UTC' }];
+      return v;
+    };
+    // shellFake plus the queue ops of web/static/js/native/local-notifications.js:77-78.
+    const withQueue = (queue) => {
+      let q = [...queue];
+      return { ...shellFake(true), actions: vi.fn(async () => q), ackActions: vi.fn(async (ids) => { q = q.filter((a) => !ids.includes(a.id)); }) };
+    };
+    const take = { id: 'p1', action: 'take', slotUnix: SLOT_0800, medIds: ['1', '2'], atUnix: SLOT_0800 + 5 * 60 };
+    beforeEach(() => {
+      // The relay's 204 to reminders.js postRefire (cancel-refire after the take).
+      vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, status: 204 })));
+    });
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it('a take replayed with writes still pending PUTs through the rebuild, not device-only', async () => {
+      const records = createInMemoryRecordsPort(vault());
+      // sync.js recordsPort.horizonBasis: the pulled cursor and the unflushed write count.
+      records.horizonBasis = async () => ({ seq: 5, pending: 1 });
+      const pctx = { accountId: 'acct-arrival-press', testPort: records };
+      const shell = withQueue([take]);
+      globalThis.LocalNotifications = shell;
+      recomputeOnArrival(pctx, { arrived: true, tail: true }, opts(records));
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+      expect(shell.ackActions).toHaveBeenCalledWith(['p1']);
+      expect(requestFreshDrain).toHaveBeenCalledTimes(2); // the press's pull gate, then the rebuild's drain
+    });
+
+    it('a replay that wrote nothing (the doses were already taken) sends no PUT', async () => {
+      const v = vault();
+      const at = new Date((SLOT_0800 + 5 * 60) * 1000).toISOString();
+      const iso = new Date(SLOT_0800 * 1000).toISOString();
+      v.intake = ['1', '2'].map((m) => ({ recordId: `intake-${m}-${SLOT_0800}`, deleted: false, medication_id: Number(m), scheduled_at: iso, status: 'TAKEN', taken_at: at }));
+      const records = createInMemoryRecordsPort(v);
+      const pctx = { accountId: 'acct-arrival-noop', testPort: records };
+      const shell = withQueue([take]);
+      globalThis.LocalNotifications = shell;
+      recomputeOnArrival(pctx, { arrived: true, tail: true }, opts(records));
+      await vi.advanceTimersByTimeAsync(2500);
+      await vi.waitFor(() => expect(shell.schedule).toHaveBeenCalledTimes(1));
+      expect(shell.ackActions).toHaveBeenCalledWith(['p1']);
+      expect(pushSchedule).not.toHaveBeenCalled();
+    });
   });
 
   it('an arrival while a UI recompute is pending: exactly one full recompute, with the UI opts', async () => {

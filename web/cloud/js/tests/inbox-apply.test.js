@@ -418,7 +418,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
 
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: raced, records, now }),
-        ).resolves.toEqual({ taken: [] }); // the other drainer's write, not this one's
+        ).resolves.toEqual({ taken: [], wrote: 0 }); // the other drainer's write, not this one's
         expect(raced.confirm).toHaveBeenCalledTimes(2);
     });
 
@@ -554,7 +554,7 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
         const now = () => DRAIN_MS;
         await expect(
             applyIntakeSlotAction(confirmEvent, { intake: domainFor(records, now), records, now }),
-        ).resolves.toEqual({ taken: [] });
+        ).resolves.toEqual({ taken: [], wrote: 0 });
     });
 
     // --- bd med-eas.67 / med-kbpf: confirm the reminder's NAMED meds by identity ---

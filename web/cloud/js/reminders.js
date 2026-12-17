@@ -231,7 +231,10 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
 // the delivery pref. A run that replayed a notification press is this
 // device's write, so it PUTs as usual.
 export async function recomputeAndPush(ctx, opts = {}) {
-  const replayed = await drainQueuedActions(ctx, opts);
+  const wrote = await drainQueuedActions(ctx, opts);
+  // A press that wrote is this device's write: the run goes full, and so does
+  // its deferred rebuild (rebuildAfterPull passes these opts on).
+  if (wrote && opts.deviceOnly) opts = { ...opts, deviceOnly: false };
   const domain = remindersDomain(ctx, opts);
   if (opts.relay !== false) await floorExistingAccountPref(ctx, opts, domain);
   const records = opts.records || recordsPort(ctx);
@@ -250,7 +253,7 @@ export async function recomputeAndPush(ctx, opts = {}) {
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
   const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats);
-  if (opts.deviceOnly && !replayed) {
+  if (opts.deviceOnly) {
     await local;
     return;
   }
@@ -279,7 +282,7 @@ export async function recomputeAndPush(ctx, opts = {}) {
 // the vault before the schedule is built from it — only from a shell that
 // lists notifications.actions; any other never has actions() called. Never
 // throws: a failed drain leaves the presses queued and the schedule goes on.
-// Resolves to the number of presses that wrote (0 when none ran).
+// Resolves to the number of dose writes the presses made (0 when none ran).
 // Local mode replays into its own records; an account into its sync port
 // (never the caller's, which may be the UI router's: that write is not the
 // user's tap here, and the tab must repaint).

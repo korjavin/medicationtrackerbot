@@ -256,19 +256,25 @@ function intakeReceiptLines({ confirmed, already, skipped, stale, notRecorded },
 // sends none. Resolves { taken: [{ occId, medId, name }] }: the doses THIS call
 // confirmed (the phone's receipt and its Undo), empty when it wrote none. A
 // throw after some confirms carries them as e.taken: those writes stand, and a
-// retry, finding them settled, never lists them again.
+// retry, finding them settled, never lists them again. wrote (bd med-inf4.11)
+// counts this call's dose writes, confirms and snoozes, carried as e.wrote on
+// a throw too: a replay that wrote nothing is 0.
 export async function applyIntakeSlotAction(event, opts) {
   const taken = [];
+  const count = { wrote: 0 };
   try {
-    await applySlot(event, opts, taken);
-    return { taken };
+    await applySlot(event, opts, taken, count);
+    return { taken, wrote: count.wrote };
   } catch (e) {
-    if (taken.length && e && typeof e === 'object') e.taken = taken;
+    if (e && typeof e === 'object') {
+      if (taken.length) e.taken = taken;
+      if (count.wrote) e.wrote = count.wrote;
+    }
     throw e;
   }
 }
 
-async function applySlot(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }, taken) {
+async function applySlot(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }, taken, count) {
   const snoozeMinutes = Number.isInteger(event.snooze_minutes) && event.snooze_minutes >= 1 && event.snooze_minutes <= 720
     ? event.snooze_minutes : DEFAULT_SNOOZE_MINUTES;
   const slotUnix = event.slot_unix;
@@ -367,6 +373,7 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
         await intake.snooze(dose.recordId, minutes);
       }
       applied += 1;
+      count.wrote += 1;
     } catch (e) {
       // A tap older than the last in-app action on that dose: not the newest
       // intent, so no write — the receipt says why.
@@ -1136,7 +1143,10 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
         await reconcileChains({ intake, reminders }, [event.slot_unix * 1000]);
       } catch (e) {
         // The writes stand; the retry only reconciles again (applyIntakeSlotAction's e.taken).
-        if (result.taken.length && e && typeof e === 'object') e.taken = result.taken;
+        if (e && typeof e === 'object') {
+          if (result.taken.length) e.taken = result.taken;
+          if (result.wrote) e.wrote = result.wrote;
+        }
         throw e;
       }
     }
