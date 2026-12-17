@@ -234,8 +234,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val PREFS = "reminders"
         /** The native action queue, per vault host: credential-encrypted, apart from [store] (no vault data there). */
         private const val QUEUE = "reminderActions"
-        /** A reminder tag (bridge contract v1): always contains ':', which a push kind (Push.kt) never does. */
-        private val TAG = Regex("[A-Za-z0-9:_-]{1,64}")
+        /** A reminder tag (bridge contract v1): 1-64 of [A-Za-z0-9:_-] with at least one ':', which a push kind (Push.kt) never has, so a tag never takes a push's (kind, 0) slot. */
+        private val TAG = Regex("(?=[^:]*:)[A-Za-z0-9:_-]{1,64}")
         private val BUTTONS = setOf("take", "snooze")
         private var migrated = false
 

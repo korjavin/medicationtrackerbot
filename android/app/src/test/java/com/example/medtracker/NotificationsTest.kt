@@ -108,7 +108,7 @@ class NotificationsTest {
         assertEquals(1_700_000_000L, full.getLong("slotUnix"))
         assertEquals("""["m1","m2"]""", full.getJSONArray("medIds").toString())
         assertEquals("""["take","snooze"]""", full.getJSONArray("actions").toString())
-        for (bad in listOf("", "a b", "x".repeat(65), "s:1/2", 42)) {
+        for (bad in listOf("", "a b", "x".repeat(65), "s:1/2", "dry-queue", 42)) {
             val plain = Notifications.row(item("tag" to bad, "slotUnix" to 1L, "medIds" to JSONArray(listOf("m")), "actions" to JSONArray(listOf("take"))), now)!!
             assertFalse("bad tag $bad → plain row", listOf("tag", "slotUnix", "medIds", "actions").any(plain::has))
             assertEquals("b", plain.getString("body"))
@@ -118,7 +118,7 @@ class NotificationsTest {
         assertEquals("w:g:20261217", partial.getString("tag"))
         assertFalse(listOf("slotUnix", "medIds", "actions").any(partial::has))
         assertNull("past", Notifications.row(item("tag" to "s:1").put("fireAtUnix", now), now))
-        assertEquals(setOf("s:1", "bp:2"), Notifications.tags(JSONArray(listOf("s:1", "bad tag", 3, "bp:2"))))
+        assertEquals(setOf("s:1", "bp:2"), Notifications.tags(JSONArray(listOf("s:1", "bad tag", "dry-queue", 3, "bp:2"))))
     }
 
     @Test
