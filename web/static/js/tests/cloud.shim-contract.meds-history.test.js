@@ -318,6 +318,42 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         }
     });
 
+    // A cancel that never answers (a hung relay connection) holds the slot's
+    // queue only for a bounded wait: the undo's rearm and a later take's cancel
+    // still go out.
+    it('a hung cancel-refire stops holding the slot after the bounded wait', async () => {
+        const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
+        env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic');
+        const { window } = env;
+        // Relay stub (internal/cloudserver/telegram.go CancelRefire / RearmRefire
+        // answer 204): the first cancel never answers; everything else is 204.
+        let hung = false;
+        const fetchMock = vi.fn((url) => {
+            if (url === '/api/telegram/cancel-refire' && !hung) { hung = true; return new Promise(() => {}); }
+            return Promise.resolve({ ok: true, status: 204 });
+        });
+        globalThis.fetch = fetchMock;
+        const refire = (path) => fetchMock.mock.calls.filter(([url]) => url === `/api/telegram/${path}`)
+            .map(([, init]) => JSON.parse(init.body));
+        const all = [1, 2, 3, 4, 5].map((id) => `intake-${id}`);
+        try {
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: all });
+            await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+            vi.useFakeTimers({ toFake: ['setTimeout'] });
+            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(refire('rearm-refire')).toEqual([]);
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(refire('rearm-refire')).toEqual([expect.objectContaining({ med_ids: '3', ensure: true })]);
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: ['intake-3'] });
+            await vi.advanceTimersByTimeAsync(100);
+            expect(refire('cancel-refire')).toHaveLength(2);
+        } finally {
+            vi.useRealTimers();
+            delete globalThis.fetch;
+        }
+    });
+
     it('confirm-schedule of an upcoming, not-yet-materialized slot records it TAKEN once (Meds "Take N", med-xso6.18)', async () => {
         env = loadCloudShimFrontendEnv({
             seedRecords: {
