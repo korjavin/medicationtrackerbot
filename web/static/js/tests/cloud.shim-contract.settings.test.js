@@ -318,12 +318,16 @@ describe('cloud shim contract — settings flows (features/settings.js over web/
         window.eval(fs.readFileSync(new URL('../features/journey.js', import.meta.url), 'utf8'));
         const review = await window.apiCall('/api/gamification/weekly-review', 'GET');
         window.Gamification.render({ enabled: true, weekly_review: review });
-        mount.querySelector('[data-cadence="weigh_in"] [data-value="daily"]').click();
+        // Weekly is the pressed default with the reminder off: tapping it is
+        // still an explicit pick.
+        const weekly = mount.querySelector('[data-cadence="weigh_in"] [data-value="weekly"]');
+        expect(weekly.getAttribute('aria-pressed')).toBe('true');
+        weekly.click();
 
         await vi.waitFor(async () => expect(await window.apiCall('/api/weight/reminder/status', 'GET'))
-            .toMatchObject({ enabled: true, cadence: 'daily' }));
+            .toMatchObject({ enabled: true, cadence: 'weekly' }));
         await vi.waitFor(async () => expect((await window.DataStore.getCached('settings_bundle')).weightReminderStatus)
-            .toMatchObject({ enabled: true, cadence: 'daily' }));
+            .toMatchObject({ enabled: true, cadence: 'weekly' }));
 
         // Opening Settings next paints from that cached bundle first; offline
         // (every GET fails, apiCall answers null — core/api.js) it is all there is.

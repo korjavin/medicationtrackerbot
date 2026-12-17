@@ -652,6 +652,22 @@ describe('Journey render', () => {
         await flush(); await flush();
         expect(w.posted[0].body).toEqual({ cadence: { bp_days: 2 } });
         expect(env.window.DataStore.applyOptimistic.mock.calls.map((c) => c[0])).not.toContain('settings_bundle');
+        // Re-tapping the pressed BP-days option posts nothing.
+        env.document.querySelector('[data-cadence="bp_days"] [data-value="2"]').click();
+        await flush(); await flush();
+        expect(w.posted).toHaveLength(1);
+    });
+
+    // med-zzqb: the pressed weigh-in option can be the default with the
+    // reminder off, so a tap on it still posts (an explicit opt-in).
+    it('a tap on the already-pressed weigh-in option still posts the pick', async () => {
+        const w = stubWrite(env, { ok: true, plan: { week: '2026-W26', intention: null, cadence: { weigh_in: 'weekly', bp_days: null }, paused: false } });
+        env.window.Gamification.render(journey({ weekly_review: WEEKLY }));
+        const weekly = env.document.querySelector('[data-cadence="weigh_in"] [data-value="weekly"]');
+        expect(weekly.getAttribute('aria-pressed')).toBe('true');
+        weekly.click();
+        await flush(); await flush();
+        expect(w.posted.map((p) => p.body)).toEqual([{ cadence: { weigh_in: 'weekly' } }]);
     });
 
     // med-zzqb: the Settings weight switch reads settings_bundle; a weigh-in

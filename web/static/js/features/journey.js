@@ -266,7 +266,9 @@
 
     // Kit .wg-seg--sm (no native <select>, med-xso6.10). A tap on a new
     // option moves aria-pressed and fires onPick; the pressed option's
-    // data-value is what readCadence sends.
+    // data-value is what readCadence sends. A weigh-in tap posts even on the
+    // pressed option: the pressed one may be the default with the reminder
+    // off, and any explicit weigh-in pick turns it on (med-zzqb).
     function cadenceSeg(label, key, options, value, onPick) {
         const wrap = el('div', 'wg-journey-weekly__cadence-field');
         wrap.appendChild(el('span', 'wg-muted', label));
@@ -280,7 +282,7 @@
             opt.setAttribute('data-value', v);
             opt.setAttribute('aria-pressed', v === value ? 'true' : 'false');
             opt.addEventListener('click', () => {
-                if (opt.getAttribute('aria-pressed') === 'true') return;
+                if (opt.getAttribute('aria-pressed') === 'true' && key !== 'weigh_in') return;
                 seg.querySelectorAll('.wg-seg__opt').forEach((b) => b.setAttribute('aria-pressed', b === opt ? 'true' : 'false'));
                 onPick(key);
             });
