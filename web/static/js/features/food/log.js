@@ -350,7 +350,9 @@ function bindFoodDaySwipe() {
         if (start && e.pointerId === start.id) start = null;
     });
     pane.addEventListener('click', (e) => {
-        if (Date.now() > swallowUntil) return;
+        // detail 0 is a keyboard / assistive-tech activation, never the click a
+        // finger release produces (detail >= 1): leave those alone.
+        if (e.detail === 0 || Date.now() > swallowUntil) return;
         swallowUntil = 0;
         e.preventDefault();
         e.stopPropagation();

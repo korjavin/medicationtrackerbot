@@ -406,7 +406,7 @@ describe('Food day navigator (kit F1)', () => {
             let clicks = 0;
             btn.addEventListener('click', () => { clicks += 1; });
             gesture(btn, [200, 100], [140, 100]);
-            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
             expect(loads).toBe(0);
             expect(clicks).toBe(1);
         });
@@ -419,10 +419,15 @@ describe('Food day navigator (kit F1)', () => {
             let clicks = 0;
             btn.addEventListener('click', () => { clicks += 1; });
             gesture(btn, [200, 100], [140, 100]);
-            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
-            expect(clicks).toBe(0);
-            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            // A finger release's click carries detail 1 (click count); a
+            // keyboard / assistive-tech activation carries detail 0.
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 0 }));
             expect(clicks).toBe(1);
+            gesture(btn, [100, 100], [160, 100]);
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+            expect(clicks).toBe(1);
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+            expect(clicks).toBe(2);
         });
     });
 
