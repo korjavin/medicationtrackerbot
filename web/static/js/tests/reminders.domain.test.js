@@ -813,6 +813,45 @@ describe('computeReminderRepeats — device repeat rows', () => {
                 expect(ends(res)).toEqual([['00:15', `bp:${bpSlot}`, 'bp']]);
             });
 
+            // bd med-inf4.22: a snooze set at 19:00 that ends after today's 20:00
+            // slot speaks for TODAY's slot, not yesterday's (the newest at or
+            // before the snooze end, not before now).
+            describe('a snooze crossing the next slot (med-inf4.22)', () => {
+                const at19 = DAY + 19 * H;
+                const today = (DAY + 20 * H) / 1000;
+                const yesterday = (DAY - 4 * H) / 1000;
+                const crossing = (kind, status, args = {}) => computeReminderRepeats({
+                    timeZone: 'UTC', now: at19, [kind === 'bp' ? 'bpStatus' : 'weightStatus']: status, ...args,
+                });
+
+                for (const [kind, prefix] of [['bp', 'bp'], ['weight', 'wt']]) {
+                    it(`${kind}: the 21:00 end is tagged today; the tag is not open before 20:00`, () => {
+                        const res = crossing(kind, { ...ON, snoozed_until: DAY + 21 * H });
+                        expect(ends(res)).toEqual([['21:00', `${prefix}:${today}`, kind]]);
+                        expect(res.openTags).not.toContain(`${prefix}:${today}`);
+                    });
+                }
+
+                it('yesterday satisfied: the 21:00 end is still there, tagged today', () => {
+                    const res = crossing('bp', { ...ON, snoozed_until: DAY + 21 * H }, { bps: [{ measured_at: new Date(yesterday * 1000).toISOString() }] });
+                    expect(ends(res)).toEqual([['21:00', `bp:${today}`, 'bp']]);
+                });
+
+                it('a snooze ending before today\'s slot keeps yesterday\'s tag', () => {
+                    expect(ends(crossing('bp', { ...ON, snoozed_until: DAY + 19.5 * H }))).toEqual([['19:30', `bp:${yesterday}`, 'bp']]);
+                });
+
+                it('a Skip pressed on that row (slotUnix from its tag) mutes today until 20:00 + 12 h', async () => {
+                    const { createRemindersDomain } = await import('../../../domain/reminders.js');
+                    const { createInMemoryRecordsPort } = await import('./helpers/cloud-shim-harness.js');
+                    const domain = createRemindersDomain({ records: createInMemoryRecordsPort(), now: () => DAY + 21 * H });
+                    await domain.setBPEnabled(true, 20);
+                    const row = crossing('bp', { ...ON, snoozed_until: DAY + 21 * H }).snoozeEnds[0];
+                    const skipped = await domain.skipMeasureSlot('bp', Number(row.tag.split(':')[1]) * 1000);
+                    expect(skipped.dont_remind_until).toBe(today * 1000 + 12 * H);
+                });
+            });
+
             it('none once a reading satisfies the slot, after a skip, or when the end has passed', () => {
                 expect(ends(run(SNOOZED, { bps: [{ measured_at: new Date(now).toISOString() }] }))).toEqual([]);
                 expect(ends(run({ ...SNOOZED, dont_remind_until: bpSlot * 1000 + 12 * H }))).toEqual([]);
