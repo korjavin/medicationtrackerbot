@@ -732,25 +732,39 @@
                 await until(() => firstVisible('.wg-toast, .wg-timeline__stale, #med-confirm-modal'), STEP_MS, 'reminder landing');
             }
         } else if (step.notificationTake) {
-            // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest due
+            // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest
             // slot's notification, replayed by the app's real drain over a stub
-            // shell queue (no QA shell queues presses yet), pressed at the slot
-            // time. No relay calls, and relay: false also skips the account's
-            // pull gate (no fresh pull in a seeded QA vault). The receipt toast
-            // stays up for the shot. The stub mirrors the shell impl's
-            // actions() / ackActions(ids) (web/static/js/native/local-notifications.js
-            // :77-78, bridge contract v1, epic med-inf4): the open vault's queue
-            // of { id, action, slotUnix, medIds, atUnix }; an ack removes those ids.
-            const rows = await window.apiCall(`/api/doses?status=due,snoozed&to=${new Date().toISOString()}`);
-            const due = Array.isArray(rows) ? rows : [];
-            const plannedAt = due.map((r) => r.plannedAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-            if (!plannedAt) throw new Error('notificationTake: no due dose in the seed');
+            // shell queue (no QA shell queues presses yet). No relay calls, and
+            // relay: false also skips the account's pull gate (no fresh pull in
+            // a seeded QA vault). The receipt toast stays up for the shot. The
+            // stub mirrors the shell impl's actions() / ackActions(ids)
+            // (web/static/js/native/local-notifications.js :77-78, bridge
+            // contract v1, epic med-inf4): the open vault's queue of
+            // { id, action, slotUnix, medIds, atUnix }; an ack removes those ids.
+            // The step makes its own due slot (bd med-67ya): earlier scenes
+            // take, undo or skip today's doses, some on a shifted clock, and
+            // confirm() refuses a press at or before the dose's last action
+            // (stale_callback, bd med-944k). So every dose of the newest slot
+            // up to now is taken and undone here, which leaves it UNTAKEN with
+            // this load's acted_at whatever its state was, and the press lands
+            // a minute later on the pinned clock.
+            const rows = await window.apiCall(`/api/doses?from=${new Date(Date.now() - 86400000).toISOString()}&to=${new Date().toISOString()}`);
+            const all = Array.isArray(rows) ? rows : [];
+            const plannedAt = all.map((r) => r.plannedAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+            if (!plannedAt) throw new Error('notificationTake: no dose in the last 24 h of the seed');
+            const slot = all.filter((r) => r.plannedAt === plannedAt);
+            const occIds = slot.map((r) => r.occId);
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: occIds }); // TAKEN/SKIPPED stay as they are
+            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: occIds });
+            if (!window.Date.wgQAPinned) throw new Error('notificationTake: needs the pinned clock');
+            window.Date.wgQAShift += 60000;
             const slotUnix = Math.floor(Date.parse(plannedAt) / 1000);
-            const medIds = due.filter((r) => r.plannedAt === plannedAt).map((r) => String(r.medId));
+            const atUnix = Math.floor(Date.now() / 1000);
+            const medIds = slot.map((r) => String(r.medId));
             const sm = window.SyncManager;
             const show = sm.showToast.bind(sm);
             sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
-            let queue = [{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix: slotUnix }];
+            let queue = [{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }];
             const stub = {
                 actions: async () => queue,
                 ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
@@ -830,10 +844,12 @@
             // only where the shell has App Attest and base.post, which no QA
             // pass has: answer both for this document and run the app's own
             // mount. Nothing leaves the page until a Send, which no scene taps.
+            // step.diagRead also answers diag.read, as a shell does (the
+            // errorLines step's diagRead), so the sheet shows "Attach the app log".
             const native = window.LocalNotifications && window.LocalNotifications.__native;
             if (!native) throw new Error('localFeedback: no shell bridge');
             const has = native.has;
-            native.has = (op) => (op === 'base.post' ? Promise.resolve(true) : has(op));
+            native.has = (op) => (op === 'base.post' || (step.diagRead && op === 'diag.read') ? Promise.resolve(true) : has(op));
             window.Attest = {
                 isSupported: () => true,
                 status: async () => ({ supported: true, base: 'app.example.com', attested: false }),
