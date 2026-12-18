@@ -15,8 +15,10 @@ name: iOS visual (web)
 #          module, tests/visual or this file — every path the account app and
 #          its server read, so no nightly (bd med-sz4k.2.4).
 #
-# The screenshot jobs are evidence, not a gate: probe failures become warnings;
-# a job fails only when it produced no screenshot. Linux WebKit is not
+# The screenshot jobs are evidence, not a gate: probe findings and screenshot
+# diffs become warnings/artifacts only. A job fails when it produced no
+# screenshot or when a scene errored (a step or ready selector timed out: it
+# never reached the state it is named for; summaries are written first). Linux WebKit is not
 # WKWebView: no focus-zoom, no software keyboard or visualViewport shrink, no
 # safe-area insets or shell bands, different fonts. It catches overflow, clipping, chart widths and
 # stacking; it would not have caught med-pe9g. Never diff its PNGs against the

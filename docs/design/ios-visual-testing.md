@@ -160,6 +160,9 @@ Tier 2 is the MVP; it is the only tier that would have caught `med-pe9g`. Tiers
    no master artifact just reports "no reference". Probe failures become
    `::warning` annotations with the scene name; the job stays green (a
    screenshot run is evidence for an agent, not a gate — see owner decisions).
+   Exception: a scene with status `error` (a step or ready selector timed out)
+   fails the job, after the screenshots and summaries are written; probe
+   findings and diffs stay evidence.
    As built (bd med-y5xx.4): `tests/visual/compare.sh <artifact> <shots>
    <out>` takes the artifact of that name from the newest
    `workflow_dispatch` run of the same workflow on master that has one
