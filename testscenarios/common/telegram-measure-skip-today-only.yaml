@@ -1,0 +1,22 @@
+id: telegram-measure-skip-today-only
+title: Skip on a Telegram BP / weight reminder skips today only
+platforms: [web, android, ios]
+preconditions:
+  - Telegram is linked and reminder delivery is Telegram or both
+  - A BP reminder is on at 20:00, no reading today; a weight reminder is on too
+steps:
+  - Let the BP reminder arrive in Telegram and tap Skip at about 20:05
+  - Open the app on any device
+  - Wait for the next day's 20:00
+  - Next morning, tap Skip on that day's old message, open the app, wait for the evening
+invariants:
+  - Today's BP reminder and its 2-hour repeat do not fire again after the Skip
+  - The next day's 20:00 BP reminder still fires, in Telegram and on the phone
+  - A Skip tapped the next morning on yesterday's message does not mute that evening's reminder
+  - The same holds for the weight reminder
+  - Medication reminders in Telegram are unaffected
+covered_by:
+  web: web/cloud/js/tests/inbox-apply.test.js
+  android: web/cloud/js/tests/inbox-apply.test.js  # the drain and the horizon are the shared page code the shell runs
+  ios: web/cloud/js/tests/inbox-apply.test.js  # the drain and the horizon are the shared page code the shell runs
+source: [med-inf4.21]

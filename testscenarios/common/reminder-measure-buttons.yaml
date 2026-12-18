@@ -15,7 +15,8 @@ invariants:
   - Skip removes the reminder; its 2-hour repeat and any snooze end never fire, and after the app opens it is gone from every device's shade
   - The next day's reminder at the same hour still fires (Skip never mutes tomorrow, even when pressed the next morning)
   - A dose reminder still shows Take and Snooze 30 min, unchanged
+  - A snooze that ends after the next reminder time comes back as that day's reminder, and Skip on it ends that day's reminder
 covered_by:
   android: manual  # partial: web/cloud/js/tests/reminders.local-notifications.test.js (rows, replay, snooze end, skip) and web/cloud/js/tests/inbox-apply.test.js (drain grammar); the shell half and its emulator scenario land with med-inf4.19
   ios: manual  # partial: the same web suites; the shell half and FlowQARemindersTests land with med-inf4.20
-source: [med-inf4.18, med-inf4.19, med-inf4.20]
+source: [med-inf4.18, med-inf4.19, med-inf4.20, med-inf4.22]

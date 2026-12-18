@@ -310,6 +310,13 @@ export function measureSlotMs(now, timeZone, preferredHour, dayOffset = 0) {
   return localWallToUtcMs(Date.UTC(year, month - 1, day + dayOffset, preferredHour, 0), timeZone);
 }
 
+// lastMeasureSlotMs is the newest measure slot at or before `ms`: the slot a
+// snooze end or a Telegram Skip tapped at `ms` belongs to (bd med-inf4.21).
+export function lastMeasureSlotMs(ms, timeZone, preferredHour) {
+  const today = measureSlotMs(ms, timeZone, preferredHour, 0);
+  return today <= ms ? today : measureSlotMs(ms, timeZone, preferredHour, -1);
+}
+
 // How recent a reading has to be for a measure slot to count as satisfied. The
 // horizon fires a target only when the last reading is OLDER than this, so a
 // reading inside the window is exactly the one that answers the reminder. Keyed
@@ -990,14 +997,15 @@ export function computeReminderRepeats({
   // inside a don't-remind window (a Skip) is not open: its notification
   // leaves the shade (bd med-inf4.18).
   for (const m of measureSlotRules({ bps, weights, bpStatus, weightStatus, timeZone, weighInPushText, weighInPausedWeeks })) {
-    // The snooze end of the newest passed slot (bd med-inf4.18).
-    const today = measureSlotMs(now, timeZone, m.hour, 0);
-    const last = today <= now ? today : measureSlotMs(now, timeZone, m.hour, -1);
+    // The snooze end speaks for the newest slot at or before IT, not now (bd
+    // med-inf4.18, med-inf4.22): a snooze crossing today's slot comes back as
+    // today's reminder. Its tag is open only once that slot has fired.
     const t = m.snoozedUntil;
+    const last = lastMeasureSlotMs(t, timeZone, m.hour);
     if (t > now && t > m.dontUntil && last > m.dontUntil && !m.satisfied(last) && !m.paused(last)) {
       const tag = `${m.prefix}:${unix(last)}`;
       snoozeEnds.push(m.entry(unix(t), { tag }));
-      openTags.add(tag);
+      if (last <= now) openTags.add(tag);
     }
     for (const d of [0, 1]) {
       const slotMs = measureSlotMs(now, timeZone, m.hour, d);
@@ -1148,7 +1156,9 @@ export function createRemindersDomain({ records, now }) {
   // was pressed on, never a later one (SKIP_SLOT_MS), and never shortens a
   // stored later mute. kind 'bp' | 'weight'; slotMs from the press, so the
   // write is the same however late it is replayed. No write when nothing
-  // changes (a replayed press). Unlike dontBug*, which mutes tap + 24 h.
+  // changes (a replayed press). The Telegram Skip takes the same rule, on the
+  // slot its tap falls in (bd med-inf4.21). Unlike dontBug* (the in-app / MCP
+  // "don't bug me"), which mutes tap + 24 h.
   async function skipMeasureSlot(kind, slotMs) {
     const [getStatus, put] = kind === 'bp' ? [getBPStatus, putBPPref] : [getWeightStatus, putWeightPref];
     const status = await getStatus();
