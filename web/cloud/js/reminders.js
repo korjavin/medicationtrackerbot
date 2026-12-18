@@ -383,6 +383,9 @@ function askPermissionIfNeeded(ctx, opts, entries, pref) {
 // still serves Telegram and the account's other devices.
 const LOCAL_NOTIFICATION_CAP = 64; // iOS keeps at most 64 pending local notifications
 const LAPSE_TEXT = 'Open the app to keep reminders running'; // sw.js STALE_SYNC_WARNING's words
+// A BP / weight reminder's tag, `bp:<slotUnix>` / `wt:<slotUnix>` (the relay
+// stem): the rows' and the queued presses' grammar (bd med-inf4.18).
+export const MEASURE_TAG_RE = /^(bp|wt):([0-9]{1,12})$/;
 
 // The earliest reminders that fit the cap, the last slot kept for a lapse notice
 // right after them: the device-side twin of the relay's dry-queue warning
@@ -426,11 +429,21 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
       item.medIds = e.medicationIds.map(String);
       item.actions = ['take', 'snooze'];
     }
+    // Snooze 30 min / Skip on a BP / weight reminder (bd med-inf4.18): the slot
+    // rides the row from its tag, no medIds. Shells before med-inf4.19/.20
+    // give buttons only to a row with medIds, so this row stays plain there.
+    const measure = device && (e.kind === 'bp' || e.kind === 'weight') && MEASURE_TAG_RE.exec(tag || '');
+    if (measure && measure[1] === (e.kind === 'bp' ? 'bp' : 'wt')) {
+      item.slotUnix = Number(measure[2]);
+      item.actions = ['snooze', 'skip'];
+    }
     return item;
   };
   const future = (list) => list.filter((e) => e.fireAtUnix > nowUnix).sort((a, b) => a.fireAtUnix - b.fireAtUnix);
   const primaries = future(entries).slice(0, cap - 1);
-  const repeats = device ? future(device.repeats).slice(0, cap - 1 - primaries.length) : [];
+  // A snooze end (bd med-inf4.18) is the reminder the user asked back: it
+  // takes the room left before any repeat.
+  const repeats = device ? [...future(device.snoozeEnds || []), ...future(device.repeats)].slice(0, cap - 1 - primaries.length) : [];
   const items = [...primaries, ...repeats].sort((a, b) => a.fireAtUnix - b.fireAtUnix).map(toItem);
   if (items.length) {
     items.push({ fireAtUnix: items[items.length - 1].fireAtUnix + 60, title: 'Med Tracker', body: LAPSE_TEXT, section: 'today', url: '/?tab=today' });
@@ -453,6 +466,9 @@ async function deviceSchedule(local, pref, repeats) {
     return {
       cap: Number.isInteger(local.cap) && local.cap > 1 ? local.cap : LOCAL_NOTIFICATION_CAP,
       repeats: pref.delivery === 'webpush' ? d.repeats : [],
+      // Not a repeat: every delivery that schedules on the device, repeat pref
+      // or not (bd med-inf4.18).
+      snoozeEnds: d.snoozeEnds || [],
       adhocTags: d.adhocTags,
       openTags: d.openTags,
     };

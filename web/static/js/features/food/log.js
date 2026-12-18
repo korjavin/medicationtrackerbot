@@ -303,10 +303,60 @@ function shiftFoodDate(deltaDays) {
     const multiplier = period === 'week' ? 7 : 1;
 
     const baseDate = dateFilter.value ? new Date(`${dateFilter.value}T00:00:00`) : new Date();
+    // No stepping past today (the rule updateFoodDateNav uses for the next
+    // arrow): arrows and the day swipe share it.
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    if (deltaDays > 0 && baseDate.getTime() >= todayStart.getTime()) return;
     baseDate.setDate(baseDate.getDate() + (deltaDays * multiplier));
     dateFilter.value = toISODateLocal(baseDate);
     loadFoodLogs();
     updateFoodDateNav();
+}
+
+// Swipe left / right on the Log pane steps the day. Rows keep their own swipe
+// (WGRowActions), so a start inside .wg-swipe is ignored; "clearly horizontal"
+// is WGRowActions.swipeIntent, the rows' rule. Pointer events only: no touch
+// listeners, no preventDefault, so scroll and pull-to-refresh are untouched.
+const FOOD_SWIPE_EDGE_PX = 24; // iOS back swipe owns the left screen edge
+const FOOD_SWIPE_CLICK_MS = 400; // the click a touch swipe's release can still fire
+function bindFoodDaySwipe() {
+    const pane = document.getElementById('food-log-tab');
+    if (!pane) return;
+    let start = null;
+    let swallowUntil = 0;
+    pane.addEventListener('pointerdown', (e) => {
+        // A second finger (not primary) never replaces or clears the first.
+        if (e.isPrimary === false) return;
+        swallowUntil = 0;
+        start = null;
+        if (e.pointerType === 'mouse' || e.clientX < FOOD_SWIPE_EDGE_PX) return;
+        if (e.target.closest('.wg-swipe, .wg-seg--scroll, input, textarea, select')) return;
+        start = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    });
+    pane.addEventListener('pointerup', (e) => {
+        if (!start || e.pointerId !== start.id) return;
+        const intent = window.WGRowActions.swipeIntent(e.clientX - start.x, e.clientY - start.y);
+        start = null;
+        if (!intent) return;
+        const filter = document.getElementById('food-date-filter');
+        const before = filter && filter.value;
+        shiftFoodDate(intent === 'open' ? 1 : -1);
+        // Only a swipe that changed the day swallows its click, and only
+        // for the moment it takes the browser to deliver it.
+        if (filter && filter.value !== before) swallowUntil = Date.now() + FOOD_SWIPE_CLICK_MS;
+    });
+    pane.addEventListener('pointercancel', (e) => {
+        if (start && e.pointerId === start.id) start = null;
+    });
+    pane.addEventListener('click', (e) => {
+        // detail 0 is a keyboard / assistive-tech activation, never the click a
+        // finger release produces (detail >= 1): leave those alone.
+        if (e.detail === 0 || Date.now() > swallowUntil) return;
+        swallowUntil = 0;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
 }
 
 // Add (app bar, Today, empty-day shortcuts) opens the Add sheet (kit F4,

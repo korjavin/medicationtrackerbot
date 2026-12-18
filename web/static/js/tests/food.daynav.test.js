@@ -286,6 +286,151 @@ describe('Food day navigator (kit F1)', () => {
         expect(nextBtn.disabled).toBe(false);
     });
 
+    it('shiftFoodDate(1) on today is a no-op; past days still step', () => {
+        const { document, window } = env;
+        let loads = 0;
+        window.loadFoodLogs = () => { loads += 1; };
+        const filter = document.getElementById('food-date-filter');
+        const today = toISODateLocal(new Date());
+        filter.value = today;
+        window.shiftFoodDate(1);
+        expect(filter.value).toBe(today);
+        expect(loads).toBe(0);
+    });
+
+    describe('swipe on the Log pane changes the day', () => {
+        let filter;
+        let loads;
+        let today;
+        let yesterday;
+
+        // Real PointerEvent fields the code reads: clientX/clientY,
+        // pointerType ('touch' | 'pen' | 'mouse'), pointerId (one per finger)
+        // and isPrimary (false for a second finger down). jsdom has no
+        // PointerEvent, so a bubbling MouseEvent (clientX/clientY) carries the
+        // rest by property, as the browser sets them on a PointerEvent.
+        function fire(target, type, [x, y], { pointerType = 'touch', pointerId = 1, isPrimary = true } = {}) {
+            const ev = new env.window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+            Object.defineProperty(ev, 'pointerType', { value: pointerType });
+            Object.defineProperty(ev, 'pointerId', { value: pointerId });
+            Object.defineProperty(ev, 'isPrimary', { value: isPrimary });
+            target.dispatchEvent(ev);
+        }
+        function gesture(target, from, to, pointerType = 'touch') {
+            fire(target, 'pointerdown', from, { pointerType });
+            fire(target, 'pointerup', to, { pointerType });
+        }
+
+        beforeEach(() => {
+            const { document, window } = env;
+            loads = 0;
+            window.loadFoodLogs = () => { loads += 1; };
+            filter = document.getElementById('food-date-filter');
+            const d = new Date();
+            today = toISODateLocal(d);
+            d.setDate(d.getDate() - 1);
+            yesterday = toISODateLocal(d);
+            filter.value = yesterday;
+        });
+
+        it('the pane opts into touch-action: pan-y through a class, not an inline style', () => {
+            const pane = env.document.getElementById('food-log-tab');
+            expect(pane.classList.contains('wg-pan-y')).toBe(true);
+            expect(pane.getAttribute('style')).toBeNull();
+        });
+
+        it('swipe left steps forward and stops at today; swipe right steps back', () => {
+            const pane = env.document.getElementById('food-log-tab');
+            gesture(pane, [200, 100], [140, 100]);
+            expect(filter.value).toBe(today);
+            expect(loads).toBe(1);
+
+            gesture(pane, [200, 100], [140, 100]);
+            expect(filter.value).toBe(today);
+            expect(loads).toBe(1);
+
+            gesture(pane, [100, 100], [160, 100]);
+            expect(filter.value).toBe(yesterday);
+            expect(loads).toBe(2);
+        });
+
+        it('in the Weekly range a swipe steps 7 days', () => {
+            env.window.setFoodMacrosRange('week');
+            filter.value = '2026-03-08';
+            gesture(env.document.getElementById('food-log-tab'), [100, 100], [160, 100]);
+            expect(filter.value).toBe('2026-03-01');
+        });
+
+        it('a swipe starting on a food row stays the row swipe and the day does not change', () => {
+            const { document, window } = env;
+            const pane = document.getElementById('food-log-tab');
+            const row = document.createElement('div');
+            pane.appendChild(row);
+            window.WGRowActions.attach(row, { onEdit() {}, onDelete() {} });
+            gesture(row, [200, 100], [140, 100]);
+            expect(row.classList.contains('wg-swipe--open')).toBe(true);
+            expect(filter.value).toBe(yesterday);
+            expect(loads).toBe(0);
+        });
+
+        it('ignores vertical-dominant, short, mouse, left-edge and Food DB gestures', () => {
+            const { document } = env;
+            const pane = document.getElementById('food-log-tab');
+            gesture(pane, [200, 100], [150, 160]);          // |dy| >= |dx|
+            gesture(pane, [200, 100], [170, 100]);          // shorter than 40 px
+            gesture(pane, [200, 100], [140, 100], 'mouse'); // mouse drag
+            gesture(pane, [10, 100], [70, 100]);            // starts at the iOS back edge
+            gesture(document.getElementById('food-fooddb-tab'), [200, 100], [140, 100]);
+            expect(filter.value).toBe(yesterday);
+            expect(loads).toBe(0);
+        });
+
+        it('a second finger neither replaces the first start nor swipes on its own release', () => {
+            const pane = env.document.getElementById('food-log-tab');
+            const second = { pointerId: 2, isPrimary: false };
+            fire(pane, 'pointerdown', [200, 100]);
+            fire(pane, 'pointerdown', [100, 300], second);
+            fire(pane, 'pointerup', [100, 300], second);   // second finger lifts: not a swipe
+            expect(loads).toBe(0);
+            fire(pane, 'pointerup', [140, 100]);           // first finger still swipes from its own start
+            expect(filter.value).toBe(today);
+            expect(loads).toBe(1);
+        });
+
+        it('a swipe stopped by the today guard does not swallow a later click', () => {
+            const { document, window } = env;
+            filter.value = today;
+            const pane = document.getElementById('food-log-tab');
+            const btn = document.createElement('button');
+            pane.appendChild(btn);
+            let clicks = 0;
+            btn.addEventListener('click', () => { clicks += 1; });
+            gesture(btn, [200, 100], [140, 100]);
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+            expect(loads).toBe(0);
+            expect(clicks).toBe(1);
+        });
+
+        it('a swipe that changed the day swallows the click that follows it', () => {
+            const { document, window } = env;
+            const pane = document.getElementById('food-log-tab');
+            const btn = document.createElement('button');
+            pane.appendChild(btn);
+            let clicks = 0;
+            btn.addEventListener('click', () => { clicks += 1; });
+            gesture(btn, [200, 100], [140, 100]);
+            // A finger release's click carries detail 1 (click count); a
+            // keyboard / assistive-tech activation carries detail 0.
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 0 }));
+            expect(clicks).toBe(1);
+            gesture(btn, [100, 100], [160, 100]);
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+            expect(clicks).toBe(1);
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
+            expect(clicks).toBe(2);
+        });
+    });
+
     it('setFoodMacrosRange("week") makes shiftFoodDate step by 7 days', () => {
         const { document, window } = env;
         window.loadFoodLogs = () => {};

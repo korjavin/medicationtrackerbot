@@ -11,19 +11,43 @@
 // the grammar below is acked and dropped; one with no id (or a non-object) is
 // skipped, the shell drops those on read (Archie's ruling, med-inf4.6 / .8).
 // The warning names only a reason code.
+//
+// BP / weight (bd med-inf4.18): a press whose tag is `bp:<slotUnix>` /
+// `wt:<slotUnix>` (MEASURE_TAG_RE, digits equal to slotUnix) is a measure
+// press: Snooze 30 min or Skip, medIds ignored. It mutes the reminder pref
+// (snoozed_until = press + 30 min; Skip: dont_remind_until = slot + 12 h,
+// domain skipMeasureSlot) instead of a dose; the schedule built after it
+// brings a snoozed reminder back (domain snoozeEnds). Every other press keeps
+// the dose grammar exactly.
 import { createInboxApplier, INTAKE_SLOT_ACTION } from './inbox-apply.js';
 import { reconcileMedChains } from './apishim.js';
-import { cancelMedRefire, rearmMedRefire } from './reminders.js';
+import { cancelMedRefire, rearmMedRefire, cancelReminderRefire, MEASURE_TAG_RE } from './reminders.js';
 import { recordsPort, requestFreshDrain } from './sync.js';
+import { createRemindersDomain } from '../../domain/reminders.js';
 
 const SNOOZE_MINUTES = 30; // the button reads "Snooze 30 min"
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const MAX_MED_IDS = 50;
 
-// The reason a queued press is refused, or '' when it is well formed.
-export function refuseReason(a) {
+// The measure tag of a press ([, 'bp' | 'wt', digits]), or null.
+const measureTag = (a) => (typeof a.tag === 'string' ? MEASURE_TAG_RE.exec(a.tag) : null);
+
+// The reason a queued press is refused, or '' when it is well formed. nowUnix:
+// the drain's clock, the bound of a press time (a clock ahead is clamped).
+export function refuseReason(a, nowUnix = Infinity) {
   if (!a || typeof a !== 'object') return 'not_object';
   if (typeof a.id !== 'string' || !ID_RE.test(a.id)) return 'bad_id';
+  const measure = measureTag(a);
+  if (measure) {
+    if (a.action !== 'snooze' && a.action !== 'skip') return 'measure_bad_action';
+    if (!Number.isInteger(a.slotUnix) || a.slotUnix <= 0) return 'bad_slot';
+    if (Number(measure[2]) !== a.slotUnix) return 'measure_slot_mismatch';
+    if (!Number.isInteger(a.atUnix) || a.atUnix <= 0) return 'bad_at';
+    // A reminder is pressed after its slot fired: a later slot (than the
+    // press, or than now) would let a Skip mute reminders far ahead.
+    if (a.slotUnix > Math.min(a.atUnix, nowUnix)) return 'measure_slot_ahead';
+    return '';
+  }
   if (a.action !== 'take' && a.action !== 'snooze') return 'bad_action';
   if (!Number.isInteger(a.slotUnix) || a.slotUnix <= 0) return 'bad_slot';
   if (!Number.isInteger(a.atUnix) || a.atUnix <= 0) return 'bad_at';
@@ -89,8 +113,9 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
     return;
   }
 
+  const port = records || recordsPort(ctx);
   const apply = createInboxApplier(ctx, {
-    records: records || recordsPort(ctx),
+    records: port,
     now,
     editReply: async () => {}, // no Telegram message behind a phone press
     // No Telegram re-fire from a phone press (telegram.go RescheduleRelayRefire
@@ -109,7 +134,7 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
   const taken = [];
   let wrote = 0;
   for (const a of queued) {
-    const reason = refuseReason(a);
+    const reason = refuseReason(a, Math.floor(now() / 1000));
     if (reason) {
       console.warn('[notifications] queued action refused:', reason);
       // Any string or numeric id goes back as the shell sent it (never logged).
@@ -122,6 +147,17 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
     // to this drain's now (confirm() refuses a dose already TAKEN, so a
     // re-drain cannot move it).
     const atUnix = Math.min(a.atUnix, Math.floor(now() / 1000));
+    const measure = measureTag(a);
+    if (measure) {
+      try {
+        wrote += await applyMeasurePress(measure[1] === 'bp' ? 'bp' : 'weight', a, atUnix * 1000, { records: port, now, relay });
+        ack.push(a.id);
+      } catch (e) {
+        // Left queued: a replay writes the same values.
+        console.warn('[notifications] queued action not applied, kept for the next drain', e && e.code);
+      }
+      continue;
+    }
     try {
       const res = await apply({
         kind: INTAKE_SLOT_ACTION,
@@ -154,6 +190,27 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
   }
   if (taken.length) showReceipt(taken);
   return wrote;
+}
+
+// One measure press on the reminders domain built on the press time (as
+// inbox-apply does for a Telegram tap), so a replay writes the same values.
+// Resolves to 1 when it wrote, else 0. A Snooze whose end has already passed
+// at the drain writes nothing. No receipt:
+// the next reminder shows what it did. Skip also ends the slot's Telegram
+// chain where there is a relay (the call an in-app reading makes).
+async function applyMeasurePress(kind, a, atMs, { records, now, relay }) {
+  const reminders = createRemindersDomain({ records, now: () => atMs });
+  const before = await (kind === 'bp' ? reminders.getBPStatus() : reminders.getWeightStatus());
+  if (a.action === 'snooze') {
+    const until = atMs + SNOOZE_MINUTES * 60000;
+    if (until <= now() || before.snoozed_until === until) return 0;
+    await (kind === 'bp' ? reminders.snoozeBPReminder(until - atMs) : reminders.snoozeWeightReminder(until - atMs));
+    return 1;
+  }
+  // Written however late (bead acceptance 3/4: max(stored, slot + 12 h)).
+  const after = await reminders.skipMeasureSlot(kind, a.slotUnix * 1000);
+  if (relay) cancelReminderRefire(a.tag);
+  return after.dont_remind_until !== before.dont_remind_until ? 1 : 0;
 }
 
 const hhmm = (ms) => {
