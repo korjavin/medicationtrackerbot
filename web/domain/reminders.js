@@ -103,6 +103,11 @@ function doseSlotText(names) {
 // instants, not flags: `enabled` stays true and the schedule resumes on its own.
 export const SNOOZE_MS = 2 * 60 * 60 * 1000;
 export const DONT_BUG_MS = 24 * 60 * 60 * 1000;
+// A phone Skip on a BP / weight reminder (bd med-inf4.18) mutes its SLOT, not
+// the tap: until slot + 12 h. Longer than every repeat of the slot (+ 2 h),
+// shorter than the shortest gap to the next slot (23 h on a DST day), so a
+// Skip pressed the next morning cannot mute that evening's slot.
+export const SKIP_SLOT_MS = 12 * 60 * 60 * 1000;
 
 // mutedUntil collapses a pref record's two independent mute instants into the
 // later of the two — the same OR-gate the Go scheduler applies
@@ -596,6 +601,8 @@ function measureSlotRules({ bps = [], weights = [], bpStatus, weightStatus, time
       prefix: 'bp',
       hour: bpStatus.preferred_reminder_hour !== undefined ? bpStatus.preferred_reminder_hour : 20,
       mutedUntil: mutedUntil(bpStatus),
+      snoozedUntil: muteMs(bpStatus.snoozed_until),
+      dontUntil: muteMs(bpStatus.dont_remind_until),
       // No reading within 12h before the slot (one after it counts too).
       satisfied: (ms) => !(ms - lastMs > MEASURE_SATISFIED_MS.bp),
       paused: () => false,
@@ -614,6 +621,8 @@ function measureSlotRules({ bps = [], weights = [], bpStatus, weightStatus, time
       prefix: 'wt',
       hour: weightStatus.preferred_reminder_hour !== undefined ? weightStatus.preferred_reminder_hour : 9,
       mutedUntil: mutedUntil(weightStatus),
+      snoozedUntil: muteMs(weightStatus.snoozed_until),
+      dontUntil: muteMs(weightStatus.dont_remind_until),
       // weekly: a reading within 7 days before the slot; daily: any reading on
       // the slot's local day.
       satisfied: (ms) => (daily ? weighedDays.has(localDayKey(ms, timeZone)) : ms - lastMs <= MEASURE_SATISFIED_MS.wt),
@@ -866,6 +875,12 @@ export const REPEAT_SCHEDULE = {
 // sees a repeat. Returns
 //   repeats   — rows shaped like horizon entries (text, genericText, pushText,
 //               kind, deeplink fields) plus `tag`, the reminder's callback stem;
+//   snoozeEnds — BP / weight only (bd med-inf4.18): the row that brings a
+//               snoozed measure reminder back at its snoozed_until, tagged with
+//               the slot it snoozed. A Snooze the user pressed is not a repeat:
+//               the caller schedules these whatever the delivery and the
+//               repeat pref. The horizon has no such entry (the relay never
+//               sees it; Telegram's Snooze comes back by the relay's re-fire);
 //   openTags  — the tag of every reminder still unsatisfied now, with or
 //               without rows left: the shell keeps those notifications posted;
 //   adhocTags — { [fireAtUnix]: [tag, …] } for ad-hoc workout primaries, whose
@@ -888,6 +903,7 @@ export function computeReminderRepeats({
   const ahead = now + S.ahead * MIN;
   const unix = (ms) => Math.floor(ms / 1000);
   const repeats = [];
+  const snoozeEnds = [];
   const openTags = new Set();
   const adhocTags = {};
 
@@ -970,13 +986,24 @@ export function computeReminderRepeats({
 
   // BP / weight: re-ask after the slot (once, at +2 h) while it is
   // unsatisfied, on the slot's own local day, past any mute, never in a
-  // paused week. Today's slot and tomorrow's (firing within 24 h).
+  // paused week. Today's slot and tomorrow's (firing within 24 h). A slot
+  // inside a don't-remind window (a Skip) is not open: its notification
+  // leaves the shade (bd med-inf4.18).
   for (const m of measureSlotRules({ bps, weights, bpStatus, weightStatus, timeZone, weighInPushText, weighInPausedWeeks })) {
+    // The snooze end of the newest passed slot (bd med-inf4.18).
+    const today = measureSlotMs(now, timeZone, m.hour, 0);
+    const last = today <= now ? today : measureSlotMs(now, timeZone, m.hour, -1);
+    const t = m.snoozedUntil;
+    if (t > now && t > m.dontUntil && last > m.dontUntil && !m.satisfied(last) && !m.paused(last)) {
+      const tag = `${m.prefix}:${unix(last)}`;
+      snoozeEnds.push(m.entry(unix(t), { tag }));
+      openTags.add(tag);
+    }
     for (const d of [0, 1]) {
       const slotMs = measureSlotMs(now, timeZone, m.hour, d);
       if (m.satisfied(slotMs)) continue;
       const tag = `${m.prefix}:${unix(slotMs)}`;
-      if (slotMs <= now) openTags.add(tag);
+      if (slotMs <= now && slotMs > m.dontUntil) openTags.add(tag);
       if (off(m.kind) || slotMs > ahead || m.paused(slotMs)) continue;
       for (const after of S.measureAfter) {
         const t = slotMs + after * MIN;
@@ -988,7 +1015,7 @@ export function computeReminderRepeats({
   }
 
   repeats.sort((a, b) => a.fireAtUnix - b.fireAtUnix);
-  return { repeats, openTags: [...openTags], adhocTags };
+  return { repeats, snoozeEnds, openTags: [...openTags], adhocTags };
 }
 
 function findSingleton(all, recordId) {
@@ -1115,6 +1142,18 @@ export function createRemindersDomain({ records, now }) {
 
   async function dontBugWeightReminder() {
     return putWeightPref({ dont_remind_until: now() + DONT_BUG_MS });
+  }
+
+  // A phone Skip on a BP / weight reminder (bd med-inf4.18): mutes the slot it
+  // was pressed on, never a later one (SKIP_SLOT_MS), and never shortens a
+  // stored later mute. kind 'bp' | 'weight'; slotMs from the press, so the
+  // write is the same however late it is replayed. No write when nothing
+  // changes (a replayed press). Unlike dontBug*, which mutes tap + 24 h.
+  async function skipMeasureSlot(kind, slotMs) {
+    const [getStatus, put] = kind === 'bp' ? [getBPStatus, putBPPref] : [getWeightStatus, putWeightPref];
+    const status = await getStatus();
+    const until = slotMs + SKIP_SLOT_MS;
+    return until > status.dont_remind_until ? put({ dont_remind_until: until }) : status;
   }
 
   // Where reminders are delivered, and how much they say. Telegram reminders
@@ -1297,7 +1336,7 @@ export function createRemindersDomain({ records, now }) {
 
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
-    snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder,
+    snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder, skipMeasureSlot,
     getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
     buildDueSlots, buildOpenSlots,
   };
