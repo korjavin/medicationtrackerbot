@@ -23,7 +23,7 @@ import { createIntakeDomain, dosesAtInstant } from '../../domain/medintake.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
 import { createNotesDomain } from '../../domain/notes.js';
-import { createRemindersDomain, doseRefireText } from '../../domain/reminders.js';
+import { createRemindersDomain, doseRefireText, lastMeasureSlotMs } from '../../domain/reminders.js';
 import { createSettingsDomain } from '../../domain/settings.js';
 import { createFoodDomain } from '../../domain/food.js';
 import { createFoodAIDomain } from '../../domain/foodai.js';
@@ -491,15 +491,18 @@ export async function applyWorkoutSessionAction(event, { workout, editReply = ed
 // tap time (now pinned to at_unix), so the mute instant is deterministic across
 // an at-least-once redelivery. Snooze → snoozed_until (+1h, matching the
 // "Snooze 1h" button label and the server relay re-fire — NOT the in-app
-// button's default 2h); Skip → dont_remind_until (+24h). The relay's own
-// re-fire/cancel (server side) keeps its horizon in step; this just reconciles
-// local pref state.
+// button's default 2h); Skip → skipMeasureSlot on the slot the tap falls in
+// (the newest one at or before at_unix, in the account's zone, the horizon's):
+// today's reminder only, never tomorrow's — the phone Skip's rule (bd
+// med-inf4.21). The relay's own re-fire/cancel (server side) keeps its
+// horizon in step; this just reconciles local pref state.
 const MEASURE_SNOOZE_MS = 60 * 60 * 1000; // "Snooze 1h" button
-export async function applyMeasureReminderAction(event, { reminders, editReply = editTelegramReply }) {
+export async function applyMeasureReminderAction(event, { reminders, timeZone, editReply = editTelegramReply }) {
   const bp = event.measure === 'bp';
   let text;
   if (event.action === 'skip') {
-    await (bp ? reminders.dontBugBPReminder() : reminders.dontBugWeightReminder());
+    const { preferred_reminder_hour: hour } = await (bp ? reminders.getBPStatus() : reminders.getWeightStatus());
+    await reminders.skipMeasureSlot(bp ? 'bp' : 'weight', lastMeasureSlotMs(event.at_unix * 1000, timeZone, hour));
     text = '⏭️ Skipped.';
   } else if (event.action === 'snooze') {
     await (bp ? reminders.snoozeBPReminder(MEASURE_SNOOZE_MS) : reminders.snoozeWeightReminder(MEASURE_SNOOZE_MS));
@@ -1003,9 +1006,12 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
   // stamps it on every confirm, and that stamp is the day's evidence zone (bd
   // med-wi09.12 N3). Read per event; one domain per zone.
   let intakeFor = null;
-  async function intakeDomain() {
+  async function accountTimeZone() {
     const general = await createSettingsDomain({ records, now, timeZone }).getGeneral().catch(() => null);
-    const tz = (general && general.timezone) || timeZone;
+    return (general && general.timezone) || timeZone;
+  }
+  async function intakeDomain() {
+    const tz = await accountTimeZone();
     if (!intakeFor || intakeFor.tz !== tz) intakeFor = { tz, domain: createIntakeDomain({ records, now, timeZone: tz, via: 'telegram' }) };
     return intakeFor.domain;
   }
@@ -1116,11 +1122,13 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     }
     if (event.kind === MEASURE_REMINDER_ACTION) {
       // The tap mutes the shared BP/weight reminder pref; the reminders domain
-      // stamps snoozed_until/dont_remind_until from the server tap time (like
-      // meds), so build it on that instant.
+      // stamps snoozed_until from the server tap time (like meds), so build it
+      // on that instant. A Skip's slot is read in the account's zone, the one
+      // the horizon (cloud/js/reminders.js) lays the slots out in.
       const atMs = event.at_unix * 1000;
       await applyMeasureReminderAction(event, {
         reminders: createRemindersDomain({ records, now: () => atMs }),
+        timeZone: await accountTimeZone(),
         editReply,
       });
       return;

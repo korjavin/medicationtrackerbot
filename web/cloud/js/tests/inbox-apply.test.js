@@ -2695,13 +2695,73 @@ describe('inbox-apply.js — a Telegram BP/weight reminder Snooze/Skip tap', () 
         expect(status.dont_remind_until).toBe(0);
     });
 
-    it('weight skip sets dont_remind_until (24h mute)', async () => {
+    // bd med-inf4.21: a Skip mutes the slot its tap falls in until slot + 12 h
+    // (skipMeasureSlot, the phone Skip's rule), never tap + 24 h, so tomorrow's
+    // reminder stays. Reminder hour 20 in Berlin (UTC+2 in July): 2026-07-20
+    // 20:00 local = 18:00Z.
+    const TZ = 'Europe/Berlin';
+    const H = 60 * 60 * 1000;
+    const SLOT_MS = Date.UTC(2026, 6, 20, 18); // today 20:00 local
+    const TOMORROW_UNIX = (SLOT_MS + 24 * H) / 1000;
+    // The sealed event the relay hands the drain for a tap on a BP / weight
+    // reminder's Skip button (internal/cloudserver/telegram.go): measure,
+    // action, at_unix, message_id — no slot.
+    const skipAt = (measure, atMs) => ({ kind: MEASURE_REMINDER_ACTION, measure, action: 'skip', at_unix: atMs / 1000, message_id: 701 });
+    async function enabled(records, kind) {
+        const r = remindersFor(records);
+        await (kind === 'bp' ? r.setBPEnabled(true, 20) : r.setWeightEnabled(true, 20));
+    }
+    const domainAt = (records, atMs) => createRemindersDomain({ records, now: () => atMs });
+    const HORIZON_IN = { medications: [], intakes: [], bps: [], weights: [], timeZone: TZ };
+
+    for (const [measure, kind, prefix] of [['bp', 'bp', 'bp'], ['weight', 'weight', 'wt']]) {
+        it(`${measure} skip at 20:05 keeps tomorrow's 20:00 entry and drops tonight's 22:00 repeat`, async () => {
+            const records = fakeRecords();
+            await enabled(records, kind);
+            const tapMs = SLOT_MS + 5 * 60 * 1000;
+            await applyMeasureReminderAction(skipAt(measure, tapMs), { reminders: domainAt(records, tapMs), timeZone: TZ, editReply: vi.fn() });
+            const r = domainAt(records, tapMs);
+            const status = await (kind === 'bp' ? r.getBPStatus() : r.getWeightStatus());
+            expect(status.dont_remind_until).toBe(SLOT_MS + 12 * H);
+            expect(status.dont_remind_until).not.toBe(tapMs + DONT_BUG_MS);
+            const entries = await r.buildHorizon(HORIZON_IN);
+            expect(entries.filter((e) => e.kind === kind).map((e) => e.fireAtUnix)).toContain(TOMORROW_UNIX);
+            const { repeats, openTags } = await r.buildRepeats(HORIZON_IN);
+            expect(repeats.filter((e) => e.kind === kind).map((e) => e.fireAtUnix)).not.toContain((SLOT_MS + 2 * H) / 1000);
+            expect(openTags).not.toContain(`${prefix}:${SLOT_MS / 1000}`);
+        });
+    }
+
+    it('a skip tapped the next morning on the old message leaves that evening\'s 20:00 entry', async () => {
         const records = fakeRecords();
-        const event = { kind: MEASURE_REMINDER_ACTION, measure: 'weight', action: 'skip', at_unix: MTAP_UNIX, message_id: 701 };
-        await applyMeasureReminderAction(event, { reminders: remindersFor(records), editReply: vi.fn() });
-        const status = await remindersFor(records).getWeightStatus();
-        expect(status.dont_remind_until).toBe(MTAP_MS + DONT_BUG_MS);
-        expect(status.snoozed_until).toBe(0);
+        await enabled(records, 'bp');
+        const tapMs = SLOT_MS + 12 * H; // 08:00 local next day
+        await applyMeasureReminderAction(skipAt('bp', tapMs), { reminders: domainAt(records, tapMs), timeZone: TZ, editReply: vi.fn() });
+        const entries = await domainAt(records, tapMs).buildHorizon(HORIZON_IN);
+        expect(entries.filter((e) => e.kind === 'bp').map((e) => e.fireAtUnix)).toContain(TOMORROW_UNIX);
+    });
+
+    it('replaying a skip writes the same dont_remind_until', async () => {
+        const records = fakeRecords();
+        await enabled(records, 'bp');
+        const tapMs = SLOT_MS + 30 * 60 * 1000;
+        const drain = () => applyMeasureReminderAction(skipAt('bp', tapMs), { reminders: domainAt(records, tapMs), timeZone: TZ, editReply: vi.fn() });
+        await drain();
+        const first = await domainAt(records, tapMs).getBPStatus();
+        await drain();
+        expect(await domainAt(records, tapMs).getBPStatus()).toEqual(first);
+        expect(first.dont_remind_until).toBe(SLOT_MS + 12 * H);
+    });
+
+    it('routes a skip through createInboxApplier in the account zone', async () => {
+        // The pinned settings.timezone (domain/settings.js getGeneral), the zone
+        // the horizon lays the slots out in.
+        const records = fakeRecords({ settings: [{ recordId: 'settings', deleted: false, timezone: TZ }] });
+        await enabled(records, 'bp');
+        const tapMs = SLOT_MS + 5 * 60 * 1000;
+        const apply = createInboxApplier({ accountId: 'a' }, { records, now: () => tapMs, editReply: vi.fn() });
+        await apply(skipAt('bp', tapMs));
+        expect((await domainAt(records, tapMs).getBPStatus()).dont_remind_until).toBe(SLOT_MS + 12 * H);
     });
 
     it('is idempotent on redelivery — the pinned tap time yields the same mute instant', async () => {
