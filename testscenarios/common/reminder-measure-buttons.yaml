@@ -1,0 +1,21 @@
+id: reminder-measure-buttons
+title: BP / weight reminders carry Snooze 30 min and Skip; Skip ends today's reminder only
+platforms: [android, ios]
+preconditions:
+  - The app shell supports measure buttons (Android with med-inf4.19, iOS with med-inf4.20) and the page has med-inf4.18
+  - A BP reminder is on (delivery Web Push or both), no reading today; a weight reminder is on too
+  - Reminder repeats for BP are on
+steps:
+  - Let the BP reminder fire and press Snooze 30 min on it, app closed
+  - Wait 30 minutes; let it fire again and press Skip, app closed
+  - Open the app, then wait for the next day's BP reminder time
+invariants:
+  - The BP and the weight reminder show exactly the buttons "Snooze 30 min" and "Skip"; neither asks for the device unlock or opens the app
+  - Snooze removes the reminder and it fires once more 30 minutes after the press, with both buttons, also when repeats are off or delivery is "both"
+  - Skip removes the reminder; its 2-hour repeat and any snooze end never fire, and after the app opens it is gone from every device's shade
+  - The next day's reminder at the same hour still fires (Skip never mutes tomorrow, even when pressed the next morning)
+  - A dose reminder still shows Take and Snooze 30 min, unchanged
+covered_by:
+  android: manual  # partial: web/cloud/js/tests/reminders.local-notifications.test.js (rows, replay, snooze end, skip) and web/cloud/js/tests/inbox-apply.test.js (drain grammar); the shell half and its emulator scenario land with med-inf4.19
+  ios: manual  # partial: the same web suites; the shell half and FlowQARemindersTests land with med-inf4.20
+source: [med-inf4.18, med-inf4.19, med-inf4.20]

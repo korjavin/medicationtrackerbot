@@ -3201,4 +3201,81 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
         expect(toast.mock.calls[0][0]).toBe('2 doses taken');
         expect(toast.mock.calls[0][2].detail).toBe('From notifications');
     });
+
+    it('a dose press that also carries its tag (med-inf4.19/.20 shells) is taken as before', async () => {
+        const records = fakeRecords(seed());
+        const local = shell([press({ medIds: ['med-a'], tag: `s:${SLOT_UNIX}` })]);
+        await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => DRAIN_MS });
+        expect((await intakeOf(records, `intake-med-a-${SLOT_UNIX}`)).status).toBe('TAKEN');
+        expect(local.ackActions).toHaveBeenCalledWith(['p1']);
+    });
+
+    // bd med-inf4.18: Snooze 30 min / Skip on a BP / weight reminder. The press
+    // is the med-inf4.19/.20 shells' queued shape (Notifications.kt /
+    // ReminderPath.swift notifications.actions): tag, slotUnix from the row,
+    // medIds [] on a measure row.
+    describe('BP / weight presses (med-inf4.18)', () => {
+        const H = 3600;
+        const BP_SLOT = SLOT_UNIX + 20 * H; // 20:00
+        const mpress = (over = {}) => ({ id: 'm1', action: 'snooze', tag: `bp:${BP_SLOT}`, slotUnix: BP_SLOT, medIds: [], atUnix: BP_SLOT + 5 * MIN, ...over });
+        const prefs = () => ({ bpreminderpref: [{ recordId: 'bpreminderpref', deleted: false, clientTs: 1, enabled: true, preferred_reminder_hour: 20 }], weightreminderpref: [{ recordId: 'weightreminderpref', deleted: false, clientTs: 1, enabled: true, preferred_reminder_hour: 20 }] });
+        const status = (records) => createRemindersDomain({ records, now: () => 0 });
+
+        it('snooze: snoozed_until = press + 30 min, acked, no receipt; a replay writes nothing; a press 30 min old writes nothing', async () => {
+            const records = fakeRecords(prefs());
+            const local = shell([mpress()], { keepOnAck: true });
+            const now = () => (BP_SLOT + 10 * MIN) * 1000;
+            expect(await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now })).toBe(1);
+            expect((await status(records).getBPStatus()).snoozed_until).toBe((BP_SLOT + 35 * MIN) * 1000);
+            expect(local.ackActions).toHaveBeenCalledWith(['m1']);
+            expect(toast).not.toHaveBeenCalled();
+
+            const before = JSON.stringify(records.dump());
+            expect(await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now })).toBe(0);
+            expect(JSON.stringify(records.dump())).toBe(before);
+
+            const late = fakeRecords(prefs());
+            const lateShell = shell([mpress({ tag: `wt:${BP_SLOT}` })]);
+            expect(await drainNotificationActions({ accountId: 'a' }, { local: lateShell, records: late, relay: false, now: () => (BP_SLOT + 35 * MIN) * 1000 })).toBe(0);
+            expect((await status(late).getWeightStatus()).snoozed_until).toBe(0);
+            expect(lateShell.ackActions).toHaveBeenCalledWith(['m1']);
+        });
+
+        it('skip: dont_remind_until = slot + 12 h however late; one cancel-refire with a relay, none in local mode; a later mute stays', async () => {
+            const fetch = vi.fn(async () => ({ ok: true, status: 204 })); // the relay's 204 to reminders.js postRefire
+            vi.stubGlobal('fetch', fetch);
+            const records = fakeRecords(prefs());
+            const skip = mpress({ action: 'skip', tag: `wt:${BP_SLOT}`, atUnix: BP_SLOT + 3 * H });
+            await drainNotificationActions({ accountId: 'a' }, { local: shell([skip]), records, relay: true, now: () => (BP_SLOT + 4 * H) * 1000, fresh: async () => true });
+            expect((await status(records).getWeightStatus()).dont_remind_until).toBe((BP_SLOT + 12 * H) * 1000);
+            expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([['/api/telegram/cancel-refire', { callback: `wt:${BP_SLOT}` }]]);
+
+            fetch.mockClear();
+            const local = fakeRecords(prefs());
+            // A stored mute later than slot + 12 h (a Telegram Skip) is kept.
+            await local.put('bpreminderpref', { ...(await local.list('bpreminderpref'))[0], dont_remind_until: (BP_SLOT + 30 * H) * 1000 });
+            await drainNotificationActions({ accountId: 'a' }, { local: shell([mpress({ action: 'skip' })]), records: local, relay: false, now: () => (BP_SLOT + H) * 1000 });
+            expect((await status(local).getBPStatus()).dont_remind_until).toBe((BP_SLOT + 30 * H) * 1000);
+            expect(fetch).not.toHaveBeenCalled();
+        });
+
+        it('refused, acked, reason code only: skip on a dose, take on a measure, tag digits not the slot, a slot after the press', async () => {
+            const records = fakeRecords({ ...seed(), ...prefs() });
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const local = shell([
+                press({ id: 'r1', action: 'skip', medIds: ['med-a'] }),
+                press({ id: 'r2', action: 'skip', tag: `s:${SLOT_UNIX}`, medIds: ['med-a'] }),
+                mpress({ id: 'r3', action: 'take', medIds: ['med-a'] }),
+                mpress({ id: 'r4', slotUnix: BP_SLOT + 60 }),
+                mpress({ id: 'r5', atUnix: BP_SLOT - 60 }),
+            ]);
+            const before = JSON.stringify(records.dump());
+            await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => (BP_SLOT + 10 * MIN) * 1000 });
+            expect(JSON.stringify(records.dump())).toBe(before);
+            expect(local.ackActions).toHaveBeenCalledWith(['r1', 'r2', 'r3', 'r4', 'r5']);
+            expect(warn.mock.calls.map((c) => c[1])).toEqual(['bad_action', 'bad_action', 'measure_bad_action', 'measure_slot_mismatch', 'measure_slot_ahead']);
+            const logged = JSON.stringify(warn.mock.calls);
+            for (const v of ['med-a', String(BP_SLOT)]) expect(logged).not.toContain(v);
+        });
+    });
 });
