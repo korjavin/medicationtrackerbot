@@ -303,10 +303,50 @@ function shiftFoodDate(deltaDays) {
     const multiplier = period === 'week' ? 7 : 1;
 
     const baseDate = dateFilter.value ? new Date(`${dateFilter.value}T00:00:00`) : new Date();
+    // No stepping past today (the rule updateFoodDateNav uses for the next
+    // arrow): arrows and the day swipe share it.
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    if (deltaDays > 0 && baseDate.getTime() >= todayStart.getTime()) return;
     baseDate.setDate(baseDate.getDate() + (deltaDays * multiplier));
     dateFilter.value = toISODateLocal(baseDate);
     loadFoodLogs();
     updateFoodDateNav();
+}
+
+// Swipe left / right on the Log pane steps the day. Rows keep their own swipe
+// (WGRowActions), so a start inside .wg-swipe is ignored; "clearly horizontal"
+// is WGRowActions.swipeIntent, the rows' rule. Pointer events only: no touch
+// listeners, no preventDefault, so scroll and pull-to-refresh are untouched.
+const FOOD_SWIPE_EDGE_PX = 24; // iOS back swipe owns the left screen edge
+function bindFoodDaySwipe() {
+    const pane = document.getElementById('food-log-tab');
+    if (!pane) return;
+    let start = null;
+    let swallow = false;
+    pane.addEventListener('pointerdown', (e) => {
+        swallow = false;
+        start = null;
+        if (e.pointerType === 'mouse' || e.clientX < FOOD_SWIPE_EDGE_PX) return;
+        if (e.target.closest('.wg-swipe, .wg-seg--scroll, input, textarea, select')) return;
+        start = { x: e.clientX, y: e.clientY };
+    });
+    pane.addEventListener('pointerup', (e) => {
+        if (!start) return;
+        const intent = window.WGRowActions.swipeIntent(e.clientX - start.x, e.clientY - start.y);
+        start = null;
+        if (!intent) return;
+        shiftFoodDate(intent === 'open' ? 1 : -1);
+        swallow = true;
+    });
+    pane.addEventListener('pointercancel', () => { start = null; });
+    // A swipe that changed the day swallows the click after it.
+    pane.addEventListener('click', (e) => {
+        if (!swallow) return;
+        swallow = false;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
 }
 
 // Add (app bar, Today, empty-day shortcuts) opens the Add sheet (kit F4,
