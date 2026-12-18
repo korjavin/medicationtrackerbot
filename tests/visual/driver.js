@@ -732,25 +732,38 @@
                 await until(() => firstVisible('.wg-toast, .wg-timeline__stale, #med-confirm-modal'), STEP_MS, 'reminder landing');
             }
         } else if (step.notificationTake) {
-            // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest due
+            // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest
             // slot's notification, replayed by the app's real drain over a stub
-            // shell queue (no QA shell queues presses yet), pressed at the slot
-            // time. No relay calls, and relay: false also skips the account's
-            // pull gate (no fresh pull in a seeded QA vault). The receipt toast
-            // stays up for the shot. The stub mirrors the shell impl's
-            // actions() / ackActions(ids) (web/static/js/native/local-notifications.js
-            // :77-78, bridge contract v1, epic med-inf4): the open vault's queue
-            // of { id, action, slotUnix, medIds, atUnix }; an ack removes those ids.
-            const rows = await window.apiCall(`/api/doses?status=due,snoozed&to=${new Date().toISOString()}`);
-            const due = Array.isArray(rows) ? rows : [];
-            const plannedAt = due.map((r) => r.plannedAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-            if (!plannedAt) throw new Error('notificationTake: no due dose in the seed');
+            // shell queue (no QA shell queues presses yet). No relay calls, and
+            // relay: false also skips the account's pull gate (no fresh pull in
+            // a seeded QA vault). The receipt toast stays up for the shot. The
+            // stub mirrors the shell impl's actions() / ackActions(ids)
+            // (web/static/js/native/local-notifications.js :77-78, bridge
+            // contract v1, epic med-inf4): the open vault's queue of
+            // { id, action, slotUnix, medIds, atUnix }; an ack removes those ids.
+            // The step makes its own due slot (bd med-67ya): earlier scenes
+            // (reminder-stale-taken, today-doses-undo) take today's doses, so
+            // the newest slot up to now is undone first if any dose in it was
+            // acted on, and the press lands a minute after that undo: confirm()
+            // refuses a press older than the dose's last action (stale_callback,
+            // bd med-944k), which is what a press at the slot time would be.
+            const rows = await window.apiCall(`/api/doses?from=${new Date(Date.now() - 86400000).toISOString()}&to=${new Date().toISOString()}`);
+            const all = Array.isArray(rows) ? rows : [];
+            const plannedAt = all.map((r) => r.plannedAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
+            if (!plannedAt) throw new Error('notificationTake: no dose in the last 24 h of the seed');
+            const slot = all.filter((r) => r.plannedAt === plannedAt);
+            const acted = slot.filter((r) => r.state === 'taken' || r.state === 'skipped').map((r) => r.occId);
+            if (acted.length) {
+                await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: acted });
+                if (window.Date.wgQAPinned) window.Date.wgQAShift += 60000;
+            }
             const slotUnix = Math.floor(Date.parse(plannedAt) / 1000);
-            const medIds = due.filter((r) => r.plannedAt === plannedAt).map((r) => String(r.medId));
+            const atUnix = acted.length ? Math.floor(Date.now() / 1000) : slotUnix;
+            const medIds = slot.map((r) => String(r.medId));
             const sm = window.SyncManager;
             const show = sm.showToast.bind(sm);
             sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
-            let queue = [{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix: slotUnix }];
+            let queue = [{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }];
             const stub = {
                 actions: async () => queue,
                 ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
@@ -758,8 +771,7 @@
             const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
             const local = document.documentElement.classList.contains('wg-local-vault');
             const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
-            const wroteQA = await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
-            console.warn('[qa-diag] notificationTake', JSON.stringify({ loads, plannedAt, medIds, due: due.map((r) => [r.plannedAt, r.medId, r.status]), wrote: wroteQA, left: queue.length, toasts: document.querySelectorAll('.wg-toast').length, tlAct: typeof window._tlAct }));
+            await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
         } else if (step.inviteRequest) {
             // The W5 "Request an invite" sheet (bd med-ta2n.14). Its button
             // needs the shell's base.post op, which no QA pass has: open it
