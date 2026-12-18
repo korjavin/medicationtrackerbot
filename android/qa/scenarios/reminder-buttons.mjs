@@ -158,8 +158,8 @@ export default async function reminderButtons(ctx) {
       r.queue = await call('notifications.actions');
       const q = r.queue.ok && r.queue.result;
       expect(Array.isArray(q) && q.length === 1, `queue ${JSON.stringify(r.queue)}`);
-      expect(JSON.stringify(Object.keys(q[0]).sort()) === '["action","atUnix","id","medIds","slotUnix"]', `fields ${Object.keys(q[0])}`);
-      expect(q[0].action === 'snooze' && q[0].slotUnix === at && JSON.stringify(q[0].medIds) === '["qa-m1"]', 'snooze entry');
+      expect(JSON.stringify(Object.keys(q[0]).sort()) === '["action","atUnix","id","medIds","slotUnix","tag"]', `fields ${Object.keys(q[0])}`);
+      expect(q[0].action === 'snooze' && q[0].tag === TAG && q[0].slotUnix === at &&JSON.stringify(q[0].medIds) === '["qa-m1"]', 'snooze entry');
       expect(Math.abs(q[0].atUnix - pressed) <= 10 && /^[A-Za-z0-9_-]{1,64}$/.test(q[0].id), `atUnix ${q[0].atUnix} vs ${pressed}`);
       r.events = await page.evaluate(() => window.__qaActionEvents);
       expect(r.events === 1, `wg:notification-action fired ${r.events} times`);

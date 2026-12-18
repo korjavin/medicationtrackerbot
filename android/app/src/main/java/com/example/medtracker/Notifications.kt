@@ -215,11 +215,11 @@ class Notifications(private val activity: Activity, private val diag: (String) -
     }
 
     /**
-     * A Take / Snooze 30 min press (med-inf4.6). Not exported: only our own immutable PendingIntents
-     * reach it. The press is complete here — queued for the page, the tag's notification gone, the
-     * rows edited and re-armed; never the vault, the WebView, an activity (Android 12+ forbids
-     * trampolines) or the network. Direct-boot aware: Snooze works before the first unlock; Take
-     * asks for the unlock first (setAuthenticationRequired).
+     * A Take / Snooze 30 min / Skip press (med-inf4.6, med-inf4.19). Not exported: only our own immutable
+     * PendingIntents reach it. The press is complete here — queued for the page, the tag's notification
+     * gone, the rows edited and re-armed; never the vault, the WebView, an activity (Android 12+ forbids
+     * trampolines) or the network. Direct-boot aware: Snooze and Skip work before the first unlock;
+     * Take asks for the unlock first (setAuthenticationRequired).
      */
     class Act : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -264,7 +264,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         /** Snooze 30 min. */
         const val SNOOZE = 1800L
         /** What notifications.actions answers per press (bridge contract v1). */
-        private val FIELDS = listOf("id", "action", "slotUnix", "medIds", "atUnix")
+        private val FIELDS = listOf("id", "action", "tag", "slotUnix", "medIds", "atUnix")
         /** A queued press's id (bridge contract v1): shell-minted, 1-64 of [A-Za-z0-9_-] (a UUID here). */
         private val ID = Regex("[A-Za-z0-9_-]{1,64}")
         private const val EXTRA_HOST = "host"
@@ -273,7 +273,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         /** A reminder tag (bridge contract v1): 1-64 of [A-Za-z0-9:_-] with at least one ':', which a push kind (Push.kt) never has, so a tag never takes a push's (kind, 0) slot. */
         private val TAG = Regex("(?=[^:]*:)[A-Za-z0-9:_-]{1,64}")
         /** Button order and fixed, name-free labels (lock screen at Detailed too). */
-        private val BUTTONS = linkedMapOf("take" to "Take", "snooze" to "Snooze 30 min")
+        private val BUTTONS = linkedMapOf("take" to "Take", "snooze" to "Snooze 30 min", "skip" to "Skip")
         private var migrated = false
 
         /**
@@ -413,27 +413,35 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             s.edit().putString(QUEUE + host, JSONArray(queued(s, host).filter { it.optString("id") !in drop }).toString()).commit()
         }
 
-        /** The buttons a posted row gets: only a med row naming its dose (tag, slotUnix, medIds) and asking for them. */
+        /**
+         * The buttons a posted row gets: what its actions ask for, on a row naming its slot (tag, slotUnix);
+         * Take also needs the dose's medIds. The shell never reads the tag's meaning (bp: / wt:).
+         */
         internal fun buttons(row: JSONObject): List<String> {
-            if (tag(row.opt("tag")) == null || row.optLong("slotUnix") <= 0 || strings(row.optJSONArray("medIds")).isEmpty()) return emptyList()
+            if (tag(row.opt("tag")) == null || row.optLong("slotUnix") <= 0) return emptyList()
             val asked = strings(row.optJSONArray("actions"))
-            return BUTTONS.keys.filter { it in asked }
+            val meds = strings(row.optJSONArray("medIds")).isNotEmpty()
+            return BUTTONS.keys.filter { it in asked && (it != "take" || meds) }
         }
 
         /**
          * The one edit a press makes to a row list, shared by [press] and [schedule] (an incoming list
          * gets every un-acked press again). Only rows of the press's tag change. take: drop those whose
-         * medIds all lie within the press's. snooze: drop those before atUnix + [SNOOZE] and add the
-         * pressed row once at that time. Applying it again to its own result changes nothing.
+         * medIds all lie within the press's. skip: drop them all. snooze: drop those before atUnix +
+         * [SNOOZE] and add the pressed row once at that time. Applying it again to its own result changes nothing.
          */
         internal fun edit(rows: JSONArray, a: JSONObject): JSONArray {
             val tag = a.optString("tag")
             val back = a.optLong("atUnix") + SNOOZE
             val meds = strings(a.optJSONArray("medIds")).toSet()
-            val snooze = a.optString("action") == "snooze"
+            val action = a.optString("action")
+            val snooze = action == "snooze"
             val out = JSONArray(objects(rows).filterNot { r ->
-                r.optString("tag") == tag &&
-                    if (snooze) r.optLong("fireAtUnix") < back else meds.containsAll(strings(r.optJSONArray("medIds")))
+                r.optString("tag") == tag && when (action) {
+                    "snooze" -> r.optLong("fireAtUnix") < back
+                    "skip" -> true
+                    else -> meds.containsAll(strings(r.optJSONArray("medIds")))
+                }
             })
             val copy = a.optJSONObject("row")
             if (snooze && copy != null && objects(out).none { it.optString("tag") == tag && it.optLong("fireAtUnix") == back }) {
@@ -450,7 +458,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         /**
          * A button press ([Act]): queue it for the vault the row came from, take the tag's notification
          * out of the shade, edit the rows and re-arm. False (nothing done) for another vault's row
-         * (switched since it posted), an unknown action or a row that names no dose.
+         * (switched since it posted) or an action the row has no button for. medIds is [] on a measure row.
          */
         internal fun press(c: Context, host: String, action: String, row: JSONObject, now: Long): Boolean {
             val s = store(c)
@@ -532,7 +540,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         }
 
         /**
-         * Take (behind the device unlock) / Snooze 30 min (no unlock) for [Act]. The data URI (tag +
+         * Take (behind the device unlock) / Snooze 30 min / Skip (no unlock) for [Act]. The data URI (tag +
          * action) is the intent's identity and the request code differs per (tag, action), so no two
          * buttons share a PendingIntent and one press never carries another row's extras.
          */

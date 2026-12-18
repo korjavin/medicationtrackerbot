@@ -211,16 +211,86 @@ class NotificationsTest {
     }
 
     @Test
-    fun buttonsOnlyOnMedRowsNamingTheirDose() {
+    fun buttonsAreWhatTheRowAsksForOnARowNamingItsSlot() {
         assertEquals(listOf("take", "snooze"), Notifications.buttons(med(1)))
         assertEquals(listOf("snooze"), Notifications.buttons(med(1).put("actions", JSONArray(listOf("snooze", "open")))))
         assertTrue("old page: no actions", Notifications.buttons(med(1).apply { remove("actions") }).isEmpty())
-        assertTrue("no medIds", Notifications.buttons(med(1).apply { remove("medIds") }).isEmpty())
-        assertTrue("empty medIds", Notifications.buttons(med(1, meds = emptyList())).isEmpty())
+        assertEquals("no medIds: no Take", listOf("snooze"), Notifications.buttons(med(1).apply { remove("medIds") }))
+        assertEquals("empty medIds: no Take", listOf("snooze"), Notifications.buttons(med(1, meds = emptyList())))
         assertTrue("no slotUnix", Notifications.buttons(med(1).apply { remove("slotUnix") }).isEmpty())
         assertTrue("no tag", Notifications.buttons(med(1).apply { remove("tag") }).isEmpty())
-        val bp = JSONObject().put("fireAtUnix", 1).put("body", "b").put("tag", "bp:100")
-        assertTrue("BP / weight / workout rows get none", Notifications.buttons(bp).isEmpty())
+        val plain = JSONObject().put("fireAtUnix", 1).put("body", "b").put("tag", "bp:100")
+        assertTrue("a measure row asking for nothing gets none", Notifications.buttons(plain).isEmpty())
+        // A BP / weight row (med-inf4.19): Snooze + Skip, in the fixed order, without medIds.
+        assertEquals(listOf("snooze", "skip"), Notifications.buttons(measure(1).put("actions", JSONArray(listOf("skip", "snooze")))))
+        assertTrue("no slotUnix", Notifications.buttons(measure(1).apply { remove("slotUnix") }).isEmpty())
+        assertTrue("colon-less tag", Notifications.buttons(measure(1).put("tag", "bp1700000000")).isEmpty())
+        assertEquals("take asked without medIds", listOf("snooze", "skip"),
+            Notifications.buttons(measure(1).put("actions", JSONArray(listOf("take", "snooze", "skip")))))
+    }
+
+    // Snooze 30 min + Skip on BP / weight reminders (bd med-inf4.19).
+    private fun measure(at: Long, tag: String = "bp:1700000000") =
+        JSONObject().put("fireAtUnix", at).put("body", "bp").put("tag", tag).put("slotUnix", 1_700_000_000L)
+            .put("actions", JSONArray(listOf("snooze", "skip")))
+    private fun measurePress(action: String, at: Long, tag: String = "bp:1700000000") =
+        JSONObject().put("id", "y").put("action", action).put("tag", tag).put("slotUnix", 1_700_000_000L)
+            .put("medIds", JSONArray()).put("atUnix", at).apply { if (action == "snooze") put("row", measure(at, tag)) }
+
+    @Test
+    fun rowKeepsSkipAction() {
+        val r = Notifications.row(measure(2_000).put("actions", JSONArray(listOf("snooze", "skip", "open"))), 1_000)!!
+        assertEquals("""["snooze","skip"]""", r.getJSONArray("actions").toString())
+        assertFalse(r.has("medIds"))
+    }
+
+    @Test
+    fun skipDropsEveryRowOfItsTagAndOnlyThose() {
+        val rows = JSONArray(listOf(measure(1000), measure(5000), measure(90_000), measure(1000, tag = "wt:1700000000"), med(1000)))
+        val out = Notifications.edit(rows, measurePress("skip", 900))
+        assertEquals(emptyList<Long>(), times(out, "bp:1700000000"))
+        assertEquals(listOf(1000L), times(out, "wt:1700000000"))
+        assertEquals(listOf(1000L), times(out))
+        assertEquals("re-applying changes nothing", out.toString(), Notifications.edit(out, measurePress("skip", 900)).toString())
+    }
+
+    @Test
+    fun snoozeOnAMeasureRowAddsOneRowWithItsButtons() {
+        val rows = JSONArray(listOf(measure(1000), measure(2000), measure(5000)))
+        val out = Notifications.edit(rows, measurePress("snooze", 1000))
+        assertEquals(listOf(5000L, 2800L), times(out, "bp:1700000000"))
+        val back = (0 until out.length()).map { out.getJSONObject(it) }.single { it.getLong("fireAtUnix") == 2800L }
+        assertEquals("bp:1700000000", back.getString("tag"))
+        assertEquals(1_700_000_000L, back.getLong("slotUnix"))
+        assertEquals(listOf("snooze", "skip"), Notifications.buttons(back))
+    }
+
+    @Test
+    fun skipPressQueuesTagAndEmptyMedIdsAndScheduleDropsTheTagUntilAck() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        val now = System.currentTimeMillis() / 1000
+        val incoming = { JSONArray(listOf(measure(now + 600), measure(now + 7200), med(now + 600))) }
+        Notifications.schedule(c, "a.test", incoming())
+        nm.notify("bp:1700000000", 0, Notification.Builder(c, Notifications.CHANNEL).setSmallIcon(android.R.drawable.ic_popup_reminder).build())
+        assertFalse("take is no button on a measure row", Notifications.press(c, "a.test", "take", measure(now), now))
+        assertTrue(Notifications.press(c, "a.test", "skip", measure(now), now))
+        assertEquals("the tag left the shade", 0, nm.activeNotifications.size)
+        val a = Notifications.actions(c, "a.test").getJSONObject(0)
+        assertEquals(setOf("id", "action", "tag", "slotUnix", "medIds", "atUnix"), a.keys().asSequence().toSet())
+        assertEquals("skip", a.getString("action"))
+        assertEquals("bp:1700000000", a.getString("tag"))
+        assertEquals(1_700_000_000L, a.getLong("slotUnix"))
+        assertEquals("[]", a.getJSONArray("medIds").toString())
+        val stored = { JSONArray(c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", "[]")) }
+        assertEquals(emptyList<Long>(), times(stored(), "bp:1700000000"))
+        Notifications.schedule(c, "a.test", incoming())
+        assertEquals("un-acked skip drops the tag's incoming rows", emptyList<Long>(), times(stored(), "bp:1700000000"))
+        assertEquals("other tags untouched", listOf(now + 600), times(stored()))
+        Notifications.ack(c, "a.test", JSONArray(listOf(a.getString("id"))))
+        Notifications.schedule(c, "a.test", incoming())
+        assertEquals("ack lifts the edit", listOf(now + 600, now + 7200), times(stored(), "bp:1700000000"))
+        Notifications.clear(c)
     }
 
     @Test
@@ -251,7 +321,8 @@ class NotificationsTest {
         val q = Notifications.actions(c, "a.test")
         assertEquals(1, q.length())
         val a = q.getJSONObject(0)
-        assertEquals(setOf("id", "action", "slotUnix", "medIds", "atUnix"), a.keys().asSequence().toSet())
+        assertEquals(setOf("id", "action", "tag", "slotUnix", "medIds", "atUnix"), a.keys().asSequence().toSet())
+        assertEquals("a med press carries its tag too", "s:100", a.getString("tag"))
         assertEquals("snooze", a.getString("action"))
         assertEquals(now, a.getLong("atUnix"))
         assertEquals(0, Notifications.actions(c, "b.test").length())
@@ -275,7 +346,8 @@ class NotificationsTest {
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         val now = System.currentTimeMillis() / 1000
         val bp = JSONObject().put("fireAtUnix", now + 2).put("body", "bp").put("tag", "bp:100")
-        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 2), bp, med(now + 2, tag = "s:300").apply { remove("actions") })))
+        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 2), bp, med(now + 2, tag = "s:300").apply { remove("actions") },
+            measure(now + 2, tag = "wt:1700000000"))))
         Notifications.Fire().onReceive(c, android.content.Intent())
         val byTag = nm.activeNotifications.associate { it.tag to it.notification }
         val buttons = byTag.getValue("s:100").actions
@@ -287,7 +359,11 @@ class NotificationsTest {
         assertNotEquals("one request code per (tag, action)", t.requestCode, s.requestCode)
         assertNotEquals("one intent identity per (tag, action)", t.savedIntent.data, s.savedIntent.data)
         assertEquals(listOf("take", "snooze"), listOf(t, s).map { it.savedIntent.getStringExtra("action") })
-        assertNull("BP gets no buttons", byTag.getValue("bp:100").actions)
+        assertNull("a BP row asking for nothing gets no buttons", byTag.getValue("bp:100").actions)
+        val measured = byTag.getValue("wt:1700000000").actions
+        assertEquals(listOf("Snooze 30 min", "Skip"), measured.map { it.title.toString() })
+        assertTrue("neither asks for the unlock", measured.none { it.isAuthenticationRequired })
+        assertEquals(listOf("snooze", "skip"), measured.map { shadowOf(it.actionIntent).savedIntent.getStringExtra("action") })
         assertNull("an old page's row gets no buttons", byTag.getValue("s:300").actions)
     }
 }
