@@ -34,6 +34,8 @@
       }
     }
     state.register = data.settings.med_register;
+    // The rows, so a count mismatch names the extra one (bd med-c58z).
+    state.intakes = (data.medications?.intakes || []).map((i) => [i.medication_id, i.scheduled_at, i.status, i.source, i.via, i.taken_at].join('|'));
   }
   async function save() {
     document.querySelector('.wg-page[aria-label="Features"] .wg-pagebar .wg-back')?.click();

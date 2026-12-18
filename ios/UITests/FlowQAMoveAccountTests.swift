@@ -64,7 +64,7 @@ final class FlowQAMoveAccountTests: XCTestCase {
         let reopened = try XCTUnwrap(second["counts"] as? [String: Int])
         // Today can lazily materialize a planned workout session on reopen.
         for key in ["medications.items", "medications.intakes", "bp.readings", "weight.logs", "food.logs", "diary.notes", "trackers.items", "trackers.logs", "vitals.heart"] {
-            XCTAssertEqual(reopened[key], counts[key], "relaunch duplicated \(key)")
+            XCTAssertEqual(reopened[key], counts[key], "relaunch duplicated \(key): intakes \(QA.json(first["intakes"] ?? [])) -> \(QA.json(second["intakes"] ?? []))")
         }
         let settings = app.webViews.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 10)); settings.tap()
