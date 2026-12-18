@@ -66,7 +66,7 @@ enum ReminderTag {
         guard let tag = Self.tag(item["tag"]) else { return Row() }
         let ids = item["medIds"] as? [String]
         var actions: [String] = []
-        for case let a as String in item["actions"] as? [Any] ?? [] where ["take", "snooze"].contains(a) && !actions.contains(a) {
+        for case let a as String in item["actions"] as? [Any] ?? [] where titles.contains(where: { $0.0 == a }) && !actions.contains(a) {
             actions.append(a)
         }
         return Row(
@@ -113,23 +113,38 @@ enum ReminderTag {
 
     // MARK: Take / Snooze 30 min (bd med-inf4.8, twin of Android's med-inf4.6)
 
-    /// The one notification category with both buttons.
+    /// The dose category (Take, Snooze 30 min).
     static let category = "wg-dose"
+    /// The measure category (Snooze 30 min, Skip; bd med-inf4.20): BP / weight rows.
+    static let measureCategory = "wg-measure"
+    /// Each category's buttons, all registered in one setNotificationCategories call.
+    static let categories = [(category, ["take", "snooze"]), (measureCategory, ["snooze", "skip"])]
     /// Button order, action identifiers and fixed, name-free titles (lock screen too).
-    static let titles = [("take", "Take"), ("snooze", "Snooze 30 min")]
+    static let titles = [("take", "Take"), ("snooze", "Snooze 30 min"), ("skip", "Skip")]
     static let snooze = 1800.0
     /// Queue bound: the oldest press goes first.
     static let queueCap = 50
     /// What notifications.actions answers per press (bridge contract v1).
-    static let fields: Set<String> = ["id", "action", "slotUnix", "medIds", "atUnix"]
+    static let fields: Set<String> = ["id", "action", "tag", "slotUnix", "medIds", "atUnix"]
     private static let idChars = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 
-    /// The buttons a row gets: only a dose row naming its slot and meds (tag,
-    /// slotUnix, medIds) and asking for them. BP / weight / workout rows and
-    /// an old page's rows never do.
+    /// The buttons a row gets: a row naming its tag and slot, only what its
+    /// actions ask for; Take also needs its meds. The row's actions decide,
+    /// never the tag's prefix. An old page's rows never get any.
     static func buttons(_ row: Row) -> [String] {
-        guard row.tag != nil, (row.slotUnix ?? 0) > 0, !(row.medIds ?? []).isEmpty else { return [] }
-        return titles.map(\.0).filter { row.actions?.contains($0) == true }
+        guard row.tag != nil, (row.slotUnix ?? 0) > 0 else { return [] }
+        let meds = !(row.medIds ?? []).isEmpty
+        return titles.map(\.0).filter { row.actions?.contains($0) == true && ($0 != "take" || meds) }
+    }
+
+    /// The category for a row's buttons: Take → wg-dose, Skip → wg-measure,
+    /// both or neither → none (the page never asks for both).
+    static func categoryOf(_ buttons: [String]) -> String? {
+        switch (buttons.contains("take"), buttons.contains("skip")) {
+        case (true, false): return category
+        case (false, true): return measureCategory
+        default: return nil
+        }
     }
 
     /// A press on a delivered reminder (its userInfo, title and body): the
@@ -140,11 +155,13 @@ enum ReminderTag {
         var item: [String: Any] = [:]
         for (k, v) in info { if let k = k as? String { item[k] = v } }
         let r = row(item)
-        guard buttons(r).contains(action), let tag = r.tag, let slot = r.slotUnix, let meds = r.medIds else { return nil }
-        var entry: [String: Any] = ["id": id, "action": action, "tag": tag, "slotUnix": slot, "medIds": meds, "atUnix": now]
+        guard buttons(r).contains(action), let tag = r.tag, let slot = r.slotUnix else { return nil }
+        var entry: [String: Any] = ["id": id, "action": action, "tag": tag, "slotUnix": slot, "medIds": r.medIds ?? [], "atUnix": now]
         if action == "snooze" {
-            entry["row"] = ["title": title, "body": body, "url": item["url"] as? String ?? ReminderPath.fallback,
-                            "tag": tag, "slotUnix": slot, "medIds": meds, "actions": r.actions ?? []] as [String: Any]
+            var copy: [String: Any] = ["title": title, "body": body, "url": item["url"] as? String ?? ReminderPath.fallback,
+                                       "tag": tag, "slotUnix": slot, "actions": r.actions ?? []]
+            if let meds = r.medIds { copy["medIds"] = meds } // a measure row has none
+            entry["row"] = copy
         }
         return entry
     }
@@ -153,15 +170,17 @@ enum ReminderTag {
     /// requests as their userInfo), shared by the press handler and schedule().
     /// Only rows of the press's tag change. take: drop those whose medIds all
     /// lie within the press's. snooze: drop those before atUnix + 30 min and
-    /// add the pressed row once at that time. Idempotent.
+    /// add the pressed row once at that time. skip: drop them all. Idempotent.
     static func edit(_ rows: [[String: Any]], _ press: [String: Any]) -> [[String: Any]] {
         guard let tag = press["tag"] as? String else { return rows }
         let at = { (r: [String: Any]) in (r["fireAtUnix"] as? NSNumber)?.doubleValue ?? 0 }
         let back = ((press["atUnix"] as? NSNumber)?.doubleValue ?? 0) + snooze
         let meds = Set(press["medIds"] as? [String] ?? [])
-        let snoozing = press["action"] as? String == "snooze"
+        let action = press["action"] as? String
+        let snoozing = action == "snooze"
         var out = rows.filter { r in
             guard r["tag"] as? String == tag else { return true }
+            if action == "skip" { return false }
             return snoozing ? at(r) >= back : !meds.isSuperset(of: r["medIds"] as? [String] ?? [])
         }
         if snoozing, var copy = press["row"] as? [String: Any],
@@ -179,8 +198,8 @@ enum ReminderTag {
         return Array((queue.filter { !same($0) } + [press]).suffix(queueCap))
     }
 
-    /// The native action queue, per vault ([{ id, action, slotUnix, medIds, atUnix }
-    /// plus the edit's tag and row]).
+    /// The native action queue, per vault ([{ id, action, tag, slotUnix, medIds, atUnix }
+    /// plus a snooze's row]).
     static func queueKey(_ vault: String) -> String { "wgReminderActions." + vault }
 
     /// A shell-minted id: 1-64 of [A-Za-z0-9_-].

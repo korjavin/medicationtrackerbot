@@ -428,13 +428,20 @@ precondition(same(ReminderTag.edit([med(1), ["fireAtUnix": 1, "body": "plain"]],
 precondition(ReminderTag.edit([["fireAtUnix": 5, "body": "plain"]], pressed("take", 1)).count == 1, "untagged rows are untouched")
 // Buttons only on dose rows naming their slot and meds.
 precondition(ReminderTag.buttons(ReminderTag.row(med(1))) == ["take", "snooze"])
+precondition(ReminderTag.categoryOf(ReminderTag.buttons(ReminderTag.row(med(1)))) == "wg-dose", "a dose row: wg-dose as before")
 precondition(ReminderTag.buttons(ReminderTag.row(med(1).merging(["actions": ["snooze", "open"]]) { $1 })) == ["snooze"])
-for (what, row) in [("old page: no actions", med(1).filter { $0.key != "actions" }), ("no medIds", med(1).filter { $0.key != "medIds" }),
-                    ("empty medIds", med(1, meds: [])), ("no slotUnix", med(1).filter { $0.key != "slotUnix" }),
+for (what, row) in [("old page: no actions", med(1).filter { $0.key != "actions" }), ("no slotUnix", med(1).filter { $0.key != "slotUnix" }),
                     ("no tag", med(1).filter { $0.key != "tag" }), ("BP", ["fireAtUnix": 1, "body": "b", "tag": "bp:100"])] as [(String, [String: Any])] {
     precondition(ReminderTag.buttons(ReminderTag.row(row)).isEmpty, what)
 }
-precondition(ReminderTag.titles.map(\.1) == ["Take", "Snooze 30 min"], "fixed, name-free titles")
+// "take" without medIds: no Take, and no category (Snooze alone has none).
+for row in [med(1).filter { $0.key != "medIds" }, med(1, meds: [])] {
+    let b = ReminderTag.buttons(ReminderTag.row(row))
+    precondition(b == ["snooze"] && ReminderTag.categoryOf(b) == nil, "\(b)")
+}
+precondition(ReminderTag.titles.map(\.1) == ["Take", "Snooze 30 min", "Skip"], "fixed, name-free titles")
+precondition(ReminderTag.categories.map(\.0) == ["wg-dose", "wg-measure"] && ReminderTag.categories[1].1 == ["snooze", "skip"])
+precondition(ReminderTag.categoryOf(["take", "snooze", "skip"]) == nil && ReminderTag.categoryOf([]) == nil, "both sets or none: no category")
 // A press on a delivered reminder: only a button it has; the snooze carries the row it brings back.
 let info: [AnyHashable: Any] = ["url": "/?tab=today", "vault": "local", "tag": "s:100", "slotUnix": 100, "medIds": ["a"], "actions": ["take", "snooze"]]
 let snoozeEntry = ReminderTag.press(info, action: "snooze", title: "T", body: "B", at: 500, id: "id-1")
@@ -443,6 +450,50 @@ precondition(ReminderTag.press(info, action: "take", title: "T", body: "B", at: 
 precondition(ReminderTag.press(info.filter { $0.key != "actions" as AnyHashable }, action: "take", title: "T", body: "B", at: 1, id: "i") == nil,
              "an old page's reminder has no buttons")
 precondition(ReminderTag.press(info, action: "delete", title: "T", body: "B", at: 1, id: "i") == nil)
+
+// Snooze 30 min + Skip on BP / weight rows (bd med-inf4.20): the row's actions decide, not the tag.
+func measure(_ at: Double, tag: String = "wt:1700000000") -> [String: Any] {
+    ["fireAtUnix": at, "title": "T", "body": "b", "tag": tag, "slotUnix": 1_700_000_000, "actions": ["snooze", "skip"]]
+}
+let measureRow = ReminderTag.row(measure(1))
+precondition(measureRow.actions == ["snooze", "skip"] && measureRow.medIds == nil, "skip passes the row filter")
+precondition(ReminderTag.buttons(measureRow) == ["snooze", "skip"] && ReminderTag.categoryOf(ReminderTag.buttons(measureRow)) == "wg-measure")
+precondition(ReminderTag.buttons(ReminderTag.row(measure(1).filter { $0.key != "slotUnix" })).isEmpty, "no slotUnix: none")
+precondition(ReminderTag.buttons(ReminderTag.row(measure(1).merging(["tag": "wt1700000000"]) { $1 })).isEmpty, "colon-less tag: none")
+precondition(ReminderTag.buttons(ReminderTag.row(measure(1).merging(["tag": "s:1"]) { $1 })) == ["snooze", "skip"], "not by tag prefix")
+// A measure press: tag, medIds [], no row for skip; take refused.
+let measureInfo: [AnyHashable: Any] = ["url": "/?tab=health", "vault": "local", "tag": "wt:1700000000", "slotUnix": 1_700_000_000,
+                                       "actions": ["snooze", "skip"]]
+let skipEntry = ReminderTag.press(measureInfo, action: "skip", title: "T", body: "B", at: 500, id: "s-1")
+precondition(skipEntry?["tag"] as? String == "wt:1700000000" && (skipEntry?["medIds"] as? [String]) == [] && skipEntry?["row"] == nil)
+precondition(ReminderTag.press(measureInfo, action: "take", title: "T", body: "B", at: 500, id: "s-2") == nil, "no Take on a measure row")
+precondition(ReminderTag.press(info, action: "skip", title: "T", body: "B", at: 500, id: "s-3") == nil, "no Skip on a dose row")
+// skip drops every row of its tag at any time, only that tag; twice = once.
+let skipped = ReminderTag.edit([measure(100), measure(5000), measure(99999), measure(100, tag: "bp:1700000000"), med(100)], skipEntry!)
+precondition(times(skipped, "wt:1700000000").isEmpty && times(skipped, "bp:1700000000") == [100] && times(skipped) == [100], "\(skipped)")
+precondition(same(ReminderTag.edit(skipped, skipEntry!), skipped), "re-applying skip changes nothing")
+// An un-acked skip also edits an incoming schedule (schedule() reduces the queue over it).
+let incoming = [skipEntry!].reduce([measure(4000), measure(4000, tag: "bp:1")], ReminderTag.edit)
+precondition(times(incoming, "wt:1700000000").isEmpty && times(incoming, "bp:1") == [4000])
+// Snooze on a measure row: one copy at +30 min with tag, slotUnix, both actions, no medIds; wg-measure again.
+let measureSnooze = ReminderTag.press(measureInfo, action: "snooze", title: "T", body: "B", at: 1000, id: "s-4")!
+let measureRowCopy = measureSnooze["row"] as? [String: Any]
+precondition(measureRowCopy?["medIds"] == nil && (measureSnooze["medIds"] as? [String]) == [], "medIds only when the row had them")
+let snoozedMeasure = ReminderTag.edit([measure(1000), measure(2799), measure(4000)], measureSnooze)
+precondition(times(snoozedMeasure, "wt:1700000000") == [4000, 2800], "\(snoozedMeasure)")
+let measureBack = snoozedMeasure.last!
+precondition(measureBack["tag"] as? String == "wt:1700000000" && measureBack["slotUnix"] as? Int == 1_700_000_000
+             && (measureBack["actions"] as? [String]) == ["snooze", "skip"])
+precondition(ReminderTag.categoryOf(ReminderTag.buttons(ReminderTag.row(measureBack))) == "wg-measure", "the +30 min reminder has the buttons again")
+precondition(same(ReminderTag.edit(snoozedMeasure, measureSnooze), snoozedMeasure))
+// A dose snooze copy still carries its medIds; a dose press carries its tag.
+precondition(((snoozeEntry?["row"] as? [String: Any])?["medIds"] as? [String]) == ["a"] && snoozeEntry?["tag"] as? String == "s:100")
+// notifications.actions answers the tag, and medIds [] for a measure press.
+queueDefaults.set([skipEntry!.merging(["row": ["x": 1]]) { $1 }], forKey: ReminderTag.queueKey("local"))
+let measureAnswer = ReminderTag.actions(queueDefaults, vault: "local")
+precondition(measureAnswer.count == 1 && Set(measureAnswer[0].keys) == ["id", "action", "tag", "slotUnix", "medIds", "atUnix"]
+             && (measureAnswer[0]["medIds"] as? [String]) == [], "\(measureAnswer)")
+queueDefaults.removeObject(forKey: ReminderTag.queueKey("local"))
 // Queue bound and replace rule.
 var q: [[String: Any]] = []
 for i in 0..<60 { q = ReminderTag.enqueue(q, pressed("take", i, tag: "s:\(i)")) }

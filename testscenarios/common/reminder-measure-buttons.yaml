@@ -1,0 +1,21 @@
+id: reminder-measure-buttons
+title: A BP / weight reminder carries Snooze 30 min and Skip; Snooze brings it back once, Skip ends today's slot, neither asks for the unlock
+platforms: [android, ios]
+preconditions:
+  - The app shell supports the measure buttons (Android with med-inf4.19, iOS with med-inf4.20) and the page asks for them (med-inf4.18)
+  - A BP reminder is due with reminder repeats on
+  - The phone has a passcode / PIN
+steps:
+  - Lock the phone, let the BP reminder fire and press Snooze 30 min on the lock screen, app closed
+  - Wait 30 minutes and let it fire again
+  - Press Skip on it on the lock screen
+  - Open the app
+invariants:
+  - The BP reminder shows exactly the buttons "Snooze 30 min" and "Skip", never Take and never a value in them; a dose reminder still shows Take and Snooze 30 min
+  - Neither button asks for Face ID / passcode / PIN or opens the app
+  - Snooze removes the reminder and it fires once again 30 minutes after the press, with both buttons
+  - Skip removes the reminder and no further repeat of that slot fires
+covered_by:
+  android: manual
+  ios: manual  # partial: FlowQARemindersTests shows both buttons on a BP reminder in the Simulator shade and presses Skip (queue, pending rows, page event); ios/Tests/main.swift covers the buttons, the wg-measure category, the skip edit and the measure snooze copy; the lock screen and the 30-minute return need a device
+source: [med-inf4.18, med-inf4.19, med-inf4.20]

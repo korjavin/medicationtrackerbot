@@ -75,7 +75,7 @@
   // bd med-inf4.8: Take / Snooze 30 min. The page's own schedule and drain are
   // held (its replace-all would wipe the QA rows, its drain would ack the
   // presses); the probe calls the bridge itself. FlowQARemindersTests presses
-  // the buttons in the shade: phases buttons-snooze → buttons-take → buttons-done.
+  // the buttons in the shade: phases buttons-snooze → buttons-take → buttons-skip → buttons-done.
   const raw = (op, args) => window.webkit.messageHandlers.wgNative.postMessage({ op, args });
   let held;
   async function buttons() {
@@ -100,7 +100,7 @@
       state.phase = 'buttons-snooze'; state.body = 'QA dose snooze'; publish();
       const [snz] = await wait(async () => { const q = await raw('notifications.actions', {}); return q.length === 1 && q; }, 'snooze queued', 300000);
       if (snz.action !== 'snooze' || snz.slotUnix !== now || JSON.stringify(snz.medIds) !== '["qa-m1"]' || !/^[A-Za-z0-9_-]{1,64}$/.test(snz.id)) throw new Error('snooze entry ' + JSON.stringify(snz));
-      if (JSON.stringify(Object.keys(snz).sort()) !== '["action","atUnix","id","medIds","slotUnix"]') throw new Error('fields ' + Object.keys(snz));
+      if (JSON.stringify(Object.keys(snz).sort()) !== '["action","atUnix","id","medIds","slotUnix","tag"]' || snz.tag !== 'qa:snz') throw new Error('fields ' + Object.keys(snz));
       await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === 'qa:snz'), 'snoozed left the shade', 15000);
       const back = (await raw('notifications.qaPending', {})).filter(p => p.tag === 'qa:snz').map(p => p.fireAtUnix);
       if (JSON.stringify(back) !== JSON.stringify([snz.atUnix + 1800])) throw new Error('snooze pending ' + JSON.stringify(back));
@@ -118,6 +118,22 @@
       await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === 'qa:take'), 'taken left the shade', 15000);
       const left = (await raw('notifications.qaPending', {})).filter(p => p.tag === 'qa:take');
       if (left.length) throw new Error('take left pending ' + JSON.stringify(left));
+      // bd med-inf4.20: a BP row asking for Snooze 30 min + Skip (no medIds) gets
+      // wg-measure; Skip ends every row of its tag. Phase buttons-skip.
+      const m = Math.floor(Date.now() / 1000), bpTag = 'bp:' + m;
+      const bp = (dt, body) => ({ fireAtUnix: m + dt, title: 'QA', body, url: '/?tab=health', tag: bpTag, slotUnix: m, actions: ['snooze', 'skip'] });
+      await raw('notifications.schedule', { items: [bp(8, 'QA bp skip'), bp(600, 'QA bp repeat')], openTags: [] });
+      const bpCats = (await raw('notifications.qaPending', {})).filter(p => p.tag === bpTag).map(p => p.category);
+      state.categories.measure = bpCats;
+      if (JSON.stringify(bpCats) !== '["wg-measure","wg-measure"]') throw new Error('measure categories ' + JSON.stringify(bpCats));
+      const heard = events;
+      state.phase = 'buttons-skip'; state.body = 'QA bp skip'; publish();
+      const skip = await wait(async () => (await raw('notifications.actions', {})).find(a => a.action === 'skip'), 'skip queued', 300000);
+      if (skip.tag !== bpTag || skip.slotUnix !== m || JSON.stringify(skip.medIds) !== '[]') throw new Error('skip entry ' + JSON.stringify(skip));
+      await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === bpTag), 'skipped left the shade', 15000);
+      const bpLeft = (await raw('notifications.qaPending', {})).filter(p => p.tag === bpTag);
+      if (bpLeft.length) throw new Error('skip left pending ' + JSON.stringify(bpLeft));
+      await wait(() => events > heard, 'skip wg:notification-action', 15000);
       await raw('notifications.ackActions', { ids: (await raw('notifications.actions', {})).map(a => a.id) });
       if ((await raw('notifications.actions', {})).length) throw new Error('ack left the queue');
       state.phase = 'buttons-done';
