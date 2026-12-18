@@ -319,31 +319,39 @@ function shiftFoodDate(deltaDays) {
 // is WGRowActions.swipeIntent, the rows' rule. Pointer events only: no touch
 // listeners, no preventDefault, so scroll and pull-to-refresh are untouched.
 const FOOD_SWIPE_EDGE_PX = 24; // iOS back swipe owns the left screen edge
+const FOOD_SWIPE_CLICK_MS = 400; // the click a touch swipe's release can still fire
 function bindFoodDaySwipe() {
     const pane = document.getElementById('food-log-tab');
     if (!pane) return;
     let start = null;
-    let swallow = false;
+    let swallowUntil = 0;
     pane.addEventListener('pointerdown', (e) => {
-        swallow = false;
+        // A second finger (not primary) never replaces or clears the first.
+        if (e.isPrimary === false) return;
+        swallowUntil = 0;
         start = null;
         if (e.pointerType === 'mouse' || e.clientX < FOOD_SWIPE_EDGE_PX) return;
         if (e.target.closest('.wg-swipe, .wg-seg--scroll, input, textarea, select')) return;
-        start = { x: e.clientX, y: e.clientY };
+        start = { id: e.pointerId, x: e.clientX, y: e.clientY };
     });
     pane.addEventListener('pointerup', (e) => {
-        if (!start) return;
+        if (!start || e.pointerId !== start.id) return;
         const intent = window.WGRowActions.swipeIntent(e.clientX - start.x, e.clientY - start.y);
         start = null;
         if (!intent) return;
+        const filter = document.getElementById('food-date-filter');
+        const before = filter && filter.value;
         shiftFoodDate(intent === 'open' ? 1 : -1);
-        swallow = true;
+        // Only a swipe that changed the day swallows its click, and only
+        // for the moment it takes the browser to deliver it.
+        if (filter && filter.value !== before) swallowUntil = Date.now() + FOOD_SWIPE_CLICK_MS;
     });
-    pane.addEventListener('pointercancel', () => { start = null; });
-    // A swipe that changed the day swallows the click after it.
+    pane.addEventListener('pointercancel', (e) => {
+        if (start && e.pointerId === start.id) start = null;
+    });
     pane.addEventListener('click', (e) => {
-        if (!swallow) return;
-        swallow = false;
+        if (Date.now() > swallowUntil) return;
+        swallowUntil = 0;
         e.preventDefault();
         e.stopPropagation();
     }, true);

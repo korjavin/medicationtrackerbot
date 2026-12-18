@@ -304,19 +304,21 @@ describe('Food day navigator (kit F1)', () => {
         let today;
         let yesterday;
 
-        // Real PointerEvent fields the code reads: clientX/clientY and
-        // pointerType ('touch' | 'pen' | 'mouse'). jsdom has no PointerEvent,
-        // so a bubbling MouseEvent (clientX/clientY) carries pointerType by
-        // property, as the browser sets it on a PointerEvent.
+        // Real PointerEvent fields the code reads: clientX/clientY,
+        // pointerType ('touch' | 'pen' | 'mouse'), pointerId (one per finger)
+        // and isPrimary (false for a second finger down). jsdom has no
+        // PointerEvent, so a bubbling MouseEvent (clientX/clientY) carries the
+        // rest by property, as the browser sets them on a PointerEvent.
+        function fire(target, type, [x, y], { pointerType = 'touch', pointerId = 1, isPrimary = true } = {}) {
+            const ev = new env.window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
+            Object.defineProperty(ev, 'pointerType', { value: pointerType });
+            Object.defineProperty(ev, 'pointerId', { value: pointerId });
+            Object.defineProperty(ev, 'isPrimary', { value: isPrimary });
+            target.dispatchEvent(ev);
+        }
         function gesture(target, from, to, pointerType = 'touch') {
-            const { window } = env;
-            const fire = (type, [x, y]) => {
-                const ev = new window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
-                Object.defineProperty(ev, 'pointerType', { value: pointerType });
-                target.dispatchEvent(ev);
-            };
-            fire('pointerdown', from);
-            fire('pointerup', to);
+            fire(target, 'pointerdown', from, { pointerType });
+            fire(target, 'pointerup', to, { pointerType });
         }
 
         beforeEach(() => {
@@ -381,6 +383,32 @@ describe('Food day navigator (kit F1)', () => {
             gesture(document.getElementById('food-fooddb-tab'), [200, 100], [140, 100]);
             expect(filter.value).toBe(yesterday);
             expect(loads).toBe(0);
+        });
+
+        it('a second finger neither replaces the first start nor swipes on its own release', () => {
+            const pane = env.document.getElementById('food-log-tab');
+            const second = { pointerId: 2, isPrimary: false };
+            fire(pane, 'pointerdown', [200, 100]);
+            fire(pane, 'pointerdown', [100, 300], second);
+            fire(pane, 'pointerup', [100, 300], second);   // second finger lifts: not a swipe
+            expect(loads).toBe(0);
+            fire(pane, 'pointerup', [140, 100]);           // first finger still swipes from its own start
+            expect(filter.value).toBe(today);
+            expect(loads).toBe(1);
+        });
+
+        it('a swipe stopped by the today guard does not swallow a later click', () => {
+            const { document, window } = env;
+            filter.value = today;
+            const pane = document.getElementById('food-log-tab');
+            const btn = document.createElement('button');
+            pane.appendChild(btn);
+            let clicks = 0;
+            btn.addEventListener('click', () => { clicks += 1; });
+            gesture(btn, [200, 100], [140, 100]);
+            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
+            expect(loads).toBe(0);
+            expect(clicks).toBe(1);
         });
 
         it('a swipe that changed the day swallows the click that follows it', () => {
