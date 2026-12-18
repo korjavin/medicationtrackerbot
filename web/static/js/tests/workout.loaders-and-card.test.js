@@ -41,8 +41,10 @@ describe('workout.js loaders and next-card behavior', () => {
         ...nextData,
         session: { ...nextData.session, status: 'pre_skipped' }
       });
-      expect(nextCard.innerHTML).toContain('Skipping');
-      expect(nextCard.innerHTML).toContain('Undo skip');
+      // med-az97: pre_skipped is an ordinary upcoming card (Skip + Start).
+      expect(nextCard.innerHTML).not.toContain('Skipping');
+      expect(nextCard.innerHTML).not.toContain('Undo skip');
+      expect(nextCard.innerHTML).toContain('>Start now<');
 
       window._renderNextWorkout(nextCard, {
         ...nextData,

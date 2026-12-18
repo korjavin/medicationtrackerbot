@@ -402,8 +402,9 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   // globals previously lived in always-loaded app.js, and suites that don't
   // pull in the full workout sub-tree still exercise them (app.weight-ruler-
   // and-workout-start, features.push-modal). The functions resolve
-  // loadWorkouts / invalidateWorkoutCache / switchTab at call time, so they
-  // work whether or not the withWorkout sub-files are present.
+  // invalidateWorkoutCache / switchTab at call time. skipWorkout runs the
+  // shared skipWorkoutSession from sessions.js (med-az97), so a suite that
+  // confirms a skip needs withWorkout.
   evalFileCached(window, WORKOUT_MODALS_JS);
 
   // brief.js — the doctor-visit brief modal (med-5k6t.2). Loaded before the

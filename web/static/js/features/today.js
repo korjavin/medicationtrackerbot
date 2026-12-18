@@ -866,7 +866,6 @@
                 const c = fmtCountdown(item.at, nowMs);
                 if (c) parts.push(c);
             }
-            if (v.status === 'pre_skipped') parts.push('skipped');
             if (v.status === 'in_progress') parts.push('in progress');
             meta.textContent = parts.join(' · ');
             // View is constant for every workout row; the state action follows it

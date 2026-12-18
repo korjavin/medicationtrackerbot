@@ -8,8 +8,8 @@
 //     cross-file readers / tests that walk the state).
 //   - the workout-session modal renderer, log editing, log deletion,
 //     status flip, delete, save, finish.
-//   - the ad-hoc start / start / pre-skip / cancel-preskip / complete
-//     lifecycle actions called from next-card.js buttons.
+//   - the ad-hoc start / start / skip / complete lifecycle actions called
+//     from next-card.js buttons (skip also from the workout-start modal).
 //   - the "Add exercise to session" modal flow.
 
 (function () {
@@ -3252,60 +3252,42 @@ async function completeWorkoutSession(sessionId) {
     });
 }
 
-async function preSkipWorkoutSession(sessionId) {
-    await safeConfirm('Mark this workout as to-be-skipped? No notification will be sent and it will be automatically skipped at the scheduled time.', async (ok) => {
-        if (!ok) return;
+// The one skip (med-az97): the Up next card's Skip and the workout-start
+// modal's Skip. Skip is skip — the session is marked skipped and the plan
+// moves on; no pre-skip, no undo (a mis-tap is fixed from the Timeline row).
+// Resolves true once the user confirmed (the write may still have failed),
+// false on Cancel.
+async function skipWorkoutSession(sessionId, dayName) {
+    return safeConfirm(dayName ? `Skip ${dayName}?` : 'Skip this workout?', async (ok) => {
+        if (!ok) return false;
 
-        // Optimistic: flip workout_next.session.status to 'pre_skipped' so the
-        // next-card swaps Start/Skip → Cancel Skip without waiting on the POST.
-        const handle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
-            ? await window.DataStore.applyOptimistic('workout_next', (prev) => {
-                if (!prev || !prev.session || prev.session.id !== sessionId) return prev;
-                return { ...prev, session: { ...prev.session, status: 'pre_skipped' } };
-            }, ['workout'])
-            : null;
+        // Optimistic: the card has nothing to show until the next read, and
+        // its buttons go dead so a second tap can't skip twice.
+        const handle = await window.DataStore.applyOptimistic('workout_next', (prev) => (
+            prev?.session?.id === sessionId ? { session: null } : prev
+        ), ['workout']);
+        document.querySelectorAll('#next-workout-card .wg-card__foot button').forEach((b) => { b.disabled = true; });
 
+        let skipped = false;
         try {
-            const result = await apiCall(`/api/workout/sessions/${sessionId}/preskip`, 'POST');
-            if (result === null) {
-                if (handle) await handle.rollback();
-                return;
-            }
-            if (handle) await handle.commit(null);
-            await invalidateWorkoutCache();
-            loadNextWorkout();
+            skipped = (await apiCall(`/api/workout/sessions/${sessionId}/skip`, 'POST', null,
+                { suppressWriteAlert: true })) != null;
         } catch (error) {
-            if (handle) await handle.rollback();
-            console.error('Error pre-skipping workout:', error);
-            safeToast('Failed to mark workout as skipped. Please try again.', 'error');
+            console.error('Error skipping workout:', error);
         }
-    });
-}
-
-async function cancelPreSkipWorkoutSession(sessionId) {
-    // Optimistic: flip workout_next.session.status back to 'pending' so the
-    // card swaps Cancel Skip → Start/Skip without waiting on the POST.
-    const handle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
-        ? await window.DataStore.applyOptimistic('workout_next', (prev) => {
-            if (!prev || !prev.session || prev.session.id !== sessionId) return prev;
-            return { ...prev, session: { ...prev.session, status: 'pending' } };
-        }, ['workout'])
-        : null;
-
-    try {
-        const result = await apiCall(`/api/workout/sessions/${sessionId}/cancel-preskip`, 'POST');
-        if (result === null) {
-            if (handle) await handle.rollback();
-            return;
+        if (!skipped) {
+            await handle.rollback();
+            loadNextWorkout();
+            safeToast("Couldn't skip the workout. Please try again.", 'error');
+            return true;
         }
-        if (handle) await handle.commit(null);
+        await handle.commit(null);
         await invalidateWorkoutCache();
+        safeToast('Workout skipped', 'info');
         loadNextWorkout();
-    } catch (error) {
-        if (handle) await handle.rollback();
-        console.error('Error cancelling pre-skip:', error);
-        safeToast('Failed to cancel skip. Please try again.', 'error');
-    }
+        loadWorkoutHistoryTab();
+        return true;
+    }, { confirmLabel: 'Skip' });
 }
 
 // ====================================
@@ -3550,8 +3532,7 @@ window.WorkoutSessions = {
     startAdHoc: startAdHocWorkout,
     start: startWorkoutSession,
     complete: completeWorkoutSession,
-    preSkip: preSkipWorkoutSession,
-    cancelPreSkip: cancelPreSkipWorkoutSession,
+    skip: skipWorkoutSession,
     openAddExercise: showAddExerciseToSessionModal,
     closeAddExercise: closeAddExerciseToSessionModal,
     saveAddExercise: saveNewSessionExercise

@@ -77,37 +77,8 @@ async function snoozeWorkout(minutes) {
 async function skipWorkout() {
     const sessionId = window.PushModalState.getWorkoutSessionId();
     if (!sessionId) return;
-    await safeConfirm("Are you sure you want to skip this workout?", async (ok) => {
-        if (!ok) return;
-
-        // Optimistic: null workout_next so the home card vanishes immediately.
-        const handle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
-            ? await window.DataStore.applyOptimistic('workout_next', (prev) => {
-                if (prev?.session?.id === sessionId) return { session: null };
-                return prev;
-            }, ['workout'])
-            : null;
-
-        try {
-            const res = await apiCall(`/api/workout/sessions/${sessionId}/skip`, 'POST');
-            if (res) {
-                if (handle) await handle.commit(null);
-                if (typeof invalidateWorkoutCache === 'function') {
-                    await invalidateWorkoutCache();
-                } else if (window.DataStore?.invalidateTags) {
-                    await window.DataStore.invalidateTags(['workout']);
-                }
-                safeToast("Workout skipped", 'info');
-                loadWorkouts();
-            } else if (handle) {
-                await handle.rollback();
-            }
-        } catch (error) {
-            if (handle) await handle.rollback();
-            throw error;
-        }
-        closeWorkoutStartModal();
-    });
+    // The shared skip (sessions.js); the sheet closes once the user confirmed.
+    if (await skipWorkoutSession(sessionId)) closeWorkoutStartModal();
 }
 
 async function skipWorkoutFromModal() {

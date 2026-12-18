@@ -79,8 +79,7 @@ describe('features/workout/sessions.js — split-file integration', () => {
     expect(window.WorkoutSessions.startAdHoc).toBeTypeOf('function');
     expect(window.WorkoutSessions.start).toBeTypeOf('function');
     expect(window.WorkoutSessions.complete).toBeTypeOf('function');
-    expect(window.WorkoutSessions.preSkip).toBeTypeOf('function');
-    expect(window.WorkoutSessions.cancelPreSkip).toBeTypeOf('function');
+    expect(window.WorkoutSessions.skip).toBeTypeOf('function');
 
     expect('logs' in window.WorkoutSessionsState).toBe(true);
     expect('data' in window.WorkoutSessionsState).toBe(true);
@@ -1245,8 +1244,8 @@ describe('features/workout/sessions.js — split-file integration', () => {
   // ===========================================================================
   // Optimistic write conversion (Plan 2026-05-17 Task 3) — ad-hoc lifecycle
   //
-  // completeWorkoutSession / preSkipWorkoutSession / cancelPreSkipWorkoutSession
-  // / startAdHocWorkout / snoozeWorkout / skipWorkout flip the cached
+  // completeWorkoutSession / startAdHocWorkout / snoozeWorkout / skipWorkout
+  // (→ skipWorkoutSession) flip the cached
   // workout_next + workout_history payloads BEFORE the network round-trip
   // resolves so the next-card swap is instant.
   // ===========================================================================
@@ -1314,96 +1313,13 @@ describe('features/workout/sessions.js — split-file integration', () => {
     if (histCached) expect(histCached.sessions[0].session.status).toBe('in_progress');
   });
 
-  it('preSkipWorkoutSession flips workout_next.session.status to pre_skipped optimistically', async () => {
-    const { window } = env;
-    const cache = installApiCache(window, {
-      workout_next: { session: { id: 60, status: 'pending' } }
-    });
-    window.safeConfirm = (_msg, cb) => Promise.resolve(cb(true));
-    window.loadNextWorkout = vi.fn();
-
-    let apiCallSignal;
-    const apiCalled = new Promise((r) => { apiCallSignal = r; });
-    const pending = deferred();
-    window.apiCall = vi.fn(async (endpoint) => {
-      if (endpoint.endsWith('/preskip')) {
-        apiCallSignal();
-        return pending.promise;
-      }
-      return true;
-    });
-
-    const handlerDone = window.preSkipWorkoutSession(60);
-    await apiCalled;
-
-    expect(cache.get('workout_next').session.status).toBe('pre_skipped');
-
-    pending.resolve({ ok: true });
-    await handlerDone;
-  });
-
-  it('preSkipWorkoutSession rolls back workout_next.session.status on POST failure', async () => {
-    const { window } = env;
-    const cache = installApiCache(window, {
-      workout_next: { session: { id: 60, status: 'pending' } }
-    });
-    window.safeConfirm = (_msg, cb) => Promise.resolve(cb(true));
-    window.loadNextWorkout = vi.fn();
-
-    window.apiCall = vi.fn(async (endpoint) => {
-      if (endpoint.endsWith('/preskip')) return null;
-      return true;
-    });
-
-    await window.preSkipWorkoutSession(60);
-
-    const cached = cache.get('workout_next');
-    if (cached) expect(cached.session.status).toBe('pending');
-  });
-
-  it('cancelPreSkipWorkoutSession flips workout_next.session.status back to pending optimistically', async () => {
-    const { window } = env;
-    const cache = installApiCache(window, {
-      workout_next: { session: { id: 61, status: 'pre_skipped' } }
-    });
-    window.loadNextWorkout = vi.fn();
-
-    let apiCallSignal;
-    const apiCalled = new Promise((r) => { apiCallSignal = r; });
-    const pending = deferred();
-    window.apiCall = vi.fn(async (endpoint) => {
-      if (endpoint.endsWith('/cancel-preskip')) {
-        apiCallSignal();
-        return pending.promise;
-      }
-      return true;
-    });
-
-    const handlerDone = window.cancelPreSkipWorkoutSession(61);
-    await apiCalled;
-
-    expect(cache.get('workout_next').session.status).toBe('pending');
-
-    pending.resolve({ ok: true });
-    await handlerDone;
-  });
-
-  it('cancelPreSkipWorkoutSession rolls back workout_next.session.status on POST failure', async () => {
-    const { window } = env;
-    const cache = installApiCache(window, {
-      workout_next: { session: { id: 61, status: 'pre_skipped' } }
-    });
-    window.loadNextWorkout = vi.fn();
-
-    window.apiCall = vi.fn(async (endpoint) => {
-      if (endpoint.endsWith('/cancel-preskip')) return null;
-      return true;
-    });
-
-    await window.cancelPreSkipWorkoutSession(61);
-
-    const cached = cache.get('workout_next');
-    if (cached) expect(cached.session.status).toBe('pre_skipped');
+  // med-az97: the pre-skip handlers are gone; the card's Skip is the one
+  // skipWorkoutSession (shim-mode flow in features.workout-next-card.test.js).
+  it('the pre-skip handlers are gone', () => {
+    expect(env.window.preSkipWorkoutSession).toBeUndefined();
+    expect(env.window.cancelPreSkipWorkoutSession).toBeUndefined();
+    expect(env.window.WorkoutSessions.preSkip).toBeUndefined();
+    expect(env.window.WorkoutSessions.skip).toBe(env.window.skipWorkoutSession);
   });
 
   it('startAdHocWorkout clears workout_next optimistically and commits the new session on success', async () => {
@@ -1635,7 +1551,8 @@ describe('features/workout/sessions.js — split-file integration', () => {
     };
     window.safeAlert = vi.fn();
     window.closeWorkoutStartModal = vi.fn();
-    window.loadWorkouts = vi.fn();
+    window.loadNextWorkout = vi.fn();
+    window.loadWorkoutHistoryTab = vi.fn();
     window.safeConfirm = (_msg, cb) => Promise.resolve(cb(true));
 
     let apiCallSignal;
@@ -1669,7 +1586,8 @@ describe('features/workout/sessions.js — split-file integration', () => {
     };
     window.safeAlert = vi.fn();
     window.closeWorkoutStartModal = vi.fn();
-    window.loadWorkouts = vi.fn();
+    window.loadNextWorkout = vi.fn();
+    window.loadWorkoutHistoryTab = vi.fn();
     window.safeConfirm = (_msg, cb) => Promise.resolve(cb(true));
 
     window.apiCall = vi.fn(async (endpoint) => {
@@ -2614,51 +2532,60 @@ describe('features/workout/modals.js — workout start modal flow', () => {
     }
   });
 
-  it('skipWorkout posts to the skip endpoint, commits, alerts, reloads and closes', async () => {
+  // med-az97: the modal's Skip runs the shared skipWorkoutSession (sessions.js).
+  it('skipWorkout confirms "Skip this workout?", posts the skip, toasts, reloads the card and Timeline, and closes', async () => {
     const { window, document } = env;
     installApiCache(window, { workout_next: { session: { id: 90, status: 'pending' } } });
     window.PushModalState.openWorkoutStart({ sessionId: 90 });
-    window.safeAlert = vi.fn();
-    window.loadWorkouts = vi.fn();
-    window.safeConfirm = (_msg, cb) => Promise.resolve(cb(true));
+    window.safeToast = vi.fn();
+    window.loadNextWorkout = vi.fn();
+    window.loadWorkoutHistoryTab = vi.fn();
+    // safeConfirm's contract: resolves to what the callback returns.
+    const msgs = [];
+    window.safeConfirm = (msg, cb) => { msgs.push(msg); return Promise.resolve(cb(true)); };
     window.apiCall = vi.fn().mockResolvedValue({ ok: true });
 
     window.ModalManager.workoutStart.open();
     await window.skipWorkoutFromModal();
 
-    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/90/skip', 'POST');
-    expect(window.safeAlert).toHaveBeenCalledWith('Workout skipped');
-    expect(window.loadWorkouts).toHaveBeenCalled();
+    expect(msgs).toEqual(['Skip this workout?']);
+    expect(window.apiCall.mock.calls.map(([u, m]) => [u, m])).toEqual([['/api/workout/sessions/90/skip', 'POST']]);
+    expect(window.safeToast).toHaveBeenCalledWith('Workout skipped', 'info');
+    expect(window.loadNextWorkout).toHaveBeenCalled();
+    expect(window.loadWorkoutHistoryTab).toHaveBeenCalled();
     expect(document.getElementById('workout-start-modal').classList.contains('hidden')).toBe(true);
   });
 
-  it('skipWorkout does not call the API when the confirm is declined', async () => {
-    const { window } = env;
+  it('skipWorkout does not call the API or close when the confirm is declined', async () => {
+    const { window, document } = env;
     installApiCache(window, { workout_next: { session: { id: 90, status: 'pending' } } });
     window.PushModalState.openWorkoutStart({ sessionId: 90 });
-    window.loadWorkouts = vi.fn();
+    window.loadNextWorkout = vi.fn();
     window.safeConfirm = (_msg, cb) => Promise.resolve(cb(false));
     window.apiCall = vi.fn().mockResolvedValue({ ok: true });
 
+    window.ModalManager.workoutStart.open();
     await window.skipWorkout();
 
     expect(window.apiCall).not.toHaveBeenCalled();
-    expect(window.loadWorkouts).not.toHaveBeenCalled();
+    expect(window.loadNextWorkout).not.toHaveBeenCalled();
+    expect(document.getElementById('workout-start-modal').classList.contains('hidden')).toBe(false);
   });
 
   it('skipWorkout rolls back workout_next on POST failure', async () => {
     const { window } = env;
     const cache = installApiCache(window, { workout_next: { session: { id: 90, status: 'pending' } } });
     window.PushModalState.openWorkoutStart({ sessionId: 90 });
-    window.safeAlert = vi.fn();
-    window.loadWorkouts = vi.fn();
+    window.safeToast = vi.fn();
+    window.loadNextWorkout = vi.fn();
+    window.loadWorkoutHistoryTab = vi.fn();
     window.safeConfirm = (_msg, cb) => Promise.resolve(cb(true));
     window.apiCall = vi.fn().mockResolvedValue(null);
 
     await window.skipWorkout();
 
-    expect(window.safeAlert).not.toHaveBeenCalled();
-    expect(window.loadWorkouts).not.toHaveBeenCalled();
+    expect(window.safeToast).toHaveBeenCalledWith("Couldn't skip the workout. Please try again.", 'error');
+    expect(window.loadWorkoutHistoryTab).not.toHaveBeenCalled();
     const cached = cache.get('workout_next');
     if (cached) {
       expect(cached.session.id).toBe(90);

@@ -81,7 +81,7 @@ function _nextCardExerciseLine(count, names) {
     return `${head} · ${list.slice(0, 2).join(', ')} +${count - 2}`;
 }
 
-// Up next card, kit WN1/WN3/WN4/WN5/WN6 (med-soo0.2). Every action routes to
+// Up next card, kit WN1/WN3/WN5/WN6 (med-soo0.2; WN4 retired, med-az97). Every action routes to
 // the session handlers in sessions.js, which own the optimistic writes.
 function _renderNextWorkout(container, data) {
     const session = (data && data.session) ? data.session : null;
@@ -91,8 +91,8 @@ function _renderNextWorkout(container, data) {
     }
 
     const status = session.status;
+    // A pre_skipped session (older tab, MCP preskip op) renders as upcoming.
     const inProgress = status === 'in_progress';
-    const skipping = status === 'pre_skipped';
     // Server-provided is_today (stored timezone), not the browser's date.
     const isToday = session.is_today === true;
     const isAdHoc = data.group_id === -1;
@@ -116,17 +116,16 @@ function _renderNextWorkout(container, data) {
         eyebrowText = Number.isNaN(until.getTime()) ? 'Snoozed' : `Snoozed to ${_nextCardHHMM(until)}`;
     }
 
-    const card = _nextCardEl('section', `wg-card${skipping ? '' : ' wg-card--accent'} wg-vstack wg-wn`);
+    const card = _nextCardEl('section', 'wg-card wg-card--accent wg-vstack wg-wn');
     card.setAttribute('aria-label', 'Up next');
 
-    // The sun dot marks something to do today; a skip has nothing to do.
+    // The sun dot marks something to do today.
     const head = _nextCardEl('div', 'wg-hstack');
     head.append(
-        _nextCardEl('span', `wg-eyebrow${(isToday || inProgress) && !skipping ? ' wg-eyebrow--dot' : ''}`, eyebrowText),
+        _nextCardEl('span', `wg-eyebrow${isToday || inProgress ? ' wg-eyebrow--dot' : ''}`, eyebrowText),
         _nextCardEl('span', 'wg-spacer'),
-        skipping ? _nextCardEl('span', 'wg-tag', 'Skipping')
-            : isAdHoc ? _nextCardEl('span', 'wg-tag', 'Off plan')
-                : _nextCardEl('span', 'wg-meta', data.group_name || '')
+        isAdHoc ? _nextCardEl('span', 'wg-tag', 'Off plan')
+            : _nextCardEl('span', 'wg-meta', data.group_name || '')
     );
     card.appendChild(head);
 
@@ -140,14 +139,15 @@ function _renderNextWorkout(container, data) {
         : () => openNextWorkoutEditModal(data.variant_id || 0, data.group_id || 0);
     info.addEventListener('click', open);
     info.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
-    const dayName = isAdHoc ? ((session.notes || '').trim() || 'Workout') : data.variant_name;
+    const note = (session.notes || '').trim();
+    const dayName = isAdHoc ? (note || 'Workout') : data.variant_name;
     const line = _nextCardExerciseLine(data.exercises_count || 0, data.exercise_names);
     info.append(_nextCardEl('p', 'wg-card__title', dayName), _nextCardEl('p', 'wg-meta', line));
     card.appendChild(info);
 
-    // Plan line, rotating plans only; hidden while skipping or running.
+    // Plan line, rotating plans only; hidden while running.
     const plan = data.plan;
-    if (plan && plan.position && !skipping && !inProgress) {
+    if (plan && plan.position && !inProgress) {
         const row = _nextCardEl('div', 'wg-hstack wg-wn-day');
         const then = plan.total > 1 && plan.next_variant_name ? ` · then ${plan.next_variant_name}` : '';
         row.append(_nextCardEl('span', 'wg-meta', `Day ${plan.position} of ${plan.total}${then}`), _nextCardEl('span', 'wg-spacer'));
@@ -165,11 +165,10 @@ function _renderNextWorkout(container, data) {
             _nextCardBtn('Finish', 'wg-btn--ghost', 'finish', () => completeWorkoutSession(id)),
             _nextCardBtn('Continue', 'wg-btn--primary', 'continue', () => showWorkoutSessionModal(id))
         );
-    } else if (skipping) {
-        foot.append(_nextCardBtn('Undo skip', '', 'undo-skip', () => cancelPreSkipWorkoutSession(id)));
     } else {
+        // An empty workout's confirm says "Skip this workout?" unless it has a note.
         foot.append(
-            _nextCardBtn(isToday ? 'Skip today' : `Skip ${weekday}`, 'wg-btn--ghost', 'skip', () => preSkipWorkoutSession(id)),
+            _nextCardBtn(isToday ? 'Skip today' : `Skip ${weekday}`, 'wg-btn--ghost', 'skip', () => skipWorkoutSession(id, isAdHoc ? note : dayName)),
             _nextCardBtn(isToday ? 'Start workout' : 'Start now', 'wg-btn--primary', 'start', () => startWorkoutSession(id))
         );
     }
@@ -178,8 +177,7 @@ function _renderNextWorkout(container, data) {
     // "Start empty workout" row under the card (WN1); one workout at a time.
     if (inProgress) container.replaceChildren(card);
     else container.replaceChildren(card, _startEmptyWorkoutRow());
-    // No gym pick while a skip is set: there is nothing to train.
-    if (!skipping) _attachNextCardGymSwitch(card, foot);
+    _attachNextCardGymSwitch(card, foot);
 }
 
 // The empty session opens on its inline "What's next?" add step (WA6).
