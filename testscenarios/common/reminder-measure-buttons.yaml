@@ -18,5 +18,5 @@ invariants:
   - A snooze that ends after the next reminder time comes back as that day's reminder, and Skip on it ends that day's reminder
 covered_by:
   android: manual  # partial: web/cloud/js/tests/reminders.local-notifications.test.js (rows, replay, snooze end, skip) and web/cloud/js/tests/inbox-apply.test.js (drain grammar); android/qa/scenarios/measure-buttons.mjs (emulator, med-inf4.19) shows both buttons on BP and weight rows, Skip and Snooze on a locked phone without the PIN, the skipped repeat never posting and the snooze back at +30 min; the next-day reminder and the real page need a device
-  ios: manual  # partial: the same web suites; the shell half and FlowQARemindersTests land with med-inf4.20
+  ios: manual  # partial: FlowQARemindersTests shows Snooze 30 min + Skip on a BP reminder (category wg-measure) in the Simulator shade and presses Skip (queue, shade, pending rows, page event); ios/Tests/main.swift covers the buttons, the category, the skip edit and the measure snooze copy; the web suites cover the page half; the lock screen, the device unlock and the 30-minute return need a device
 source: [med-inf4.18, med-inf4.19, med-inf4.20, med-inf4.22]

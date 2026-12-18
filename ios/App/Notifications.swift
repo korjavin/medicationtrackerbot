@@ -38,14 +38,15 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// Before the app finishes launching, so a tap that cold-starts it is delivered.
     func install() {
         center.delegate = self
-        // Take / Snooze 30 min (bd med-inf4.8): neither opens the app (no
-        // .foreground); Take asks for the device unlock first.
-        center.setNotificationCategories([UNNotificationCategory(
-            identifier: ReminderTag.category,
-            actions: ReminderTag.titles.map { id, title in
-                UNNotificationAction(identifier: id, title: title, options: id == "take" ? [.authenticationRequired] : [])
-            },
-            intentIdentifiers: [], options: [])])
+        // Take / Snooze 30 min (bd med-inf4.8) and Skip (bd med-inf4.20): none
+        // opens the app (no .foreground); only Take asks for the device unlock.
+        // One call: it replaces the whole set.
+        let title = Dictionary(uniqueKeysWithValues: ReminderTag.titles)
+        center.setNotificationCategories(Set(ReminderTag.categories.map { category, ids in
+            UNNotificationCategory(identifier: category, actions: ids.map { id in
+                UNNotificationAction(identifier: id, title: title[id] ?? id, options: id == "take" ? [.authenticationRequired] : [])
+            }, intentIdentifiers: [], options: [])
+        }))
     }
 
     /// The bridge checked the caller is the open vault's page; `owner` pins
@@ -156,7 +157,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                   : UserDefaults.standard.string(forKey: Shell.hostKey))
     }
 
-    /// A Take / Snooze press (bd med-inf4.8). Persist first (a background
+    /// A Take / Snooze / Skip press (bd med-inf4.8, med-inf4.20). Persist first (a background
     /// action gets a few seconds), then the tag's delivered reminders go and
     /// its pending ones take the press's edit; a live page hears of it.
     /// Never the vault, the web view or the network. Logs nothing.
@@ -249,7 +250,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         // A press edits pending requests by fire time; a time-interval
         // trigger's nextTriggerDate() counts from now, so the instant rides here.
         if row.tag != nil, let at { info["fireAtUnix"] = at }
-        if !ReminderTag.buttons(row).isEmpty { content.categoryIdentifier = ReminderTag.category }
+        if let category = ReminderTag.categoryOf(ReminderTag.buttons(row)) { content.categoryIdentifier = category }
         content.userInfo = info
         // An interval, not calendar components: fireAtUnix is an instant, so a
         // time-zone change on the phone does not move it.
@@ -286,7 +287,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                                             withCompletionHandler completionHandler: @escaping () -> Void) {
         let content = response.notification.request.content
         let info = content.userInfo
-        // Take / Snooze 30 min (bd med-inf4.8): handled without opening the app.
+        // Take / Snooze 30 min / Skip (bd med-inf4.8, med-inf4.20): handled without opening the app.
         let action = response.actionIdentifier
         if ReminderTag.titles.contains(where: { $0.0 == action }) {
             let title = content.title, body = content.body

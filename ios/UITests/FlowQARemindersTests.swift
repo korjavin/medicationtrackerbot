@@ -56,6 +56,9 @@ final class FlowQARemindersTests: XCTestCase {
         press(springboard, body: "QA dose snooze", "Snooze 30 min", also: "Take", step: "buttons-snooze")
         _ = try waitState(app, phase: "buttons-take", timeout: 360)
         press(springboard, body: "QA dose take", "Take", step: "buttons-take")
+        // bd med-inf4.20: a BP reminder (category wg-measure) shows Snooze 30 min + Skip.
+        _ = try waitState(app, phase: "buttons-skip", timeout: 360)
+        press(springboard, body: "QA bp skip", "Skip", also: "Snooze 30 min", step: "buttons-skip")
         _ = try waitState(app, phase: "buttons-done", timeout: 360)
         shot("buttons-done")
 
