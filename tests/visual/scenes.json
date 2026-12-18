@@ -465,7 +465,7 @@
       "steps": [{ "tab": "today" }, { "tab": "settings" }, { "localFeedback": true }, { "click": "#feedback-launcher" }],
       "ready": ["#feedback-modal textarea", "#feedback-modal [data-feedback-choice=\"send\"]"] },
     { "name": "settings-local-feedback-sheet-on", "localOnly": true,
-      "steps": [{ "tab": "today" }, { "tab": "settings" }, { "localFeedback": true }, { "click": "#feedback-launcher" },
+      "steps": [{ "tab": "today" }, { "tab": "settings" }, { "localFeedback": true, "diagRead": true }, { "click": "#feedback-launcher" },
         { "click": "#feedback-modal [data-feedback-log]" }],
       "ready": ["#feedback-modal [data-feedback-log]:checked", "#feedback-modal [data-feedback-choice=\"send\"]"] },
     { "name": "settings-feedback-both-rows-log-on", "cloudOnly": true,

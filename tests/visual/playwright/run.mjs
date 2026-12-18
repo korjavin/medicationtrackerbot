@@ -223,7 +223,8 @@ for (const [device, [engine, desc]] of Object.entries(DEVICES)) {
     page = await context.newPage();
     crashed = false;
     page.on('crash', () => { crashed = true; });
-    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    page.on('console', (m) => { if (m.type() === 'error' || m.type() === 'warning') errors.push(m.type() + ' ' + m.text()); });
+    page.on('load', () => errors.push('LOAD ' + page.url()));
     page.on('pageerror', (e) => errors.push(String(e && e.message || e)));
     page.on('response', (r) => { if (r.status() >= 400) errors.push(`${r.status()} ${new URL(r.url()).pathname}`); });
   };

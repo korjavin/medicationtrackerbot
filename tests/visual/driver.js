@@ -758,7 +758,8 @@
             const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
             const local = document.documentElement.classList.contains('wg-local-vault');
             const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
-            await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+            const wroteQA = await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+            console.warn('[qa-diag] notificationTake', JSON.stringify({ loads, plannedAt, medIds, due: due.map((r) => [r.plannedAt, r.medId, r.status]), wrote: wroteQA, left: queue.length, toasts: document.querySelectorAll('.wg-toast').length, tlAct: typeof window._tlAct }));
         } else if (step.inviteRequest) {
             // The W5 "Request an invite" sheet (bd med-ta2n.14). Its button
             // needs the shell's base.post op, which no QA pass has: open it
@@ -830,10 +831,12 @@
             // only where the shell has App Attest and base.post, which no QA
             // pass has: answer both for this document and run the app's own
             // mount. Nothing leaves the page until a Send, which no scene taps.
+            // step.diagRead also answers diag.read, as a shell does (the
+            // errorLines step's diagRead), so the sheet shows "Attach the app log".
             const native = window.LocalNotifications && window.LocalNotifications.__native;
             if (!native) throw new Error('localFeedback: no shell bridge');
             const has = native.has;
-            native.has = (op) => (op === 'base.post' ? Promise.resolve(true) : has(op));
+            native.has = (op) => (op === 'base.post' || (step.diagRead && op === 'diag.read') ? Promise.resolve(true) : has(op));
             window.Attest = {
                 isSupported: () => true,
                 status: async () => ({ supported: true, base: 'app.example.com', attested: false }),
