@@ -1955,6 +1955,11 @@ type measureReminderEvent struct {
 	Action    string `json:"action"`  // "snooze" | "skip"
 	AtUnix    int64  `json:"at_unix"`
 	MessageID int64  `json:"message_id"`
+	// SlotUnix is the reminder slot the tapped button belongs to (the stem of
+	// its callback_data, already cleartext to the relay), so a Skip mutes the
+	// slot of the message pressed, not the one the tap time falls in (bd
+	// med-inf4.23). Additive: an older bundle ignores it.
+	SlotUnix int64 `json:"slot_unix"`
 }
 
 // Replies to a button tap. Telegram spins the button until answerCallbackQuery
@@ -2282,7 +2287,7 @@ const measureRefireText = "Measurement reminder"
 // never reads `ct`, so the zero-knowledge posture is unchanged. Always answers
 // 200.
 func (t *TelegramAPI) handleMeasureCallback(w http.ResponseWriter, r *http.Request, ref string, bot *cloudstore.TGBot, cq *tgclient.CallbackQuery, messageID int64, answer func(string)) {
-	kind, _, action, ok := tgclient.ParseMeasureCallback(cq.Data)
+	kind, slotUnix, action, ok := tgclient.ParseMeasureCallback(cq.Data)
 	if !ok {
 		slog.Warn("telegram callback: unparseable measure callback_data", "ref", ref)
 		answer(callbackAckUnknown)
@@ -2304,6 +2309,7 @@ func (t *TelegramAPI) handleMeasureCallback(w http.ResponseWriter, r *http.Reque
 		Action:    eventAction,
 		AtUnix:    now.Unix(),
 		MessageID: messageID,
+		SlotUnix:  slotUnix,
 	})
 	if err != nil {
 		slog.Error("telegram callback: marshal measure event", "error", err, "ref", ref)

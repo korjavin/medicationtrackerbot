@@ -491,18 +491,27 @@ export async function applyWorkoutSessionAction(event, { workout, editReply = ed
 // tap time (now pinned to at_unix), so the mute instant is deterministic across
 // an at-least-once redelivery. Snooze → snoozed_until (+1h, matching the
 // "Snooze 1h" button label and the server relay re-fire — NOT the in-app
-// button's default 2h); Skip → skipMeasureSlot on the slot the tap falls in
-// (the newest one at or before at_unix, in the account's zone, the horizon's):
-// today's reminder only, never tomorrow's — the phone Skip's rule (bd
-// med-inf4.21). The relay's own re-fire/cancel (server side) keeps its
-// horizon in step; this just reconciles local pref state.
+// button's default 2h); Skip → skipMeasureSlot on the slot of the tapped
+// message: the event's slot_unix (the button's callback stem, bd med-inf4.23)
+// when it is a positive integer <= at_unix, else — an event from an older
+// server — the slot the tap falls in (the newest one at or before at_unix, in
+// the account's zone, the horizon's). Today's reminder only, never tomorrow's —
+// the phone Skip's rule (bd med-inf4.21). The relay's own re-fire/cancel
+// (server side) keeps its horizon in step; this just reconciles local pref state.
 const MEASURE_SNOOZE_MS = 60 * 60 * 1000; // "Snooze 1h" button
 export async function applyMeasureReminderAction(event, { reminders, timeZone, editReply = editTelegramReply }) {
   const bp = event.measure === 'bp';
   let text;
   if (event.action === 'skip') {
-    const { preferred_reminder_hour: hour } = await (bp ? reminders.getBPStatus() : reminders.getWeightStatus());
-    await reminders.skipMeasureSlot(bp ? 'bp' : 'weight', lastMeasureSlotMs(event.at_unix * 1000, timeZone, hour));
+    const slot = event.slot_unix;
+    let slotMs;
+    if (Number.isInteger(slot) && slot > 0 && slot <= event.at_unix) {
+      slotMs = slot * 1000;
+    } else {
+      const { preferred_reminder_hour: hour } = await (bp ? reminders.getBPStatus() : reminders.getWeightStatus());
+      slotMs = lastMeasureSlotMs(event.at_unix * 1000, timeZone, hour);
+    }
+    await reminders.skipMeasureSlot(bp ? 'bp' : 'weight', slotMs);
     text = '⏭️ Skipped.';
   } else if (event.action === 'snooze') {
     await (bp ? reminders.snoozeBPReminder(MEASURE_SNOOZE_MS) : reminders.snoozeWeightReminder(MEASURE_SNOOZE_MS));

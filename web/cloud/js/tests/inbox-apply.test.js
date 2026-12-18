@@ -2703,9 +2703,10 @@ describe('inbox-apply.js — a Telegram BP/weight reminder Snooze/Skip tap', () 
     const H = 60 * 60 * 1000;
     const SLOT_MS = Date.UTC(2026, 6, 20, 18); // today 20:00 local
     const TOMORROW_UNIX = (SLOT_MS + 24 * H) / 1000;
-    // The sealed event the relay hands the drain for a tap on a BP / weight
-    // reminder's Skip button (internal/cloudserver/telegram.go): measure,
-    // action, at_unix, message_id — no slot.
+    // The sealed event an OLDER relay hands the drain for a tap on a BP / weight
+    // reminder's Skip button (internal/cloudserver/telegram.go
+    // measureReminderEvent before bd med-inf4.23): kind, measure, action,
+    // at_unix, message_id — no slot_unix.
     const skipAt = (measure, atMs) => ({ kind: MEASURE_REMINDER_ACTION, measure, action: 'skip', at_unix: atMs / 1000, message_id: 701 });
     async function enabled(records, kind) {
         const r = remindersFor(records);
@@ -2751,6 +2752,69 @@ describe('inbox-apply.js — a Telegram BP/weight reminder Snooze/Skip tap', () 
         await drain();
         expect(await domainAt(records, tapMs).getBPStatus()).toEqual(first);
         expect(first.dont_remind_until).toBe(SLOT_MS + 12 * H);
+    });
+
+    // bd med-inf4.23: the current relay seals the tapped button's slot too —
+    // measureReminderEvent JSON {"kind","measure","action","at_unix",
+    // "message_id","slot_unix"}, slot_unix being the <slotUnix> stem of the
+    // "bp:<slotUnix>:skip" callback_data (tgclient.ParseMeasureCallback).
+    const skipSlot = (measure, atMs, slotUnix) => ({ ...skipAt(measure, atMs), slot_unix: slotUnix });
+    const YESTERDAY_SLOT_MS = SLOT_MS - 24 * H;
+
+    it('a skip on yesterday\'s message after today\'s reminder fired leaves today alone', async () => {
+        const records = fakeRecords();
+        await enabled(records, 'bp');
+        const tapMs = SLOT_MS + 5 * 60 * 1000;
+        await applyMeasureReminderAction(skipSlot('bp', tapMs, YESTERDAY_SLOT_MS / 1000), { reminders: domainAt(records, tapMs), timeZone: TZ, editReply: vi.fn() });
+        const r = domainAt(records, tapMs);
+        const status = await r.getBPStatus();
+        expect(status.dont_remind_until).toBe(YESTERDAY_SLOT_MS + 12 * H);
+        expect(status.dont_remind_until).toBeLessThanOrEqual(tapMs);
+        const { repeats, openTags } = await r.buildRepeats(HORIZON_IN);
+        expect(repeats.filter((e) => e.kind === 'bp').map((e) => e.fireAtUnix)).toContain((SLOT_MS + 2 * H) / 1000);
+        expect(openTags).toContain(`bp:${SLOT_MS / 1000}`);
+    });
+
+    it('hour moved 20 → 22: a skip on the 20:00 message keeps today\'s 22:00 quiet', async () => {
+        const records = fakeRecords();
+        await enabled(records, 'bp');
+        const tapMs = SLOT_MS + 5 * 60 * 1000;
+        await domainAt(records, tapMs).setBPEnabled(true, 22);
+        await applyMeasureReminderAction(skipSlot('bp', tapMs, SLOT_MS / 1000), { reminders: domainAt(records, tapMs), timeZone: TZ, editReply: vi.fn() });
+        const r = domainAt(records, tapMs);
+        expect((await r.getBPStatus()).dont_remind_until).toBe(SLOT_MS + 12 * H);
+        const entries = await r.buildHorizon(HORIZON_IN);
+        expect(entries.filter((e) => e.kind === 'bp').map((e) => e.fireAtUnix)).not.toContain((SLOT_MS + 2 * H) / 1000);
+    });
+
+    // An out-of-bound or malformed slot_unix falls back to the tap-time
+    // derivation (today 20:00 → SLOT_MS + 12 h); it never refuses the event.
+    for (const [label, slotUnix] of [
+        ['ahead of the tap', (SLOT_MS + 2 * H) / 1000],
+        ['not an integer', YESTERDAY_SLOT_MS / 1000 + 0.5],
+        ['a string', String(YESTERDAY_SLOT_MS / 1000)],
+        ['zero', 0],
+        ['negative', -1],
+    ]) {
+        it(`a slot_unix ${label} falls back to the tap-time slot`, async () => {
+            const records = fakeRecords();
+            await enabled(records, 'bp');
+            const tapMs = SLOT_MS + 5 * 60 * 1000;
+            await applyMeasureReminderAction(skipSlot('bp', tapMs, slotUnix), { reminders: domainAt(records, tapMs), timeZone: TZ, editReply: vi.fn() });
+            expect((await domainAt(records, tapMs).getBPStatus()).dont_remind_until).toBe(SLOT_MS + 12 * H);
+        });
+    }
+
+    it('replaying a skip with slot_unix writes the same dont_remind_until', async () => {
+        const records = fakeRecords();
+        await enabled(records, 'weight');
+        const tapMs = SLOT_MS + 5 * 60 * 1000;
+        const drain = () => applyMeasureReminderAction(skipSlot('weight', tapMs, YESTERDAY_SLOT_MS / 1000), { reminders: domainAt(records, tapMs), timeZone: TZ, editReply: vi.fn() });
+        await drain();
+        const first = await domainAt(records, tapMs).getWeightStatus();
+        await drain();
+        expect(await domainAt(records, tapMs).getWeightStatus()).toEqual(first);
+        expect(first.dont_remind_until).toBe(YESTERDAY_SLOT_MS + 12 * H);
     });
 
     it('routes a skip through createInboxApplier in the account zone', async () => {

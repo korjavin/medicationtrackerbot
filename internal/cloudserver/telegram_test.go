@@ -2017,7 +2017,7 @@ func TestChildWebhook_MeasureSnoozeSealsEventAndSchedulesRefire(t *testing.T) {
 	if err := json.Unmarshal(opened, &got); err != nil {
 		t.Fatalf("unmarshal sealed event: %v", err)
 	}
-	if got.Kind != inboxEventKindMeasureReminder || got.Measure != "bp" || got.Action != "snooze" || got.MessageID != 9 {
+	if got.Kind != inboxEventKindMeasureReminder || got.Measure != "bp" || got.Action != "snooze" || got.MessageID != 9 || got.SlotUnix != 1721550000 {
 		t.Fatalf("sealed event = %+v", got)
 	}
 
@@ -2078,7 +2078,7 @@ func TestChildWebhook_MeasureSkipCancelsRefire(t *testing.T) {
 	if err := json.Unmarshal(opened, &got); err != nil {
 		t.Fatalf("unmarshal sealed event: %v", err)
 	}
-	if got.Measure != "weight" || got.Action != "skip" {
+	if got.Measure != "weight" || got.Action != "skip" || got.SlotUnix != 1721550000 {
 		t.Fatalf("sealed event = %+v", got)
 	}
 
@@ -2095,6 +2095,37 @@ func TestChildWebhook_MeasureSkipCancelsRefire(t *testing.T) {
 	tg.mu.Unlock()
 	if len(edits) != 1 || !strings.Contains(edits[0], reminderSkipEditText) {
 		t.Fatalf("edits = %v, want one containing %q", edits, reminderSkipEditText)
+	}
+}
+
+// bd med-inf4.23: a BP Skip seals the slot of the tapped button (the stem of
+// its callback_data) so the drain mutes that slot, not the one the tap time
+// falls in.
+func TestChildWebhook_MeasureSkipSealsTappedSlot(t *testing.T) {
+	tg := newRecordingTG(t)
+	f := linkedBotTap(t, tg)
+	privRaw := publishInboxKey(t, f.store, f.accountID)
+
+	if rec := postWebhook(t, f.top, f.childPath, f.secret, measureCallbackUpdate("bp:1721460000:skip", 12345, "Time to check your BP")); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	events, err := f.store.ListInboxEvents(t.Context(), f.accountID, 10)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("ListInboxEvents = %d events, err %v; want 1", len(events), err)
+	}
+	opened, err := openInbox(privRaw, f.accountID, events[0].CT)
+	if err != nil {
+		t.Fatalf("openInbox: %v", err)
+	}
+	var got measureReminderEvent
+	if err := json.Unmarshal(opened, &got); err != nil {
+		t.Fatalf("unmarshal sealed event: %v", err)
+	}
+	if got.Measure != "bp" || got.Action != "skip" || got.SlotUnix != 1721460000 {
+		t.Fatalf("sealed event = %+v, want bp skip with slot_unix 1721460000", got)
+	}
+	if !bytes.Contains(opened, []byte(`"slot_unix":1721460000`)) {
+		t.Fatalf("sealed JSON %s lacks slot_unix", opened)
 	}
 }
 

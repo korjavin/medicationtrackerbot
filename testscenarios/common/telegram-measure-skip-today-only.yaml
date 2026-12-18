@@ -13,10 +13,12 @@ invariants:
   - Today's BP reminder and its 2-hour repeat do not fire again after the Skip
   - The next day's 20:00 BP reminder still fires, in Telegram and on the phone
   - A Skip tapped the next morning on yesterday's message does not mute that evening's reminder
+  - A Skip tapped on an older reminder message after a newer one has arrived leaves the newer reminder and its repeat alone
+  - With the reminder hour moved from 20:00 to 22:00 after the 20:00 message arrived, a Skip on that message keeps today's 22:00 quiet too
   - The same holds for the weight reminder
   - Medication reminders in Telegram are unaffected
 covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js
   android: web/cloud/js/tests/inbox-apply.test.js  # the drain and the horizon are the shared page code the shell runs
   ios: web/cloud/js/tests/inbox-apply.test.js  # the drain and the horizon are the shared page code the shell runs
-source: [med-inf4.21]
+source: [med-inf4.21, med-inf4.23]
