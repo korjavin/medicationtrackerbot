@@ -3245,8 +3245,9 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             const fetch = vi.fn(async () => ({ ok: true, status: 204 })); // the relay's 204 to reminders.js postRefire
             vi.stubGlobal('fetch', fetch);
             const records = fakeRecords(prefs());
-            const skip = mpress({ action: 'skip', tag: `wt:${BP_SLOT}`, atUnix: BP_SLOT + 3 * H });
-            await drainNotificationActions({ accountId: 'a' }, { local: shell([skip]), records, relay: true, now: () => (BP_SLOT + 4 * H) * 1000, fresh: async () => true });
+            // Pressed and drained 13 h after the slot: still slot + 12 h, never later.
+            const skip = mpress({ action: 'skip', tag: `wt:${BP_SLOT}`, atUnix: BP_SLOT + 13 * H });
+            expect(await drainNotificationActions({ accountId: 'a' }, { local: shell([skip]), records, relay: true, now: () => (BP_SLOT + 13 * H) * 1000, fresh: async () => true })).toBe(1);
             expect((await status(records).getWeightStatus()).dont_remind_until).toBe((BP_SLOT + 12 * H) * 1000);
             expect(fetch.mock.calls.map(([url, init]) => [url, JSON.parse(init.body)])).toEqual([['/api/telegram/cancel-refire', { callback: `wt:${BP_SLOT}` }]]);
 
@@ -3268,12 +3269,14 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
                 mpress({ id: 'r3', action: 'take', medIds: ['med-a'] }),
                 mpress({ id: 'r4', slotUnix: BP_SLOT + 60 }),
                 mpress({ id: 'r5', atUnix: BP_SLOT - 60 }),
+                // A slot after the drain's now, with a press stamped just as far ahead.
+                mpress({ id: 'r6', action: 'skip', tag: `bp:${BP_SLOT + 400 * 86400}`, slotUnix: BP_SLOT + 400 * 86400, atUnix: BP_SLOT + 400 * 86400 }),
             ]);
             const before = JSON.stringify(records.dump());
             await drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now: () => (BP_SLOT + 10 * MIN) * 1000 });
             expect(JSON.stringify(records.dump())).toBe(before);
-            expect(local.ackActions).toHaveBeenCalledWith(['r1', 'r2', 'r3', 'r4', 'r5']);
-            expect(warn.mock.calls.map((c) => c[1])).toEqual(['bad_action', 'bad_action', 'measure_bad_action', 'measure_slot_mismatch', 'measure_slot_ahead']);
+            expect(local.ackActions).toHaveBeenCalledWith(['r1', 'r2', 'r3', 'r4', 'r5', 'r6']);
+            expect(warn.mock.calls.map((c) => c[1])).toEqual(['bad_action', 'bad_action', 'measure_bad_action', 'measure_slot_mismatch', 'measure_slot_ahead', 'measure_slot_ahead']);
             const logged = JSON.stringify(warn.mock.calls);
             for (const v of ['med-a', String(BP_SLOT)]) expect(logged).not.toContain(v);
         });
