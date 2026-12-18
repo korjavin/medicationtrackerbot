@@ -326,9 +326,11 @@ describe('Today v2 — Next up', () => {
         expect(env.window.WorkoutSessions.start).toHaveBeenCalledWith(7);
         expect(primaries(root).map((b) => b.getAttribute('data-action'))).toEqual(['take']);
 
-        // A pre-skipped upcoming session is View only.
+        // A pre-skipped upcoming session is View only, and its meta carries no
+        // "skipped" word (med-az97: Train shows it as an ordinary upcoming card).
         s.nextWorkout.value = { ...s.nextWorkout.value, status: 'pre_skipped' };
         env.render(s, root, { now: NOW, onDeeplink });
+        expect(root.querySelector('[data-next="workout"] .wg-row__meta').textContent).not.toMatch(/skipped/);
         expect(Array.from(root.querySelectorAll('[data-next="workout"] .wg-row__trail .wg-btn'))
             .map((b) => b.getAttribute('data-action'))).toEqual(['view-workout']);
     });

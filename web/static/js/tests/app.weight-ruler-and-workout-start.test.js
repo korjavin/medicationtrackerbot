@@ -29,12 +29,14 @@ describe('app.js weight modal helpers and workout start modal flows', () => {
   });
 
   it('workout start modal supports start, snooze and skip actions', async () => {
-    const { window, document, cleanup } = loadFrontendEnv();
+    // withWorkout: the modal's Skip runs the shared skipWorkoutSession (sessions.js).
+    const { window, document, cleanup } = loadFrontendEnv({ withWorkout: true });
 
     try {
       const alertSpy = vi.fn();
       window.safeAlert = alertSpy;
-      window.loadWorkouts = vi.fn();
+      window.loadNextWorkout = vi.fn();
+      window.loadWorkoutHistoryTab = vi.fn();
       window.switchTab = vi.fn();
 
       window.showWorkoutStartModal(55);
@@ -63,9 +65,10 @@ describe('app.js weight modal helpers and workout start modal flows', () => {
       vi.spyOn(window, 'safeConfirm').mockImplementation(async (_msg, cb) => { if (cb) await cb(true); return true; });
       window.apiCall = vi.fn().mockResolvedValue({ ok: true });
       await window.skipWorkoutFromModal();
-      expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/55/skip', 'POST');
+      expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/55/skip', 'POST', null, { suppressWriteAlert: true });
       expect(alertSpy).toHaveBeenCalledWith('Workout skipped');
-      expect(window.loadWorkouts).toHaveBeenCalled();
+      expect(window.loadNextWorkout).toHaveBeenCalled();
+      expect(document.getElementById('workout-start-modal').classList.contains('hidden')).toBe(true);
     } finally {
       cleanup();
     }

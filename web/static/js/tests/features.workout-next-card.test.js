@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 
@@ -68,7 +69,9 @@ describe('features/workout/next-card.js — split-file integration', () => {
     return container;
   }
 
-  it('a set skip hides the gym switch even with gyms', async () => {
+  // med-az97: pre_skipped (an older tab, the MCP preskip op) is an ordinary
+  // upcoming card — the gym switch stays.
+  it('a pre_skipped session keeps the gym switch', async () => {
     const { window } = env;
     window.apiCall = vi.fn(async (url) => {
       if (url === '/api/workout/locations') return [{ id: 1, name: 'Home' }];
@@ -77,9 +80,8 @@ describe('features/workout/next-card.js — split-file integration', () => {
     });
     const container = window.document.getElementById('next-workout-card');
     window._renderNextWorkout(container, { ...NEXT, session: { ...NEXT.session, status: 'pre_skipped' } });
-    for (let i = 0; i < 6; i += 1) await new Promise((r) => setTimeout(r, 0));
-    expect(container.querySelector('[data-action="undo-skip"]')).not.toBeNull();
-    expect(container.querySelector('.wg-workouts-gym-switch')).toBeNull();
+    await vi.waitFor(() => expect(container.querySelector('.wg-workouts-gym-switch')).not.toBeNull());
+    expect(container.querySelector('[data-action="undo-skip"]')).toBeNull();
   });
 
   it('no gyms: the card has no gym switch', async () => {
@@ -313,10 +315,10 @@ describe('Up next card (kit WN1-WN6)', () => {
     expect(card(c).querySelector('.wg-card__title').textContent).toBe('Glutes, Hamstrings & Core');
   });
 
-  it('WN7: "Other plan day" is not reachable for flat plans, while skipping, or while a workout runs', () => {
+  it('WN7: "Other plan day" is not reachable for flat plans or while a workout runs', () => {
     expect(action(render(rotating()), 'other-plan-day')).not.toBeNull();
+    expect(action(render(rotating({ session: { status: 'pre_skipped' } })), 'other-plan-day')).not.toBeNull();
     expect(action(render(today({ is_rotating: false, plan: null })), 'other-plan-day')).toBeNull();
-    expect(action(render(rotating({ session: { status: 'pre_skipped' } })), 'other-plan-day')).toBeNull();
     expect(action(render(rotating({ session: { status: 'in_progress' } })), 'other-plan-day')).toBeNull();
   });
 
@@ -326,20 +328,20 @@ describe('Up next card (kit WN1-WN6)', () => {
     expect(card(c).querySelector('.wg-eyebrow').textContent).toBe('Snoozed to 18:30');
   });
 
-  it('WN4 skipping: no accent, a Skipping tag, only a plain Undo skip, no plan line; Undo skip calls cancelPreSkipWorkoutSession', () => {
+  // med-az97 (WN4 retired): pre_skipped renders like any upcoming day, and
+  // its Skip is the real skip.
+  it('a pre_skipped session renders the ordinary card: accent, sun dot, plan line, Skip + Start', () => {
     const { window } = env;
-    window.cancelPreSkipWorkoutSession = vi.fn();
-    const c = render(today({ session: { status: 'pre_skipped', scheduled_date: '2026-11-06', is_today: false } }));
+    window.skipWorkoutSession = vi.fn();
+    const c = render(today({ session: { status: 'pre_skipped' } }));
     const el = card(c);
-    expect(el.classList.contains('wg-card--accent')).toBe(false);
-    expect(el.querySelector('.wg-eyebrow').classList.contains('wg-eyebrow--dot')).toBe(false);
-    expect(el.querySelector('.wg-hstack .wg-tag').textContent).toBe('Skipping');
-    expect(el.querySelector('.wg-wn__info .wg-meta').textContent).toBe('3 exercises · Bench press, Dips, Cable fly');
-    expect(el.querySelector('.wg-wn-day')).toBeNull();
-    expect(footLabels(c)).toEqual(['Undo skip']);
-    expect(action(c, 'undo-skip').className).toBe('wg-btn');
-    action(c, 'undo-skip').click();
-    expect(window.cancelPreSkipWorkoutSession).toHaveBeenCalledWith(42);
+    expect(el.classList.contains('wg-card--accent')).toBe(true);
+    expect(el.querySelector('.wg-eyebrow').classList.contains('wg-eyebrow--dot')).toBe(true);
+    expect(el.querySelector('.wg-hstack .wg-tag')).toBeNull();
+    expect(el.querySelector('.wg-wn-day .wg-meta').textContent).toBe('Day 1 of 7 · then Back & Biceps');
+    expect(footLabels(c)).toEqual(['Skip today', 'Start workout']);
+    action(c, 'skip').click();
+    expect(window.skipWorkoutSession).toHaveBeenCalledWith(42, 'Chest & Triceps');
   });
 
   it('WN5 in progress: "In progress · N min", Finish + Continue (primary), no Start empty workout row', () => {
@@ -381,15 +383,24 @@ describe('Up next card (kit WN1-WN6)', () => {
   it('Start and Skip call the existing session handlers; the title tap opens the plan day', () => {
     const { window } = env;
     window.startWorkoutSession = vi.fn();
-    window.preSkipWorkoutSession = vi.fn();
+    window.skipWorkoutSession = vi.fn();
     window.openNextWorkoutEditModal = vi.fn();
     const c = render(today());
     action(c, 'start').click();
     action(c, 'skip').click();
     card(c).querySelector('.wg-wn__info').click();
     expect(window.startWorkoutSession).toHaveBeenCalledWith(42);
-    expect(window.preSkipWorkoutSession).toHaveBeenCalledWith(42);
+    expect(window.skipWorkoutSession).toHaveBeenCalledWith(42, 'Chest & Triceps');
     expect(window.openNextWorkoutEditModal).toHaveBeenCalledWith(7, 3);
+  });
+
+  it('an empty workout with no note skips without a day name', () => {
+    const { window } = env;
+    window.skipWorkoutSession = vi.fn();
+    const adhoc = { group_id: -1, variant_id: -1, plan: null, exercise_names: [], exercises_count: 0 };
+    action(render(today({ ...adhoc })), 'skip').click();
+    action(render(today({ ...adhoc, session: { notes: 'Run' } })), 'skip').click();
+    expect(window.skipWorkoutSession.mock.calls).toEqual([[42, ''], [42, 'Run']]);
   });
 
   it('WN6 no plan: Log a workout with Make a plan + Start empty workout (primary); a saved plan drops the offer', async () => {
@@ -434,8 +445,104 @@ describe('Up next card (kit WN1-WN6)', () => {
 
   it('no legacy status words or labels remain in next-card.js', () => {
     const src = fs.readFileSync(path.join(REPO_ROOT, 'web/static/js/features/workout/next-card.js'), 'utf8');
-    for (const word of ['Upcoming', 'Ready to Start', 'To Be Skipped', 'Next Day', 'Ad hoc']) {
+    for (const word of ['Upcoming', 'Ready to Start', 'To Be Skipped', 'Next Day', 'Ad hoc', 'Skipping', 'Undo skip', 'undo-skip', 'preSkip', 'PreSkip']) {
       expect(src).not.toContain(word);
     }
+  });
+});
+
+// med-az97: Skip is skip. The card's Skip runs the real domain skip through
+// the cloud shim (web/domain/workout.js behind apishim.js, in-memory records),
+// so the rotation, the next read and the Timeline row are the production ones.
+describe('Up next card Skip — shim mode (med-az97)', () => {
+  let env;
+  let posts;
+
+  // Every day matches, so today's occurrence resolves whatever the weekday.
+  const EVERY_DAY = '[0,1,2,3,4,5,6]';
+
+  beforeEach(async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    env = loadCloudShimFrontendEnv({ withWorkout: true, wrapApiCallDirect: true });
+    // Session transitions best-effort POST /api/telegram/cancel-refire (med-r3dm).
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+    // DataStore.loadSWR / applyOptimistic over the real get/set/clear contract.
+    installApiCache(env.window);
+    const { window } = env;
+    const group = await window.apiCall('/api/workout/groups/create', 'POST', {
+      name: 'PPL', is_rotating: true, days_of_week: EVERY_DAY, scheduled_time: '23:59',
+    });
+    for (const [i, name] of ['Push', 'Pull', 'Legs'].entries()) {
+      await window.apiCall('/api/workout/variants/create', 'POST', { group_id: group.id, name, rotation_order: i });
+    }
+    // Spy on the shim-served apiCall: records each write, passes it through.
+    const real = window.apiCall;
+    posts = [];
+    window.apiCall = (url, method, ...rest) => {
+      if (method === 'POST') posts.push(url);
+      return real(url, method, ...rest);
+    };
+  });
+
+  afterEach(() => {
+    delete globalThis.fetch;
+    vi.restoreAllMocks();
+    env.cleanup();
+    env = null;
+  });
+
+  const cardEl = () => env.document.querySelector('#next-workout-card .wg-wn');
+  const title = () => cardEl().querySelector('.wg-card__title').textContent;
+  const confirmModal = () => env.document.querySelector('mt-modal.mt-confirm-modal');
+
+  async function showCard() {
+    await env.window.loadNextWorkout();
+    await vi.waitFor(() => expect(title()).toBe('Push'));
+  }
+
+  it('one confirm naming the day, one POST …/skip, the card moves to the next plan day, the Timeline shows the skipped row', async () => {
+    const { window, document } = env;
+    await showCard();
+    const { id } = (await window.apiCallDirect('/api/workout/sessions/next')).session;
+    cardEl().querySelector('[data-action="skip"]').click();
+    await vi.waitFor(() => expect(confirmModal()).not.toBeNull());
+    expect(confirmModal().querySelector('.mt-confirm-modal__message').textContent).toBe('Skip Push?');
+    expect(confirmModal().querySelector('.mt-confirm-modal__confirm').textContent).toBe('Skip');
+    confirmModal().querySelector('.mt-confirm-modal__confirm').click();
+
+    await vi.waitFor(() => expect(title()).toBe('Pull'));
+    expect(posts.filter((u) => u.startsWith('/api/workout/sessions/'))).toEqual([`/api/workout/sessions/${id}/skip`]);
+    expect(posts.some((u) => u.includes('preskip'))).toBe(false);
+    await vi.waitFor(() => {
+      const row = document.querySelector(`#workout-history-display [data-session-id="${id}"]`);
+      expect(row).not.toBeNull();
+      expect(row.classList.contains('wg-workouts-history-row--skipped')).toBe(true);
+    });
+  });
+
+  it('Cancel in the confirm writes nothing', async () => {
+    await showCard();
+    cardEl().querySelector('[data-action="skip"]').click();
+    await vi.waitFor(() => expect(confirmModal()).not.toBeNull());
+    confirmModal().querySelector('.mt-confirm-modal__cancel').click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(posts).toEqual([]);
+    expect(title()).toBe('Push');
+  });
+
+  it('a failed POST rolls the card back to the day it showed and toasts', async () => {
+    const { window } = env;
+    await showCard();
+    window.safeToast = vi.fn();
+    const pass = window.apiCall;
+    // apiCall's real failure contract: null after the write is refused.
+    window.apiCall = (url, method, ...rest) => (url.endsWith('/skip') ? Promise.resolve(null) : pass(url, method, ...rest));
+    cardEl().querySelector('[data-action="skip"]').click();
+    await vi.waitFor(() => expect(confirmModal()).not.toBeNull());
+    confirmModal().querySelector('.mt-confirm-modal__confirm').click();
+    await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledWith(expect.stringMatching(/Couldn't skip/), 'error'));
+    await vi.waitFor(() => expect(title()).toBe('Push'));
+    expect(cardEl().querySelector('[data-action="skip"]').disabled).toBe(false);
+    expect((await window.DataStore.getCached('workout_next')).variant_name).toBe('Push');
   });
 });
