@@ -3256,38 +3256,50 @@ async function completeWorkoutSession(sessionId) {
 // modal's Skip. Skip is skip — the session is marked skipped and the plan
 // moves on; no pre-skip, no undo (a mis-tap is fixed from the Timeline row).
 // Resolves true once the user confirmed (the write may still have failed),
-// false on Cancel.
+// false on Cancel (or while another skip is still writing).
+let _skipWorkoutPending = false; // module-state: one skip write in flight (card + modal), set before any await
 async function skipWorkoutSession(sessionId, dayName) {
+    if (_skipWorkoutPending) return false;
     return safeConfirm(dayName ? `Skip ${dayName}?` : 'Skip this workout?', async (ok) => {
-        if (!ok) return false;
-
-        // Optimistic: the card has nothing to show until the next read, and
-        // its buttons go dead so a second tap can't skip twice.
-        const handle = await window.DataStore.applyOptimistic('workout_next', (prev) => (
-            prev?.session?.id === sessionId ? { session: null } : prev
-        ), ['workout']);
-        document.querySelectorAll('#next-workout-card .wg-card__foot button').forEach((b) => { b.disabled = true; });
-
-        let skipped = false;
+        // The domain skip has no already-skipped guard: a second skip of the
+        // same session would advance a rotating plan twice.
+        if (!ok || _skipWorkoutPending) return false;
+        _skipWorkoutPending = true;
         try {
-            skipped = (await apiCall(`/api/workout/sessions/${sessionId}/skip`, 'POST', null,
-                { suppressWriteAlert: true })) != null;
-        } catch (error) {
-            console.error('Error skipping workout:', error);
+            return await _writeWorkoutSkip(sessionId);
+        } finally {
+            _skipWorkoutPending = false;
         }
-        if (!skipped) {
-            await handle.rollback();
-            loadNextWorkout();
-            safeToast("Couldn't skip the workout. Please try again.", 'error');
-            return true;
-        }
-        await handle.commit(null);
-        await invalidateWorkoutCache();
-        safeToast('Workout skipped', 'info');
-        loadNextWorkout();
-        loadWorkoutHistoryTab();
-        return true;
     }, { confirmLabel: 'Skip' });
+}
+
+async function _writeWorkoutSkip(sessionId) {
+    // Optimistic: the card has nothing to show until the next read, and its
+    // buttons go dead until it repaints.
+    const handle = await window.DataStore.applyOptimistic('workout_next', (prev) => (
+        prev?.session?.id === sessionId ? { session: null } : prev
+    ), ['workout']);
+    document.querySelectorAll('#next-workout-card .wg-card__foot button').forEach((b) => { b.disabled = true; });
+
+    let skipped = false;
+    try {
+        skipped = (await apiCall(`/api/workout/sessions/${sessionId}/skip`, 'POST', null,
+            { suppressWriteAlert: true })) != null;
+    } catch (error) {
+        console.error('Error skipping workout:', error);
+    }
+    if (!skipped) {
+        await handle.rollback();
+        loadNextWorkout();
+        safeToast("Couldn't skip the workout. Please try again.", 'error');
+        return true;
+    }
+    await handle.commit(null);
+    await invalidateWorkoutCache();
+    safeToast('Workout skipped', 'info');
+    loadNextWorkout();
+    loadWorkoutHistoryTab();
+    return true;
 }
 
 // ====================================
