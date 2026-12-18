@@ -791,5 +791,70 @@ describe('computeReminderRepeats — device repeat rows', () => {
             expect(weigh(21)).toEqual([['23:00', 'goal']]);
             expect(weigh(22)).toEqual([]); // 00:00 is the next local day
         });
+
+        // bd med-inf4.18: a phone Snooze 30 min on the 20:00 slot, pressed at 21:00.
+        describe('snooze end and slot-bound skip (med-inf4.18)', () => {
+            const run = (bpStatus, args = {}) => computeReminderRepeats({ timeZone: 'UTC', now, bpStatus, ...args });
+            const ends = (res) => res.snoozeEnds.map((r) => [hhmm(r.fireAtUnix * 1000), r.tag, r.kind]);
+            const SNOOZED = { ...ON, snoozed_until: now + 0.5 * H };
+
+            it('one snooze-end row at the snooze end with the slot tag, repeat pref off or not; never in the horizon', () => {
+                expect(ends(run(SNOOZED))).toEqual([['21:30', `bp:${bpSlot}`, 'bp']]);
+                expect(ends(run(SNOOZED, { repeatPref: { bp: 'off' } }))).toEqual([['21:30', `bp:${bpSlot}`, 'bp']]);
+                expect(run(SNOOZED).openTags).toContain(`bp:${bpSlot}`);
+                const horizon = computeReminderHorizon({ medications: [], intakes: [], timeZone: 'UTC', now, bpStatus: SNOOZED, weightStatus: { enabled: false } });
+                expect(horizon).toEqual(computeReminderHorizon({ medications: [], intakes: [], timeZone: 'UTC', now, bpStatus: ON, weightStatus: { enabled: false } }));
+                expect(ends(run(ON))).toEqual([]);
+            });
+
+            it('a slot snoozed before midnight comes back after it, tagged with that slot', () => {
+                const late = DAY + 23.75 * H;
+                const res = computeReminderRepeats({ timeZone: 'UTC', now: late, bpStatus: { ...ON, snoozed_until: late + 0.5 * H } });
+                expect(ends(res)).toEqual([['00:15', `bp:${bpSlot}`, 'bp']]);
+            });
+
+            it('none once a reading satisfies the slot, after a skip, or when the end has passed', () => {
+                expect(ends(run(SNOOZED, { bps: [{ measured_at: new Date(now).toISOString() }] }))).toEqual([]);
+                expect(ends(run({ ...SNOOZED, dont_remind_until: bpSlot * 1000 + 12 * H }))).toEqual([]);
+                expect(ends(run({ ...ON, snoozed_until: now - 1 }))).toEqual([]);
+            });
+
+            it('a skipped slot (dont_remind_until at or past it) is not open and has no repeat; tomorrow still fires', () => {
+                const SKIPPED = { ...ON, dont_remind_until: bpSlot * 1000 + 12 * H };
+                expect(run(SKIPPED).openTags).not.toContain(`bp:${bpSlot}`);
+                expect(bpRows(SKIPPED)).toEqual([]);
+                const horizon = computeReminderHorizon({ medications: [], intakes: [], timeZone: 'UTC', now, bpStatus: SKIPPED, weightStatus: { enabled: false } });
+                expect(horizon.some((e) => e.callback === `bp:${bpSlot + 24 * 3600}`)).toBe(true);
+            });
+        });
+    });
+});
+
+describe('domain/reminders.js — skipMeasureSlot (med-inf4.18)', () => {
+    const H = 3600 * 1000;
+    const SLOT = Date.UTC(2026, 6, 7, 20); // yesterday's 20:00 BP slot
+
+    it('mutes until slot + 12 h whenever pressed, never shortens a later mute, writes nothing twice', async () => {
+        const { createRemindersDomain, SKIP_SLOT_MS } = await import('../../../domain/reminders.js');
+        const { createInMemoryRecordsPort } = await import('./helpers/cloud-shim-harness.js');
+        expect(SKIP_SLOT_MS).toBe(12 * H);
+        const records = createInMemoryRecordsPort();
+        // Pressed the next morning, 13 h after the slot.
+        const domain = createRemindersDomain({ records, now: () => SLOT + 13 * H });
+        await domain.setBPEnabled(true, 20);
+        const skipped = await domain.skipMeasureSlot('bp', SLOT);
+        expect(skipped.dont_remind_until).toBe(SLOT + 12 * H);
+        expect([skipped.enabled, skipped.preferred_reminder_hour]).toEqual([true, 20]);
+        // Today's 20:00 slot is still in the horizon.
+        const horizon = computeReminderHorizon({ medications: [], intakes: [], timeZone: 'UTC', now: SLOT + 13 * H, bpStatus: skipped, weightStatus: { enabled: false } });
+        expect(horizon.some((e) => e.callback === `bp:${(SLOT + 24 * H) / 1000}`)).toBe(true);
+
+        const before = JSON.stringify(await records.list('bpreminderpref'));
+        await domain.skipMeasureSlot('bp', SLOT);
+        expect(JSON.stringify(await records.list('bpreminderpref'))).toBe(before);
+
+        await domain.dontBugWeightReminder(); // now + 24 h, later than slot + 12 h
+        const w = await domain.skipMeasureSlot('weight', SLOT);
+        expect(w.dont_remind_until).toBe(SLOT + 13 * H + 24 * H);
     });
 });
