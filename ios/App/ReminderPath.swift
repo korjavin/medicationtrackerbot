@@ -118,7 +118,10 @@ enum ReminderTag {
     /// The measure category (Snooze 30 min, Skip; bd med-inf4.20): BP / weight rows.
     static let measureCategory = "wg-measure"
     /// Each category's buttons, all registered in one setNotificationCategories call.
-    static let categories = [(category, ["take", "snooze"]), (measureCategory, ["snooze", "skip"])]
+    /// A category shows exactly its buttons, so a row asking for one of them
+    /// alone gets its own (Argus, Zulip 82905); Take with Skip gets none.
+    static let categories = [(category, ["take", "snooze"]), (measureCategory, ["snooze", "skip"]),
+                             ("wg-take", ["take"]), ("wg-snooze", ["snooze"]), ("wg-skip", ["skip"])]
     /// Button order, action identifiers and fixed, name-free titles (lock screen too).
     static let titles = [("take", "Take"), ("snooze", "Snooze 30 min"), ("skip", "Skip")]
     static let snooze = 1800.0
@@ -137,14 +140,10 @@ enum ReminderTag {
         return titles.map(\.0).filter { row.actions?.contains($0) == true && ($0 != "take" || meds) }
     }
 
-    /// The category for a row's buttons: Take → wg-dose, Skip → wg-measure,
-    /// both or neither → none (the page never asks for both).
+    /// The category showing exactly a row's buttons (in `titles` order), else
+    /// none: Take + Snooze → wg-dose, Snooze + Skip → wg-measure.
     static func categoryOf(_ buttons: [String]) -> String? {
-        switch (buttons.contains("take"), buttons.contains("skip")) {
-        case (true, false): return category
-        case (false, true): return measureCategory
-        default: return nil
-        }
+        categories.first { $0.1 == buttons }?.0
     }
 
     /// A press on a delivered reminder (its userInfo, title and body): the

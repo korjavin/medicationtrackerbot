@@ -434,14 +434,20 @@ for (what, row) in [("old page: no actions", med(1).filter { $0.key != "actions"
                     ("no tag", med(1).filter { $0.key != "tag" }), ("BP", ["fireAtUnix": 1, "body": "b", "tag": "bp:100"])] as [(String, [String: Any])] {
     precondition(ReminderTag.buttons(ReminderTag.row(row)).isEmpty, what)
 }
-// "take" without medIds: no Take, and no category (Snooze alone has none).
+// "take" without medIds: no Take; the category shows Snooze alone.
 for row in [med(1).filter { $0.key != "medIds" }, med(1, meds: [])] {
     let b = ReminderTag.buttons(ReminderTag.row(row))
-    precondition(b == ["snooze"] && ReminderTag.categoryOf(b) == nil, "\(b)")
+    precondition(b == ["snooze"] && ReminderTag.categoryOf(b) == "wg-snooze", "\(b)")
 }
 precondition(ReminderTag.titles.map(\.1) == ["Take", "Snooze 30 min", "Skip"], "fixed, name-free titles")
-precondition(ReminderTag.categories.map(\.0) == ["wg-dose", "wg-measure"] && ReminderTag.categories[1].1 == ["snooze", "skip"])
-precondition(ReminderTag.categoryOf(["take", "snooze", "skip"]) == nil && ReminderTag.categoryOf([]) == nil, "both sets or none: no category")
+precondition(ReminderTag.categories.prefix(2).map(\.0) == ["wg-dose", "wg-measure"] && ReminderTag.categories[1].1 == ["snooze", "skip"])
+// Every category shows exactly the buttons it is chosen for (Argus, Zulip 82905).
+for (id, shown) in ReminderTag.categories { precondition(ReminderTag.categoryOf(shown) == id, id) }
+precondition(Set(ReminderTag.categories.map(\.0)).count == ReminderTag.categories.count, "unique category ids")
+precondition(ReminderTag.categoryOf(["take", "snooze", "skip"]) == nil && ReminderTag.categoryOf(["take", "skip"]) == nil
+             && ReminderTag.categoryOf([]) == nil, "Take with Skip, or none: no category")
+let skipOnly = ReminderTag.buttons(ReminderTag.row(["tag": "bp:1", "slotUnix": 1, "actions": ["skip"]]))
+precondition(skipOnly == ["skip"] && ReminderTag.categoryOf(skipOnly) == "wg-skip", "a Skip-only row shows Skip alone")
 // A press on a delivered reminder: only a button it has; the snooze carries the row it brings back.
 let info: [AnyHashable: Any] = ["url": "/?tab=today", "vault": "local", "tag": "s:100", "slotUnix": 100, "medIds": ["a"], "actions": ["take", "snooze"]]
 let snoozeEntry = ReminderTag.press(info, action: "snooze", title: "T", body: "B", at: 500, id: "id-1")
