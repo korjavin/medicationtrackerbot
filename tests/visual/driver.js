@@ -742,23 +742,24 @@
             // contract v1, epic med-inf4): the open vault's queue of
             // { id, action, slotUnix, medIds, atUnix }; an ack removes those ids.
             // The step makes its own due slot (bd med-67ya): earlier scenes
-            // (reminder-stale-taken, today-doses-undo) take today's doses, so
-            // the newest slot up to now is undone first if any dose in it was
-            // acted on, and the press lands a minute after that undo: confirm()
-            // refuses a press older than the dose's last action (stale_callback,
-            // bd med-944k), which is what a press at the slot time would be.
+            // take, undo or skip today's doses, some on a shifted clock, and
+            // confirm() refuses a press at or before the dose's last action
+            // (stale_callback, bd med-944k). So every dose of the newest slot
+            // up to now is taken and undone here, which leaves it UNTAKEN with
+            // this load's acted_at whatever its state was, and the press lands
+            // a minute later on the pinned clock.
             const rows = await window.apiCall(`/api/doses?from=${new Date(Date.now() - 86400000).toISOString()}&to=${new Date().toISOString()}`);
             const all = Array.isArray(rows) ? rows : [];
             const plannedAt = all.map((r) => r.plannedAt).sort((a, b) => Date.parse(b) - Date.parse(a))[0];
             if (!plannedAt) throw new Error('notificationTake: no dose in the last 24 h of the seed');
             const slot = all.filter((r) => r.plannedAt === plannedAt);
-            const acted = slot.filter((r) => r.state === 'taken' || r.state === 'skipped').map((r) => r.occId);
-            if (acted.length) {
-                await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: acted });
-                if (window.Date.wgQAPinned) window.Date.wgQAShift += 60000;
-            }
+            const occIds = slot.map((r) => r.occId);
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: occIds }); // TAKEN/SKIPPED stay as they are
+            await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: occIds });
+            if (!window.Date.wgQAPinned) throw new Error('notificationTake: needs the pinned clock');
+            window.Date.wgQAShift += 60000;
             const slotUnix = Math.floor(Date.parse(plannedAt) / 1000);
-            const atUnix = acted.length ? Math.floor(Date.now() / 1000) : slotUnix;
+            const atUnix = Math.floor(Date.now() / 1000);
             const medIds = slot.map((r) => String(r.medId));
             const sm = window.SyncManager;
             const show = sm.showToast.bind(sm);
