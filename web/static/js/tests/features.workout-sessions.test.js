@@ -1317,29 +1317,39 @@ describe('features/workout/sessions.js — split-file integration', () => {
   // skipWorkoutSession (shim-mode flow in features.workout-next-card.test.js).
   // Argus 82771: the domain skip has no already-skipped guard, so a second
   // Skip while the first write runs must not POST again.
-  it('skipWorkoutSession: a second skip while one is writing posts nothing', async () => {
+  it('skipWorkoutSession: one skip at a time, from its confirm opening until its write settles', async () => {
     const { window } = env;
     installApiCache(window, { workout_next: { session: { id: 70, status: 'pending' } } });
     window.loadNextWorkout = vi.fn();
     window.loadWorkoutHistoryTab = vi.fn();
     window.safeToast = vi.fn();
-    // safeConfirm's contract: resolves to what the callback returns.
-    const confirmed = [];
-    window.safeConfirm = (_msg, cb) => new Promise((resolve) => { confirmed.push(() => resolve(cb(true))); });
+    // safeConfirm's contract: opens a dialog, resolves to what the callback
+    // returns once the user answers.
+    const answers = [];
+    window.safeConfirm = (_msg, cb) => new Promise((resolve) => { answers.push((ok) => resolve(cb(ok))); });
     const pending = deferred();
     window.apiCall = vi.fn(async (endpoint) => (endpoint.endsWith('/skip') ? pending.promise : true));
 
-    // Two confirms open before either is answered; then a third tap mid-write.
+    // A second tap while the first confirm is open opens nothing.
     const first = window.skipWorkoutSession(70, 'Legs');
-    const second = window.skipWorkoutSession(70, 'Legs');
-    confirmed[0]();
-    confirmed[1]();
-    await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalled());
     expect(await window.skipWorkoutSession(70, 'Legs')).toBe(false);
+    expect(answers).toHaveLength(1);
+    answers[0](true);
+    await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalled());
+    // Nor a tap while the write runs.
+    expect(await window.skipWorkoutSession(70, 'Legs')).toBe(false);
+    expect(answers).toHaveLength(1);
     pending.resolve({ ok: true });
     expect(await first).toBe(true);
-    expect(await second).toBe(false);
     expect(window.apiCall.mock.calls.filter(([u]) => u.endsWith('/skip'))).toHaveLength(1);
+
+    // Settled (and after a Cancel): the next skip opens its confirm again.
+    const again = window.skipWorkoutSession(71, 'Arms');
+    expect(answers).toHaveLength(2);
+    answers[1](false);
+    expect(await again).toBe(false);
+    window.skipWorkoutSession(72, 'Back');
+    expect(answers).toHaveLength(3);
   });
 
   it('the pre-skip handlers are gone', () => {

@@ -3256,21 +3256,20 @@ async function completeWorkoutSession(sessionId) {
 // modal's Skip. Skip is skip — the session is marked skipped and the plan
 // moves on; no pre-skip, no undo (a mis-tap is fixed from the Timeline row).
 // Resolves true once the user confirmed (the write may still have failed),
-// false on Cancel (or while another skip is still writing).
-let _skipWorkoutPending = false; // module-state: one skip write in flight (card + modal), set before any await
+// false on Cancel (or while another skip is open or writing).
+// The domain skip has no already-skipped guard: a second skip of the same
+// session would advance a rotating plan twice. So one skip at a time, from
+// its confirm opening until its write settles; a tap meanwhile does nothing.
+let _skipWorkoutPending = false; // module-state: one skip (confirm + write) at a time, card + modal
 async function skipWorkoutSession(sessionId, dayName) {
     if (_skipWorkoutPending) return false;
-    return safeConfirm(dayName ? `Skip ${dayName}?` : 'Skip this workout?', async (ok) => {
-        // The domain skip has no already-skipped guard: a second skip of the
-        // same session would advance a rotating plan twice.
-        if (!ok || _skipWorkoutPending) return false;
-        _skipWorkoutPending = true;
-        try {
-            return await _writeWorkoutSkip(sessionId);
-        } finally {
-            _skipWorkoutPending = false;
-        }
-    }, { confirmLabel: 'Skip' });
+    _skipWorkoutPending = true;
+    try {
+        return await safeConfirm(dayName ? `Skip ${dayName}?` : 'Skip this workout?',
+            (ok) => (ok ? _writeWorkoutSkip(sessionId) : false), { confirmLabel: 'Skip' });
+    } finally {
+        _skipWorkoutPending = false;
+    }
 }
 
 async function _writeWorkoutSkip(sessionId) {
