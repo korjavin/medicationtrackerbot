@@ -143,7 +143,7 @@ final class FlowQAMoveAccountTests: XCTestCase {
         // (as Android's local-to-cloud-seamless.mjs).
         let deadline = Date().addingTimeInterval(180)
         while Date() < deadline && !error.exists && !choiceDialog.exists {
-            for label in ["Continue in browser anyway", "Skip all", "Unlock with passkey"] {
+            for label in ["Continue in browser anyway", "Unlock with passkey"] {
                 let b = app.webViews.buttons[label]; if b.exists { b.tap() }
             }
             Thread.sleep(forTimeInterval: 0.5)
@@ -194,12 +194,15 @@ final class FlowQAMoveAccountTests: XCTestCase {
     }
 
     /// Passes the unlock steps until the tab bar shows, or `until` when given.
+    /// Never a bare "Skip all": only Today's missed-doses fold and the Meds
+    /// timeline carry it now, and a tap skipped 3 doses before the relaunch
+    /// count (runs 50375632385 attempts 1 and 3, bd med-c58z).
     private func openAccount(_ app: XCUIApplication, timeout: TimeInterval, until target: XCUIElement? = nil) -> Bool {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if let target { if target.waitForExistence(timeout: 2) { return true } }
             else if QA.tabBarShows(app, timeout: 2) { return true }
-            for label in ["Continue in browser anyway", "Skip all", "Unlock with passkey"] {
+            for label in ["Continue in browser anyway", "Unlock with passkey"] {
                 let b = app.webViews.buttons[label]; if b.exists { b.tap() }
             }
         }

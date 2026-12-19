@@ -143,7 +143,7 @@ final class FlowQAEURegisterTests: XCTestCase {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if QA.tabBarShows(app, timeout: 2) { return true }
-            for label in ["Continue in browser anyway", "Skip all", "Unlock with passkey"] {
+            for label in ["Continue in browser anyway", "Unlock with passkey"] {
                 let b = app.webViews.buttons[label]; if b.exists { b.tap() }
             }
         }

@@ -18,4 +18,4 @@ invariants:
 covered_by:
   android: android/qa/scenarios/local-to-cloud-seamless.mjs#localToCloudSeamless  # Replace register carry-over and Merge account-choice rules: data/logic only, web/cloud/js/tests/cloud-boot.test.js#the "Check names in" choice (med-3u28.6) (Replace with typed REPLACE: the account shows EU and its first save calls no RxNav; Merge keeps the account's choice)
   ios: ios/UITests/FlowQAMoveAccountTests.swift#testMoveAccount  # failed import: ios/UITests/FlowQAMoveAccountTests.swift#testMoveFailure; local side: ios/UITests/FlowQAStashTests.swift#testMoveLocalSide; Merge keeps the account's register: web/cloud/js/tests/cloud-boot.test.js (data/logic)
-source: [med-nt9p.32.18, med-3u28.6]
+source: [med-nt9p.32.18, med-3u28.6, med-c58z]

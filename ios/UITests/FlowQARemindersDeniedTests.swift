@@ -25,7 +25,7 @@ final class FlowQARemindersDeniedTests: XCTestCase {
         QA.claimContinue(app).tap()
         let end = Date().addingTimeInterval(120)
         while Date() < end && !QA.tabBarShows(app, timeout: 2) {
-            for label in ["Continue in browser anyway", "Skip all", "Unlock with passkey"] {
+            for label in ["Continue in browser anyway", "Unlock with passkey"] {
                 let button = app.webViews.buttons[label]
                 if button.exists { button.tap() }
             }
