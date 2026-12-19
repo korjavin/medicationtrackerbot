@@ -35,7 +35,7 @@
     }
     state.register = data.settings.med_register;
     // The rows, so a count mismatch names the extra one (bd med-c58z).
-    const { readAllRawRecords } = await import('/js/sync.js');
+    const { readAllRawRecords } = await import(new URL('/js/sync.js', location.href).href);
     state.intakes = (await readAllRawRecords(window.MedTrackerCloud.ctx)).filter((r) => r.recordType === 'intake')
       .map((i) => [i.recordId, i.deleted ? 'DEL' : '', i.clientTs, i.scheduled_at, i.status, i.via, i.taken_at, i.rev].join('|'));
   }
