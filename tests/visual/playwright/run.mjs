@@ -320,3 +320,6 @@ await writeFile(join(out, 'summary.md'), md + '\n');
 await writeFile(join(out, 'summary.json'), JSON.stringify(rows, null, 2));
 for (const r of rows) if (r.status === 'probe' || r.status === 'error') console.log(`::warning title=${r.scene} (${r.device})::${r.status}: ${r.note}`);
 if (!shots) { console.error('no screenshots'); process.exit(1); }
+// An error scene never reached the state it is named for: fail the job (probe findings and diffs stay evidence).
+const errors = rows.filter((r) => r.status === 'error').length;
+if (errors) { console.error(`${errors} scene(s) with status error`); process.exit(1); }
