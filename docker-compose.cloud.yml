@@ -16,7 +16,7 @@ x-logging: &default-logging
 
 services:
   cloud:
-    image: ghcr.io/korjavin/medicationtrackerbot:latest
+    image: ghcr.io/korjavin/medicationtrackerbot:77d3a80637b357028715f9baa3032e5356fed8c9
     container_name: medtracker-cloud
     logging: *default-logging
     restart: unless-stopped
