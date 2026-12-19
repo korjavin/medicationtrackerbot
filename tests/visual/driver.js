@@ -197,10 +197,7 @@
     function withTwoDoseDay(vault) {
         const meds = vault && vault.data && vault.data.medications;
         const med = meds && (meds.items || [])[0];
-        // DIAGNOSTIC med-c58z (revert): the second slot 20 minutes ahead.
-        const ago = new Date(Date.now() + 1200000);
-        const hhmm = `${String(ago.getHours()).padStart(2, '0')}:${String(ago.getMinutes()).padStart(2, '0')}`;
-        if (med) med.schedule = `{"type":"daily","times":["09:00","${hhmm}"]}`;
+        if (med) med.schedule = '{"type":"daily","times":["09:00","21:00"]}';
         const back = (iso) => (iso ? new Date(Date.parse(iso) - 86400000).toISOString().replace('.000Z', 'Z') : iso);
         ((meds && meds.intakes) || []).filter((i) => i.scheduled_at === '2026-07-08T15:32:00Z').forEach((i) => {
             i.scheduled_at = back(i.scheduled_at);

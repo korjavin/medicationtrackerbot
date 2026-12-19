@@ -118,7 +118,7 @@ final class FlowQADegradedBootTests: XCTestCase {
         let end = Date().addingTimeInterval(timeout)
         while Date() < end {
             if QA.tabBarShows(app, timeout: 2) { return true }
-            for label in ["Continue in browser anyway", "Skip all", "Unlock with passkey"] {
+            for label in ["Continue in browser anyway", "Unlock with passkey"] {
                 let button = app.webViews.buttons[label]
                 if button.exists { button.tap() }
             }
