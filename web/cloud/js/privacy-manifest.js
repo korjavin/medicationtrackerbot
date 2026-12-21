@@ -706,12 +706,12 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-out',
     activationNote: 'when "Check names in" is US register (the default); with EU register picked, names are checked on this phone against the EMA register and nothing is sent',
     byo: 'None — there is no BYO alternative for drug lookups',
-    evidence: ['internal/cloudserver/rxnav_proxy.go:56', 'internal/cloudserver/rxnav_proxy.go:59'],
+    evidence: ['internal/cloudserver/rxnav_proxy.go:48'],
     code: {
       // proxy_upstream.go is the shared blind forwarder both same-origin
       // proxies route through, so both entries claim it.
       go: ['internal/cloudserver/rxnav_proxy.go', 'internal/cloudserver/proxy_upstream.go'],
-      hosts: ['rxnav.nlm.nih.gov', 'lhncbc.nlm.nih.gov'],
+      hosts: ['rxnav.nlm.nih.gov'],
     },
     docSignal: 'Drug-name search',
     userCopy: {

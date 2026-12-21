@@ -215,9 +215,8 @@ function notFound(message) {
 //   records — { list(type), put(type, record), del(type, id) }
 //   now()   — current time in ms epoch
 //   timeZone — IANA zone string (reserved for callers; unused directly here)
-//   rxnorm  — { searchRxNorm(name) -> {rxcui, normalizedName},
-//               checkInteractions(rxcuis) -> string[] } — browser impl does
-//               real RxNav fetches (Task 6), tests inject a fake. searchRxNorm
+//   rxnorm  — { searchRxNorm(name) -> {rxcui, normalizedName} } — browser impl
+//               does real RxNav fetches (Task 6), tests inject a fake. It
 //               resolves null when no lookup was performed (failed, or EU
 //               register picked) and {rxcui:''} when it ran with no match.
 //               Failures never block a med save.
@@ -231,7 +230,6 @@ export function createMedicationsDomain({
 }) {
   const noopRxnorm = {
     async searchRxNorm() { return null; },
-    async checkInteractions() { return []; },
   };
   const rx = rxnorm || noopRxnorm;
   const eu = ema || { async register() { return { status: 'off' }; } };
@@ -250,26 +248,14 @@ export function createMedicationsDomain({
     }
   }
 
-  // Ported from handleCreate/handleUpdateMedication's interaction check:
-  // only fires once >1 active medication carries an rxcui, first warning +
-  // "(+N more)" suffix, exact same string format.
-  async function computeWarning(rxcui) {
-    if (!rxcui) return '';
-    const active = await list({ archived: false });
-    return warningFor(active.filter((m) => m.rxcui).map((m) => m.rxcui));
-  }
-
-  // rxCheck backs the editor's Rx chip + inline interaction warning: the same
-  // match and warning create/update compute after the write, answered before
-  // Save against the other active meds. Legacy supplied rxcui parameters
-  // are not identity proof: always recheck the current name through the port.
-  async function rxCheck({ name = '', excludeId = 0 } = {}) {
+  // rxCheck backs the editor's Rx chip: the same match create/update store,
+  // answered before Save. A saved rxcui is not identity proof: always recheck
+  // the current name through the port.
+  async function rxCheck({ name = '' } = {}) {
     const term = String(name || '').trim();
     const match = term ? await searchRxNorm(term) : { rxcui: '', normalizedName: '' };
-    if (!match.rxcui) return { rxcui: '', normalized_name: '', warning: '' };
-    const others = (await list({ archived: false })).filter((m) => m.id !== excludeId && m.rxcui);
-    const warning = await warningFor([...others.map((m) => m.rxcui), match.rxcui]);
-    return { rxcui: match.rxcui, normalized_name: match.normalizedName, warning };
+    if (!match.rxcui) return { rxcui: '', normalized_name: '' };
+    return { rxcui: match.rxcui, normalized_name: match.normalizedName };
   }
 
   // emaCheck backs the editor's EU chip (bd med-3u28.2): an exact,
@@ -320,20 +306,6 @@ export function createMedicationsDomain({
     if (!group) return prior;
     const { revision, data_date: dataDate, sha256 } = reg.catalogue.source;
     return { for_name: name, substances: group.substances, revision, data_date: dataDate, sha256 };
-  }
-
-  async function warningFor(rxcuis) {
-    if (rxcuis.length <= 1) return '';
-    let warnings = [];
-    try {
-      warnings = await rx.checkInteractions(rxcuis);
-    } catch {
-      warnings = [];
-    }
-    if (!warnings || warnings.length === 0) return '';
-    let warning = warnings[0];
-    if (warnings.length > 1) warning += ` (+ ${warnings.length - 1} more)`;
-    return warning;
   }
 
   // Ported from handleUpdateMedication's archive branch: delete pending
@@ -391,8 +363,7 @@ export function createMedicationsDomain({
     if (record.inventory_count !== null) await stock.audit(record.recordId, record.inventory_count);
     await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(record.recordId, record, record.created_at, nowMs, 'base'));
 
-    const warning = await computeWarning(rxcui);
-    return { id: record.recordId, status: 'created', warning };
+    return { id: record.recordId, status: 'created' };
   }
 
   // update mirrors handleUpdateMedication's full-replace semantics exactly,
@@ -491,8 +462,7 @@ export function createMedicationsDomain({
       await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined), archived });
     }
 
-    const warning = archived ? '' : await computeWarning(rxcui);
-    return { status: 'updated', warning };
+    return { status: 'updated' };
   }
 
   // remove mirrors handleDeleteMedication: only archived medications can be

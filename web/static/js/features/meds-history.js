@@ -56,7 +56,7 @@ function fillMedEditor(med) {
     document.getElementById('med-dosage').value = m.dosage || '';
     document.getElementById('med-archived').checked = !!m.archived;
     document.getElementById('med-supplement').checked = !!m.supplement;
-    setMedRxMatch('', '');
+    setMedRxMatch('');
     // The saved EU register reference paints from the record before any
     // check (offline-safe); no pick or chip carries over from the last editor.
     _medEuSaved = med && m.ema && m.ema.for_name === m.name ? m.ema : null;
@@ -247,15 +247,11 @@ async function chooseMedTzPolicy() {
     if (picked) setMedTzPolicy(picked);
 }
 
-// Rx chip + inline interaction warning (kit M5). The check runs when the name
-// is committed and when an existing med opens, so the interaction shows
-// before Save; saveMedication's post-save alert is only the fallback for a
-// check that never resolved.
-function setMedRxMatch(normalizedName, warning) {
+// Rx chip (kit M5). The check runs when the name is committed and when an
+// existing med opens.
+function setMedRxMatch(normalizedName) {
     document.getElementById('med-rx-name').textContent = normalizedName ? `Rx · ${normalizedName}` : '';
     document.getElementById('med-rx-display').classList.toggle('hidden', !normalizedName);
-    document.getElementById('med-rx-warning-text').textContent = warning || '';
-    document.getElementById('med-rx-warning').classList.toggle('hidden', !warning);
 }
 
 async function checkMedRx() {
@@ -265,7 +261,7 @@ async function checkMedRx() {
     const name = nameInput.value.trim();
     // Only a fresh lookup verifies this editor's current name. Saved legacy
     // associations, no-match replies and outages never restore an old chip.
-    setMedRxMatch('', '');
+    setMedRxMatch('');
     paintMedEu(null);
     if (!name) return;
     // Closing/reopening, another check or a new name supersedes this answer.
@@ -276,7 +272,6 @@ async function checkMedRx() {
     // 'off' for US, and only then does the rx-check path run.
     if (await checkMedEu(call, name, stale)) return;
     const params = new URLSearchParams({ name });
-    if (editingMedId) params.set('exclude_id', String(editingMedId));
     let res;
     try {
         res = await call(`/api/medications/rx-check?${params}`, 'GET');
@@ -284,7 +279,7 @@ async function checkMedRx() {
         return; // offline or no lookup: no verified chip; Save still works
     }
     if (!res || stale()) return;
-    setMedRxMatch(res.normalized_name || '', res.warning || '');
+    setMedRxMatch(res.normalized_name || '');
 }
 
 // ==================== EU register check (bd med-3u28.2, kit ER1–ER9) ====================
