@@ -14,5 +14,5 @@ invariants:
   - A snoozed reminder that was not logged (or has another medication of its slot still due) still fires at 30 minutes
 covered_by:
   android: manual  # partial: android/app/src/test/java/com/example/medtracker/NotificationsTest.kt#scheduleAddsAQueuedSnoozeOnlyForATagThePageStillHas covers the shell's rule; the offline open and the wait need a device
-  ios: manual
+  ios: manual  # partial: ios/Tests/main.swift (the ReminderTag.replay cases) covers the shell's rule; the offline open and the wait need a device
 source: [med-inf4.24, med-inf4.25]

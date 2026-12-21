@@ -492,6 +492,24 @@ precondition(measureBack["tag"] as? String == "wt:1700000000" && measureBack["sl
              && (measureBack["actions"] as? [String]) == ["snooze", "skip"])
 precondition(ReminderTag.categoryOf(ReminderTag.buttons(ReminderTag.row(measureBack))) == "wg-measure", "the +30 min reminder has the buttons again")
 precondition(same(ReminderTag.edit(snoozedMeasure, measureSnooze), snoozedMeasure))
+// schedule() replays un-acked presses (bd med-inf4.25): with openTags, a snooze adds its row only while its tag is open.
+let heldDose = pressed("snooze", 1000), wt = "wt:1700000000"
+let loggedDose = ReminderTag.replay([med(1500, tag: "s:200")], [heldDose], openTags: ["s:200"])
+precondition(times(loggedDose).isEmpty && times(loggedDose, "s:200") == [1500], "a logged dose stays gone: \(loggedDose)")
+precondition(ReminderTag.replay([], [measureSnooze], openTags: []).isEmpty, "a logged weight stays gone")
+for (what, items, press, openTags, tag, want) in [
+    ("open dose, no row", [], heldDose, ["s:100"], "s:100", [2800]),
+    ("open weight, no row", [], measureSnooze, [wt], wt, [2800]),
+    ("only a row, not in openTags", [med(2000), med(4000)], heldDose, [], "s:100", [4000, 2800]),
+    ("no openTags: as before", [], heldDose, nil, "s:100", [2800]),
+] as [(String, [[String: Any]], [String: Any], Set<String>?, String, [Double])] {
+    let out = ReminderTag.replay(items, [press], openTags: openTags)
+    precondition(times(out, tag) == want, "\(what): \(out)")
+    precondition(same(ReminderTag.replay(out, [press], openTags: openTags), out), "\(what): replaying changes nothing")
+}
+// "Open" is read before the presses edit the list: a take of one med dropped the only row, the snooze still counts it.
+precondition(times(ReminderTag.replay([med(2000, meds: ["a"])], [pressed("take", 900, meds: ["a"]), heldDose], openTags: [])) == [2800])
+print("ReminderTag replay: ok")
 // A dose snooze copy still carries its medIds; a dose press carries its tag.
 precondition(((snoozeEntry?["row"] as? [String: Any])?["medIds"] as? [String]) == ["a"] && snoozeEntry?["tag"] as? String == "s:100")
 // notifications.actions answers the tag, and medIds [] for a measure press.
