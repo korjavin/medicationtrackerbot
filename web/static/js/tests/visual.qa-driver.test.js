@@ -648,7 +648,7 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
         const { data } = JSON.parse(await window.CloudVault.exportAll());
         const demo = QA_FILES['/qa/demo-vault.json'].data;
-        expect(data.medications.items.map((m) => m.name).sort()).toEqual(['Amlodipine', 'Metformin', 'Vitamin D']);
+        expect(data.medications.items.map((m) => m.name).sort()).toEqual(['Amlodipine', 'Metformin', 'Zinc']);
         expect(data.bp.readings).toHaveLength(30);
         expect(data.weight.logs).toHaveLength(30);
         expect(data.food.logs).toHaveLength(demo.food.logs.length);
@@ -664,7 +664,7 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         // The 10:00 pair is what Today and the reminder scene show.
         const next = await window.apiCall(`/api/doses?from=${new Date().toISOString()}&to=${new Date(Date.now() + 3600000).toISOString()}`);
         const name = (id) => data.medications.items.find((m) => String(m.id) === String(id)).name;
-        expect(next.map((d) => [name(d.medId), d.state]).sort()).toEqual([['Amlodipine', 'upcoming'], ['Vitamin D', 'upcoming']]);
+        expect(next.map((d) => [name(d.medId), d.state]).sort()).toEqual([['Amlodipine', 'upcoming'], ['Zinc', 'upcoming']]);
     });
 
     it('refuses a store scene over the golden seed', async () => {
