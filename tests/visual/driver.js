@@ -86,8 +86,14 @@
         // cloud pass opts in for its fresh test account.
         if (!document.documentElement.classList.contains('wg-local-vault') && !window.__wgQACloud) throw new Error('not local mode');
         if (!def.allowEmpty && !(await window.CloudVault.hasUserContent())) {
-            await seed();
+            await seed(def.demo);
             return; // the import reloads the page; the next load runs the scene
+        }
+        // The store is seeded once per run, so a store screen after a golden
+        // scene would shoot the wrong data.
+        if (def.demo && !def.allowEmpty) {
+            const meds = JSON.parse(await window.CloudVault.exportAll()).data.medications.items;
+            if (!meds.some((m) => m.name === 'Metformin')) throw new Error('demo scene over another seed: run the store-* scenes on their own');
         }
         // A view's own load can still undo a step after the ready check passed
         // (run 39214150540: workouts-stats shot Plans with ok:true), so check
@@ -137,8 +143,8 @@
     // Seeds once, through Settings → Backup & import's own path. The store is
     // empty here, so the import's replace confirm never shows (importexport.js
     // skips it when hasUserContent() === false).
-    async function seed() {
-        const vault = seedVault(await getJSON('/qa/vault-v1.json'));
+    async function seed(demo) {
+        const vault = demo ? demoVault(await getJSON('/qa/demo-vault.json')) : seedVault(await getJSON('/qa/vault-v1.json'));
         // The fixture is Europe/Berlin; a different device zone would raise the
         // timezone confirm over every screenshot (bootstrap.js maybeUpdateTimezone).
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -163,6 +169,20 @@
         input.dispatchEvent(new window.Event('change'));
         await window.SettingsImportExport.import();
         if (!(await window.CloudVault.hasUserContent())) throw new Error('seed import failed');
+    }
+
+    // The invented demo set (tests/visual/demo-vault.json, bd med-w6gx.42) as
+    // of today: every "…Z" time is read as local wall time, so the 08:00 dose
+    // is 08:00 in any device zone. withTimelineNow puts the plan's days on the
+    // weekdays its sessions land on after the shift (3, 5, 7… days back).
+    function demoVault(file) {
+        const local = (v) => {
+            if (typeof v === 'string') return /^\d{4}-\d\d-\d\dT[\d:]+Z$/.test(v) ? new Date(v.slice(0, -1)).toISOString() : v;
+            if (Array.isArray(v)) return v.map(local);
+            if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, local(x)]));
+            return v;
+        };
+        return withTimelineNow(local(shiftDates(file, new Date())));
     }
 
     function seedVault(fixture) {
@@ -731,6 +751,24 @@
                 window.handleDeepLinks();
                 await until(() => firstVisible('.wg-toast, .wg-timeline__stale, #med-confirm-modal'), STEP_MS, 'reminder landing');
             }
+        } else if (step.doseReminder) {
+            // The app's own next dose reminder (its text, slot and Take /
+            // Snooze buttons), fired 15 s from now on the real clock for the
+            // native openNotification step. The app's schedules are
+            // replace-all, so each one becomes that single row until it fires.
+            const ln = window.LocalNotifications;
+            if (!ln || !ln.isSupported()) throw new Error('doseReminder: no shell that schedules');
+            const realNow = () => Math.floor((window.performance.timeOrigin + window.performance.now()) / 1000);
+            const send = ln.schedule;
+            let fireAtUnix = 0;
+            ln.schedule = async (items, openTags) => {
+                const dose = items.find((i) => (i.actions || []).includes('take'));
+                if (!dose || await ln.permission() !== 'granted') return 0;
+                if (!fireAtUnix) fireAtUnix = realNow() + 15;
+                return realNow() < fireAtUnix ? send([{ ...dose, fireAtUnix }], openTags) : 0;
+            };
+            // Not awaited: the native allowNotifications step answers iOS's alert.
+            ln.requestPermission().then(() => document.dispatchEvent(new window.CustomEvent('wg:local-reminders-reschedule')));
         } else if (step.notificationTake) {
             // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest
             // slot's notification, replayed by the app's real drain over a stub

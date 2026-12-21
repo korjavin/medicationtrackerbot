@@ -68,6 +68,27 @@ gh run download <run> -n ios-visual-web-compare -D /tmp/claude-vw/<run>-webcmp
 
 For a targeted four-profile web rerun, build the QA bundle and set `WG_QA_SCENES` to comma-separated exact names when running `tests/visual/playwright/run.mjs`, for example `meds-take-reminder-hint,trial-consent,settings-ai-key-keyboard`. Unknown/ineligible or empty names (including an explicitly empty variable) fail before execution; leaving it unset preserves the ordinary full run. `--list-scenes` validates and lists the selection without Playwright or starting a browser/server. Web keyboard steps still do not show a software keyboard, so native keyboard screenshots remain required.
 
+## Store screenshots
+
+The eight App Store pictures come from this tooling and one invented data set, `tests/visual/demo-vault.json` (a vault export v1; the driver moves its last day to today and reads its times as local). They are the `"demo": true` scenes of `scenes.json`, in store order. No default run takes them; name them, and only them:
+
+```bash
+gh workflow run ios.yml --ref <branch> -f visual=true -f visual_scenes=store-1-today,store-2-meds,store-3-reminder,store-4-bp,store-5-weight,store-6-workout,store-7-food,store-8-first-screen
+```
+
+Take `iPhone 17 Pro Max/*.png` (1320×2868) from the `ios-visual` artifact. The captions are store copy, not in the image:
+
+1. See what's due today
+2. Every dose, logged
+3. Take or snooze from the reminder
+4. Your readings on one chart
+5. Follow the trend
+6. Plans, sets and records
+7. Calories and macros
+8. No account needed
+
+The set, like the driver, is bundled only by `QA=1 ios/bundle-web.sh`; the app has no demo import.
+
 ## Add a scene
 
 1. Add an entry to `tests/visual/scenes.json`: `name`, `steps` (`tab` / `click` / `tag` / `settingsPage` / `consent` — opens `TrialConsent.request(<scope>)`, a sheet with no tap path on CI), `ready` (selectors that must be visible), optional `native` (XCUITest `tap`, `type`, `clear`, `tapButton`, `waitFor`, `keyboard`, `allowNotifications`, `notification` — tap a real local notification's banner, as `reminder-stale-*` do; their Allow leaves notifications granted on that Simulator, so a local re-run on it shows `settings-notifications` granted) and `mask` (fraction rects blanked in diffs for volatile pixels). Names starting `native-` are SwiftUI-only.

@@ -1978,7 +1978,7 @@ advice. Talk to your doctor before changing a treatment.
 |---|---|---|
 | App icon | 512 × 512 PNG, max 1 MB | [`web/static/icons/icon-512.png`](../web/static/icons/icon-512.png); the launcher's adaptive icon is already in the APK (`mipmap-anydpi-v26/ic_launcher.xml`) |
 | Feature graphic | 1024 × 500 JPEG or 24-bit PNG, no alpha | to make: the app mark on `--wg-bg-screen`, no text needed |
-| Phone screenshots | 2–8, PNG or JPEG, each side 320–3840 px, the long side at most twice the short; 4 or more portrait 9:16 at 1080 px or more for promotion | from Developer's phone on a Play internal-testing install: Today, Meds with a reminder, Vitals (BP chart), Health Connect in Settings, a workout, Food |
+| Phone screenshots | 2–8, PNG or JPEG, each side 320–3840 px, the long side at most twice the short; 4 or more portrait 9:16 at 1080 px or more for promotion | from Developer's phone on a Play internal-testing install: Today, Meds with a reminder, Vitals (BP chart), Health Connect in Settings, a workout, Food. For pictures from our tooling reuse the invented data set `tests/visual/demo-vault.json` and the `store-*` scenes ([order and captions](ios-visual-testing.md#store-screenshots)) |
 
 ### Data safety form
 
