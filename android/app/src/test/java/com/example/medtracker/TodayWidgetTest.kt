@@ -93,6 +93,18 @@ class TodayWidgetTest {
     }
 
     @Test
+    fun onlyKnownFieldsAndKindsReachTheFile() {
+        val l = list().put("extra", "reading 120")
+        val day = l.getJSONArray("days").getJSONObject(0)
+        day.getJSONArray("items").put(JSONObject().put("kind", "bp").put("atUnix", now).put("value", "reading 121")).getJSONObject(0)
+            .put("note", "reading 122").getJSONArray("doses").getJSONObject(0).put("stock", "reading 123")
+        assertEquals(true, TodayWidget.set(c, "a.test", l))
+        assertEquals(listOf("Candecor"), shown())
+        assertTrue(file.readText().contains("Candecor"))
+        assertFalse(file.readText().contains("reading") || file.readText().contains("bp"))
+    }
+
+    @Test
     fun withoutAWidgetNothingIsStored() {
         Widgets.ids = intArrayOf()
         assertEquals(false, TodayWidget.set(c, "a.test", list()))

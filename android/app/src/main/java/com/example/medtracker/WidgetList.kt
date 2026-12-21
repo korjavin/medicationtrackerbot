@@ -28,17 +28,28 @@ object WidgetList {
     data class Day(val date: LocalDate, val items: List<Item>)
     data class Plan(
         val generatedAt: Long, val timeZone: String,
-        val showBefore: Long, val missedAfter: Long, val logAfter: Long, val days: List<Day>,
-    )
+        val showBefore: Long, val missedAfter: Long, val logAfter: Long, val keepAfter: Long, val days: List<Day>,
+    ) {
+        /** What is stored: the fields and kinds this shell knows, never the page's JSON as it came. [parse] reads it back. */
+        fun json(): JSONObject = JSONObject().put("v", 1).put("generatedAtUnix", generatedAt).put("timeZone", timeZone)
+            .put("rules", JSONObject().put("showBeforeSec", showBefore).put("missedAfterSec", missedAfter)
+                .put("logAfterSec", logAfter).put("keepAfterSec", keepAfter))
+            .put("days", JSONArray(days.map { d ->
+                JSONObject().put("date", d.date.toString()).put("items", JSONArray(d.items.map { i ->
+                    JSONObject().put("kind", "dose").put("slotUnix", i.slotUnix).put("url", i.url).put("doses", JSONArray(i.doses.map {
+                        JSONObject().put("medId", it.medId).put("name", it.name).put("state", it.state)
+                    }))
+                }))
+            }))
+    }
 
     /** The whole list, or null on any breach of the grammar. Never log why with a value from it. */
     fun parse(o: JSONObject?): Plan? = runCatching {
         require(o!!.opt("v") == 1)
         val rules = o.getJSONObject("rules")
-        unix(rules, "keepAfterSec") // workouts and measurements, a later kind; still part of the grammar
         Plan(
             unix(o, "generatedAtUnix"), text(o, "timeZone", 64),
-            unix(rules, "showBeforeSec"), unix(rules, "missedAfterSec"), unix(rules, "logAfterSec"),
+            unix(rules, "showBeforeSec"), unix(rules, "missedAfterSec"), unix(rules, "logAfterSec"), unix(rules, "keepAfterSec"),
             objects(o.getJSONArray("days"), MAX_DAYS).map { d ->
                 // A kind this shell does not know is skipped, not a breach.
                 Day(LocalDate.parse(text(d, "date", 10)), objects(d.getJSONArray("items"), MAX_ITEMS)

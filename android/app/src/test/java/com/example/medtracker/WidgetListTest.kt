@@ -192,6 +192,16 @@ class WidgetListTest {
         assertEquals("a url outside the allowlist falls back, like a reminder row's", ReminderPath.FALLBACK, only.url)
         assertEquals("m-A", only.doses.single().medId)
         assertEquals(7200L, plan.showBefore)
+        assertEquals("the stored form reads back the same", plan, WidgetList.parse(JSONObject(plan.json().toString())))
+    }
+
+    @Test
+    fun aDoseSoonAfterMidnightShowsBeforeMidnight() {
+        // The two-hour window is the item's own, whatever its day (bead: from showBeforeSec before its time).
+        val f = frame(list(t(mon, "22:00"), day(mon), day(tue, item(tue, "00:30", dose("Candecor")))), t(mon, "23:00"))
+        assertEquals(listOf("Candecor | Next 00:30"), f.lines())
+        assertEquals("No doses today", f.title)
+        assertEquals(t(tue, "00:00"), f.next)
     }
 
     @Test

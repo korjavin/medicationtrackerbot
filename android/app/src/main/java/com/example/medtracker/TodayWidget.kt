@@ -76,7 +76,7 @@ class TodayWidget : AppWidgetProvider() {
             // A stored time far ahead of the clock was made before the clock was corrected: void, or it would
             // refuse every list until real time catches up (contract note on med-3p2h.2).
             if (stored != null && plan.generatedAt < stored && stored <= now() + CLOCK_AHEAD) return null.also { Log.w("TodayWidget", "older list refused") }
-            val ok = store(c).edit().putString(LIST, args.toString()).putString(HOST, host).putLong(ARRIVED, now()).commit()
+            val ok = store(c).edit().putString(LIST, plan.json().toString()).putString(HOST, host).putLong(ARRIVED, now()).commit()
             refresh(c)
             return ok
         }
