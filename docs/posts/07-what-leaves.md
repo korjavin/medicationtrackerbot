@@ -18,9 +18,9 @@ vault...") per the 2026-08-06 editor pass, which named post 1's pull-quote line
 
 A record someone else can read gets softened, the same way people soften a number for a doctor. So I keep mine where nobody else can read it. Almost. Here is what still can.
 
-An app that never talks to the outside world cannot tell me whether two medications clash, or what is in a barcode. A few things deliberately step outside the vault, and I keep a public list of every one. This is the short version.
+An app that never talks to the outside world cannot tell me which medicine a name stands for, or what is in a barcode. A few things deliberately step outside the vault, and I keep a public list of every one. This is the short version.
 
-When I ask the AI to read a meal photo, the photo and my description go to an AI provider. With my own key they travel straight from my browser to my provider. On the shared trial key they pass through my server first, and only after I agreed to exactly that, a consent I can revoke. Food and barcode searches go through my server to a food database, and there is no switch for that; adding your own database takes my server out of the path. Drug name and interaction checks go to RxNav, run by the US National Institutes of Health; it has no toggle and cannot be pointed anywhere else. Link a Telegram bot and the chat crosses my server in plain text both ways, because a chat bot cannot be sealed end to end. Turn on push reminders and the server learns when one fires, and nothing about what it says.
+When I ask the AI to read a meal photo, the photo and my description go to an AI provider. With my own key they travel straight from my browser to my provider. On the shared trial key they pass through my server first, and only after I agreed to exactly that, a consent I can revoke. Food and barcode searches go through my server to a food database, and there is no switch for that; adding your own database takes my server out of the path. Drug name checks go to RxNav, run by the US National Institutes of Health; it has no toggle and cannot be pointed anywhere else. Link a Telegram bot and the chat crosses my server in plain text both ways, because a chat bot cannot be sealed end to end. Turn on push reminders and the server learns when one fires, and nothing about what it says.
 
 The whole list lives in the app, on a Settings screen called "What can the operator see?" Nobody maintains that list by hand: it is generated from the code itself.
 
@@ -70,7 +70,7 @@ and the generated table in `docs/cloud-mode.md`:
 - Operator-default food DB (`food-operator`): search terms and barcodes through the
   operator's proxy, activation `no-toggle`; setting your own endpoint removes the
   operator from the path (`food-byo`).
-- RxNav (`rxnav`): drug-name and interaction queries through a blind same-origin
+- RxNav (`rxnav`): drug-name queries through a blind same-origin
   proxy to RxNav (NIH), activation `no-toggle`, and `byo: "None — there is no BYO
   alternative for drug lookups"`.
 - Telegram relay (`telegram-relay`): opt-in (you link your own bot), text crosses

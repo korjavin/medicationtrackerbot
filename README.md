@@ -21,7 +21,7 @@ The server running it can't read the vault. The optional integrations you switch
 
 **Today** — one screen for the day: calories and macros against your targets, last night's sleep, steps, and anything that needs you, like a time-zone change that shifts your doses in 1-hour steps over a few days. Each card links into its section.
 
-**Medications** — scheduled, weekly, and as-needed doses · take several at once or log a missed one late · intake history · stock tracking with low/out badges, days-left estimates, and quick refills · drug-interaction checks · CSV export.
+**Medications** — scheduled, weekly, and as-needed doses · take several at once or log a missed one late · intake history · stock tracking with low/out badges, days-left estimates, and quick refills · CSV export.
 
 ![Medications: schedule, take-meds sheet, and stock with refill](docs/assets/screenshots/meds.png)
 

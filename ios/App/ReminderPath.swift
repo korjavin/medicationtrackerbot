@@ -190,6 +190,21 @@ enum ReminderTag {
         return out
     }
 
+    /// An incoming schedule with every un-acked press applied, oldest first.
+    /// With `openTags`, a snooze adds its row back only while its tag is still
+    /// open: in openTags or on one of the page's own rows, taken before any
+    /// press edits them. Else the dose / reading was logged after the press
+    /// (offline, so the page has not acked it) and must not ring again (bd
+    /// med-inf4.25). nil (an old page): always added.
+    static func replay(_ items: [[String: Any]], _ queue: [[String: Any]], openTags: Set<String>?) -> [[String: Any]] {
+        let live = openTags?.union(items.compactMap { $0["tag"] as? String })
+        return queue.reduce(items) { rows, press in
+            var press = press
+            if let live, let tag = press["tag"] as? String, !live.contains(tag) { press["row"] = nil }
+            return edit(rows, press)
+        }
+    }
+
     /// Appends a press; a newer one replaces the same tag's un-acked press of
     /// the same action; at most `queueCap`.
     static func enqueue(_ queue: [[String: Any]], _ press: [String: Any]) -> [[String: Any]] {

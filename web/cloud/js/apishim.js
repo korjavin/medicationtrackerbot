@@ -301,8 +301,6 @@ export function createApiRouter(ctx, {
   const rxnorm = rxnormPort && {
     searchRxNorm: async (name) => ((await medRegister()) !== 'us'
       ? null : rxnormPort.searchRxNorm(name)), // null: no lookup performed
-    checkInteractions: async (rxcuis) => ((await medRegister()) !== 'us'
-      ? [] : rxnormPort.checkInteractions(rxcuis)),
   };
   const emaPort = createEmaPort({ register: medRegister, loader: emaLoader });
   // Slice 1's device-local key (bd med-3u28.2), read only while the record
@@ -1066,13 +1064,9 @@ export function createApiRouter(ctx, {
       }
     }
     if (path === '/api/medications/next-intake' && method === 'GET') return intake.nextIntake();
-    // The med editor's Rx chip + inline interaction warning, before Save.
+    // The med editor's Rx chip, before Save.
     if (path === '/api/medications/rx-check' && method === 'GET') {
-      return medications.rxCheck({
-        name: params.get('name') || '',
-        rxcui: params.get('rxcui') || '',
-        excludeId: intParam(params, 'exclude_id', 0),
-      });
+      return medications.rxCheck({ name: params.get('name') || '' });
     }
     // The editor's EU chip (bd med-3u28.2): on-device register, nothing sent.
     if (path === '/api/medications/ema-check' && method === 'GET') {

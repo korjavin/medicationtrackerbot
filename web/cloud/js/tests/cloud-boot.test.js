@@ -2394,7 +2394,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
       const byType = {};
       for (const r of rows) (byType[r.recordType] = byType[r.recordType] || []).push(r);
       const rxnav = vi.fn(async () => ({ rxcui: '', normalizedName: '' }));
-      const router = createApiRouter({}, { ...OPTS, records: createInMemoryRecordsPort(byType), rxnorm: { searchRxNorm: rxnav, checkInteractions: rxnav } });
+      const router = createApiRouter({}, { ...OPTS, records: createInMemoryRecordsPort(byType), rxnorm: { searchRxNorm: rxnav } });
       return { router, rxnav };
     }
 

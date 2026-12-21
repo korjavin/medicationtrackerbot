@@ -34,7 +34,6 @@ The code is the source of truth. File paths are relative to `web/`, and line num
     - the weight-goal input
     - renaming a gym
     - "When did you eat this?"
-    - drug-interaction warnings
 - **Sync state on rows** [NEW]: rows show Pending/Failed tags (`wg-tag--pending` / `--rejected`).
   - Food, Notes and Workouts build these tags themselves.
   - BP, Weight and Meds do not show them at all.
@@ -179,7 +178,6 @@ The code is the source of truth. File paths are relative to `web/`, and line num
   - Three modes: confirm, edit intake ("Update") and log past ("Log Intake").
   - Optional "Time taken" field.
   - Checklist, "Snooze 10m", "Skip" and "Confirm selected".
-- **Drug interactions** [NEW, no UI]: RxNorm results show only *after saving*, as `safeAlert("⚠️ …")`.
 - **Duplicate medication**: shown as an alert.
 - **Archive / delete**: an archived medication with no history can be deleted.
 - **Toasts**: "✅ Confirmed: …", "Skipped!", "Updated!", "Intake logged!"
@@ -577,7 +575,6 @@ Ordered roughly by how much a designer should care.
 - **Timezone card icon:** 🌍 (`static/js/features/tz-plan-banner.js:184`).
 - **Food:** 🍽 / 🍱 meal prefixes and ✎ ✕ ▲ glyph buttons (`static/js/features/food/log.js:823`, `food/products.js`).
 - **Toasts:** "❌" (`workout/sessions.js:1591,1751,1778`) and "✅ Confirmed" (`meds-history.js`). Feedback chips use ✓.
-- **Alerts:** drug-interaction alerts start with "⚠️".
 
 ### E. Missing or inconsistent states
 - **No empty state:**
@@ -594,7 +591,7 @@ Ordered roughly by how much a designer should care.
   - Offline cold start uses the same string everywhere ("No cached data — will load when online"), rendered with three different classes.
   - Errors appear as `<p class="error">` text.
   - `empty-state.js` is used only by BP, Weight and Meds.
-- **Text prompts used instead of modals:** the weight goal, gym rename, "When did you eat this?", validation errors, and drug interactions all use generic `safe*` dialogs.
+- **Text prompts used instead of modals:** the weight goal, gym rename, "When did you eat this?" and validation errors all use generic `safe*` dialogs.
 - **Range pills are placed inconsistently:** Vitals puts them below the tiles they control; BP, Weight and Workouts put them above.
 - **First-run wizard** has no progress indicator.
 
