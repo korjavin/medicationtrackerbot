@@ -513,7 +513,9 @@ only so far: a tap opens the app on Today.
 - **`widget.set {v: 1, generatedAtUnix, timeZone, rules, days}`** → `{stored}`. `stored: false`: no
   widget on the home screen, or this vault has sent no `notifications.schedule` since the last
   clear; nothing is kept. Any breach of the grammar, or a list older than the stored one, answers
-  `refused` and the stored list stays. Unknown item kinds are skipped.
+  `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
+  (the clock was corrected since) refuses nothing: the next list is taken. Unknown item kinds are
+  skipped.
 - **Store:** `shared_prefs/widget.xml` holds medicine names in plaintext, so it is in
   credential-encrypted storage (nothing opens it before the first unlock), outside the backup
   rules, and exists only while a widget does. Removing the last widget deletes it, also at the next

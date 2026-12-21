@@ -126,10 +126,19 @@ class TodayWidgetTest {
         assertEquals("the same second is not older", true, TodayWidget.set(c, "a.test", list(made = now - 10, name = "Same")))
         assertEquals(true, TodayWidget.set(c, "a.test", list(name = "New")))
         assertEquals(listOf("New"), shown())
-        // The clock was set back after the stored list was made: a delayed older list still loses.
-        assertEquals(true, TodayWidget.set(c, "a.test", list(made = now + 3600, name = "Ahead")))
+    }
+
+    @Test
+    fun aStoredListFarAheadOfTheClockNoLongerRefusesOlderOnes() {
+        // The clock went back a little: a delayed older list still loses.
+        TodayWidget.set(c, "a.test", list(made = now + 240, name = "Ahead 4 min"))
         assertNull(TodayWidget.set(c, "a.test", list(name = "Older")))
-        assertEquals(listOf("Ahead"), shown())
+        assertEquals(listOf("Ahead 4 min"), shown())
+        // It ran ahead and was corrected: the stored list shows until the next one, which is taken.
+        TodayWidget.set(c, "a.test", list(made = now + 360, name = "Ahead 6 min"))
+        assertEquals(listOf("Ahead 6 min"), shown())
+        assertEquals(true, TodayWidget.set(c, "a.test", list(name = "After the correction")))
+        assertEquals(listOf("After the correction"), shown())
     }
 
     @Test

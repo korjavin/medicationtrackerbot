@@ -46,6 +46,8 @@ class TodayWidget : AppWidgetProvider() {
         private const val HOST = "host"
         /** When the list reached the phone, unix seconds. */
         private const val ARRIVED = "arrivedAt"
+        /** Seconds a stored list may be ahead of the clock and still refuse an older one. */
+        private const val CLOCK_AHEAD = 300L
         private const val MAX_ROWS = 8
         /** dp: narrower than this is the small widget (2 cells). */
         private const val MEDIUM_WIDTH = 250f
@@ -71,8 +73,9 @@ class TodayWidget : AppWidgetProvider() {
             }
             val plan = WidgetList.parse(args) ?: return null.also { Log.w("TodayWidget", "list refused") }
             val stored = plan(c)?.takeIf { store(c).getString(HOST, null) == host }?.generatedAt
-            // Also when the stored one is ahead of the clock (it was set back): the order of the lists decides, never the clock.
-            if (stored != null && plan.generatedAt < stored) return null.also { Log.w("TodayWidget", "older list refused") }
+            // A stored time far ahead of the clock was made before the clock was corrected: void, or it would
+            // refuse every list until real time catches up (contract note on med-3p2h.2).
+            if (stored != null && plan.generatedAt < stored && stored <= now() + CLOCK_AHEAD) return null.also { Log.w("TodayWidget", "older list refused") }
             val ok = store(c).edit().putString(LIST, args.toString()).putString(HOST, host).putLong(ARRIVED, now()).commit()
             refresh(c)
             return ok
