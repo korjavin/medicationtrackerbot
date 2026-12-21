@@ -58,6 +58,8 @@ class WidgetListTest {
         assertEquals(listOf("Metformin | Missed 18:00", "Candecor | Due 20:00"), f.lines())
         assertEquals(listOf(true, false), f.rows.map { it.missed })
         assertEquals("1 of 3 doses", f.title)
+        assertEquals("Candecor turns Missed", t(mon, "20:05"), f.next)
+        assertEquals("only midnight is left", t(tue, "00:00"), frame(l, t(mon, "20:05")).next)
         assertEquals("Missed starts at slot + 5 min", "Due", frame(l, t(mon, "18:05") - 1).rows[0].label)
         assertEquals("Missed", frame(l, t(mon, "18:05")).rows[0].label)
         assertEquals("a missed dose stays all day", "Metformin", frame(l, t(mon, "23:59")).rows[0].names)
@@ -73,6 +75,7 @@ class WidgetListTest {
         assertEquals(3, f.rows[0].meds)
         // +N on small, "N more" on medium: rows, one per time slot, due or upcoming.
         assertEquals(3, f.rows.size)
+        assertEquals(t(mon, "20:05"), f.next)
         assertEquals("1 of 6 doses", f.title)
     }
 
