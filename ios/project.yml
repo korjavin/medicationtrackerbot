@@ -128,7 +128,8 @@ targets:
         NSCameraUsageDescription: Scan food barcodes, take meal photos and scan your account QR code.
         # Voice calls and voice notes in feedback (getUserMedia audio).
         NSMicrophoneUsageDescription: Talk to the voice assistant and record voice notes in feedback.
-        NSHealthShareUsageDescription: Import your blood pressure, weight, sleep, workouts, steps, heart rate and blood oxygen from Apple Health into your encrypted vault.
+        # Same claims as Android's Health Connect text (bd med-nt9p.74): true with and without an account.
+        NSHealthShareUsageDescription: 'When you switch on the Apple Health import in Settings, Med Tracker reads your blood pressure, weight, sleep, workouts, steps, heart rate and blood oxygen, only while the app is open. These records are kept in the app on this iPhone. If you use an account, they are encrypted on the iPhone before they sync. Features you turn on yourself, such as AI, voice calls or Telegram, can send some of them to those services.'
         # The opt-in write-back (bd med-8f4s, copy med-8f4s.4); App Store upload
         # validation also demands this string of any HealthKit app.
         NSHealthUpdateUsageDescription: 'Only if you switch on "Also write my entries": copy the blood pressure entries (with the pulse you noted), weight entries and the workouts you complete (start, end and type only) that you add or change on this iPhone to Apple Health, where apps you allow can read them. Turning it off stops updates and keeps the copies there.'

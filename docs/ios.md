@@ -599,7 +599,8 @@ Information and we will send a new one the same day.
 
 Native features:
 - Apple Health: Settings > Apple Health. Blood pressure, weight,
-  sleep and workouts are imported into the encrypted vault. The import only
+  sleep and workouts are imported into the app on this iPhone; with an
+  account they are encrypted on the iPhone before they sync. The import only
   finds data that is already in this device's Health app, so add a blood
   pressure or weight sample in Health first if it is empty. The app writes to
   Health only if you switch on "Also write my entries" (blood pressure and
@@ -670,7 +671,8 @@ by a killed app is swept at the next launch). A page script sends `window.print(
 
 ## Apple Health import (bd med-w6gx.6)
 
-Import: Health → the page → the encrypted vault, like a hand-entered reading.
+Import: Health → the page → the app's records, like a hand-entered reading
+(with an account, the encrypted vault; without one, readable on the phone).
 The opt-in write-back (epic med-8f4s, switch "Also write my entries", off by
 default) copies BP entries (with the pulse noted, as a heart-rate sample),
 weight entries and completed workout sessions added or changed on this iPhone

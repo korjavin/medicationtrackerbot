@@ -224,7 +224,7 @@ jobs:
         run: |
           plutil -p Settings.bundle/Root.plist | tee "$RUNNER_TEMP/settings.txt"
           if [ -e LocalSpike ] || grep -qi 'diagnostic\|test build' "$RUNNER_TEMP/settings.txt"; then echo "::error::the bundle carries the local-mode diagnostic"; exit 1; fi
-          echo "version $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :NSHealthShareUsageDescription' Info.plist
           if /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' Info.plist; then echo "::error::Info.plist declares a background mode"; exit 1; fi
 
       # The local app's entry points are in the built bundle, and its
