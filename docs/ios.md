@@ -446,25 +446,29 @@ several opt-in features send a request's plaintext through the operator's
 server or to its AI/voice providers, so the types they carry are declared.
 
 - **Tracking:** No. **Data used to track you:** none.
-- **Data linked to you**, every one for **App Functionality** only (no
-  analytics, no advertising, no product personalisation):
+- Every type is for **App Functionality** only (no analytics, no advertising,
+  no product personalisation). "Linked" = linked to the user:
 
-  | ASC type | From (manifest ids) |
-  |----------|---------------------|
-  | Health & Fitness → Health | `vault` (incl. Apple Health imports), `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `mcp-hosted`, `telegram-relay`, `rxnav`, `local-voice` |
-  | Health & Fitness → Fitness | `vault`, `nxk-import`, the same AI/voice/MCP rows |
-  | Identifiers → User ID | `account-existence` (account subdomain), `telegram-relay` (chat id) |
-  | Contact Info → Email Address | `invite-request` (the in-app Request an invite form; the optional note is free text, covered by Other User Content) |
-  | User Content → Photos or Videos | `trial-ai` (meal photos) |
-  | User Content → Audio Data | `trial-voice`, `local-voice`, `feedback` (voice notes) |
-  | User Content → Customer Support | `feedback`, `feedback-telegram` |
-  | User Content → Other User Content | `trial-ai` (meal text), `trial-chat`, `food-operator` (search terms), `invite-request` (the optional note) |
+  | ASC type | Linked | From (manifest ids) |
+  |----------|--------|---------------------|
+  | Health & Fitness → Health | Yes | `vault` (incl. Apple Health imports), `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted`, `telegram-relay` |
+  | Health & Fitness → Fitness | Yes | `vault`, `trial-ai`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted` |
+  | Contact Info → Email Address | Yes | `invite-request` (the in-app Request an invite form) |
+  | Identifiers → User ID | Yes | `account-existence` (account subdomain), `telegram-relay` (chat id) |
+  | Identifiers → Device ID | **No** | `local-trial`, `local-food`, `local-voice`, `local-feedback` (anonymous install key, no account). `native-push` joins when iOS push is connected (bd med-erq1.7) and makes it linked |
+  | User Content → Photos or Videos | Yes | `trial-ai`, `trial-voice`, `local-trial`, `local-voice`; screenshots in `feedback`, `local-feedback` |
+  | User Content → Audio Data | Yes | `trial-voice`, `local-voice`; voice notes in `feedback`, `local-feedback` |
+  | Search History → Search History | Yes | `food-operator`, `local-food`, `rxnav` (food and drug names) |
+  | User Content → Customer Support | Yes | `feedback`, `local-feedback` |
+  | User Content → Other User Content | Yes | `trial-ai`, `trial-chat`, `local-trial` (meal text), `invite-request` (the optional note), `workout-share-link` |
+  | Diagnostics → Other Diagnostic Data | Yes | `feedback` (app log), `feedback-error-lines`; only when the user attaches them |
 
 - **Not declared:** contact info other than the invite-request email (no name or phone
-  is ever asked), location, contacts, browsing history, purchases, diagnostics. Sync IPs and
+  is ever asked), location, contacts, browsing history, purchases. Sync IPs and
   timings (`sync-metadata`) are server operations metadata, not used for any
-  of Apple's purposes. `health-write-back` hands BP and weight to HealthKit on
-  the phone, not to us: nothing is collected.
+  of Apple's purposes. `local-records`, `local-mirror`, `local-notifications`
+  and `health-write-back` stay on the phone; `byo-*` and `food-byo` go to the
+  user's own provider: nothing is collected.
 
 A new manifest entry that carries a new kind of data means a new row here and
 in `PrivacyInfo.xcprivacy`.
@@ -1334,8 +1338,11 @@ Android's FCM (med-erq1.5, [android.md](android.md#native-push-fcm-bd-med-erq15)
   carries Push (owner bead med-erq1.7: Push capability on the App ID, then a
   regenerated `IOS_APPSTORE_PROFILE_BASE64`); without it the archive still
   signs, registration fails (Diag `shell push register failed`) and
-  `push.token` answers null. `UIBackgroundModes: remote-notification` is
-  always on.
+  `push.token` answers null. `UIBackgroundModes: remote-notification` is left
+  out until then (bd med-w6gx.40): med-erq1.7 puts it back in
+  `ios/project.yml`, drops its check in `ios.yml`, and makes Device ID linked
+  in the privacy label. Without it a background push still shows its alert,
+  but a live page gets no background wake.
 - **`push.token {}`** (account mode only; local mode answers `unsupported`)
   → `{platform: "ios", token}` (hex), or null without the notification grant
   or before APNs answered. Each call (and each return to the app with the grant)
@@ -1498,7 +1505,7 @@ mode, gated on the bridge platform being `ios` or `android`
   The scheme is app-bound (`"wgapp:"` in `WKAppBoundDomains`), so the shell
   keeps `limitsNavigationsToAppBoundDomains` on in both modes.
 - **Backup flag:** WebKit excludes a new origin's data dir from backup for its
-  first 24 h (spike step 7, bd med-o7zq.11). In local mode the shell clears
+  first 24 h (spike check 12, bd med-o7zq.11). In local mode the shell clears
   `isExcludedFromBackup` on that dir and its parents up to `WebsiteData` at
   launch, after each page load and on going to the background.
 - **Mode:** persisted in `UserDefaults` `wgLocalMode`; it wins over a stored
@@ -1809,15 +1816,12 @@ The GO/NO-GO gate for iOS local mode (epic `med-o7zq`): is a
 `WKURLSchemeHandler` origin in WKWebView a usable app origin on iOS 18? The
 med-w6gx.2 results above were on `https` origins and do not carry over.
 
-- **What runs:** [`ios/App/LocalSpike.swift`](../ios/App/LocalSpike.swift)
-  opens its own WKWebView (default website data store, app-bound limit on like
-  the shell) on `wgapp://local/`, served from the bundled test page
-  [`ios/LocalSpike/`](../ios/LocalSpike/) with the CSP as a response header.
-  The page ([`js/main.js`](../ios/LocalSpike/js/main.js)) runs every check it
-  can decide and shows a PASS/FAIL/MANUAL/INFO table; the native side adds the
-  data-directory scan (7, 12) and the bridge's view of the origin (8). No
-  private WebKit API, no Service Worker. The shell's normal path never creates
-  any of it; it is throwaway, kept until checks 10 and 11 have run (release gate), and shares the `wgapp://local` origin with local mode (separate database).
+- **Removed from the iOS app** (bd med-w6gx.40, after the release gate
+  med-o7zq.12 closed): the native side (`LocalSpike.swift`) and its iPhone
+  Settings switch are gone, and a `wgLocalSpike` default left on by an older
+  build is ignored. The test page [`ios/LocalSpike/`](../ios/LocalSpike/)
+  stays only for Android's debug APK
+  ([android.md](android.md)); the iOS bundle does not carry it.
 - **Why `wgapp:` is in `WKAppBoundDomains`** (bd med-o7zq.10): once Info.plist
   lists app-bound domains, WebKit refuses a non-app-bound load under the limit
   (`WKErrorDomain` 13) and drops script message handlers from any web view
@@ -1825,88 +1829,35 @@ med-w6gx.2 results above were on `https` origins and do not carry over.
   colon is an app-bound *scheme*
   (`WebsiteDataStoreCocoa.mm`, `initializeAppBoundDomains`), so
   [`ios/project.yml`](../ios/project.yml) lists `wgapp:` next to the two
-  account-domain entries and the scheme name in `LocalSpike.swift` is fixed to
+  account-domain entries and the scheme name in `LocalOrigin.swift` is fixed to
   match. The cloud shell is unchanged.
-- **Open it:** iPhone Settings → Med Tracker → *Local mode diagnostic* on →
-  back to the app. *Close* (top left) turns it off again. *App-bound* (keep it
-  ON) reloads without the app-bound limit, only to compare if the page fails
-  to load with it.
-- **Get the report out:** the page's *Share report* (that is check 4) or
-  *Copy report*; or the native *Report* button (Copy / share), which also
-  carries the page's report when the bridge works. Account host names are
-  redacted; only the first 8 characters of the vendor id appear.
-- **Build:** Actions → **iOS** → Run workflow on the spike branch (or master
-  after merge), then install from TestFlight (see *Shipping a build*).
-
-### Owner run on the device
-
-1. Fresh install of the build (or the update over an existing one) → open the
-   diagnostic with *App-bound* ON: the page must load and #8 must show the
-   bridge origin (`wgapp`, `local`) → wait for "Automatic checks done" → tap
-   *Test camera* (allow) → *Share report* (the share sheet must open: check 4)
-   → save the report, and the native *Report* too.
-2. **Kill/relaunch (2, 2k):** swipe the app away, reopen, open the diagnostic:
-   #2 and #2k turn PASS and list the earlier launch.
-   - **2a. Quick kill:** on a launch, wait for the line "Launch … persisted"
-     (shown only after the IndexedDB transaction completes), kill the app
-     within 5 seconds, relaunch: #2 must list that launch.
-3. **Update (2):** dispatch a new build, install it over this one from
-   TestFlight, open the diagnostic: #2 lists launches from the older build number.
-4. **BYOK (9):** the dummy-key probes run by themselves; for a *successful*
-   request paste a real key in the form (it is never stored or reported) →
-   *Test with my key* → `HTTP 200`.
-5. **Backup → restore (10):** with launches recorded, make an iCloud (or
-   encrypted Finder) backup, restore it onto a second iPhone (or erase this one
-   and restore), install the app from TestFlight if it is not restored, open the
-   diagnostic: #2 must still list the old launches (with the old vendor id).
-6. **Eviction (11):** note #11 (persisted, usage), fill the phone until iOS
-   warns that storage is almost full (e.g. download large videos), leave it a
-   few hours, open the diagnostic: the launch history must still be there. Also
-   iPhone Settings → General → iPhone Storage → Med Tracker → *Offload App*,
-   reinstall from TestFlight, reopen: same check.
-7. **Backup flag (12):** nothing to do on the device beyond opening the
-   diagnostic — the build clears the flag itself; the report carries the
-   result. Background (bd med-o7zq.11): on iOS WebKit excludes a *new* origin
-   directory from backup when it first writes the origin's `origin` file
-   (`NetworkStorageManager::writeOriginToFileIfNecessary`) and includes it
-   again only on a storage access 24 h later
-   (`includeOriginInBackupIfNecessary`, `defaultBackupExclusionPeriod`). Build
-   73 read `excluded=true` on a fresh install for that reason, not a build-62
-   leftover. A backup inside that window drops the origin's data, so local mode
-   must clear it (it does: see *Local mode* above). The spike, at diagnostic start
-   and on every native scan, sets `isExcludedFromBackup` back to false on the
-   origin dir and on any excluded parent up to `WebsiteData`, reads it back,
-   and appends each dir's first sighting per launch (`found=`, `cleared
-   ok`/`FAILED`) to a history file in Application Support. The Report's `#12`
-   lines are that history plus `#12 now:`; the page's #12 is PASS when nothing
-   is excluded now and no clear failed. A FAIL there makes the backup →
-   restore check (step 5) invalid.
-8. Paste the reports (Share or the native Report) into the bead; the table
-   below is filled from them.
-
-**GO** needs 1, 2, 2k, 3, 6, 8, 10 PASS and IndexedDB not evicted (11).
-A FAIL on 4, 5 or 9 is a feature gap to plan around, not a NO-GO. **NO-GO**
-→ back to the architect: the fallback (a loopback HTTP asset server, or native
-storage behind the records port) is a separate spike, not improvised.
+- **Backup exclusion (check 12, bd med-o7zq.11):** on iOS WebKit excludes a
+  *new* origin directory from backup when it first writes the origin's
+  `origin` file (`NetworkStorageManager::writeOriginToFileIfNecessary`) and
+  includes it again only on a storage access 24 h later
+  (`includeOriginInBackupIfNecessary`, `defaultBackupExclusionPeriod`). A
+  backup inside that window drops the origin's data, so local mode clears the
+  flag itself (`LocalOrigin.includeInBackup`, see *Local mode* above).
 
 ### Results
 
-Pending a device run — nothing below has been observed yet.
+Device runs of 2026-10-16 to 2026-11-19 (reports in bd med-o7zq.1 and
+med-o7zq.12), app-bound limit on.
 
-| # | Check | How | Result |
-|---|-------|-----|--------|
-| 1 | `isSecureContext`, `crypto.subtle` AES-GCM (+ PBKDF2) | auto | pending device run |
-| 2 | IndexedDB records survive kill/relaunch (incl. a kill right after "persisted") and a TestFlight update | auto + steps 2, 2a, 3 | pending device run |
-| 2k | Non-extractable AES key stored in IndexedDB still decrypts | auto + step 2 | pending device run |
-| 3 | ES modules: nested static, root-relative `/static/`, `../../domain/`, dynamic `import()`, JS MIME | auto | pending device run |
-| 4 | Blob download → share sheet (med-w6gx.11 path) | step 1 | pending device run |
-| 5 | `getUserMedia` camera + readable frame (barcode path) | step 1 | pending device run |
-| 6 | CSP from the scheme-handler header enforced (inline, eval, connect-src) | auto | pending device run |
-| 7 | Where WebKit stores the origin's data; file protection class | auto (native) | pending device run |
-| 8 | Native bridge on the custom origin (`frameInfo.securityOrigin`) | auto | pending device run |
-| 9 | BYOK fetch + CORS preflight to OpenAI / Anthropic; a successful request | auto + step 4 | pending device run |
-| 10 | Real backup → restore keeps IndexedDB | step 5 | pending device run |
-| 11 | Eviction under storage pressure / offload; `storage.persisted()` | step 6 | pending device run |
-| 12 | `isExcludedFromBackup` on the origin's data dir and parents: WebKit's exclusion of a new origin is cleared every launch; must read `false` now, per-launch history | auto (native) | pending device run |
+| # | Check | Result |
+|---|-------|--------|
+| 1 | `isSecureContext`, `crypto.subtle` AES-GCM (+ PBKDF2) | PASS |
+| 2 | IndexedDB records survive kill/relaunch (incl. a kill right after "persisted") and a TestFlight update | PASS |
+| 2k | Non-extractable AES key stored in IndexedDB still decrypts | PASS |
+| 3 | ES modules: nested static, root-relative `/static/`, `../../domain/`, dynamic `import()`, JS MIME | PASS |
+| 4 | Blob download → share sheet (med-w6gx.11 path) | PASS |
+| 5 | `getUserMedia` camera + readable frame (barcode path) | PASS (no `BarcodeDetector`) |
+| 6 | CSP from the scheme-handler header enforced (inline, eval, connect-src) | PASS |
+| 7 | Where WebKit stores the origin's data; file protection class | `WebsiteData/Default/<hash>/<hash>/IndexedDB`, `CompleteUntilFirstUserAuthentication` |
+| 8 | Native bridge on the custom origin (`frameInfo.securityOrigin`) | PASS (`wgapp`, `local`) |
+| 9 | BYOK fetch + CORS preflight to OpenAI / Anthropic | PASS with a dummy key (401); Anthropic needs `x-api-key`, not Bearer |
+| 10 | Backup keeps IndexedDB | the backup lists its files; restore onto a second iPhone not run (dropped by the owner 2026-12-21) |
+| 11 | Eviction / offload; `storage.persisted()` | Offload App + reinstall keeps the data; `persisted()` is `false` |
+| 12 | `isExcludedFromBackup` on the origin's data dir and parents | PASS: set by WebKit on the first write, cleared by the app |
 
-**Verdict:** pending device run.
+**Verdict:** GO (conditional 2026-10-18; release gate closed 2026-12-21).

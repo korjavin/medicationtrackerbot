@@ -60,6 +60,30 @@ final class FlowQARemindersDeniedTests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 15), "return lost denied guidance")
     }
 
+    /// iOS Settings → Apps → Med Tracker as a user sees it (bd med-w6gx.40):
+    /// our switches, no test-only one (App Store guideline 2.2). Here because
+    /// this part already drives iOS Settings; the app itself is not needed.
+    func testNoTestSwitchInIOSSettings() {
+        continueAfterFailure = false
+        let preferences = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
+        preferences.terminate() // the test above can leave it on another page
+        preferences.launch()
+        for name in ["Apps", "Med Tracker"] {
+            let row = preferences.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+            for _ in 0..<8 where !(row.waitForExistence(timeout: 3) && row.isHittable) { preferences.swipeUp() }
+            XCTAssertTrue(row.exists && row.isHittable, "no \(name) row in iOS Settings")
+            row.tap()
+        }
+        let test = preferences.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'diagnostic' OR label CONTAINS[c] 'test build'")).firstMatch
+        for name in ["Switch account", "Local mode", "Lock"] {
+            let toggle = preferences.switches[name].firstMatch
+            for _ in 0..<5 where !(toggle.waitForExistence(timeout: 3) && toggle.isHittable) { preferences.swipeUp() }
+            XCTAssertTrue(toggle.exists && toggle.isHittable, "no \(name) switch on the app's Settings page")
+            XCTAssertFalse(test.exists, "a test-only entry on the app's Settings page")
+            shot("app-page-\(name.lowercased().replacingOccurrences(of: " ", with: "-"))")
+        }
+    }
+
     private func readState(_ app: XCUIApplication) throws -> [String: Any] {
         let node = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'QA reminder {'")).firstMatch
         let end = Date().addingTimeInterval(15)

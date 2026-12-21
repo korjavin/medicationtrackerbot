@@ -415,11 +415,9 @@ Both shells are a full-screen web view around the same web app. These native scr
 | **QR scanner** (**deleted**, onboarding v3) | None native. F1 "Have an invite?" scans through `window.Barcode` in the web view. | Same. |
 | **Health permission rationale** [NEW] | n/a (HealthKit's own sheet). | `PermissionsRationaleActivity.kt`. "Health Connect access" at 24sp, one paragraph, **Privacy policy** button. Stock DayNight. |
 | **"Diagnostics copied" alert** [NEW] | System alert, `RootView` `:64`. | Toast/clipboard (`copyDiagnostics` `:1030`). |
-| **OS-level entry points** [NEW] | iPhone Settings → Med Tracker (`ios/App/Settings.bundle/Root.plist`): toggles **Switch account**, **Local mode**, **Lock**, a test-only **Local mode diagnostic**, and a Privacy note. Home Screen quick action **Copy diagnostics** (`ios/project.yml:71`). | Launcher long-press shortcuts **Switch account** and **Copy diagnostics** (`publishShortcut` `:393`). |
+| **OS-level entry points** [NEW] | iPhone Settings → Med Tracker (`ios/App/Settings.bundle/Root.plist`): toggles **Switch account**, **Local mode**, **Lock**, and a Privacy note. Home Screen quick action **Copy diagnostics** (`ios/project.yml:71`). | Launcher long-press shortcuts **Switch account** and **Copy diagnostics** (`publishShortcut` `:393`). |
 | **Icon, splash** [NEW] | Launch colour `#132D29` (`Assets.xcassets/LaunchBackground`). | Teal window + splash showing the launcher icon (`res/values/themes.xml`). |
 | **Notifications** [NEW] | Local notifications, title "Med Tracker" (`ios/App/Notifications.swift:105`). Tapping a reminder opens the take sheet for that dose. | Channel "Reminders" (high importance, `Notifications.kt:196`), exact alarms. Tap opens the take sheet. Needs two grants: notifications + Alarms & reminders. |
-
-The local-mode debug page `LocalSpikeView` (`ios/App/LocalSpike.swift:326`) is test-only. Do not design it.
 
 ### Local-only mode ("Only on this device") [NEW]
 
