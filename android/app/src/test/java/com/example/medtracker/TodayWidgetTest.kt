@@ -126,10 +126,10 @@ class TodayWidgetTest {
         assertEquals("the same second is not older", true, TodayWidget.set(c, "a.test", list(made = now - 10, name = "Same")))
         assertEquals(true, TodayWidget.set(c, "a.test", list(name = "New")))
         assertEquals(listOf("New"), shown())
-        // Made while the clock ran a day ahead: it must not block every list until then.
-        TodayWidget.set(c, "a.test", list(made = now + 86_400, name = "Ahead"))
-        assertEquals(true, TodayWidget.set(c, "a.test", list(name = "Clock set back")))
-        assertEquals(listOf("Clock set back"), shown())
+        // The clock was set back after the stored list was made: a delayed older list still loses.
+        assertEquals(true, TodayWidget.set(c, "a.test", list(made = now + 3600, name = "Ahead")))
+        assertNull(TodayWidget.set(c, "a.test", list(name = "Older")))
+        assertEquals(listOf("Ahead"), shown())
     }
 
     @Test

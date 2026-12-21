@@ -71,8 +71,8 @@ class TodayWidget : AppWidgetProvider() {
             }
             val plan = WidgetList.parse(args) ?: return null.also { Log.w("TodayWidget", "list refused") }
             val stored = plan(c)?.takeIf { store(c).getString(HOST, null) == host }?.generatedAt
-            // A stored time still ahead of the clock means the clock was set back: let the new list in.
-            if (stored != null && plan.generatedAt < stored && stored <= now()) return null.also { Log.w("TodayWidget", "older list refused") }
+            // Also when the stored one is ahead of the clock (it was set back): the order of the lists decides, never the clock.
+            if (stored != null && plan.generatedAt < stored) return null.also { Log.w("TodayWidget", "older list refused") }
             val ok = store(c).edit().putString(LIST, args.toString()).putString(HOST, host).putLong(ARRIVED, now()).commit()
             refresh(c)
             return ok
