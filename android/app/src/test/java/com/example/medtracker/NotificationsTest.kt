@@ -338,6 +338,32 @@ class NotificationsTest {
         assertEquals("the queue does not survive clear()", 0, Notifications.actions(c, "a.test").length())
     }
 
+    // A Snooze still queued adds its row back only for a tag the page still has (bd med-inf4.24).
+    @Test
+    fun scheduleAddsAQueuedSnoozeOnlyForATagThePageStillHas() {
+        val c = RuntimeEnvironment.getApplication()
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis() / 1000
+        val back = now + Notifications.SNOOZE
+        fun schedule(queued: JSONObject, rows: List<JSONObject>, openTags: List<String>?): List<Long> {
+            prefs.edit().putString("actions@a.test", JSONArray(listOf(queued)).toString()).commit()
+            Notifications.schedule(c, "a.test", JSONArray(rows), openTags?.let { JSONArray(it) })
+            assertEquals("the press stays queued until the page acks it", 1, Notifications.actions(c, "a.test").length())
+            return times(JSONArray(prefs.getString("rows", "[]")), queued.getString("tag"))
+        }
+        val dose = press("snooze", now)
+        val none = emptyList<Long>()
+        assertEquals("logged: no row, not open", none, schedule(dose, emptyList(), emptyList()))
+        assertEquals("still open", listOf(back), schedule(dose, emptyList(), listOf("s:100")))
+        assertEquals("the page's rows keep the tag live", listOf(back),
+            schedule(dose, listOf(med(now + 600), med(now + 900)), emptyList()))
+        assertEquals("no openTags: as before", listOf(back), schedule(dose, emptyList(), null))
+        val bp = measurePress("snooze", now)
+        assertEquals("a logged reading, another tag open", none, schedule(bp, listOf(med(now + 600)), listOf("s:100")))
+        assertEquals(listOf(back), schedule(bp, emptyList(), listOf("bp:1700000000")))
+        Notifications.clear(c)
+    }
+
     @Test
     fun postedMedRowCarriesTakeBehindUnlockAndSnoozeWithout() {
         val c = RuntimeEnvironment.getApplication()

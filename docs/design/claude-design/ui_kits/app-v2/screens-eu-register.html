@@ -20,7 +20,7 @@
 </div></section>
 <section class="wg-section"><div class="wg-section__head"><span class="wg-eyebrow">Medications</span></div><div class="wg-list"><button class="wg-setting"><span class="wg-row__lead"><i class="wg-ico" data-icon="pill"></i></span><span class="wg-setting__body"><span class="wg-setting__title">Check names in</span></span><span class="wg-setting__value">US register</span><i class="wg-ico wg-row__chev" data-icon="chev-r"></i></button></div></section>
 </div>
-</div></div><figcaption class="kit-cap"><b>ER1</b><span>Settings → Features: one choice</span><em>One row, "Check names in", with the current register as its value. US register is the default, so nobody's lookup changes until they pick EU.</em></figcaption></figure>
+</div></div><figcaption class="kit-cap"><b>ER1</b><span>Settings → Features: one choice</span><em>One row, "Check names in", with the current register as its value. New accounts start with the EU register, and the US register only runs after you pick it. Accounts from before that change keep what they had (exact rule: med-w6gx.37).</em></figcaption></figure>
 <figure class="kit-frame" data-screen-label="ER2 Choose the register"><div class="kit-phone"><div class="wg-app">
 <div class="kit-status"></div>
 <header class="wg-pagebar"><button class="wg-back"><i class="wg-ico" data-icon="chev-l"></i>Settings</button><div class="wg-pagebar__center"><div class="wg-pagebar__title">Features</div></div><span></span></header>
@@ -30,9 +30,9 @@
 </div></section>
 <section class="wg-section"><div class="wg-section__head"><span class="wg-eyebrow">Medications</span></div><div class="wg-list"><button class="wg-setting"><span class="wg-row__lead"><i class="wg-ico" data-icon="pill"></i></span><span class="wg-setting__body"><span class="wg-setting__title">Check names in</span></span><span class="wg-setting__value">US register</span><i class="wg-ico wg-row__chev" data-icon="chev-r"></i></button></div></section>
 </div><div class="wg-scrim"><div class="wg-dialog" role="dialog"><p class="wg-dialog__title">Check medicine names in</p><div class="wg-choices">
-<button class="wg-choice" aria-pressed="true"><span>US register<span class="wg-choice__sub">Sends the name to RxNav (US NIH).</span></span></button>
+<button class="wg-choice" aria-pressed="true"><span>US register<span class="wg-choice__sub">Sends the name through our server to NIH (RxNav).</span></span></button>
 <button class="wg-choice" aria-pressed="false"><span>EU register<span class="wg-choice__sub">Checked on this phone; nothing is sent.</span></span></button>
-</div><p class="wg-hint">Applies on this phone only.</p><div class="wg-dialog__acts"><button class="wg-btn">Cancel</button></div></div></div>
+</div><div class="wg-dialog__acts"><button class="wg-btn">Cancel</button></div></div></div>
 </div></div><figcaption class="kit-cap"><b>ER2</b><span>The choice (safeChoose)</span><em>The existing in-page choice dialog, two options. Each sub-line says the one thing that differs: where the name goes. Neither checks interactions today (the RxNav interaction endpoint is gone, Miles 15510). The hint "Applies on this phone only." shows in local mode only: with an account the choice syncs (med-3u28.6).</em></figcaption></figure>
 </div></section>
 <section class="kit-group"><div class="kit-group__head"><h2 class="kit-group__title">Editor, EU chosen</h2></div><div class="kit-board"><figure class="kit-frame" data-screen-label="ER3 Editor · EU match"><div class="kit-phone"><div class="wg-app">
@@ -48,7 +48,21 @@
 <div class="wg-list"><div class="wg-row"><span class="wg-row__lead"><i class="wg-ico" data-icon="clock"></i></span><span class="wg-row__body"><span class="wg-row__title wg-row__title--mono">21:30</span></span><button class="wg-btn wg-btn--ghost wg-btn--icon wg-btn--sm" aria-label="Remove time"><i class="wg-ico" data-icon="x"></i></button></div></div>
 </div></section>
 </div>
-</div></div><figcaption class="kit-cap"><b>ER3</b><span>Editor with EU chosen: a match</span><em>The same chip as the Rx match, in the same place. It names the substance; tap opens the entry (ER7). No button, no opt-in step. Nothing is written to the medication.</em></figcaption></figure>
+</div></div><figcaption class="kit-cap"><b>ER3</b><span>Editor with EU chosen: a match</span><em>The same chip as the Rx match, in the same place. It names the substance; tap opens the entry (ER7). Until the list is loaded, ER14 stands here instead. Nothing is written to the medication.</em></figcaption></figure>
+<figure class="kit-frame" data-screen-label="ER14 Editor · not checked yet"><div class="kit-phone"><div class="wg-app">
+<div class="kit-status"></div>
+<header class="wg-pagebar"><button class="wg-back"><i class="wg-ico" data-icon="chev-l"></i>Meds</button><div class="wg-pagebar__center"><div class="wg-pagebar__crumb">Edit medication</div><div class="wg-pagebar__title">Candecor</div></div><button class="wg-btn wg-btn--primary wg-btn--sm">Save</button></header>
+<div class="wg-content">
+<section class="wg-section"><div class="wg-section__head"><span class="wg-eyebrow">1 · Basics</span></div><div class="wg-card wg-vstack">
+<div class="wg-fieldrow"><div class="wg-field"><label class="wg-label">Name</label><input class="wg-input wg-input--text" value="Candecor"></div><div class="wg-field"><label class="wg-label">Dose</label><div class="wg-affix wg-affix--unit"><input class="wg-input" value="16"><span class="wg-affix__unit">mg</span></div></div></div>
+<div class="wg-vstack"><span class="wg-hstack"><button class="wg-btn wg-btn--sm">Check name</button></span><span class="wg-hint">Checked on this phone; nothing is sent.</span></div>
+</div></section>
+<section class="wg-section"><div class="wg-section__head"><span class="wg-eyebrow">2 · Schedule</span></div><div class="wg-card wg-vstack">
+<div class="wg-seg"><button class="wg-seg__opt" aria-pressed="true">Daily</button><button class="wg-seg__opt" aria-pressed="false">Weekly</button><button class="wg-seg__opt" aria-pressed="false">As needed</button></div>
+<div class="wg-list"><div class="wg-row"><span class="wg-row__lead"><i class="wg-ico" data-icon="clock"></i></span><span class="wg-row__body"><span class="wg-row__title wg-row__title--mono">21:30</span></span><button class="wg-btn wg-btn--ghost wg-btn--icon wg-btn--sm" aria-label="Remove time"><i class="wg-ico" data-icon="x"></i></button></div></div>
+</div></section>
+</div>
+</div></div><figcaption class="kit-cap"><b>ER14</b><span>EU register, list not loaded yet</span><em>Opening or saving a medicine never starts the download (med-w6gx.37). The button sits where the answer will be; pressing it loads the list (ER4) and shows the answer (ER3, ER5, ER6). After that, names are checked by themselves until the app is reloaded. No button while the name is empty. A medicine with a saved match (ER11) shows that match with the button under it, so the entry can still be opened or changed. Save works without a check.</em></figcaption></figure>
 <figure class="kit-frame" data-screen-label="ER4 Editor · first load"><div class="kit-phone"><div class="wg-app">
 <div class="kit-status"></div>
 <header class="wg-pagebar"><button class="wg-back"><i class="wg-ico" data-icon="chev-l"></i>Meds</button><div class="wg-pagebar__center"><div class="wg-pagebar__crumb">Edit medication</div><div class="wg-pagebar__title">Candecor</div></div><button class="wg-btn wg-btn--primary wg-btn--sm">Save</button></header>
@@ -62,7 +76,7 @@
 <div class="wg-list"><div class="wg-row"><span class="wg-row__lead"><i class="wg-ico" data-icon="clock"></i></span><span class="wg-row__body"><span class="wg-row__title wg-row__title--mono">21:30</span></span><button class="wg-btn wg-btn--ghost wg-btn--icon wg-btn--sm" aria-label="Remove time"><i class="wg-ico" data-icon="x"></i></button></div></div>
 </div></section>
 </div>
-</div></div><figcaption class="kit-cap"><b>ER4</b><span>First check on this phone</span><em>Only once, right after EU is picked: the register downloads in the background, with real progress (about 1.6 MB compressed on the web; the iOS and Android apps already carry it, so there it only loads from the app). The editor stays usable and Save works.</em></figcaption></figure>
+</div></div><figcaption class="kit-cap"><b>ER4</b><span>First check on this phone</span><em>Only for the first download, after "Check name" (ER14); a copy already on the phone loads quietly. It loads in the background, with real progress (about 1.6 MB compressed on the web; the iOS and Android apps already carry it, so there it only loads from the app). The editor stays usable and Save works.</em></figcaption></figure>
 <figure class="kit-frame" data-screen-label="ER5 Editor · several / none"><div class="kit-phone"><div class="wg-app">
 <div class="kit-status"></div>
 <header class="wg-pagebar"><button class="wg-back"><i class="wg-ico" data-icon="chev-l"></i>Meds</button><div class="wg-pagebar__center"><div class="wg-pagebar__crumb">Edit medication</div><div class="wg-pagebar__title">Voltaren</div></div><button class="wg-btn wg-btn--primary wg-btn--sm">Save</button></header>
