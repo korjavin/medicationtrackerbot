@@ -5,7 +5,7 @@
 // acceptance list from epic med-wi09 Phase 2 (b).
 import { describe, expect, it } from 'vitest';
 import {
-    boundary, transitionPreview, lineageTable, applyLineage, regenerate
+    boundary, transitionPreview, lineageTable, applyLineage, regenerate, settledInLineage
 } from '../../../domain/lineage.js';
 import { localWallToUtcMs, localDateTimeParts } from '../../../domain/medschedule.js';
 import { projectOccurrences } from '../../../domain/medintake.js';
@@ -25,6 +25,18 @@ const one = (args) => {
 };
 const taken = (iso, medId = 1) => ({
     recordId: id(iso, medId), medication_id: medId, scheduled_at: iso, status: 'TAKEN', taken_at: iso
+});
+
+// bd med-3p2h.4: is a vanished slot's dose settled at another of its times?
+it('settledInLineage: evidence anywhere in the moved dose\'s chain, never in another dose\'s', () => {
+    const [A, B, C, D] = ['08:00', '09:00', '10:00', '12:00'].map((t) => `2026-07-01T${t}:00Z`);
+    // A moved to B, then B to C; D was dropped with no replacement.
+    const table = new Map([[id(A), id(B)], [id(B), id(C)], [id(D), null]]);
+    for (const at of [A, B, C]) {
+        for (const slot of [A, B, C]) expect(settledInLineage(table, id(slot), [taken(at)])).toBe(true);
+        expect(settledInLineage(table, id(D), [taken(at)])).toBe(false);
+    }
+    expect(settledInLineage(table, id(A), [taken(D), { ...taken(C), status: 'UNTAKEN' }, { ...taken(C), recordId: 'intake-manual-1-1' }])).toBe(false);
 });
 
 describe('boundary() — switch-day rule (one dose per logical slot)', () => {

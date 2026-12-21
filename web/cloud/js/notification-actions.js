@@ -66,8 +66,9 @@ let again = false;
 let held = false;
 export const heldForPull = () => held;
 
-// Press ids whose failed Take this page has already shown: a lost ack must not
-// bring the dialog back on every recompute (a reload may show it once more).
+// Press ids whose failed Take this page has already shown. After a lost ack
+// only the ack is retried: no second dialog (a reload may show it once more),
+// and no replay, which could log a dose the user has since logged by hand.
 const reported = new Set();
 
 // opts: { local } the LocalNotifications capability (already gated), { records }
@@ -154,6 +155,10 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
       if (a && typeof a === 'object' && (typeof a.id === 'string' || Number.isFinite(a.id))) ack.push(a.id);
       continue;
     }
+    if (reported.has(a.id)) {
+      ack.push(a.id);
+      continue;
+    }
     // Never a taken_at in the future: a clock ahead at the press is clamped
     // to this drain's now (confirm() refuses a dose already TAKEN, so a
     // re-drain cannot move it).
@@ -185,7 +190,7 @@ async function drainOnce(ctx, { local, records, relay = true, now = Date.now, fr
         missed.delete(`${a.slotUnix}:${t.medId}`);
       }
       const notLogged = (res && res.notLogged) || []; // empty for a Snooze
-      if (notLogged.length && !reported.has(a.id)) {
+      if (notLogged.length) {
         for (const m of notLogged) missed.set(`${a.slotUnix}:${m.medId}`, { ...m, slotMs: a.slotUnix * 1000, atMs: atUnix * 1000 });
         missedPresses.push(a.id);
       } else ack.push(a.id);
@@ -257,20 +262,25 @@ export function receiptCopy(taken) {
   return { title, detail };
 }
 
+// '' today, the weekday off today, the date ("14 Dec") from 7 days on.
+const dayOf = (ms, nowMs) => {
+  const midnight = (t) => new Date(t).setHours(0, 0, 0, 0);
+  const days = Math.abs(Math.round((midnight(nowMs) - midnight(ms)) / 86400000)); // rounded over a DST change
+  const d = new Date(ms);
+  if (!days) return '';
+  return days < 7 ? d.toLocaleDateString('en-US', { weekday: 'short' })
+    : `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
+};
+const slotLabel = (ms, nowMs) => `${dayOf(ms, nowMs)} ${hhmm(ms)}`.trim();
+
 // Kit WD17 (screens-meds-widget.html): the doses a phone Take did not log.
 // The queued press does not say whether it came from the widget or a
-// notification, so the text does not either. A time off today carries its
-// weekday, from 7 days on its date.
+// notification, so the text does not either. It speaks of the press and sends
+// the user to look first: a dose logged by hand names no slot, so it cannot be
+// told apart from a missing one.
 export function notLoggedCopy(items, nowMs) {
-  const midnight = (ms) => new Date(ms).setHours(0, 0, 0, 0);
-  const day = (ms) => {
-    const days = Math.abs(Math.round((midnight(nowMs) - midnight(ms)) / 86400000)); // rounded over a DST change
-    const d = new Date(ms);
-    if (!days) return '';
-    return days < 7 ? d.toLocaleDateString('en-US', { weekday: 'short' })
-      : `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
-  };
-  const dose = (m) => [m.name || 'Medication', day(m.slotMs), hhmm(m.slotMs)].filter(Boolean).join(' ');
+  const day = (ms) => dayOf(ms, nowMs);
+  const dose = (m) => `${m.name || 'Medication'} ${slotLabel(m.slotMs, nowMs)}`;
   const presses = new Set(items.map((m) => `${day(m.atMs) && ` on ${day(m.atMs)}`} at ${hhmm(m.atMs)}`));
   const pressed = `You pressed Take${presses.size === 1 ? [...presses][0] : ''}, but`;
   const reason = new Set(items.map((m) => m.reason)).size === 1 ? items[0].reason : 'open';
@@ -280,7 +290,7 @@ export function notLoggedCopy(items, nowMs) {
       stale: 'this dose was changed in the app after that and is still open',
       open: 'it could not be logged',
     }[reason];
-    return { title: `${dose(items[0])} was not logged`, body: `${pressed} ${why}. If you took it, log it in Meds.` };
+    return { title: `Take not logged for ${dose(items[0])}`, body: `${pressed} ${why}. Look in Meds first: if you took it and it is not there, log it.` };
   }
   const why = {
     unresolved: 'these doses are no longer in your schedule',
@@ -288,28 +298,25 @@ export function notLoggedCopy(items, nowMs) {
     open: 'these doses could not be logged',
   }[reason];
   const list = items.slice(0, 4).map(dose).join(', ') + (items.length > 4 ? ` and ${items.length - 4} more` : '');
-  return { title: `${items.length} doses were not logged`, body: `${pressed} ${why}: ${list}. If you took them, log them in Meds.` };
+  return { title: `Take not logged for ${items.length} doses`, body: `${pressed} ${why}: ${list}. Look in Meds first: if you took any that are not there, log them.` };
 }
 
 // Shows WD17 once for the whole drain. False when it cannot be shown now: no
-// dialog on this page, or the first-run screen is up. Never logs a dose.
+// dialog on this page, the first-run screen is up, or the page is hidden (the
+// OS may kill it unseen; the visibilitychange recompute in cloud-boot.js and
+// local-policy.js drains again when it is shown). Never logs a dose.
 async function reportNotLogged(items, records, nowMs) {
   const win = globalThis;
   // From the records, not the projection: an archived med has no dose there.
   const meds = await records.list('medication').catch(() => []);
-  if (typeof win.safeConfirm !== 'function' || win.WGFirstRun?.isActive?.()) return false;
+  if (typeof win.safeConfirm !== 'function' || win.WGFirstRun?.isActive?.() || win.document?.visibilityState === 'hidden') return false;
   const nameOf = new Map(meds.map((m) => [String(m.recordId), m.name]));
   const { title, body } = notLoggedCopy(items.map((m) => ({ ...m, name: nameOf.get(m.medId) })), nowMs);
-  const vanished = items.find((m) => m.reason === 'unresolved');
+  const { medId, slotMs } = items[0];
   win.safeConfirm(body, (open) => {
-    if (!open) return;
-    if (vanished) {
-      win.showMedsReminderOutOfDate({ medId: vanished.medId, scheduled: new Date(vanished.slotMs).toISOString() });
-      return;
-    }
-    win.switchTab('meds');
-    win.switchMedTab('timeline');
-  }, { title, icon: 'pill', tone: 'danger', destructive: false, cancelLabel: 'Close', confirmLabel: 'Open Meds' });
+    if (open) win.showMedsReminderOutOfDate({ medId, scheduled: new Date(slotMs).toISOString(), takeLabel: slotLabel(slotMs, nowMs) });
+  // focusCancel: it can open over a form being typed in; Enter must not leave it for Meds.
+  }, { title, icon: 'pill', tone: 'danger', destructive: false, focusCancel: true, cancelLabel: 'Close', confirmLabel: 'Open Meds' });
   return true;
 }
 

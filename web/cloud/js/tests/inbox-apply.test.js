@@ -6,6 +6,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIntakeDomain, dosesAtInstant } from '../../../domain/medintake.js';
 import { boundary } from '../../../domain/lineage.js';
+import { createMedicationsDomain } from '../../../domain/medications.js';
+import { createTzPlanDomain } from '../../../domain/tzplan.js';
 import { applyIntakeSlotAction, OUT_OF_DATE_TEXT, applyWorkoutSessionAction, applyMeasureReminderAction, applyTGCommand, applyTGPhoto, applyTGText, createInboxApplier, createInboxRouter, makeTGPrefsPort, makeTGHistoryPort, INTAKE_SLOT_ACTION, TG_COMMAND, TG_PHOTO, TG_TEXT, VITALS_IMPORT, WORKOUT_SESSION_ACTION, MEASURE_REMINDER_ACTION } from '../inbox-apply.js';
 import { createRemindersDomain, DONT_BUG_MS } from '../../../domain/reminders.js';
 import { createTGAgent } from '../tg-agent.js';
@@ -3120,14 +3122,12 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             // Mirror safeConfirm(msg, callback, opts) (core/utils.js:215): it
             // renders and returns a pending promise; the callback gets true on
             // the confirm button. The landing is meds.js showMedsReminderOutOfDate
-            // (:1201), the plain one app.js switchTab / switchMedTab (:438, :660).
+            // (:1205).
             confirm = vi.fn(() => new Promise(() => {}));
-            Object.assign(globalThis, {
-                safeConfirm: confirm, showMedsReminderOutOfDate: vi.fn(), switchTab: vi.fn(), switchMedTab: vi.fn(), queueMedsReminderOutOfDate: vi.fn(),
-            });
+            Object.assign(globalThis, { safeConfirm: confirm, showMedsReminderOutOfDate: vi.fn(), queueMedsReminderOutOfDate: vi.fn() });
         });
         afterEach(() => {
-            for (const k of ['safeConfirm', 'showMedsReminderOutOfDate', 'switchTab', 'switchMedTab', 'WGFirstRun']) delete globalThis[k];
+            for (const k of ['safeConfirm', 'showMedsReminderOutOfDate', 'WGFirstRun']) delete globalThis[k];
         });
         const drain = (local, records, now = () => DRAIN_MS) => drainNotificationActions({ accountId: 'a' }, { local, records, relay: false, now });
         // The seed without med-b's row, med-b archived on another device.
@@ -3150,12 +3150,12 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             expect(toast).not.toHaveBeenCalled();
             expect(globalThis.queueMedsReminderOutOfDate).not.toHaveBeenCalled(); // no Telegram toast beside it
             const [body, onResult, opts] = confirm.mock.calls[0];
-            expect(opts).toMatchObject({ title: `Metformin ${at} was not logged`, cancelLabel: 'Close', confirmLabel: 'Open Meds' });
-            expect(body).toBe(`You pressed Take at ${hhmm(TAP_UNIX)}, but this dose is no longer in your schedule. If you took it, log it in Meds.`);
+            expect(opts).toMatchObject({ title: `Take not logged for Metformin ${at}`, cancelLabel: 'Close', confirmLabel: 'Open Meds' });
+            expect(body).toBe(`You pressed Take at ${hhmm(TAP_UNIX)}, but this dose is no longer in your schedule. Look in Meds first: if you took it and it is not there, log it.`);
             onResult(false);
             expect(globalThis.showMedsReminderOutOfDate).not.toHaveBeenCalled();
             onResult(true);
-            expect(globalThis.showMedsReminderOutOfDate).toHaveBeenCalledWith({ medId: 'med-b', scheduled: SLOT_ISO });
+            expect(globalThis.showMedsReminderOutOfDate).toHaveBeenCalledWith({ medId: 'med-b', scheduled: SLOT_ISO, takeLabel: at });
 
             // The ack was lost: the next drain of this page stays quiet.
             await drain(local, records, sameDay);
@@ -3176,10 +3176,86 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             expect(await records.list('intake')).toEqual([]);
             expect(JSON.stringify(records.dump().medication)).toBe(before);
             expect(local.ackActions).toHaveBeenCalledWith(['w2']);
-            expect(confirm.mock.calls[0][2].title).toBe(`Lisinopril ${at} was not logged`);
+            expect(confirm.mock.calls[0][2].title).toBe(`Take not logged for Lisinopril ${at}`);
         });
 
-        it('a newer in-app action won and the dose is still open: says so, opens the plain timeline', async () => {
+        // The real domains write the lineage boundary: a schedule edit and an
+        // approved time-zone plan, both on another device.
+        const dailyMed = { recordId: 'med-a', deleted: false, archived: false, name: 'Lisinopril', schedule: '{"type":"daily","times":["00:00"]}', tz_shift_policy: 'strict', inventory_count: 30, created_at: '2025-12-01T00:00:00Z' };
+        const scheduled = () => fakeRecords({ medication: [dailyMed], ledgercut: CUT_BEFORE_SLOT, settings: [{ recordId: 'settings', deleted: false, timezone: 'UTC' }], intake: [] });
+        const moveTo = (records, unix, time) => createMedicationsDomain({ records, now: () => unix * 1000, timeZone: 'UTC' })
+            .update('med-a', { ...dailyMed, schedule: JSON.stringify({ type: 'daily', times: [time] }) });
+        const settle = async (records, id, action) => {
+            const unix = Number(id.split('-').pop());
+            if (action === 'delete') await records.put('intake', { recordId: id, deleted: true });
+            else await domainFor(records, () => (unix + 60) * 1000).act({ occIds: [id], action });
+        };
+        const NEW_ID = `intake-med-a-${SLOT_UNIX + 3600}`;
+
+        it.each(['take', 'skip', 'delete'])('the dose was moved and is settled at its new time (%s): silent, acked, nothing written', async (action) => {
+            const records = scheduled();
+            await moveTo(records, TAP_UNIX + 60, '01:00');
+            await settle(records, NEW_ID, action);
+            const before = JSON.stringify(records.dump());
+            const local = shell([press({ id: `m-${action}`, medIds: ['med-a'] })]);
+            await drain(local, records);
+            expect(confirm).not.toHaveBeenCalled();
+            expect(local.ackActions).toHaveBeenCalledWith([`m-${action}`]);
+            expect(JSON.stringify(records.dump())).toBe(before);
+        });
+
+        it('the dose was moved and is still open at its new time: reported, the new dose untouched', async () => {
+            const records = scheduled();
+            await moveTo(records, TAP_UNIX + 60, '01:00');
+            await drain(shell([press({ id: 'm-open', medIds: ['med-a'] })]), records);
+            expect(confirm.mock.calls[0][2].title).toContain('Lisinopril');
+            expect(await records.list('intake')).toEqual([]);
+        });
+
+        it.each([['take', 0], ['skip', 0], [null, 1]])('moved by an approved time-zone plan (its replacement: %s)', async (action, dialogs) => {
+            const records = scheduled();
+            const tz = createTzPlanDomain({ records, now: () => (SLOT_UNIX - 600) * 1000, timeZone: 'UTC' });
+            expect((await tz.proposeTimezoneChange('Etc/GMT+3')).planCreated).toBe(true);
+            await tz.approvePlan();
+            const replacement = records.dump().tztransition[0].boundary[0].replacement[`intake-med-a-${SLOT_UNIX}`];
+            expect(replacement).toMatch(/^intake-med-a-\d+$/);
+            if (action) await settle(records, replacement, action);
+            const before = JSON.stringify(records.dump());
+            await drain(shell([press({ id: `tz-${action}`, medIds: ['med-a'] })]), records, () => (SLOT_UNIX + 86400) * 1000);
+            expect(confirm).toHaveBeenCalledTimes(dialogs);
+            expect(JSON.stringify(records.dump())).toBe(before);
+        });
+
+        it('a reported press whose ack was lost is never replayed, even when its dose is back in the schedule', async () => {
+            const records = scheduled();
+            const local = shell([press({ id: 'm-lost', medIds: ['med-a'] })], { keepOnAck: true });
+            await moveTo(records, TAP_UNIX + 60, '01:00');
+            await drain(local, records, () => (TAP_UNIX + 120) * 1000);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            await domainFor(records, () => (TAP_UNIX + 180) * 1000).logPast('med-a', TAP_UNIX * 1000);
+            await moveTo(records, TAP_UNIX + 240, '00:00');
+            await drain(local, records, () => (TAP_UNIX + 300) * 1000);
+            expect((await records.list('intake')).filter((i) => i.status === 'TAKEN')).toHaveLength(1);
+            expect(local.ackActions).toHaveBeenCalledTimes(2);
+            expect(confirm).toHaveBeenCalledTimes(1);
+        });
+
+        it('in a hidden page: not shown, the press stays queued; the drain after it is shown reports it', async () => {
+            // Mirrors document.visibilityState, the one field the drain reads.
+            vi.stubGlobal('document', { visibilityState: 'hidden' });
+            const records = fakeRecords(archivedB());
+            const local = shell([press({ id: 'h1', medIds: ['med-b'] })]);
+            await drain(local, records);
+            expect(confirm).not.toHaveBeenCalled();
+            expect(local.ackActions).not.toHaveBeenCalled();
+            vi.stubGlobal('document', { visibilityState: 'visible' });
+            await drain(local, records);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(confirm.mock.calls[0][2].focusCancel).toBe(true); // Enter while typing must not open Meds
+            expect(local.ackActions).toHaveBeenCalledWith(['h1']);
+        });
+
+        it('a newer in-app action won and the dose is still open: says so, with the same landing', async () => {
             const records = fakeRecords(seed());
             const id = `intake-med-a-${SLOT_UNIX}`;
             const inApp = domainFor(records, () => (TAP_UNIX + 30) * 1000);
@@ -3189,10 +3265,9 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             await drain(local, records, sameDay);
             expect((await intakeOf(records, id)).status).toBe('UNTAKEN');
             expect(local.ackActions).toHaveBeenCalledWith(['w3']);
-            expect(confirm.mock.calls[0][0]).toBe(`You pressed Take at ${hhmm(TAP_UNIX)}, but this dose was changed in the app after that and is still open. If you took it, log it in Meds.`);
+            expect(confirm.mock.calls[0][0]).toBe(`You pressed Take at ${hhmm(TAP_UNIX)}, but this dose was changed in the app after that and is still open. Look in Meds first: if you took it and it is not there, log it.`);
             confirm.mock.calls[0][1](true);
-            expect(globalThis.switchTab).toHaveBeenCalledWith('meds');
-            expect(globalThis.switchMedTab).toHaveBeenCalledWith('timeline');
+            expect(globalThis.showMedsReminderOutOfDate).toHaveBeenCalledWith({ medId: 'med-a', scheduled: SLOT_ISO, takeLabel: at });
         });
 
         it('a mixed press: taken now, already taken, skipped and deleted doses are in neither the count nor the list', async () => {
@@ -3203,8 +3278,8 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             s.intake.push(row('med-t', { status: 'TAKEN', taken_at: SLOT_ISO }), row('med-s', { status: 'SKIPPED' }), row('med-d', { deleted: true }));
             await drain(shell([press({ id: 'w4', medIds: ['med-a', 'med-t', 'med-b', 'med-s', 'med-d', 'med-c'] })]), fakeRecords(s), sameDay);
             expect(confirm).toHaveBeenCalledTimes(1);
-            expect(confirm.mock.calls[0][2].title).toBe('2 doses were not logged');
-            expect(confirm.mock.calls[0][0]).toContain(`: Metformin ${at}, Candecor ${at}. If you took them`);
+            expect(confirm.mock.calls[0][2].title).toBe('Take not logged for 2 doses');
+            expect(confirm.mock.calls[0][0]).toContain(`: Metformin ${at}, Candecor ${at}. Look in Meds first`);
             expect(toast.mock.calls.map((c) => c[0])).toEqual(['Lisinopril taken']);
         });
 
@@ -3227,7 +3302,7 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             const local = shell([press({ id: 'w8', medIds: ['med-b'] }), press({ id: 'w9', medIds: ['med-b'], slotUnix: SLOT_UNIX - 60, atUnix: TAP_UNIX + 60 })]);
             await drain(local, fakeRecords(archivedB()));
             expect(confirm).toHaveBeenCalledTimes(1);
-            expect(confirm.mock.calls[0][2].title).toBe('2 doses were not logged');
+            expect(confirm.mock.calls[0][2].title).toBe('Take not logged for 2 doses');
             expect(confirm.mock.calls[0][0]).toMatch(/^You pressed Take, but these doses are no longer in your schedule: /);
             expect(local.ackActions).toHaveBeenCalledWith(['w8', 'w9']);
         });
@@ -3244,7 +3319,7 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             globalThis.WGFirstRun = { isActive: () => false };
             await drain(local, records);
             expect(confirm).toHaveBeenCalledTimes(1);
-            expect(confirm.mock.calls[0][2].title).toMatch(/^Metformin .*was not logged$/);
+            expect(confirm.mock.calls[0][2].title).toMatch(/^Take not logged for Metformin /);
             expect(local.ackActions).toHaveBeenCalledWith(['w10']);
             expect(toast).toHaveBeenCalledTimes(1);
         });
@@ -3253,17 +3328,17 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             const now = new Date(2026, 11, 21, 9, 0).getTime(); // a Monday, local time
             const m = (name, day, over = {}) => ({ name, reason: 'unresolved', slotMs: new Date(2026, 11, day, 20, 0).getTime(), atMs: new Date(2026, 11, day, 20, 6).getTime(), ...over });
             expect(notLoggedCopy([m('Candecor', 20)], now)).toEqual({
-                title: 'Candecor Sun 20:00 was not logged',
-                body: 'You pressed Take on Sun at 20:06, but this dose is no longer in your schedule. If you took it, log it in Meds.',
+                title: 'Take not logged for Candecor Sun 20:00',
+                body: 'You pressed Take on Sun at 20:06, but this dose is no longer in your schedule. Look in Meds first: if you took it and it is not there, log it.',
             });
-            expect(notLoggedCopy([m('Candecor', 15)], now).title).toBe('Candecor Tue 20:00 was not logged');
+            expect(notLoggedCopy([m('Candecor', 15)], now).title).toBe('Take not logged for Candecor Tue 20:00');
             expect(notLoggedCopy([m('Candecor', 14, { reason: 'open' })], now)).toEqual({
-                title: 'Candecor 14 Dec 20:00 was not logged',
-                body: 'You pressed Take on 14 Dec at 20:06, but it could not be logged. If you took it, log it in Meds.',
+                title: 'Take not logged for Candecor 14 Dec 20:00',
+                body: 'You pressed Take on 14 Dec at 20:06, but it could not be logged. Look in Meds first: if you took it and it is not there, log it.',
             });
             expect(notLoggedCopy(['A', 'B', 'C', 'D', 'E', 'F'].map((n) => m(n, 21, n === 'F' ? { reason: 'stale' } : {})), now)).toEqual({
-                title: '6 doses were not logged',
-                body: 'You pressed Take at 20:06, but these doses could not be logged: A 20:00, B 20:00, C 20:00, D 20:00 and 2 more. If you took them, log them in Meds.',
+                title: 'Take not logged for 6 doses',
+                body: 'You pressed Take at 20:06, but these doses could not be logged: A 20:00, B 20:00, C 20:00, D 20:00 and 2 more. Look in Meds first: if you took any that are not there, log them.',
             });
         });
     });
