@@ -22,11 +22,8 @@ export default async function todayWidget(ctx) {
   const stored = async () => (await shell(`run-as ${pkg} ls ${file} 2>/dev/null`).catch(() => '')).includes('widget.xml');
   const deviceNow = async () => Number(await shell('date +%s'));
   const home = (extra = '') => shell(`am start -W -f 0x10008000 -n ${pkg}/com.example.medtracker.QaWidgetHost${extra}`);
-  /** Text of every widget view on the screen. */
-  const texts = async () => {
-    await shell('uiautomator dump /sdcard/qa-widget.xml');
-    return [...(await shell('cat /sdcard/qa-widget.xml')).matchAll(/ text="([^"]+)"/g)].map((m) => m[1].replace(/&apos;|&#39;/g, "'"));
-  };
+  // Not `uiautomator dump`: it dies once Playwright's own driver is connected (run 50922396861).
+  const shows = (text, timeout) => device.wait({ text }, { timeout }).then(() => true, () => false);
   const lastDraw = async () => (await shell('logcat -d -s TodayWidget:I')).split('\n').filter((l) => l.includes('drew ')).pop() || '';
 
   await shell(`pm clear ${pkg}`);
@@ -64,12 +61,12 @@ export default async function todayWidget(ctx) {
       await before();
       await home();
       await ctx.waitFor({ text: want[0] }, 30_000);
-      const seen = await texts();
-      (r.frames ||= {})[`${name}-${night === 'yes' ? 'dark' : 'light'}`] = seen;
-      for (const t of want) expect(seen.includes(t), `${name}: no "${t}" in ${JSON.stringify(seen)}`);
-      for (const t of not) expect(!seen.some((x) => x.includes(t)), `${name}: "${t}" shows`);
       await ctx.shot(`${name}-${night === 'yes' ? 'dark' : 'light'}`);
     }
+    await before();
+    for (const t of want) expect(await shows(t, 5000), `${name}: no "${t}"`);
+    for (const t of not) expect(!(await shows(new RegExp(`.*${t}.*`), 500)), `${name}: "${t}" shows`);
+    (r.frames ||= []).push(name);
   };
 
   try {
