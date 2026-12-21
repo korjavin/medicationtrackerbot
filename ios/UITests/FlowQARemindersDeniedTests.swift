@@ -68,17 +68,23 @@ final class FlowQARemindersDeniedTests: XCTestCase {
         let preferences = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         preferences.terminate() // the test above can leave it on another page
         preferences.launch()
+        // Clear of the floating search bar: a row under it counts as hittable, but the bar takes the tap.
+        func reachable(_ e: XCUIElement) -> Bool { e.exists && e.isHittable && e.frame.midY < preferences.frame.height * 0.85 }
+        func scroll(to e: XCUIElement) {
+            _ = e.waitForExistence(timeout: 10)
+            for _ in 0..<8 where !reachable(e) { preferences.swipeUp(); Thread.sleep(forTimeInterval: 1) }
+        }
         for name in ["Apps", "Med Tracker"] {
-            let row = preferences.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
-            for _ in 0..<8 where !(row.waitForExistence(timeout: 3) && row.isHittable) { preferences.swipeUp() }
-            XCTAssertTrue(row.exists && row.isHittable, "no \(name) row in iOS Settings")
+            let row = preferences.buttons[name].firstMatch
+            scroll(to: row)
+            XCTAssertTrue(reachable(row), "no \(name) row in iOS Settings")
             row.tap()
         }
         let test = preferences.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'diagnostic' OR label CONTAINS[c] 'test build'")).firstMatch
         for name in ["Switch account", "Local mode", "Lock"] {
             let toggle = preferences.switches[name].firstMatch
-            for _ in 0..<5 where !(toggle.waitForExistence(timeout: 3) && toggle.isHittable) { preferences.swipeUp() }
-            XCTAssertTrue(toggle.exists && toggle.isHittable, "no \(name) switch on the app's Settings page")
+            scroll(to: toggle)
+            XCTAssertTrue(reachable(toggle), "no \(name) switch on the app's Settings page")
             XCTAssertFalse(test.exists, "a test-only entry on the app's Settings page")
             shot("app-page-\(name.lowercased().replacingOccurrences(of: " ", with: "-"))")
         }
