@@ -37,8 +37,9 @@ class PermissionsRationaleActivity : Activity() {
                 "When you switch on the Health Connect import in Settings, Med Tracker reads your blood " +
                     "pressure, weight, sleep, workouts, steps, heart rate and blood oxygen, only while the app " +
                     "is open. These records are kept in the app on this phone. If you use an account, they are " +
-                    "encrypted on the phone before they sync. Med Tracker writes to Health Connect only " +
-                    "if you also switch on “Also write my entries”. The blood pressure entries (with the pulse you noted), weight entries, " +
+                    "encrypted on the phone before they sync. Features you turn on yourself, such as AI, voice " +
+                    "calls or Telegram, can send some of them to those services. Med Tracker writes to Health " +
+                    "Connect only if you also switch on “Also write my entries”. The blood pressure entries (with the pulse you noted), weight entries, " +
                     "and the workouts you complete in the app (start, end and type only, no exercises, sets or weights) that you " +
                     "add or change on this phone are then copied to Health Connect, where apps you allow can " +
                     "read them. It never writes back what it imported. Turning it off stops copying and " +
