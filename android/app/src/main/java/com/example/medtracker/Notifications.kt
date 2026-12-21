@@ -328,11 +328,13 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 row(items.optJSONObject(i) ?: continue, now)?.let { keep.put(it) }
             }
             // Every press the page has not acked yet edits the new list too, or a schedule built before
-            // the press would bring the taken / snoozed rows back.
-            val rows = queued(store(c), host).fold(keep, ::edit)
+            // the press would bring the taken / snoozed rows back. A snooze adds its row only for a
+            // tag the page still has (read before the edits): a dose logged since must not ring again.
+            val open = openTags?.let { tags(it) + rowTags(keep) }
+            val rows = queued(store(c), host).fold(keep) { list, a -> edit(list, a, open) }
             store(c).edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
             if (openTags != null) {
-                val live = tags(openTags) + (0 until rows.length()).mapNotNull { rows.getJSONObject(it).optString("tag").ifEmpty { null } }
+                val live = tags(openTags) + rowTags(rows)
                 val nm = manager(c)
                 stale(nm.activeNotifications.map { it.tag }, live).forEach { nm.cancel(it, 0) }
             }
@@ -383,6 +385,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             posted.filterNotNull().filter { ':' in it && it !in live }.toSet()
 
         private fun objects(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.optJSONObject(it) }
+        private fun rowTags(rows: JSONArray) = objects(rows).mapNotNull { it.optString("tag").ifEmpty { null } }
         private fun strings(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.opt(it) as? String }
 
         /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
@@ -428,9 +431,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * The one edit a press makes to a row list, shared by [press] and [schedule] (an incoming list
          * gets every un-acked press again). Only rows of the press's tag change. take: drop those whose
          * medIds all lie within the press's. skip: drop them all. snooze: drop those before atUnix +
-         * [SNOOZE] and add the pressed row once at that time. Applying it again to its own result changes nothing.
+         * [SNOOZE] and add the pressed row once at that time — only if its tag is in [live] (null: always,
+         * a press or a page without openTags). Applying it again to its own result changes nothing.
          */
-        internal fun edit(rows: JSONArray, a: JSONObject): JSONArray {
+        internal fun edit(rows: JSONArray, a: JSONObject, live: Set<String>? = null): JSONArray {
             val tag = a.optString("tag")
             val back = a.optLong("atUnix") + SNOOZE
             val meds = strings(a.optJSONArray("medIds")).toSet()
@@ -444,7 +448,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 }
             })
             val copy = a.optJSONObject("row")
-            if (snooze && copy != null && objects(out).none { it.optString("tag") == tag && it.optLong("fireAtUnix") == back }) {
+            if (snooze && copy != null && (live == null || tag in live) && objects(out).none { it.optString("tag") == tag && it.optLong("fireAtUnix") == back }) {
                 out.put(JSONObject(copy.toString()).put("fireAtUnix", back))
             }
             return out
