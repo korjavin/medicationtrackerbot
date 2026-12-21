@@ -1,0 +1,178 @@
+package com.example.medtracker
+
+import android.app.AlarmManager
+import android.app.NotificationManager
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.UserManager
+import android.widget.RemoteViews
+import com.example.medtracker.WidgetList.Kind
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadow.api.Shadow
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+
+/** The Today widget's store, its clear path and its alarm (bd med-3p2h.2). The frames: WidgetListTest. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE, shadows = [TodayWidgetTest.Widgets::class])
+class TodayWidgetTest {
+    /** The home screen: which widget ids exist, and what was pushed to them (Robolectric's own would inflate). */
+    @Implements(AppWidgetManager::class)
+    class Widgets {
+        @Implementation fun getAppWidgetIds(provider: ComponentName): IntArray = ids
+        @Implementation fun updateAppWidget(to: IntArray, views: RemoteViews) { drawn += to.toList() }
+
+        companion object {
+            var ids = intArrayOf()
+            val drawn = mutableListOf<List<Int>>()
+            @JvmStatic @Implementation fun getInstance(c: Context): AppWidgetManager = Shadow.newInstanceOf(AppWidgetManager::class.java)
+        }
+    }
+
+    private val c: Context = RuntimeEnvironment.getApplication()
+    private val now = System.currentTimeMillis() / 1000
+    private val alarms get() = shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms
+        .filter { shadowOf(it.operation).savedIntent.component?.className == TodayWidget::class.java.name }
+    private val file get() = File(c.dataDir, "shared_prefs/${TodayWidget.PREFS}.xml")
+
+    private fun list(made: Long = now, name: String = "Candecor") = JSONObject().put("v", 1).put("generatedAtUnix", made)
+        .put("timeZone", ZoneId.systemDefault().id)
+        .put("rules", JSONObject().put("showBeforeSec", 7200).put("missedAfterSec", 300).put("logAfterSec", 14400).put("keepAfterSec", 7200))
+        .put("days", JSONArray().put(JSONObject().put("date", LocalDate.now().toString()).put("items", JSONArray().put(
+            JSONObject().put("kind", "dose").put("slotUnix", now).put("url", "/?tab=today")
+                .put("doses", JSONArray().put(JSONObject().put("medId", "m").put("name", name).put("state", "open")))))))
+    private fun shown() = TodayWidget.frame(c).rows.map { it.names }
+
+    @Before
+    fun placed() {
+        Widgets.ids = intArrayOf(4, 9)
+        Widgets.drawn.clear()
+        Notifications.schedule(c, "a.test", JSONArray()) // reminders off: still the vault's host
+    }
+
+    @After
+    fun cleared() = Notifications.clear(c)
+
+    @Test
+    fun setStoresDrawsEveryWidgetAndArmsItsOwnInexactAlarm() {
+        assertEquals(true, TodayWidget.set(c, "a.test", list()))
+        assertTrue(file.exists())
+        assertEquals(listOf("Candecor"), shown())
+        assertEquals(listOf(listOf(4, 9)), Widgets.drawn)
+        val alarm = alarms.single()
+        assertEquals(TodayWidget.frame(c).next!! * 1000, alarm.triggerAtMs)
+        assertTrue("allow while idle", alarm.isAllowWhileIdle)
+        // The reminders re-arm their own alarm only.
+        Notifications.schedule(c, "a.test", JSONArray())
+        assertEquals(1, alarms.size)
+        TodayWidget().onReceive(c, shadowOf(alarm.operation).savedIntent)
+        TodayWidget().onReceive(c, Intent(Intent.ACTION_TIMEZONE_CHANGED))
+        TodayWidget().onReceive(c, Intent(Intent.ACTION_TIME_CHANGED))
+        assertEquals("the alarm, a new zone and a set clock redraw", 4, Widgets.drawn.size)
+        assertEquals("one alarm at a time", 1, alarms.size)
+    }
+
+    @Test
+    fun withoutAWidgetNothingIsStored() {
+        Widgets.ids = intArrayOf()
+        assertEquals(false, TodayWidget.set(c, "a.test", list()))
+        assertFalse(file.exists())
+        assertEquals("even an invalid list answers stored: false", false, TodayWidget.set(c, "a.test", null))
+        assertTrue(Widgets.drawn.isEmpty() && alarms.isEmpty())
+    }
+
+    @Test
+    fun removingTheLastWidgetDeletesTheFile() {
+        TodayWidget.set(c, "a.test", list())
+        TodayWidget().onDisabled(c)
+        assertFalse(file.exists())
+        assertTrue(alarms.isEmpty())
+        // A missed removal broadcast: the next app start or list finds no widget.
+        TodayWidget.set(c, "a.test", list())
+        assertTrue(file.exists())
+        Widgets.ids = intArrayOf()
+        TodayWidget.refresh(c)
+        assertFalse(file.exists())
+        assertTrue(alarms.isEmpty())
+    }
+
+    @Test
+    fun aRefusedListKeepsTheOldOne() {
+        TodayWidget.set(c, "a.test", list(made = now - 10))
+        assertNull(TodayWidget.set(c, "a.test", list(name = "")))
+        assertNull(TodayWidget.set(c, "a.test", null))
+        assertNull("older", TodayWidget.set(c, "a.test", list(made = now - 11, name = "Old")))
+        assertEquals(listOf("Candecor"), shown())
+        assertEquals("the same second is not older", true, TodayWidget.set(c, "a.test", list(made = now - 10, name = "Same")))
+        assertEquals(true, TodayWidget.set(c, "a.test", list(name = "New")))
+        assertEquals(listOf("New"), shown())
+        // Made while the clock ran a day ahead: it must not block every list until then.
+        TodayWidget.set(c, "a.test", list(made = now + 86_400, name = "Ahead"))
+        assertEquals(true, TodayWidget.set(c, "a.test", list(name = "Clock set back")))
+        assertEquals(listOf("Clock set back"), shown())
+    }
+
+    @Test
+    fun clearDeletesTheListAndDrawsSignedOut() {
+        TodayWidget.set(c, "a.test", list())
+        Widgets.drawn.clear()
+        Notifications.clear(c)
+        assertFalse(file.exists())
+        assertEquals("every widget is redrawn", listOf(listOf(4, 9)), Widgets.drawn)
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertTrue(alarms.isEmpty())
+        // A list still in flight when the vault was cleared, or from another vault.
+        assertEquals(false, TodayWidget.set(c, "a.test", list()))
+        assertFalse(file.exists())
+        Notifications.schedule(c, "b.test", JSONArray())
+        assertEquals(false, TodayWidget.set(c, "a.test", list()))
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+    }
+
+    @Test
+    fun beforeTheFirstUnlockNothingOpensTheWidgetStore() {
+        TodayWidget.set(c, "a.test", list())
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        Notifications.schedule(c, "a.test", JSONArray().put(JSONObject().put("fireAtUnix", now + 3).put("body", "b").put("tag", "s:1")))
+        // Credential-encrypted storage throws while locked.
+        val locked = object : ContextWrapper(c) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
+                if (name == TodayWidget.PREFS) throw IllegalStateException("locked") else super.getSharedPreferences(name, mode)
+            override fun deleteSharedPreferences(name: String): Boolean = throw IllegalStateException("locked")
+        }
+        val user = shadowOf(c.getSystemService(UserManager::class.java))
+        user.setUserUnlocked(false)
+        try {
+            Notifications.Rearm().onReceive(locked, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+            Notifications.Fire().onReceive(locked, Intent())
+            assertEquals("the reminder posts as before", listOf("s:1"), nm.activeNotifications.map { it.tag })
+            TodayWidget.refresh(locked)
+            TodayWidget.clear(locked)
+            assertEquals(false, TodayWidget.set(locked, "a.test", list()))
+        } finally {
+            user.setUserUnlocked(true)
+        }
+        assertEquals("the list survived", listOf("Candecor"), shown())
+    }
+}

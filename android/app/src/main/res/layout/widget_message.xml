@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing to press (WD6-WD10). Its own text is WD10: also what a new widget shows before the first draw.
+     The inner column is centred but never taller than the frame, so large text cuts the last line, not the title. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@android:id/background"
+    style="@style/Widget.Wd.Frame"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_vertical"
+        android:orientation="vertical">
+
+        <TextView
+            android:id="@+id/wd_title"
+            style="@style/Widget.Wd.Strong"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:lineHeight="23sp"
+            android:maxLines="4"
+            android:text="Open Med Tracker"
+            android:textSize="18sp" />
+
+        <TextView
+            android:id="@+id/wd_sub"
+            style="@style/Widget.Wd.Meta"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:maxLines="2"
+            android:text="No doses on this phone" />
+
+        <TextView
+            android:id="@+id/wd_updated"
+            style="@style/Widget.Wd.Updated"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:visibility="gone" />
+    </LinearLayout>
+</FrameLayout>

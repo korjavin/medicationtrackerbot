@@ -1,0 +1,229 @@
+package com.example.medtracker
+
+import com.example.medtracker.WidgetList.Kind
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+/** The Today widget's list grammar and frames (screens-meds-widget.html), from contract-shaped JSON (epic med-3p2h B). */
+@RunWith(RobolectricTestRunner::class) // org.json only
+@Config(sdk = [34], manifest = Config.NONE)
+class WidgetListTest {
+    private val zone = ZoneId.of("Europe/Berlin")
+    private val mon = "2026-12-21"
+    private val tue = "2026-12-22"
+
+    private fun t(day: String, hm: String, z: ZoneId = zone) = LocalDateTime.parse("${day}T$hm:00").atZone(z).toEpochSecond()
+    private fun dose(name: String, state: String = "open") = JSONObject().put("medId", "m-$name").put("name", name).put("state", state)
+    private fun item(day: String, hm: String, vararg doses: JSONObject) = JSONObject().put("kind", "dose").put("slotUnix", t(day, hm))
+        .put("url", "/?action=medication_confirm&ids=1&scheduled=2").put("doses", JSONArray(doses.toList()))
+    private fun day(date: String, vararg items: JSONObject) = JSONObject().put("date", date).put("items", JSONArray(items.toList()))
+    private fun list(made: Long, vararg days: JSONObject) = JSONObject().put("v", 1).put("generatedAtUnix", made).put("timeZone", zone.id)
+        .put("rules", JSONObject().put("showBeforeSec", 7200).put("missedAfterSec", 300).put("logAfterSec", 14400).put("keepAfterSec", 7200))
+        .put("days", JSONArray(days.toList()))
+    private fun frame(list: JSONObject?, now: Long, z: ZoneId = zone, listHost: String? = "a.test", host: String? = "a.test") =
+        WidgetList.frame(list?.let { WidgetList.parse(it)!! }, listHost, host, now, z)
+    private fun WidgetList.Frame.lines() = rows.map { "${it.names} | ${it.label} ${it.time}" }
+
+    private val threeTaken = arrayOf(item(mon, "07:00", dose("A", "taken")), item(mon, "08:00", dose("B", "taken")), item(mon, "12:00", dose("C", "taken")))
+    private val dueList = list(t(mon, "20:04"), day(mon, *threeTaken, item(mon, "20:00", dose("Candecor")), item(mon, "22:00", dose("Magnesium"))), day(tue))
+
+    @Test
+    fun wd1ADoseIsDue() {
+        val f = frame(dueList, t(mon, "20:04"))
+        assertEquals(Kind.ROWS, f.kind)
+        assertEquals("3 of 5 doses", f.title)
+        assertEquals("Updated 20:04", f.updated)
+        assertEquals(listOf("Candecor | Due 20:00", "Magnesium | Next 22:00"), f.lines())
+        assertFalse(f.rows[0].missed)
+        assertEquals("Due turns Missed", t(mon, "20:05"), f.next)
+        assertEquals("then the next slot is due", t(mon, "22:00"), frame(dueList, t(mon, "20:05")).next)
+    }
+
+    @Test
+    fun wd3MissedAndDueOldestFirst() {
+        val l = list(t(mon, "17:00"), day(mon, item(mon, "20:00", dose("Candecor")), item(mon, "18:00", dose("Metformin")), item(mon, "08:00", dose("A", "taken"))))
+        val f = frame(l, t(mon, "20:04"))
+        assertEquals(listOf("Metformin | Missed 18:00", "Candecor | Due 20:00"), f.lines())
+        assertEquals(listOf(true, false), f.rows.map { it.missed })
+        assertEquals("1 of 3 doses", f.title)
+        assertEquals("Missed starts at slot + 5 min", "Due", frame(l, t(mon, "18:05") - 1).rows[0].label)
+        assertEquals("Missed", frame(l, t(mon, "18:05")).rows[0].label)
+        assertEquals("a missed dose stays all day", "Metformin", frame(l, t(mon, "23:59")).rows[0].names)
+    }
+
+    @Test
+    fun wd5OneRowPerTimeNamesOnlyTheOpenDoses() {
+        val l = list(t(mon, "19:00"), day(mon,
+            item(mon, "20:00", dose("Hydrochlorothiazide 12.5 mg"), dose("Done", "taken"), dose("Candecor"), dose("Metformin")),
+            item(mon, "21:00", dose("Third")), item(mon, "22:00", dose("Magnesium glycinate 400 mg"))))
+        val f = frame(l, t(mon, "20:01"))
+        assertEquals("Hydrochlorothiazide 12.5 mg, Candecor, Metformin", f.rows[0].names)
+        assertEquals(3, f.rows[0].meds)
+        // +N on small, "N more" on medium: rows, one per time slot, due or upcoming.
+        assertEquals(3, f.rows.size)
+        assertEquals("1 of 6 doses", f.title)
+    }
+
+    @Test
+    fun wd6NothingUntilNamesNoMedicine() {
+        val l = list(t(mon, "14:10"), day(mon, *threeTaken, item(mon, "20:00", dose("Candecor")), item(mon, "22:00", dose("Magnesium"))))
+        val f = frame(l, t(mon, "14:10"))
+        assertEquals(Kind.LATER, f.kind)
+        assertEquals("Nothing until 20:00", f.title)
+        assertEquals("3 of 5 doses taken", f.sub)
+        assertTrue(f.rows.isEmpty())
+        assertFalse(f.toString().contains("Candecor"))
+        assertEquals("20:00 enters its window", t(mon, "18:00"), f.next)
+        assertEquals(listOf("Candecor | Next 20:00"), frame(l, t(mon, "18:00")).lines())
+    }
+
+    @Test
+    fun wd7AllDoneCarriesItsDate() {
+        val done = list(t(mon, "22:03"), day(mon, *threeTaken, item(mon, "20:00", dose("D", "taken"), dose("E", "taken"))), day(tue, item(tue, "08:00", dose("A"))))
+        val f = frame(done, t(mon, "22:03"))
+        assertEquals(Kind.DONE, f.kind)
+        assertEquals("All done today", f.title)
+        assertEquals("Mon 21 Dec · 5 taken", f.sub)
+        assertEquals("midnight", t(tue, "00:00"), f.next)
+        val skipped = list(t(mon, "22:03"), day(mon, *threeTaken, item(mon, "20:00", dose("D", "taken"), dose("E", "skipped"))))
+        assertEquals("Mon 21 Dec · 4 taken · 1 skipped", frame(skipped, t(mon, "22:03")).sub)
+        assertEquals("Mon 21 Dec · 1 skipped", frame(list(t(mon, "09:00"), day(mon, item(mon, "08:00", dose("A", "skipped")))), t(mon, "09:00")).sub)
+        // Redrawn after midnight: the new day's own frame, never yesterday's "All done".
+        val after = frame(done, t(tue, "00:00"))
+        assertEquals("Nothing until 08:00", after.title)
+        assertEquals("0 of 1 dose taken", after.sub)
+        assertEquals("Updated 21 Dec 22:03", after.updated)
+        assertEquals("not covered after midnight", Kind.STALE, frame(skipped, t(tue, "00:00")).kind)
+    }
+
+    @Test
+    fun wd8NothingPlannedCarriesItsDate() {
+        val l = list(t(mon, "09:12"), day(mon), day(tue))
+        val f = frame(l, t(mon, "09:12"))
+        assertEquals(Kind.EMPTY, f.kind)
+        assertEquals("Nothing planned today", f.title)
+        assertEquals("Mon 21 Dec", f.sub)
+        assertEquals("Updated 09:12", f.updated)
+        assertEquals(t(tue, "00:00"), f.next)
+        val after = frame(l, t(tue, "00:01"))
+        assertEquals("redrawn after midnight", "Tue 22 Dec", after.sub)
+        assertEquals("Updated 21 Dec 09:12", after.updated)
+    }
+
+    @Test
+    fun wd9OutOfDateHasNoNameAndNoCount() {
+        for (f in listOf(frame(dueList, t("2026-12-28", "20:04")), frame(dueList, t(mon, "20:04"), ZoneId.of("Asia/Tokyo")))) {
+            assertEquals(Kind.STALE, f.kind)
+            assertEquals("Open the app to see today's doses", f.title)
+            assertEquals("This list is out of date", f.sub)
+            assertTrue(f.rows.isEmpty())
+            assertFalse(f.toString().contains("Candecor") || f.toString().contains("of 5"))
+            assertNull("only the app or a set clock changes it", f.next)
+        }
+        assertEquals("Updated 21 Dec", frame(dueList, t("2026-12-28", "20:04")).updated)
+        // Another zone, the same day there too: the time in the phone's zone.
+        assertEquals("Updated 19:04", frame(dueList, t(mon, "20:04"), ZoneId.of("Europe/London")).updated)
+    }
+
+    @Test
+    fun sameZoneUnderAnotherNameIsNotAZoneChange() {
+        assertTrue(WidgetList.sameZone("Asia/Calcutta", ZoneId.of("Asia/Kolkata")))
+        assertTrue(WidgetList.sameZone("UTC", ZoneId.of("Etc/UTC")))
+        assertFalse(WidgetList.sameZone("Europe/Berlin", ZoneId.of("Europe/London")))
+        assertFalse(WidgetList.sameZone("Not/AZone", zone))
+    }
+
+    @Test
+    fun wd10NoListOrAnotherVaultsList() {
+        val now = t(mon, "20:04")
+        for (f in listOf(frame(null, now), frame(dueList, now, listHost = "b.test"), frame(dueList, now, host = null), frame(dueList, now, listHost = null, host = null))) {
+            assertEquals(WidgetList.Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone"), f)
+        }
+    }
+
+    @Test
+    fun wd16LateDoseStaysFourHoursPastMidnight() {
+        val l = list(t(mon, "23:10"), day(mon, item(mon, "23:30", dose("Magnesium"))), day(tue, item(tue, "01:30", dose("Candecor")), item(tue, "12:00", dose("A"), dose("B"), dose("C"), dose("D"))))
+        val f = frame(l, t(tue, "01:00"))
+        assertEquals(listOf("Magnesium | Missed Mon 23:30", "Candecor | Next 01:30"), f.lines())
+        assertEquals("the new day's count", "0 of 5 doses", f.title)
+        assertEquals("Updated 21 Dec 23:10", f.updated)
+        assertEquals(t(tue, "01:30"), f.next)
+        assertEquals("the late dose leaves next", t(tue, "03:30"), frame(l, t(tue, "02:00")).next)
+        assertEquals(2, frame(l, t(tue, "03:30") - 1).rows.size)
+        assertEquals("gone at 03:30", listOf("Candecor | Missed 01:30"), frame(l, t(tue, "03:30")).lines())
+        assertEquals("an earlier dose leaves with its day", emptyList<String>(),
+            frame(list(t(mon, "19:00"), day(mon, item(mon, "18:00", dose("A"))), day(tue)), t(tue, "00:00")).lines())
+        val other = frame(list(t(mon, "23:10"), day(mon, item(mon, "23:30", dose("Magnesium"))), day(tue)), t(tue, "01:00"))
+        assertEquals("No doses today", other.title)
+        assertEquals("before midnight the next day's early dose shows too", listOf("Magnesium | Due 23:30", "Candecor | Next 01:30"), frame(l, t(mon, "23:31")).lines())
+    }
+
+    @Test
+    fun dayEndsAtLocalMidnightOnAClockChangeDay() {
+        // 2026-10-25: 25 hours in Berlin.
+        val l = list(t("2026-10-25", "10:00"), day("2026-10-25", item("2026-10-25", "09:00", dose("A", "taken"))))
+        assertEquals(t("2026-10-26", "00:00"), frame(l, t("2026-10-25", "10:00")).next)
+        assertEquals(25 * 3600L, t("2026-10-26", "00:00") - t("2026-10-25", "00:00"))
+    }
+
+    @Test
+    fun grammarKeepsAValidListAndSkipsUnknownKinds() {
+        val plan = WidgetList.parse(list(5, day(mon,
+            JSONObject().put("kind", "workout").put("atUnix", 7).put("name", "Push day").put("state", "open").put("url", "/?tab=workouts"),
+            item(mon, "08:00", dose("A")).put("url", "https://evil.example/?tab=today"))))!!
+        assertEquals(LocalDate.parse(mon), plan.days.single().date)
+        val only = plan.days.single().items.single()
+        assertEquals("a url outside the allowlist falls back, like a reminder row's", ReminderPath.FALLBACK, only.url)
+        assertEquals("m-A", only.doses.single().medId)
+        assertEquals(7200L, plan.showBefore)
+    }
+
+    @Test
+    fun anyBreachRefusesTheWholeList() {
+        val x = "x"
+        fun one(change: JSONObject.() -> Unit) = list(5, day(mon, item(mon, "08:00", dose("ok")), item(mon, "09:00", dose("A").apply(change))))
+        fun slot(change: JSONObject.() -> Unit) = list(5, day(mon, item(mon, "09:00", dose("A")).apply(change)))
+        fun top(change: JSONObject.() -> Unit) = list(5, day(mon, item(mon, "09:00", dose("A")))).apply(change)
+        assertNotNull(WidgetList.parse(top {}))
+        assertNotNull("limits are inclusive", WidgetList.parse(one { put("name", x.repeat(120)).put("medId", x.repeat(64)) }))
+        val bad = mapOf(
+            "v 2" to top { put("v", 2) }, "v text" to top { put("v", "1") }, "no v" to top { remove("v") },
+            "no generatedAt" to top { remove("generatedAtUnix") }, "text generatedAt" to top { put("generatedAtUnix", "5") },
+            "fractional generatedAt" to top { put("generatedAtUnix", 5.5) }, "negative generatedAt" to top { put("generatedAtUnix", -1) },
+            "empty zone" to top { put("timeZone", "") }, "long zone" to top { put("timeZone", x.repeat(65)) },
+            "no rules" to top { remove("rules") }, "missing rule" to top { getJSONObject("rules").remove("keepAfterSec") },
+            "text rule" to top { getJSONObject("rules").put("showBeforeSec", "7200") },
+            "no days" to top { remove("days") }, "9 days" to list(5, *Array(9) { day(mon) }), "day not an object" to top { getJSONArray("days").put(3) },
+            "bad date" to list(5, day("2026-02-30")), "date form" to list(5, day("21.12.2026")),
+            "65 items" to list(5, day(mon, *Array(65) { item(mon, "08:00", dose("A")) })),
+            "21 doses" to list(5, day(mon, item(mon, "08:00", *Array(21) { dose("A$it") }))),
+            "no doses" to list(5, day(mon, item(mon, "08:00"))),
+            "no kind" to slot { remove("kind") }, "no slot" to slot { remove("slotUnix") }, "slot past year 9999" to slot { put("slotUnix", Long.MAX_VALUE) },
+            "empty name" to one { put("name", "") }, "long name" to one { put("name", x.repeat(121)) }, "name number" to one { put("name", 7) },
+            "empty medId" to one { put("medId", "") }, "long medId" to one { put("medId", x.repeat(65)) },
+            "state" to one { put("state", "snoozed") }, "no state" to one { remove("state") },
+        )
+        for ((why, l) in bad) assertNull(why, WidgetList.parse(l))
+        assertNull(WidgetList.parse(null))
+    }
+
+    @Test
+    fun rowsNeedMoreHeightWithLargeText() {
+        assertTrue("4 x 2 holds two rows", TodayWidget.height(2, 1f) <= 176f)
+        assertTrue("and not three", TodayWidget.height(3, 1f) > 176f)
+        assertTrue("large text: one row", TodayWidget.height(2, 2f) > 176f)
+    }
+}

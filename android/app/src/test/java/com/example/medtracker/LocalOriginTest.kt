@@ -111,6 +111,8 @@ class LocalOriginTest {
         assertTrue(account.contains("notifications.openSettings") && local.contains("notifications.openSettings"))
         assertTrue(account.contains("app.openSettings") && local.contains("app.openSettings"))
         assertTrue(account.contains("back.state") && local.contains("back.state"))
+        // The page's gate for the Today widget's list (bd med-3p2h.2): both modes.
+        assertTrue(account.contains("widget.set") && local.contains("widget.set"))
         // The page's gate for reminder repeats (bd med-inf4.4): both modes.
         val queue = listOf("notifications.actions", "notifications.ackActions")
         assertTrue(account.containsAll(queue) && local.containsAll(queue))
