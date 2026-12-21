@@ -262,25 +262,23 @@ export function receiptCopy(taken) {
   return { title, detail };
 }
 
-// '' today, the weekday off today, the date ("14 Dec") from 7 days on.
-const dayOf = (ms, nowMs) => {
-  const midnight = (t) => new Date(t).setHours(0, 0, 0, 0);
-  const days = Math.abs(Math.round((midnight(nowMs) - midnight(ms)) / 86400000)); // rounded over a DST change
-  const d = new Date(ms);
-  if (!days) return '';
-  return days < 7 ? d.toLocaleDateString('en-US', { weekday: 'short' })
-    : `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
-};
-const slotLabel = (ms, nowMs) => `${dayOf(ms, nowMs)} ${hhmm(ms)}`.trim();
-
 // Kit WD17 (screens-meds-widget.html): the doses a phone Take did not log.
 // The queued press does not say whether it came from the widget or a
 // notification, so the text does not either. It speaks of the press and sends
 // the user to look first: a dose logged by hand names no slot, so it cannot be
-// told apart from a missing one.
+// told apart from a missing one. A time off today carries its weekday, from 7
+// days on its date. `note` ({ lead, text }) stands over the timeline after
+// Open Meds, when the dialog and its list are gone.
 export function notLoggedCopy(items, nowMs) {
-  const day = (ms) => dayOf(ms, nowMs);
-  const dose = (m) => `${m.name || 'Medication'} ${slotLabel(m.slotMs, nowMs)}`;
+  const midnight = (ms) => new Date(ms).setHours(0, 0, 0, 0);
+  const day = (ms) => {
+    const days = Math.abs(Math.round((midnight(nowMs) - midnight(ms)) / 86400000)); // rounded over a DST change
+    const d = new Date(ms);
+    if (!days) return '';
+    return days < 7 ? d.toLocaleDateString('en-US', { weekday: 'short' })
+      : `${d.getDate()} ${d.toLocaleDateString('en-US', { month: 'short' })}`;
+  };
+  const dose = (m) => [m.name || 'Medication', day(m.slotMs), hhmm(m.slotMs)].filter(Boolean).join(' ');
   const presses = new Set(items.map((m) => `${day(m.atMs) && ` on ${day(m.atMs)}`} at ${hhmm(m.atMs)}`));
   const pressed = `You pressed Take${presses.size === 1 ? [...presses][0] : ''}, but`;
   const reason = new Set(items.map((m) => m.reason)).size === 1 ? items[0].reason : 'open';
@@ -290,7 +288,12 @@ export function notLoggedCopy(items, nowMs) {
       stale: 'this dose was changed in the app after that and is still open',
       open: 'it could not be logged',
     }[reason];
-    return { title: `Take not logged for ${dose(items[0])}`, body: `${pressed} ${why}. Look in Meds first: if you took it and it is not there, log it.` };
+    const title = `Take not logged for ${dose(items[0])}`;
+    return {
+      title,
+      body: `${pressed} ${why}. Look in Meds first: if you took it and it is not there, log it.`,
+      note: { lead: `${title}.`, text: 'If the dose is not below, log it.' },
+    };
   }
   const why = {
     unresolved: 'these doses are no longer in your schedule',
@@ -298,7 +301,12 @@ export function notLoggedCopy(items, nowMs) {
     open: 'these doses could not be logged',
   }[reason];
   const list = items.slice(0, 4).map(dose).join(', ') + (items.length > 4 ? ` and ${items.length - 4} more` : '');
-  return { title: `Take not logged for ${items.length} doses`, body: `${pressed} ${why}: ${list}. Look in Meds first: if you took any that are not there, log them.` };
+  const title = `Take not logged for ${items.length} doses`;
+  return {
+    title,
+    body: `${pressed} ${why}: ${list}. Look in Meds first: if you took any that are not there, log them.`,
+    note: { lead: `${title}:`, text: `${list}. Log any that are not below.` },
+  };
 }
 
 // Shows WD17 once for the whole drain. False when it cannot be shown now: no
@@ -311,10 +319,10 @@ async function reportNotLogged(items, records, nowMs) {
   const meds = await records.list('medication').catch(() => []);
   if (typeof win.safeConfirm !== 'function' || win.WGFirstRun?.isActive?.() || win.document?.visibilityState === 'hidden') return false;
   const nameOf = new Map(meds.map((m) => [String(m.recordId), m.name]));
-  const { title, body } = notLoggedCopy(items.map((m) => ({ ...m, name: nameOf.get(m.medId) })), nowMs);
+  const { title, body, note } = notLoggedCopy(items.map((m) => ({ ...m, name: nameOf.get(m.medId) })), nowMs);
   const { medId, slotMs } = items[0];
   win.safeConfirm(body, (open) => {
-    if (open) win.showMedsReminderOutOfDate({ medId, scheduled: new Date(slotMs).toISOString(), takeLabel: slotLabel(slotMs, nowMs) });
+    if (open) win.showMedsReminderOutOfDate({ medId, scheduled: new Date(slotMs).toISOString(), note });
   // focusCancel: it can open over a form being typed in; Enter must not leave it for Meds.
   }, { title, icon: 'pill', tone: 'danger', destructive: false, focusCancel: true, cancelLabel: 'Close', confirmLabel: 'Open Meds' });
   return true;

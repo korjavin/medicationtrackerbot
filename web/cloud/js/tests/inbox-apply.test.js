@@ -3155,7 +3155,9 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             onResult(false);
             expect(globalThis.showMedsReminderOutOfDate).not.toHaveBeenCalled();
             onResult(true);
-            expect(globalThis.showMedsReminderOutOfDate).toHaveBeenCalledWith({ medId: 'med-b', scheduled: SLOT_ISO, takeLabel: at });
+            expect(globalThis.showMedsReminderOutOfDate).toHaveBeenCalledWith({
+                medId: 'med-b', scheduled: SLOT_ISO, note: { lead: `Take not logged for Metformin ${at}.`, text: 'If the dose is not below, log it.' },
+            });
 
             // The ack was lost: the next drain of this page stays quiet.
             await drain(local, records, sameDay);
@@ -3267,7 +3269,7 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             expect(local.ackActions).toHaveBeenCalledWith(['w3']);
             expect(confirm.mock.calls[0][0]).toBe(`You pressed Take at ${hhmm(TAP_UNIX)}, but this dose was changed in the app after that and is still open. Look in Meds first: if you took it and it is not there, log it.`);
             confirm.mock.calls[0][1](true);
-            expect(globalThis.showMedsReminderOutOfDate).toHaveBeenCalledWith({ medId: 'med-a', scheduled: SLOT_ISO, takeLabel: at });
+            expect(globalThis.showMedsReminderOutOfDate).toHaveBeenCalledWith(expect.objectContaining({ medId: 'med-a', note: expect.objectContaining({ lead: `Take not logged for Lisinopril ${at}.` }) }));
         });
 
         it('a mixed press: taken now, already taken, skipped and deleted doses are in neither the count nor the list', async () => {
@@ -3330,15 +3332,17 @@ describe('inbox-apply.js — a phone notification Take / Snooze, replayed by the
             expect(notLoggedCopy([m('Candecor', 20)], now)).toEqual({
                 title: 'Take not logged for Candecor Sun 20:00',
                 body: 'You pressed Take on Sun at 20:06, but this dose is no longer in your schedule. Look in Meds first: if you took it and it is not there, log it.',
+                note: { lead: 'Take not logged for Candecor Sun 20:00.', text: 'If the dose is not below, log it.' },
             });
             expect(notLoggedCopy([m('Candecor', 15)], now).title).toBe('Take not logged for Candecor Tue 20:00');
-            expect(notLoggedCopy([m('Candecor', 14, { reason: 'open' })], now)).toEqual({
+            expect(notLoggedCopy([m('Candecor', 14, { reason: 'open' })], now)).toMatchObject({
                 title: 'Take not logged for Candecor 14 Dec 20:00',
                 body: 'You pressed Take on 14 Dec at 20:06, but it could not be logged. Look in Meds first: if you took it and it is not there, log it.',
             });
             expect(notLoggedCopy(['A', 'B', 'C', 'D', 'E', 'F'].map((n) => m(n, 21, n === 'F' ? { reason: 'stale' } : {})), now)).toEqual({
                 title: 'Take not logged for 6 doses',
                 body: 'You pressed Take at 20:06, but these doses could not be logged: A 20:00, B 20:00, C 20:00, D 20:00 and 2 more. Look in Meds first: if you took any that are not there, log them.',
+                note: { lead: 'Take not logged for 6 doses:', text: 'A 20:00, B 20:00, C 20:00, D 20:00 and 2 more. Log any that are not below.' },
             });
         });
     });

@@ -1261,9 +1261,12 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         expect(noteText()).toMatch(/^Reminder for \d\d:\d\d .+ is out of date\. Pick the dose you mean\.$/);
 
         // WD17 (bd med-3p2h.4): from the phone's "Take not logged" dialog the
-        // note has its own text; the next Telegram tap reads as before.
-        window.showMedsReminderOutOfDate({ medId: '3', scheduled: info.scheduled, takeLabel: 'Mon 08:20' });
-        await vi.waitFor(() => expect(noteText()).toBe('Your Take for Mon 08:20 was not logged. If the dose is not below, log it.'));
+        // note has its own words (notification-actions.js notLoggedCopy), a med
+        // name as text, never markup; the next Telegram tap reads as before.
+        window.showMedsReminderOutOfDate({
+            medId: '3', scheduled: info.scheduled, note: { lead: 'Take not logged for <i>Met</i> 08:20.', text: 'If the <i>dose</i> is not below, log it.' },
+        });
+        await vi.waitFor(() => expect(noteText()).toBe('Take not logged for <i>Met</i> 08:20. If the <i>dose</i> is not below, log it.'));
         window.queueMedsReminderOutOfDate(info);
         toast.mock.calls.at(-1)[2].action.onClick();
         await vi.waitFor(() => expect(noteText()).toMatch(/is out of date\. Pick the dose you mean\.$/));

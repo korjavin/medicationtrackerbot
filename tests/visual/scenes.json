@@ -553,7 +553,7 @@
       "steps": [{ "tab": "today" }, { "notificationMissed": "several" }],
       "ready": ["#today-view.active", ".mt-confirm-modal .mt-confirm-modal__confirm"] },
     { "name": "today-take-not-logged-open-meds",
-      "steps": [{ "tab": "today" }, { "notificationMissed": "one" }, { "click": ".mt-confirm-modal__confirm" }],
+      "steps": [{ "tab": "today" }, { "notificationMissed": "several" }, { "click": ".mt-confirm-modal__confirm" }],
       "ready": ["#med-timeline-tab.active", "#med-timeline-list .wg-timeline__stale"] },
     { "name": "today-notification-take",
       "steps": [{ "tab": "today" }, { "notificationTake": true }],
