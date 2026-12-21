@@ -36,7 +36,14 @@ it('settledInLineage: evidence anywhere in the moved dose\'s chain, never in ano
         for (const slot of [A, B, C]) expect(settledInLineage(table, id(slot), [taken(at)])).toBe(true);
         expect(settledInLineage(table, id(D), [taken(at)])).toBe(false);
     }
-    expect(settledInLineage(table, id(A), [taken(D), { ...taken(C), status: 'UNTAKEN' }, { ...taken(C), recordId: 'intake-manual-1-1' }])).toBe(false);
+    // B then dropped too, and D's own chain dropped: each keeps its evidence.
+    const dropped = new Map([[id(A), id(B)], [id(B), null], [id(C), id(D)], [id(D), null]]);
+    for (const slot of [A, B]) {
+        for (const at of [A, B]) expect(settledInLineage(dropped, id(slot), [taken(at)])).toBe(true);
+        for (const at of [C, D]) expect(settledInLineage(dropped, id(slot), [taken(at)])).toBe(false);
+    }
+    expect(settledInLineage(dropped, id(A), [{ recordId: id(B), deleted: true }])).toBe(true);
+    expect(settledInLineage(table, id(A), [taken(D),{ ...taken(C), status: 'UNTAKEN' }, { ...taken(C), recordId: 'intake-manual-1-1' }])).toBe(false);
 });
 
 describe('boundary() — switch-day rule (one dose per logical slot)', () => {
