@@ -1825,13 +1825,6 @@ async function saveMedication() {
             return;
         }
 
-        // The interaction already showed inline before Save (kit M5); alert
-        // unless that exact warning is on screen (a check that never resolved,
-        // or a stale one for a since-renamed med, still alerts).
-        if (res.warning && document.getElementById('med-rx-warning-text').textContent !== res.warning) {
-            safeAlert(res.warning);
-        }
-
         if (handle) { try { await handle.commit(null); } catch (_) { /* best-effort */ } }
 
         await window.DataStore.invalidateTags(['medications', 'history', 'gamification']);
@@ -1976,9 +1969,6 @@ async function _archiveMedApi(med) {
     if (res === null) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         return false;
-    }
-    if (res && res.warning) {
-        safeAlert(res.warning);
     }
     if (handle) { try { await handle.commit(null); } catch (_) { /* best-effort */ } }
     await window.DataStore.invalidateTags(['medications', 'history', 'gamification']);

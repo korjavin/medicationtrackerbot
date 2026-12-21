@@ -12,7 +12,7 @@ import (
 
 // newRxNavTestHandlerAPI mirrors cmd/cloud/main.go's wiring for the RxNav
 // proxy so the tests drive the real subdomain-routing + session + proxy
-// contract. The mock upstream serves as BOTH baseURL and interactionURL.
+// contract. The mock upstream serves as baseURL.
 func newRxNavTestHandlerAPI(t *testing.T, upstreamURL string) (http.Handler, string, string) {
 	t.Helper()
 	store := setupStore(t)
@@ -21,7 +21,7 @@ func newRxNavTestHandlerAPI(t *testing.T, upstreamURL string) (http.Handler, str
 	secret := "test-session-secret-at-least-32-bytes-long"
 
 	webauthnAPI := NewWebAuthnAPI(store, secret)
-	proxyAPI := NewRxNavProxyAPI(store, secret, upstreamURL, upstreamURL)
+	proxyAPI := NewRxNavProxyAPI(store, secret, upstreamURL)
 	mux := http.NewServeMux()
 	webauthnAPI.RegisterRoutes(mux)
 	proxyAPI.RegisterRoutes(mux)
@@ -30,8 +30,10 @@ func newRxNavTestHandlerAPI(t *testing.T, upstreamURL string) (http.Handler, str
 }
 
 func TestRxNavProxyAPI(t *testing.T) {
-	var interactionRawQuery, exactSearch string
+	var exactSearch string
+	var upstreamHits int
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/REST/rxcui.json":
@@ -48,9 +50,6 @@ func TestRxNavProxyAPI(t *testing.T) {
 			w.Write([]byte(`{"approximateGroup": {"candidate": [{"rxcui": "1191"}]}}`))
 		case "/REST/rxcui/1191/properties.json":
 			w.Write([]byte(`{"properties": {"rxcui": "1191", "name": "aspirin"}}`))
-		case "/api/interaction/list.json":
-			interactionRawQuery = r.URL.RawQuery
-			w.Write([]byte(`{"fullInteractionTypeGroup": []}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -117,13 +116,17 @@ func TestRxNavProxyAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("Interactions joins digit parts with plus", func(t *testing.T) {
+	// Old cached bundles keep calling this removed route for a while. They read
+	// any non-2xx as an empty answer, so it must be a plain 404, never a 200
+	// page fallback, and nothing may go upstream.
+	t.Run("Removed interactions route is 404 with a valid session", func(t *testing.T) {
+		before := upstreamHits
 		w := get(t, "/api/rxnav/interactions?rxcuis=1191,207106")
-		if w.Code != http.StatusOK {
-			t.Errorf("Expected 200, got %d", w.Code)
+		if w.Code != http.StatusNotFound {
+			t.Errorf("Expected 404, got %d", w.Code)
 		}
-		if interactionRawQuery != "rxcuis=1191+207106" {
-			t.Errorf("upstream saw query %q, want rxcuis=1191+207106", interactionRawQuery)
+		if upstreamHits != before {
+			t.Errorf("removed route reached the upstream %d time(s)", upstreamHits-before)
 		}
 	})
 
@@ -136,21 +139,11 @@ func TestRxNavProxyAPI(t *testing.T) {
 		}
 	})
 
-	t.Run("Interactions rejects non-numeric rxcuis", func(t *testing.T) {
-		for _, bad := range []string{"1191,abc", "1191,,207106", "../etc"} {
-			w := get(t, "/api/rxnav/interactions?rxcuis="+bad)
-			if w.Code != http.StatusBadRequest {
-				t.Errorf("rxcuis=%q: expected 400, got %d", bad, w.Code)
-			}
-		}
-	})
-
 	t.Run("Missing params get 400", func(t *testing.T) {
 		for _, path := range []string{
 			"/api/rxnav/rxcui",
 			"/api/rxnav/approximate",
 			"/api/rxnav/properties",
-			"/api/rxnav/interactions",
 		} {
 			w := get(t, path)
 			if w.Code != http.StatusBadRequest {

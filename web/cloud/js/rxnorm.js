@@ -2,16 +2,10 @@
 // the operator's blind same-origin RxNav proxy (`/api/rxnav/*`,
 // internal/cloudserver/rxnav_proxy.go), not browser-direct: the DEK-bearing
 // app document's `connect-src` is 'self' + BYO hosts only, so direct fetches
-// to rxnav.nlm.nih.gov / lhncbc.nlm.nih.gov are structurally CSP-blocked.
+// to rxnav.nlm.nih.gov are structurally CSP-blocked.
 // Tradeoff: the operator sees the drug-name query in transit, but the proxy
 // is blind by the fixed-string log invariant (never logs name/rxcui/body),
 // and nothing is persisted beyond rxcui/normalized_name on the med record.
-// Warning-string format still mirrors internal/rxnorm/client.go.
-//
-// NLM decommissioned the public interaction-list endpoint (403s); the proxy
-// forwards anyway and checkInteractions() degrades to [] on any non-OK/
-// non-JSON response, same as a network failure — the med save still
-// succeeds, it just never surfaces an interaction warning.
 
 // 10s cap mirrors internal/rxnorm/client.go's http.Client{Timeout: 10s}. A
 // bare fetch() has no timeout, so a half-open stall (captive portal, degraded
@@ -72,36 +66,6 @@ export async function searchRxNorm(name) {
   }
 }
 
-// checkInteractions mirrors Client.CheckInteractions: warning strings
-// "Interaction between A and B: <desc>", de-duplicated by unordered pair.
-export async function checkInteractions(rxcuis) {
-  if (!rxcuis || rxcuis.length < 2) return [];
-  try {
-    const url = `/api/rxnav/interactions?rxcuis=${encodeURIComponent(rxcuis.join(','))}`;
-    const data = await fetchJson(url);
-    const groups = (data && data.fullInteractionTypeGroup) || [];
-    const warnings = [];
-    const seen = new Set();
-    for (const group of groups) {
-      for (const fit of group.fullInteractionType || []) {
-        for (const pair of fit.interactionPair || []) {
-          const concepts = pair.interactionConcept || [];
-          if (concepts.length < 2) continue;
-          const m1 = concepts[0].minConceptItem && concepts[0].minConceptItem.name;
-          const m2 = concepts[1].minConceptItem && concepts[1].minConceptItem.name;
-          const key = `${m1}-${m2}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          warnings.push(`Interaction between ${m1} and ${m2}: ${pair.description}`);
-        }
-      }
-    }
-    return warnings;
-  } catch {
-    return [];
-  }
-}
-
 export function createRxnormPort() {
-  return { searchRxNorm, checkInteractions };
+  return { searchRxNorm };
 }
