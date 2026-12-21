@@ -2422,6 +2422,7 @@ input.wg-stepper__val::-webkit-inner-spin-button {
 
 .wg-feedback-modal__capture {
     display: flex;
+    flex-wrap: wrap;
     gap: var(--space-sm);
 }
 

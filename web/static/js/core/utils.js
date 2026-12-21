@@ -688,6 +688,24 @@ function escapeHtml(text) {
         .replace(/'/g, "&#039;");
 }
 
+// "Report this answer" (kit RA1–RA3, bd med-w6gx.44) under a review of AI
+// output: the Add sheet's meal review, the workout sheet scan. The Settings →
+// Send feedback row is mounted only where feedback has a recipient
+// (cloud-boot.js, local-policy.js mountLocalFeedback): no row, no link. Both
+// reviews repaint on feedback-ui.js's 'feedback:mounted', since the row can
+// mount after a review is already on screen.
+function paintReportAnswer(btn, show) {
+    if (btn) btn.classList.toggle('hidden', !(show && document.getElementById('feedback-launcher')));
+}
+
+// Opens the feedback sheet over the review (feedback-ui.js listens on the row).
+// `lines` is the AI's original answer; it enters the message only through the
+// sheet's "Add the answer", never on its own.
+function reportAnswer(about, lines) {
+    const row = document.getElementById('feedback-launcher');
+    if (row) row.dispatchEvent(new CustomEvent('feedback:report-answer', { detail: { about, answer: lines.join('\n') } }));
+}
+
 if (typeof window !== 'undefined') {
     window.escapeHtml = escapeHtml;
 }

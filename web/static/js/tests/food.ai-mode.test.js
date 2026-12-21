@@ -92,6 +92,71 @@ describe('Food Add sheet — Describe → review → Log (med-xso6.17)', () => {
         expect(env.document.getElementById('food-add-sheet').dataset.view).toBe('review');
     });
 
+    // Kit RA1 (bd med-w6gx.44), with the real feedback sheet mounted the way
+    // cloud-boot.js does where feedback has a recipient.
+    // Fakes: parseMealFromDescription → { status, items } (web/domain/foodai.js:224);
+    // safeForm → the collect() value (core/utils.js:261, add-sheet.js editReviewItem).
+    describe('Report this answer', () => {
+        const mount = async () => (await import('../../../cloud/js/feedback-ui.js')).mountFeedbackLauncher(null, env.window);
+        const link = () => env.document.getElementById('food-add-report-btn');
+        const shown = () => !link().classList.contains('hidden');
+        const modal = () => env.document.getElementById('feedback-modal');
+
+        it('no link without a feedback recipient; it appears when the row mounts under an open review', async () => {
+            stubAI();
+            await estimate();
+            expect(shown()).toBe(false);
+            await mount();
+            expect(shown()).toBe(true);
+        });
+
+        it('hidden while estimating and off the review', async () => {
+            await mount();
+            let answer;
+            stubAI({ parseMealFromDescription: vi.fn(() => new Promise((r) => { answer = r; })) });
+            await estimate();
+            expect(shown()).toBe(false);
+            answer({ status: 'parsed', items: PREVIEW.map((it) => ({ ...it })) });
+            await idle();
+            expect(shown()).toBe(true);
+            env.document.getElementById('food-add-back-btn').click();
+            expect(shown()).toBe(false);
+        });
+
+        it('reports the AI\'s original answer without the description; closing returns to the edited review', async () => {
+            const { document, window } = env;
+            await mount();
+            const ai = stubAI();
+            await estimate('secret description');
+            window.safeForm = vi.fn(async () => ({ name: 'White rice', grams: 300 }));
+            document.querySelector('#food-add-review-list [data-index="1"]').click();
+            await idle();
+            const review = document.getElementById('food-add-review-list').textContent;
+            expect(review).toContain('300 g');
+
+            link().click();
+            const box = modal().querySelector('textarea');
+            expect(box.value).toBe('About an AI answer: meal review');
+            modal().querySelector('[data-feedback-add-answer]').click();
+            expect(box.value).toBe('About an AI answer: meal review\n\nThe answer:\nGrilled chicken, 200 g, 312 kcal\nWhite rice, 158 g, 196 kcal');
+
+            window.ModalManager.closeTopMostVisibleModal(); // Back / Esc
+            expect(modal()).toBeNull();
+            expect(document.getElementById('food-add-sheet').classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('food-add-review-list').textContent).toBe(review);
+            expect(ai.logParsedItems).not.toHaveBeenCalled();
+        });
+
+        it('the AI found no food: the link stays, with no answer to add', async () => {
+            await mount();
+            stubAI({ parseMealFromDescription: vi.fn(async () => ({ status: 'parsed', items: [] })) });
+            await estimate();
+            expect(shown()).toBe(true);
+            link().click();
+            expect(modal().querySelector('[data-feedback-add-answer]')).toBeNull();
+        });
+    });
+
     it('an empty description alerts and does not parse', async () => {
         const ai = stubAI();
         await estimate('   ');

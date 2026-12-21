@@ -1,0 +1,24 @@
+id: report-ai-answer
+title: "Report this answer" on an AI review opens feedback with only what the user sees
+platforms: [web, android, ios]
+preconditions:
+  - Feedback is available (Settings shows Send feedback), in an account or in the app without an account
+  - An AI key or the trial AI is available
+steps:
+  - Describe or photograph a meal; on the review, change one item's grams and tap "Report this answer"
+  - Tap "Add the answer", edit the text, close the report
+  - Open the report again and tap Send
+  - Open Settings, Send feedback
+  - Scan a filled workout sheet, change a set and tap "Report this answer" under the list
+invariants:
+  - The report opens with one editable line saying what it is about, and nothing attached
+  - '"Add the answer" puts the AI''s original answer in the message box as text, never the photo or the description'
+  - Only the text in the box and what the user attached is sent, and only after Send
+  - Closing the report returns to the review with the user's edits kept
+  - A later Send feedback opens empty
+  - Where Settings has no Send feedback row, the reviews have no "Report this answer"
+covered_by:
+  web: web/cloud/js/tests/feedback-ui.test.js  # link and review: web/static/js/tests/food.ai-mode.test.js, features.workout-scan.test.js
+  android: manual  # partial: web/static/js/tests/cloud.local-mode.test.js (review to the sealed message over a fake shell); the real photo and shell post are not covered
+  ios: manual  # partial: as android
+source: [med-w6gx.44]

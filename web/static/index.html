@@ -1586,6 +1586,7 @@
             <p id="workout-scan-status" class="wg-scan-status"></p>
             <div id="workout-scan-list"></div>
             <p id="workout-scan-skipped" class="wg-scan-skipped hidden"></p>
+            <button type="button" id="workout-scan-report-btn" class="wg-link hidden">Report this answer</button>
         </div>
     </mt-modal>
 
@@ -2086,6 +2087,9 @@
                 <div id="food-add-review-list" class="wg-list"></div>
                 <div class="wg-card wg-card--tight wg-food-add__total"><span class="wg-macros__label">Total</span><span id="food-add-review-total" class="wg-macros__val">0 kcal</span></div>
                 <p class="wg-hint">Tap an item to adjust its name or grams; swipe to remove it.</p>
+                <!-- Kit RA1 (med-w6gx.44): shown only where the Send feedback
+                     row is mounted (core/utils.js paintReportAnswer). -->
+                <button type="button" id="food-add-report-btn" class="wg-link hidden">Report this answer</button>
             </div>
             <div class="wg-food-add__pane hidden" data-pane="med">
                 <div id="food-add-med-list" class="wg-list"></div>

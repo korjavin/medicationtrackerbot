@@ -135,6 +135,7 @@ function loadWorkouts() {
         // groups.js, and the Scan row only shows in cloud mode.
         bindClick('workout-scan-cancel-btn', () => { if (window.WorkoutScan) window.WorkoutScan.close(); });
         bindClick('workout-scan-confirm-btn', () => { if (window.WorkoutScan) window.WorkoutScan.confirm(); });
+        bindClick('workout-scan-report-btn', () => { if (window.WorkoutScan) window.WorkoutScan.report(); });
 
         // Plan editor pages (med-xso6.22): Plan → Day → Exercise.
         document.querySelectorAll('.wg-workout-pages > [data-workout-page]').forEach(bindWorkoutPageControls);
