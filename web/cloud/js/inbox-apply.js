@@ -89,6 +89,7 @@ async function appendTGPref(records, line, now) {
   const clean = String(line || '').replace(/[\r\n]+/g, ' ').trim();
   if (!clean) return;
   const prev = await readTGPrefs(records);
+  if (prev.split('\n').includes(clean)) return; // also a message run again by another page (bd med-w6gx.62)
   let note = prev ? `${prev}\n${clean}` : clean;
   // Drop WHOLE oldest lines from the front until under the cap.
   while (note.length > TG_PREFS_MAX_CHARS) {

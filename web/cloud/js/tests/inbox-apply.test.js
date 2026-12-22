@@ -3376,6 +3376,41 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect(box.rows).toEqual([]);
     });
 
+    it('a page that slept after its save corrects the other page\'s "may not have been saved"', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const steps = [1, TTL + 30];
+        const script = [ibuprofen(), done()];
+        const a = await page(box, () => slowModel(steps.shift(), script.shift())());
+        const b = await page(box, never);
+        const chat = []; // the one Telegram message, as edited over time
+        for (const p of [a, b]) p.editReply.mockImplementation(async (id, text) => { chat.push([id, text]); });
+        const asleep = a.drain();
+        await wait(TTL + 5);
+        expect(await b.drain()).toEqual({ applied: 1, failed: 0 });
+        expect(box.rows).toEqual([]);
+        await wait(40);
+        expect(await asleep).toEqual({ applied: 1, failed: 0 }); // its ack of the gone event is a no-op
+        expect(chat).toEqual([[500, UNSURE_TEXT], [500, DONE_TEXT]]);
+        expect(await a.count('intake') + await b.count('intake')).toBe(1);
+        expect(b.asked).toBe(0);
+    });
+
+    it('a preference stored before the takeover is in the note once', async () => {
+        const box = mailbox(free('by my usual I mean 2 eggs, and I just took another ibuprofen'));
+        const records = vault();
+        const remember = () => ({ content: null, tool_calls: [{ id: 'p', function: { name: 'remember_preference', arguments: '{"note":"my usual = 2 eggs"}' } }] });
+        const script = [remember()];
+        const a = await page(box, async () => script.shift() || never(), { records });
+        const b = await page(box, slowModel(1, remember(), ibuprofen(), done()), { records });
+        a.drain();
+        await wait(TTL + 1);
+        const second = b.drain();
+        await wait(10);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        expect((await records.list('tgprefs'))[0].note).toBe('my usual = 2 eggs');
+        expect(await b.count('intake')).toBe(1); // the preference did not count as a save
+    });
+
     it('a run of four minutes that only looked so far is not taken over by another tab', async () => {
         const box = mailbox(free('took another ibuprofen'));
         const records = vault();
