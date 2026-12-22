@@ -858,6 +858,8 @@ Both channels drop into the same blind queue whose only reader is `cmd/feedbackp
 
 The base domain serves [privacy-policy.md](privacy-policy.md) rendered to static HTML at `https://<base>/privacy` (prod: the deployment's own base, the URL the store listings, the native shells and the web first-run footnote link). The markdown is embedded by `docs/embed.go` and rendered once at startup with the host and contact filled in (`internal/cloudserver/privacy.go`, goldmark, raw HTML escaped, repo-relative links unwrapped to text); strict default CSP, no script, `Cache-Control: public, max-age=3600`. Edit the markdown; the page follows on the next deploy.
 
+`/support` ([support.md](support.md)) and `/delete-account` ([delete-account.md](delete-account.md)) are served the same way (med-w6gx.38), base domain only, with `SUPPORT_CONTACT` as the address. Retention statements on `/delete-account` repeat the policy's wording; `TestDeleteAccountPage_RetentionIsThePolicys` fails when the two drift. The pages send nothing, so they have no privacy-manifest row.
+
 ### Web feedback reader: `/feedback` (med-rbl)
 
 The metadata ping told the developer *when* to run `feedbackpull` — a chore needing the server's SQLite file, the age private key (which must not be on that server), and a Go toolchain, so in practice nobody ran it. The reader page moves the read to the phone the DM already arrived on, **without moving the key to the server**.

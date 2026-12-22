@@ -58,6 +58,8 @@ type Handler struct {
 	assetLinks     []byte // assetlinks.json; nil = route off, see SetAndroidAssetLinks
 
 	privacyPage  []byte // docs/privacy-policy.md rendered with this base domain, see privacy.go
+	supportPage  []byte // docs/support.md, rendered the same way
+	deletePage   []byte // docs/delete-account.md, rendered the same way
 	landingRaw   []byte // web/cloud/index.html verbatim, used to build landingIndex
 	landingIndex []byte // landingRaw + "request an invite" contact line; nil = serve the raw shell file (today's behavior), see SetRequestInviteEmail
 
@@ -108,6 +110,8 @@ func New(baseDomain string, store accountStore, shellFS fs.FS, appFS fs.FS, doma
 	buildID := buildIDFrom(idx)
 	idx, buildID = stampDevVersion(idx, buildID, vcsRevision())
 	productName := privacyEnv("PRIVACY_NAME", "MyHealthBot")
+	operator := privacyEnv("PRIVACY_OPERATOR", "its developer")
+	support := supportContact()
 	return &Handler{
 		baseDomain:   baseDomain,
 		store:        store,
@@ -119,7 +123,9 @@ func New(baseDomain string, store accountStore, shellFS fs.FS, appFS fs.FS, doma
 		buildID:      buildID,
 		api:          api,
 		landingRaw:   landing,
-		privacyPage:  renderPrivacyPage(docs.PrivacyPolicy, baseDomain, privacyContact(), productName, privacyEnv("PRIVACY_OPERATOR", "its developer")),
+		privacyPage:  renderPublicPage(docs.PrivacyPolicy, baseDomain, privacyContact(), productName, operator),
+		supportPage:  renderPublicPage(docs.Support, baseDomain, support, productName, operator),
+		deletePage:   renderPublicPage(docs.DeleteAccount, baseDomain, support, productName, operator),
 		inviteIndex:  invite,
 		handoffIndex: handoff,
 	}
@@ -448,7 +454,13 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.serveVersion(w, r)
 			return
 		case privacyPath:
-			servePrivacy(w, h.privacyPage)
+			servePublicPage(w, h.privacyPage)
+			return
+		case supportPath:
+			servePublicPage(w, h.supportPage)
+			return
+		case deleteAccountPath:
+			servePublicPage(w, h.deletePage)
 			return
 		case feedbackReaderPath:
 			noStore(w)

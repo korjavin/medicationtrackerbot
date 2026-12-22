@@ -80,6 +80,8 @@ services:
       - SMTP_FROM_NAME=${SMTP_FROM_NAME:-}
       # /privacy contact address; unset = SMTP_FROM.
       - PRIVACY_CONTACT=${PRIVACY_CONTACT:-}
+      # /support and /delete-account contact address; unset = in-app feedback only.
+      - SUPPORT_CONTACT=${SUPPORT_CONTACT:-}
       # /privacy product and operator names (bd med-l729); optional.
       - PRIVACY_NAME=${PRIVACY_NAME:-}
       - PRIVACY_OPERATOR=${PRIVACY_OPERATOR:-}
