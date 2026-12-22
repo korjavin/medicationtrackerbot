@@ -477,7 +477,10 @@ function _buildAutoTagButton(names) {
         btn.disabled = true;
         try {
             console.info('exercise auto-tag: sending', names);
-            const res = await window.apiCallDirect('/api/workout/exercise-library/auto-tag', 'POST', { names });
+            const tag = () => window.apiCallDirect('/api/workout/exercise-library/auto-tag', 'POST', { names });
+            // Without an account an outdated trial consent is asked again here (bd med-w6gx.50).
+            const local = document.documentElement.classList.contains('wg-local-vault');
+            const res = await (local && window.TrialConsent ? window.TrialConsent.retryAfterConsent(tag) : tag());
             console.info('exercise auto-tag: result', res);
             const n = res && Array.isArray(res.tagged) ? res.tagged.length : 0;
             if (res && Array.isArray(res.skipped) && res.skipped.length) {

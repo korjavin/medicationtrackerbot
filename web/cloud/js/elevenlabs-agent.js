@@ -257,7 +257,7 @@ async function toError(resp, action) {
     detail = body ? ` — ${body.slice(0, 300)}` : '';
   } catch { /* ignore */ }
   let msg;
-  if (resp.status === 401) msg = 'Invalid ElevenLabs API key — check Settings → Integrations';
+  if (resp.status === 401) msg = 'Invalid ElevenLabs API key — check Settings → AI & integrations';
   else if (resp.status === 429) msg = 'ElevenLabs quota or rate limit reached — try again later';
   else msg = `ElevenLabs ${action} failed (${resp.status})`;
   const err = new Error(msg + detail);
@@ -552,7 +552,7 @@ export function createElevenLabsAgentProvisioner({ settingsDomain, llmURL, produ
       settingsDomain.getVoiceProvisioning(), settingsDomain.readIntegrationsUnmasked(),
     ]);
     const key = elevenlabs?.api_key;
-    if (!key) throw new Error('Set your ElevenLabs API key in Settings → Integrations');
+    if (!key) throw new Error('Set your ElevenLabs API key in Settings → AI & integrations');
     const identity = {
       agentId: elevenlabs.agent_id || stored.agentId || '', key,
       toolsetVersion: stored.toolsetVersion, productName, llmURL,

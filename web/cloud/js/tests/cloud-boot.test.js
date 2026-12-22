@@ -1845,6 +1845,30 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(rows.filter((r) => r.boundary).map((r) => r.medication_id)).toEqual([7]);
   });
 
+  // bd med-yhhj: one dose on both sides. The account's row that stands keeps its
+  // queued write; the one the file's later answer replaces loses it.
+  it('merge drops the pending write of a dose the file answered later, and of no other', async () => {
+    const dose = (id, status, at) => ({
+      recordType: 'intake', recordId: `intake-7-${id}`, clientTs: 5, deleted: false, medication_id: 7, status, rev: 1, via: 'app', acted_at: `2026-07-08T${at}:00Z`,
+    });
+    const mine = [dose(1, 'UNTAKEN', '08:00'), dose(2, 'UNTAKEN', '12:00')];
+    const theirs = [dose(1, 'TAKEN', '10:00'), dose(2, 'TAKEN', '10:00')];
+    const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => mine });
+    const { window } = await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+        'sync.js': sync.mod,
+        '/domain/vault.js': { ...VAULT_MOD, vaultToRecords: () => theirs },
+        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
+    expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['intake-7-1']));
+    expect(sync.calls.replaced.map((r) => [r.recordId, r.status, r.rev]).sort()).toEqual([['intake-7-1', 'TAKEN', 2], ['intake-7-2', 'UNTAKEN', 1]]);
+  });
+
   it('merge also refuses to touch anything before the account cursor exists', async () => {
     const sync = syncModule({ isBootstrapped: async () => false, readAllRawRecords: async () => MINE });
     const window = await bootWithSync(sync);

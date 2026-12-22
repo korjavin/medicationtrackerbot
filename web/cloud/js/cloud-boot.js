@@ -541,8 +541,9 @@ window.MedTrackerCloudReady = (async function boot() {
             return hasUserContent(await readAllLiveRecords(ctx));
         },
         // mode 'merge' (bd med-o7zq.38): keep every record here and add the
-        // file's absent ones (vault.js mergeRecords, receiver wins). Pending
-        // writes stay queued: they are rows of the receiver, so they win too.
+        // file's absent ones (vault.js mergeRecords: the receiver's row stands,
+        // except a dose the file answered later). Pending writes of the rows
+        // that stand stay queued.
         // source 'move' (bd med-w6gx.37): the local → cloud pickup. The phone-only
         // app sends no name anywhere, so records that replace an account's from
         // there carry on without RxNav: with no register in the file the stored
@@ -596,7 +597,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 // receiver row, so it won the merge and its op flushes after
                 // the snapshot unchanged (a floored placeholder that yielded
                 // is dropped by the overlay). Except a receiver row the merge
-                // rewrote (weight trends rewalked, a vitals day gaining the
+                // rewrote (a dose the file answered later, weight trends rewalked, a vitals day gaining the
                 // file's samples, the general settings gaining the fields they lack): the overlay would lay its old copy back, so
                 // its pending op goes (under the same lock); the snapshot
                 // carries the row.

@@ -125,7 +125,7 @@
         if (window.TrialConsent && typeof window.TrialConsent.request === 'function') {
             if (await window.TrialConsent.request('voice') === true) return;
         }
-        const err = new Error(`Using ${window.operatorName()}'s trial voice agent needs your consent first — allow it in Settings → Integrations.`);
+        const err = new Error(`Using ${window.operatorName()}'s trial voice agent needs your consent first — allow it in Settings → AI & integrations.`);
         err.code = 'trial_consent_required';
         err.scope = 'voice';
         throw err;
@@ -147,11 +147,11 @@
             code = (await resp.json())?.error || '';
         } catch { /* non-JSON body — reverse-proxy error page */ }
         if (code === 'trial_rate_limit') {
-            throw new Error('Trial limit reached — try again in a minute or add your own ElevenLabs key in Settings → Integrations.');
+            throw new Error('Trial limit reached — try again in a minute or add your own ElevenLabs key in Settings → AI & integrations.');
         }
         if (code === 'trial_not_configured') {
             // Flag/route mismatch — degrade to the plain BYO message.
-            throw new Error('Set your ElevenLabs API key in Settings → Integrations');
+            throw new Error('Set your ElevenLabs API key in Settings → AI & integrations');
         }
         // Deliberately no err.status: startCall() maps status 503 to "Voice
         // agent is not configured on this server", which is exactly the
@@ -980,8 +980,26 @@
         setState('error', trialTimeUpCopy(minted || {}));
     }
 
+    // Local mode, the trial's yes was given to an older consent text (bd
+    // med-w6gx.50, local-policy.js): ask before the call, outside its connect
+    // timeout. True once the trial is on; after a no the bar shows its hint.
+    async function askTrialAgain() {
+        try {
+            await window.TrialConsent.retryAfterConsent(window.CloudVoiceLLM.askFirst);
+        } catch (err) {
+            if (!err || err.code !== 'trial_consent_required') setState('error', (err && err.message) || 'Failed to start call');
+            return false;
+        }
+        return localTrialVoice() && !window.CloudVoiceLLM.askFirst;
+    }
+
     async function startCall(card) {
         if (callInFlight()) return;
+        activeCard = card;
+        if (localTrialVoice() && window.CloudVoiceLLM.askFirst) {
+            if (!(await askTrialAgain()) || callInFlight()) return;
+            card = activeCard || card; // Today may have re-rendered the bar under the sheet
+        }
         activeCard = card;
         cancelConnect();
         const gen = callGeneration;

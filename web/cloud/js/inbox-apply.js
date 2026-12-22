@@ -689,7 +689,7 @@ export async function applyTGCommand(event, eventId, { bp, weight, notes, intake
         // forever. Anything else (a provider hiccup, a transient write
         // failure) propagates so the next drain retries.
         if (e && e.code === 'no_api_key') {
-          await reply('🔑 To log food by message, add an OpenAI key in Settings → Integrations (or the trial AI is unavailable right now).');
+          await reply('🔑 To log food by message, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
           return;
         }
         if (e && e.code === 'trial_consent_required') {
@@ -708,7 +708,7 @@ export async function applyTGCommand(event, eventId, { bp, weight, notes, intake
         result = await workout.createMiBand({ recordId, activityName: parsed.name, durationSec: parsed.durationSec, distanceM: parsed.distanceM });
       } catch (e) {
         if (e && e.code === 'no_api_key') {
-          await reply('🔑 To log cardio by message, add an OpenAI key in Settings → Integrations (or the trial AI is unavailable right now).');
+          await reply('🔑 To log cardio by message, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
           return;
         }
         if (e && e.code === 'trial_consent_required') {
@@ -798,7 +798,7 @@ export async function applyTGPhoto(event, eventId, { foodAI, verbosity = 'detail
     });
   } catch (e) {
     if (e && e.code === 'no_api_key') {
-      await reply('🔑 To log food from a photo, add an OpenAI key in Settings → Integrations (or the trial AI is unavailable right now).');
+      await reply('🔑 To log food from a photo, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
       return;
     }
     if (e && e.code === 'trial_consent_required') {
@@ -915,7 +915,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     answer = await agent.run(event.text, event.at_unix ? event.at_unix * 1000 : now());
   } catch (e) {
     if (e && e.code === 'no_api_key') {
-      await finalReply('🔑 To chat with the assistant, add an OpenAI key in Settings → Integrations (or the trial AI is unavailable right now).');
+      await finalReply('🔑 To chat with the assistant, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
       return;
     }
     if (e && e.code === 'trial_consent_required') {

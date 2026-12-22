@@ -1062,6 +1062,14 @@ the same way.
   `gh workflow run android-qa.yml --ref master -f scenario=local-visual`;
   rerun it after an intended UI change. Shots are Playwright's
   `AndroidDevice.screenshot()`, which is `adb` `screencap` underneath.
+- **`store-shots`** (on its own; bd med-nt9p.76): the Play listing graphics.
+  `gh workflow run android-qa.yml --ref <branch> -f scenario=store-shots -f api_level=36`
+  (API 34's old WebView draws Today's Fuel tile without its bar; the run fails on it) →
+  artifact `android-qa-store-shots`, folder `play/`: the eight
+  [`store-*` scenes](ios-visual-testing.md#store-screenshots) at 1080×1920 and
+  `feature-graphic.png` (checked in with its source,
+  [`docs/design/store/`](design/store/feature-graphic.html)). Nothing is
+  uploaded to Play.
 
 ### Local cloud on the runner (bd med-nt9p.24)
 
@@ -2101,8 +2109,9 @@ PRIVATE BY DESIGN
 Med Tracker is a personal log. It is not a medical device and does not diagnose, treat, cure, or prevent any medical condition. It does not give medical advice. Consult a healthcare professional for medical advice, diagnosis, or treatment.
 ```
 
-**Graphics** (no images in the repo; made by an agent, bd med-nt9p.76, from the
-invented demo data set
+**Graphics** (bd med-nt9p.76: the android-qa scenario
+[`store-shots`](#local-mode-scenarios-bd-med-nt9p326), no alpha, from the invented demo
+data set
 [`tests/visual/demo-vault.json`](../tests/visual/demo-vault.json) and the
 `store-*` scenes shared with iOS,
 [ios-visual-testing.md](ios-visual-testing.md#store-screenshots)):

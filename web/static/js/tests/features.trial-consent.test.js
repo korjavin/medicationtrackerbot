@@ -280,6 +280,91 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
         expect(env.window.apiCall).not.toHaveBeenCalled();
     });
 
+    // bd med-w6gx.50 — without an account, a yes to an older text asks once:
+    // the gate marks its error, and every close but Allow is stored as a no.
+    describe('the once-only ask (local mode, anon)', () => {
+        const once = () => Object.assign(consentError('anon'), { once: true });
+        let apply;
+        beforeEach(() => {
+            apply = vi.fn(async () => false);
+            env.window.CloudVault = { trial: { apply } };
+            env.document.documentElement.classList.add('wg-local-vault'); // the anon sheet's copy
+        });
+
+        it.each([
+            ['Not now', () => modal().querySelector('[data-trial-consent-choice="deny"]').click()],
+            ['Close', () => modal().querySelector('.wg-sheethead [aria-label="Close"]').click()],
+            ['the backdrop', () => env.document.querySelector('.mt-confirm-backdrop').click()],
+            ['Escape', () => env.document.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Escape' }))],
+            ['Back', () => env.window.ModalManager.closeTopMostVisibleModal()],
+        ])('%s stores a no, applies it and rethrows', async (_, close) => {
+            const err = once();
+            const fn = vi.fn().mockRejectedValue(err);
+            const p = env.window.TrialConsent.retryAfterConsent(fn);
+            p.catch(() => {});
+            await flushPromises();
+            close();
+            await expect(p).rejects.toBe(err);
+            expect(env.window.apiCall.mock.calls).toEqual([['/api/settings/trial-consent', 'PATCH', { anon: false }]]);
+            expect(apply).toHaveBeenCalledTimes(1);
+            expect(fn).toHaveBeenCalledTimes(1);
+        });
+
+        it('Allow turns the trial on, then reruns; when that reloads the page nothing reruns', async () => {
+            const fn = vi.fn().mockRejectedValueOnce(once()).mockResolvedValueOnce('done');
+            const p = env.window.TrialConsent.retryAfterConsent(fn);
+            await flushPromises();
+            modal().querySelector('[data-trial-consent-choice="allow"]').click();
+            await expect(p).resolves.toBe('done');
+            expect(apply.mock.invocationCallOrder[0]).toBeLessThan(fn.mock.invocationCallOrder[1]);
+
+            apply.mockResolvedValue(true);
+            const again = vi.fn().mockRejectedValue(once());
+            const settled = vi.fn();
+            env.window.TrialConsent.retryAfterConsent(again).then(settled, settled);
+            await flushPromises();
+            modal().querySelector('[data-trial-consent-choice="allow"]').click();
+            await flushPromises();
+            await flushPromises();
+            expect(apply).toHaveBeenCalledTimes(2);
+            expect(again).toHaveBeenCalledTimes(1);
+            expect(settled).not.toHaveBeenCalled();
+        });
+
+        // The shell reports a changed host list once; the document's CSP stays
+        // the old one for every caller until the reload.
+        it('two callers waiting on one sheet share the reload: neither reruns', async () => {
+            apply.mockResolvedValueOnce(true); // then false, as the shell answers
+            const fns = [vi.fn().mockRejectedValue(once()), vi.fn().mockRejectedValue(once())];
+            const settled = vi.fn();
+            for (const fn of fns) env.window.TrialConsent.retryAfterConsent(fn).then(settled, settled);
+            await flushPromises();
+            expect(env.document.querySelectorAll('.wg-trial-consent-modal')).toHaveLength(1);
+            modal().querySelector('[data-trial-consent-choice="allow"]').click();
+            await flushPromises();
+            await flushPromises();
+            expect(apply).toHaveBeenCalledTimes(1);
+            for (const fn of fns) expect(fn).toHaveBeenCalledTimes(1);
+            expect(settled).not.toHaveBeenCalled();
+        });
+
+        // It can open while the user types a food search.
+        it('does not put the keyboard on Allow', async () => {
+            env.window.TrialConsent.retryAfterConsent(vi.fn().mockRejectedValue(once())).catch(() => {});
+            await flushPromises();
+            expect(env.document.activeElement).toBe(modal());
+            modal().querySelector('[data-trial-consent-choice="deny"]').click();
+        });
+
+        it('the card’s own ask is unchanged: closing it stores nothing', async () => {
+            const p = env.window.TrialConsent.request('anon');
+            env.document.querySelector('.mt-confirm-backdrop').click();
+            await expect(p).resolves.toBe(false);
+            expect(env.window.apiCall).not.toHaveBeenCalled();
+            expect(apply).not.toHaveBeenCalled();
+        });
+    });
+
     it('concurrent requests for the same scope share one dialog', async () => {
         const p1 = env.window.TrialConsent.request('ai');
         const p2 = env.window.TrialConsent.request('ai');
