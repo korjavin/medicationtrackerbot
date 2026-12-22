@@ -146,6 +146,7 @@ of a trial call is not saved, and its transcript is kept in your ElevenLabs
 account for about 1 day. Both are settings of the agent in `TRIAL_ELEVENLABS_AGENT_ID`,
 and ElevenLabs' defaults are the opposite (recordings saved, no end date). Before
 you set `TRIAL_ELEVENLABS_*`, set the agent to: audio saving off, retention 1 day,
-no data collection fields. The server does not check this. If you want other
-values, change the text first: `docs/privacy-policy.md` section 3b and the rows
+no data collection fields. The server does not check this: `pnpm trial:agent --apply`
+sets these values, and `pnpm trial:agent --check` compares the live agent with
+them (see [cloud-deployment.md](cloud-deployment.md)). If you want other values, change the text first: `docs/privacy-policy.md` section 3b and the rows
 `trial-voice` and `local-voice` in `web/cloud/js/privacy-manifest.js`.

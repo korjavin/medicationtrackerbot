@@ -346,7 +346,7 @@ export const PRIVACY_MANIFEST = [
       'web/domain/foodai.js:208',
       'web/static/js/features/workout/scan.js:53',
       'web/static/js/features/workout/library.js:572',
-      'web/domain/settings.js:638',
+      'web/domain/settings.js:668',
     ],
     code: { go: ['internal/cloudserver/trial_proxy.go', 'internal/cloudserver/trial_anthropic.go'], hosts: ['api.openai.com', 'api.anthropic.com'] },
     docSignal: null,
@@ -1012,7 +1012,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in-consent',
     activationNote: 'you turn on the trial in Settings → AI & integrations and accept the trial consent; off by default, and off means no request to our server at all',
     byo: 'Add your own AI key and requests go phone-direct to your provider, never through the operator',
-    evidence: ['web/cloud/js/local-policy.js:582', 'web/cloud/js/local-trial.js:121', 'web/cloud/js/local-trial.js:153', 'web/cloud/js/local-trial.js:217', 'web/cloud/js/local-policy.js:911', 'web/cloud/js/aiclient.js:187', 'web/cloud/js/aiclient.js:766', 'web/cloud/js/aiclient.js:799', 'web/cloud/js/aiclient.js:831', 'web/cloud/js/aiclient.js:890', 'web/cloud/js/aiclient.js:942', 'web/static/js/features/workout/library.js:572', 'ios/App/Attest.swift:91', 'ios/App/Attest.swift:75', 'android/app/src/main/java/com/example/medtracker/Attest.kt:126', 'internal/cloudserver/attest.go:984', 'internal/cloudserver/attest.go:1130', 'internal/cloudserver/attest.go:1245', 'internal/cloudserver/attest.go:1441', 'internal/cloudserver/attest.go:1519', 'internal/cloudserver/attest.go:739', 'internal/appattest/devicecheck.go:65', 'internal/playintegrity/playintegrity.go:310'],
+    evidence: ['web/cloud/js/local-policy.js:582', 'web/cloud/js/local-trial.js:121', 'web/cloud/js/local-trial.js:153', 'web/cloud/js/local-trial.js:217', 'web/cloud/js/local-policy.js:912', 'web/cloud/js/aiclient.js:187', 'web/cloud/js/aiclient.js:766', 'web/cloud/js/aiclient.js:799', 'web/cloud/js/aiclient.js:831', 'web/cloud/js/aiclient.js:890', 'web/cloud/js/aiclient.js:942', 'web/static/js/features/workout/library.js:572', 'ios/App/Attest.swift:91', 'ios/App/Attest.swift:75', 'android/app/src/main/java/com/example/medtracker/Attest.kt:126', 'internal/cloudserver/attest.go:984', 'internal/cloudserver/attest.go:1130', 'internal/cloudserver/attest.go:1245', 'internal/cloudserver/attest.go:1441', 'internal/cloudserver/attest.go:1519', 'internal/cloudserver/attest.go:739', 'internal/appattest/devicecheck.go:65', 'internal/playintegrity/playintegrity.go:310'],
     code: { go: ['internal/cloudserver/attest.go'], hosts: ['api.devicecheck.apple.com', 'playintegrity.googleapis.com', 'oauth2.googleapis.com'] },
     docSignal: null,
     userCopy: {
