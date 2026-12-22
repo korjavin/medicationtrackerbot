@@ -23,8 +23,9 @@
 // med-sogi): it pairs like a logged one, but its partner is cancelled into the
 // dose, and the alias itself is not stored again: a `kept` id leaves the table
 // (lineageTable), which would open it. When the new generation has the dose's
-// own instant, that is its partner, whatever the time order; a slot the edit
-// adds at an alias's instant is a dose of its own and is stored as `kept`.
+// own instant on the alias's local date, that is its partner, whatever the time
+// order; any other new slot that stands at an alias's instant is a dose of its
+// own and is stored as `kept`, unless it is a replacement (freed as such).
 // Output per med: {medId, kept, cancelled, replacement} — `replacement` maps
 // every cancelled occId to its canonical occId (null = no replacement). It is
 // stored on the tztransition / medsched record at approve/edit time; the
@@ -152,7 +153,7 @@ function resolve({
   for (const o of olds) {
     o.evidence = ev.get(o.occId) || null;
     o.alias = loggedAs(o.occId);
-    const own = o.alias && !oldIds.has(o.alias) && !used.has(o.alias) && news.find((n) => n.occId === o.alias);
+    const own = o.alias && !oldIds.has(o.alias) && !used.has(o.alias) && news.find((n) => n.occId === o.alias && n.localDate === o.localDate);
     if (!own) continue;
     used.add(own.occId);
     own.state = 'alias';
@@ -222,9 +223,6 @@ function resolve({
       }
     });
   }
-  for (const n of news) {
-    n.added = !used.has(n.occId) && n.localDate === switchDate && n.at >= switchAt && !!loggedAs(n.occId);
-  }
   for (const o of olds) {
     if (o.state) continue;
     const n = news.find((x) => !used.has(x.occId) && sameMed(x.medId, o.medId) && x.at > o.at && x.at >= switchAt
@@ -254,6 +252,9 @@ function resolve({
   for (const o of [...olds, ...news]) if (o.state === 'cancelled' && standing.has(o.occId)) o.state = 'kept';
   for (const n of news) {
     if (n.replaces && !olds.some((o) => o.occId === n.replaces && o.state === 'cancelled')) delete n.replaces;
+    // Stands, but the table still says it is a logged dose. Not past toMs: the
+    // old slot at that instant, maybe still that dose's alias, was not judged.
+    n.added = n.state === 'kept' && !n.replaces && n.at >= switchAt && n.at <= toMs && !!loggedAs(n.occId);
   }
   // Worth listing: what stands from the switch on, or what cancels a twin
   // that would have stood from it.

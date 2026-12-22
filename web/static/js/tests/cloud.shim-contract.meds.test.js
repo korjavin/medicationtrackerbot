@@ -2707,6 +2707,38 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         }
     });
 
+    it('a new time at the logged dose\'s instant on another local date does not take that dose', async () => {
+        // 09:00 Tokyo is the evening before in New York: 19:00 in winter, 20:00 in summer.
+        for (const [eve, day, evening, nyDay, tonight] of [
+            ['2026-12-09', '2026-12-10', '19:00', NY_DAY, '12-11T00:00'],
+            ['2026-06-30', '2026-07-01', '20:00', ['2026-07-01T04:00:00Z', '2026-07-02T03:59:00Z'], '07-02T00:00'],
+        ]) {
+            const phone = store(`${eve}T00:00:00Z`);
+            await phone.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: TOKYO });
+            await addMed(phone, TOKYO, `${eve}T20:00:00Z`, 'Phone', ['09:00', '21:00']);
+            await act(phone, TOKYO, at(`${day}T00:10:00Z`));
+            await moveZone(phone, at(`${day}T09:00:00Z`), NEW_YORK);
+            const now = at(`${day}T10:00:00Z`);
+            await edit(phone, NEW_YORK, now, 'Phone', '09:00', evening);
+            expect(await openLines(phone, 'Phone', NEW_YORK, now, nyDay), day).toEqual([`Phone ${tonight} upcoming`]);
+            expect((await reminders(phone, NEW_YORK, now))[0], day).toBe(tonight);
+        }
+    });
+
+    it('across the date line and back the same day: tomorrow\'s dose and its reminder stay', async () => {
+        const APIA = 'Pacific/Apia'; // UTC+13; Pago Pago has the same clock a day behind
+        const phone = store();
+        await phone.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: APIA });
+        await addMed(phone, APIA, '2026-12-09T20:00:00Z', 'Phone', ['11:00']);
+        await act(phone, APIA, at('2026-12-09T22:10:00Z'));
+        await moveZone(phone, at('2026-12-09T23:00:00Z'), 'Pacific/Pago_Pago');
+        const now = at('2026-12-10T00:00:00Z');
+        await moveZone(phone, now, APIA);
+        expect(await openLines(phone, 'Phone', APIA, now, ['2026-12-09T11:00:00Z', '2026-12-11T10:59:00Z']))
+            .toEqual(['Phone 12-10T22:00 upcoming']);
+        expect((await reminders(phone, APIA, now))[0]).toBe('12-10T22:00');
+    });
+
     it('the same with the dose untaken: it is still due after the edit', async () => {
         const now = at('2026-12-10T10:00:00Z');
         for (const times of [['09:00', '20:00'], ['10:00', '21:00']]) {
