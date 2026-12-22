@@ -48,7 +48,7 @@ import { createVitalsDomain } from '../../domain/vitals.js';
 import { recordsToVault, vaultToRecords, managedTypesForImport, hasUserContent, userContentCount, mergeRecords } from '../../domain/vault.js';
 import { startHealthImport, runHealthImport, resetHealthAnchors } from './health-import.js';
 import { clearLocalVault } from './account-delete.js';
-import { setTrialTransport } from './aiclient.js';
+import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 // Lifecycle lines for the shell's diagnostic log (bd med-vjxz.1); local-boot.js
@@ -338,17 +338,26 @@ const hasBasePost = (native) => Promise.resolve()
   .then(() => native.has?.('base.post'))
   .then((has) => has === true, () => false);
 
-function useLocalTrial(base, attest, win) {
+// base null = off. offered: the trial exists on this device. askAgain (the
+// settings domain, off only): the yes was given to an older consent text, so
+// the call trigger stays and its tap asks (bd med-w6gx.50).
+function useLocalTrial(base, attest, win, { offered = !!base, askAgain = null } = {}) {
   if (!win.CloudVoiceLLM?.localTrial) defaultVoice = win.CloudVoiceLLM;
   // styles.css shows the call trigger under :root.wg-local-trial.
-  win.document.documentElement.classList.toggle('wg-local-trial', !!base);
+  win.document.documentElement.classList.toggle('wg-local-trial', !!base || !!askAgain);
   if (!base) {
     localTrial = null;
     foodParked = null;
-    setTrialTransport(null);
+    setTrialTransport(null, { offered });
     if (win.CloudVoiceLLM?.localTrial) {
       win.CloudVoiceLLM.stop();
       win.CloudVoiceLLM = defaultVoice;
+    }
+    if (askAgain) {
+      // elevenlabs-call.js runs askFirst before a call; Allow swaps in the
+      // real responder below.
+      win.CloudVoiceLLM = { localTrial: true, stop() {}, askFirst: () => refuseOutdatedLocalYes(askAgain) };
+      win.document.dispatchEvent(new win.CustomEvent(VOICE_CHANGED_EVENT));
     }
     return;
   }
@@ -391,6 +400,7 @@ export const LOCAL_FOOD_DB = {
   available() {
     return LOCAL_FOOD_DB.hint() === '';
   },
+  askFirst: refuseOutdatedLocalYes,
   async get(pathAndQuery, signal) {
     if (!LOCAL_FOOD_DB.available()) return null;
     const res = await localTrial.foodGet(pathAndQuery, signal);
@@ -579,7 +589,11 @@ async function registerLocalEgressNow({ settings, win }) {
   lastEgress = { settings, win };
   const hosts = hostsFromIntegrations(await settings.readIntegrationsUnmasked());
   const attest = await attestStatus(win);
-  const trialOn = !!attest && (await settings.getTrialConsent())?.anon === true;
+  const consent = attest ? await settings.getTrialConsent() : null;
+  const trialOn = consent?.anon === true;
+  // A yes to an older consent text, not answered yet (bd med-w6gx.50): off like
+  // any other, hosts included, but its features ask again at their next use.
+  const askAgain = !!consent?.outdated?.includes('anon');
   if (trialOn) {
     for (const host of [attest.base, ELEVENLABS_HOST]) if (!hosts.includes(host)) hosts.push(host);
   }
@@ -587,8 +601,8 @@ async function registerLocalEgressNow({ settings, win }) {
   const changed = !!(reply && reply.changed);
   if (!changed) {
     // The call bar's "turn on the free trial" hint, where the trial exists.
-    win.document.documentElement.classList.toggle('wg-local-trial-off', !!attest && !trialOn);
-    useLocalTrial(trialOn ? attest.base : null, win.Attest, win);
+    win.document.documentElement.classList.toggle('wg-local-trial-off', !!attest && !trialOn && !askAgain);
+    useLocalTrial(trialOn ? attest.base : null, win.Attest, win, { offered: !!attest, askAgain: askAgain ? settings : null });
     // Enroll for the trial where this install holds no trial key yet: a fresh
     // install, or one whose only key is feedback-only (granted false), which
     // the server upgrades (bd med-ta2n.25; on iOS the shell attests a new

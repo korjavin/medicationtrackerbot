@@ -179,14 +179,20 @@ const TRIALCONSENT_SCOPES = Object.keys(TRIALCONSENT_VERSIONS);
 // Raw trialconsent row (or null) → what every reader sees: the one gate. A
 // stored yes to an older text reads null, "never asked"; a no reads false at
 // any version. `agreed` is absent on rows older bundles wrote: version 1.
+// `outdated` (only when there are any) names the scopes that read null for
+// that reason, which "never asked" does not say (bd med-w6gx.50).
 function trialConsentOf(rec) {
   const out = { updated_at: (rec && rec.updated_at) || 0 };
+  const outdated = [];
   for (const scope of TRIALCONSENT_SCOPES) {
     const stored = rec && typeof rec[scope] === 'boolean' ? rec[scope] : null;
     const version = rec && rec.agreed && rec.agreed[scope];
     const agreed = Number.isInteger(version) ? version : 1;
-    out[scope] = stored === true && agreed < TRIALCONSENT_VERSIONS[scope] ? null : stored;
+    const old = stored === true && agreed < TRIALCONSENT_VERSIONS[scope];
+    out[scope] = old ? null : stored;
+    if (old) outdated.push(scope);
   }
+  if (outdated.length) out.outdated = outdated;
   return out;
 }
 // Whether the CURRENT Emergency Kit was saved (bd med-ckm5.2, epic med-ckm5

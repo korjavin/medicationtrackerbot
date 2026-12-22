@@ -208,6 +208,24 @@ script also sets `turn.silence_end_call_timeout` to 30 s so abandoned sessions
 end on their own. BYO agents get neither. After deploying med-o7zq.22, run
 `pnpm trial:agent --apply` once so the live agent carries them.
 
+**Privacy settings.** The script also sets what ElevenLabs keeps of a trial
+call: no audio recording (`record_voice` false), the transcript for 1 day
+(`retention_days` 1), and no data extracted from calls (`data_collection`
+empty). They are constants in `web/cloud/js/elevenlabs-agent.js`
+(`TRIAL_AGENT_PRIVACY`), because the trial consent and the privacy policy quote
+them; agents in people's own ElevenLabs accounts are not touched. `--apply`
+reads the agent back and exits 1 when the live values differ. To compare
+without writing anything:
+
+```bash
+TRIAL_ELEVENLABS_API_KEY=... TRIAL_ELEVENLABS_AGENT_ID=agent_... pnpm trial:agent --check   # exit 0 = equal, 1 = different or unreadable
+```
+
+Run `--check` after every `--apply` and after any change to the agent in the
+ElevenLabs dashboard. The settings apply to new calls only
+(`apply_to_existing_conversations` false): deleting calls made before the change
+is a separate operator step.
+
 **Re-run it after every `TOOLSET_VERSION` bump or `PRIVACY_NAME` change.** This does not happen
 automatically on deploy. BYO users reprovision themselves on their next voice
 call; trial users keep whatever the shared agent was last given, which is how

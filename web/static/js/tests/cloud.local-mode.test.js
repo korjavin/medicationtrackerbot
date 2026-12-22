@@ -64,6 +64,25 @@ async function egressSettled(bridge) {
     await egressIdle();
 }
 
+// bd med-w6gx.50 — a yes given to an older consent text: allowed, then the
+// text changes, then what the new build's first boot runs.
+const SHIPPED_ANON = TRIALCONSENT_VERSIONS.anon;
+afterEach(() => { TRIALCONSENT_VERSIONS.anon = SHIPPED_ANON; });
+async function outdatedYes(window) {
+    await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon: true });
+    TRIALCONSENT_VERSIONS.anon += 1;
+    await window.CloudVault.trial.apply();
+}
+const anonSheet = (document) => document.querySelector('.wg-trial-consent-modal[data-trial-consent-scope="anon"]');
+async function answerAnonSheet(document, choice) {
+    const sheet = await vi.waitFor(() => {
+        expect(anonSheet(document)).not.toBeNull();
+        return anonSheet(document);
+    });
+    sheet.querySelector(`[data-trial-consent-choice="${choice}"]`).click();
+}
+const storedConsent = async () => (await localRecordsPort().list('trialconsent'))[0];
+
 async function pendingRows() {
     const db = await openDb();
     try {
@@ -2373,7 +2392,9 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             await window.CloudVault.trial.apply(); // what the new build's first boot runs
             expect(lastHosts()).toEqual([]);
             expect(await window.CloudVault.trial.status()).toEqual({ on: false });
-            await expect(window.CloudFoodAI.parseMealFromDescription('two eggs')).rejects.toMatchObject({ code: 'no_api_key' });
+            // The gate asks for the consent again (bd med-w6gx.50), sending nothing.
+            await expect(window.CloudFoodAI.parseMealFromDescription('two eggs'))
+                .rejects.toMatchObject({ code: 'trial_consent_required', scope: 'anon' });
             expect(toBase()).toEqual([]);
             expect(await window.SettingsIntegrations.trialOffer()).toBe(true);
 
@@ -2390,6 +2411,132 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
         } finally {
             TRIALCONSENT_VERSIONS.anon = shipped;
         }
+    });
+
+    // bd med-w6gx.50 — the interrupted AI use asks once.
+    describe('a yes to an older consent text, at the next meal description', () => {
+        const lastHosts = () => bridge.mock.calls.filter(([op]) => op === 'setEgressHosts').at(-1)[1].hosts;
+        const estimate = () => {
+            env.window.showAddFoodModal({ view: 'describe' });
+            env.document.getElementById('food-add-describe-text').value = 'two eggs';
+            return env.window.FoodLog.addSheet.estimate();
+        };
+        beforeEach(() => {
+            allowConsoleNoise(); // the refused parse, and jsdom's location.reload
+            env.window.safeAlert = vi.fn();
+        });
+        afterEach(() => new Promise((r) => setTimeout(r, 20))); // the Add sheet's own reads
+
+        it('asks with our hosts off the list and nothing sent; Allow stores the new version, registers them and reloads, no replay', async () => {
+            const { window, document } = env;
+            await outdatedYes(window);
+            bridge.mockClear();
+            // The shell admits a new list with the next document only.
+            bridge.mockImplementation(async (op, args) => (op === 'setEgressHosts' ? { changed: args.hosts.length > 0 } : null));
+            estimate();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(bridge.mock.calls.filter(([op]) => op === 'setEgressHosts')).toEqual([]);
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'allow');
+            await vi.waitFor(() => expect(lastHosts()).toEqual([TRIAL_BASE, 'api.elevenlabs.io']));
+            expect((await storedConsent()).agreed.anon).toBe(SHIPPED_ANON + 1);
+            await new Promise((r) => setTimeout(r, 20));
+            expect(toBase()).toEqual([]);
+
+            // The reloaded page: the list matches, the trial is on, no sheet.
+            bridge.mockImplementation(async (op) => (op === 'setEgressHosts' ? { changed: false } : null));
+            await window.CloudVault.trial.apply();
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(toBase().length).toBeGreaterThan(0);
+        });
+
+        it('Not now stores a no; the next one shows the add-a-key message and no sheet', async () => {
+            const { window, document } = env;
+            await outdatedYes(window);
+            const first = estimate();
+            await answerAnonSheet(document, 'deny');
+            await first;
+            expect(await storedConsent()).toMatchObject({ anon: false });
+            window.safeAlert.mockClear();
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining('Add an OpenAI key'));
+            expect(lastHosts()).toEqual([]);
+            expect(toBase()).toEqual([]);
+        });
+
+        it.each([[null], [false]])('stored %s: the add-a-key message, no sheet', async (anon) => {
+            const { window, document } = env;
+            if (anon === false) await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon });
+            TRIALCONSENT_VERSIONS.anon += 1;
+            await window.CloudVault.trial.apply();
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining('Add an OpenAI key'));
+        });
+
+        // Amendment E: with an own key the trial still serves food lookup and voice.
+        it('own key: the meal goes to it with no sheet, and Settings offers "Food database · voice" back', async () => {
+            const { window, document } = env;
+            const key = { openai: { api_key: 'sk-test', url: 'https://ai.example.test/v1' } };
+            await window.apiCall('/api/settings/integrations', 'PATCH', key);
+            await outdatedYes(window);
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(fetched).toContain('https://ai.example.test/v1/chat/completions');
+            expect(toBase()).toEqual([]);
+
+            const cardMeta = () => document.querySelector('#integrations-trial-card .wg-meta').textContent;
+            const offered = () => {
+                expect(document.getElementById('integrations-trial').classList.contains('hidden')).toBe(false);
+                expect(trialState(document)).toBe('offer');
+                expect(cardMeta()).toBe('Food database · voice');
+                expect(document.querySelector('#integrations-trial-card .wg-card__title').textContent).toBe('Try food search and voice for free');
+                expect(document.getElementById('integrations-trial-card').textContent)
+                    .toContain('Meals you add in Food keep going to your own AI provider; what you say or send in a call goes to the trial.');
+            };
+            await window.SettingsIntegrations.load();
+            await vi.waitFor(offered); // outdated yes
+            await window.SettingsIntegrations._setLocalTrial(false);
+            offered(); // off by hand, or Not now: the same stored no
+            expect(await window.SettingsIntegrations.trialOffer()).toBe(false); // Today's card: AI only
+
+            const turningOn = window.SettingsIntegrations._setLocalTrial(true);
+            await answerAnonSheet(document, 'allow');
+            expect(await turningOn).toBe(true);
+            expect(trialState(document)).toBe('on');
+            expect(cardMeta()).toBe('Food database · voice');
+            // Trial AI used up: no "add your own key" to someone who has one.
+            const status = vi.spyOn(window.CloudVault.trial, 'status').mockResolvedValue({ on: true, used: true, voiceRemaining: 480 });
+            await window.SettingsIntegrations._renderTrialCard();
+            status.mockRestore();
+            expect(document.getElementById('integrations-trial-status').textContent).toBe('Voice: 8 min left.');
+            expect(lastHosts()).toEqual(['ai.example.test', TRIAL_BASE, 'api.elevenlabs.io']);
+            expect(await window.CloudFoodSearch.remoteConfigured()).toBe(true);
+            expect(window.CloudVoiceLLM.askFirst).toBeUndefined();
+            expect((await window.apiCall('/api/settings/integrations')).openai.api_key).toBeTruthy();
+
+            // What the card promises: outside a call every AI request, photos
+            // included, stays on the own key while the trial is on.
+            const { createAIClient } = await import('../../../cloud/js/aiclient.js');
+            const { createSettingsDomain } = await import('../../../domain/settings.js');
+            const ai = createAIClient({ settingsDomain: createSettingsDomain({ records: localRecordsPort(), now: Date.now, timeZone: 'UTC' }) });
+            vi.stubGlobal('FileReader', window.FileReader);
+            const photo = new window.File(['x'], 'p.jpg', { type: 'image/jpeg' });
+            for (const ask of [
+                () => ai.parseMealFromDescription('two eggs'),
+                () => ai.parseMealFromImage(photo),
+                () => ai.parseActivityFromDescription('ran 5 km'),
+                () => ai.parseWorkoutSheetImage(photo, {}),
+                () => ai.classifyExercises(['Mystery Move']),
+            ]) {
+                fetched.length = 0;
+                await ask().catch(() => {}); // the stub provider answers 503
+                expect(fetched.length).toBeGreaterThan(0);
+                expect(new Set(fetched)).toEqual(new Set(['https://ai.example.test/v1/chat/completions']));
+            }
+        });
     });
 
     it('stays hidden where the shell has no App Attest (the Simulator)', async () => {
@@ -2585,6 +2732,39 @@ describe('local-only mode food database through the trial (med-o7zq.20)', () => 
         await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledWith('Food lookups paused until tomorrow.', 'info'));
         expect(foodGets()).toHaveLength(1);
     });
+
+    // bd med-w6gx.50 — a yes to an older consent text asks once, own key or not.
+    it.each([[false], [true]])('outdated yes (own key: %s): a search asks before any request; Allow finishes it', async (ownKey) => {
+        const { window, document } = env;
+        foodReply = () => new Response(JSON.stringify({ results: [{ name: 'Rolled oats', kcal100g: 370 }] }), { status: 200 });
+        if (ownKey) await window.apiCall('/api/settings/integrations', 'PATCH', { openai: { api_key: 'sk-test' } });
+        await outdatedYes(window);
+        window.FoodLog.addSheet.open();
+        await settle();
+        const search = window.FoodLog.addSheet.runSearch('oats', false);
+        await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+        expect(toServer()).toEqual([]);
+        await answerAnonSheet(document, 'allow');
+        await search;
+        await vi.waitFor(() => expect(document.getElementById('food-add-results').textContent).toContain('Rolled oats'));
+        expect(foodGets()).toHaveLength(1);
+        expect((await storedConsent()).agreed.anon).toBe(SHIPPED_ANON + 1);
+    });
+
+    it('outdated yes: Not now on a scan stores a no and says the food database is off; the next lookup does not ask', async () => {
+        const { window, document } = env;
+        await outdatedYes(window);
+        await scan(EAN);
+        await answerAnonSheet(document, 'deny');
+        await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledWith(OFF_COPY, 'info'));
+        expect(await storedConsent()).toMatchObject({ anon: false });
+        window.FoodLog.addSheet.open();
+        await settle();
+        await window.FoodLog.addSheet.runSearch('oats', false);
+        await vi.waitFor(() => expect(document.getElementById('food-add-search-status').textContent).toBe(OFF_COPY));
+        expect(anonSheet(document)).toBeNull();
+        expect(toServer()).toEqual([]);
+    });
 });
 
 // bd med-o7zq.23 — trial voice calls ride the same switch: the call trigger
@@ -2774,6 +2954,46 @@ describe('local-only mode trial voice calls (med-o7zq.23)', () => {
         await env.window.SettingsIntegrations._renderTrialCard();
         expect(env.document.getElementById('integrations-trial-status').textContent)
             .toContain('Voice: 8 min left (up to 10 min a day; each call uses up to 5 min).');
+    });
+
+    // bd med-w6gx.50 — a yes to an older consent text asks once, own key or not.
+    it.each([[false], [true]])('outdated yes (own key: %s): the trigger stays, its tap asks before any request, Allow places the call', async (ownKey) => {
+        const { document } = env;
+        if (ownKey) await env.window.apiCall('/api/settings/integrations', 'PATCH', { openai: { api_key: 'sk-test' } });
+        await outdatedYes(env.window);
+        expect(bridge.mock.calls.at(-1)[1].hosts).not.toContain(TRIAL_BASE);
+        const bar = mountBar();
+        const call = bar.querySelector('.wg-callbar__call');
+        await vi.waitFor(() => expect(call.dataset.action).toBe('call-agent'));
+        expect(shown(call)).toBe(true);
+        expect(shown(bar.querySelector('.wg-callbar__trial-hint'))).toBe(false);
+        call.click();
+        await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+        expect(toOffDevice()).toEqual([]);
+        expect(FakeSocket.instances).toEqual([]);
+        await answerAnonSheet(document, 'allow');
+        const sock = await vi.waitFor(() => {
+            expect(FakeSocket.instances).toHaveLength(1);
+            return FakeSocket.instances[0];
+        });
+        sock.recv({ type: 'hello', call: 'tok-1' });
+        await vi.waitFor(() => expect(bar.dataset.state).toBe('in_call'));
+        expect(starts()).toHaveLength(1);
+    });
+
+    it('outdated yes: Not now stores a no, places no call and leaves the hint for the trigger', async () => {
+        await outdatedYes(env.window);
+        const bar = mountBar();
+        const call = bar.querySelector('.wg-callbar__call');
+        await vi.waitFor(() => expect(call.dataset.action).toBe('call-agent'));
+        call.click();
+        await answerAnonSheet(env.document, 'deny');
+        await vi.waitFor(() => expect(shown(call)).toBe(false));
+        expect(shown(bar.querySelector('.wg-callbar__trial-hint'))).toBe(true);
+        expect(await storedConsent()).toMatchObject({ anon: false });
+        expect(bar.dataset.state).not.toBe('error');
+        expect(env.window.CloudVoiceLLM.localTrial).toBeUndefined();
+        expect(toOffDevice()).toEqual([]);
     });
 
     it('on: a 4429 close on the last minutes ends the session with the minutes-used-up copy', async () => {

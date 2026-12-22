@@ -322,7 +322,7 @@
     async function remoteConfigured() {
         const s = window.CloudFoodSearch;
         if (!s || typeof s.remoteConfigured !== 'function') return true;
-        try { return !!(await s.remoteConfigured()); } catch (_) { return false; }
+        try { return !!(await withConsent(() => s.remoteConfigured())); } catch (_) { return false; }
     }
 
     // Why the food database cannot be asked (local mode: the trial is off, or

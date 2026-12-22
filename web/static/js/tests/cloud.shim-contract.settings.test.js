@@ -734,6 +734,16 @@ describe('cloud shim contract — settings flows (features/settings.js over web/
             expect(await read()).toMatchObject({ ai: false, voice: false, tg: false, anon: null });
         });
 
+        // bd med-w6gx.50: "agreed to an older text" is told apart from "never asked".
+        it('outdated names the scopes with a yes to an older text, and is absent for a no, never asked, or a new yes', async () => {
+            Object.assign(TRIALCONSENT_VERSIONS, { ai: 2, voice: 2, tg: 2, anon: 2 });
+            await seedRow({ ai: true, voice: false, anon: true });
+            expect((await read()).outdated).toEqual(['ai', 'anon']);
+            await patch({ ai: true, anon: false });
+            expect(await read()).not.toHaveProperty('outdated');
+            expect(await stored()).not.toHaveProperty('outdated');
+        });
+
         it.each([['2'], [NaN], [Infinity], [2.5], [true], [null], [{}]])('a malformed agreed version (%s) counts as the first text', async (v) => {
             TRIALCONSENT_VERSIONS.ai = 2;
             await seedRow({ ai: true, agreed: { ai: v } });
