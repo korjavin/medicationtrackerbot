@@ -132,7 +132,7 @@ the first use of the trial, and you can withdraw it in Settings → AI &
 integrations.
 
 **b. Voice assistant.** Your voice and the transcript go to the voice provider
-(ElevenLabs), through your own ElevenLabs account or, on the free trial, ours.
+(ElevenLabs), through your own ElevenLabs account or, without your own key, ours.
 The answers are written by an AI model, which gets the conversation so far each
 time you speak. To answer you, the assistant looks up any of your records, such
 as blood pressure, weight, workouts, medications, food, sleep, heart rate,
@@ -146,13 +146,18 @@ With an account, each turn passes through our server to your device, and from
 there to your AI provider or, without your own AI key, through our server to
 ours. Without an account, our server sends each turn to our AI provider itself.
 Our server can see the conversation and the records in it while they pass
-through, and does not store them. On the free trial, calls run in our
-ElevenLabs account. The recording is not saved. The transcript is kept there
-for about 1 day, and we could open it in that time. Beyond that, ElevenLabs
-handles it under its own terms and may keep it for a time. After a trial call
-without an account, our server asks ElevenLabs how long it lasted. The reply
-contains the transcript; our server reads only the call's status and length and
-keeps nothing else.
+through, and does not store them.
+
+Without your own ElevenLabs key, calls run in our ElevenLabs account. The
+recording is not saved. The transcript is kept there for about 1 day, and we
+could open it in that time. Beyond that, ElevenLabs handles it under its own
+terms and may keep it for a time. With your own key, calls run in your account,
+and its settings decide what is kept. ElevenLabs may keep the recording and the
+transcript there with no end date unless you change that in your account.
+Without an account, calls always run in ours. After a trial call without an
+account, our server asks ElevenLabs how long it lasted. The reply contains the
+transcript; our server reads only the call's status and length and keeps nothing
+else.
 
 A photo you send during a call goes, with the conversation so far, to the AI
 provider that handles photos, not to ElevenLabs. With an account, your device
