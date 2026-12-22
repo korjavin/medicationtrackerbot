@@ -667,9 +667,10 @@ function addTimeInput(value = '') {
     };
     input.addEventListener('input', sync);
     input.addEventListener('change', sync);
-    // Desktop Chrome only focuses a segment on click; open the picker there.
+    // Desktop Chrome only focuses a segment on click, and the row hides its own
+    // picker button (styles.css, med-euwj): every click opens the picker.
     input.addEventListener('click', () => {
-        if (input.value || typeof input.showPicker !== 'function') return;
+        if (typeof input.showPicker !== 'function') return;
         try { input.showPicker(); } catch (_) { /* the tap already focused it */ }
     });
     sync();

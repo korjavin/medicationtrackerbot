@@ -105,8 +105,8 @@ export default async function storeShots(ctx) {
       await page.goto(`${ctx.LOCAL_ORIGIN}/?qa=${scene}&clock=real`, { waitUntil: 'load' });
       await ctx.waitLocalReady(page, scene);
       if (scene === 'store-1-today') {
-        // API 34's WebView 113 draws no Fuel bar (its default `button { align-items: flex-start }`
-        // shrinks the meter to nothing); phones' current WebView does, and so does API 36's.
+        // The Fuel bar spans the tile's inner width (bd med-imo8), API 34's WebView 113 included,
+        // whose default `button { align-items: flex-start }` once shrank it to nothing.
         const bar = await page.evaluate(() => {
           const tile = document.querySelector('.wg-tile[data-section="fuel"]');
           const meter = tile.querySelector('.wg-meter');
@@ -114,13 +114,14 @@ export default async function storeShots(ctx) {
             webView: navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1],
             tileAlignItems: getComputedStyle(tile).alignItems,
             tileWidth: tile.offsetWidth,
+            innerWidth: tile.clientWidth - parseFloat(getComputedStyle(tile).paddingLeft) - parseFloat(getComputedStyle(tile).paddingRight),
             meterWidth: meter.offsetWidth,
             meterHeight: meter.offsetHeight,
             fillWidth: meter.firstElementChild.offsetWidth,
           };
         });
         ctx.results.fuelBar = bar;
-        if (!bar.meterWidth) throw new Error(`no Fuel bar in WebView ${bar.webView}: run with -f api_level=36`);
+        if (Math.abs(bar.meterWidth - bar.innerWidth) > 1) throw new Error(`Fuel bar in WebView ${bar.webView}: ${bar.meterWidth} of ${bar.innerWidth}px`);
       }
       return page;
     },

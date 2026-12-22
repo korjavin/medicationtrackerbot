@@ -444,6 +444,60 @@ describe('safeChoose — choose + Continue', () => {
         document.querySelectorAll('.mt-confirm-modal__choice')[1].click();
         await expect(promise).resolves.toBe('b');
     });
+
+    // med-euwj (ER2): the plain list's Cancel stands under the choices.
+    const list = (window, selected) => window.safeChoose('', [
+        { value: 'a', label: 'A' }, { value: 'b', label: 'B', selected },
+    ], { title: 'Pick', hint: 'Under the list.' });
+
+    it('a plain list: Cancel is the raised full-width row under the choices, last in tab order', async () => {
+        const { window, document } = env;
+        const promise = list(window, true);
+        const modal = document.querySelector('.mt-confirm-modal');
+        expect(modal.querySelector('.mt-confirm-modal__head')).toBeNull();
+        expect([...modal.children].map((c) => c.classList[0])).toEqual(['wg-dialog__title', 'wg-dialog__body', 'wg-dialog__acts']);
+        const buttons = [...modal.querySelectorAll('button')];
+        expect(buttons.map((b) => b.textContent)).toEqual(['A', 'B', 'Cancel']);
+        expect(buttons[2].classList.contains('wg-btn--ghost')).toBe(false);
+        expect(document.activeElement).toBe(buttons[1]);
+        buttons[2].click();
+        await expect(promise).resolves.toBeNull();
+    });
+
+    it('a plain list: Esc and Back both resolve null and remove the dialog', async () => {
+        const { window, document } = env;
+        const escaped = list(window);
+        // Nothing pressed: focus stays on Cancel, as before the move.
+        expect(document.activeElement).toBe(document.querySelector('.mt-confirm-modal__cancel'));
+        document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await expect(escaped).resolves.toBeNull();
+        const backed = list(window);
+        expect(window.ModalManager.closeTopMostVisibleModal()).toBe(true);
+        await expect(backed).resolves.toBeNull();
+        expect(document.querySelector('.mt-confirm-modal')).toBeNull();
+    });
+
+    it('field dialogs keep the head-row actions; confirm and alert keep their buttons', () => {
+        const { window, document } = env;
+        const shape = () => {
+            const modal = document.querySelector('.mt-confirm-modal');
+            const out = [!!modal.querySelector('.mt-confirm-modal__head'),
+                modal.querySelector('.mt-confirm-modal__cancel').className];
+            modal.querySelector('.mt-confirm-modal__cancel').click();
+            return out;
+        };
+        const ghost = 'wg-btn wg-btn--ghost mt-confirm-modal__cancel';
+        window.safePrompt('Name?');
+        expect(shape()).toEqual([true, ghost]);
+        window.safeForm('', document.createElement('div'), {});
+        expect(shape()).toEqual([true, ghost]);
+        window.safeForm('', document.createElement('div'), { actsBelow: true });
+        expect(shape()).toEqual([false, ghost]);
+        window.safeConfirm('Sure?');
+        expect(shape()).toEqual([false, ghost]);
+        window.safeAlert('Done');
+        expect(shape()).toEqual([false, 'wg-btn wg-btn--primary mt-confirm-modal__cancel']);
+    });
 });
 
 // med-v83g: safeAlert is the in-page dialog's alert mode — one OK button in

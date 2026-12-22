@@ -232,8 +232,9 @@ describe('Medication editor page (kit M5–M6)', () => {
         input.dispatchEvent(new window.Event('input'));
         expect(row.classList.contains('is-unset')).toBe(false);
         expect(row.querySelector('.wg-row__lead').classList.contains('wg-row__lead--sun')).toBe(false);
+        // A filled row has no picker button of its own (med-euwj): the click is it.
         input.click();
-        expect(input.showPicker).toHaveBeenCalledTimes(1);
+        expect(input.showPicker).toHaveBeenCalledTimes(2);
 
         // A saved time opens as a plain time row.
         window.addTimeInput('20:00');

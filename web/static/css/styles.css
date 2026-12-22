@@ -6758,6 +6758,12 @@ body:has(.wg-callbar--dock) .wg-toasts {
     font: inherit;
 }
 
+/* The row's lead is its one clock (ER3): Chromium adds a second, black
+   picker button. The input's click handler opens the picker (med-euwj). */
+.wg-meds-editor__time::-webkit-calendar-picker-indicator {
+    display: none;
+}
+
 /* NotifyPermission.renderNote's slot takes no gap while it holds no note. */
 .wg-notify-slot:empty {
     display: none;

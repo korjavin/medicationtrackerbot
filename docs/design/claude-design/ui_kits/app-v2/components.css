@@ -143,7 +143,7 @@ button.wg-row{cursor:pointer}button.wg-row:hover{background:var(--wg-bg-card-hi)
 .wg-spark{display:block;width:100%;height:28px}
 .wg-spark path{fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
 .wg-spark--sun path{stroke:var(--wg-sun)}.wg-spark--mint path{stroke:var(--wg-mint)}
-.wg-tile{display:flex;flex-direction:column;gap:8px;padding:12px;border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(0,0,0,0) 60%),var(--wg-bg-card);border:1px solid var(--wg-line);box-shadow:var(--wg-sh-card);color:inherit;text-align:left;min-width:0;cursor:pointer}
+.wg-tile{display:flex;flex-direction:column;align-items:stretch;gap:8px;padding:12px;border-radius:14px;background:linear-gradient(180deg,rgba(255,255,255,.04),rgba(0,0,0,0) 60%),var(--wg-bg-card);border:1px solid var(--wg-line);box-shadow:var(--wg-sh-card);color:inherit;text-align:left;min-width:0;cursor:pointer}
 .wg-tile:hover{background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(0,0,0,0) 60%),var(--wg-bg-card-hi)}
 .wg-tile__foot{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
 /* meters & tracks */
