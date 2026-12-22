@@ -148,13 +148,16 @@ ours. Without an account, our server sends each turn to our AI provider itself.
 Our server can see the conversation and the records in it while they pass
 through, and does not store them. On the free trial, calls run in our
 ElevenLabs account. The recording is not saved. The transcript is kept there
-for about 1 day, and we could open it in that time. Beyond that, ElevenLabs handles
-it under its own terms and may keep it for a time.
+for about 1 day, and we could open it in that time. Beyond that, ElevenLabs
+handles it under its own terms and may keep it for a time. After a trial call
+without an account, our server asks ElevenLabs how long it lasted. The reply
+contains the transcript; our server reads only the call's status and length and
+keeps nothing else.
 
 A photo you send during a call goes, with the conversation so far, to the AI
 provider that handles photos, not to ElevenLabs. With an account, your device
-keeps it in memory and sends it with the next turn, directly to your own AI provider or through our server to ours. Without an
-account, our server holds it in memory only until it is answered or the call
+keeps it in memory and sends it with the next turn, directly to your own AI
+provider or through our server to ours. Without an account, our server holds it in memory only until it is answered or the call
 ends. There is no way to make a voice call to a third party end-to-end
 encrypted.
 
