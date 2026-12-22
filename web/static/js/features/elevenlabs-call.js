@@ -125,7 +125,7 @@
         if (window.TrialConsent && typeof window.TrialConsent.request === 'function') {
             if (await window.TrialConsent.request('voice') === true) return;
         }
-        const err = new Error(`Using ${window.operatorName()}'s trial voice agent needs your consent first — allow it in Settings → Integrations.`);
+        const err = new Error(`Using ${window.operatorName()}'s trial voice agent needs your consent first — allow it in Settings → AI & integrations.`);
         err.code = 'trial_consent_required';
         err.scope = 'voice';
         throw err;
@@ -147,11 +147,11 @@
             code = (await resp.json())?.error || '';
         } catch { /* non-JSON body — reverse-proxy error page */ }
         if (code === 'trial_rate_limit') {
-            throw new Error('Trial limit reached — try again in a minute or add your own ElevenLabs key in Settings → Integrations.');
+            throw new Error('Trial limit reached — try again in a minute or add your own ElevenLabs key in Settings → AI & integrations.');
         }
         if (code === 'trial_not_configured') {
             // Flag/route mismatch — degrade to the plain BYO message.
-            throw new Error('Set your ElevenLabs API key in Settings → Integrations');
+            throw new Error('Set your ElevenLabs API key in Settings → AI & integrations');
         }
         // Deliberately no err.status: startCall() maps status 503 to "Voice
         // agent is not configured on this server", which is exactly the
