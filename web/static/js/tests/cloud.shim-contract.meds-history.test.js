@@ -90,7 +90,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         // Idempotency guard: re-confirming an already-TAKEN intake must not
         // double-decrement inventory (the "already confirmed" skip-the-decrement path).
         const res2 = await window.apiCall('/api/medications/confirm-schedule', 'POST', { intake_ids: ['intake-1'] });
-        expect(res2).toEqual({ status: 'confirmed' });
+        expect(res2).toEqual({ status: 'confirmed', unchanged: 1 });
 
         meds = await window.apiCall('/api/medications');
         expect(meds[0].inventory_count).toBe(4);
