@@ -26,6 +26,15 @@ func setupRepo(t *testing.T) *Repo {
 	return r
 }
 
+// linkTestBot gives the account a bot row: without one no Telegram text is
+// stored (tgPlaintext).
+func linkTestBot(t *testing.T, r *Repo, accountID string) {
+	t.Helper()
+	if err := r.UpsertBot(t.Context(), TGBot{AccountID: accountID, BotID: 1, BotUsername: "b", TokenCT: []byte("x"), TokenNonce: []byte("y"), Kind: "byo", WebhookSecret: "s", CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("UpsertBot: %v", err)
+	}
+}
+
 func TestSubdomainByAccount(t *testing.T) {
 	r := setupRepo(t)
 	ctx := context.Background()
@@ -504,6 +513,7 @@ func TestScheduledPushDeliveryRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
@@ -679,6 +689,7 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
@@ -735,6 +746,7 @@ func TestReplaceScheduleKeepsDueStemRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	if _, err := r.AppendOps(ctx, acc.ID, []OpInput{{RecordTypeTag: "note:n", Nonce: []byte("n"), CT: []byte("c")}, {RecordTypeTag: "note:n", Nonce: []byte("n"), CT: []byte("c")}}, 0, true, now); err != nil {
 		t.Fatalf("AppendOps: %v", err)
 	}
@@ -802,6 +814,7 @@ func TestCancelAndRetargetClientPushes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
 		{FireAt: now.Add(-time.Second), Delivery: DeliveryTelegram, TGText: "due", TGCallback: "s:100", TGMedIDs: "1,2"},
 		{FireAt: now.Add(time.Hour), Delivery: DeliveryTelegram, TGText: "snooze end", TGCallback: "s:100", TGMedIDs: "1"},
@@ -917,6 +930,7 @@ func TestRescheduleRelayRefire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.RescheduleRelayRefire(ctx, acc.ID, past, "snooze 1h", "w:6:20260720", "", 111); err != nil {
@@ -984,6 +998,7 @@ func TestEnsureRelayRefire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	past := now.Add(-time.Minute)
 
 	// No pending row: inserted at fireAt, relay-origin, Telegram, supersedes 0.
@@ -1453,6 +1468,7 @@ func TestMedIDsForMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
 		{FireAt: now.Add(-time.Minute), Delivery: DeliveryTelegram, TGText: "t", TGCallback: "s:1767225600", TGMedIDs: "2,9"},
 		{FireAt: now.Add(10 * time.Minute), Delivery: DeliveryTelegram, TGText: "t", TGCallback: "s:1767225600", TGMedIDs: "2"},
@@ -1490,6 +1506,7 @@ func TestScheduledPushMedIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{

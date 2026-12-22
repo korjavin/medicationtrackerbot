@@ -271,9 +271,11 @@ user never answered (med-9bmb).
 The sent row keeps the callback stem and the ids (only `ct`/`tg_text` are
 scrubbed on send), so a tap resolves for 48h after the last send —
 `ScrubSentPushIdentity`, run by the relay's hourly sweep, expires them at the
-same window the retired `slotmeds` records used. A tap with no ids (a reminder
-pushed before this shipped, or one older than that window) applies nothing and
-says so, rather than guessing from a time band.
+same window the retired `slotmeds` records used. An unlink of the bot clears
+the ids at once, on sent rows too (med-w6gx.58). A tap with no ids (a reminder
+pushed before this shipped, one older than that window, or one from before an
+unlink of the same bot) applies nothing and says so, rather than guessing from
+a time band.
 
 **Subscription eviction** is reconciled on every boot: `ensurePushSubscription()`
 demands a live `pushManager.getSubscription()` and re-subscribes if it is gone,

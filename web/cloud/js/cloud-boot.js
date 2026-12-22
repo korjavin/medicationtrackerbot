@@ -1121,20 +1121,19 @@ window.MedTrackerCloudReady = (async function boot() {
         // The iOS app shell keeps this page alive across app switches, so an
         // unlock happens once while "open the app" happens many times — and the
         // phone holds only 64 reminders (bd med-w6gx.5). Re-schedule each time
-        // the app comes back to the front. Never on the web.
+        // the app comes back to the front. A web page does too, at most every
+        // 10 minutes unless something was written (recomputeOnReturn).
         let localNotifications = false;
         try { localNotifications = window.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub */ }
-        if (localNotifications) {
-            const reschedule = () => import('/js/reminders.js')
-                .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
-                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') reschedule();
-            });
-            // A Take / Snooze pressed on a notification while this page is
-            // live (bd med-inf4.5): the recompute replays it first.
-            window.LocalNotifications.onAction?.(reschedule);
-        }
+        const reschedule = () => import('/js/reminders.js')
+            .then((m) => (localNotifications ? m.recomputeAndPush(ctx) : m.recomputeOnReturn(ctx)))
+            .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        globalThis.document?.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') reschedule();
+        });
+        // A Take / Snooze pressed on a notification while this page is
+        // live (bd med-inf4.5): the recompute replays it first.
+        if (localNotifications) window.LocalNotifications.onAction?.(reschedule);
         // Safari evicts the push subscription of a PWA left unopened for a few
         // days, and nothing used to notice — reminders stopped forever, with no
         // signal, on a medication tracker (med-d5t.3). If permission is still

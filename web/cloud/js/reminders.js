@@ -17,7 +17,7 @@ import {
 import { createSettingsDomain } from '../../domain/settings.js';
 import { createGamificationDomain } from '../../domain/gamification.js';
 import { withDerivedStock } from '../../domain/stock.js';
-import { recordsPort, localRecordsPort, requestFreshDrain, LEDGER_GENERATION } from './sync.js';
+import { recordsPort, localRecordsPort, requestFreshDrain, changesSince, LEDGER_GENERATION } from './sync.js';
 import { pushSchedule, sendTestPush } from './push.js';
 import { KIND_SECTION, reminderDeeplink } from './reminder-deeplink.js';
 
@@ -264,6 +264,7 @@ export async function recomputeAndPush(ctx, opts = {}) {
   const basis = opts.relay !== false && typeof records.horizonBasis === 'function'
     ? await records.horizonBasis()
     : null;
+  const written = writtenToken(); // before the build: a write during it counts as newer
   const [{ entries, repeats, dueSlots }, pref] = await Promise.all([
     computeReminders(ctx, opts),
     domain.getDeliveryPref(),
@@ -301,6 +302,8 @@ export async function recomputeAndPush(ctx, opts = {}) {
   // one pull and one rebuild, never a loop (rebuildAfterPull's afterPull).
   if (res && res.stale) {
     rebuildAfterPull(ctx, opts)?.catch((e) => console.error('[reminders] rebuild after pull failed', e));
+  } else {
+    lastUpload = { key: (ctx && ctx.accountId) || ctx, at: Date.now(), written };
   }
   await local; // never rejects, bounded by LOCAL_SCHEDULE_TIMEOUT_MS
 }
@@ -562,6 +565,47 @@ export function recomputeOnArrival(ctx, info, opts = {}) {
   try { supported = globalThis.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
   if (!supported || timers.has((ctx && ctx.accountId) || ctx)) return;
   scheduleReminderRecompute(ctx, { ...opts, deviceOnly: true });
+}
+
+// recomputeOnReturn is a web page coming back to the front (cloud-boot.js; the
+// app shells recompute on every return). The relay's rows may have lost their
+// Telegram text to an unlink (med-w6gx.58), and the relay's neutral message
+// sends the person here; it also repairs a failed upload. Only with Telegram as
+// a channel: a PUT drops a due web push row the relay has not sent yet, so a
+// push-only account must get no extra one. Skipped when this page uploaded in
+// the last RETURN_UPLOAD_MS and nothing was written since; returns during one
+// upload share it.
+const RETURN_UPLOAD_MS = 10 * 60_000;
+let lastUpload = null; // { key, at, written } of this page's last accepted PUT
+let returnLimit = true;
+let returnUpload = null; // the return upload in flight
+export function recomputeOnReturn(ctx, opts = {}) {
+  if (returnUpload) return returnUpload;
+  const fresh = returnLimit && lastUpload && lastUpload.key === ((ctx && ctx.accountId) || ctx)
+    && Date.now() - lastUpload.at < RETURN_UPLOAD_MS && lastUpload.written === writtenToken();
+  if (fresh) return Promise.resolve();
+  const run = (async () => {
+    const { delivery } = await remindersDomain(ctx, opts).getDeliveryPref();
+    if (delivery === 'telegram' || delivery === 'both') await recomputeAndPush(ctx, opts);
+  })().finally(() => { if (returnUpload === run) returnUpload = null; });
+  returnUpload = run;
+  return run;
+}
+
+// The write journal's position: moves on every record write, here or in
+// another tab. Not getRecordsChangeCount, which also moves on every focus.
+function writtenToken() {
+  return changesSince(null).token;
+}
+
+// The Telegram page (telegram.js) reports each link change it sees. An unlink
+// blanks the server's rows and an upload without a bot stores blank ones, all
+// without a write here, so the limit is off until the upload after a new link.
+export function limitReturnUploads(linked) {
+  returnLimit = linked;
+  if (linked) return; // lastUpload is the accepted upload after the link
+  lastUpload = null;
+  returnUpload = null; // one in flight may have been stored before the change
 }
 
 // postRefire is the one request shape both re-fire controls make: a med slot
