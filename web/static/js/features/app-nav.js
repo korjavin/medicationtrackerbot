@@ -36,7 +36,7 @@ window.AppNav = (function () {
     const PAGE_ORIGIN_KEY = 'mt-page-origin';
     const BADGE_RECHECK_MAX_MS = 15 * 60 * 1000;
 
-    let _state = { current: null, badgeSeq: 0, badgeTimer: null, pending: null };
+    let _state = { current: null, badgeSeq: 0, badgeTimer: null, pending: null, leftToday: null };
 
     // Same predicate bootstrap's nav filter uses: a section with no feature
     // flag is always on; a flag map that hasn't loaded yet counts as on.
@@ -138,7 +138,8 @@ window.AppNav = (function () {
     }
 
     // Timeline: "5 active · 2 pending" / "5 active · all taken" (kit TL1 /
-    // TL3), from the last pending count. My meds (kit MY1, bd med-5uwb.2):
+    // TL3), from the last pending count; "all taken" only when nothing is left
+    // today either, else just "5 active". My meds (kit MY1, bd med-5uwb.2):
     // "9 meds · 2 need a refill", the refill count being the list's own Needs
     // a refill group (groupMyMeds, so archived meds never count). Empty with
     // no active medication (the empty state owns the screen). meds.js
@@ -148,7 +149,8 @@ window.AppNav = (function () {
         const active = meds.filter((m) => m && !m.archived).length;
         const pending = _state.pending;
         let text = active ? `${active} active` : '';
-        if (active && pending !== null) text += pending ? ` · ${pending} pending` : ' · all taken';
+        if (active && pending) text += ` · ${pending} pending`;
+        else if (active && pending === 0 && _state.leftToday === false) text += ' · all taken';
         if (active && typeof getActiveMedsSubTab === 'function' && getActiveMedsSubTab() === 'schedule'
             && window.MedicationUtils && typeof formatStock === 'function') {
             const r = window.MedicationUtils.groupMyMeds(meds, { stockState: (m) => formatStock(m.inventory_count, m).state }).refill.length;
@@ -175,7 +177,19 @@ window.AppNav = (function () {
         const rows = await readPendingDoses(nowMs).catch(() => null);
         // Offline / failed read keeps the last count; a newer refresh wins.
         if (seq !== _state.badgeSeq || !Array.isArray(rows)) return;
-        _state.pending = countPendingDoses(rows);
+        const pending = countPendingDoses(rows);
+        // Nothing pending: is a dose still planned (or snoozed ahead) today?
+        // A failed read stays unknown, so the sub never claims "all taken".
+        let leftToday = null;
+        if (!pending) {
+            const end = new Date(nowMs);
+            end.setHours(23, 59, 59, 999);
+            const ahead = await Promise.resolve().then(() => apiCall(`/api/doses?status=upcoming,snoozed&from=${new Date(nowMs).toISOString()}&to=${end.toISOString()}`)).catch(() => null);
+            if (seq !== _state.badgeSeq) return;
+            if (Array.isArray(ahead)) leftToday = ahead.length > 0;
+        }
+        _state.pending = pending;
+        _state.leftToday = leftToday;
         window.WGBottomNav.setBadge('meds', _state.pending);
         syncMedsSub();
         scheduleBadgeRecheck(rows, nowMs);

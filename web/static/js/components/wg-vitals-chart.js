@@ -283,13 +283,13 @@
         const yLabel = PAD_T + plotH + 15;
         if (data.length === 1) {
             const dt = new Date(minTime);
-            const text = `${dt.getMonth() + 1}/${dt.getDate()}`;
+            const text = window.ChartUtils.formatDayMonth(dt);
             svg.appendChild(makeDayLabel(xOf(minTime), yLabel, text));
         } else {
             for (let i = 0; i <= X_LABEL_COUNT; i++) {
                 const ts = minTime + (timeRange * (i / X_LABEL_COUNT));
                 const dt = new Date(ts);
-                const text = `${dt.getMonth() + 1}/${dt.getDate()}`;
+                const text = window.ChartUtils.formatDayMonth(dt);
                 svg.appendChild(makeDayLabel(xOf(ts), yLabel, text));
             }
         }

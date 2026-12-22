@@ -3037,6 +3037,8 @@ body:has(.wg-callbar--dock) .wg-toasts {
 }
 
 .wg-weight-goal-card__track {
+    /* Starts below the absolute 44px edit button (top 8px + 44px). */
+    margin-top: var(--space-sm);
     position: relative;
     height: var(--wg-weight-goal-bar-height);
     border-radius: var(--radius-pill);

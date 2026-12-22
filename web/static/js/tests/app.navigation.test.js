@@ -264,7 +264,12 @@ describe('Navigation v2 — Meds badge', () => {
         for (let i = 0; i < 20; i++) {
             window.dispatchEvent(new window.CustomEvent('datastore:changed', { detail: { changedTags: ['history'] } }));
             for (let j = 0; j < 10; j++) {
-                if (predicate()) return;
+                if (predicate()) {
+                    // Let the other re-sent refreshes finish: each reads twice
+                    // and must not outlive the test's window.
+                    for (let k = 0; k < 20; k++) await macrotask();
+                    return;
+                }
                 await macrotask();
             }
         }
@@ -334,7 +339,39 @@ describe('Navigation v2 — Meds badge', () => {
 
             rows[1].state = 'taken';
             await recount(window, () => badge() === null);
-            expect(sub().textContent).toBe('2 active · all taken');
+            await recount(window, () => sub().textContent === '2 active · all taken');
+        } finally { cleanup(); }
+    });
+
+    // bd med-3kua: nothing pending is not "all taken" while a dose is still
+    // ahead today. serveDoses filters by status/from/to like GET /api/doses
+    // (web/domain/medintake.js occurrences); an as-needed med projects no row.
+    it('the sub says "all taken" only when no dose is pending or still ahead today', async () => {
+        const { window, cleanup } = await boot();
+        const { document } = window;
+        try {
+            const now = new Date();
+            const at = (days, h, m, s) => new Date(now.getFullYear(), now.getMonth(), now.getDate() + days, h, m, s).toISOString();
+            const laterToday = at(0, 23, 59, 59);
+            window.medications = [{ id: 1, name: 'Lisinopril', archived: false }];
+            let rows = [];
+            serveDoses(window, () => rows);
+            const sub = () => document.querySelector('#meds-view [data-meds-sub]').textContent;
+            const shows = async (next, text) => {
+                rows = next;
+                await recount(window, () => sub() === text);
+            };
+            const dose = (state, plannedAt, extra) => ({ occId: state + plannedAt, medId: 1, plannedAt, state, ...extra });
+
+            // A day without any dose (also: only as-needed meds).
+            await shows([], '1 active · all taken');
+            await shows([dose('due', at(-2, 8, 0, 0))], '1 active · 1 pending'); // overdue
+            await shows([dose('upcoming', laterToday)], '1 active');
+            await shows([dose('taken', at(0, 0, 0, 0)), dose('skipped', at(0, 0, 0, 1))], '1 active · all taken');
+            await shows([dose('snoozed', at(0, 0, 0, 0), { snoozedUntil: laterToday })], '1 active · 1 pending');
+            // Snoozed before its slot came: outside the pending read, still ahead.
+            await shows([dose('snoozed', laterToday, { snoozedUntil: laterToday })], '1 active');
+            await shows([dose('upcoming', at(1, 8, 0, 0))], '1 active · all taken'); // tomorrow's
         } finally { cleanup(); }
     });
 });
