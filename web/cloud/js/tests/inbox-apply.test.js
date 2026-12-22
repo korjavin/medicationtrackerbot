@@ -19,6 +19,7 @@ import { createFoodAIDomain } from '../../../domain/foodai.js';
 import { createActivityAIDomain } from '../../../domain/activityai.js';
 import { createWorkoutDomain } from '../../../domain/workout.js';
 import { createVitalsDomain } from '../../../domain/vitals.js';
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 import { vaultToRecords } from '../../../domain/vault.js';
 import { withMaterializationStopped, MaterializationPausedError } from '../materialize-gate.js';
 import { commandToken, parseCommand } from '../../../domain/tgcommand.js';
@@ -1180,6 +1181,40 @@ describe('inbox-apply.js — createInboxApplier routing', () => {
         // cancelled at tap time stays cancelled.
         expect(rearmRefire).not.toHaveBeenCalled();
         expect(cancelRefire).toHaveBeenCalledWith(SLOT_UNIX * 1000);
+    });
+
+    // bd med-w6gx.48 — the consent text changed and nobody has answered yet:
+    // the reminder buttons still log, only the AI message gets "needs your OK".
+    it('an unanswered consent question leaves every Telegram reminder button working; a free-text message sends nothing and offers Allow', async () => {
+        const yes = { recordId: 'trialconsent', clientTs: 1, deleted: false, ai: true, voice: true, tg: true, anon: null, updated_at: 1 };
+        const records = fakeRecords({ ...seed(), trialconsent: [yes] });
+        const shipped = { ...TRIALCONSENT_VERSIONS };
+        const now = () => (TAP_UNIX + 60) * 1000; // drained a minute after the tap
+        const editReply = vi.fn(async () => {});
+        const fetchSpy = vi.fn(async () => { throw new Error('nothing may be sent'); });
+        vi.stubGlobal('fetch', fetchSpy);
+        vi.stubGlobal('document', { querySelector: (q) => (q === 'meta[name="medtracker-trial-ai"]' ? { content: '1' } : null) });
+        try {
+            for (const scope of Object.keys(shipped)) TRIALCONSENT_VERSIONS[scope] += 1;
+            const apply = createInboxApplier({ accountId: 'a' }, { records, now, editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
+            await apply(medsNamed(confirmEvent, ['med-a']), 1);
+            await apply(medsNamed(snoozeEvent, ['med-b']), 2);
+            await apply({ kind: MEASURE_REMINDER_ACTION, measure: 'bp', action: 'skip', at_unix: TAP_UNIX, message_id: 3 }, 3);
+
+            const dose = Object.fromEntries((await records.list('intake')).map((i) => [i.recordId, i]));
+            expect(dose[`intake-med-a-${SLOT_UNIX}`].status).toBe('TAKEN');
+            expect(Date.parse(dose[`intake-med-b-${SLOT_UNIX}`].snoozed_until)).toBe((TAP_UNIX + 600) * 1000);
+            expect((await createRemindersDomain({ records, now }).getBPStatus()).dont_remind_until).toBeGreaterThan(now());
+            expect(editReply).not.toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/trial AI/), expect.anything());
+
+            await apply({ kind: TG_TEXT, text: 'how is my bp?', at_unix: TAP_UNIX, reply_message_id: 4 }, 4);
+            expect(editReply).toHaveBeenLastCalledWith(4, expect.stringMatching(/trial AI/), { trialConsentScope: 'tg' });
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(await records.list('trialconsent')).toEqual([yes]);
+        } finally {
+            Object.assign(TRIALCONSENT_VERSIONS, shipped);
+            vi.unstubAllGlobals();
+        }
     });
 
     // bd med-lmd6: the applier carries the delivery pref, so a tap drained

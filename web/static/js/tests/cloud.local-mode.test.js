@@ -23,6 +23,7 @@ import { LOCAL_EFFECTS, shellPost, BASE_POST_PATHS, registerLocalEgress, egressI
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 const LOCAL_BOOT_SRC = readFileSync(
     fileURLToPath(new URL('../../../cloud/js/local-boot.js', import.meta.url)),
@@ -2317,6 +2318,39 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
         expect(bridge).toHaveBeenLastCalledWith('setEgressHosts', { hosts: [] });
         expect(await window.CloudVault.trial.status()).toEqual({ on: false });
         expect(toBase()).toEqual([]);
+    });
+
+    // bd med-w6gx.48 — a changed consent text: the trial is off as if never
+    // asked (no server of ours in the CSP), the offer shows the sheet again.
+    it('after a consent text change the trial is off until Allow, which turns it back on', async () => {
+        const { window, document } = env;
+        const shipped = TRIALCONSENT_VERSIONS.anon;
+        const lastHosts = () => bridge.mock.calls.filter(([op]) => op === 'setEgressHosts').at(-1)[1].hosts;
+        await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon: true });
+        await window.CloudVault.trial.apply();
+        expect(lastHosts()).toContain(TRIAL_BASE);
+        try {
+            TRIALCONSENT_VERSIONS.anon += 1;
+            await window.CloudVault.trial.apply(); // what the new build's first boot runs
+            expect(lastHosts()).toEqual([]);
+            expect(await window.CloudVault.trial.status()).toEqual({ on: false });
+            await expect(window.CloudFoodAI.parseMealFromDescription('two eggs')).rejects.toMatchObject({ code: 'no_api_key' });
+            expect(toBase()).toEqual([]);
+            expect(await window.SettingsIntegrations.trialOffer()).toBe(true);
+
+            const starting = window.SettingsIntegrations.startTrial();
+            const allow = await vi.waitFor(() => {
+                const el = document.querySelector('.wg-trial-consent-modal[data-trial-consent-scope="anon"] [data-trial-consent-choice="allow"]');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            allow.click();
+            expect(await starting).toBe(true);
+            expect(lastHosts()).toContain(TRIAL_BASE);
+            expect(await window.CloudVault.trial.status()).toMatchObject({ on: true });
+        } finally {
+            TRIALCONSENT_VERSIONS.anon = shipped;
+        }
     });
 
     it('stays hidden where the shell has no App Attest (the Simulator)', async () => {
