@@ -116,15 +116,12 @@ show as upcoming again. `vaultToRecords` reports those doses to the caller
 (`guessed`), which hands them to `mergeRecords`; nothing about it is stored.
 Both unions keep the receiver's `clientTs`.
 
-A dose of a time zone plan (`source: tz_step`) can sit under its slot id, where the app
-stores it, or under that id + `-tz_step`, where an import put it. In a Merge the file's row
-takes the form under which the receiver holds that plan dose live (bd med-i81p,
-`alignPlanDoses`), so the rules below apply to it and the receiver's id stays. When the file or
-the receiver holds both forms, each row pairs by its own id. A schedule row and a plan row at
-one instant are two doses: where the receiver has a schedule row at the slot id, the file's
-plan dose gets the suffixed id. So it does where the receiver has a deleted row there: that row
-(archiving a medicine deletes its undone and snoozed doses) does not hold a plan dose, unlike
-an ordinary one. No stored row is renamed.
+A dose of a time zone plan (`source: tz_step`) sits under its slot id where the app stored it,
+and under that id + `-tz_step` where an import did. In a Merge the file's row takes the slot id
+when the receiver holds that dose live there (bd med-i81p, `alignPlanDoses`), so the rules below
+apply to it. This needs one row on each side. When a side holds the dose twice (an older app's
+Merge left that), the file also has a schedule row at that instant, which is another dose, or the
+receiver has deleted its `-tz_step` row, every row keeps its id. No stored row is renamed.
 
 Two live `intake` rows with one id (bd med-yhhj, `fileDoseWins`), planned doses and
 hand logs alike:
@@ -270,10 +267,8 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   - it starts with `intake-manual-`: a hand log. The id is kept when it has the exact shape
     `intake-manual-<digits>-<digits>`, else a new one is minted;
   - any other value: a planned dose, `intake-<medId>-<slotUnixSeconds>` derived from the
-    row's own fields, never copied. A non-`schedule` source is appended
-    (`intake-<medId>-<slot>-tz_step`), since both legitimately share one slot, unless
-    `record_id` is exactly the bare slot id and no schedule row of the file has that slot:
-    the app stores a dose of a time zone plan there (bd med-i81p). So a dose
+    row's own fields, never copied (a non-`schedule` source is appended,
+    `intake-<medId>-<slot>-tz_step`, since both legitimately share one slot). So a dose
     marked with "Mark all taken", whose `taken_at` equals `scheduled_at`, stays planned;
   - absent (an older file) or not a string: guessed. `taken_at` equal to `scheduled_at` is a hand log with
     a new `intake-manual-<ms>-<n>` id, anything else a planned dose.

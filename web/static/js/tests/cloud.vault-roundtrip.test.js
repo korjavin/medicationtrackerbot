@@ -900,21 +900,6 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     expect(ids).toContain(`intake-1-${Math.floor(Date.parse(slot) / 1000)}`);
   });
 
-  it('a plan dose keeps the bare slot id only when the file names exactly that id and no schedule row needs it (bd med-i81p)', () => {
-    const SLOT = `intake-1-${Date.parse('2026-07-10T07:00:00Z') / 1000}`;
-    const ids = (...intakes) => vaultToRecords({
-      format: 'medtracker-vault', version: 1,
-      data: { medications: { intakes: intakes.map((i) => ({ medication_id: 1, scheduled_at: '2026-07-10T07:00:00Z', taken_at: null, status: 'PENDING', source: 'tz_step', ...i })) } },
-    }, { now: NOW }).filter((r) => r.recordType === 'intake').map((r) => r.recordId);
-    expect(ids({ record_id: SLOT })).toEqual([SLOT]);
-    for (const record_id of [undefined, null, 7, '', `${SLOT}-tz_step`, `${SLOT}-2`, `${SLOT} `, `intake-2-${SLOT.slice(9)}`, 'settings']) {
-      expect(ids({ record_id }), String(record_id)).toEqual([`${SLOT}-tz_step`]);
-    }
-    for (const pair of [[{ source: 'schedule' }, { record_id: SLOT }], [{ record_id: SLOT }, { source: 'schedule' }]]) {
-      expect(ids(...pair).sort()).toEqual([SLOT, `${SLOT}-tz_step`]);
-    }
-  });
-
   it('round-trips derived-slot tombstones: a deleted day stays deleted (med-jtaj)', () => {
     const records = vaultToRecords(fixture, { now: NOW });
     // The intermediate records carry bodyless suppression signals, exactly what
@@ -1132,30 +1117,29 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     for (const mine of [[], [dose(SLOT, 'schedule')], [dose(PLAN, 'tz_step')]]) {
       expect(merged(mine, [dose(SLOT, 'schedule'), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
     }
-    // Both forms on one side, a store that already holds the dose twice: each by its own id.
-    const twice = [dose(SLOT, 'tz_step'), dose(PLAN, 'tz_step')];
-    for (const [mine, theirs] of [[twice, twice], [twice, [twice[0]]], [twice, [twice[1]]], [[twice[0]], twice], [[twice[1]], twice]]) {
-      expect(merged(mine, theirs)).toEqual({ [SLOT]: step, [PLAN]: step });
-    }
-    // A file with the plan dose twice, a schedule dose here: all three stay.
-    const waiting = dose(PLAN, 'tz_step', open);
-    expect(merged([dose(SLOT, 'schedule', open)], [dose(SLOT, 'tz_step'), waiting]))
-      .toEqual({ [SLOT]: 'schedule PENDING', [PLAN]: 'tz_step PENDING', [`${PLAN}-2`]: step });
-    // A deleted row here is no partner: the file's dose lands beside it.
-    expect(merged([tomb(SLOT)], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
-    expect(merged([tomb(PLAN)], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: step, [PLAN]: 'deleted' });
-    expect(merged([tomb(SLOT)], [dose(SLOT, 'tz_step'), waiting])).toEqual({ [SLOT]: 'deleted', [PLAN]: 'tz_step PENDING', [`${PLAN}-2`]: step });
-    // With a live row under the other id, that one counts, from either form.
+    // One plan dose on each side: one dose, whatever id the file's row has.
     for (const id of [SLOT, PLAN]) {
-      expect(merged([tomb(SLOT), waiting], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
-      expect(merged([tomb(PLAN), dose(SLOT, 'tz_step', open)], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: step, [PLAN]: 'deleted' });
+      for (const here of [SLOT, PLAN]) expect(merged([dose(here, 'tz_step', open)], [dose(id, 'tz_step')]), `${here} ${id}`).toEqual({ [here]: step });
     }
-    // A deleted row is not a second form of the dose. A file can hold one under the
-    // slot id only: an export drops a deleted suffixed row, an import refuses it.
-    expect(merged([dose(SLOT, 'tz_step')], [tomb(SLOT), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: step });
-    expect(merged([dose(SLOT, 'tz_step', open)], [tomb(SLOT), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: step });
-    expect(merged([dose(PLAN, 'tz_step')], [dose(SLOT, 'tz_step'), tomb(PLAN)])).toEqual({ [PLAN]: step });
-    expect(() => vaultToRecords({ ...fixture, data: { tombstones: [{ recordType: 'intake', recordId: PLAN }] } }, { now: NOW })).toThrow(/Corrupt backup/);
+    // A side that holds the plan dose twice, as an older app's Merge left it:
+    // nothing is paired across the ids, and no take is lost or counted again.
+    const waiting = 'tz_step PENDING';
+    const [bareOpen, planOpen] = [dose(SLOT, 'tz_step', open), dose(PLAN, 'tz_step', open)];
+    expect(merged([dose(PLAN, 'tz_step')], [dose(SLOT, 'tz_step'), planOpen])).toEqual({ [PLAN]: step, [`${PLAN}-2`]: waiting });
+    expect(merged([tomb(PLAN)], [bareOpen, dose(PLAN, 'tz_step')])).toEqual({ [PLAN]: 'deleted', [`${PLAN}-2`]: step });
+    expect(merged([bareOpen], [bareOpen, dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: waiting, [PLAN]: waiting, [`${PLAN}-2`]: step });
+    expect(merged([dose(SLOT, 'tz_step'), planOpen], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: step, [PLAN]: step });
+    expect(merged([dose(SLOT, 'schedule', open)], [dose(SLOT, 'tz_step'), planOpen]))
+      .toEqual({ [SLOT]: 'schedule PENDING', [PLAN]: step, [`${PLAN}-2`]: waiting });
+    // A deleted row here is no partner. Under the import's id it holds the file's dose.
+    for (const id of [SLOT, PLAN]) {
+      expect(merged([tomb(SLOT)], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
+      expect(merged([tomb(PLAN)], [dose(id, 'tz_step')]), id).toEqual({ [PLAN]: 'deleted' });
+      expect(merged([tomb(SLOT), planOpen], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
+      expect(merged([tomb(PLAN), bareOpen], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: waiting, [PLAN]: 'deleted' });
+    }
+    // The file's deleted row under the slot id is not a second form of the dose.
+    expect(merged([bareOpen], [tomb(SLOT), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: step });
     // Another medicine, another second, another suffix: another dose.
     for (const other of [dose('intake-8-1783497600', 'tz_step', { medication_id: 8 }), dose('intake-7-1783497601', 'tz_step', { scheduled_at: '2026-07-08T08:00:01.000Z' }), dose(`${PLAN}-2`, 'tz_step')]) {
       expect(Object.values(merged([other], [dose(SLOT, 'tz_step')])), other.recordId).toEqual([step, step]);
