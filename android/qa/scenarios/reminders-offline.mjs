@@ -416,14 +416,14 @@ async function adb(args) {
 }
 
 /** PUT the lock-screen text pref through the page's /api seam (apishim → setDeliveryPref; reschedules at once). */
-async function setLockscreen(page, verbosity) {
+export async function setLockscreen(page, verbosity) {
   const pref = await page.evaluate((v) => window.apiCall('/api/settings/reminder-delivery', 'PUT', { verbosity: v }), verbosity);
   if (pref?.lockscreen !== verbosity) throw new Error(`lock-screen pref ${JSON.stringify(pref)}, wanted ${verbosity}`);
   return pref;
 }
 
 /** A daily med at the next whole minute ≥ `lead` ms ahead (device zone), and its row in the shell's store. */
-async function addDueMed(ctx, page, out, lead = 90_000) {
+export async function addDueMed(ctx, page, out, lead = 90_000) {
   const name = `QA Reminder ${Date.now() % 1_000_000}`;
   const due = await page.evaluate(async ([n, lead]) => {
     const slot = Math.ceil((Date.now() + lead) / 60_000) * 60_000;
@@ -446,7 +446,7 @@ async function addDueMed(ctx, page, out, lead = 90_000) {
 }
 
 /** The app's process gone the way the system or a swipe kills it — not force-stop, which drops its alarms. */
-async function killApp(ctx) {
+export async function killApp(ctx) {
   const { shell, pkg, sleep } = ctx;
   await shell('input keyevent KEYCODE_HOME');
   await sleep(2000);
@@ -471,7 +471,7 @@ async function deviceMs(shell) {
  * bd med-nt9p.61: the deadline and postedLateS run on the device clock (runner + clockOffsetMs), and
  * a slot still > 10 s ahead must have the shell's exact alarm armed, or it fails at once, not at the deadline.
  */
-async function waitNotification(ctx, med, text, out, before, lateMin = 3) {
+export async function waitNotification(ctx, med, text, out, before, lateMin = 3) {
   const count = async () => Number((await ctx.shell(`dumpsys notification --noredact | grep -c "${text}"`).catch(() => '0')) || 0);
   const offset = (out.clockOffsetMs = (await deviceMs(ctx.shell)) - Date.now());
   const now = () => Date.now() + offset;
@@ -587,7 +587,7 @@ async function staleTaps(ctx, page, med, out) {
 
 const LOGGED = 'Already logged — nothing left to take for this reminder.'; // web/static/js/app.js handlePushAction
 
-async function tapNotification(ctx, text, label) {
+export async function tapNotification(ctx, text, label) {
   await ctx.shell('cmd statusbar expand-notifications');
   await ctx.sleep(1500);
   await ctx.waitFor({ text }, 15_000);
@@ -596,7 +596,7 @@ async function tapNotification(ctx, text, label) {
 }
 
 /** The take sheet open on this dose: the med-confirm modal visible and naming the med. */
-async function waitSheet(page, name, out) {
+export async function waitSheet(page, name, out) {
   await page.waitForFunction(([id, n]) => window.ModalManager?._isVisible(id) && document.getElementById(id).innerText.includes(n), [MODAL, name], { timeout: 60_000 });
   out.sheetUrl = await page.evaluate(() => location.pathname + location.search);
 }
