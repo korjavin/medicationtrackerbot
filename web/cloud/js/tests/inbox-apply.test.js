@@ -3605,9 +3605,12 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         const box = mailbox(free('took another ibuprofen'), { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX + 1, reply_message_id: 9 });
         vi.spyOn(console, 'error').mockImplementation(() => {});
         const a = await page(box, slowModel(1, ibuprofen(), done()));
-        a.records.put = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+        const works = a.records.put;
+        const full = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+        a.records.put = full;
         const b = await page(box, slowModel(1, ibuprofen(), done()));
-        expect(await a.drain()).toEqual({ applied: 0, failed: 2 });
+        expect(await a.drain()).toEqual(HELD);
+        a.records.put = works; // even when it could store the next one: order first
         let second;
         for (let t = 0; t < TTL + 60; t += 5) { // both poll, B as rarely as a hidden page
             expect((await a.drain()).applied).toBe(0);
@@ -3621,16 +3624,29 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         // With no other device the page itself tries again later.
         const alone = mailbox(free('took another ibuprofen'));
         const c = await page(alone, slowModel(1, ibuprofen(), done()));
-        const { put: works } = c.records;
-        c.records.put = a.records.put;
-        expect(await c.drain()).toEqual({ applied: 0, failed: 1 });
-        c.records.put = works;
+        const { put } = c.records;
+        c.records.put = full;
+        expect(await c.drain()).toEqual(HELD);
+        c.records.put = put;
         expect(await c.drain()).toEqual(HELD);
         await wait(TTL + 76);
         const later = c.drain();
         await wait(5);
         expect(await later).toEqual({ applied: 1, failed: 0 });
         expect(await c.count('intake')).toBe(1);
+    });
+
+    it('a passing storage error ends the pass at that message: the follow-up is not handled first', async () => {
+        const box = mailbox(free('took an ibuprofen'), free('make that two', 1));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const { put } = a.records;
+        a.records.put = async () => { a.records.put = put; throw new DOMException('full', 'QuotaExceededError'); };
+        const report = a.drain();
+        await wait(5);
+        expect(await report).toEqual(HELD);
+        await expectUntouched(a);
+        expect(box.rows).toHaveLength(2);
     });
 
     it('a slow step and a slow meal reading (80 s each) keep the message: the meal is saved once', async () => {

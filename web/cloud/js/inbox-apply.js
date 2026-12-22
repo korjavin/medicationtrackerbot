@@ -1397,8 +1397,10 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
       try {
         await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim });
       } catch (e) {
-        if (!e || e.code !== INBOX_HELD) claimPausedUntil.set(eventId, performance.now() + CLAIM_PAUSE_MS);
-        throw e;
+        if (e && e.code === INBOX_HELD) throw e;
+        console.error('[inbox] free-text message failed, leaving it to another page', eventId, e);
+        claimPausedUntil.set(eventId, performance.now() + CLAIM_PAUSE_MS);
+        throw inboxHeldError(); // ends this pass too: a later message may refer to this one
       }
       return;
     }
