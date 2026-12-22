@@ -2,6 +2,7 @@ package com.example.medtracker
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
@@ -71,6 +72,11 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 post(activity, h, null, TEST_ID, JSONObject().put("body", "Test notification").put("section", "today"))
                 reply(true, null)
             }
+            // The page's "Your phone may stop reminders" hint (bd med-nt9p.78); read again on every return to the page.
+            "notifications.restriction" -> reply(JSONObject().put("restricted", restricted(activity))
+                .put("canOpenSettings", batteryScreens(activity).any { it.resolveActivity(activity.packageManager) != null }), null)
+            // Replies once launched, not on return; false when no screen opened.
+            "notifications.openRestriction" -> reply(batteryScreens(activity).any { runCatching { activity.startActivity(it) }.isSuccess }, null)
             // The native action queue (bridge contract v1, epic med-inf4): listed in shell.ops, which is the
             // page's gate for repeats. [Act] (the Take / Snooze buttons, med-inf4.6) fills it.
             "notifications.actions" -> reply(host()?.let { actions(activity, it) } ?: JSONArray(), null)
@@ -301,6 +307,22 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             !alarms(c).canScheduleExactAlarms() -> "default"
             else -> "granted"
         }
+
+        /**
+         * The app's battery use is set to "Restricted" (bd med-nt9p.78): Android then holds our alarm,
+         * exact or not, until the user lifts it (measured, docs/android.md). Not
+         * isIgnoringBatteryOptimizations: false for nearly every app, and our alarms fire regardless.
+         * Not the RESTRICTED standby bucket: it delays only without the exact-alarm grant, which
+         * [permission] already reports, and opening the app lifts it, so the page could never read it.
+         */
+        internal fun restricted(c: Context): Boolean = c.getSystemService(ActivityManager::class.java).isBackgroundRestricted
+
+        /**
+         * Where the user lifts it, best first: the app's battery page (an AOSP Settings action the SDK
+         * does not name), then the app's details page, one tap away from it. Both are in the manifest's queries.
+         */
+        private fun batteryScreens(c: Context) = listOf("android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL", Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+            .map { Intent(it, Uri.fromParts("package", c.packageName, null)) }
 
         /** Notifications allowed for the app and its Reminders channel not switched off. */
         private fun notifying(c: Context): Boolean {

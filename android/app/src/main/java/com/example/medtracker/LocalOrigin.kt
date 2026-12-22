@@ -60,6 +60,8 @@ object LocalOrigin {
         "notifications.permission", "notifications.requestPermission", "notifications.schedule", "notifications.test",
         // The denied note's "Open Android Settings" (web #1218, bd med-ckm5.16).
         "notifications.openSettings",
+        // Does the phone's battery setting stop reminders, and the screen that lifts it (bd med-nt9p.78).
+        "notifications.restriction", "notifications.openRestriction",
         // The native action queue (bd med-inf4.4): its listing is the page's gate for reminder repeats.
         "notifications.actions", "notifications.ackActions",
         // The camera-denied "Allow camera in Settings" (bd med-r1j2.19): this app's system Settings page.
