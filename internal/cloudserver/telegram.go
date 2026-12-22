@@ -41,6 +41,10 @@ const (
 	welcomeMessage = "✅ Your Med Tracker bot is connected."
 	testMessage    = "🔔 Test notification from Med Tracker — your bot works."
 
+	// linkedElsewhereMessage answers /start in a chat that is not the linked one.
+	// The names are the Settings page's own (web/cloud/js/telegram.js renderLinked).
+	linkedElsewhereMessage = "This bot is already connected to another chat. To use a different chat, open Settings → AI & integrations → Telegram in the app, tap Unlink, then set up your bot again."
+
 	// Plain text: tgclient.SendMessage sends no parse_mode, so markdown would
 	// show up literally.
 	helpMessage = `Med Tracker — your self-hosted health tracker.
@@ -866,8 +870,9 @@ func (t *TelegramAPI) reply(ctx context.Context, chatID int64, text string) {
 
 // ChildWebhook receives a linked bot's updates. It loads the bot addressed by
 // the URL ref, checks the secret (path + header, constant-time) against that
-// bot's per-bot secret, then on a /start message links the chat and sends the
-// welcome message — the end-to-end proof the bot works. Non-/start content is
+// bot's per-bot secret, then on a /start message links the chat (only if the bot
+// has none yet, or it is the linked one) and sends the welcome message — the
+// end-to-end proof the bot works. Non-/start content is
 // ignored in C3a (no command surface until C3b).
 func (t *TelegramAPI) ChildWebhook(w http.ResponseWriter, r *http.Request) {
 	ref := r.PathValue("ref")
@@ -981,8 +986,10 @@ func (t *TelegramAPI) ChildWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	if err := t.store.LinkChat(r.Context(), ref, upd.Message.Chat.ID, now); err != nil {
-		slog.Error("telegram child webhook: link chat", "error", err, "ref", ref)
+	linkErr := t.store.LinkChat(r.Context(), ref, upd.Message.Chat.ID, now)
+	refused := errors.Is(linkErr, cloudstore.ErrChatLinkedElsewhere)
+	if linkErr != nil && !refused {
+		slog.Error("telegram child webhook: link chat", "error", linkErr, "ref", ref)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
@@ -990,6 +997,16 @@ func (t *TelegramAPI) ChildWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		slog.Error("telegram child webhook: open token", "error", err, "ref", ref)
 		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	// A linked bot answers /start only in its linked chat. Any other chat gets one
+	// fixed reply: nothing is queued, and its id is not logged.
+	if refused {
+		slog.Warn("telegram child webhook: bot already linked, /start refused", "ref", ref)
+		if err := client.SendMessage(r.Context(), upd.Message.Chat.ID, linkedElsewhereMessage); err != nil {
+			slog.Error("telegram child webhook: send linked-elsewhere reply", "error", err, "ref", ref)
+		}
+		w.WriteHeader(http.StatusOK)
 		return
 	}
 	// Backfill autocomplete for bots minted before mint-time registration.
