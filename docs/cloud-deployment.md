@@ -708,9 +708,10 @@ and confirm the vault decrypts and data renders. **Only the browser step
 proves the ciphertext is usable**, because the server cannot decrypt anything
 — steps 3–6 only prove the bytes came back.
 
-Then run `cloud admin delete-due`: cancel every open delete request and start it
-again before you delete any account on request. The copy lacks later sign-ins, and
-requests made after it are lost
+Then run `cloud admin delete-due`. Before you delete any account on request, cancel
+every open delete request, and start again those that did not show
+`signed in since: yes`. The copy lacks later sign-ins, and requests made after it
+are lost
 ([why](cloud-operations-security.md#deleting-an-account-for-someone-who-cannot-sign-in)).
 
 Step 5 deletes any stale `-wal` / `-shm` sidecars. A restored `.db` paired

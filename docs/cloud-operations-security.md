@@ -320,9 +320,10 @@ device removed while it runs, and its `delete` does not check the request. So a
 `no` can be wrong afterwards, also for accounts that still have passkeys.
 
 1. While such a build runs, delete no account on request.
-2. Once a build with the rule runs again, treat every request that was open during
-   the rollback as `unclear`: cancel it and start it again. The due dates then lie
-   later than the requester was told; do not move them back.
+2. Once a build with the rule runs again, run `delete-due`. A `yes` is still proof:
+   cancel that request and do not start it again, or the sign-in would no longer
+   count. Cancel every other open request and start it again. The due dates then
+   lie later than the requester was told; do not move them back.
 
 **Known limits**
 
@@ -332,14 +333,13 @@ device removed while it runs, and its `delete` does not check the request. So a
 - An owner whose session has expired and who keeps using the app offline, without
   signing in, does not cancel the request.
 - After `cloud.db` is restored from a backup, sign-ins made since that copy are
-  missing. Cancel every open request and start it again. The due dates
-  then lie later than the requester was told; do not move them back. Requests made
-  after that copy are lost: those accounts stay until someone asks again.
+  missing. Do step 2 of "After a rollback" before you delete on request. Requests
+  made after that copy are lost: those accounts stay until someone asks again.
 - The dates come from the server's clock, and a wrong clock is not always seen. If
   it was ahead when the request was made, a sign-in before the clock reaches that
   date does not count. If it was behind, the window ends early by the same
   amount. After a clock error, cancel the requests made during it and start them
-  again.
+  again, except those that show `yes`: only cancel these.
 
 ### Time-boxed rows: invite requests
 

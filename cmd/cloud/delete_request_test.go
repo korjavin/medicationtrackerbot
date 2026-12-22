@@ -656,7 +656,13 @@ func TestDelete_RequestedFromAStaleList(t *testing.T) {
 	if code != 1 || strings.Contains(out, "Type the subdomain") {
 		t.Errorf("code %d, %s", code, out)
 	}
-	mustHave(t, out, "no open delete request for acme", "refused, nothing deleted")
+	mustHave(t, out, "no open delete request for acme", "refused, nothing deleted: the account stays", "the owner has signed in since")
+
+	// Plain delete says so too, above its prompt.
+	_, out = captureOutput(t, func() int {
+		return adminDelete(context.Background(), r, []string{"acme"}, strings.NewReader("\n"), func() time.Time { return delDue })
+	})
+	mustHave(t, out, "no open delete request for acme\nThis permanently deletes", "aborted")
 
 	// A misplaced or misspelled flag must not fall back to a plain delete.
 	for _, args := range [][]string{{}, {"acme", "--requested"}, {"--requested"}, {"--request", "acme"}, {"--requested", "acme", "x"}} {

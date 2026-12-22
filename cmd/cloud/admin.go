@@ -395,7 +395,7 @@ func adminDelete(ctx context.Context, store *cloudstore.Repo, args []string, std
 	} else {
 		fmt.Printf("no open delete request for %s\n", subdomain)
 		if requested {
-			fmt.Fprintln(os.Stderr, "refused, nothing deleted: if delete-due listed it before, a sign-in or --cancel has ended the request since")
+			fmt.Fprintln(os.Stderr, "refused, nothing deleted: the account stays. If delete-due listed it before, the owner has signed in since, or the request was cancelled with --cancel")
 			return 1
 		}
 	}
