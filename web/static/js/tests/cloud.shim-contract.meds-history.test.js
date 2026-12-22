@@ -18,7 +18,9 @@ vi.mock('../../../cloud/js/push.js', () => ({ pushSchedule: vi.fn() }));
 // eslint-disable-next-line import/first
 import { pushSchedule } from '../../../cloud/js/push.js';
 // eslint-disable-next-line import/first
-import { localNotificationItems } from '../../../cloud/js/reminders.js';
+import { computeReminderEntries, localNotificationItems } from '../../../cloud/js/reminders.js';
+// eslint-disable-next-line import/first
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -886,6 +888,49 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
                 failures: [{ id: bogus, reason: 'not_found' }, { id: 'nope', reason: 'not_found' }]
             });
         } finally {
+            delete globalThis.fetch;
+        }
+    });
+
+    // bd med-w6gx.48 — while a changed consent text waits for an answer, only
+    // trial AI stops: reminders are the same and every dose button works.
+    it('an unanswered consent question changes no dose reminder, and Take / Skip / Snooze work', async () => {
+        const slotIso = new Date(Math.floor((Date.now() - HOUR_MS) / 60000) * 60000).toISOString();
+        const schedule = JSON.stringify({ type: 'daily', times: ['00:00', '06:00', '12:00', '18:00'] });
+        env = loadCloudShimFrontendEnv({
+            seedRecords: {
+                medication: [1, 2, 3].map((id) => seedMedication({ recordId: id, name: `Med ${id}`, schedule })),
+                intake: [1, 2, 3].map((id) => seedIntake({ recordId: `intake-${id}`, medication_id: id, scheduled_at: slotIso }))
+            }
+        });
+        const { window, document, records } = env;
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        const at = Date.now();
+        const shipped = { ...TRIALCONSENT_VERSIONS };
+        const entries = () => computeReminderEntries({}, { records, timeZone: 'UTC', now: () => at });
+        try {
+            const before = await entries();
+            expect(before.filter((e) => /^s:/.test(e.callback || '')).length).toBeGreaterThan(0);
+
+            await window.apiCall('/api/settings/trial-consent', 'PATCH', { ai: true, voice: true, tg: true, anon: true });
+            for (const scope of Object.keys(shipped)) TRIALCONSENT_VERSIONS[scope] += 1;
+            expect(await window.apiCall('/api/settings/trial-consent')).toMatchObject({ ai: null, voice: null, tg: null, anon: null });
+            expect(await entries()).toEqual(before);
+
+            for (const [id, action] of [[1, 'take'], [2, 'skip'], [3, 'snooze']]) {
+                expect(await window.apiCall('/api/doses/act', 'POST', { action, occ_ids: [`intake-${id}`] })).toMatchObject({ updated: 1, failed: 0 });
+            }
+            const dose = Object.fromEntries((await records.list('intake')).map((i) => [i.recordId, i]));
+            expect(dose['intake-1'].status).toBe('TAKEN');
+            expect(dose['intake-2'].status).toBe('SKIPPED');
+            expect(Date.parse(dose['intake-3'].snoozed_until)).toBeGreaterThan(Date.now());
+
+            expect(document.querySelector('.wg-trial-consent-modal')).toBeNull();
+            expect(globalThis.fetch.mock.calls.filter(([url]) => String(url).includes('/api/trial'))).toEqual([]);
+            // Nothing answered the question on the user's behalf.
+            expect((await records.list('trialconsent'))[0]).toMatchObject({ ai: true, agreed: shipped });
+        } finally {
+            Object.assign(TRIALCONSENT_VERSIONS, shipped);
             delete globalThis.fetch;
         }
     });
