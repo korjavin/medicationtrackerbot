@@ -139,10 +139,16 @@ func (r *Repo) updateDeleteRequest(ctx context.Context, subdomain, query string,
 }
 
 // DeleteRequests returns every open request, oldest first, as of now.
-func (r *Repo) DeleteRequests(ctx context.Context, now time.Time) ([]DeleteRequest, error) {
-	return deleteRequests(ctx, r.db, now)
+func (r *Repo) DeleteRequests(ctx context.Context, now time.Time) (reqs []DeleteRequest, err error) {
+	err = r.db.WithTx(ctx, func(tx storedb.TX) error {
+		reqs, err = deleteRequests(ctx, tx, now)
+		return err
+	})
+	return reqs, err
 }
 
+// deleteRequests needs a transaction: the server may remove a passkey, and with
+// it the request, between the two reads. The request would then show "no".
 func deleteRequests(ctx context.Context, q storedb.TX, now time.Time) ([]DeleteRequest, error) {
 	type row struct {
 		req     DeleteRequest
@@ -185,8 +191,12 @@ func deleteRequests(ctx context.Context, q storedb.TX, now time.Time) ([]DeleteR
 
 // DeleteRequestBySubdomain returns the account's open request, or
 // sql.ErrNoRows when none is set.
-func (r *Repo) DeleteRequestBySubdomain(ctx context.Context, subdomain string, now time.Time) (*DeleteRequest, error) {
-	return deleteRequestBySubdomain(ctx, r.db, subdomain, now)
+func (r *Repo) DeleteRequestBySubdomain(ctx context.Context, subdomain string, now time.Time) (req *DeleteRequest, err error) {
+	err = r.db.WithTx(ctx, func(tx storedb.TX) error {
+		req, err = deleteRequestBySubdomain(ctx, tx, subdomain, now)
+		return err
+	})
+	return req, err
 }
 
 // ErrDeleteRequestNotDue: the account has an open request that does not allow a

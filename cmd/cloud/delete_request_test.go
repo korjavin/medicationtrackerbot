@@ -321,6 +321,33 @@ func TestDeleteRequest_RemovedPasskey(t *testing.T) {
 	})
 }
 
+// The owner removes the passkey that signed in while the operator lists: the
+// list shows "yes" or no request, never the request without its proof.
+func TestDeleteDue_RemovalWhileReading(t *testing.T) {
+	r := newGraphStore(t)
+	mkAccount(t, r, "a1", "acme", true, delCreated, "")
+	addPasskey(t, r, "kB", "a1", delCreated)
+	for i := range 300 {
+		addPasskey(t, r, "kA", "a1", delCreated)
+		if _, err := r.SetDeleteRequest(t.Context(), "acme", delRequested); err != nil {
+			t.Fatal(err)
+		}
+		signIn(t, r, "kA", delRequested)
+		removed := make(chan error, 1)
+		go func() { removed <- r.DeleteCredentialWithEnvelope(context.Background(), "a1", []byte("kA")) }()
+		reqs, err := r.DeleteRequests(t.Context(), delDue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := <-removed; err != nil {
+			t.Fatal(err)
+		}
+		if len(reqs) > 0 && reqs[0].SignedIn != cloudstore.SignedInYes {
+			t.Fatalf("round %d: signed in since: %s, due %v", i, reqs[0].SignedIn, reqs[0].Due)
+		}
+	}
+}
+
 func TestInspect_DeleteRequestLine(t *testing.T) {
 	r := newGraphStore(t)
 	now := time.Now().UTC()
