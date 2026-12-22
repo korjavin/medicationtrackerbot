@@ -115,6 +115,7 @@ export default async function storeShots(ctx) {
 
   try {
     await shell(`wm size ${SIZE}`);
+    await shell('svc wifi disable'); // the real icon can show beside the demo one; the app needs no network
     await shell('settings put global sysui_demo_allowed 1');
     await shell(`${DEMO} enter`);
     await shell(`${DEMO} clock -e hhmm 0941`);
@@ -143,6 +144,7 @@ export default async function storeShots(ctx) {
     await shell(`${DEMO} exit`).catch(() => {});
     await shell(was.demo === 'null' ? 'settings delete global sysui_demo_allowed' : `settings put global sysui_demo_allowed ${was.demo}`).catch(() => {});
     await shell('wm size reset').catch(() => {});
+    await shell('svc wifi enable').catch(() => {});
     await shell(`date @${Math.floor(Date.now() / 1000)}`).catch(() => {}); // the runner's clock
     await shell(`settings put global auto_time ${was.autoTime === '0' ? 0 : 1}`).catch(() => {});
   }
