@@ -17,7 +17,7 @@ import {
 import { createSettingsDomain } from '../../domain/settings.js';
 import { createGamificationDomain } from '../../domain/gamification.js';
 import { withDerivedStock } from '../../domain/stock.js';
-import { recordsPort, localRecordsPort, requestFreshDrain, changesSince, LEDGER_GENERATION } from './sync.js';
+import { recordsPort, localRecordsPort, requestFreshDrain, changesSince, uploadSkewMs, LEDGER_GENERATION } from './sync.js';
 import { pushSchedule, sendTestPush } from './push.js';
 import { KIND_SECTION, reminderDeeplink } from './reminder-deeplink.js';
 
@@ -141,7 +141,8 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     // the server's time (med-zhrx): on a fast device clock a slot the relay
     // still counts as ahead would be left out and lost, on a slow one a slot
     // already sent would be planned again. Fire times are not shifted.
-    upload: async (skewMs) => {
+    upload: async (measuredMs) => {
+      const skewMs = uploadSkewMs(measuredMs);
       if (!skewMs) return { entries, dueSlots: await remindersDomain.buildDueSlots(input) };
       const serverNow = () => Date.now() - skewMs;
       const domain = createRemindersDomain({ records, now: serverNow });

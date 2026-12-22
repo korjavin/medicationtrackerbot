@@ -3,19 +3,23 @@ title: A device whose clock is a minute or two off neither loses nor doubles a r
 platforms: [web, android, ios]
 preconditions:
   - Account mode; reminder delivery is Push or Telegram
-  - A medication slot due in a few minutes, not yet taken
-  - The device's clock set by hand 90 seconds ahead
+  - Medication slots due in the next minutes, not yet taken
+  - The device's clock set by hand 90 seconds ahead (an offset under 10 seconds counts as a right clock)
 steps:
   - Open the app and wait until it has synced
-  - About a minute before the slot by the real time, save something (a weight, a note)
+  - About a minute before a slot by the real time, save something (a weight, a note)
   - Wait until the slot has passed
   - Set the clock 90 seconds behind, open the app, let it sync, and save something about a minute after the next slot's reminder arrived
+  - Set the clock 5 minutes behind, let the app sync, then set it right and return to the app two minutes before a slot; keep the app open for a few seconds
+  - With the clock right, save something and close the lid or lock the phone at once; open the app again hours later
 invariants:
   - With the clock ahead, the relay's reminder for the slot still arrives, at the slot's real time
   - With the clock behind, the reminder that already arrived does not come a second time from the upload
+  - After a slow clock is set right, the reminder due two minutes later still arrives
+  - After a long sleep, the unanswered reminders of those hours are not sent again, and the app does not say the clock is wrong
   - The reminders the phone app schedules on the phone itself follow the phone's clock, as before
 covered_by:
-  web: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the uploaded schedule for both clocks and that the phone's own list is unchanged; web/cloud/js/tests/sync.test.js the measured skew. A real push needs a device check
+  web: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the uploaded schedule for both clocks, the 10 s floor and the phone's own list; web/cloud/js/tests/sync.test.js the measured skew, a sleep inside a request and the one more upload; web/cloud/js/tests/cloud-boot.test.js its wiring. A real push needs a device check
   android: manual  # partial: same tests as web
   ios: manual  # partial: same tests as web
 source: [med-zhrx]

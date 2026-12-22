@@ -345,6 +345,34 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     expect(seen).toEqual([['a', true]]);
   });
 
+  // bd med-zhrx: a sync that found another clock offset uploads the reminders
+  // once more, debounced (sync.js noteServerDate decides when).
+  it('schedules one full reminder recompute when a sync finds another clock offset', async () => {
+    let drainOpts;
+    const scheduled = [];
+    await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => async () => null },
+        'sync.js': {
+          pullOnOpen: async () => {},
+          pulledThisSession: () => false,
+          hasCaughtUp: async () => true,
+          startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+          getSyncStatus: async () => ({ authExpired: false }),
+        },
+        'reminders.js': { scheduleReminderRecompute: (...args) => scheduled.push(args), recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    await flush();
+    const base = scheduled.length;
+    drainOpts.onSkewChange();
+    await flush();
+    expect(scheduled.slice(base)).toEqual([[expect.objectContaining({ accountId: 'a' })]]);
+  });
+
   // bd med-3p2h.4: a phone Take drained while the page is hidden keeps its
   // "not logged" report for the drain this recompute starts.
   // med-w6gx.58: a web page returns through recomputeOnReturn, the same upload

@@ -2,6 +2,7 @@ import 'fake-indexeddb/auto';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { deriveDataKeys, encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, generateDEK, toBase64, fromBase64 } from '../crypto.js';
 import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords, pullOnOpen, writeRecord, flushConfirmed, describeSyncStatus, getSyncStatus, recordsPort, resetLocalSync, forceSnapshot, markForceSnapshotPending, replaceAllRecords, reauthenticate, startReconnectAutoDrain, requestDrain, requestFreshDrain, getRecordsChangeCount, hasCaughtUp, ORIGIN_UI, ORIGIN_EXTERNAL, onLocalWrite, localRecordsPort } from '../sync.js';
+import { recomputeAndPush, scheduleReminderRecompute } from '../reminders.js';
 import { openDb, cachedDb, dropCachedDb, onCachedDbDropped } from '../localdb.js';
 import { mergeSleep } from '../../../domain/healthsource.js';
 
@@ -1833,6 +1834,101 @@ describe('clock skew must not silently drop the newer edit (med-d5t.6)', () => {
 
     expect(await readMetaKey('clockSkewMs')).toBeNull();
     expect(await describeSyncStatus(ctx)).not.toMatch(/clock/);
+  });
+
+  // bd med-zhrx: a device that sleeps between the server's answer and its
+  // handling would count the sleep as a fast clock; one whose clock is set back
+  // meanwhile took less than no time.
+  const HOUR = 60 * 60 * 1000;
+  const pull = () => pullOnOpen(ctx);
+  const flush = () => writeRecord(ctx, 'note', { recordId: 'note-1', text: 'hi' }).then(() => flushConfirmed(ctx));
+  it.each([
+    ['pull', 'jumped 9 h ahead', '?since=', pull, 9 * HOUR],
+    ['flush', 'jumped 9 h ahead', '/api/sync/ops', flush, 9 * HOUR],
+    ['pull', 'was set back', '?since=', pull, -HOUR],
+  ])('a %s during which the clock %s measures nothing and keeps the last offset', async (_name, _how, part, run, jump) => {
+    await seedMeta({ localLastSeq: 0, lastSnapshotSeq: 0, clockSkewMs: 90_000 });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const answer = globalThis.fetch;
+      let slept = 0;
+      vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+        serverDate = new Date(Date.now() - 90_000).toUTCString();
+        const res = await answer(url, init);
+        if (!slept && String(url).includes(part)) {
+          slept++;
+          vi.setSystemTime(Date.now() + jump);
+        }
+        return res;
+      }));
+
+      await run();
+
+      expect(slept).toBe(1);
+      expect(Math.abs(await readMetaKey('clockSkewMs') - 90_000)).toBeLessThan(5000);
+      expect(await describeSyncStatus(ctx)).not.toMatch(/clock/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // bd med-zhrx: the upload on a return to the front may run before that
+  // return's pull, on the offset measured before the clock was corrected.
+  describe('a sync that finds another offset uploads the reminders once more', () => {
+    const NOON = Date.UTC(2026, 0, 14, 12, 0);
+    let puts;
+    let teardown;
+    // The wiring of cloud-boot.js: startReconnectAutoDrain's onSkewChange
+    // schedules the debounced full recompute.
+    const drainAt = async (skewMs) => {
+      serverDate = new Date(Date.now() - skewMs).toUTCString();
+      await requestDrain(ctx);
+      await vi.advanceTimersByTimeAsync(2500);
+      // Real store round-trips: past anything a second upload would need.
+      for (let i = 0; i < 120; i++) await readMetaKey('clockSkewMs');
+    };
+
+    beforeEach(async () => {
+      vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'], now: NOON });
+      vi.stubGlobal('window', new EventTarget());
+      vi.stubGlobal('document', new EventTarget());
+      vi.stubGlobal('navigator', { onLine: true });
+      const sync = globalThis.fetch;
+      puts = [];
+      vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+        if (url !== '/api/push/schedule') return sync(url, init);
+        puts.push(JSON.parse(init.body));
+        return new Response(null, { status: 204 });
+      }));
+      await seedRecord({ recordType: 'medication', recordId: 2, clientTs: 1, deleted: false, name: 'A', dosage: '10mg', schedule: '{"type":"daily","times":["12:02"]}', created_at: '2025-06-01T00:00:00Z' });
+      await seedRecord({ recordType: 'reminderdeliverypref', recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery: 'telegram', verbosity: 'detailed' });
+      teardown = startReconnectAutoDrain(ctx, { onSkewChange: () => scheduleReminderRecompute(ctx, { timeZone: 'UTC' }) });
+    });
+    afterEach(() => {
+      teardown();
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+
+    it('a slow clock was corrected: exactly one more, with the dose two minutes ahead', async () => {
+      await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: -300_000 });
+      const dose = NOON / 1000 + 120;
+      await recomputeAndPush(ctx, { timeZone: 'UTC' });
+      expect(puts[0].entries.map((e) => e.fire_at_unix)).not.toContain(dose);
+
+      await drainAt(0);
+      await vi.waitFor(() => expect(puts).toHaveLength(2));
+      expect(puts[1].entries.map((e) => e.fire_at_unix)).toContain(dose);
+
+      await drainAt(0);
+      expect(puts).toHaveLength(2);
+    });
+
+    it.each([[0, 2_000], [0, 9_000], [-300_000, -302_000]])('from %i to %i ms: none', async (from, to) => {
+      await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: from });
+      await drainAt(to);
+      expect(puts).toEqual([]);
+    });
   });
 });
 

@@ -625,4 +625,18 @@ describe('the uploaded schedule cuts off at the server time (med-zhrx)', () => {
     expect(await upload(-60_000, 0, { skewMs: 0 })).toEqual(before);
     expect((await upload(-60_000, 90_000)).stems).not.toContain(STEM);
   });
+
+  // Network delay alone measures up to a second or a few on a right clock.
+  it.each([9_999, -9_999])('a measured skew of %i ms counts as a right clock', async (skewMs) => {
+    for (const offset of [-5_000, 5_000]) {
+      expect(await upload(offset, 0, { skewMs })).toEqual(await upload(offset, 0));
+    }
+  });
+
+  it.each([10_000, -10_000])('a measured skew of %i ms is corrected', async (skewMs) => {
+    const right = await upload(-5_000, 0);
+    expect((await upload(-5_000, skewMs, { skewMs })).raw).toBe(right.raw);
+    const after = await upload(5_000, 0);
+    expect((await upload(5_000, skewMs, { skewMs })).raw).toBe(after.raw);
+  });
 });

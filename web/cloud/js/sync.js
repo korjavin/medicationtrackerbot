@@ -1034,7 +1034,13 @@ function nextClientTs(existing, proposed, skewMs) {
 // Learn the server's clock from any sync response, at no cost: net/http sets a
 // `Date` header on every one, and it is readable same-origin. The RTT is folded
 // into the estimate, which is irrelevant against a minutes-scale threshold.
-async function noteServerDate(res) {
+// A request that took longer than the fetch timeout, or less than no time, by
+// the device's clock was slept through or had the clock set meanwhile: the jump
+// would read as skew, so it measures nothing (bd med-zhrx). Date.now(), not
+// performance.now(), which may stand still during sleep.
+async function noteServerDate(res, startedAt) {
+  const tookMs = Date.now() - startedAt;
+  if (tookMs < 0 || tookMs >= SYNC_FETCH_TIMEOUT_MS) return;
   const header = res && res.headers && typeof res.headers.get === 'function' ? res.headers.get('Date') : null;
   if (!header) return;
   const serverMs = Date.parse(header);
@@ -1046,8 +1052,20 @@ async function noteServerDate(res) {
   // on every sync for no gain.
   if (Math.abs(skewMs - (meta.clockSkewMs || 0)) > 1000) {
     await writeMeta({ clockSkewMs: skewMs });
+    // The last schedule upload was cut at the replaced value (bd med-zhrx).
+    if (onSkewChange && Math.abs(uploadSkewMs(skewMs) - uploadSkewMs(meta.clockSkewMs)) > MIN_UPLOAD_SKEW_MS) onSkewChange();
   }
 }
+
+// The skew as the reminder schedule upload reads it (reminders.js, bd
+// med-zhrx): a small one is network delay, not a wrong clock. Write stamps and
+// the clock warning keep the raw value.
+const MIN_UPLOAD_SKEW_MS = 10_000;
+export function uploadSkewMs(skewMs) {
+  return Math.abs(skewMs) >= MIN_UPLOAD_SKEW_MS ? skewMs : 0;
+}
+// Installed by startReconnectAutoDrain: the measured skew moved by more than that.
+let onSkewChange = null;
 
 // --- remote sync ---------------------------------------------------------
 
@@ -1262,6 +1280,7 @@ async function pullTail(ctx) {
     // floor is meaningless. Bail; the next open retries bootstrap first.
     if (meta.localLastSeq === null) return;
     let res;
+    const startedAt = Date.now();
     try {
       res = await timedFetch(`/api/sync/ops?since=${meta.localLastSeq}&limit=${OPS_PAGE_LIMIT}`);
     } catch {
@@ -1269,7 +1288,7 @@ async function pullTail(ctx) {
       return;
     }
     // Cheapest possible clock reference: the response's own `Date` header.
-    await noteServerDate(res);
+    await noteServerDate(res, startedAt);
     if (!res.ok) {
       if (isAuthExpiredStatus(res.status)) {
         authExpired = true;
@@ -1811,6 +1830,7 @@ async function flushPendingUnlocked(ctx) {
       return true;
     }
     let res;
+    const startedAt = Date.now();
     try {
       res = await timedFetch('/api/sync/ops', {
         method: 'POST',
@@ -1867,7 +1887,7 @@ async function flushPendingUnlocked(ctx) {
     }
     offline = false;
     authExpired = false;
-    await noteServerDate(res);
+    await noteServerDate(res, startedAt);
     const { assigned } = await res.json();
     // Cleared on the first batch the server accepts: the quota was raised, or
     // the user freed space. Reset the permanent-error streak too — the server is
@@ -2046,7 +2066,7 @@ export async function requestFreshDrain(ctx) {
 // Installed by startReconnectAutoDrain: runs after every requestDrain settles.
 let onDrainSettled = null;
 
-export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled } = {}) {
+export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled, onSkewChange: onSkew } = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
   let debounce = null;
   const surface = onAuthExpired ? () => onAuthExpired() : null;
@@ -2056,6 +2076,8 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
   // Fired once, the first time any push (drain or a write's inline flush) hits 426.
   const surfaceUpdate = onUpdate ? () => onUpdate() : null;
   onUpdateRequired = surfaceUpdate;
+  const skewMoved = onSkew ? () => onSkew() : null;
+  onSkewChange = skewMoved;
   // A return coalesced with an 'online' inside the debounce still marks the drain.
   let resume = false;
   const trigger = (fromVisible = false) => {
@@ -2079,6 +2101,7 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
     if (onDrainAuthExpired === surface) onDrainAuthExpired = null;
     if (onDrainSettled === settled) onDrainSettled = null;
     if (onUpdateRequired === surfaceUpdate) onUpdateRequired = null;
+    if (onSkewChange === skewMoved) onSkewChange = null;
     clearTimeout(debounce);
     window.removeEventListener('online', trigger);
     document.removeEventListener('visibilitychange', onVisible);
