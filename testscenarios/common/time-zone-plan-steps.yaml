@@ -11,7 +11,7 @@ steps:
 invariants:
   - With a plan of two or more steps and the medicine unchanged since, a pill taken before the plan was made never hides a step ahead, the first one included; each is listed once and has its reminder
   - The same holds when the evening dose was logged early as well, whichever of the two was ticked first, or both in one tap
-  - A dose ticked early before the plan was made, even a day ahead, is not asked for again at its usual time in the new zone
+  - A dose ticked early before the plan was made, even a day ahead, is not asked for again at its usual time in the new zone after the last step (rare exceptions on very long trips)
   - With only the evening dose logged early, every step is listed and the missed 08:00 dose stays open too
   - With nothing taken that day, step 1 stands for the 08:00 dose, which is not listed again
   - Without a dose ticked hours early, the 08:00 dose taken after the plan was made is not asked for again as a step, whatever time was set for it (rare exceptions are listed below)
@@ -25,11 +25,12 @@ invariants:
 #     follow soon after that dose
 #   - wrong: the same without an early tick on very long trips (Tokyo to Los Angeles), and rarely
 #     on shorter ones (New York to Los Angeles)
-#   - wrong, very long trips: an old dose can be listed next to the steps
+#   - wrong: an old dose can be listed next to the steps, on very long trips and also on ordinary
+#     ones with a dose ticked about 8 h ahead (Berlin to New York; 23 in 2,880 built plans)
 #   - wrong, rare: a step already past at Apply can be lost
 #   - a plan applied by an app version without med-8lev keeps its hidden step
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # "an approved plan lists every step after the pill it is counted from"
   android: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # the same page code
   ios: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # the same page code
-source: [med-8lev, med-wi09.12]
+source: [med-8lev, med-dklu,med-wi09.12]

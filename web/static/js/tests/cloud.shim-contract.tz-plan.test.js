@@ -1032,7 +1032,8 @@ describe('an approved plan lists every step after the pill it is counted from (b
             expect(ahead).toEqual(steps);
         });
 
-        // This one and the next: a step falls to the minute on a dose already taken.
+        // Not only on very long trips: Berlin → New York with doses ticked 8 h ahead.
+        // This one and the next two: a step falls to the minute on a dose already taken.
         // The open old dose paired with it can't fold into a taken one and stays.
         it('a very long trip applied a day later: an old dose two hours before a step, with its own reminder', async () => {
             open([TOKYO, LOS_ANGELES], 'strict', ['06:00', '12:00', '18:00', '23:00']);
@@ -1045,6 +1046,18 @@ describe('an approved plan lists every step after the pill it is counted from (b
             }
             const { ahead } = await approve('12:30', 3);
             expect(ahead.slice(0, 2)).toEqual([at('18:00', 3), at('20:00', 3)]);
+        });
+
+        it('Berlin → New York, doses ticked 8 h ahead: an old dose two hours before step 2', async () => {
+            open([BERLIN, NEW_YORK], 'strict', ['06:00', '12:00', '18:00', '23:00']);
+            const [last] = (await records.list('intake')).filter((r) => r.recordId === slot('23:00', 1));
+            await records.put('intake', { ...last, taken_at: iso(at('15:00', 1)) });
+            clock = at('22:00', 1);
+            await call('/api/doses/act', 'POST', { occ_ids: [slot('06:00')], action: 'take' });
+            await act(plan('00:29'));
+            const { upcoming, steps } = await approve('00:30');
+            expect(steps.slice(0, 2)).toEqual([at('06:00'), at('14:00')]); // step 1 shows as taken
+            expect(upcoming.slice(0, 2)).toEqual([at('12:00'), at('14:00')]);
         });
 
         it('Kiritimati → Honolulu, a dose ticked early: an old dose 5 h after it', async () => {
