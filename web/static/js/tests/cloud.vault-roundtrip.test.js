@@ -1137,8 +1137,19 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     for (const [mine, theirs] of [[twice, twice], [twice, [twice[0]]], [twice, [twice[1]]], [[twice[0]], twice], [[twice[1]], twice]]) {
       expect(merged(mine, theirs)).toEqual({ [SLOT]: step, [PLAN]: step });
     }
-    // Deleted here under the import's id: it stays deleted.
-    expect(merged([tomb(PLAN)], [dose(SLOT, 'tz_step')])).toEqual({ [PLAN]: 'deleted' });
+    // A file with the plan dose twice, a schedule dose here: all three stay.
+    const waiting = dose(PLAN, 'tz_step', open);
+    expect(merged([dose(SLOT, 'schedule', open)], [dose(SLOT, 'tz_step'), waiting]))
+      .toEqual({ [SLOT]: 'schedule PENDING', [PLAN]: 'tz_step PENDING', [`${PLAN}-2`]: step });
+    // A deleted row here is no partner: the file's dose lands beside it.
+    expect(merged([tomb(SLOT)], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
+    expect(merged([tomb(PLAN)], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: step, [PLAN]: 'deleted' });
+    expect(merged([tomb(SLOT)], [dose(SLOT, 'tz_step'), waiting])).toEqual({ [SLOT]: 'deleted', [PLAN]: 'tz_step PENDING', [`${PLAN}-2`]: step });
+    // With a live row under the other id, that one counts, from either form.
+    for (const id of [SLOT, PLAN]) {
+      expect(merged([tomb(SLOT), waiting], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
+      expect(merged([tomb(PLAN), dose(SLOT, 'tz_step', open)], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: step, [PLAN]: 'deleted' });
+    }
     // A deleted row is not a second form of the dose. A file can hold one under the
     // slot id only: an export drops a deleted suffixed row, an import refuses it.
     expect(merged([dose(SLOT, 'tz_step')], [tomb(SLOT), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: step });

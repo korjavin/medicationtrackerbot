@@ -3261,6 +3261,28 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             expect(await planSeen(load(await merge(store(), p.phone, now, TOKYO)), now)).toEqual(want);
         });
 
+        it('a plan dose undone in the account, whose medicine was then archived, stays taken when the phone took it', async () => {
+            for (const mine of [['take 1', 'undo 30'], ['snooze 1']]) {
+                const p = await planPair();
+                await answer(p.account, p, mine);
+                await answer(p.phone, p, ['take 2']);
+                const now = p.planned + 3600_000;
+                const { recordId, ...m } = (await p.account.list('medication'))[0];
+                await meds(p.account, TOKYO, now).update(recordId, { ...m, archived: true });
+                expect(await p.account.listRaw('intake')).toMatchObject([{ recordId: p.slot, deleted: true }]);
+                const seen = async (records) => [
+                    await list(records, TOKYO, now, ...PLAN_DAY),
+                    (await meds(records, TOKYO, now).list({ archived: true })).find((x) => x.name === 'Same').inventory_count,
+                ];
+                // The phone's file names the slot id, or no id at all (an older app).
+                for (const mergeIn of [merge, mergeOldFile]) {
+                    const once = load(await mergeIn(p.account, p.phone, now, TOKYO));
+                    expect(await seen(once), mine.join()).toEqual([[`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+                    expect(ofMeds(await mergeIn(once, p.phone, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(once)));
+                }
+            }
+        });
+
         it('a plan dose from another zone reads the same under either id', async () => {
             const p = await planPair();
             await answer(p.phone, p, ['take 1']);

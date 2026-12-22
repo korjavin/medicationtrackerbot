@@ -263,32 +263,35 @@ function heldRestocks(existing, incoming, taken) {
 
 // A dose of a time zone plan has two ids (bd med-i81p): the slot id where the app
 // stored it, and that id + `-tz_step` where an import did. The file's row takes
-// the form under which the receiver holds the plan dose, so it meets that row
-// below. A schedule row at the same instant is another dose: the two stay apart,
-// under the two forms. A file that holds both forms, or a receiver whose own row
-// at the file's id is a plan dose or deleted, pairs by the id as it is.
+// the form under which the receiver holds the plan dose live, so it meets that
+// row below; when either side holds both forms, each pairs by its own id.
+// A slot id that the receiver holds for something else, a schedule row (another
+// dose) or a deleted one, does not take the file's plan dose: it gets the
+// suffixed id an import always gave it, numbered as push() does if that is used.
 // `guessed` follows a changed id.
-const PLAN_SUFFIX = '-tz_step';
-
 function alignPlanDoses(existing, incoming, guessed) {
-  const isPlan = (r) => r.recordType === 'intake' && !r.deleted && r.source === 'tz_step';
+  const isPlan = (r) => !!r && r.recordType === 'intake' && !r.deleted && r.source === 'tz_step';
   if (!incoming.some(isPlan)) return { rows: incoming, guessed };
-  const mine = new Map(existing.filter((r) => r.recordType === 'intake').map((r) => [r.recordId, r]));
+  const mine = new Map(existing.map((r) => [r.recordId, r]));
   const inFile = new Set(incoming.filter((r) => !r.deleted).map((r) => r.recordId));
   const unsure = new Set(guessed);
-  const rows = incoming.map((r) => {
-    if (!isPlan(r)) return r;
+  const alignedId = (r) => {
     const slot = `intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`;
-    const suffixed = slot + PLAN_SUFFIX;
-    if (r.recordId !== slot && r.recordId !== suffixed) return r;
+    const suffixed = `${slot}-tz_step`;
+    if ((r.recordId !== slot && r.recordId !== suffixed) || isPlan(mine.get(r.recordId))) return r.recordId;
     const other = r.recordId === slot ? suffixed : slot;
-    const own = mine.get(r.recordId);
-    if (inFile.has(other) || (own && (own.deleted || r.recordId === suffixed || isPlan(own)))) return r;
-    // `own` left: a schedule row at the slot id. A deleted suffixed row is a plan dose by its id.
-    const twin = mine.get(other);
-    if (!own && !(twin && (isPlan(twin) || other === suffixed))) return r;
-    if (unsure.has(r.recordId)) unsure.add(other);
-    return { ...r, recordId: other };
+    if (isPlan(mine.get(other)) && !inFile.has(other)) return other;
+    if (r.recordId === suffixed || !mine.has(slot)) return r.recordId;
+    let free = suffixed;
+    for (let n = 2; inFile.has(free); n += 1) free = `${suffixed}-${n}`;
+    return free;
+  };
+  const rows = incoming.map((r) => {
+    const recordId = isPlan(r) ? alignedId(r) : r.recordId;
+    if (recordId === r.recordId) return r;
+    inFile.add(recordId);
+    if (unsure.has(r.recordId)) unsure.add(recordId);
+    return { ...r, recordId };
   });
   return { rows, guessed: unsure };
 }

@@ -118,11 +118,13 @@ Both unions keep the receiver's `clientTs`.
 
 A dose of a time zone plan (`source: tz_step`) can sit under its slot id, where the app
 stores it, or under that id + `-tz_step`, where an import put it. In a Merge the file's row
-takes the form under which the receiver holds that plan dose (bd med-i81p, `alignPlanDoses`),
-so the rules below apply to it and the receiver's id stays; a receiver's deleted `-tz_step`
-row holds it too. A schedule row and a plan row at one instant are two doses and stay two.
-When the file or the receiver holds both forms, each row pairs by its own id. No stored row
-is renamed.
+takes the form under which the receiver holds that plan dose live (bd med-i81p,
+`alignPlanDoses`), so the rules below apply to it and the receiver's id stays. When the file or
+the receiver holds both forms, each row pairs by its own id. A schedule row and a plan row at
+one instant are two doses: where the receiver has a schedule row at the slot id, the file's
+plan dose gets the suffixed id. So it does where the receiver has a deleted row there: that row
+(archiving a medicine deletes its undone and snoozed doses) does not hold a plan dose, unlike
+an ordinary one. No stored row is renamed.
 
 Two live `intake` rows with one id (bd med-yhhj, `fileDoseWins`), planned doses and
 hand logs alike:

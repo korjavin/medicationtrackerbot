@@ -16,6 +16,7 @@ invariants:
   - A Take tapped in a reminder counts from the tap, not from when the app was opened
   - A dose nobody took is still due, upcoming or snoozed
   - A dose is there once and the stock went down once at most, a dose of an approved time zone plan included
+  - A time zone plan dose taken on the phone stays taken when the account undid it and archived the medicine
   - A second Merge of the same data changes nothing, and a Merge back gives the other side the same answer
   - An action made later on another device of the account is not overruled by the merged dose
 # Known limits:
@@ -24,6 +25,7 @@ invariants:
 #   - a Skip tapped in a reminder counts from when the app applied it
 #   - in two time zones the same dose can be two planned times; an undo of one does not undo the other
 #     (med-kr5t)
+#   - an ordinary dose taken on the phone is lost when the account undid it and archived the medicine
 #   - a time zone plan dose that an older app version already merged in twice stays twice
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds.test.js  # "a dose both sides hold keeps the later answer"
