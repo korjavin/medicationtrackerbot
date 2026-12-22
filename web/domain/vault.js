@@ -147,13 +147,16 @@ export function userContentCount(records) {
 // When it adds a weight row, every manual weight trend is rewalked; a vitals
 // day batch both sides hold gets the file's samples unioned in, and the general
 // settings record gets the fields it lacks (unionGeneralSettings).
-export function mergeRecords(existing, rawIncoming) {
-  // General settings a merge never takes, neither to fill a gap nor with a whole
-  // row the receiver lacks (bd med-w6gx.37): the register (absent means US), and,
-  // when the receiver holds a live medication, the time zone with its dismissed
-  // prompts. A filled zone is a pin, which beats the account's tzfloor and would
-  // move its dose times with no plan and no approval.
-  const refused = new Set(['med_register']);
+// keepRegister (a merge into an account): the receiver's med_register stands,
+// absent included, since absent means US there. The account → phone pickup does
+// not ask for it: the pick follows the user (bd med-w6gx.37, Archie 86046).
+export function mergeRecords(existing, rawIncoming, { keepRegister = false } = {}) {
+  // General settings this merge does not take, neither to fill a gap nor with a
+  // whole row the receiver lacks: the register, if asked, and, when the receiver
+  // holds a live medication, the time zone with its dismissed prompts. A filled
+  // zone is a pin, which beats the account's tzfloor and would move its dose
+  // times with no plan and no approval.
+  const refused = new Set(keepRegister ? ['med_register'] : []);
   if (existing.some((r) => r.recordType === 'medication' && !r.deleted)) {
     for (const k of ['timezone', 'dismissed_tz_suggestion', 'dismissed_tz_suggestions']) refused.add(k);
   }
@@ -220,8 +223,8 @@ function unionDayBatches(existing, incoming, taken) {
 // (one held as null counts), the file fills the ones it lacks, and the row keeps
 // the receiver's clientTs, as a day batch union does. Without this a record that
 // holds one field (first run's 'eu') would drop the file's time zone and height.
-// The caller already dropped the fields a merge never takes (bd med-w6gx.37,
-// Archie 85931). Returns null when nothing is added.
+// The caller already dropped the fields this merge does not take (bd
+// med-w6gx.37). Returns null when nothing is added.
 function unionGeneralSettings(existing, incoming) {
   const live = (r) => r.recordType === 'settings' && r.recordId === 'settings' && !r.deleted;
   const mine = existing.find(live);

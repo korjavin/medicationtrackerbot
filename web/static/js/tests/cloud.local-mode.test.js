@@ -15,7 +15,7 @@ import {
     afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, allRecordTags } from '../../../cloud/js/sync.js';
+import { localRecordsPort, allRecordTags, readAllLocalRecords } from '../../../cloud/js/sync.js';
 import { openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { createApiRouter, installApiShim, materializationSettled } from '../../../cloud/js/apishim.js';
@@ -379,6 +379,29 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         await window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: window });
         expect(await weights()).toEqual([...fixtureWeights].sort());
         expect(fetched.filter((u) => u.includes('/api/'))).toEqual([]);
+    });
+
+    // bd med-w6gx.37 (Archie 86046): on the account → phone pickup the user's
+    // register pick fills a phone that has none; the phone's own pick stands.
+    it("merge takes the account's register when the phone has none, with or without a settings record", async () => {
+        const { window } = env;
+        const file = JSON.stringify({ format: 'medtracker-vault', version: 1, data: { settings: { med_register: 'eu' } } });
+        const merge = () => window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        const stored = async () => (await readAllLocalRecords()).find((r) => r.recordType === 'settings' && !r.deleted);
+        const patch = (body) => window.apiCall('/api/settings/body', 'PATCH', body);
+        expect(await stored()).toBeUndefined();
+        await merge();
+        expect((await stored()).med_register).toBe('eu');
+
+        await patch({ med_register: null, height_cm: 170 });
+        expect(await stored()).not.toHaveProperty('med_register');
+        await merge();
+        expect(await stored()).toMatchObject({ med_register: 'eu', height_cm: 170 });
+
+        await patch({ med_register: 'us' });
+        await merge();
+        expect((await stored()).med_register).toBe('us');
+        cancelReminderRecompute({ accountId: 'local' });
     });
 
     // bd med-o7zq.38: the merge reads the records inside replaceAllRecords'

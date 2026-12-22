@@ -1659,6 +1659,12 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     const settingsHere = { recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, timezone: 'UTC' };
     expect(await register({}, { ...move, mode: 'merge' }, [settingsHere])).toBeUndefined();
     expect(await register({}, { ...move, mode: 'merge' })).toBeUndefined();
+    // ...and a pick made on the phone does not come in.
+    for (const med_register of ['us', 'eu']) {
+      expect(await register({ med_register }, { ...move, mode: 'merge' }, [settingsHere])).toBeUndefined();
+      expect(await register({ med_register }, { ...move, mode: 'merge' })).toBeUndefined();
+    }
+    expect(await register({ med_register: 'us' }, { ...move, mode: 'merge' }, [{ ...settingsHere, med_register: 'eu' }])).toBe('eu');
     // Settings → Restore: a backup without the field means US, also over an
     // account that was on EU (privacy policy 3e says so).
     expect(await register({}, undefined, [{ ...settingsHere, med_register: 'eu' }])).toBeUndefined();
@@ -2471,7 +2477,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
       const { log } = await boot({ content: true, choice: 'merge', stash: { vault: await localStash() }, importAll: (json) => { file = json; return { upload: 'synced' }; } });
       await vi.waitFor(() => expect(log).toContain('move.clear'));
       const here = [{ recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, timezone: 'UTC' }];
-      const { router, rxnav } = await accountRouter(realVault.mergeRecords(here, realVault.vaultToRecords(JSON.parse(file), { now: Date.now() })));
+      const { router, rxnav } = await accountRouter(realVault.mergeRecords(here, realVault.vaultToRecords(JSON.parse(file), { now: Date.now() }), { keepRegister: true }));
       expect((await router('/api/settings')).med_register).toBe('us');
       await router('/api/medications', 'POST', MED('Lipitor'));
       expect(rxnav).toHaveBeenCalled();

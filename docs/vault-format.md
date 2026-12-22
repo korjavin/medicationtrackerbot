@@ -88,12 +88,13 @@ exception: when both sides hold a day, the file's samples are unioned into the
 receiver's row by instant (the receiver's sample wins a shared instant), so a
 reading only the file has is not lost. The general `settings` singleton is the
 other one (bd med-w6gx.37): the receiver's fields win, one held as null included,
-and the file fills the fields the receiver lacks, except `med_register`, which
-stays as the receiver had it, absent included (also when it has no `settings`
-row and takes the file's). In the same two cases `timezone` and the
-`dismissed_tz_suggestion*` fields stay out while the receiver holds a live
-medication: a filled zone is a pin, beats `tzfloor` and would move dose times
-with no plan. Both keep the receiver's
+and the file fills the fields the receiver lacks. Two exceptions, which also hold
+when the receiver has no `settings` row and takes the file's. A merge into an
+account (`keepRegister`) never takes `med_register`: the account's stays, absent
+included; the account → phone pickup takes it like any other field. And in both
+directions `timezone` and the `dismissed_tz_suggestion*` fields stay out while
+the receiver holds a live medication: a filled zone is a pin, beats `tzfloor`
+and would move dose times with no plan. Both unions keep the receiver's
 `clientTs`. Re-minted leaf
 ids never collide, so a leaf row on both sides lands twice; merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
