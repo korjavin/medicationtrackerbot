@@ -118,7 +118,7 @@ describe('renderPrivacyInto', () => {
 
     renderPrivacyInto(mount, dom.window.document);
 
-    expect(mount.textContent).toContain(`What ${shown} can see`);
+    expect(mount.textContent).toContain('What our server can see');
     expect(mount.textContent).toContain(`${shown}'s AI provider account`);
     expect(mount.textContent).not.toMatch(/\bthe operator\b/i);
     expect(mount.querySelector('i')).toBeNull();

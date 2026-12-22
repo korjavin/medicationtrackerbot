@@ -42,7 +42,7 @@ export const PRIVACY_CATEGORIES = [
   },
   {
     key: 'visible',
-    title: 'What the operator can see',
+    title: 'What our server can see',
     intro: 'The server needs some metadata to function. Apart from the clearly-marked flows below, none of it is your health content — but metadata is not nothing: when you sync, when reminders fire, when messages arrive, how big each blob is and which kinds of record you keep are enough to infer a routine and a rough idea of what you track. Read this list as "what could be inferred", not "harmless".',
   },
   {
@@ -84,7 +84,7 @@ export function renderPrivacyInto(container, doc = (typeof document !== 'undefin
 
     const h = doc.createElement('h4');
     h.className = 'wg-privacy-group__title wg-mono-display';
-    h.textContent = nameOperator(cat.title, doc);
+    h.textContent = cat.title;
     section.appendChild(h);
 
     if (cat.intro) {
