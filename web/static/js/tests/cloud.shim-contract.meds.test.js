@@ -13,6 +13,7 @@ import {
 } from 'vitest';
 import { loadCloudShimFrontendEnv, createInMemoryRecordsPort, applyIncomingReplica } from './helpers/cloud-shim-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
+import { mergeRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
@@ -2314,6 +2315,36 @@ describe('account zone floor — one projection zone per account (bd med-wi09.19
         expect((await floorOf(b)).timezone).toBe('Europe/Berlin'); // B wrote no floor of its own
         expect((await callB('/api/doses/act', 'POST', { occ_ids: [onA[0].occId], action: 'take' })).updated).toBe(1);
         expect((await callB('/api/settings')).timezone_source).toBe('floor');
+    });
+
+    // bd med-w6gx.37 (Archie 86023): a zone filled in by a Merge is a pin and
+    // beats the floor, so it would move the doses with no plan or approval.
+    it('Merge: the phone\'s pinned zone stays out while the account holds a live medication, and comes in without one', async () => {
+        const row = (recordType, rec) => ({ recordType, clientTs: 5, deleted: false, ...rec });
+        const phone = [row('settings', {
+            recordId: 'settings', timezone: 'Asia/Tokyo', dismissed_tz_suggestion: 'UTC', dismissed_tz_suggestions: ['UTC'],
+            height_cm: 180, height_unit: 'cm', show_bmi: false,
+        })];
+        const floor = row('tzfloor', { recordId: 'tzfloor', clientTs: 0, timezone: 'Europe/Berlin', at: 1 });
+        const merged = async (here) => {
+            const byType = {};
+            for (const r of mergeRecords(here, phone)) (byType[r.recordType] = byType[r.recordType] || []).push(r);
+            const records = createInMemoryRecordsPort(byType);
+            const settings = (await records.list('settings'))[0];
+            return { settings, planned: (await doses(device(records, 'Europe/Berlin'))).map((d) => d.plannedAt) };
+        };
+        const berlin8 = [iso(Date.UTC(2026, 2, 10, 7, 0))];
+        const own = row('settings', { recordId: 'settings', height_unit: 'ftin' });
+        for (const here of [[own], []]) { // with and without a settings row
+            const { settings, planned } = await merged([...here, floor, row('medication', med)]);
+            for (const k of ['timezone', 'dismissed_tz_suggestion', 'dismissed_tz_suggestions']) expect(settings).not.toHaveProperty(k);
+            expect(settings).toMatchObject({ height_cm: 180, height_unit: here.length ? 'ftin' : 'cm', show_bmi: false });
+            expect(planned).toEqual(berlin8);
+
+            // No live medication (a deleted one does not count): the phone's zone comes in.
+            const gone = await merged([...here, floor, row('medication', { recordId: 1, deleted: true })]);
+            expect(gone.settings).toMatchObject({ timezone: 'Asia/Tokyo', dismissed_tz_suggestion: 'UTC', height_cm: 180 });
+        }
     });
 
     it('an explicit pick on B replaces the floor on A after sync', async () => {
