@@ -2406,24 +2406,15 @@ input.wg-stepper__val::-webkit-inner-spin-button {
     z-index: var(--z-confirm);
 }
 
-.wg-feedback-modal__textarea {
-    width: 100%;
-    min-height: 96px;
-    resize: vertical;
-    box-sizing: border-box;
-    padding: var(--space-sm);
-    font-family: var(--wg-font-ui);
-    font-size: var(--font-size-md);
-    color: var(--wg-fg-1);
-    background: var(--wg-bg-card);
-    border: 1px solid var(--wg-border-hairline);
-    border-radius: var(--wg-radius-card);
-}
-
 .wg-feedback-modal__capture {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-sm);
+}
+
+/* Room for the message box's focus ring, which the scrolling body would clip. */
+.wg-feedback-modal .wg-sheet__body {
+    padding-top: var(--space-xs);
 }
 
 /* "What's sent" (med-kk1q.8): .wg-link's display beats the UA [hidden] rule. */
@@ -7468,17 +7459,19 @@ body:has(.wg-callbar--dock) .wg-toasts {
     color: var(--wg-fg-3);
 }
 
-.wg-scan-row__input {
+/* The inputs are kit .wg-input; this only shares the row between the two and
+   drops the reps spinner. */
+.wg-scan-row > input {
     flex: 1 1 0;
     min-width: 0;
-    min-height: 36px;
-    padding: var(--space-xs) var(--space-sm);
-    border: 1px solid var(--wg-border-hairline);
-    border-radius: var(--wg-radius-gloss);
-    background: var(--bg-color);
-    color: var(--text-color);
-    font-size: var(--font-size-md);
-    box-sizing: border-box;
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+.wg-scan-row > input::-webkit-inner-spin-button,
+.wg-scan-row > input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
 }
 
 .wg-scan-status,

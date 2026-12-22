@@ -156,7 +156,7 @@ function renderScanReview() {
                 reps.max = '500';
                 reps.setAttribute('data-scan-reps', '');
                 reps.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} reps`);
-                reps.className = 'wg-scan-row__input';
+                reps.className = 'wg-input';
                 reps.value = String(s.reps);
                 row.appendChild(reps);
 
@@ -167,7 +167,7 @@ function renderScanReview() {
                 weight.min = '0';
                 weight.setAttribute('data-scan-weight', '');
                 weight.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} weight (${pending.unit})`);
-                weight.className = 'wg-scan-row__input';
+                weight.className = 'wg-input';
                 weight.placeholder = pending.unit;
                 weight.value = scanWeightText(s.weightKg, pending.unit);
                 row.appendChild(weight);

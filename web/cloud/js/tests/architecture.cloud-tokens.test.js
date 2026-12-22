@@ -122,6 +122,14 @@ describe('cloud.css design-token parity with styles.css', () => {
         expect([...seen].filter((name) => !cloudTokens.has(name))).toEqual([]);
     });
 
+    // At (0,1,1) the reset beat .wg-btn--primary's colour: near-white on yellow.
+    // jsdom does not cascade by specificity, so the selector itself is pinned.
+    it('the .wg-app button reset is below every .wg-btn variant (med-912s)', () => {
+        const kit = fs.readFileSync(COMPONENTS_CSS, 'utf8');
+        expect(kit).toContain(':where(.wg-app) button{font-family:inherit;color:inherit}');
+        expect(kit).not.toMatch(/(^|[},])\s*\.wg-app button\b/m);
+    });
+
     it('hardcodes no color outside the :root block (CLAUDE.md rule 3)', () => {
         const body = cloudCss.slice(cloudCss.indexOf('}', cloudCss.indexOf(':root')) + 1);
         const offenders = [];
