@@ -160,6 +160,24 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     expect(inputs.every((i) => i.classList.contains('wg-input'))).toBe(true);
   });
 
+  it('each weight field shows its unit, filled or empty, and keeps it from readers (med-xvo5)', () => {
+    const { window, document } = env;
+    for (const unit of ['kg', 'lb']) {
+      window.WorkoutScan._pending = { sets: SETS, skipped: [], unit };
+      window.WorkoutScan.renderReview();
+      const weights = [...document.querySelectorAll('#workout-scan-list [data-scan-weight]')];
+      expect(weights.map((w) => w.value === '')).toEqual([false, false, true]);
+      for (const w of weights) {
+        const shown = w.parentElement.querySelector('.wg-affix__unit');
+        expect(w.parentElement.className).toBe('wg-affix wg-affix--unit');
+        expect(shown.textContent).toBe(unit);
+        expect(shown.getAttribute('aria-hidden')).toBe('true');
+        expect(w.getAttribute('aria-label')).toContain(`(${unit})`);
+        expect(w.placeholder).toBe('');
+      }
+    }
+  });
+
   it('readList converts lb rows to kg and drops emptied rows', () => {
     const { window, document } = env;
     window.WorkoutScan._pending = { sets: SETS, skipped: [], unit: 'lb' };

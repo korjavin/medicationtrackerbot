@@ -168,9 +168,18 @@ function renderScanReview() {
                 weight.setAttribute('data-scan-weight', '');
                 weight.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} weight (${pending.unit})`);
                 weight.className = 'wg-input';
-                weight.placeholder = pending.unit;
                 weight.value = scanWeightText(s.weightKg, pending.unit);
-                row.appendChild(weight);
+
+                // The unit stays in sight once filled, so a misread one is
+                // caught; hidden from readers, the aria-label already says it.
+                const affix = doc.createElement('div');
+                affix.className = 'wg-affix wg-affix--unit';
+                const unit = doc.createElement('span');
+                unit.className = 'wg-affix__unit';
+                unit.setAttribute('aria-hidden', 'true');
+                unit.textContent = pending.unit;
+                affix.append(weight, unit);
+                row.appendChild(affix);
 
                 block.appendChild(row);
             });
