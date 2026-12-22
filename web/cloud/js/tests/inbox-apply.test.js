@@ -42,7 +42,7 @@ const CUT_AFTER_SLOT_DAY = [{ recordId: 'ledgercut', clientTs: 0, deleted: false
 
 // The assistant's fixed replies, word for word (bd med-w6gx.55).
 const DONE_TEXT = '✅ Done.';
-const SAVED_LINE = '✅ Saved in the app.'; // detailed only (bd med-w6gx.57)
+const SAVED_LINE = '✅ Updated in the app.'; // detailed only (bd med-w6gx.57)
 const NOTED_TEXT = 'Noted. No health record was changed.';
 const NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';

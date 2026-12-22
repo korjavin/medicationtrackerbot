@@ -586,7 +586,7 @@ function replyTrialConsent(reply, err, { wrote = false } = {}) {
 // none names a record, a value or an error, so they fit generic verbosity too.
 const TG_DONE_TEXT = '✅ Done.';
 // Under detailed the app adds this line to the model's answer (bd med-w6gx.57).
-const TG_SAVED_LINE = '✅ Saved in the app.';
+const TG_SAVED_LINE = '✅ Updated in the app.';
 const TG_NOTED_TEXT = 'Noted. No health record was changed.';
 const TG_NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const TG_PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
