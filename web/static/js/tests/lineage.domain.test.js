@@ -5,7 +5,7 @@
 // acceptance list from epic med-wi09 Phase 2 (b).
 import { describe, expect, it } from 'vitest';
 import {
-    boundary, transitionPreview, lineageTable, applyLineage, regenerate, settledInLineage
+    boundary, canonical, transitionPreview, lineageTable, applyLineage, regenerate, settledInLineage
 } from '../../../domain/lineage.js';
 import { localWallToUtcMs, localDateTimeParts } from '../../../domain/medschedule.js';
 import { createIntakeDomain, projectOccurrences } from '../../../domain/medintake.js';
@@ -476,6 +476,18 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         await meds().create({ name: 'M', dosage: '1', schedule: daily(...start), tz_shift_policy: 'flexible' });
         now = start0;
         let logged = 0;
+        let dose = null;
+        const changes = []; // since the dose was logged
+        // Every open row, and the row that the logged dose's id leads to.
+        const openNow = async (later = 0) => {
+            const slot = (id) => id && wall(Number(id.split('-').pop()) * 1000, zone);
+            const rows = await createIntakeDomain({ records, now: () => now + later, timeZone: zone }).occurrences({ fromMs: start0 - 100 * H, toMs: now + 144 * H });
+            const table = lineageTable([...await records.list('tztransition'), ...await records.list('medsched')]);
+            return {
+                open: rows.filter((o) => ['due', 'upcoming'].includes(o.state)).map((o) => slot(o.occId)),
+                leadsTo: slot(table.has(dose.occId) ? canonical(table, dose.occId) : dose.occId),
+            };
+        };
         let lastDate = '';
         const history = new Map();
         const steps = 2 + rnd(3);
@@ -484,10 +496,13 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
             if (log && !logged && rnd(2)) {
                 const doses = await open(now - 20 * H, now + 20 * H);
                 if (doses.length) {
-                    const dose = doses[rnd(doses.length)];
-                    await intake().act({ occIds: [dose.occId], action: rnd(4) ? 'take' : 'skip' });
+                    const picked = doses[rnd(doses.length)];
+                    const action = rnd(4) ? 'take' : 'skip';
+                    if (log !== 'twin') await intake().act({ occIds: [picked.occId], action });
+                    const [date, time] = wall(Date.parse(picked.plannedAt), zone).split(' ');
+                    dose = { occId: picked.occId, date, time };
                     logged += 1;
-                    trace.push(`log ${dose.plannedAt}`);
+                    trace.push(`log ${picked.plannedAt}`);
                 }
             }
             const last = k === steps;
@@ -503,7 +518,14 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                     if (old) await asOldApp(records, 'tztransition', { timeZone: to });
                 }
                 lastDate = [lastDate, wall(now, zone).slice(0, 10), wall(now, to).slice(0, 10)].sort().pop();
+                const from = zone;
                 zone = to;
+                if (dose) {
+                    const after = await openNow();
+                    const { times: planned = [] } = JSON.parse(oldMed.schedule);
+                    const fromPlan = (row) => planned.includes(wall(localWallToUtcMs(at(`${row.replace(' ', 'T')}:00Z`), to), from).slice(11));
+                    changes.push({ trip: to !== from, old, ...after, ofOldZone: after.open.filter(fromPlan) });
+                }
                 trace.push(`${wall(now, 'UTC').slice(11)} ${to}`);
             } else {
                 let schedule = daily(...(rnd(2) ? pool[rnd(3)] : times()));
@@ -522,6 +544,12 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                     // The sync: the later save's schedule wins, both history rows stay.
                     for (const row of await other.list('medsched')) await records.putIfAbsent('medsched', row);
                 } else await edit(records, schedule, old);
+                if (dose) {
+                    // The times the new schedule has on the logged dose's date.
+                    const { type, days, times: planned = [] } = JSON.parse(schedule);
+                    const on = type === 'weekly' && !days.includes(new Date(at(`${dose.date}T00:00:00Z`)).getUTCDay()) ? [] : planned;
+                    changes.push({ day: wall(now, zone).slice(0, 10), on, old, ...await openNow() });
+                }
                 lastDate = [lastDate, wall(now, zone).slice(0, 10)].sort().pop();
                 trace.push(`${wall(now, 'UTC').slice(11)} ${schedule}`);
             }
@@ -552,8 +580,9 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         }).map((e) => wall(e.fireAtUnix * 1000, zone)).filter((w) => dates.includes(w.slice(0, 10)));
         expect(fires, trace.join('; ')).toEqual(doses.filter(([, s]) => s === 'upcoming').map(([w]) => w));
         expect(new Set(listed).size, trace.join('; ')).toBe(listed.length);
+        if (dose) changes.push({ later: true, ...await openNow(72 * H) });
         return {
-            missing: want.filter((w) => !listed.includes(w)), extra: doses.filter(([w, s]) => s === 'upcoming' && !want.includes(w)).map(([w]) => w), logged, trace: trace.join('; ')
+            missing: want.filter((w) => !listed.includes(w)), extra: doses.filter(([w, s]) => s === 'upcoming' && !want.includes(w)).map(([w]) => w), logged, trace: trace.join('; '), dose, changes,
         };
     }
 
@@ -596,16 +625,59 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         }
     });
 
-    it.each([
-        ['edits', { log: true }],
-        ['zone trips with edits', { log: true, zones: true }],
-        ['a schedule without a dose that day in between', { log: true, gaps: true }],
-        ['earlier edits by an older app', { log: true, oldApp: 'early' }],
-    ])('%s, one dose logged up to 20 h early: at most that one is absent', async (name, options) => {
-        for (let seed = 1; seed <= 300; seed++) {
-            const { missing, logged, trace } = await run(seed, options);
-            expect(missing.length, `${trace} missing ${missing}`).toBeLessThanOrEqual(logged);
+    // Why change `i` asks for a logged dose again as `row`, or null: a bug. C and
+    // E need the older app to ask for the same row, med-tye1 no fewer rows.
+    const KNOWN = {
+        C: 'med-z4uc C: its date had no slot in between',
+        D: 'med-z4uc D: its date is still ahead and gets other times',
+        E: 'med-z4uc E: another time of its date after a trip',
+        tye1: 'med-tye1: an old zone\'s row kept by the trip',
+        old: 'saved by the older app',
+    };
+    const ruled = ({ dose, changes, trace }, i, { leadsTo: row, open: twinOpen }, base) => {
+        const c = changes[i];
+        const before = changes.slice(0, i);
+        if (c.old) return KNOWN.old;
+        const itsDose = row?.startsWith(dose.date) && c.open.includes(row);
+        if (itsDose && c.day < dose.date && !c.on.includes(dose.time)) return KNOWN.D;
+        if (c.later || base.trace !== trace) return null;
+        if (itsDose && base.changes[i].open.includes(row)) {
+            if (c.on && before.some((p) => p.on && !p.on.length)) return KNOWN.C;
+            if ([...before, c].some((p) => p.trip)) return KNOWN.E;
         }
+        // Not the logged dose: a row of the zone left behind, kept by the trip.
+        const more = c.open.filter((w) => !twinOpen.includes(w));
+        if (c.trip && !itsDose && c.open.length <= base.changes[i].open.length && more.every((w) => c.ofOldZone.includes(w))) return KNOWN.tye1;
+        return null;
+    };
+
+    it.each([
+        ['edits', { log: true }, { [KNOWN.D]: 41 }],
+        ['zone trips with edits', { log: true, zones: true }, { [KNOWN.D]: 35, [KNOWN.E]: 4, [KNOWN.tye1]: 4 }],
+        ['a schedule without a dose that day in between', { log: true, gaps: true }, { [KNOWN.D]: 23, [KNOWN.C]: 2 }],
+        ['earlier edits by an older app', { log: true, oldApp: 'early' }, { [KNOWN.D]: 9, [KNOWN.old]: 101 }],
+    ])('%s, one dose logged up to 20 h early: at most that one is absent, and it is asked for again only as known', async (name, options, exceptions) => {
+        const known = {};
+        for (let seed = 1; seed <= 300; seed++) {
+            const logRun = await run(seed, options);
+            const { missing, logged, trace, changes } = logRun;
+            expect(missing.length, `${trace} missing ${missing}`).toBeLessThanOrEqual(logged);
+            if (!logged) continue;
+            // The twin takes the same steps without the log: the row the dose
+            // became there must not be open here, after any of the changes.
+            const twin = await run(seed, { ...options, log: 'twin' });
+            const over = changes.map(({ open }, i) => open.length - twin.changes[i].open.length + (twin.changes[i].open.includes(twin.changes[i].leadsTo) ? 1 : 0));
+            for (let i = 0; i < over.length; i++) {
+                const rise = over[i] - Math.max(0, over[i - 1] ?? 0);
+                if (rise <= 0) continue;
+                // A row an edit found open already is not asked for again by it.
+                const found = i && !changes[i].trip ? changes[i].open.filter((w) => !twin.changes[i].open.includes(w) && changes[i - 1].open.includes(w)).length : 0;
+                const why = rise - found <= 1 && ruled(logRun, i, twin.changes[i], await run(seed, { ...options, oldApp: 'all' }));
+                if (!why) expect.fail(`a logged dose is asked for again, change ${i + 1} after the log: ${trace}`);
+                known[why] = (known[why] || 0) + 1;
+            }
+        }
+        expect(known).toEqual(exceptions);
     });
 });
 
