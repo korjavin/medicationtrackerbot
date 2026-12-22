@@ -1009,6 +1009,24 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     ]);
   });
 
+  // bd med-w6gx.37 (Archie 86087): one boolean, whichever side is the receiver.
+  it("the file's zone records come in only together with its zone; medsched and doses always do", () => {
+    const zoneRows = [row('tztransition', 'tztransition-1-a'), row('tzplan', 'tzplan-current'), row('tzplan', 'tzplanhistory-1'), row('tzhistory', 'tzhistory-1')];
+    const rest = [row('medsched', 'medsched-1-a'), row('intake', 'intake-7-1', { status: 'TAKEN' })];
+    const file = [row('settings', 'settings', { timezone: 'Asia/Tokyo' }), ...zoneRows, ...rest];
+    const landed = (mine) => {
+      const out = byId(mergeRecords(mine, file));
+      for (const r of rest) expect(out[r.recordId]).toEqual(r);
+      return zoneRows.filter((r) => out[r.recordId]).length;
+    };
+    const med = row('medication', 7);
+    expect(landed([])).toBe(4);
+    expect(landed([row('settings', 'settings', { med_register: 'eu' }), { ...med, deleted: true }])).toBe(4);
+    expect(landed([med])).toBe(0);
+    for (const timezone of ['Europe/Berlin', '', null]) expect(landed([row('settings', 'settings', { timezone })])).toBe(0);
+    expect(landed([{ recordType: 'settings', recordId: 'settings', clientTs: 50, deleted: true }])).toBe(0);
+  });
+
   it('a vitals day both sides hold keeps the receiver samples and gains the file ones', () => {
     const at = (t, value) => ({ date_time: `2026-07-01T${t}:00Z`, tz_offset: 0, value });
     const mine = row('hrsample', 'hrsample-2026-07-01', { day: '2026-07-01', samples: [at('08:00', 60), at('10:00', 70)] });

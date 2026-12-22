@@ -2347,6 +2347,88 @@ describe('account zone floor — one projection zone per account (bd med-wi09.19
         }
     });
 
+    // bd med-w6gx.37 (Archie 86087): the breakage pass's three probes, over the
+    // real domains; now is 10 Dec 12:00Z, every medicine is daily at 09:00.
+    describe('Merge: the phone\'s zone changes come in only together with its zone', () => {
+        const MERGED_AT = Date.parse('2026-12-10T12:00:00Z');
+        const TYPES = ['settings', 'medication', 'medsched', 'intake', 'tzplan', 'tzhistory', 'tztransition', 'ledgercut'];
+        const dump = async (records) => (await Promise.all(TYPES.map(async (type) => (
+            (await records.listRaw(type)).map((r) => ({ ...r, recordType: type })))))).flat();
+        const load = (rows) => createInMemoryRecordsPort(Object.fromEntries(
+            TYPES.map((type) => [type, rows.filter((r) => r.recordType === type)])));
+        const addMed = (records, at, name, tz_shift_policy) => createMedicationsDomain({
+            records, now: () => at, timeZone: 'Europe/Berlin', rxnorm: null,
+        }).create({ name, dosage: '1', schedule: JSON.stringify({ type: 'daily', times: ['09:00'] }), tz_shift_policy });
+        const planned = async (records, from, to, timeZone = 'Europe/Berlin') => (await createIntakeDomain({
+            records, now: () => MERGED_AT, timeZone,
+        }).occurrences({ fromMs: Date.parse(from), toMs: Date.parse(to) }))
+            .map((d) => `${d.medId} ${d.plannedAt.slice(5, 16)} ${d.state}`).sort();
+        // A phone pinned to Berlin that moves to Tokyo at `movedAt`, plan approved.
+        const phoneTo = async (movedAt, medFrom) => {
+            const records = createInMemoryRecordsPort();
+            await device(records, 'Europe/Berlin', movedAt - 10 * 86400_000)('/api/settings', 'POST', { timezone: 'Europe/Berlin' });
+            if (medFrom) await addMed(records, medFrom, 'Phone', 'strict');
+            const call = device(records, 'Europe/Berlin', movedAt);
+            const { planCreated } = await call('/api/settings', 'POST', { timezone: 'Asia/Tokyo' });
+            if (planCreated) await call('/api/tz-plan/current/approve', 'POST', {});
+            return dump(records);
+        };
+
+        it('an account with its own zone or floor and a daily medicine taken: no extra due dose, today\'s stays 08:00Z', async () => {
+            const start = Date.parse('2026-11-05T06:00:00Z');
+            const phone = await phoneTo(Date.parse('2026-11-20T06:00:00Z'));
+            expect(phone.map((r) => r.recordType)).toContain('tztransition');
+            const account = createInMemoryRecordsPort({
+                ledgercut: [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: '2026-11-01T00:00:00Z' }],
+            });
+            await addMed(account, start, 'Account', 'flexible');
+            for (const day of ['2026-12-08', '2026-12-09']) {
+                const at = Date.parse(`${day}T08:10:00Z`);
+                const doseDomain = createIntakeDomain({ records: account, now: () => at, timeZone: 'Europe/Berlin' });
+                const due = await doseDomain.occurrences({ fromMs: at - 3600_000, toMs: at });
+                expect(due).toHaveLength(1);
+                await doseDomain.act({ occIds: due.map((d) => d.occId), action: 'take', takenAt: iso(at) });
+            }
+            const here = await dump(account);
+            const window = ['2026-12-08T00:00:00Z', '2026-12-12T23:00:00Z'];
+            const before = await planned(load(here), ...window);
+            expect(before.map((d) => d.split(' ').slice(1).join(' '))).toEqual([
+                '12-08T08:00 taken', '12-09T08:00 taken', '12-10T08:00 due', '12-11T08:00 upcoming', '12-12T08:00 upcoming',
+            ]);
+            const settings = (timezone) => ({ recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, ...timezone });
+            for (const own of [[settings({ timezone: 'Europe/Berlin' })], [settings({ height_cm: 170 })], []]) {
+                const merged = mergeRecords([...here, ...own], phone, { keepRegister: true });
+                expect(await planned(load(merged), ...window)).toEqual(before);
+            }
+        });
+
+        it('a medicine but no settings record, the phone\'s approved plan still running: one dose a day per medicine', async () => {
+            const start = Date.parse('2026-12-05T06:00:00Z');
+            const phone = await phoneTo(Date.parse('2026-12-09T12:00:00Z'), start);
+            expect(phone.find((r) => r.recordId === 'tzplan-current')).toMatchObject({ status: 'APPROVED' });
+            const account = createInMemoryRecordsPort();
+            await addMed(account, start + 60_000, 'Account', 'strict');
+            const merged = load(mergeRecords(await dump(account), phone, { keepRegister: true }));
+            const meds = (await merged.list('medication')).map((m) => String(m.recordId)).sort();
+            expect(meds).toHaveLength(2);
+            const coming = await planned(merged, '2026-12-10T12:00:00Z', '2026-12-13T00:00:00Z');
+            expect(coming).toEqual(meds.flatMap((m) => [`${m} 12-11T08:00 upcoming`, `${m} 12-12T08:00 upcoming`]));
+        });
+
+        it('no medicine and no zone in the account: zone, transitions and plan all come in', async () => {
+            const phone = await phoneTo(Date.parse('2026-12-09T12:00:00Z'), Date.parse('2026-12-05T06:00:00Z'));
+            const merged = mergeRecords([{
+                recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, med_register: 'eu',
+            }], phone, { keepRegister: true });
+            expect(merged.find((r) => r.recordType === 'settings')).toMatchObject({ med_register: 'eu', timezone: 'Asia/Tokyo' });
+            const zoneRows = phone.filter((r) => ['tzplan', 'tztransition'].includes(r.recordType));
+            expect(zoneRows.map((r) => r.recordType).sort()).toEqual(['tzplan', 'tztransition']);
+            expect(merged).toEqual(expect.arrayContaining(zoneRows));
+            const window = ['2026-12-08T00:00:00Z', '2026-12-13T00:00:00Z', 'Asia/Tokyo'];
+            expect(await planned(load(merged), ...window)).toEqual(await planned(load(phone), ...window));
+        });
+    });
+
     it('an explicit pick on B replaces the floor on A after sync', async () => {
         const a = createInMemoryRecordsPort({ medication: [med] });
         await doses(device(a, 'Europe/Berlin'));

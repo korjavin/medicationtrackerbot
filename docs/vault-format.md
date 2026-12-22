@@ -94,7 +94,12 @@ account (`keepRegister`) never takes `med_register`: the account's stays, absent
 included; the account → phone pickup takes it like any other field. And in both
 directions `timezone` and the `dismissed_tz_suggestion*` fields stay out while
 the receiver holds a live medication: a filled zone is a pin, beats `tzfloor`
-and would move dose times with no plan. Both unions keep the receiver's
+and would move dose times with no plan. The file's `tztransition`, `tzplan` and
+`tzhistory` rows come in only together with its zone: when the receiver holds a
+live medication or a `timezone` of its own, they are left out too, because
+`lineage.js` would read them as changes of the receiver's zone. `medsched` and
+dose history always come in; the file's doses with no stored row (missed ones)
+are then recomputed in the receiver's zone. Both unions keep the receiver's
 `clientTs`. Re-minted leaf
 ids never collide, so a leaf row on both sides lands twice; merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the

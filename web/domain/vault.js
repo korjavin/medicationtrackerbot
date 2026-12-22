@@ -136,6 +136,8 @@ export function userContentCount(records) {
   return records.filter((r) => !r.deleted && r.recordType !== 'gamification' && USER_CONTENT_TYPES.has(r.recordType)).length;
 }
 
+const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
+
 // mergeRecords (bd med-o7zq.38): the record set a merge import lands — the
 // union by recordId, receiver (`existing`) wins, i.e. putIfAbsent semantics.
 // One exception: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
@@ -157,11 +159,21 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false } = {
   // zone is a pin, which beats the account's tzfloor and would move its dose
   // times with no plan and no approval.
   const refused = new Set(keepRegister ? ['med_register'] : []);
-  if (existing.some((r) => r.recordType === 'medication' && !r.deleted)) {
+  const holdsMedication = existing.some((r) => r.recordType === 'medication' && !r.deleted);
+  if (holdsMedication) {
     for (const k of ['timezone', 'dismissed_tz_suggestion', 'dismissed_tz_suggestions']) refused.add(k);
   }
-  const incoming = renumberCollisions(existing, rawIncoming).map((r) => (r.recordType === 'settings'
-    ? Object.fromEntries(Object.entries(r).filter(([k]) => !refused.has(k))) : r));
+  // The file's zone records come in only together with its zone (Archie 86087):
+  // lineage.js reads every tztransition as a change of this vault's zone, so in
+  // a vault that keeps its own they plan doses that never were. A receiver's
+  // own zone (null, '' and a tombstoned row hold it too) keeps the file's out,
+  // see unionGeneralSettings.
+  const mine = existing.find((r) => r.recordType === 'settings' && r.recordId === 'settings');
+  const takesZone = !holdsMedication && !(mine && (mine.deleted || mine.timezone !== undefined));
+  const incoming = renumberCollisions(existing, rawIncoming)
+    .filter((r) => takesZone || !ZONE_RECORD_TYPES.has(r.recordType))
+    .map((r) => (r.recordType === 'settings'
+      ? Object.fromEntries(Object.entries(r).filter(([k]) => !refused.has(k))) : r));
   const taken = new Map();
   for (const r of existing) {
     taken.set(r.recordId, r);
