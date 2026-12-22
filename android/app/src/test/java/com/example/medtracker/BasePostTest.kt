@@ -177,25 +177,24 @@ class BasePostTest {
 
     @Test fun drippingServerHitsTheWholeCallDeadline() {
         // Each byte arrives inside readTimeout; only the whole-call deadline ends it.
+        // Chunked, not Content-Length: closing an unfinished fixed-length body makes the JVM's
+        // Keep-Alive-SocketCleaner read the rest while holding the stream's lock, so when the deadline's
+        // disconnect() and the reader's close() overlap, one of them waits out the drip (bd med-bb7m).
+        // A chunked body is just hung up on. Android's HttpURLConnection has no such cleaner.
         val drip = ServerSocket(0, 50, InetAddress.getLoopbackAddress())
-        var dripped: Socket? = null
         thread(isDaemon = true) {
             runCatching {
                 drip.accept().use { c ->
-                    dripped = c
                     generateSequence { line(c.getInputStream()) }.takeWhile { it.isNotEmpty() }.toList()
                     val out = c.getOutputStream()
-                    out.write("HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n".toByteArray())
-                    repeat(1000) { out.write('a'.code); out.flush(); Thread.sleep(200) }
+                    out.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".toByteArray())
+                    repeat(1000) { out.write("1\r\na\r\n".toByteArray()); out.flush(); Thread.sleep(200) }
                 }
             }
         }
         val start = System.nanoTime()
         fails("network") { BasePost.send("http://127.0.0.1:${drip.localPort}", "/api/attest/enroll", "", null, timeoutMs = 1000) }
         assertTrue((System.nanoTime() - start) / 1_000_000 < 30_000) // the drip alone would take 200 s
-        // The JVM's HttpURLConnection.disconnect() blocks the shared deadline Timer for as long as the
-        // body keeps dripping; hang up so the timer is free for the tests that follow.
-        runCatching { dripped?.close() }
         drip.close()
     }
 
