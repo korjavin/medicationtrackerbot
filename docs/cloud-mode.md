@@ -1160,10 +1160,10 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
     drives **all 110 ops** (68 of them writes, with payloads synthesized from each op's `required`)
     through the real router and fails naming any op that 404s. A companion test asserts the 48 ops
     carrying a `response_example` return that shape. Do not soften that 404 — it is load-bearing.
-  - `food.log.from_description` (AI parse) and `food.products.search` (food DB) reach outside the
-    vault. Both reuse C2c's **direct-from-browser** path (the same `foodAI`/`food` instances behind
-    `CloudFoodAI`/`CloudFoodSearch`), never the relay — routing them through it would hand the
-    server plaintext and break the property cloud mode exists to provide.
+  - `food.log.from_description` sends the description, with up to 150 names from the user's food
+    list, to the user's AI provider or the trial, over the path the UI uses. It has no parse-only mode: `dry_run: true` is a 400. `food.products.search`
+    covers saved products only and sends nothing to the food database; `remote` is ignored. Both
+    switches belong to the UI's direct domain calls (med-w6gx.52).
 - **The honest constraint: a device must be online with an unlocked vault.** A phone with the PWA backgrounded is not reliably reachable (iOS SW execution on push is too constrained to serve queries silently). Realistic availability = a desktop tab left open, or an old phone plugged in at home with the PWA foregrounded — at which point the user has voluntarily re-invented a tiny server, but it's *their* device, zero config, and the guarantee holds. When no device is online, the shim's tools return an actionable MCP error naming the E2E architecture and telling the user to open and unlock their app.
 - **PoC ceilings** (each `ponytail:`-marked in code): in-memory pairings, single pairing per
   account, no QR pairing, no packaged shim binary/release artifact.

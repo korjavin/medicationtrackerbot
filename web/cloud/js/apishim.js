@@ -137,6 +137,11 @@ function apiError(status, message) {
   return err;
 }
 
+// The refusal of a meal dry run; inbox-apply.js tells it from a failed save by
+// this text, the only part of a 4xx that survives the MCP responder. It tells
+// the assistant not to retry without the flag: that would save the meal.
+export const DRY_RUN_REFUSED = 'dry_run is not supported: this operation always saves the meal. Nothing was saved. If the user only asked for an estimate, answer it yourself and do not call this again.';
+
 // workoutReminderStem rebuilds the Telegram callback stem the reminder horizon
 // put on this session's recurring reminder, so an in-app transition can end that
 // chain (med-r3dm). It MUST match web/domain/reminders.js exactly:
@@ -1276,22 +1281,23 @@ export function createApiRouter(ctx, {
 
     // --- Food logs + products (Task 2: C2c shim wiring). The frontend still
     // reaches the AI parser and the food DB browser-direct (CloudFoodAI /
-    // CloudFoodSearch below); the two routes here exist for MCP, and they call
-    // the very same domain instances, so neither the meal description nor the
-    // search term ever crosses the relay (med-csu.3).
-    // dry_run: true is the parse-only mode (med-xso6.17) — {status:'parsed',
-    // items} with per-100g values and an `uncertain` flag, nothing saved.
+    // CloudFoodSearch below); the two routes here exist for the assistants
+    // (MCP, voice, Telegram), which can send fields the catalog does not
+    // declare, so neither route takes the UI's switches (med-w6gx.52).
+    // The meal description goes to the AI provider the user set up, or to the
+    // trial. There is no parse-only mode here: dry_run is refused, not ignored,
+    // or an assistant's estimate would become a saved meal.
     if (path === '/api/food/log/from-description' && method === 'POST') {
+      if (body && String(body.dry_run) === 'true') throw apiError(400, DRY_RUN_REFUSED);
       const eatenAt = Date.parse((body && body.eaten_at) || '');
       return foodAI.parseMealFromDescription(body && body.description, {
         eatenAt: Number.isNaN(eatenAt) ? undefined : eatenAt,
-        dryRun: !!(body && body.dry_run === true),
       });
     }
-    // Bot mode streams NDJSON here and ignores the catalog's `limit`; the shim
-    // resolves the whole array at once, matching the apiCall contract.
+    // Saved products only: the term is never sent to the food database. The
+    // catalog's `limit` is ignored.
     if (path === '/api/food/products/search' && method === 'GET') {
-      return food.search(params.get('q'), { remote: params.get('remote') === 'true' });
+      return food.search(params.get('q'));
     }
     if (path === '/api/food/log/move' && method === 'POST') {
       return food.moveLogs((body && body.ids) || [], body && body.eaten_at);
