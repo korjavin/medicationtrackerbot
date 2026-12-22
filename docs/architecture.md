@@ -214,7 +214,9 @@ The server is a **blind alarm clock**. It cannot compute "when is the next
 dose" — the client does:
 
 1. The client computes every reminder for the next horizon and uploads
-   `(fire_at, app_ciphertext)` rows, replace-all per sync.
+   `(fire_at, app_ciphertext)` rows, replace-all per sync. A row already due
+   but not sent yet survives the replace (bd med-4tkg): the relay sends it at
+   its next tick, unless the upload names the same instant again.
 2. At `fire_at` the relay wraps that ciphertext in RFC 8291 Web Push
    encryption per subscription and sends. Two independent layers: the push
    service cannot read RFC 8291 payloads, and the server cannot read the app

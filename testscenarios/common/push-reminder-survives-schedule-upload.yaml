@@ -1,0 +1,21 @@
+id: push-reminder-survives-schedule-upload
+title: A reminder due in the last seconds is still delivered when the app uploads its schedule
+platforms: [web, android, ios]
+preconditions:
+  - Account mode; reminder delivery is Push only (the default)
+  - A browser with notifications allowed on the account
+  - A medication slot due in a minute, not yet taken
+steps:
+  - At the slot time, before the browser's push arrives, open the app on any device and save something (a weight, a note)
+  - Wait a minute
+  - Repeat with another slot, and take the dose in the app in those seconds
+invariants:
+  - The browser shows the slot's reminder once, although the app uploaded its schedule after the slot time
+  - The same holds for low stock, digest, blood pressure, weight, tracker and workout reminders
+  - A reminder answered in those seconds may still arrive once, and never repeats
+  - Tapping that late reminder, or just opening the app, adds no second intake entry and takes no more stock; a skipped dose stays skipped
+covered_by:
+  web: manual  # partial: internal/cloudserver/keep_due_rows_test.go#TestKeepDueRow_PushOnlySurvivesPut drives the upload and the relay tick with a fake push service; internal/cloudstore/repo_test.go#TestReplaceScheduleKeepsDueStemlessRows pins the replace; web/static/js/tests/cloud.shim-contract.meds-history.test.js the late tap. A real push needs a device check
+  android: manual  # partial: same tests as web; the shell only uploads the schedule here, its own notifications are scheduled on the phone
+  ios: manual  # partial: same tests as web; the shell only uploads the schedule here, its own notifications are scheduled on the phone
+source: [med-4tkg]

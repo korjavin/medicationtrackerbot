@@ -250,7 +250,7 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
 //
 // opts.deviceOnly (bd med-inf4.11, a pull's arrivals): this device's own
 // schedule only, no relay PUT — the writing device PUTs its horizon, and every
-// accepted PUT drops the relay's unsent due rows. Unlike relay: false it keeps
+// accepted PUT replaces the account's whole one. Unlike relay: false it keeps
 // the delivery pref. A run that replayed a notification press is this
 // device's write, so it PUTs as usual.
 export async function recomputeAndPush(ctx, opts = {}) {
@@ -571,8 +571,8 @@ export function recomputeOnArrival(ctx, info, opts = {}) {
 // app shells recompute on every return). The relay's rows may have lost their
 // Telegram text to an unlink (med-w6gx.58), and the relay's neutral message
 // sends the person here; it also repairs a failed upload. Only with Telegram as
-// a channel: a PUT drops a due web push row the relay has not sent yet, so a
-// push-only account must get no extra one. Skipped when this page uploaded in
+// a channel: a push-only row has no Telegram text to lose, so there is nothing
+// to repair. Skipped when this page uploaded in
 // the last RETURN_UPLOAD_MS and nothing was written since; returns during one
 // upload share it.
 const RETURN_UPLOAD_MS = 10 * 60_000;

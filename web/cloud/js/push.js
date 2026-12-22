@@ -449,7 +449,9 @@ async function pushScheduleInner(ctx, reminders, pref = {}, fence = null, dueSlo
     if (needsText) {
       entry.tg_text = verbosity === 'generic' ? (r.genericText || r.text) : r.text;
       // Medication entries carry an "s:<slotUnix>" stem; the relay turns it into
-      // Confirm/Snooze buttons. BP/weight reminders have no stem and no buttons.
+      // Confirm/Snooze buttons. BP/weight ("bp:"/"wt:"), tracker ("tr:") and
+      // recurring workout ("w:") reminders carry their own stem and buttons; low
+      // stock, digest and ad-hoc workouts have none. Under 'webpush' no row has one.
       // Safe at either verbosity: the slot instant is already fire_at_unix.
       if (r.callback) entry.tg_callback = r.callback;
       // The med identity the message names, carried ON THE ROW so a Confirm tap

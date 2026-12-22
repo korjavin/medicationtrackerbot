@@ -172,7 +172,7 @@ type ScheduledPushInput struct {
 // transaction (delete-then-insert), matching the client scheduler's
 // replace-all semantics. Already-sent entries are left untouched so the
 // relay's send history survives a client re-schedule, and so are unsent rows
-// already due that carry a stem (med-dmd9, see ReplaceScheduleFenced). It also stamps the
+// already due (med-dmd9, med-4tkg, see ReplaceScheduleChains). It also stamps the
 // med-ei2 upload signal — sync_state.last_schedule_unix with now plus
 // sync_state.last_schedule_empty with whether this batch was empty (1) or
 // carried entries (0) — so the dry-queue predicate can tell 'reminders
@@ -328,30 +328,33 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 		// re-fires (origin = 'relay_refire') must survive a client re-upload so a
 		// pending snooze isn't erased by the next sync.
 		//
-		// A client row already due that carries a stem is kept (med-dmd9): the
-		// client leaves a due dose out of its horizon, so a PUT landing between
-		// the slot time and the relay's next tick would otherwise drop that
-		// slot's Telegram reminder and its re-fire chain. The next tick sends it;
-		// an in-app take cancels it through CancelRefire. Stemless rows have no
-		// cancel path and are wiped as before.
+		// A client row already due is kept, with a stem (med-dmd9) or without
+		// (med-4tkg: every "Push only" row): the client leaves a due reminder out
+		// of its horizon, so a PUT landing between its time and the relay's next
+		// tick would otherwise lose it, and a dose's Telegram re-fire chain with
+		// it. The next tick sends it. An in-app take cancels a row with a stem
+		// through CancelRefire; one without a stem has no cancel path, so a
+		// reminder answered in those seconds still goes out once (accepted cost).
 		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM scheduled_pushes WHERE account_id = ? AND sent_at_unix IS NULL AND origin = ? AND (fire_at_unix > ? OR tg_callback = '')`,
+			`DELETE FROM scheduled_pushes WHERE account_id = ? AND sent_at_unix IS NULL AND origin = ? AND fire_at_unix > ?`,
 			accountID, PushOriginClient, storedb.TimeToUnix(now)); err != nil {
 			return err
 		}
-		// A batch that plans a kept row's exact (stem, fire_at) again (a client
-		// clock behind the server's) replaces it, so the slot sends once. Match
-		// the pair, never the stem alone: a slot holds several rows by design (a
-		// snoozed dose fires at its own snooze end under the slot's stem). All
-		// deletes run before any insert, so the batch never deletes its own rows.
-		// Only an entry already due can match a kept row; later ones are skipped.
+		// A batch that plans a kept row's instant again (a client clock behind the
+		// server's) is the whole truth for that instant: everything kept there
+		// goes, so each reminder sends once, also when the delivery switched in
+		// between and only one of the two rows has a stem. Match the instant,
+		// never the stem: a slot holds several rows by design (a snoozed dose
+		// fires at its own snooze end under the slot's stem). All deletes run
+		// before any insert, so the batch never deletes its own rows. Only an
+		// entry already due can match a kept row; later ones are skipped.
 		for _, e := range entries {
-			if e.TGCallback == "" || e.FireAt.After(now) {
+			if e.FireAt.After(now) {
 				continue
 			}
 			if _, err := tx.ExecContext(ctx,
-				`DELETE FROM scheduled_pushes WHERE account_id = ? AND sent_at_unix IS NULL AND origin = ? AND tg_callback = ? AND fire_at_unix = ?`,
-				accountID, PushOriginClient, e.TGCallback, storedb.TimeToUnix(e.FireAt)); err != nil {
+				`DELETE FROM scheduled_pushes WHERE account_id = ? AND sent_at_unix IS NULL AND origin = ? AND fire_at_unix = ?`,
+				accountID, PushOriginClient, storedb.TimeToUnix(e.FireAt)); err != nil {
 				return err
 			}
 		}

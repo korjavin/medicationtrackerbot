@@ -693,7 +693,7 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
-		// Stemless: a due row with a stem now survives the replace (med-dmd9).
+		// Already due, so only a batch that names its instant replaces it (med-4tkg).
 		{FireAt: past, Delivery: DeliveryTelegram, TGText: "client reminder"},
 	}, now); err != nil {
 		t.Fatalf("ReplaceSchedule (first): %v", err)
@@ -735,9 +735,9 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 
 // TestReplaceScheduleKeepsDueStemRows pins med-dmd9: a fenced replace keeps an
 // unsent client row that is already due and carries a stem (the client leaves a
-// due dose out of its horizon), unless the batch plans the same (stem, fire_at)
-// again. Stemless due rows and future rows are wiped as before; a stale fence
-// changes nothing.
+// due dose out of its horizon), unless the batch plans the same instant again.
+// A due row without a stem is kept too (med-4tkg), future rows are wiped as
+// before; a stale fence changes nothing.
 func TestReplaceScheduleKeepsDueStemRows(t *testing.T) {
 	r := setupRepo(t)
 	ctx := context.Background()
@@ -774,32 +774,100 @@ func TestReplaceScheduleKeepsDueStemRows(t *testing.T) {
 	}
 	fence := func(seq int64) *ScheduleFence { return &ScheduleFence{BasedOnSeq: seq, Generation: 2} }
 
-	// The PUT without the due slot: both due stem rows stay; the stemless due
-	// row and the future row are wiped.
+	// The PUT without the due slot: all three due rows stay; the future row is
+	// wiped.
 	next := []ScheduledPushInput{{FireAt: now.Add(2 * time.Hour), Delivery: DeliveryTelegram, TGText: "next", TGCallback: "s:400"}}
 	if err := r.ReplaceScheduleFenced(ctx, acc.ID, next, fence(2), true, now); err != nil {
 		t.Fatalf("fenced replace: %v", err)
 	}
-	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Time to take: C|next" {
-		t.Fatalf("after replace = %q, want both due s:100 rows kept and the new row", got)
+	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Low stock|Time to take: C|next" {
+		t.Fatalf("after replace = %q, want the three due rows kept and the new row", got)
 	}
 
 	// A stale fence changes nothing: no delete, no insert.
 	if err := r.ReplaceScheduleFenced(ctx, acc.ID, nil, fence(1), true, now); !errors.Is(err, ErrScheduleStale) {
 		t.Fatalf("stale replace = %v, want ErrScheduleStale", err)
 	}
-	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Time to take: C|next" {
+	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Low stock|Time to take: C|next" {
 		t.Fatalf("after stale replace = %q, want unchanged", got)
 	}
 
-	// A batch that plans the same (stem, fire_at) again replaces that row only:
-	// one row per pair, the snooze-end row at its own time stays.
+	// A batch that plans the slot's instant again replaces the rows kept there,
+	// the low-stock one it no longer names too; the snooze-end row at its own
+	// time stays.
 	replan := []ScheduledPushInput{{FireAt: slot, Delivery: DeliveryTelegram, TGText: "replanned", TGCallback: "s:100", TGMedIDs: "1,2"}}
 	if err := r.ReplaceScheduleFenced(ctx, acc.ID, replan, fence(2), true, now); err != nil {
 		t.Fatalf("replan replace: %v", err)
 	}
 	if got := strings.Join(texts(), "|"); got != "replanned|Time to take: C" {
 		t.Fatalf("after replan = %q, want the snooze-end row and the replanned row", got)
+	}
+}
+
+// TestReplaceScheduleKeepsDueStemlessRows pins med-4tkg: an unsent client row
+// already due survives a replace without a stem too, and a batch that names its
+// instant replaces everything kept there.
+func TestReplaceScheduleKeepsDueStemlessRows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	at := now.Add(-5 * time.Second)
+	next := ScheduledPushInput{FireAt: now.Add(2 * time.Hour), CT: []byte("next")}
+	push := func(at time.Time, ct string) ScheduledPushInput {
+		return ScheduledPushInput{FireAt: at, CT: []byte(ct)}
+	}
+	stem := func(ct string) ScheduledPushInput {
+		return ScheduledPushInput{FireAt: at, CT: []byte(ct), Delivery: DeliveryBoth, TGText: "t", TGCallback: "bp:100"}
+	}
+	for _, c := range []struct {
+		name       string
+		seed, put  []ScheduledPushInput
+		want, dues string // all unsent rows; those due now
+	}{
+		{"webpush", []ScheduledPushInput{push(at, "a")}, []ScheduledPushInput{next}, "a|next", "a"},
+		{"telegram", []ScheduledPushInput{{FireAt: at, CT: []byte("a"), Delivery: DeliveryTelegram, TGText: "t"}}, []ScheduledPushInput{next}, "a|next", "a"},
+		{"both", []ScheduledPushInput{{FireAt: at, CT: []byte("a"), Delivery: DeliveryBoth, TGText: "t"}}, []ScheduledPushInput{next}, "a|next", "a"},
+		{"due this very second", []ScheduledPushInput{push(now, "a")}, nil, "a", "a"},
+		{"unlisted future row goes", []ScheduledPushInput{push(now.Add(time.Second), "a")}, []ScheduledPushInput{next}, "next", ""},
+		{"empty PUT", []ScheduledPushInput{push(at, "a"), push(now.Add(time.Hour), "b")}, nil, "a", "a"},
+		{"two at one instant, neither named", []ScheduledPushInput{push(at, "a"), push(at, "b")}, []ScheduledPushInput{next}, "a|b|next", "a|b"},
+		{"two at one instant, one named", []ScheduledPushInput{push(at, "a"), push(at, "b")}, []ScheduledPushInput{push(at, "a2")}, "a2", "a2"},
+		{"two named again", []ScheduledPushInput{push(at, "a"), push(at, "b")}, []ScheduledPushInput{push(at, "a2"), push(at, "b2")}, "a2|b2", "a2|b2"},
+		{"another due instant stays", []ScheduledPushInput{push(at, "a"), push(at.Add(time.Second), "b")}, []ScheduledPushInput{push(at, "a2")}, "a2|b", "a2|b"},
+		// The delivery switched between the two uploads.
+		{"push only, then both", []ScheduledPushInput{push(at, "a")}, []ScheduledPushInput{stem("a2")}, "a2", "a2"},
+		{"both, then push only", []ScheduledPushInput{stem("a")}, []ScheduledPushInput{push(at, "a2")}, "a2", "a2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := setupRepo(t)
+			ctx := t.Context()
+			acc, err := r.CreateAccount(ctx, "acc-stemless", "keen-heron-sls019", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+			if err != nil {
+				t.Fatalf("CreateAccount: %v", err)
+			}
+			linkTestBot(t, r, acc.ID)
+			if err := r.ReplaceSchedule(ctx, acc.ID, c.seed, at.Add(-time.Minute)); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			if err := r.ReplaceSchedule(ctx, acc.ID, c.put, now); err != nil {
+				t.Fatalf("replace: %v", err)
+			}
+			rows := func(until time.Time) string {
+				due, err := r.DueScheduledPushes(ctx, until)
+				if err != nil {
+					t.Fatalf("DueScheduledPushes: %v", err)
+				}
+				var out []string
+				for _, p := range due {
+					out = append(out, string(p.CT))
+				}
+				return strings.Join(out, "|")
+			}
+			if got := rows(now.Add(3 * time.Hour)); got != c.want {
+				t.Errorf("unsent rows = %q, want %q", got, c.want)
+			}
+			if got := rows(now); got != c.dues {
+				t.Errorf("due rows = %q, want %q", got, c.dues)
+			}
+		})
 	}
 }
 

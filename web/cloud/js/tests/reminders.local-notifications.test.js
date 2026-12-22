@@ -71,8 +71,8 @@ describe('recomputeAndPush hands the horizon to LocalNotifications in the iOS ap
     vi.restoreAllMocks();
   });
 
-  // A PUT drops a due web push row the relay has not sent yet: push-only web
-  // pages get no extra one.
+  // The return upload refills Telegram text an unlink erased: a push-only
+  // account has none, so its web page uploads nothing extra.
   it('recomputeOnReturn uploads for telegram and both, never for webpush', async () => {
     for (const [delivery, puts] of [['webpush', 0], ['telegram', 1], ['both', 1]]) {
       pushSchedule.mockClear();
@@ -1135,9 +1135,9 @@ describe('a pull that brought records reschedules the device (med-inf4.11)', () 
     expect(pushSchedule.mock.calls.length).toBe(puts);
   });
 
-  // The writing device PUTs its horizon; every accepted PUT drops the relay's
-  // unsent due rows (internal/cloudstore/push.go ReplaceScheduleFenced), so an
-  // arrival must never PUT — and so never reaches rebuildAfterPull's drain.
+  // The writing device PUTs its horizon; every accepted PUT replaces the
+  // account's whole one (internal/cloudstore/push.go ReplaceScheduleFenced), so
+  // an arrival must never PUT — and so never reaches rebuildAfterPull's drain.
   it('an arrival sends no PUT /api/push/schedule', async () => {
     const records = createInMemoryRecordsPort(repeatVault());
     const shell = shellFake(true);
