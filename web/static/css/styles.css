@@ -7456,15 +7456,15 @@ body:has(.wg-callbar--dock) .wg-toasts {
 
 /* The inputs are kit .wg-input; this only shares the row between the two and
    drops the reps spinner. */
-.wg-scan-row > .wg-input {
+.wg-scan-row > input {
     flex: 1 1 0;
     min-width: 0;
     -moz-appearance: textfield;
     appearance: textfield;
 }
 
-.wg-scan-row > .wg-input::-webkit-inner-spin-button,
-.wg-scan-row > .wg-input::-webkit-outer-spin-button {
+.wg-scan-row > input::-webkit-inner-spin-button,
+.wg-scan-row > input::-webkit-outer-spin-button {
     -webkit-appearance: none;
     margin: 0;
 }
