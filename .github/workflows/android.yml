@@ -132,6 +132,27 @@ jobs:
           TRIAL_AI_PHOTO_PROVIDER_NAME: ${{ secrets.TRIAL_AI_PHOTO_PROVIDER_NAME }}
         run: ios/bundle-web.sh "${{ github.run_number }}"
 
+      # Robolectric downloads its android-all jars itself at test time, outside Gradle's
+      # caches, so one Maven error failed every unit test (bd med-h6bq). Never on a
+      # dispatch: that run signs the release APK on this runner, so it restores nothing
+      # a test run could have written. Saved only when the job succeeds.
+      # The key is the lines that pick the jars: the Robolectric version and every SDK
+      # level. No restore-keys: a new set starts clean, without the old jars.
+      - name: Robolectric cache key
+        id: robolectric
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          set -o pipefail
+          key=$(grep -rhiE 'org\.robolectric:robolectric:|sdk *=' android/app/build.gradle.kts android/app/src/test | tr -d ' \t' | LC_ALL=C sort -u | sha256sum | cut -c1-16)
+          echo "key=robolectric-$key" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Robolectric android-all jars
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: ${{ steps.robolectric.outputs.key }}
+
       # lintDebug: only NewApi/InlinedApi (app/build.gradle.kts), the minSdk 31 guard (bd med-5xx2).
       - name: Build debug APK, run unit tests and API-level lint
         working-directory: android

@@ -75,7 +75,7 @@ const nativeOnly = (s) => (s.nativeOnly !== undefined ? s.nativeOnly : s.name.st
 const eligible = scenes.filter((s) => !nativeOnly(s) && !s.requiresNativeHealth && !s.flowOnly
   && !(mode === 'cloud' ? s.localOnly : s.cloudOnly));
 const requested = process.env.WG_QA_SCENES;
-let selected = scenes.filter((s) => !s.flowOnly); // an iOS flow test's step, not a shot
+let selected = scenes.filter((s) => !s.flowOnly && !s.demo); // an iOS flow test's step, not a shot; store screens run by name only
 if (requested !== undefined) {
   const names = requested.split(',').map((name) => name.trim());
   if (names.some((name) => !name)) throw new Error('WG_QA_SCENES contains an empty scene name');
