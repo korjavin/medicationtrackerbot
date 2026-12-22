@@ -12,6 +12,7 @@ invariants:
   - A dose logged today, minutes before the Merge included, is not due or upcoming again, on either side of midnight
   - The same holds for a dose marked with "Mark all taken"
   - Every past day with a logged dose shows that dose only, for the phone's medicine and for the account's
+  - Editing the medicine's times later that day does not open the logged dose again
   - Tonight's dose that nobody took is still due or upcoming, also after a hand log whose time was corrected
   - Every logged dose is there once, at the instant it was logged, and is still taken
   - From tomorrow each medicine has one dose per planned time, at the account's local time
@@ -23,10 +24,9 @@ invariants:
 #   - a backup saved without med-9j4d: a dose taken early on the merge day can show as upcoming or
 #     due again, a "Mark all taken" dose can show as due, a corrected hand log can hide a missed
 #     dose whose time had passed at the Merge, and a second Merge adds its hand logs again
-#   - a schedule edited on the merge day (med-sogi)
 #   - several doses a day: a logged dose on another planned time's instant hides one missed dose
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds.test.js  # "Merge across time zones shows no dose that was never planned"
   android: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
   ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
-source: [med-1kro, med-w6gx.37, med-9j4d]
+source: [med-1kro, med-w6gx.37, med-9j4d, med-sogi]
