@@ -3542,6 +3542,9 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
         await vi.waitFor(() => expect(link.classList.contains('hidden')).toBe(false));
         link.click();
         const modal = env.document.getElementById('feedback-modal');
+        // One note, and no "Your records stay on this phone" (the ordinary sheet's, above).
+        expect(modal.querySelector('.wg-hint').textContent).toBe('Sent as you see it, plus the app version. It goes encrypted to the developer through our server; the server can\'t read it.');
+        expect(modal.textContent).not.toContain('stay on this phone');
         modal.querySelector('[data-feedback-add-answer]').click();
         const shown = modal.querySelector('textarea').value;
         expect(shown).toBe('About an AI answer: meal review\n\nThe answer:\nWhite rice, 160 g, 196 kcal');

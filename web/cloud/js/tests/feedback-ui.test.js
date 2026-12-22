@@ -488,7 +488,11 @@ describe('feedback-ui', () => {
             await report();
             expect(q('#feedback-modal .wg-sheethead__title').textContent).toBe('Report an AI answer');
             expect(q('#feedback-modal .wg-label').textContent).toBe('What is wrong with it?');
-            expect(q('#feedback-modal .wg-hint').textContent).toBe('Sent as you see it, plus the app version.');
+            // One note; its second half is hidden with an account (.wg-local-only).
+            expect(q('#feedback-modal .wg-hint').firstChild.textContent).toBe('Sent as you see it, plus the app version.');
+            const local = document.querySelectorAll('#feedback-modal .wg-local-only');
+            expect(Array.from(local, (el) => el.textContent)).toEqual([' It goes encrypted to the developer through our server; the server can\'t read it.']);
+            expect(local[0].parentElement).toBe(q('#feedback-modal .wg-hint'));
             expect(Array.from(document.querySelectorAll('.wg-feedback-modal__capture button')).map((b) => b.textContent))
                 .toEqual(['Add the answer', 'Attach image']);
             expect(box().value).toBe(FIRST_LINE);

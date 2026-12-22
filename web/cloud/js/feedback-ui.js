@@ -231,18 +231,23 @@ function openFeedbackModal(report = null) {
     chip.setAttribute('data-feedback-chip', '');
     body.appendChild(chip);
 
+    // Local mode (bd med-ta2n.20): where it goes. .wg-local-only hides it in
+    // cloud. A report has one note, without "Your records stay on this phone":
+    // an added answer is in the message.
+    const localNote = doc.createElement(report ? 'span' : 'p');
     if (report) {
         const asSeen = doc.createElement('p');
         asSeen.className = 'wg-hint';
         asSeen.textContent = 'Sent as you see it, plus the app version.';
+        localNote.className = 'wg-local-only';
+        localNote.textContent = ' It goes encrypted to the developer through our server; the server can\'t read it.';
+        asSeen.appendChild(localNote);
         body.appendChild(asSeen);
+    } else {
+        localNote.className = 'wg-feedback-modal__chip wg-local-only';
+        localNote.textContent = 'Sent encrypted to the developer through our server; the server can\'t read it. Your records stay on this phone.';
+        body.appendChild(localNote);
     }
-
-    // Local mode (bd med-ta2n.20): where it goes. .wg-local-only hides it in cloud.
-    const localNote = doc.createElement('p');
-    localNote.className = 'wg-feedback-modal__chip wg-local-only';
-    localNote.textContent = 'Sent encrypted to the developer through our server; the server can\'t read it. Your records stay on this phone.';
-    body.appendChild(localNote);
 
     // Why a send could not go out (local mode: no server key for this install,
     // feedback off on the server, offline before the recipient was known, the

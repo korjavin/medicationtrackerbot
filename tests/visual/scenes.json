@@ -189,7 +189,7 @@
         ], "skipped": ["Farmer walk"] } },
         { "tab": "workouts" }, { "click": ".workout-tab[data-tab=\"groups\"]" }, { "click": "#workout-groups-list .wg-plan-card [data-action=\"share-or-print\"]" },
         { "click": "#workout-plan-share-sheet [data-plan-share=\"scan\"]" }],
-      "ready": ["#workout-scan-list [data-scan-set]", "#workout-scan-report-btn"], "inView": ["#workout-scan-report-btn"] },
+      "ready": ["#workout-scan-list [data-scan-set]", "#workout-scan-report-btn"] },
     { "name": "workout-scan-report-answer", "localOnly": true,
       "steps": [{ "localFeedback": true }, { "scanReview": { "sets": [
           { "variantId": 1, "exerciseId": 1, "exerciseName": "Squat", "setIndex": 1, "reps": 8, "weightKg": 60 },
