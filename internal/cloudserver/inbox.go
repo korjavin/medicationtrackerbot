@@ -27,8 +27,8 @@ const (
 	maxInboxClaimBody  = 1 << 10
 	maxInboxHolderLen  = 64
 	// How long a page keeps a free-text message without renewing (bd
-	// med-w6gx.62). It renews before every AI step, so this covers one step
-	// (FETCH_TIMEOUT_MS = 90 s, web/cloud/js/aiclient.js), that step's tool calls,
+	// med-w6gx.62). It renews before every AI step and every tool call, so this
+	// covers one AI request (FETCH_TIMEOUT_MS = 90 s, web/cloud/js/aiclient.js)
 	// and one mailbox request (INBOX_FETCH_TIMEOUT_MS = 15 s, web/cloud/js/
 	// inbox.js). The page counts on it too: INBOX_CLAIM_TTL_MS there is the same
 	// number, and pages already open keep the old one.
