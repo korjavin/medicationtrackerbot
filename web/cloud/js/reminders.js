@@ -603,6 +603,7 @@ function writtenToken() {
 // without a write here, so the limit is off until the upload after a new link.
 export function limitReturnUploads(linked) {
   returnLimit = linked;
+  if (linked) return; // lastUpload is the accepted upload after the link
   lastUpload = null;
   returnUpload = null; // one in flight may have been stored before the change
 }

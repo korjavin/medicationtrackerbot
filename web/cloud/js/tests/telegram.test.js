@@ -446,7 +446,7 @@ describe('telegram.js onboarding module', () => {
       'DELETE /api/telegram': { ok: true, json: async () => ({}) },
       'PUT /api/push/schedule': () => { seen.puts += 1; return { ok: true, status: 204 }; },
     });
-    return { seen, back: () => recomputeOnReturn(ctx, { records, timeZone: 'UTC' }) };
+    return { seen, records, back:() => recomputeOnReturn(ctx, { records, timeZone: 'UTC' }) };
   }
 
   it('opening Settings without a bot keeps the 10-minute limit', async () => {
@@ -467,7 +467,7 @@ describe('telegram.js onboarding module', () => {
     limitReturnUploads(true);
     recomputeAndPush.mockClear();
     let state = 'linked';
-    const { seen, back } = returnUploads('acct-elsewhere', () => state);
+    const { seen, back, records } = returnUploads('acct-elsewhere', () => state);
     const visit = async () => { delete app.dataset.tgState; await mountTelegram(app, {}); };
     await visit();
     await back();
@@ -481,9 +481,14 @@ describe('telegram.js onboarding module', () => {
     await visit();
     await vi.waitFor(async () => { await back(); expect(seen.puts).toBe(2); });
     expect(recomputeAndPush).not.toHaveBeenCalled();
+    const real = await vi.importActual('../reminders.js');
+    recomputeAndPush.mockImplementationOnce((ctx) => real.recomputeAndPush(ctx, { records, timeZone: 'UTC' }));
     state = 'linked';
     await visit();
-    await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(seen.puts).toBe(3));
+    await new Promise((r) => setTimeout(r, 20));
+    await back(); // the upload after the link counts: the limit is back
+    expect(seen.puts).toBe(3);
   });
 
   it('upload, unlink, relink: a return within 10 minutes uploads again', async () => {
