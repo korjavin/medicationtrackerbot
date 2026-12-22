@@ -25,9 +25,10 @@ func getPage(h http.Handler, host, path string) *httptest.ResponseRecorder {
 func TestRouter_SupportPages(t *testing.T) {
 	const email = "help@example.invalid"
 	const link = `<a href="mailto:` + email + `">` + email + `</a>`
-	pages := []struct{ path, title string }{
-		{"/support", "MyHealthBot — Support"},
-		{"/delete-account", "MyHealthBot — Delete your account or data"},
+	pages := []struct{ path, title, contact string }{
+		{"/support", "MyHealthBot — Support", "By email: " + link},
+		{"/delete-account", "MyHealthBot — Delete your account or data",
+			"Can't sign in? Write to " + link + " and include your account's web address. Deletion can't be undone, so we first check that the account is yours."},
 	}
 	for _, contact := range []string{email, ""} {
 		t.Setenv("SUPPORT_CONTACT", contact)
@@ -64,11 +65,18 @@ func TestRouter_SupportPages(t *testing.T) {
 					t.Errorf("%s: must not contain %q", p.path, bad)
 				}
 			}
-			if contact != "" && !strings.Contains(body, link) {
-				t.Errorf("%s: missing the mailto link", p.path)
+			if got := strings.Contains(body, p.contact); got != (contact != "") {
+				t.Errorf("%s: contact %q: contact text shown = %v", p.path, contact, got)
 			}
-			if contact == "" && (strings.Contains(body, "mailto:") || strings.Contains(body, "By email") || !strings.Contains(strings.ToLower(body), "feedback")) {
-				t.Errorf("%s: unset contact must leave only the in-app feedback", p.path)
+			if contact == "" {
+				for _, bad := range []string{"mailto:", "By email", "Can't sign in?", "the account is yours", "the in-app feedback form"} {
+					if strings.Contains(body, bad) {
+						t.Errorf("%s: unset contact must leave no %q", p.path, bad)
+					}
+				}
+			}
+			if p.path == "/support" && !strings.Contains(body, "<strong>Settings → Send feedback</strong>") {
+				t.Error("/support must always name the in-app feedback")
 			}
 			for _, host := range []string{"acme.app.example.com", "nobody.app.example.com"} {
 				rec := getPage(h, host, p.path)
