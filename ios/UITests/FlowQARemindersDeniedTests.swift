@@ -60,36 +60,6 @@ final class FlowQARemindersDeniedTests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 15), "return lost denied guidance")
     }
 
-    /// iOS Settings → Apps → Med Tracker as a user sees it (bd med-w6gx.40):
-    /// our switches, no test-only one (App Store guideline 2.2). Here because
-    /// this part already drives iOS Settings; the app itself is not needed.
-    func testNoTestSwitchInIOSSettings() {
-        continueAfterFailure = false
-        let preferences = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
-        preferences.terminate() // the test above can leave it on another page
-        preferences.launch()
-        // Clear of the floating search bar: a row under it counts as hittable, but the bar takes the tap.
-        func reachable(_ e: XCUIElement) -> Bool { e.exists && e.isHittable && e.frame.midY < preferences.frame.height * 0.85 }
-        func scroll(to e: XCUIElement) {
-            _ = e.waitForExistence(timeout: 10)
-            for _ in 0..<8 where !reachable(e) { preferences.swipeUp(); Thread.sleep(forTimeInterval: 1) }
-        }
-        for name in ["Apps", "Med Tracker"] {
-            let row = preferences.buttons[name].firstMatch
-            scroll(to: row)
-            XCTAssertTrue(reachable(row), "no \(name) row in iOS Settings")
-            row.tap()
-        }
-        let test = preferences.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'diagnostic' OR label CONTAINS[c] 'test build'")).firstMatch
-        for name in ["Switch account", "Local mode", "Lock"] {
-            let toggle = preferences.switches[name].firstMatch
-            scroll(to: toggle)
-            XCTAssertTrue(reachable(toggle), "no \(name) switch on the app's Settings page")
-            XCTAssertFalse(test.exists, "a test-only entry on the app's Settings page")
-            shot("app-page-\(name.lowercased().replacingOccurrences(of: " ", with: "-"))")
-        }
-    }
-
     private func readState(_ app: XCUIApplication) throws -> [String: Any] {
         let node = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'QA reminder {'")).firstMatch
         let end = Date().addingTimeInterval(15)

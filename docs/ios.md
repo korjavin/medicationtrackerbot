@@ -125,7 +125,8 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   Stash), **update** (UpdateBanner), **degraded** (DegradedBoot), **eu**
   (EURegister), **move** (MoveAccount), **held** (HeldRefresh; also waits for healthd), **reminders**
   (grant and cold notification tap), **reminders-denied** (refusal and iOS
-  Settings handoff), **pull-delete** (account pull and deletion), **rest**
+  Settings handoff), **ios-settings** (the app's page in iOS Settings, the one
+  part built in Release), **pull-delete** (account pull and deletion), **rest**
   (every other class in the bundle; today Lock and
   Navigation). The class lists live once, in the workflow env `QA_PARTS`;
   rest is the bundle minus every listed class, so **a new class runs in rest
