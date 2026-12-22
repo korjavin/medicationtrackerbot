@@ -20,8 +20,11 @@ on:
       - '!android/**'
       - '!.github/workflows/android.yml'
       - '!.github/workflows/android-qa.yml' # QA harness (bd med-nt9p.23)
-      # Runtime content: embedded and served at /privacy (bd med-9u3s).
+      # Runtime content: embedded and served at /privacy (bd med-9u3s),
+      # /support and /delete-account (bd med-w6gx.38).
       - 'docs/privacy-policy.md'
+      - 'docs/support.md'
+      - 'docs/delete-account.md'
   pull_request:
     branches:
       - master

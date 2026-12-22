@@ -478,7 +478,9 @@ in `PrivacyInfo.xcprivacy`.
   a clickable link there would change the web app, so it is not added).
   The base domain serves it at `/privacy` (med-9u3s) alongside the landing
   page and the AASA.
-- **Support URL:** <https://github.com/korjavin/medicationtrackerbot/issues>.
+- **Support URL:** `https://<base>/support` ([support.md](support.md)). Set
+  `SUPPORT_CONTACT` on the server first ([environment.md](environment.md)), or
+  the page answers 404.
 - **Medical disclaimer** — end of the description (the native first-run
   footer that also carried it is gone, bd med-ta2n.17):
 
