@@ -227,23 +227,35 @@ function restockIdFromFile(id) {
   return typeof id === 'string' && /^restock-\d+(-\d+)?$/.test(id) ? id : null;
 }
 
+// Its id is the one it was entered with: the app made it from the same clock
+// reading as restocked_at. An import made its ids from the import's clock.
+function hasOwnRestockId(r) {
+  const n = Number(/^(?:restock-)?(\d+)$/.exec(String(r.recordId))?.[1]);
+  return Math.floor(n / 1000) === Date.parse(r.restocked_at);
+}
+
 // The file's restocks the receiver holds under another id (bd med-zpkl): an
 // older app's file names no id, and an older app's Merge gave the row a new one.
 // The whole body must be equal, restocked_at (the millisecond it was entered)
-// included, and one receiver row stands for one of the file's.
+// included, and one receiver row stands for one of the file's. Two rows that
+// both have the id they were entered with are two entries, however equal.
 function heldRestocks(existing, incoming, taken) {
   const body = (r) => JSON.stringify(Object.entries(stripMeta(r, ['record_id'])).sort(([a], [b]) => (a < b ? -1 : 1)));
   const restocks = incoming.filter((r) => r.recordType === 'restock');
   const matched = new Set(restocks.map((r) => taken.get(r.recordId)));
-  const free = new Map();
-  for (const r of existing) {
-    if (r.recordType === 'restock' && !r.deleted && !matched.has(r)) free.set(body(r), (free.get(body(r)) || 0) + 1);
+  const free = existing.filter((r) => r.recordType === 'restock' && !r.deleted && !matched.has(r))
+    .map((r) => ({ body: body(r), own: hasOwnRestockId(r) }));
+  const held = new Set();
+  // Own ids first: they match a copy only, so a copy must not use it up.
+  for (const r of sortBy(restocks.filter((x) => !taken.has(x.recordId)), (x) => (hasOwnRestockId(x) ? 0 : 1))) {
+    const b = body(r);
+    const fits = (own) => free.findIndex((f) => f.body === b && f.own === own);
+    const at = hasOwnRestockId(r) || fits(true) < 0 ? fits(false) : fits(true);
+    if (at < 0) continue;
+    free.splice(at, 1);
+    held.add(r);
   }
-  return new Set(restocks.filter((r) => {
-    const n = taken.has(r.recordId) ? 0 : free.get(body(r)) || 0;
-    if (n > 0) free.set(body(r), n - 1);
-    return n > 0;
-  }));
+  return held;
 }
 
 // Two live rows of one dose (bd med-yhhj): true when the file's replaces the

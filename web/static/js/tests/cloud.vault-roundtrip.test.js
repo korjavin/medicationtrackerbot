@@ -1284,7 +1284,7 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
   const stockOf = (rows, id = 7) => (deriveStock(live(rows, 'medication').find((m) => m.recordId === id), {
     stock: live(rows, 'stock'), restocks: live(rows, 'restock'), intakes: live(rows, 'intake'),
   }) || {}).count;
-  const RESTOCK_ID = 1782900000000417; // what older apps mint: ms * 1000 + 0..999
+  const RESTOCK_ID = 1782900000123417; // what older apps mint: restocked_at in ms * 1000 + 0..999
   const restock = (recordId, extra = {}) => row('restock', recordId, { medication_id: 7, quantity: 30, note: '', restocked_at: '2026-07-01T10:00:00.123Z', ...extra });
   // Seeded with 10 pills, one taken since, 30 bought: 39 left.
   const med = row('medication', 7, { name: 'M', schedule: '', inventory_count: 39 });
@@ -1372,6 +1372,15 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     // An app of med-9j4d minted a number and kept record_id in the body.
     const oldApp = [med, seed, dose, restock(1783500000000001, { record_id: RESTOCK_ID })];
     expect(live(mergeTimes(oldApp, fileOf(phone), 2), 'restock')).toEqual([oldApp[3]]);
+    // Both with the id they were entered with: two entries, even in one millisecond.
+    const twin = [med, seed, dose, restock(RESTOCK_ID + 1)];
+    for (const times of [1, 2, 3]) {
+      const out = mergeTimes(twin, fileOf(phone), times);
+      expect([live(out, 'restock').length, stockOf(out)], `x${times}`).toEqual([2, 69]);
+    }
+    // A file with a copy and an own row: the copy held here stands for one of them.
+    const both = fileOf([med, seed, dose, restock(1783400000000001), restock(RESTOCK_ID)]);
+    for (const times of [1, 2]) expect(live(mergeTimes(oldApp, both, times), 'restock'), `x${times}`).toHaveLength(2);
     // Typed by hand on two devices: another moment, so another record. Any other field counts too.
     for (const other of [{ restocked_at: '2026-07-01T10:00:00.124Z' }, { quantity: 31 }, { note: 'x' }, { medication_id: 8 }]) {
       const mine = [med, seed, restock(1782900000001000, other)];

@@ -154,7 +154,8 @@ Restocks (bd med-zpkl), one after the other:
 - else by the whole body (`heldRestocks`): a live receiver restock with equal fields,
   `restocked_at` to the millisecond included, that no row of the file names by id stands for
   one row of the file. It covers a file without `record_id` and a copy an older app merged
-  under a new id. Two equal rows on one side stay two;
+  under a new id. Two equal rows on one side stay two, and so do two rows that both have the
+  id they were entered with (its first digits are `restocked_at` in ms, an import's are not);
 - anything else is added. A refill entered by hand on both sides has two times and stays two.
 
 Limits: a restock deleted in the receiver comes back from a file without `record_id`; two
