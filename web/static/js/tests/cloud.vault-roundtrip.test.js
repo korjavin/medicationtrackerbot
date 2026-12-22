@@ -149,6 +149,13 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
       }
     });
 
+    it('undone_at and the undo note survive export and import (bd med-yhhj)', () => {
+      const undone = { status: 'SKIPPED', taken_at: null, undone_at: '2026-07-08T11:00:00.000Z', note: 'Undone; was taken at 2026-07-08T10:00:00.000Z' };
+      const once = importIntakes([dose(undone)]);
+      expect(once).toMatchObject([undone]);
+      expect(intakes(vaultToRecords(recordsToVault(once, { now: NOW }), { now: NOW + 1 }))).toMatchObject([undone]);
+    });
+
     it('one hand log id twice: both rows stay, as hand logs, through a second round trip', () => {
       const twice = importIntakes([dose({ record_id: 'intake-manual-5-6' }), dose({ record_id: 'intake-manual-5-6', medication_id: 2 })]);
       expect(twice.map((r) => r.recordId)).toEqual(['intake-manual-5-6', 'intake-manual-5-6-2']);
@@ -1046,6 +1053,19 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
       [acted('SKIPPED', '10'), dose('TAKEN'), true],
       [acted('SKIPPED', '10', 3), acted('TAKEN', '09'), true],
       [acted('TAKEN', '09'), acted('SKIPPED', '10', 3), false],
+      // Unless the skip corrects that take: a take undone here after it.
+      [{ ...acted('SKIPPED', '11', 3), undone_at: at('11') }, acted('TAKEN', '10'), false],
+      [acted('TAKEN', '10'), { ...acted('SKIPPED', '11', 3), undone_at: at('11') }, true],
+      [{ ...acted('SKIPPED', '11', 3), undone_at: at('09') }, acted('TAKEN', '10'), true],
+      // Without `undone_at`, or with one an older app copied along, the note tells.
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '10'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '09'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('09')}` }, acted('TAKEN', '10'), true],
+      [{ ...acted('SKIPPED', '11', 5), undone_at: at('09'), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '10'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: 'Undone' }, acted('TAKEN', '10'), true],
+      // A take without an action time counts from taken_at.
+      [{ ...dose('TAKEN'), taken_at: at('10') }, acted('UNTAKEN', '09'), false],
+      [{ ...dose('TAKEN'), taken_at: at('10') }, acted('UNTAKEN', '11'), true],
       // The order can't be told: taken stays.
       [dose('SKIPPED'), dose('TAKEN'), true],
       [dose('TAKEN'), dose('SKIPPED'), false],

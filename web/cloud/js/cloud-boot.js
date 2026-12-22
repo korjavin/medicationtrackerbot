@@ -541,8 +541,9 @@ window.MedTrackerCloudReady = (async function boot() {
             return hasUserContent(await readAllLiveRecords(ctx));
         },
         // mode 'merge' (bd med-o7zq.38): keep every record here and add the
-        // file's absent ones (vault.js mergeRecords, receiver wins). Pending
-        // writes stay queued: they are rows of the receiver, so they win too.
+        // file's absent ones (vault.js mergeRecords: the receiver's row stands,
+        // except a dose the file answered later). Pending writes of the rows
+        // that stand stay queued.
         // source 'move' (bd med-w6gx.37): the local → cloud pickup. The phone-only
         // app sends no name anywhere, so records that replace an account's from
         // there carry on without RxNav: with no register in the file the stored

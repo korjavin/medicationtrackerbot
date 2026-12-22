@@ -10,7 +10,8 @@
 // a slot that came from an APPROVED tz transition plan's steps, unioned in
 // via planDosesWithTzPlan, see tzplan.js). Merge fields (bd med-wi09.11, see
 // mergeIntake): rev, acted_at, via (app|mcp|telegram|native — the channel the
-// action came through), tz, snoozed_at; optional note, conflict. UNTAKEN is an
+// action came through), tz, snoozed_at; optional note, undone_at (when a take was
+// last reverted; read by a Merge only, skipCorrects), conflict. UNTAKEN is an
 // explicit undo: it reads as due, and the wire shape reports it as PENDING.
 //
 // Evidence stored, occurrences derived (bd med-wi09.12): nothing writes a
@@ -97,10 +98,29 @@ const VIA_RANK = { app: 3, mcp: 3, telegram: 2, native: 2 };
 const OPEN_STATUSES = new Set(['PENDING', 'UNTAKEN']);
 const NON_STATUS_FIELDS = new Set(['snoozed_until', 'snoozed_at', 'conflict', 'clientTs', 'recordType']);
 
-// An undo keeps the taken_at it reverts in the row's note.
-function untakenNote(intake, fields) {
-  if (fields.status !== 'UNTAKEN' || !intake || !intake.taken_at) return fields;
-  return { ...fields, note: `Undone; was taken at ${intake.taken_at}` };
+// An action that moves a dose off TAKEN stamps when (`undone_at`; a later skip
+// keeps it), and an undo keeps the taken_at it reverts in the row's note.
+const UNDONE_NOTE = 'Undone; was taken at ';
+function untakenNote(intake, fields, nowMs) {
+  if (!intake || intake.status !== 'TAKEN' || !fields.status || fields.status === 'TAKEN') return fields;
+  const out = { ...fields, undone_at: new Date(nowMs).toISOString() };
+  return fields.status === 'UNTAKEN' && intake.taken_at ? { ...out, note: `${UNDONE_NOTE}${intake.taken_at}` } : out;
+}
+
+// Does this skipped row correct that taken one (bd med-yhhj): was a take undone
+// here after it (`takenActionMs`, when the taken row was answered)? The note
+// stands in on a row from before `undone_at`, or one an older app undid again
+// (it copies the old `undone_at`, so the note names a later take): it must name
+// this very take or one after it.
+// ponytail: on such a row a take whose time was edited to an earlier one before
+// the undo reads as unknown, so taken wins.
+export function skipCorrects(skipped, taken, takenActionMs) {
+  const note = String(skipped.note || '');
+  const undoneTake = note.startsWith(UNDONE_NOTE) ? Date.parse(note.slice(UNDONE_NOTE.length)) : NaN;
+  const undoneAt = Date.parse(skipped.undone_at);
+  if (Number.isFinite(undoneAt) && !(undoneTake > undoneAt)) return undoneAt > takenActionMs;
+  return Date.parse(skipped.acted_at) > takenActionMs
+    && (undoneTake === Date.parse(taken.taken_at) || undoneTake >= takenActionMs);
 }
 
 export function intakeRev(row) {
@@ -1122,7 +1142,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
         : null;
       // A revert to PENDING is an undo: stored as UNTAKEN (bd med-wi09.11).
       const status = up.status === 'PENDING' && !OPEN_STATUSES.has(prevStatus) ? 'UNTAKEN' : up.status;
-      await putIntake(acted(intake, untakenNote(intake, { status, taken_at: takenAt }), nowMs), intake, touched);
+      await putIntake(acted(intake, untakenNote(intake, { status, taken_at: takenAt }, nowMs), nowMs), intake, touched);
       updated++;
     }
     await stock.mirrorMany(touched);
@@ -1281,7 +1301,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
         next = { taken_at: takenIso };
       }
 
-      const record = acted(intake, untakenNote(intake, next), nowMs);
+      const record = acted(intake, untakenNote(intake, next, nowMs), nowMs);
       if (!(await putIntake(record, intake, touched))) { fail(occId, 'not_found'); continue; }
       result.updated++;
       result.doses.push(toResponse(record));
@@ -1301,7 +1321,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     for (const id of ids) {
       const intake = resolve.get(id);
       if (!intake || intake.status !== 'TAKEN') continue;
-      await putIntake(acted(intake, untakenNote(intake, { status: 'UNTAKEN', taken_at: null }), nowMs), intake, touched);
+      await putIntake(acted(intake, untakenNote(intake, { status: 'UNTAKEN', taken_at: null }, nowMs), nowMs), intake, touched);
       cancelledCount++;
     }
     await stock.mirrorMany(touched);

@@ -82,7 +82,7 @@ import {
 } from './settings.js';
 import { historyRecordId, localDateParts, localWallToUtcMs, sortByEffective } from './medschedule.js';
 import { mergedBoundary } from './lineage.js';
-import { intakeRev } from './medintake.js';
+import { intakeRev, skipCorrects } from './medintake.js';
 import {
   DELIVERYPREF_RECORD_TYPE, DELIVERY_CHANNELS, VERBOSITIES, REPEATPREF_RECORD_TYPE, REPEAT_KINDS,
 } from './reminders.js';
@@ -214,36 +214,48 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
 // Two live rows of one dose (bd med-yhhj): true when the file's replaces the
 // receiver's. A dose somebody answered beats one nobody did (planned, snoozed);
 // taken beats skipped (Skip is offered on an open dose only, so that side did not
-// know of the take); of two other answers the later one; if the order can't be
-// told, a taken one. Not medintake.js mergeIntake: it compares rev first, and two stores that went
-// their own ways counted their actions separately.
+// know of the take) unless the skip corrects that take; of two other answers the
+// later one; if the order can't be told, a taken one. Not medintake.js
+// mergeIntake: it compares rev first, and two stores that went their own ways
+// counted their actions separately.
 function fileDoseWins(mine, theirs) {
-  if (intakeRev(theirs) === 0) return false;
-  if (intakeRev(mine) === 0) return true;
-  const statuses = [mine.status, theirs.status];
-  if (statuses.includes('TAKEN') && statuses.includes('SKIPPED')) return theirs.status === 'TAKEN';
+  if (!answered(theirs)) return false;
+  if (!answered(mine)) return true;
   const [here, there] = [answeredAtMs(mine), answeredAtMs(theirs)];
+  if (mine.status === 'TAKEN' && theirs.status === 'SKIPPED') return skipCorrects(theirs, mine, here);
+  if (mine.status === 'SKIPPED' && theirs.status === 'TAKEN') return !skipCorrects(mine, theirs, there);
   if (here !== there) return there > here;
   return theirs.status === 'TAKEN' && mine.status !== 'TAKEN';
 }
 
+// Somebody took, skipped or undid it. An undo that a Merge brought in has rev 0
+// (countedHere) and still its action time.
+function answered(row) {
+  return intakeRev(row) > 0 || !!row.acted_at;
+}
+
 // When a dose got its answer. A reminder's Take is stamped with the time the app
-// applied it, so its taken_at, the tap, counts if earlier. No action time (a row
-// from before October 2026 or of the old bot): earlier than any other.
+// applied it, so its taken_at, the tap, counts if earlier. A row from before
+// October 2026 or of the old bot has no action time: a take counts from its
+// taken_at, anything else as earlier than any other.
 function answeredAtMs(row) {
   const acted = Date.parse(row.acted_at);
-  if (!Number.isFinite(acted)) return -Infinity;
-  const tap = row.status === 'TAKEN' && row.via !== 'app' && row.via !== 'mcp' ? Date.parse(row.taken_at) : NaN;
+  const tap = row.status === 'TAKEN' && (!row.acted_at || (row.via !== 'app' && row.via !== 'mcp')) ? Date.parse(row.taken_at) : NaN;
+  if (!Number.isFinite(acted)) return Number.isFinite(tap) ? tap : -Infinity;
   return tap < acted ? tap : acted;
 }
 
 // An answered dose from the file, of a medicine the receiver has, counts as one
 // action on top of the receiver's own row (`mine`; none for a planned dose nobody
 // touched): rev counts actions inside one store. With the file's rev, an old
-// action in it would beat a newer one of the account's other device.
+// action in it would beat a newer one of the account's other device. An undone
+// dose counts as none where nobody here acted: it was open and stays open, so it
+// must not beat a Take on the other device.
 function countedHere(row, mine) {
-  if (row.recordType !== 'intake' || row.deleted || intakeRev(row) === 0) return row;
-  const rev = (mine ? intakeRev(mine) : 0) + 1;
+  if (row.recordType !== 'intake' || row.deleted || !answered(row)) return row;
+  const seen = mine ? intakeRev(mine) : 0;
+  const open = row.status === 'UNTAKEN' || row.status === 'PENDING';
+  const rev = seen === 0 && open ? 0 : seen + 1;
   return intakeRev(row) === rev ? row : { ...row, rev };
 }
 
