@@ -598,19 +598,17 @@ const lastWord = (op) => op.slice(op.lastIndexOf('.') + 1);
 const READ_WORDS = new Set(CATALOG.filter((op) => op.risk === 'read').map((op) => lastWord(op.id)));
 for (const op of CATALOG) if (op.risk !== 'read') READ_WORDS.delete(lastWord(op.id));
 
-// What a write call says it is about: every field=value of its input (dose ids,
-// food name, reading, time…), without the dry_run switch and times nobody can
-// read ("this morning"), which a retry corrects.
-function callContent(value, key = '') {
+// What a write call says it is about: every path=value of its input (dose ids,
+// food name, reading, time…) but the dry_run switch. The path keeps the fields
+// of one list item together (updates.0.id, updates.0.status).
+function callContent(value, path = '') {
   if (value && typeof value === 'object') {
-    return Object.entries(value).flatMap(([k, v]) => callContent(v, Array.isArray(value) ? key : k));
+    return Object.entries(value).flatMap(([k, v]) => callContent(v,
+      Array.isArray(value) && !(v && typeof v === 'object') ? path : (path ? `${path}.${k}` : k)));
   }
-  if (value == null || key === 'dry_run') return [];
-  if (/(^|_)(at|date|time|until)$/.test(key)) {
-    const ms = Date.parse(value);
-    return Number.isNaN(ms) ? [] : [`${key}=${ms}`];
-  }
-  return [`${key}=${String(value).trim().toLowerCase()}`];
+  if (value == null || path === 'dry_run') return [];
+  const ms = /(^|[._])(at|date|time|until)$/.test(path) ? Date.parse(value) : NaN;
+  return [`${path}=${Number.isNaN(ms) ? String(value).trim().toLowerCase() : ms}`];
 }
 
 // noteTGEvent files one agent event on the running message. Reads are ignored;
@@ -636,10 +634,10 @@ function noteTGEvent(event) {
   if (!op || guessed) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
-  const content = callContent([request.params, request.path_params, request.body]);
+  const content = [request.params, request.path_params, request.body].flatMap((v) => callContent(v));
   // A medication call that resolved with fewer failed doses than it named: the
   // others are in the app, taken now or before, whether or not this call wrote.
-  const doses = content.filter((c) => /^(\w+_)?ids?=/.test(c)).length || 1;
+  const doses = content.filter((c) => /^([^=]*[._])?ids?=/.test(c)).length || 1;
   const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < doses;
   run.calls.push({ round, op, outcome, content, inApp });
 }
@@ -647,8 +645,8 @@ function noteTGEvent(event) {
 // retries: is `call` provably another go at the earlier unsaved call `open`?
 // The same operation (or `open` guessed one that does not exist) that repeats
 // everything `open` said, so taking med B or logging meal B never covers for A.
-// It may add fields and replace an unreadable time; any other change could be a
-// different request, and then the answer is "may not have been saved".
+// It may add what `open` left out; any change could be a different request, and
+// then the answer is "may not have been saved".
 function retries(call, open) {
   if (call.op !== open.op && (!open.op || OP_RISK.has(open.op) || !open.content.length)) return false;
   return open.content.every((c) => call.content.includes(c));

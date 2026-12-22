@@ -2756,7 +2756,11 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     it.each([
         ['mode and a field corrected one after the other', [turn({ ...bp({ diastolic: undefined }), mode: undefined }), turn(bp({ diastolic: undefined })), turn(bp())]],
         ['the same dose again with its action', [turn(write('medications.doses.act', { occ_ids: [DOSE_A] })), turn(take(DOSE_A))]],
-        ['an unreadable time corrected', [turn(bp({ measured_at: 'yesterday evening', diastolic: undefined })), turn(bp())]],
+        ['the same time written differently', [turn(bp({ measured_at: new Date(SLOT_ISO).toISOString().replace('Z', '+00:00'), diastolic: undefined })), turn(bp())]],
+        ['the same updates again with the intent', [
+            turn({ ...write('medications.intake.update', { updates: [{ id: DOSE_A, status: 'TAKEN' }, { id: DOSE_B, status: 'SKIPPED' }] }), intent: '' }),
+            turn(write('medications.intake.update', { updates: [{ id: DOSE_A, status: 'TAKEN' }, { id: DOSE_B, status: 'SKIPPED' }] })),
+        ]],
         ['a dry run, then the same meal for real', [turn(meal({ dry_run: true })), turn(meal())]],
         ['a guessed operation, then the real one', [turn(write('medications.take', { medication_id: 'med-a' })), turn(write('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO }))]],
     ])('a retry that succeeds is Done: %s', async (_name, script) => {
@@ -2770,6 +2774,11 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         ['a refused meal, then a different meal', [turn(write('food.log.create', { name: 'soup', eaten_at: SLOT_ISO, weight: 300 })), turn(write('food.log.create', { name: 'eggs', eaten_at: SLOT_ISO, weight: 100, calories: 155 }))]],
         ['a refused reading, then a different reading', [turn(bp({ systolic: 150, diastolic: undefined })), turn(bp())]],
         ['the morning dose refused, then the evening dose of the same medication', [turn({ ...write('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO }), intent: '' }), turn(write('medications.log_past', { medication_id: 'med-a', taken_at: new Date((SLOT_UNIX + 43200) * 1000).toISOString() }))]],
+        ['a reading at an unreadable time, then one at a real time', [turn(bp({ measured_at: 'this morning', diastolic: undefined })), turn(bp())]],
+        ['two updates refused, then the same two swapped', [
+            turn({ ...write('medications.intake.update', { updates: [{ id: DOSE_A, status: 'TAKEN' }, { id: DOSE_B, status: 'SKIPPED' }] }), intent: '' }),
+            turn(write('medications.intake.update', { updates: [{ id: DOSE_A, status: 'SKIPPED' }, { id: DOSE_B, status: 'TAKEN' }] })),
+        ]],
         ['a guessed operation that says nothing, then a dose', [turn(write('food.add')), turn(take(DOSE_B))]],
         ['a guessed operation without a mode, then a dose', [turn({ operation_id: 'food.add', body: { name: 'eggs' } }), turn(take(DOSE_B))]],
         ['unreadable arguments, then a dose', [turn('{"operation_id": "food'), turn(take(DOSE_B))]],
