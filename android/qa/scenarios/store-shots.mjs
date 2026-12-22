@@ -79,6 +79,16 @@ export default async function storeShots(ctx) {
     if (now !== '09:41') throw new Error(`device clock not set: ${now}`);
   };
 
+  /** Sent before every shot: SystemUI drops it when it rebuilds (the theme change does). */
+  const statusBar = async () => {
+    await shell(`${DEMO} enter`);
+    await shell(`${DEMO} clock -e hhmm 0941`);
+    await shell(`${DEMO} battery -e level 100 -e plugged false`);
+    await shell(`${DEMO} network -e wifi show -e level 4 -e fully true`);
+    await shell(`${DEMO} network -e mobile hide`);
+    await shell(`${DEMO} notifications -e visible false`);
+  };
+
   const store = {
     dir,
     async granted() {
@@ -89,6 +99,7 @@ export default async function storeShots(ctx) {
       await shell('cmd statusbar collapse');
       await shell('svc wifi disable'); // else the real icon can show beside the demo one; the app needs no network
       await morning();
+      await statusBar();
       // Not launchLocal(scene): its page pins 23:00; clock=real reads the device's morning.
       const page = await ctx.launchLocal();
       await page.goto(`${ctx.LOCAL_ORIGIN}/?qa=${scene}&clock=real`, { waitUntil: 'load' });
@@ -133,6 +144,7 @@ export default async function storeShots(ctx) {
         if (Date.now() > end) throw new Error('Wi-Fi did not reconnect');
       }
       await sleep(5000); // and be checked for internet
+      await statusBar();
       await shell('cmd statusbar expand-notifications');
       if (!(await device.wait({ text: step.expand }, { timeout: 5000 }).then(() => true, () => false))) {
         await device.tap({ desc: /^Expand/ });
@@ -146,12 +158,6 @@ export default async function storeShots(ctx) {
     await shell(`wm size ${SIZE}`);
     await shell('cmd uimode night yes'); // a dark shade behind the reminder, like the app
     await shell('settings put global sysui_demo_allowed 1');
-    await shell(`${DEMO} enter`);
-    await shell(`${DEMO} clock -e hhmm 0941`);
-    await shell(`${DEMO} battery -e level 100 -e plugged false`);
-    await shell(`${DEMO} network -e wifi show -e level 4 -e fully true`);
-    await shell(`${DEMO} network -e mobile hide`);
-    await shell(`${DEMO} notifications -e visible false`);
     await shell('settings put global auto_time 0');
     await localVisual(ctx, store);
     await ctx.step('eight 1080×1920 screenshots and the feature graphic in play/', async () => {
