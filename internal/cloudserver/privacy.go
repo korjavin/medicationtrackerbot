@@ -43,9 +43,10 @@ const (
 
 // plainEmail has no character that HTML, markdown or a mailto: URL treats
 // specially, so such an address needs no escaping in any of them.
-// The domain labels are goldmark's emailDomainRegexp (util/util.go): an address
-// it would not autolink must not pass.
-var plainEmail = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$`)
+// The part before the @ is dot-separated atoms (RFC 5322). The domain labels are
+// goldmark's emailDomainRegexp (util/util.go): an address it would not autolink
+// must not pass.
+var plainEmail = regexp.MustCompile(`^[A-Za-z0-9_+-]+(\.[A-Za-z0-9_+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$`)
 
 // renderSupportPages renders both pages by path, or none without a contact:
 // they must not go public with no way to reach us.
@@ -64,7 +65,8 @@ func renderSupportPages(host, contact, name, operator string) map[string][]byte 
 // never carries the value.
 func supportContact() string {
 	c := os.Getenv("SUPPORT_CONTACT")
-	if c != "" && !plainEmail.MatchString(c) {
+	// 64 before the @ and 254 in all are the SMTP limits (RFC 5321).
+	if c != "" && (!plainEmail.MatchString(c) || strings.Index(c, "@") > 64 || len(c) > 254) {
 		slog.Warn("cloudserver: SUPPORT_CONTACT is not a plain email address, /support and /delete-account stay off")
 		return ""
 	}
