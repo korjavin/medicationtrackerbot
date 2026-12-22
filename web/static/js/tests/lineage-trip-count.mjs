@@ -2,6 +2,8 @@
 // dose list: the same random days of trips, schedule edits and taken doses run
 // through two versions of web/domain, and every planned dose that only one of
 // them lists is judged by a model that shares no code with the app (bd med-is5q).
+// Missed doses count by dose, not by row: only here the app's own lineage says
+// which row a dose moved to.
 // Not a test: vitest does not pick it up, it is run by hand.
 //
 //   git archive <old commit> web/domain | tar -x -C <empty dir>
@@ -74,6 +76,20 @@ const covered = ({ day, time }, logs, history) => logs.some((log) => {
     return s && !s.own && s.day === day && s.time === time;
 });
 
+// The missed doses that still have a due row: their own, or the one the app
+// moved them to, if that is no planned dose itself and no other dose has it.
+// Two rows for one dose that become one are no loss.
+function standing(missed, planned, due, movedTo) {
+    const taken = new Set();
+    return new Set(missed.filter((p) => {
+        if (due.has(p)) return true;
+        const row = movedTo(p);
+        if (!due.has(row) || planned.has(row) || taken.has(row)) return false;
+        taken.add(row);
+        return true;
+    }));
+}
+
 function selfCheck() {
     const h = (at, zone, plan) => ({ at: Date.parse(at) || 0, zone, plan: plan.split(' ') });
     const check = (name, p, tapped, history, want) => {
@@ -92,14 +108,22 @@ function selfCheck() {
     // 09:00 in Tokyo is 20:00 the evening before in New York: it answers that one.
     check('the instant is another slot', '2026-07-02T12:00Z', '2026-07-02T00:00Z',
         [h('', 'Asia/Tokyo', '09:00 21:00'), h('2026-07-02T02:00Z', NY, '08:00 20:00')], false);
+    const rows = (name, missed, due, movedTo, want) => {
+        const got = [...standing(missed, new Set(missed), new Set(due), (p) => movedTo[p])].join();
+        if (got !== want) throw new Error(`${name}: standing ${got}, should be ${want}`);
+    };
+    rows('listed twice, then once under the other time', ['22:00'], ['21:00'], { '22:00': '21:00' }, '22:00');
+    rows('two doses on one row', ['14:00', '22:00'], ['14:00'], { '22:00': '14:00' }, '14:00');
+    rows('two doses moved to one row', ['14:00', '22:00'], ['21:00'], { '14:00': '21:00', '22:00': '21:00' }, '14:00');
+    rows('no row left', ['22:00'], ['21:00'], {}, '');
     console.log('model ok');
 }
 
 // ---- one version of the app over an in-memory store ------------------------
 async function version(dir) {
     const from = (file) => import(pathToFileURL(resolve(dir, file)).href);
-    const [{ createMedicationsDomain }, { createIntakeDomain }, { createTzPlanDomain }, { computeReminderHorizon }] = await Promise.all(
-        ['medications.js', 'medintake.js', 'tzplan.js', 'reminders.js'].map(from));
+    const [{ createMedicationsDomain }, { createIntakeDomain }, { createTzPlanDomain }, { computeReminderHorizon }, { lineageTable, canonical }] = await Promise.all(
+        ['medications.js', 'medintake.js', 'tzplan.js', 'reminders.js', 'lineage.js'].map(from));
     const CUT = '2026-06-01T00:00:00Z';
     return async (zone, plan) => {
         const types = new Map();
@@ -132,6 +156,12 @@ async function version(dir) {
                 medications: await records.list('medication'), intakes: await records.listRaw('intake'), scheds: await records.list('medsched'),
                 transitions: await records.list('tztransition'), cutMs: Date.parse(CUT), timeZone: z, now, bps: [], weights: [],
             }).map((e) => e.fireAtUnix * 1000)),
+            // The instant of the row the stored lineage moved each instant to.
+            moves: async () => {
+                const table = lineageTable([...await records.list('tztransition'), ...await records.list('medsched')]);
+                const at = (id) => iso(Number(String(id).split('-').at(-1)) * 1000);
+                return new Map([...table.keys()].map((id) => [at(id), canonical(table, id)]).filter(([, to]) => to).map(([p, to]) => [p, at(to)]));
+            },
             // Stored intakes and stock: a change of zone or schedule must leave them alone.
             stored: () => JSON.stringify(['intake', 'stock'].map((t) => [...of(t).values()])),
             taken: () => JSON.stringify([...of('intake').values()].map((r) => [r.scheduled_at, r.status, r.taken_at, !!r.deleted]).sort()),
@@ -257,6 +287,12 @@ async function run(seed, make, count) {
                 if (state === 'due' ? planned.has(p) && coveredThen(p) : isSlot(p, now) && coveredNow(p)) report(`taken dose asked again, ${v}`, p);
             }
         }
+        const missed = [...planned].filter((p) => !coveredThen(p));
+        const stands = {};
+        for (const v of NAMES) {
+            const moves = await app[v].moves();
+            stands[v] = standing(missed, planned, new Set(list[v].filter((d) => d.state === 'due').map((d) => d.plannedAt)), (p) => moves.get(p));
+        }
         const reminders = {};
         for (const v of NAMES) reminders[v] = await app[v].reminders(zone, t);
         for (const [word, lists, lacks] of [['hidden', 'before', 'after'], ['brought back', 'after', 'before']]) {
@@ -270,15 +306,17 @@ async function run(seed, make, count) {
                 if (state !== 'due' || has(lacks, p, 'due')) continue;
                 if (!planned.has(p)) report(`past, ${word}: never in the schedule`, p, false, `past ${word}`);
                 else if (coveredThen(p)) report(`past, ${word}: a taken dose covers it`, p, false, `past ${word}`);
-                else {
-                    // Removing a time withdraws that day's dose, missed or not: the known rule.
-                    const at = inForce(history, Date.parse(p));
-                    const { day, time } = local(p, at.zone);
-                    const removed = history.some((h, i) => i && h.at > Date.parse(p) && h.zone === history[i - 1].zone
-                        && local(h.at, h.zone).day === day && !h.plan.includes(time));
-                    const when = !edited || day > edited ? 'other' : day < edited ? 'earlier day' : 'day of the edit';
-                    report(`past, ${word}: missed, ${when}${removed ? ', its time was removed that day' : ''}`, p, lost, `past ${word}`);
-                }
+                else if (stands[lacks].has(p)) report(`past, ${word}: missed, but listed under another time`, p);
+            }
+            for (const p of missed) {
+                if (!stands[lists].has(p) || stands[lacks].has(p)) continue;
+                // Removing a time withdraws that day's dose, missed or not: the known rule.
+                const at = inForce(history, Date.parse(p));
+                const { day, time } = local(p, at.zone);
+                const removed = history.some((h, i) => i && h.at > Date.parse(p) && h.zone === history[i - 1].zone
+                    && local(h.at, h.zone).day === day && !h.plan.includes(time));
+                const when = !edited || day > edited ? 'other' : day < edited ? 'earlier day' : 'day of the edit';
+                report(`past, ${word}: missed, ${when}${removed ? ', its time was removed that day' : ''}`, p, lost, `missed ${word}`);
             }
         }
     };
