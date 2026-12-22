@@ -1158,17 +1158,24 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // takenAt (optional, the take sheet's "Time taken") back-dates taken_at;
   // clientTs stays now so the write still wins LWW.
   // `failed` (only when > 0) counts the named doses that are not TAKEN
-  // afterwards — no such dose, or one marked skipped — so a caller never reads
-  // 'confirmed' as "all logged" (bd med-w6gx.55).
+  // afterwards, with a `failures` row each as in act(): not_found, or
+  // not_pending for one marked skipped — so a caller never reads 'confirmed' as
+  // "all logged" (bd med-w6gx.55). `unchanged` (only when > 0) counts the doses
+  // that were TAKEN before (bd med-w6gx.60).
   async function confirmSchedule({ scheduledAt, medicationIds = [], intakeIds = [], takenAt } = {}) {
     const nowMs = now();
-    let failed = 0;
-    const take = async (intake) => {
-      if (intake && intake.status === 'TAKEN') return;
-      if (!intake || !OPEN_STATUSES.has(intake.status)
-        || !(await putIntake(acted(intake, { status: 'TAKEN', taken_at: takenIso }, nowMs), intake, touched))) failed++;
+    let unchanged = 0;
+    const failures = [];
+    const take = async (id, intake) => {
+      if (intake && intake.status === 'TAKEN') { unchanged++; return; }
+      if (intake && !OPEN_STATUSES.has(intake.status)) { failures.push({ id, reason: 'not_pending' }); return; }
+      if (!intake || !(await putIntake(acted(intake, { status: 'TAKEN', taken_at: takenIso }, nowMs), intake, touched))) failures.push({ id, reason: 'not_found' });
     };
-    const confirmed = () => ({ status: 'confirmed', ...(failed ? { failed } : {}) });
+    const confirmed = () => ({
+      status: 'confirmed',
+      ...(unchanged ? { unchanged } : {}),
+      ...(failures.length ? { failed: failures.length, failures } : {}),
+    });
     const takenMs = takenAt ? Date.parse(takenAt) : NaN;
     const takenIso = new Date(Number.isFinite(takenMs) ? takenMs : nowMs).toISOString();
     const touched = new Set();
@@ -1176,7 +1183,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     if (intakeIds.length > 0) {
       const ids = uniqueIds(intakeIds);
       const resolve = await resolver(ids);
-      for (const id of ids) await take(resolve.get(id));
+      for (const id of ids) await take(id, resolve.get(id));
       await stock.mirrorMany(touched);
       return confirmed();
     }
@@ -1188,7 +1195,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       const intake = intakes.find((i) => String(i.medication_id) === String(medId)
         && Date.parse(i.scheduled_at) === scheduledAtMs)
         || (Number.isFinite(scheduledAtMs) ? await getIntake(slotId(medId, scheduledAtMs)) : null);
-      await take(intake);
+      await take(medId, intake);
     }
     await stock.mirrorMany(touched);
 

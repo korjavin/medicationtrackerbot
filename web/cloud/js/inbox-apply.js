@@ -587,6 +587,11 @@ function replyTrialConsent(reply, err, { wrote = false } = {}) {
 const TG_DONE_TEXT = '✅ Done.';
 // Under detailed the app adds this line to the model's answer (bd med-w6gx.57).
 const TG_SAVED_LINE = '✅ Updated in the app.';
+// Added to either when the run saved a dose and named it twice: the model may
+// have meant another one, "morning and evening" (bd med-w6gx.60).
+const TG_ONCE = ' One dose came up twice and was recorded once. If you meant another dose, log it in the app.';
+// Every dose the run acted on was already recorded as asked (bd med-w6gx.60).
+const TG_ALREADY_TEXT = 'Already recorded. Nothing was changed. If you meant another dose, log it in the app.';
 const TG_NOTED_TEXT = 'Noted. No health record was changed.';
 const TG_NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const TG_PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
@@ -615,9 +620,15 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
 //   saved  — it resolved, stored something and reported no failed item
 //   failed — it threw, or resolved with `failed` items (doses/act and a meal
 //            parse report a refused dose or food that way instead of throwing)
-//   unsure — it resolved but stored nothing (a dry run, a dose already taken)
-//            or fewer rows than it was asked for, its arguments were unreadable,
-//            or it guessed an operation without saying that it is a write
+//   already — it asked to take or skip doses that all were in that state (never
+//            concluded from a read: that cannot tell which dose was meant)
+//   unsure — it resolved but stored nothing (a dry run) or fewer rows than it
+//            was asked for, its arguments were unreadable, or it guessed an
+//            operation without saying that it is a write
+// `conflict` marks a failed call whose refused doses are all recorded already,
+// as something else (skipped when it said taken, or the reverse; the single
+// medications.skip has one refusal for taken, skipped and unknown doses, so it
+// gets the same text, which sends the person to the app).
 function noteTGEvent(event) {
   const run = currentTGRun;
   if (!run) return;
@@ -631,28 +642,79 @@ function noteTGEvent(event) {
   const guessed = !OP_RISK.has(op) && request.mode !== 'write';
   if (OP_RISK.get(op) === 'read' || (op && guessed && READ_WORDS.has(lastWord(op)))) return;
   const result = (response && response.result) || {};
+  const input = { ...request.params, ...request.body };
+  const named = Math.max(0, ...[input.occ_ids, input.intake_ids, input.medication_ids, input.updates].map((l) => (l ? l.length : 0)));
+  const takeOrSkip = op === 'medications.confirm_schedule'
+    || (op === 'medications.doses.act' && ['take', 'skip'].includes(input.action));
+  const already = takeOrSkip && result.unchanged > 0;
+  const conflict = (takeOrSkip && result.failed > 0 && (result.failures || []).every((f) => f.reason === 'not_pending'))
+    || (op === 'medications.skip' && !!error && error.code === 'not_pending');
   let outcome = 'saved';
   if (!op || guessed) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
-  else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
-  const input = { ...request.params, ...request.body };
+  else if (!stored) outcome = already ? 'already' : 'unsure';
+  else if (result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
   // A medication call that resolved with fewer failed doses than it named: the
   // others are in the app, taken now or before, whether or not this call wrote.
-  const doses = Math.max(1, ...[input.occ_ids, input.intake_ids, input.medication_ids, input.updates].map((l) => (l ? l.length : 0)));
-  const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < doses;
-  run.calls.push({ round, op, outcome, args: canonicalArgs([request.path_params, input]), inApp });
+  const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < Math.max(1, named);
+  // Resolved and found nothing to store, not because it was a dry run.
+  const idle = outcome === 'unsure' && !stored && !input.dry_run;
+  const refused = new Set((result.failures || []).map((f) => String(f.id)));
+  const doses = error ? [] : namedDoses(op, input).filter((d) => !refused.has(d.name));
+  run.calls.push({ round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp });
+}
+
+// The doses a call asked to record as taken or skipped, repeats included: `name`
+// as the call (and its failures) names it, plus the row id or the slot it means.
+const isMarked = (row) => !!row && (row.status === 'TAKEN' || row.status === 'SKIPPED');
+const doseSlot = (medId, at) => `intake-${medId}-${Math.floor(Date.parse(at) / 1000)}`;
+function namedDoses(op, input) {
+  const list = (l) => (Array.isArray(l) ? l : []);
+  const byId = (id) => ({ name: String(id), id: String(id), slot: String(id) });
+  switch (op) {
+    case 'medications.doses.act': return ['take', 'skip'].includes(input.action) ? list(input.occ_ids).map(byId) : [];
+    case 'medications.confirm_schedule': return list(input.intake_ids).length
+      ? input.intake_ids.map(byId) : list(input.medication_ids).map((id) => ({ name: String(id), slot: doseSlot(id, input.scheduled_at) }));
+    case 'medications.intake.update': return list(input.updates).filter(isMarked).map((u) => byId(u.id));
+    case 'medications.skip': return [byId(input.intake_id)];
+    default: return [];
+  }
+}
+
+// repeatedDoses: did the calls name a dose more than once that this run saved?
+// '' no, 'once' one dose twice, 'more' anything the sentence for that would not
+// fit, also a dose that a later call reverted. A name is resolved like the
+// domain does it: the row with that id, else the row of that medication and time.
+async function repeatedDoses(run, records) {
+  const named = run.calls.flatMap((c) => c.doses);
+  if (!run.savedDoses.size || named.length < 2) return '';
+  const rows = await records.list('intake');
+  const times = new Map();
+  for (const { id, slot } of named) {
+    const row = rows.find((r) => String(r.recordId) === id)
+      || rows.find((r) => doseSlot(r.medication_id, r.scheduled_at) === slot);
+    const key = row ? String(row.recordId) : id;
+    if (run.savedDoses.has(key)) times.set(key, { n: (times.get(key)?.n || 0) + 1, row });
+  }
+  const repeats = [...times.values()].filter((t) => t.n > 1);
+  if (!repeats.length) return '';
+  return repeats.length === 1 && repeats[0].n === 2 && isMarked(repeats[0].row) ? 'once' : 'more';
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
 // and were not made good. Only the same operation with the same arguments,
 // saved in a later round, makes a call good; any difference could be another
-// request. Identical calls of one round need as many saves.
+// request. Identical calls of one round need as many saves. A repeat, in a later
+// round, of a call that had saved is fine when it found nothing left to store
+// (the same workout status twice); one that failed may be a second entry, lost.
+const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 function unsavedCalls(calls) {
   return calls.filter((c) => {
-    if (c.outcome === 'saved') return false;
+    if (inPlace(c)) return false;
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
+    if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
-      < same.filter((o) => o.outcome !== 'saved' && o.round === c.round).length;
+      < same.filter((o) => !inPlace(o) && o.round === c.round).length;
   });
 }
 
@@ -666,15 +728,26 @@ const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 // call failed, or something may be in the app already, where the model's "try
 // again" would log it twice. A meal dry run keeps the model's answer: that is
 // how "how many calories in 2 eggs?" is answered.
-function savedVerdict(run) {
+function savedVerdict(run, verbosity, repeated) {
   const open = unsavedCalls(run.calls);
+  // Only taken against skipped, no write started and no other dose there as
+  // asked: certainly nothing new. The fixed text speaks of private
+  // notifications, so detailed gets the other one.
+  if (!mayBeSaved(run) && open.length && open.every((c) => c.conflict)) {
+    return { fixed: true, text: verbosity === 'generic' ? TG_NOTHING_SAVED_TEXT : TG_UNSURE_TEXT };
+  }
   if (open.some((c) => c.outcome === 'failed')) {
     return { fixed: true, text: mayBeSaved(run) ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
   }
   if (run.calls.some((c) => c.outcome === 'saved')) {
+    // The sentence fits one dose named twice; more than that is rare and sends
+    // the person to the app (Miles).
     // Out of rounds: the model may have had more to save.
-    const unsure = open.length > 0 || run.exhausted;
-    return { fixed: unsure, text: unsure ? TG_UNSURE_TEXT : TG_DONE_TEXT };
+    if (open.length > 0 || run.exhausted || repeated === 'more') return { fixed: true, text: TG_UNSURE_TEXT };
+    return { fixed: false, text: repeated === 'once' ? TG_DONE_TEXT + TG_ONCE : TG_DONE_TEXT };
+  }
+  if (!run.wroteFlag && !open.length && !run.exhausted && run.calls.some((c) => c.outcome === 'already')) {
+    return { fixed: false, text: TG_ALREADY_TEXT };
   }
   const unsure = mayBeSaved(run);
   return { fixed: unsure, text: unsure || open.some((c) => OP_RISK.has(c.op)) ? TG_UNSURE_TEXT : '' };
@@ -1006,7 +1079,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     // 3. Retry once, exactly as a first run.
     attempts = 1;
   }
-  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, calls: [], called: false, preference: false, exhausted: false };
+  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
   await records.put(TG_AGENT_MARKER_TYPE, { recordId: markerId, clientTs: run.startedAt, deleted: false, startedAt: run.startedAt, ...(attempts ? { attempts } : {}) });
 
   let answer;
@@ -1030,7 +1103,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     currentTGRun = null;
   }
 
-  const verdict = savedVerdict(run);
+  const verdict = savedVerdict(run, verbosity, await repeatedDoses(run, records));
   // Generic verbosity means no health value may cross Telegram (the same rule
   // reminders and command confirmations honour). A free-text answer can contain
   // readings the user asked to keep off chat, and we cannot reliably tell, so
@@ -1045,11 +1118,16 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   }
 
   const text = verdict.fixed ? '' : (answer || '').trim();
-  if (verdict.text === TG_DONE_TEXT) {
-    // The app, not the model, says that it was saved: the answer is cut first,
-    // the line never.
-    const tail = `\n\n${TG_SAVED_LINE}`;
-    await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES - [...tail].length) + tail : TG_SAVED_LINE);
+  // The app, not the model, says that it was saved or already there: the answer
+  // is cut first, the line never.
+  const line = {
+    [TG_DONE_TEXT]: TG_SAVED_LINE,
+    [TG_DONE_TEXT + TG_ONCE]: TG_SAVED_LINE + TG_ONCE,
+    [TG_ALREADY_TEXT]: TG_ALREADY_TEXT,
+  }[verdict.text];
+  if (line) {
+    const tail = `\n\n${line}`;
+    await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES - [...tail].length) + tail : line);
     return;
   }
   await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES) : (verdict.text || TG_NOT_SAVED_TEXT));
@@ -1115,9 +1193,16 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     await flagWrote();
     return fn(...args);
   };
+  // Which doses the run really recorded (repeatedDoses).
+  const put = async (type, record, ...rest) => {
+    const run = currentTGRun;
+    const res = await records.put(type, record, ...rest);
+    if (run && type === 'intake' && isMarked(record)) run.savedDoses.add(String(record.recordId));
+    return res;
+  };
   return createApiRouter(ctx, {
     records: {
-      ...records, put: writing(records.put), del: writing(records.del),
+      ...records, put: writing(put), del: writing(records.del),
       ...(records.update ? { update: writing(records.update) } : {}),
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
