@@ -127,10 +127,34 @@ jobs:
           WG_BUNDLE_PREFIX: android
         run: ios/bundle-web.sh "${{ github.run_number }}"
 
+      # Robolectric downloads its android-all jars itself at test time, outside Gradle's
+      # caches, so one Maven error failed every unit test (bd med-h6bq). Never on a
+      # dispatch: that run signs the release APK on this runner, so it restores nothing
+      # a PR or an earlier test run could have written. Saved only when the job succeeds.
+      # restore-keys is safe: jar paths carry their version, so an old jar is never used
+      # for a new one.
+      # ponytail: jars of dropped versions ride along; bump "v1" to shed them.
+      - name: Cache Robolectric android-all jars
+        if: github.event_name != 'workflow_dispatch'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/app/src/test/**') }}
+          restore-keys: robolectric-v1-
+
       # lintDebug: only NewApi/InlinedApi (app/build.gradle.kts), the minSdk 31 guard (bd med-5xx2).
       - name: Build debug APK, run unit tests and API-level lint
         working-directory: android
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.logging.enabled=true
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
+
+      - name: PROBE (temporary) Robolectric jars and test counts
+        run: |
+          find "$HOME/.m2/repository/org/robolectric" -type f -printf '%s %P\n' | sort -k2
+          cat android/app/build/test-results/testDebugUnitTest/*.xml | grep -E "Transferring|in local maven repository|Checksums validated" | sed 's/.*\(Transferring\|Found\|Checksums\)/\1/' | sort | uniq -c || true
+          grep -oh '<testsuite name="[^"]*" tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml || true
+          cat android/app/build/test-results/testDebugUnitTest/*.xml | grep -o '<testcase ' | wc -l
 
       # The bundle reached the APK (it is never committed: only the step above makes it), its
       # document loads the local entry, and no QA driver or test suite came along.
