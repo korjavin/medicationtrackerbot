@@ -900,6 +900,21 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     expect(ids).toContain(`intake-1-${Math.floor(Date.parse(slot) / 1000)}`);
   });
 
+  it('a plan dose keeps the bare slot id only when the file names exactly that id and no schedule row needs it (bd med-i81p)', () => {
+    const SLOT = `intake-1-${Date.parse('2026-07-10T07:00:00Z') / 1000}`;
+    const ids = (...intakes) => vaultToRecords({
+      format: 'medtracker-vault', version: 1,
+      data: { medications: { intakes: intakes.map((i) => ({ medication_id: 1, scheduled_at: '2026-07-10T07:00:00Z', taken_at: null, status: 'PENDING', source: 'tz_step', ...i })) } },
+    }, { now: NOW }).filter((r) => r.recordType === 'intake').map((r) => r.recordId);
+    expect(ids({ record_id: SLOT })).toEqual([SLOT]);
+    for (const record_id of [undefined, null, 7, '', `${SLOT}-tz_step`, `${SLOT}-2`, `${SLOT} `, `intake-2-${SLOT.slice(9)}`, 'settings']) {
+      expect(ids({ record_id }), String(record_id)).toEqual([`${SLOT}-tz_step`]);
+    }
+    for (const pair of [[{ source: 'schedule' }, { record_id: SLOT }], [{ record_id: SLOT }, { source: 'schedule' }]]) {
+      expect(ids(...pair).sort()).toEqual([SLOT, `${SLOT}-tz_step`]);
+    }
+  });
+
   it('round-trips derived-slot tombstones: a deleted day stays deleted (med-jtaj)', () => {
     const records = vaultToRecords(fixture, { now: NOW });
     // The intermediate records carry bodyless suppression signals, exactly what
@@ -1088,6 +1103,45 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
         expect(out, label).toMatchObject(body);
         expect(intakeRev(out), label).toBe(intakeRev(mine) + 1);
       }
+    }
+  });
+
+  // bd med-i81p
+  it('a plan dose and a schedule dose at one instant stay two; only a plan dose under its other id is the same dose', () => {
+    const SLOT = 'intake-7-1783497600';
+    const PLAN = `${SLOT}-tz_step`;
+    const dose = (recordId, source, extra = {}) => row('intake', recordId, {
+      medication_id: 7, scheduled_at: '2026-07-08T08:00:00.000Z', taken_at: '2026-07-08T08:05:00.000Z', status: 'TAKEN', source, rev: 1, via: 'app', acted_at: '2026-07-08T08:05:00.000Z', ...extra,
+    });
+    const open = { status: 'PENDING', taken_at: null, acted_at: undefined, rev: 0 };
+    const tomb = (recordId) => ({ recordType: 'intake', recordId, clientTs: 1, deleted: true });
+    const merged = (mine, theirs) => {
+      const file = JSON.parse(JSON.stringify(recordsToVault(theirs, { now: NOW })));
+      const run = (here) => mergeRecords(here, vaultToRecords(file, { now: NOW }), { now: NOW, deviceTimeZone: 'UTC' }).filter((r) => r.recordType === 'intake');
+      const once = run(mine);
+      expect(run(once)).toEqual(once);
+      return Object.fromEntries(once.map((r) => [r.recordId, r.deleted ? 'deleted' : `${r.source} ${r.status}`]));
+    };
+    const [step, schedule] = ['tz_step TAKEN', 'schedule TAKEN'];
+    // A schedule dose here, a plan dose in the file: two, as before.
+    expect(merged([dose(SLOT, 'schedule')], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    expect(merged([dose(SLOT, 'schedule')], [dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    // The siblings of a bot-era file here: the file's plan dose answers the plan dose.
+    expect(merged([dose(SLOT, 'schedule'), dose(PLAN, 'tz_step', open)], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    // The siblings in the file, whatever is here.
+    for (const mine of [[], [dose(SLOT, 'schedule')], [dose(PLAN, 'tz_step')]]) {
+      expect(merged(mine, [dose(SLOT, 'schedule'), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    }
+    // Both forms on one side, a store that already holds the dose twice: each by its own id.
+    const twice = [dose(SLOT, 'tz_step'), dose(PLAN, 'tz_step')];
+    for (const [mine, theirs] of [[twice, twice], [twice, [twice[0]]], [twice, [twice[1]]], [[twice[0]], twice], [[twice[1]], twice]]) {
+      expect(merged(mine, theirs)).toEqual({ [SLOT]: step, [PLAN]: step });
+    }
+    // Deleted here under the import's id: it stays deleted.
+    expect(merged([tomb(PLAN)], [dose(SLOT, 'tz_step')])).toEqual({ [PLAN]: 'deleted' });
+    // Another medicine, another second, another suffix: another dose.
+    for (const other of [dose('intake-8-1783497600', 'tz_step', { medication_id: 8 }), dose('intake-7-1783497601', 'tz_step', { scheduled_at: '2026-07-08T08:00:01.000Z' }), dose(`${PLAN}-2`, 'tz_step')]) {
+      expect(Object.values(merged([other], [dose(SLOT, 'tz_step')])), other.recordId).toEqual([step, step]);
     }
   });
 

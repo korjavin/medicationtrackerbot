@@ -3188,6 +3188,108 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             }
         });
 
+        // A strict medicine moved Berlin → Tokyo: an approved plan moves its next dose.
+        const planPair = async () => {
+            const account = store();
+            await moveZone(account, at('2026-11-20T06:00:00Z'), BERLIN);
+            const id = await addMed(account, BERLIN, '2026-12-08T09:00:00Z', 'Same', ['09:00'], 'strict');
+            const now = at('2026-12-08T12:00:00Z');
+            await moveZone(account, now, TOKYO);
+            await createApiRouter({}, { records: account, win: {}, effects, now: () => now, timeZone: BERLIN })('/api/tz-plan/current/approve', 'POST', {});
+            const [m] = await account.list('medication');
+            await meds(account, TOKYO, now + 60_000).update(id, { ...m, inventory_count: 30 });
+            const step = (await intake(account, TOKYO, now).occurrences({ fromMs: now, toMs: NOON })).find((d) => d.source === 'tz_step');
+            return { account, phone: load(await dump(account)), step, slot: step.occId, planned: Date.parse(step.plannedAt) };
+        };
+        const answer = async (records, { slot, planned }, steps) => {
+            for (const step of steps) {
+                const [action, min] = step.split(' ');
+                expect(await intake(records, TOKYO, planned + min * 60_000).act({ occIds: [slot], action, minutes: 600 })).toMatchObject({ updated: 1 });
+            }
+        };
+
+        // The file as an import before med-i81p left it: the plan dose under the suffixed id.
+        const suffixed = async (records, slot) => load((await dump(records)).map((r) => (r.recordId === slot ? { ...r, recordId: `${slot}-tz_step` } : r)));
+        const PLAN_DAY = ['2026-12-08T12:00:00Z', '2026-12-10T00:00:00Z'];
+        const planSeen = async (records, now) => [
+            (await records.list('intake')).map((r) => r.recordId), await list(records, TOKYO, now, ...PLAN_DAY), await pills(records, TOKYO, now),
+        ];
+
+        // bd med-i81p
+        it.each([
+            ['taken / taken', ['take 1'], ['take 2'], 'taken'],
+            ['snoozed / taken', ['snooze 1'], ['take 2'], 'taken'],
+            ['undone later / taken', ['take 1', 'undo 30'], ['take 2'], 'due'],
+            ['skipped / taken', ['skip 1'], ['take 2'], 'taken'],
+            ['taken, corrected to skipped / taken', ['take 5', 'undo 30', 'skip 31'], ['take 2'], 'skipped'],
+        ])('a dose of an approved zone plan is one dose, under either of its ids: %s', async (_, mine, theirs, state) => {
+            const p = await planPair();
+            await answer(p.account, p, mine);
+            await answer(p.phone, p, theirs);
+            expect((await p.account.list('intake')).map((r) => r.recordId)).toEqual([p.slot]);
+            const now = p.planned + 3600_000;
+            const forms = (records) => Promise.all([records, suffixed(records, p.slot)]);
+            const doses = [`Same ${p.step.plannedAt.slice(5, 16)} ${state}`];
+            for (const [a, b] of [[p.account, p.phone], [p.phone, p.account]]) {
+                for (const here of await forms(a)) {
+                    for (const there of await forms(b)) {
+                        // The row that stays keeps the receiver's id.
+                        const [id] = (await here.list('intake')).map((r) => r.recordId);
+                        const merged = load(await merge(here, there, now, TOKYO));
+                        const seen = [[id], doses, state === 'taken' ? 29 : 30];
+                        expect(await planSeen(merged, now)).toEqual(seen);
+                        expect(ofMeds(await merge(merged, there, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(merged)));
+                        const back = load(await merge(there, merged, now + 60_000, TOKYO));
+                        expect((await planSeen(back, now)).slice(1)).toEqual(seen.slice(1));
+                        expect(await back.list('intake')).toHaveLength(1);
+                    }
+                }
+            }
+        });
+
+        it('a plan dose taken before a Restore, a move or a first Merge reads as in the store it came from', async () => {
+            const p = await planPair();
+            await answer(p.phone, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            const want = await planSeen(p.phone, now);
+            expect(want).toEqual([[p.slot], [`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+            const plan = async (records) => createApiRouter({}, { records, win: {}, effects, now: () => now, timeZone: TOKYO })('/api/tz-plan/current', 'GET');
+            const restored = load([...await file(p.phone, now), ...(await p.phone.listRaw('ledgercut'))]);
+            expect(await planSeen(restored, now)).toEqual(want);
+            expect(JSON.stringify(await plan(p.phone))).toContain('APPROVED');
+            expect(await plan(restored)).toEqual(await plan(p.phone));
+            expect(await planSeen(load(await merge(store(), p.phone, now, TOKYO)), now)).toEqual(want);
+        });
+
+        it('a plan dose from another zone reads the same under either id', async () => {
+            const p = await planPair();
+            await answer(p.phone, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            const seen = [];
+            for (const phone of [p.phone, await suffixed(p.phone, p.slot)]) {
+                const merged = load(await merge(await berlinAccount(), phone, now));
+                expect(ofMeds(await merge(merged, phone, now + 60_000))).toEqual(ofMeds(await dump(merged)));
+                seen.push([of('Same', await list(merged, BERLIN, now, ...PLAN_DAY)), await pills(merged, BERLIN, now)]);
+            }
+            expect(seen[0]).toEqual(seen[1]);
+            expect(seen[0][0]).toContain(`Same ${p.step.plannedAt.slice(5, 16)} taken`);
+            expect(seen[0][1]).toBe(29);
+        });
+
+        it('an older file without ids meets the plan dose the account holds, once', async () => {
+            const p = await planPair();
+            for (const side of [p.account, p.phone]) await answer(side, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            for (const here of [p.account, await suffixed(p.account, p.slot)]) {
+                const want = await planSeen(here, now);
+                let merged = here;
+                for (const n of [0, 1]) {
+                    merged = load(await mergeOldFile(merged, p.phone, now + n, TOKYO));
+                    expect(await planSeen(merged, now)).toEqual(want);
+                }
+            }
+        });
+
         it('across zones: the phone\'s dose, merged once, then answered on both sides', async () => {
             for (const [mine, theirs, state] of [
                 [[], ['take 02:00'], 'taken'],
