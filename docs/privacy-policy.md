@@ -97,39 +97,71 @@ providers in section 7, each for its own narrow job.
 ## 3. Optional features that send data off your device
 
 Each category below is **off until you turn it on or use it** — with one
-exception, the drug lookup in 3e, which is on for some accounts — sends **what that feature needs
-and no more**, never the whole vault, and is listed in the app, with an account,
+exception, the drug lookup in 3e, which is on for some accounts — sends **what is described
+below**, not a copy of your vault, and is listed in the app, with an account,
 under **Settings → Account & privacy → What our server can see**. Data sent
 to another company is then under that company's privacy policy, which we do
 not control.
 
-**a. AI features** (describing a meal from text or a photo, tagging exercises,
-the assistant chat, weekly summaries). What reaches the AI provider depends on
-the feature: for a meal or an exercise, the text or photo of that request; for
-the assistant chat, your message, the conversation so far, your assistant
-preferences, and the records the assistant fetches from your vault to answer
-you — a question about your blood pressure sends your blood pressure
-readings; for a weekly summary, that week's figures. With **your own AI key**,
-requests go directly from your device to the provider you chose; we never see
-them. With the **free trial**, the same content passes through our server to
-our AI provider account (OpenAI or Anthropic). We do not store prompts,
-photos or answers; the provider's own retention applies. You consent in the app before
-first use and can withdraw it in Settings → AI & integrations.
+**a. AI features** (describing a meal or an activity, meal and workout-sheet
+photos, sorting exercises by muscle group, the assistant chat in Telegram).
+What reaches the AI provider depends on the feature:
 
-**b. Voice assistant.** Your voice, the transcript, and the records the
-assistant reads aloud to answer you go to the voice provider (ElevenLabs),
-through your own ElevenLabs account or, on the free trial, ours. The
-assistant's spoken answers are written by an AI model; each turn passes through
-our server in transit (not stored) to your device and then to your AI provider
-or, without one, ours. This relay sees that turn's transcript and the records
-it quotes. A photo you send during a call does not go to ElevenLabs: your
-device keeps it in memory and sends it with the next turn to your AI provider
-or, without one, through our server (in transit, not stored) to ours. There is
-no way to make a voice call to a third party end-to-end encrypted.
+- **Meals:** your description, or the photo with its caption, and the names of
+  up to 150 foods from your food list, so the AI can match them. This includes
+  food messages and photos you send to the Telegram bot.
+- **Workouts:** the activity you describe; the photo of a workout sheet, with
+  the names in the plan it was printed from; the names of exercises the AI
+  sorts by muscle group. When you add an exercise and leave its muscle group on
+  Auto, its name is sent automatically if the app can't sort it by itself.
+- **Assistant chat in Telegram:** your message, the last few messages and
+  replies from the past hour, short notes the assistant saved about how you
+  phrase things, and the records it looks up to answer you. These can be any of
+  your records, such as blood pressure, weight, workouts, medications, food,
+  sleep, heart rate, trackers or notes. If you import from Apple Health or
+  Health Connect, that data is part of your records and can be sent too. When
+  the assistant logs a meal from a description, that description and the names
+  from your food list go to the AI provider, like a meal you type.
+
+With **your own AI key**, these requests go directly from your device to the
+provider you chose, not through our server. With the **free trial**, the same
+content passes through our server to the AI provider we chose{{TRIAL_AI_COMPANY}}.
+Our server passes it on and does not store it; the provider handles it under
+its own terms and may keep it for a time. The app asks for your consent before
+the first use of the trial, and you can withdraw it in Settings → AI &
+integrations.
+
+**b. Voice assistant.** Your voice and the transcript go to the voice provider
+(ElevenLabs), through your own ElevenLabs account or, on the free trial, ours.
+The answers are written by an AI model, which gets the conversation so far each
+time you speak. To answer you, the assistant looks up any of your records, such
+as blood pressure, weight, workouts, medications, food, sleep, heart rate,
+trackers or notes, including data imported from Apple Health or Health Connect.
+**Both ElevenLabs and the AI provider get what it looks up, even the parts it
+doesn't say aloud.** When the assistant logs a meal from a description, that
+description and the names from your food list go to the AI provider, like a meal
+you type.
+
+With an account, each turn passes through our server to your device, and from
+there to your AI provider or, without your own AI key, through our server to
+ours. Without an account, our server sends each turn to our AI provider itself.
+Our server can see the conversation and the records in it while they pass
+through, and does not store them. On the free trial, calls run in our
+ElevenLabs account. The recording is not saved. The transcript is kept there
+for about 1 day, and we could open it in that time. Beyond that, ElevenLabs handles
+it under its own terms and may keep it for a time.
+
+A photo you send during a call goes, with the conversation so far, to the AI
+provider that handles photos, not to ElevenLabs. With an account, your device
+keeps it in memory and sends it with the next turn, directly to your own AI provider or through our server to ours. Without an
+account, our server holds it in memory only until it is answered or the call
+ends. There is no way to make a voice call to a third party end-to-end
+encrypted.
 
 **c. Telegram.** If you link your own Telegram bot, reminder and message text
 passes through our server to Telegram in the clear (a chat bot cannot be
-end-to-end encrypted). We erase reminder text from our queue when it is sent
+end-to-end encrypted). This includes the assistant's answers, with any health
+data in them. We erase reminder text from our queue when it is sent
 and keep only opaque ids for 48 hours so a tap on "Taken" still works. A
 message you send the bot is sealed to your devices the moment it arrives and
 is never stored unsealed. Telegram keeps the chat under its own policy.
@@ -140,7 +172,11 @@ app through a blind pipe: we see sizes and timing, never content. The
 **hosted connector**, which you must switch on separately, runs on our server
 and handles each query and answer in memory while it is enabled; the only
 thing stored is the connector's own credentials (section 2), until you
-disconnect it.
+disconnect it. A connected assistant can look up any of your records, including
+data imported from Apple Health or Health Connect, and the company behind it
+gets what it looks up. When it logs a meal from a description, that description
+and the names from your food list go to your AI provider or, on the free trial,
+ours, like a meal you type.
 
 **e. Lookups.** Food search terms and barcodes go to a food database — ours,
 through our server, unless you set your own, in which case they go directly
@@ -271,6 +307,9 @@ does not necessarily delete copies that other apps or backups already hold.
 
 Health data is never used for advertising or sold, and leaves your vault only
 through the optional features in section 3 and this switch, when you use them.
+Imported measurements are part of your records, so the AI provider, ElevenLabs,
+Telegram and an AI assistant you connect can receive them when you use those
+features.
 You can withdraw access at any time in the Health app or Health Connect.
 
 ## 6. Reminders
@@ -296,8 +335,8 @@ categories of service providers that handle data on our behalf are:
 | Backup storage | A copy of the encrypted database; ciphertext and metadata only, expiring within 30 days | Where backups are enabled |
 | Push services (Apple, Google, browser vendors) | Browsers: reminder times and an opaque encrypted payload. Phone apps: a content-free wake-up only. Android app: Google also issues it an installation id with the push token, kept by Google and not sent to us | When you enable reminders |
 | Email relay | The email address and our approval or decline notice | When we decide an emailed invite request |
-| AI providers (OpenAI, Anthropic, or the one you chose) | The content of that feature's request: a meal's or exercise's text or photo; for the assistant, your message, the conversation so far, your preferences and the records fetched to answer you; for a summary, that week's figures | Section 3a, 3b |
-| Voice provider (ElevenLabs) | Audio, transcript, records read aloud | Section 3b |
+| AI providers (ours on the free trial, or the one you chose) | The content of that feature's request: descriptions, photos, food names, exercise and plan names; for the assistant, the conversation, its notes on how you phrase things and every record it looks up, imported ones included | Section 3a, 3b |
+| Voice provider (ElevenLabs) | Audio, transcript and every record the assistant looks up, also the parts it doesn't say aloud, imported ones included | Section 3b |
 | Telegram | Reminder and message text; invite requests and bot feedback shown in the developer's chat | Sections 3c, 3h |
 | Food database, RxNav | Search terms, drug names | Section 3e |
 
@@ -367,6 +406,7 @@ create accounts for them.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
+- 2026-12-22: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

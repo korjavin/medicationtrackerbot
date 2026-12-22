@@ -34,7 +34,7 @@ TRIAL_OPENAI_VISION_API_KEY=...    # Vision triple; each field falls back to the
 TRIAL_OPENAI_VISION_URL=...
 TRIAL_OPENAI_VISION_MODEL=...
 TRIAL_AI_PROVIDER=openai           # Chat backend for the trial proxy: openai (default, the TRIAL_OPENAI_* triples) or anthropic (native Messages adapter, internal/cloudserver/trial_anthropic.go — client unchanged). Any other value: cmd/cloud refuses to start. The master switch follows the ACTIVE provider's key. Both blocks may stay set; rollback = flip this + redeploy
-TRIAL_AI_PROVIDER_NAME="Example AI"  # Optional. Public name of the company the trial AI sends to, for the trial consent text. Not derived from the settings above: keep them in step. Unset = "<operator>'s AI provider" with no company named, never a guess. Same rules as PRIVACY_OPERATOR (one line, 100 characters). READ "Changing the trial AI provider" below before switching provider
+TRIAL_AI_PROVIDER_NAME="Example AI"  # Optional. Public name of the company the trial AI sends to, for the trial consent text and for {{TRIAL_AI_COMPANY}} in docs/privacy-policy.md. Not derived from the settings above: keep them in step. Unset = "<operator>'s AI provider" with no company named, never a guess. Same rules as PRIVACY_OPERATOR (one line, 100 characters). READ "Changing the trial AI provider" below before switching provider
 TRIAL_AI_PHOTO_PROVIDER_NAME=...   # Optional. The company that gets photos, when it is not the one above; the text then names both. Used only together with TRIAL_AI_PROVIDER_NAME
 TRIAL_ANTHROPIC_API_KEY=...        # Anthropic key used when TRIAL_AI_PROVIDER=anthropic. Recommended: its own Console workspace with a spend limit
 TRIAL_ANTHROPIC_MODEL=claude-haiku-5-5  # Model forced on anthropic-provider trial calls (default shown)

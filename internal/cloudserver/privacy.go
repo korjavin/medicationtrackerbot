@@ -99,17 +99,16 @@ const defaultOperator = "its developer"
 // warning never carries the value. ios/bundle-web.sh writes the same tags.
 func appNameTags() string {
 	var tags strings.Builder
-	for _, n := range []struct{ env, value, meta string }{
-		{"PRIVACY_OPERATOR", os.Getenv("PRIVACY_OPERATOR"), "medtracker-operator-name"},
-		{"TRIAL_AI_PROVIDER_NAME", os.Getenv("TRIAL_AI_PROVIDER_NAME"), "medtracker-ai-provider-name"},
-		{"TRIAL_AI_PHOTO_PROVIDER_NAME", os.Getenv("TRIAL_AI_PHOTO_PROVIDER_NAME"), "medtracker-ai-photo-provider-name"},
+	for _, n := range []struct{ env, meta string }{
+		{"PRIVACY_OPERATOR", "medtracker-operator-name"},
+		{"TRIAL_AI_PROVIDER_NAME", "medtracker-ai-provider-name"},
+		{"TRIAL_AI_PHOTO_PROVIDER_NAME", "medtracker-ai-photo-provider-name"},
 	} {
-		v := strings.TrimSpace(n.value)
-		if v == "" || v == defaultOperator {
-			continue
-		}
-		if !utf8.ValidString(v) || utf8.RuneCountInString(v) > 100 || strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		v, ok := publicName(n.env)
+		if !ok {
 			slog.Warn("cloudserver: name is not one line of at most 100 printable characters, the app shows its fallback words", "env", n.env)
+		}
+		if v == "" || v == defaultOperator {
 			continue
 		}
 		tags.WriteString("\n    <meta name=\"" + n.meta + "\" content=\"" + html.EscapeString(v) + "\">")
@@ -117,9 +116,34 @@ func appNameTags() string {
 	return tags.String()
 }
 
+// publicName reads a name setting; ok is false, and the name empty, when it is
+// not one line of at most 100 printable characters.
+func publicName(env string) (name string, ok bool) {
+	v := strings.TrimSpace(os.Getenv(env))
+	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > 100 || strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return "", false
+	}
+	return v, true
+}
+
+// trialAICompany fills {{TRIAL_AI_COMPANY}} in the policy: " (Company)", both
+// companies when photos go to another one, or nothing when unset. Same settings
+// and words as trialAIProvider in web/cloud/js/operator-name.js, so the policy
+// and the trial consent name the same company.
+func trialAICompany() string {
+	company, _ := publicName("TRIAL_AI_PROVIDER_NAME")
+	if company == "" {
+		return ""
+	}
+	if photos, _ := publicName("TRIAL_AI_PHOTO_PROVIDER_NAME"); photos != "" && photos != company {
+		company += " for text, " + photos + " for photos"
+	}
+	return " (" + company + ")"
+}
+
 // renderPublicPage renders one of docs/privacy-policy.md, support.md and
 // delete-account.md (once, in New) with the
-// {{HOST}}, {{CONTACT}}, {{NAME}}, {{OPERATOR}} and {{DELETE_DAYS}} placeholders filled in before parsing, so the repo
+// {{HOST}}, {{CONTACT}}, {{NAME}}, {{OPERATOR}}, {{TRIAL_AI_COMPANY}} and {{DELETE_DAYS}} placeholders filled in before parsing, so the repo
 // text carries no domain or address, and the deletion window is the CLI's. goldmark escapes raw HTML by default (no
 // WithUnsafe), so neither the markdown nor the env values can inject markup.
 // The first line, "# <title>", is also the HTML title.
@@ -131,6 +155,7 @@ func renderPublicPage(md []byte, host, contact, name, operator string) []byte {
 		pairs = []string{"<{{CONTACT}}>", "the in-app feedback form", "{{CONTACT}}", ""}
 	}
 	pairs = append(pairs, "{{NAME}}", name, "{{OPERATOR}}", operator, "{{HOST}}", host,
+		"{{TRIAL_AI_COMPANY}}", trialAICompany(),
 		"{{DELETE_DAYS}}", strconv.Itoa(cloudstore.DeleteRequestDays))
 	src := []byte(strings.NewReplacer(pairs...).Replace(string(md)))
 	title, _, _ := strings.Cut(strings.TrimPrefix(string(src), "# "), "\n")
