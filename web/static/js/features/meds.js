@@ -1183,7 +1183,10 @@ function _tlOutOfDateNote(info, ctx) {
     note.appendChild(_medsIcon('bell'));
     const body = _medsEl('div', 'wg-note__body');
     const text = _medsEl('span');
-    text.append(_medsEl('b', '', `Reminder for ${_tlClock(info.scheduled, tz)} ${_tlZoneCity(tz)} is out of date.`), ' Pick the dose you mean.');
+    // WD17 (bd med-3p2h.4) brings its own words: "Pick the dose" would invite
+    // a second log of a dose the user has already logged by hand.
+    if (info.note) text.append(_medsEl('b', '', info.note.lead), ` ${info.note.text}`);
+    else text.append(_medsEl('b', '', `Reminder for ${_tlClock(info.scheduled, tz)} ${_tlZoneCity(tz)} is out of date.`), ' Pick the dose you mean.');
     const dismiss = _medsEl('button', 'wg-btn wg-btn--ghost wg-btn--sm', 'Dismiss');
     dismiss.type = 'button';
     dismiss.addEventListener('click', () => {
@@ -1197,9 +1200,10 @@ function _tlOutOfDateNote(info, ctx) {
 
 // The landing an out-of-date reminder tap deep-links to (bd med-wi09.4):
 // Meds → Timeline under the MT6 note, scrolled to the med. {medId, scheduled
-// (the reminder's ISO instant), tz (the zone it was planned in)}.
-function showMedsReminderOutOfDate({ medId, scheduled, tz } = {}) {
-    _medsTimelineState.outOfDate = { medId: String(medId), scheduled, tz };
+// (the reminder's ISO instant), tz (the zone it was planned in), note ({ lead,
+// text }, plain text in place of the MT6 words; only from the WD17 dialog)}.
+function showMedsReminderOutOfDate({ medId, scheduled, tz, note } = {}) {
+    _medsTimelineState.outOfDate = { medId: String(medId), scheduled, tz, note };
     switchTab('meds');
     switchMedTab('timeline');
 }

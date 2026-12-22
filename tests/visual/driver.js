@@ -416,6 +416,21 @@
         return walk(vault);
     }
 
+    // The app's own drain (notification-actions.js) over a stub shell queue of
+    // these presses; the stub mirrors the shell impl's actions() /
+    // ackActions(ids) (web/static/js/native/local-notifications.js :77-78).
+    async function drainPresses(presses) {
+        let queue = presses;
+        const stub = {
+            actions: async () => queue,
+            ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
+        };
+        const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
+        const local = document.documentElement.classList.contains('wg-local-vault');
+        const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
+        await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+    }
+
     async function runStep(step) {
         if (step.tab) {
             window.switchTab(step.tab);
@@ -764,15 +779,17 @@
             const sm = window.SyncManager;
             const show = sm.showToast.bind(sm);
             sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
-            let queue = [{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }];
-            const stub = {
-                actions: async () => queue,
-                ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
-            };
-            const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
-            const local = document.documentElement.classList.contains('wg-local-vault');
-            const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
-            await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+            await drainPresses([{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }]);
+        } else if (step.notificationMissed) {
+            // Kit WD17 (bd med-3p2h.4): a phone Take whose dose is not in the
+            // schedule: the seed's first med pressed at times it does not have.
+            // The drain writes nothing and opens the dialog.
+            // notificationMissed: "one" | "several" (six presses, one dialog).
+            const med = (await window.apiCall('/api/medications')).find((m) => !m.archived);
+            if (!med) throw new Error('notificationMissed: no medication in the seed');
+            const today = (h, m) => Math.floor(new Date().setHours(h, m, 0, 0) / 1000);
+            const hours = step.notificationMissed === 'several' ? [7, 10, 12, 14, 17, 19] : [19];
+            await drainPresses(hours.map((h) => ({ id: `qa${h}`, action: 'take', slotUnix: today(h, 30), atUnix: today(h, 36), medIds: [String(med.id)] })));
         } else if (step.inviteRequest) {
             // The W5 "Request an invite" sheet (bd med-ta2n.14). Its button
             // needs the shell's base.post op, which no QA pass has: open it
