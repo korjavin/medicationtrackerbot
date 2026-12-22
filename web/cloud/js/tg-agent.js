@@ -24,6 +24,7 @@ How to work:
 - To log food from a free-text description, call food.log.from_description — it estimates the macros, so don't compute them yourself.
 - Only act on what the user actually said. If they just chat or greet, reply briefly without calling tools. Never fabricate data you did not read.
 - When the user reveals a durable shorthand or term mapping worth applying next time (e.g. "by 'my usual' I mean 2 eggs and toast"), call remember_preference once with a single concise line. Only durable phrasing — not per-message content, not health-data values.
+- Never state that something was saved, logged or recorded: the app confirms a save itself. If you must say what you did, describe it only as an attempt.
 - Your final reply is sent as a plain-text Telegram message: keep it short, no markdown.`;
 
 const TOOLS = [
@@ -95,8 +96,9 @@ const NOOP_HISTORY = { get: async () => [], append: async () => {} };
 
 // onEvent reports what the run DID, so the caller's reply can follow facts
 // instead of the model's wording (bd med-w6gx.55): { round, request, response }
-// or { round, request, error } after every mcp_call, and { exhausted: true }
-// when the round budget ran out before the model stopped by itself.
+// or { round, request, error } after every mcp_call, { preference: true } after
+// a stored remember_preference, and { exhausted: true } when the round budget
+// ran out before the model stopped by itself.
 export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = NOOP_HISTORY, maxRounds = DEFAULT_MAX_ROUNDS, onEvent = () => {} }) {
   async function mcpCall(request, round) {
     let response;
@@ -131,6 +133,7 @@ export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = 
         const line = args.note ? String(args.note).trim() : '';
         if (!line) return { error: 'note is required' };
         await prefs.append(line);
+        onEvent({ preference: true });
         return { ok: true };
       }
       return { error: `unknown tool "${name}"` };

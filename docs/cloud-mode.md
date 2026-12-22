@@ -804,11 +804,12 @@ Seal-only forces the immediate reply to be generic: the relay cannot confirm wha
 |---|---|---|
 | Consent refused, by the chat or inside a tool | "Not saved yet. Tap Allow, …" + Allow button for the refused scope | "Not everything was saved. …" + the same button |
 | The run threw, or a write call failed | "Not saved. …" | "This may not have been saved. …" |
-| Every write call saved | – | `✅ Done.` (`generic`) / the model's answer |
+| Every write call saved | – | `✅ Done.` (`generic`) / the model's answer, cut to fit, then the app's own line `✅ Updated in the app.` |
 | A write call stored nothing (a meal dry run, a dose already taken), or the round budget ran out after a save | "This may not have been saved. …" (`generic`) / the model's answer | "This may not have been saved. …" |
 | No write call (`generic`): a question, or a dose the run saw is already taken | "Nothing new was saved. It may already be recorded: …" | – |
+| Only `remember_preference`, no data call (`generic`) | "Noted. No health record was changed." | – |
 
-A message refused for consent is acked and never replayed, so its text asks to send it again; `/food`, `/activity` and photos use the same text. Known limit: under `detailed`, a model that claims to have logged something without calling a tool still has its own answer shown.
+A message refused for consent is acked and never replayed, so its text asks to send it again; `/food`, `/activity` and photos use the same text. Under `detailed` only the app's line confirms a save (bd med-w6gx.57): the system prompt tells the model never to claim one, `marker.reply` holds the reply with the line, and the stored conversation holds the model's answer without it. Known limit: a model that still says "logged" without calling a tool has its own answer shown, without the app's line.
 
 **Idempotency.** Writes use a deterministic `recordId` of `tg-<mailboxEventId>`, so a crash between flush and ack re-applies the event onto the same row instead of logging a second reading (drain rule 2). `/food` yields many rows from one message, so each item is keyed `tg-<mailboxEventId>-<index>`; a re-drain overwrites its own rows rather than appending. `/intake` needs no id — the domain's `PENDING` check is its own guard.
 
