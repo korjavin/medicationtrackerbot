@@ -2963,6 +2963,66 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             return { records, zone: 'UTC', now: now + 120_000 };
         };
 
+        // What the app does today, right or wrong, so that a later change of the
+        // pairing shows here (bd med-is5q R19, med-z4uc F). The numbers are seeds
+        // of lineage-trip-count.mjs and of the generators before it.
+        const PAGO = 'Pacific/Pago_Pago';
+        const APIA = 'Pacific/Apia'; // the clock of Pago Pago, a day ahead
+        const LA = 'America/Los_Angeles';
+        const LONDON = 'Europe/London';
+        const TWICE = 'known limit med-z4uc F: the taken dose also hides';
+        const STAYS = 'right today, lost by an earlier fix attempt:';
+        const trips = [
+            [`${TWICE} 2 July 03:00 (case A)`, PAGO, '03:00',
+                [['07-01T14:05', 'take', '07-01T14:00'], ['07-01T15:00', 'zone', APIA], ['07-01T16:00', 'zone', PAGO]],
+                ['07-01T12:00', '07-03T23:59'], ['07-03T14:00 upcoming']],
+            [`${TWICE} 2 July 13:00 (153)`, PAGO, '09:00',
+                [['07-01T12:34', 'take', '07-01T20:00'], ['07-01T12:35', 'zone', APIA], ['07-01T15:20', 'edit', '13:00 20:00'], ['07-01T15:42', 'zone', PAGO]],
+                ['07-01T12:00', '07-03T12:00'], ['07-03T07:00 upcoming']],
+            [`${TWICE} 2 July 01:00, and 1 July 01:00 is asked again (194)`, PAGO, '01:00 15:00',
+                [['07-01T12:30', 'take', '07-01T12:00'], ['07-01T13:05', 'zone', APIA], ['07-01T13:46', 'zone', 'Pacific/Honolulu'], ['07-01T15:00', 'zone', PAGO]],
+                ['07-01T10:00', '07-03T03:00'], ['07-01T11:00 due', '07-02T02:00 upcoming', '07-03T02:00 upcoming']],
+            [`${TWICE} 2 July 09:00 (40)`, BERLIN, '08:00 13:00 22:00',
+                [['07-01T13:50', 'take', '07-01T20:00'], ['07-01T13:51', 'zone', TOKYO], ['07-01T17:39', 'edit', '05:00 08:00 19:00'], ['07-01T18:35', 'edit', '09:00 15:00'],
+                    ['07-01T22:11', 'zone', BERLIN]],
+                ['07-01T12:00', '07-03T12:00'], ['07-02T13:00 upcoming', '07-03T07:00 upcoming']],
+            [`${TWICE} 3 July 07:00 (26)`, LA, '07:00 22:00',
+                [['07-02T23:33', 'zone', BERLIN], ['07-03T05:05', 'take', '07-03T05:00'], ['07-03T08:39', 'zone', LA]],
+                ['07-03T00:00', '07-04T12:00'], ['07-04T05:00 upcoming']],
+            [`${TWICE} 2 July 08:00 (2613)`, TOKYO, '09:00 21:00',
+                [['07-01T12:05', 'take', '07-01T12:00'], ['07-02T00:05', 'take', '07-02T00:00'], ['07-02T02:23', 'zone', NEW_YORK], ['07-02T09:49', 'edit', '08:00 20:00']],
+                ['07-01T06:00', '07-03T12:00'], ['07-03T00:00 upcoming', '07-03T12:00 upcoming']],
+            [`${TWICE} 2 July 21:00 (150)`, LA, '06:00 14:00 22:00',
+                [['07-01T05:05', 'take', '07-01T05:00'], ['07-01T13:05', 'take', '07-01T13:00'], ['07-01T21:05', 'take', '07-01T21:00'], ['07-02T04:00', 'zone', BERLIN],
+                    ['07-02T04:05', 'take', '07-02T04:00'], ['07-02T05:05', 'take', '07-02T05:00'], ['07-02T08:55', 'zone', LA],
+                    ['07-02T16:41', 'edit', '07:00 22:00'], ['07-02T16:44', 'edit', '21:00']],
+                ['07-01T00:00', '07-04T12:00'], ['07-04T04:00 upcoming']],
+            [`${TWICE} 3 July 21:00, and 2 July 12:00 is due, never planned (1598)`, LA, '13:00',
+                [['07-02T20:05', 'take', '07-02T20:00'], ['07-02T23:38', 'zone', BERLIN], ['07-03T01:20', 'edit', '06:00 14:00 22:00'], ['07-03T04:05', 'take', '07-03T04:00'],
+                    ['07-03T04:24', 'edit', '21:00'], ['07-03T08:26', 'zone', LA]],
+                ['07-02T00:00', '07-05T12:00'], ['07-02T19:00 due', '07-05T04:00 upcoming']],
+            [`${TWICE} 2 July 14:00 (81)`, LONDON, '09:00 21:00',
+                [['07-01T21:03', 'take', '07-02T08:00'], ['07-02T00:19', 'edit', '06:00 14:00 22:00'], ['07-02T04:06', 'zone', TOKYO]],
+                ['07-02T00:00', '07-02T23:59'], ['07-02T13:00 upcoming', '07-02T21:00 upcoming']],
+            [`${STAYS} the missed 14:00 of 2 July (247)`, TOKYO, '06:00 14:00 22:00',
+                [['07-01T15:37', 'take', '07-01T21:00'], ['07-02T13:33', 'zone', LONDON], ['07-02T21:51', 'zone', TOKYO]],
+                ['07-02T00:00', '07-03T12:00'], ['07-02T05:00 due', '07-02T13:00 due', '07-03T05:00 upcoming']],
+            [`${STAYS} the missed 22:00 of 2 July (1195)`, TOKYO, '06:00 14:00 22:00',
+                [['07-01T18:30', 'take', '07-01T21:00'], ['07-02T17:09', 'zone', LA], ['07-03T03:20', 'zone', TOKYO]],
+                ['07-02T00:00', '07-03T12:00'], ['07-02T05:00 due', '07-02T13:00 due', '07-03T05:00 upcoming']],
+            [`${STAYS} the missed 09:00 of 30 June (918)`, PAGO, '09:00',
+                [['07-01T12:40', 'take', '07-01T20:00'], ['07-01T12:41', 'zone', TOKYO], ['07-01T16:26', 'zone', APIA], ['07-01T18:49', 'zone', PAGO],
+                    ['07-01T19:38', 'edit', '03:00 08:00 15:00']],
+                ['06-30T12:00', '07-02T12:00'], ['06-30T20:00 due', '07-02T02:00 upcoming']],
+            [`${STAYS} 21:00 of 2 July (499)`, NEW_YORK, '21:00',
+                [['07-01T17:22', 'zone', TOKYO], ['07-01T20:29', 'zone', BERLIN], ['07-01T21:59', 'take', '07-02T01:00'], ['07-01T22:00', 'zone', NEW_YORK],
+                    ['07-02T00:56', 'zone', BERLIN], ['07-02T03:44', 'zone', NEW_YORK]],
+                ['07-01T20:00', '07-04T12:00'], ['07-03T01:00 upcoming', '07-04T01:00 upcoming']],
+        ];
+        it.each(trips)('trips: %s', async (label, zone, times, steps, range, open) => {
+            await expectOpen(await play(zone, times, steps), range, open, label);
+        });
+
         it('two devices edit at the same moment: the evening dose of the later edit stays', async () => {
             const { records } = await play('UTC', '08:00 20:00', [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '20:00 21:00']]);
             const synced = await twoDevices(records, full('07-01T08:20'), '07:00 09:00', '08:00 20:00');
