@@ -278,7 +278,15 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         const exported = JSON.parse(json);
         const now = Date.parse(exported.exported_at);
         // The export itself is a backup (bd med-ta2n.4): the file carries it.
-        const withoutBackup = (d) => { const c = { ...d }; delete c.protection; return c; };
+        // Every import gives these rows new record ids (bd med-9j4d); an intake keeps its own.
+        const withoutBackup = (d) => {
+            const c = structuredClone(d);
+            delete c.protection;
+            for (const r of [
+                c.medications.restocks, c.bp.readings, c.weight.logs, c.weight.goals, c.food.logs, c.workouts.exercise_logs, c.diary.notes, c.trackers.logs,
+            ].flat()) delete r.record_id;
+            return c;
+        };
         expect(exported.data.protection).toEqual({ ...VAULT_FIXTURE.data.protection, last_backup_at: expect.any(String) });
         expect(Date.parse(exported.data.protection.last_backup_at)).toBeLessThanOrEqual(now);
         // The restore ends with the legacy pass (bd med-0xad.4): the fixture's
@@ -405,24 +413,33 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
     });
 
     // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
+    // bd med-9j4d: and which doses the file names no record id for. At 06:00
+    // medicine 8's dose is one, so it settles nothing that is still ahead.
     it('merge plans a medicine from another zone from today, in this device\'s zone', async () => {
         const { window } = env;
         const today = new Date().toLocaleDateString('en-CA');
+        const item = (id) => ({ id, name: `M${id}`, dosage: '1', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-01-01T00:00:00Z' });
+        const dose = (id) => ({
+            medication_id: id, scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), taken_at: new Date(`${today}T09:05:00+14:00`).toISOString(),
+            status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Pacific/Kiritimati',
+        });
         const file = JSON.stringify({
             format: 'medtracker-vault', version: 1, data: {
-                medications: {
-                    items: [{ id: 7, name: 'M', dosage: '1', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-01-01T00:00:00Z' }],
-                    intakes: [{
-                        medication_id: 7, scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), taken_at: new Date(`${today}T09:05:00+14:00`).toISOString(),
-                        status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Pacific/Kiritimati',
-                    }],
-                },
+                medications: { items: [item(7), item(8)], intakes: [{ ...dose(7), record_id: 'intake-7-1' }, dose(8)] },
             },
         });
-        await window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T06:00:00`) });
+        try {
+            await window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        } finally {
+            vi.useRealTimers();
+        }
         cancelReminderRecompute({ accountId: 'local' });
-        const [row] = (await readAllLocalRecords()).filter((r) => r.recordType === 'medsched' && !r.deleted);
-        expect(row).toMatchObject({ merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+        const rows = (await readAllLocalRecords()).filter((r) => r.recordType === 'medsched' && !r.deleted);
+        const planned = (id) => expect.objectContaining({ medication_id: id, merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([planned(7), planned(8)]));
+        expect(rows.filter((r) => r.boundary).map((r) => r.medication_id)).toEqual([7]);
     });
 
     // bd med-o7zq.38: the merge reads the records inside replaceAllRecords'

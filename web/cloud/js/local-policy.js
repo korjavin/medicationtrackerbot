@@ -745,7 +745,8 @@ export const LOCAL_VAULT = {
   // absent ones (vault.js mergeRecords, receiver wins).
   async importAll(json, { win = globalThis.window, mode } = {}) {
     const vault = typeof json === 'string' ? JSON.parse(json) : json;
-    const records = vaultToRecords(vault, { now: Date.now() });
+    const guessed = new Set();
+    const records = vaultToRecords(vault, { now: Date.now(), guessed });
     const managed = managedTypesForImport(vault);
     await stopHealthImport();
     try {
@@ -754,7 +755,7 @@ export const LOCAL_VAULT = {
       // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
       await withMaterializationStopped(() => replaceAllRecords((here) => ({
         records: mode === 'merge'
-          ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' })
+          ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
       })));
     } catch (e) {

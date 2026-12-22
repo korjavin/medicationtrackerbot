@@ -1808,32 +1808,41 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
   });
 
   // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
+  // bd med-9j4d: and which doses the file names no record id for. At 06:00
+  // medicine 8's dose is one, so it settles nothing that is still ahead.
   it('merge plans a medicine from another zone from today, in this device\'s zone', async () => {
     const today = new Date().toLocaleDateString('en-CA');
-    const theirs = [
+    const theirs = [7, 8].flatMap((id) => [
       {
-        recordType: 'medication', recordId: 7, clientTs: 9, deleted: false, name: 'M', created_at: '2026-01-01T00:00:00Z',
+        recordType: 'medication', recordId: id, clientTs: 9, deleted: false, name: 'M', created_at: '2026-01-01T00:00:00Z',
         schedule: '{"type":"daily","times":["09:00"]}',
       },
       {
-        recordType: 'intake', recordId: 'intake-7-1', clientTs: 9, deleted: false, medication_id: 7, status: 'TAKEN',
+        recordType: 'intake', recordId: `intake-${id}-1`, clientTs: 9, deleted: false, medication_id: id, status: 'TAKEN',
         scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), tz: 'Pacific/Kiritimati',
       },
-    ];
+    ]);
     const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => [] });
     const { window } = await runBoot({
       modules: {
         'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
         'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
         'sync.js': sync.mod,
-        '/domain/vault.js': { ...VAULT_MOD, vaultToRecords: () => theirs },
+        '/domain/vault.js': { ...VAULT_MOD, vaultToRecords: (_, { guessed }) => { guessed.add('intake-8-1'); return theirs; } },
         'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
       },
     });
-    await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
-    const [row] = sync.calls.replaced.filter((r) => r.recordType === 'medsched');
-    expect(row).toMatchObject({ merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T06:00:00`) });
+    try {
+      await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
+    } finally {
+      vi.useRealTimers();
+    }
+    const rows = sync.calls.replaced.filter((r) => r.recordType === 'medsched');
+    const planned = (id) => expect.objectContaining({ medication_id: id, merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+    expect(rows).toEqual([planned(7), planned(8)]);
+    expect(rows.filter((r) => r.boundary).map((r) => r.medication_id)).toEqual([7]);
   });
 
   it('merge also refuses to touch anything before the account cursor exists', async () => {

@@ -27,7 +27,8 @@
 //     derivedNumericId, bd med-8j12) so every device mints the same body;
 //     rotation is one-per-group `rotation-<groupId>`.
 //   - intake: scheduled slots re-mint `intake-<medId>-<slotUnixSeconds>`;
-//     manual (taken_at == scheduled_at) mint `intake-manual-...`.
+//     hand logs keep the `intake-manual-...` id the file names in `record_id`
+//     (absent in older files: taken_at == scheduled_at mints a new one).
 //   - vitals hr/spo2 are day-batched ({day, samples:[...]}); the vault
 //     flattens them to per-sample arrays and this packs/unpacks by UTC day.
 //     Stress is gone (bd med-0xad.4): an older file's vitals.stress is
@@ -154,8 +155,9 @@ const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
 // absent included, since absent means US there. The account → phone pickup does
 // not ask for it: the pick follows the user (bd med-w6gx.37, Archie 86046).
 // now (the merge instant) and deviceTimeZone are for doses logged in another
-// zone, see mergeAcrossZones.
-export function mergeRecords(existing, rawIncoming, { keepRegister = false, now = 0, deviceTimeZone = 'UTC' } = {}) {
+// zone, see mergeAcrossZones; so is guessed, the Set vaultToRecords filled for
+// this file (bd med-9j4d).
+export function mergeRecords(existing, rawIncoming, { keepRegister = false, now = 0, deviceTimeZone = 'UTC', guessed = new Set() } = {}) {
   // General settings this merge does not take, neither to fill a gap nor with a
   // whole row the receiver lacks: the register, if asked, and, when the receiver
   // holds a live medication, the time zone with its dismissed prompts. A filled
@@ -189,7 +191,7 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   }
   const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && r.clientTs === 0 && !inc.deleted;
   const absent = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r));
-  const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone });
+  const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone, guessed });
   const replaced = new Set(added.map((r) => r.recordId));
   const unions = unionDayBatches(existing, incoming, taken);
   const general = unionGeneralSettings(existing, incoming);
@@ -220,8 +222,11 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
 //     vault is past midnight.
 // A `merged` row of the file goes with the medicine it came for: its slots and
 // floor are the file's, so a medicine this vault holds does not take it.
-// No such dose → the rows come back as they are.
-function mergeAcrossZones(existing, incoming, { now, deviceTimeZone }) {
+// A `guessed` dose (no record_id in the file, so maybe a hand log read as a
+// planned dose) settles no slot still ahead of the merge (bd med-9j4d); a row
+// with a floor is written even when that leaves nothing to cancel.
+// No dose from another zone → the rows come back as they are.
+function mergeAcrossZones(existing, incoming, { now, deviceTimeZone, guessed }) {
   const medIn = (rows, id) => rows.find((r) => r.recordType === 'medication' && !r.deleted && String(r.recordId) === String(id));
   const added = incoming.filter((r) => !(r.recordType === 'medsched' && r.merged && medIn(existing, r.medication_id)));
   const only = (recordType, recordId) => existing.find((r) => r.recordType === recordType && r.recordId === recordId && !r.deleted) || null;
@@ -257,7 +262,7 @@ function mergeAcrossZones(existing, incoming, { now, deviceTimeZone }) {
     // anyway. A zone this engine's Intl does not know names no slot.
     const doses = added
       .filter((r) => isDose(r) && String(r.medication_id) === id && ['TAKEN', 'SKIPPED', 'UNTAKEN'].includes(r.status))
-      .map((r) => ({ ms: Date.parse(r.scheduled_at), tz: zoneOf(r), foreign: foreign(r) }))
+      .map((r) => ({ ms: Date.parse(r.scheduled_at), tz: zoneOf(r), foreign: foreign(r), guessed: guessed.has(r.recordId) }))
       .filter((d) => Number.isFinite(d.ms) && readableZone(d.tz))
       .sort((a, b) => a.ms - b.ms);
     if (!med || doses.length === 0) continue;
@@ -278,6 +283,8 @@ function mergeAcrossZones(existing, incoming, { now, deviceTimeZone }) {
     }
     const entry = mergedBoundary({ med, doses, row, vault });
     if (entry) out.push({ ...row, boundary: [entry] });
+    // Only slots still ahead, which guessed doses leave alone: the floor is due all the same.
+    else if (row.regen_floor && mergedBoundary({ med, doses: doses.map((d) => ({ ...d, guessed: false })), row, vault })) out.push(row);
   }
   return out;
 }
@@ -476,6 +483,14 @@ function stripMeta(rec, drop = []) {
   return out;
 }
 
+// A row whose recordId the import cannot rebuild from its body carries it as
+// `record_id` (bd med-9j4d). Written last: an older app that imported such a
+// file stores the field in the body, and the store's own id must win. The
+// import reads it on intakes only; the other kinds carry it for med-zpkl.
+function withRecordId(rec, drop) {
+  return { ...stripMeta(rec, drop), record_id: rec.recordId };
+}
+
 // toRFC3339 renders a ms epoch as second-precision UTC (dropping the .000 the
 // bare toISOString() appends) so a tz-plan step round-trips byte-identical to
 // the "2026-07-10T07:00:00Z" wire form. The tz-plan body stores ms (what
@@ -530,9 +545,9 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
     items: sortBy(pick('medication'), (r) => Number(r.recordId))
       .map((r) => ({ id: r.recordId, ...stripMeta(r) })),
     intakes: sortBy(pick('intake'), (r) => `${r.scheduled_at}-${r.medication_id}`)
-      .map((r) => stripMeta(r)),
+      .map((r) => withRecordId(r)),
     restocks: sortBy(pick('restock'), (r) => r.restocked_at)
-      .map((r) => stripMeta(r)),
+      .map((r) => withRecordId(r)),
   };
   // Schedule history (bd med-wi09.9), effective order. Omitted when empty so a
   // history-free store exports byte-identical to an older client.
@@ -546,7 +561,7 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
   const bpGoal = singleton('bpgoal', 'bpgoal');
   const bp = {
     readings: sortBy(pick('bp'), (r) => r.measured_at)
-      .map((r) => stripMeta(r, ['category'])),
+      .map((r) => withRecordId(r, ['category'])),
     goal: bpGoal ? stripMeta(bpGoal) : null,
   };
 
@@ -554,9 +569,9 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
   const unitRec = singleton('weightunitpref', 'weight-unit');
   const weight = {
     logs: sortBy(pick('weight'), (r) => r.measured_at)
-      .map((r) => stripMeta(r, ['weight_trend'])),
+      .map((r) => withRecordId(r, ['weight_trend'])),
     // Append-only goal history, oldest first — not just the current goal.
-    goals: sortBy(pick('weightgoal'), (r) => r.set_at).map((r) => stripMeta(r)),
+    goals: sortBy(pick('weightgoal'), (r) => r.set_at).map((r) => withRecordId(r)),
     unit_pref: unitRec ? (unitRec.unit === 'lb' ? 'lb' : 'kg') : null,
   };
 
@@ -595,6 +610,7 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
         const mapped = productNumericId.get(body.product_id);
         if (mapped != null) out.product_id = mapped;
       }
+      out.record_id = r.recordId;
       return out;
     }),
     products: sortBy(productList, (r) => productNumericId.get(r.recordId))
@@ -615,7 +631,7 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
     rotations: sortBy(pick('workoutrotation'), (r) => r.group_id).map((r) => stripMeta(r)),
     sessions: workoutFK('workoutsession', (r) => r.id),
     exercise_logs: sortBy(pick('exerciselog'), (r) => `${r.session_id}-${r.logged_at}`)
-      .map((r) => stripMeta(r, ['id'])),
+      .map((r) => withRecordId(r, ['id'])),
     miband: sortBy(pick('miband'), (r) => r.source_start_ms)
       .map((r) => stripMeta(r, ['id'])),
     equipment: workoutFK('equipment', (r) => r.id),
@@ -646,7 +662,7 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
 
   // --- diary ---
   const diary = {
-    notes: sortBy(pick('note'), (r) => r.created_at).map((r) => stripMeta(r)),
+    notes: sortBy(pick('note'), (r) => r.created_at).map((r) => withRecordId(r)),
   };
 
   // --- tz (current plan + tzplanhistory-* merged back into one oldest-first list) ---
@@ -773,7 +789,7 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
   if (trackerRows.length > 0 || trackerLogs.length > 0) {
     data.trackers = {
       items: sortBy(trackerRows, (r) => String(r.recordId)).map((r) => ({ id: r.recordId, ...stripMeta(r) })),
-      logs: sortBy(trackerLogs, (r) => `${r.trackerId}|${r.date || r.at}|${r.amount ?? ''}`).map((r) => stripMeta(r)),
+      logs: sortBy(trackerLogs, (r) => `${r.trackerId}|${r.date || r.at}|${r.amount ?? ''}`).map((r) => withRecordId(r)),
     };
   }
   // Same rule as `integrations`: emit `[]` (not absent) so a restore can clear
@@ -890,7 +906,9 @@ function historyFromVault(type, row, push) {
 // Import: vault -> records
 // ---------------------------------------------------------------------------
 
-export function vaultToRecords(vault, { now } = {}) {
+// `guessed` (a Set, optional) receives the recordIds of the intakes whose file
+// entry had no record_id, for mergeRecords.
+export function vaultToRecords(vault, { now, guessed } = {}) {
   // Guard the destructive replace: importAll wipes the whole record store, so a
   // wrong/foreign/future file must be rejected BEFORE that (mirrors bot mode's
   // validateVault 400 in internal/server/vault_import.go). Without this, any
@@ -922,7 +940,10 @@ export function vaultToRecords(vault, { now } = {}) {
     let unique = recordId;
     for (let n = 2; usedIds.has(`${recordType}:${unique}`); n += 1) unique = `${recordId}-${n}`;
     usedIds.add(`${recordType}:${unique}`);
-    out.push({ ...body, recordType, recordId: unique, ...base() });
+    // record_id (withRecordId) belongs to the file, never to a stored body.
+    const { record_id, ...rest } = body;
+    out.push({ ...rest, recordType, recordId: unique, ...base() });
+    return unique;
   };
 
   // --- medications (recordId IS the numeric id) ---
@@ -932,7 +953,13 @@ export function vaultToRecords(vault, { now } = {}) {
     push('medication', id, body);
   }
   for (const it of meds.intakes || []) {
-    const manual = it.taken_at != null && it.taken_at === it.scheduled_at;
+    // Hand log or planned dose (bd med-9j4d): the id in the file says which, by
+    // its prefix alone. An older file has none: equal times mean a hand log,
+    // which misreads a dose stamped with its planned time ("Mark all taken").
+    const fileId = it.record_id == null ? null : String(it.record_id);
+    const manual = fileId !== null
+      ? fileId.startsWith('intake-manual-')
+      : it.taken_at != null && it.taken_at === it.scheduled_at;
     // A tz_step dose and its shadowed 'schedule' sibling legitimately share
     // (medication_id, scheduled_at) in bot mode, so the source must be part of
     // the id. 'schedule' keeps the bare form the live cloud readers look up.
@@ -944,10 +971,13 @@ export function vaultToRecords(vault, { now } = {}) {
       throw new Error(`Corrupt backup: intake has unparseable scheduled_at ${JSON.stringify(it.scheduled_at)}`);
     }
     const slot = `intake-${it.medication_id}-${Math.floor(scheduledMs / 1000)}`;
-    const recordId = manual
-      ? `intake-manual-${nowMs}-${seq += 1}`
-      : (it.source && it.source !== 'schedule' ? `${slot}-${it.source}` : slot);
-    push('intake', recordId, { ...it });
+    // Only a hand log's id of the exact shape (medintake.js genManualId, the mint
+    // below) is taken from the file, so a second Merge finds the row. Any other
+    // tail, such as push()'s `-2`, gets a new one.
+    let recordId = it.source && it.source !== 'schedule' ? `${slot}-${it.source}` : slot;
+    if (manual) recordId = /^intake-manual-\d+-\d+$/.test(fileId) ? fileId : `intake-manual-${nowMs}-${seq += 1}`;
+    const landed = push('intake', recordId, { ...it });
+    if (guessed && fileId === null) guessed.add(landed);
   }
   for (const r of meds.restocks || []) push('restock', mintNum(), { ...r });
   for (const s of meds.schedules || []) historyFromVault('medsched', s, push);

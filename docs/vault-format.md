@@ -108,8 +108,15 @@ date), so a logged day never shows its dose as due. A medicine the merge itself
 adds is planned from the merge day only: its earlier unlogged days show nothing,
 not "missed", so its adherence for that time can read higher. A dose with no
 zone (a very old client's) cancels nothing and can keep a false due on past
-days. Both unions keep the receiver's `clientTs`. Re-minted leaf
-ids never collide, so a leaf row on both sides lands twice; merge is meant for
+days. A dose whose file entry has no `record_id` (an older app's file, bd
+med-9j4d) may be a corrected hand log, so it settles only a slot at or before the
+merge instant, never one still ahead: a dose taken early on the merge day can
+show as upcoming again. `vaultToRecords` reports those doses to the caller
+(`guessed`), which hands them to `mergeRecords`; nothing about it is stored.
+Both unions keep the receiver's `clientTs`. Re-minted leaf
+ids never collide, so a leaf row on both sides lands twice, except a hand-logged
+dose that carries its `record_id`: a second Merge finds it, and the receiver's
+copy, a deleted one included, stays. Merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
 import numbers 1..n per file — `foodproduct-<n>` (a native product exports as a
 synthetic 1..n), `tzhistory-<n>`, `tzplanhistory-<n>` — are not identity: when
@@ -130,6 +137,13 @@ are the exception and are not remapped.
   restocks, intakes, exercise logs, miband workouts, sleep/day-stat/sample rows.
   Nothing references them; import mints fresh ids. A file may carry an `id` on a leaf
   record but import ignores it and it is not part of the round-trip equality contract.
+- **`record_id`** (string, optional, bd med-9j4d) — the store's own recordId, written on
+  every intake, restock, bp reading, weight log, weight goal, food log, exercise log,
+  diary note and tracker log. Import reads it on **intakes only** (see
+  [`medications`](#medications)); on the other kinds it is ignored and the id is minted or
+  derived as before. It is never stored as a body field. The version stays 1: an older app
+  ignores the field, keeps it as an unknown body field and exports it again, so a newer app
+  reading that file still gets the original id. Files without it stay importable forever.
 - **Deterministic re-mint on cloud import** — a scheduled intake's cloud recordId is
   `intake-<medId>-<slotUnixSeconds>`, a scheduled session's is
   `session-<groupId>-<localDate>`, a rotation's is `rotation-<groupId>` — derived from
@@ -181,13 +195,16 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   (the same, on a dose a merge brought in from another zone; `tz` is then absent and
   names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str) and `conflict` (object); `status` may also be
   `UNTAKEN` (an explicit undo, read as pending). See
-  [cloud-mode.md → Sync protocol](cloud-mode.md#sync-protocol). No stored `id`: scheduled intakes
-  re-mint deterministically as `intake-<medId>-<slotUnixSeconds>` on cloud import
-  (a non-`schedule` source is appended — `intake-<medId>-<slot>-tz_step` — since both
-  legitimately share one slot);
-  manual intakes (`source` other than schedule / a `taken_at` with no schedule slot)
-  re-mint as `intake-manual-<ms>-<rand>` unless the file already carries a cloud
-  recordId to preserve.
+  [cloud-mode.md → Sync protocol](cloud-mode.md#sync-protocol). `record_id` tells a planned
+  dose from a hand log on import:
+  - it starts with `intake-manual-`: a hand log. The id is kept when it has the exact shape
+    `intake-manual-<digits>-<digits>`, else a new one is minted;
+  - any other value: a planned dose, `intake-<medId>-<slotUnixSeconds>` derived from the
+    row's own fields, never copied (a non-`schedule` source is appended,
+    `intake-<medId>-<slot>-tz_step`, since both legitimately share one slot). So a dose
+    marked with "Mark all taken", whose `taken_at` equals `scheduled_at`, stays planned;
+  - absent (an older file): guessed. `taken_at` equal to `scheduled_at` is a hand log with
+    a new `intake-manual-<ms>-<n>` id, anything else a planned dose.
 - **restock** — `medication_id` (number), `quantity` (num), `note` (str), `restocked_at` (RFC3339).
   Written only by clients older than the stock ledger; still counted as a refill.
 - **stock** (bd med-wi09.13) — the stock ledger, one immutable row per movement: `id`
@@ -786,6 +803,9 @@ Export → import → export (and each single hop) must be
   same keys the `.nxk` migration path mints — so a full-vault import followed by a Mi Band
   `.nxk` migration of the same night/session converges to one record instead of double-
   counting.
+- **`record_id`** — kept on intakes; on the other kinds that carry it, each import mints a
+  new one (a check day's derived tracker log id excepted), so it is not compared there. An
+  intake from a file without the field exports with one. Legacy bot files omit it.
 - **Cloud-only equipment** — `workouts.equipment`, `workouts.locations`,
   `workouts.active_location_id`, the per-row
   `library.equipment_id` / `exercises.equipment_id`, `library.aliases` and the session
@@ -829,6 +849,9 @@ importable. Since bd med-0xad.4 the main fixture carries no `vitals.stress`; the
 export keeps its stress block, which import ignores. The main fixture's one sleep entry is
 a bot-era session (no `source_id`, `timezone_offset` in seconds east): import still mints
 it as `sleep-<start_ms>`, and the round-trip test runs the conversion pass over it.
+
+Each kind that carries `record_id` has at least one row with it and one without, so the
+fixture pins this version's files and older ones (bd med-9j4d).
 
 Every list-shaped block carries **≥2 rows** on purpose (two gamification targets, two
 ledger rows, two band overrides, two experiments — one active + one resolved, two modes, two api tokens, two tz plans — one `COMPLETED` + one `PENDING_APPROVAL`, two

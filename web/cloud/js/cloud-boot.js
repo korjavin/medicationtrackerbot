@@ -557,7 +557,8 @@ window.MedTrackerCloudReady = (async function boot() {
                 import('/js/apishim.js'),
             ]);
             const vault = typeof json === 'string' ? JSON.parse(json) : json;
-            const records = vaultToRecords(vault, { now: Date.now() });
+            const guessed = new Set();
+            const records = vaultToRecords(vault, { now: Date.now(), guessed });
             const merge = mode === 'merge';
             // Managed set is narrowed per-file: a secrets-free vault must not
             // wipe the destination's integrations keys / api tokens.
@@ -603,7 +604,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 await replaceAllRecords((here) => {
                     const mine = new Set(here);
                     const merged = mergeRecords(here, records, {
-                        keepRegister: true, now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+                        keepRegister: true, now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed,
                     });
                     const rewritten = new Set(here.map((r) => r.recordId));
                     for (const r of merged) if (mine.has(r)) rewritten.delete(r.recordId);

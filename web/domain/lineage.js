@@ -512,7 +512,9 @@ export function regenerationStartMs({ transitions = [], intakes = [], timeZone, 
 // zone (bd med-1kro, Archie 86391): the slots this vault lists for `med` that
 // those doses settle, each cancelled into its dose. Not boundary(): its rules 2
 // and 4 keep old instants that no segment of this vault lists.
-// `doses` {ms, tz, foreign} are the medicine's doses the Merge adds, by time.
+// `doses` {ms, tz, foreign, guessed} are the medicine's doses the Merge adds, by
+// time. A guessed one (its file named no record id, so it may be a hand log)
+// settles only a slot at or before nowMs, the merge instant (bd med-9j4d).
 // Per foreign one, on its local date in its own zone: the slot at the same
 // HH:MM; else, once all of those are taken, the free slot nearest by wall clock
 // (tie: the earlier). Nearness decides here only, once, and is stored; the
@@ -556,18 +558,19 @@ export function mergedBoundary({ med, doses, row, vault }) {
   };
   const minutes = (hm) => hm.hour * 60 + hm.minute;
   const slotMinutes = (s) => minutes(parseTimeOfDay(s.localTime));
+  const open = (d) => [...free].filter((s) => !d.guessed || s.at <= nowMs);
   const rest = [];
   for (const d of doses.filter((x) => x.foreign && !settled.has(slotId(medId, x.ms)))) {
     const date = localDateIn(d.ms, d.tz);
     // The slot's wall time read in the dose's zone, so a DST gap still matches.
-    const same = [...free].find((s) => s.localDate === date && localWallToUtcMs(Date.parse(s.localDate) + slotMinutes(s) * 60_000, d.tz) === d.ms);
+    const same = open(d).find((s) => s.localDate === date && localWallToUtcMs(Date.parse(s.localDate) + slotMinutes(s) * 60_000, d.tz) === d.ms);
     if (same) take(same, d);
     else if (!slots.some((s) => s.occId === slotId(medId, d.ms))) rest.push(d);
   }
   for (const d of rest) {
     const date = localDateIn(d.ms, d.tz);
     const off = (s) => Math.abs(slotMinutes(s) - minutes(localDateTimeParts(d.ms, d.tz)));
-    const [near] = [...free].filter((s) => s.localDate === date && !logged.has(s.occId)).sort((a, b) => off(a) - off(b) || a.at - b.at);
+    const [near] = open(d).filter((s) => s.localDate === date && !logged.has(s.occId)).sort((a, b) => off(a) - off(b) || a.at - b.at);
     if (near) take(near, d);
   }
   const cancelled = Object.keys(replacement);
