@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
+import { JSDOM } from 'jsdom';
 import {
   establishLdkCache, forwardableShareFragment, readLdkRecord, runUnlockFlow, unlockSuccessTarget,
   verifyLdkDurable, warmUnlock,
@@ -464,6 +465,87 @@ describe('unlock share-plan fragment (med-uo64.3)', () => {
       expect(call).toHaveBeenCalledTimes(1);
     });
 
+  });
+
+  // bd med-w6gx.46: the deletion warning sends people to Add a device and says
+  // that a code on screen means the sign-in counted. So the code may appear only
+  // after login/finish answered ok (the server stamps the passkey before it
+  // answers, webauthn.go LoginFinish), also with a warm cache, and never
+  // offline. Real transfer.js + unlock.js; fetch fakes the server's routes.
+  describe('Add a device shows its code only after a recorded sign-in', () => {
+    it.each([
+      ['web and iPhone', {}],
+      ['Android app', { android: true }],
+      ['offline', { fail: 'login/begin', network: true }],
+      ['connection lost before login/finish', { fail: 'login/finish', network: true }],
+      ['login/finish refused', { fail: 'login/finish' }],
+    ])('%s', async (_name, { android, fail, network }) => {
+      installFakeIdb();
+      const accountId = 'acct-9';
+      const dek = generateDEK();
+      await establishLdkCache(dek, accountId); // this device is already unlocked
+      const credId = globalThis.crypto.getRandomValues(new Uint8Array(32));
+      const prfBytes = globalThis.crypto.getRandomValues(new Uint8Array(32));
+      const kek = await deriveKEK(prfBytes, accountId, credId);
+      const envelope = await wrapEnvelope({ kek, dek, kMac: await deriveKMac(dek), accountId, credentialId: credId });
+      const allow = [{ type: 'public-key', id: credId.buffer }];
+      let asked;
+      const dom = new JSDOM('<div id="app"></div>', { url: 'https://acct.example.test/' });
+      setGlobal('window', globalThis);
+      if (android) setGlobal('wgNative', { postMessage() {}, addEventListener() {} });
+      setGlobal('document', dom.window.document);
+      setGlobal('location', dom.window.location);
+      setGlobal('PublicKeyCredential', { parseRequestOptionsFromJSON: () => ({ allowCredentials: allow }) });
+      setGlobal('navigator', {
+        credentials: {
+          get: async ({ publicKey }) => {
+            asked = publicKey.allowCredentials;
+            return {
+              rawId: credId.buffer,
+              getClientExtensionResults: () => ({ prf: { results: { first: prfBytes.buffer } } }),
+              toJSON: () => ({ id: 'cred-1', rawId: 'cred-1', response: {}, clientExtensionResults: {} }),
+            };
+          },
+        },
+      });
+      const urls = [];
+      setGlobal('fetch', async (url) => {
+        const u = String(url);
+        urls.push(u);
+        if (fail && u.endsWith(fail)) {
+          if (network) throw new TypeError('Failed to fetch');
+          return { ok: false, status: 500, json: async () => ({}) };
+        }
+        const body = {
+          '/api/webauthn/login/begin': { publicKey: {} },
+          '/api/webauthn/login/finish': { account_id: accountId },
+          '/api/transfer': { expires_at: new Date(Date.now() + 600000).toISOString() },
+        }[u] || (u.startsWith('/api/envelopes/') && { nonce: toBase64(envelope.nonce), ct: toBase64(envelope.ct) });
+        if (!body) throw new Error('unexpected fetch ' + u);
+        return { ok: true, status: 200, json: async () => body };
+      });
+
+      const { renderAddDevice } = await import('../transfer.js');
+      const app = dom.window.document.getElementById('app');
+      const flow = renderAddDevice(app, { accountId }, () => {});
+      app.querySelector('#transfer-confirm').click();
+      try {
+        if (fail) {
+          await vi.waitFor(() => expect(app.querySelector('#transfer-retry')).not.toBeNull());
+          expect(app.querySelector('#transfer-fallback')).toBeNull();
+          expect(urls).not.toContain('/api/transfer');
+        } else {
+          await vi.waitFor(() => expect(app.querySelector('#transfer-fallback')?.textContent).toBeTruthy());
+          expect(urls.map((u) => u.replace(/(envelopes\/).*/, '$1'))).toEqual([
+            '/api/webauthn/login/begin', '/api/webauthn/login/finish', '/api/envelopes/', '/api/transfer',
+          ]);
+          expect(asked).toEqual(android ? [] : allow);
+        }
+      } finally {
+        flow.stop();
+        dom.window.close();
+      }
+    });
   });
 
   // med-5h1t.3: session renewal is login-only — no PRF requested, none needed,

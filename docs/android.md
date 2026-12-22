@@ -1188,6 +1188,13 @@ Shots: `reminders-offline-*` (system screens, the shade, the take sheets,
 `stale-taken-toast`, `stale-moved-mt6`, the offline start, `shade-locked`,
 `locked-prompt` (black: FLAG_SECURE), `locked-take-sheet`).
 
+**`switch-reminder`** (bd med-nt9p.75; claims the invite, dispatch it alone:
+not in `all`, which it would push against the job timeout): a phone-only
+reminder rings with the app killed (the control) → a second one armed → the
+invite, *Turn on sync* (records left on the phone) → the claim page past its
+due time: nothing posts, no alarm, an empty shade → claimed, the account's own
+reminder rings.
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a

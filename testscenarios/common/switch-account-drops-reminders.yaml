@@ -1,0 +1,18 @@
+id: switch-account-drops-reminders
+title: Switching to an account drops the pending reminders of the records left behind
+platforms: [android, ios]
+preconditions:
+  - The app used without an account, notifications enabled
+  - A medication with a reminder due in a few minutes
+steps:
+  - Before the reminder is due, open an invite and switch to the account
+  - Wait past the reminder's time
+  - Add a medication on the account and close the app
+invariants:
+  - The old reminder never fires after the switch
+  - Reminders already in the notification shade are gone after the switch
+  - The account's own reminders fire
+covered_by:
+  android: android/qa/scenarios/switch-reminder.mjs
+  ios: manual
+source: [med-o7zq.9, med-nt9p.75]
