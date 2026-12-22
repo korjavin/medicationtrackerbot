@@ -44,8 +44,6 @@ type DeleteRequest struct {
 	SignedIn    SignedInSince
 	// Unclear names the fact that is missing or contradictory.
 	Unclear string
-	// DateUnclear: the request date itself cannot be trusted, so neither can DueAt.
-	DateUnclear bool
 	// Due is true only with a clear "no" and a finished window.
 	Due bool
 }
@@ -57,13 +55,13 @@ func (d *DeleteRequest) evaluate(accountCreated time.Time, creds []Credential, n
 	d.SignedIn = SignedInUnclear
 	switch {
 	case d.RequestedAt.Unix() <= 0:
-		d.Unclear, d.DateUnclear = "the request date is not a real date", true
+		d.Unclear = "the request date is not a real date"
 		return
 	case now.Before(d.RequestedAt):
-		d.Unclear, d.DateUnclear = "this server's clock is behind the request date", true
+		d.Unclear = "this server's clock is behind the request date"
 		return
 	case d.RequestedAt.Before(accountCreated):
-		d.Unclear, d.DateUnclear = "the request date is before the account was created", true
+		d.Unclear = "the request date is before the account was created"
 		return
 	}
 	for _, c := range creds {

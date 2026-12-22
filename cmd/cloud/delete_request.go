@@ -106,7 +106,7 @@ func adminDeleteRequest(ctx context.Context, store *cloudstore.Repo, cfg config,
 	case req.SignedIn == cloudstore.SignedInYes:
 		fmt.Println("warning not sent: someone signed in since the request; run delete-request --cancel, then delete-request again if this is a new request")
 		return 0
-	case req.DateUnclear:
+	case req.SignedIn == cloudstore.SignedInUnclear:
 		fmt.Printf("warning not sent: %s\n", req.Unclear)
 		return 1
 	case !now.Before(req.DueAt):

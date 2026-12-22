@@ -395,9 +395,30 @@ func TestDeleteRequest_TelegramWarning(t *testing.T) {
 		}
 	}
 
+	// Unclear, whatever the reason: the account must not be deleted, so the
+	// warning would be wrong.
+	calls = nil
+	code, out = runDeleteRequest(t, r, cfg, delRequested.Add(-time.Hour), "acme")
+	if code != 1 {
+		t.Errorf("clock behind: code %d", code)
+	}
+	mustHave(t, out, "warning not sent: this server's clock is behind the request date")
+	signIn(t, r, "k1", time.Unix(0, 0))
+	code, out = runDeleteRequest(t, r, cfg, delRequested, "acme")
+	if code != 1 {
+		t.Errorf("zero sign-in date: code %d", code)
+	}
+	mustHave(t, out, "warning not sent: a passkey has no valid last sign-in date")
+	signIn(t, r, "k1", delCreated)
+	addPasskey(t, r, "k0", "a1", time.Unix(0, 0))
+	_, out = runDeleteRequest(t, r, cfg, delRequested, "acme")
+	mustHave(t, out, "warning not sent: a passkey has no creation date")
+	if len(calls) != 0 {
+		t.Errorf("warned while unclear: %+v", calls)
+	}
+
 	// A sign-in already cancelled the request, so the warning would be wrong.
 	signIn(t, r, "k1", delRequested.Add(time.Hour))
-	calls = nil
 	_, out = runDeleteRequest(t, r, cfg, delRequested.Add(2*time.Hour), "acme")
 	mustHave(t, out, "warning not sent: someone signed in")
 	if len(calls) != 0 {

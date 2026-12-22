@@ -303,9 +303,16 @@ A request is `unclear` in these cases:
   last used. Cancel the request, or wait for a sign-in with a good date.
 
 An account with no passkey left shows `no`, because removing a device that signed
-in after the request cancels the request at that moment. That holds only while the
-server runs a build with this rule. After a rollback to a build without it, treat
-an account with no passkey (`inspect` lists no devices) as `unclear`.
+in after the request cancels the request at that moment.
+
+**After a rollback.** A build without that rule loses the sign-in dates of every
+device removed while it runs, and its `delete` does not check the request. So a
+`no` can be wrong afterwards, also for accounts that still have passkeys.
+
+1. While such a build runs, delete no account on request.
+2. Once a build with the rule runs again, treat every request that was open during
+   the rollback as `unclear`: cancel it and start it again. The due dates then lie
+   later than the requester was told; do not move them back.
 
 **Known limits**
 
