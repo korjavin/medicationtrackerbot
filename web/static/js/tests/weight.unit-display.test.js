@@ -116,8 +116,8 @@ describe('Weight render surfaces honor unit preference (Task 5)', () => {
             window.renderWeightGoalCard(logs, { goal: 75, goal_direction: 'lose', highest_weight: 85 });
             const delta = document.querySelector('.wg-weight-goal-card__delta');
             // 5 kg above goal ≈ 11.0 lb
-            expect(delta.textContent).toMatch(/lb to goal/);
-            expect(delta.textContent).toMatch(/\+11\.0/);
+            // Unsigned, like the Goal Line path (bd med-3kua).
+            expect(delta.textContent).toBe('11.0 lb to goal');
         });
     });
 

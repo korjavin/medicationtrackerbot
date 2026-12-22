@@ -2,6 +2,7 @@
 // loop over the "demo" store-* scenes (tests/visual/demo-vault.json) on a 1080×1920 screen at 09:41
 // with a demo-mode status bar, then the checked-in feature graphic beside them in play/. Device
 // settings are put back at the end. Not in `all`.
+import { execFileSync } from 'node:child_process';
 import { readFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -81,9 +82,11 @@ export default async function storeShots(ctx) {
       const names = doc.scenes.filter((s) => s.demo).map((s) => s.name);
       if (names.length !== 8) throw new Error(`want 8 store scenes, got ${names}`);
       for (const name of names) {
-        const png = readFileSync(join(dir, `${name}.png`)); // IHDR: width, height at 16, 20
-        const got = `${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`;
-        if (got !== SIZE) throw new Error(`${name} is ${got}`);
+        const file = join(dir, `${name}.png`);
+        execFileSync('convert', [file, '-alpha', 'off', `PNG24:${file}`]); // Play refuses alpha; screencap writes it
+        const png = readFileSync(file); // IHDR: width, height at 16, 20; colour type at 25 (2 = RGB)
+        const got = `${png.readUInt32BE(16)}x${png.readUInt32BE(20)} type ${png[25]}`;
+        if (got !== `${SIZE} type 2`) throw new Error(`${name} is ${got}`);
       }
       copyFileSync(join(here, '../../../docs/design/store/feature-graphic.png'), join(dir, 'feature-graphic.png'));
     });

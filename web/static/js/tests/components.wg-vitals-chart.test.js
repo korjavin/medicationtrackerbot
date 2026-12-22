@@ -217,7 +217,7 @@ describe('WGVitalsChart.render', () => {
         const dayLabels = svg.querySelectorAll('text.wg-vitals-chart__day-label');
         expect(dayLabels.length).toBe(5);
         for (const label of dayLabels) {
-            expect(label.textContent).toMatch(/^\d+\/\d+$/);
+            expect(label.textContent).toMatch(/^\d\d\.\d\d$/);
         }
     });
 

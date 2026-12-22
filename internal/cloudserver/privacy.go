@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/korjavin/medicationtrackerbot/docs"
+	"github.com/korjavin/medicationtrackerbot/internal/cloudstore"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -73,6 +75,9 @@ func supportContact() string {
 	return c
 }
 
+// ProductName is the name this server goes by (PRIVACY_NAME).
+func ProductName() string { return privacyEnv("PRIVACY_NAME", "MyHealthBot") }
+
 // privacyEnv returns env var k, or def when unset/empty.
 func privacyEnv(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -83,8 +88,8 @@ func privacyEnv(k, def string) string {
 
 // renderPublicPage renders one of docs/privacy-policy.md, support.md and
 // delete-account.md (once, in New) with the
-// {{HOST}}, {{CONTACT}}, {{NAME}} and {{OPERATOR}} placeholders filled in before parsing, so the repo
-// text carries no domain or address. goldmark escapes raw HTML by default (no
+// {{HOST}}, {{CONTACT}}, {{NAME}}, {{OPERATOR}} and {{DELETE_DAYS}} placeholders filled in before parsing, so the repo
+// text carries no domain or address, and the deletion window is the CLI's. goldmark escapes raw HTML by default (no
 // WithUnsafe), so neither the markdown nor the env values can inject markup.
 // The first line, "# <title>", is also the HTML title.
 func renderPublicPage(md []byte, host, contact, name, operator string) []byte {
@@ -94,7 +99,8 @@ func renderPublicPage(md []byte, host, contact, name, operator string) []byte {
 	if !strings.Contains(contact, "@") {
 		pairs = []string{"<{{CONTACT}}>", "the in-app feedback form", "{{CONTACT}}", ""}
 	}
-	pairs = append(pairs, "{{NAME}}", name, "{{OPERATOR}}", operator, "{{HOST}}", host)
+	pairs = append(pairs, "{{NAME}}", name, "{{OPERATOR}}", operator, "{{HOST}}", host,
+		"{{DELETE_DAYS}}", strconv.Itoa(cloudstore.DeleteRequestDays))
 	src := []byte(strings.NewReplacer(pairs...).Replace(string(md)))
 	title, _, _ := strings.Cut(strings.TrimPrefix(string(src), "# "), "\n")
 	gm := goldmark.New(goldmark.WithExtensions(extension.Table))
