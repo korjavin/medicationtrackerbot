@@ -1,10 +1,12 @@
 // Does Android's own background restriction delay a reminder with the app closed (bd med-nt9p.78)?
 // States: control (unrestricted), bg (RUN_ANY_IN_BACKGROUND ignore: "Restricted" battery use), bucket
 // (standby bucket RESTRICTED). Each with and without the exact-alarm grant, REPEATS times, unplugged
-// (charging lifts bucket limits). A trial: open the app, schedule one row over the bridge, close and
-// kill the app, set the state, read it back before and at the due time, then take the fire time from
-// the shell's own "fire posted … through=<due>" logcat line. Not fired: `dumpsys alarm` names the
-// time the system moved it to, and the state is lifted to see the held alarm go.
+// (charging lifts bucket limits). A trial: open the app, schedule two rows over the bridge, close and
+// kill the app, set the state, read it back before and at the due time, then take the fire times from
+// the shell's own "fire posted … through=<due>" logcat lines. Two rows, because the RESTRICTED bucket
+// is a quota of one wake a day and the launch's force-stop clears the wakes counted so far: one row
+// per launch never meets the quota (run 50924053161). Not fired: `dumpsys alarm` names the time the
+// system moved it to, and the state is lifted to see the held alarm go.
 // It measures AOSP only: an emulator says nothing about phone makers' own battery managers.
 // results.reminderRestricted has every trial; a trial that could not be set up fails the run.
 import { writeFileSync } from 'node:fs';
@@ -14,9 +16,10 @@ export const retry = false;
 
 const REPEATS = 3;
 const LEAD = 40;
-/** Seconds after the due time a trial waits for the alarm; the first restricted trial of a case waits longer. */
-const WAIT = 90;
-const LONG_WAIT = 240;
+const GAP = 45;
+/** Seconds after the second due time a trial waits; the first one of a case waits longer. */
+const WAIT = 60;
+const LONG_WAIT = 120;
 
 const expect = (cond, what) => { if (!cond) throw new Error(what); };
 
@@ -55,7 +58,6 @@ export default async function reminderRestricted(ctx) {
   const state = async () => ({
     runAny: ((await quiet(`cmd appops get ${pkg} RUN_ANY_IN_BACKGROUND`)).match(/RUN_ANY_IN_BACKGROUND: (\w+)/) || [])[1] || 'default',
     bucket: await quiet(`am get-standby-bucket ${pkg}`),
-    level: await quiet(`am get-bg-restriction-level ${pkg}`), // API 33+
     pid: await shell(`pidof ${pkg}`).catch(() => ''),
     powered: /(AC|USB|Wireless|Dock) powered: true/.test(await quiet('dumpsys battery')),
     parole: (await quiet('dumpsys alarm | grep -i parole')).trim(),
@@ -63,11 +65,14 @@ export default async function reminderRestricted(ctx) {
   const inState = (name, s) => !s.powered && (name === 'bg' ? s.runAny === 'ignore'
     : name === 'bucket' ? s.bucket === '45' : s.runAny !== 'ignore' && s.bucket !== '45');
   /** Our pending alarm in dumpsys alarm, with the lines that say when and why it is deferred. */
-  const alarm = async () => (await quiet(`dumpsys alarm | grep -A 7 "Alarm{.* origWhen .* ${pkg}}"`)).split('\n').map((l) => l.trim());
+  const alarm = async () => (await quiet(`dumpsys alarm | grep -A 4 "Alarm{.* origWhen .* ${pkg}}"`)).split('\n').map((l) => l.trim());
+  /** When the shell posted the row due at `due` (epoch seconds), 0 when not yet. */
   const firedAt = async (due) => {
-    const line = (await quiet('logcat -d -v epoch -s Notifications:I')).split('\n').find((l) => l.includes(`through=${due} `));
+    const line = (await quiet('logcat -d -v epoch -s Notifications:I')).split('\n')
+      .find((l) => Number((l.match(/fire posted [1-9].* through=(\d+) /) || [])[1]) >= due);
     return line ? Number(line.trim().split(/\s+/)[0]) : 0;
   };
+  const late = (at, due) => (at ? Math.round((at - due) * 10) / 10 : null);
 
   async function trial(name, exact, n) {
     const t = { state: name, grant: exact, n };
@@ -79,17 +84,10 @@ export default async function reminderRestricted(ctx) {
     const page = await ctx.attachPage() || await ctx.attachPage();
     expect(page, 'no WebView page');
     await sleep(6000); // past the page's own first replace-all
-    if (n === 1 && name !== 'control') {
-      // What the app would read about itself while it is open.
-      await apply[name]();
-      await shell('input keyevent KEYCODE_HOME');
-      await sleep(1500);
-      await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
-      await sleep(1500);
-      t.whileOpen = await state();
-    }
     const due = (await now()) + LEAD;
-    const sent = await rawCall(page, 'notifications.schedule', { items: [{ fireAtUnix: due, title: 'Med Tracker', body: `QA ${name} ${n}`, url: '/?section=today' }] });
+    const due2 = due + GAP;
+    const row = (fireAtUnix) => ({ fireAtUnix, title: 'Med Tracker', body: `QA ${name} ${n}`, url: '/?section=today' });
+    const sent = await rawCall(page, 'notifications.schedule', { items: [row(due), row(due2)] });
     expect(sent.ok, `schedule ${JSON.stringify(sent)}`);
     await shell('input keyevent KEYCODE_HOME');
     await sleep(1500);
@@ -98,7 +96,7 @@ export default async function reminderRestricted(ctx) {
     if (pid) await shell(`kill -9 ${pid}`);
     await sleep(1000);
     await apply[name]();
-    t.due = due;
+    t.due = [due, due2];
     t.set = await state();
     t.alarm = await alarm();
     expect(!t.set.pid && inState(name, t.set), `state not set: ${JSON.stringify(t.set)}`);
@@ -106,19 +104,26 @@ export default async function reminderRestricted(ctx) {
     while ((await now()) < due - 10) await sleep(1000);
     t.atDue = await state();
     expect(!t.atDue.pid && inState(name, t.atDue), `state lost before the due time: ${JSON.stringify(t.atDue)}`);
-    const wait = n === 1 ? LONG_WAIT : WAIT;
-    let at = 0;
-    while (!(at = await firedAt(due)) && (await now()) < due + wait) await sleep(2000);
-    if (at) t.lateS = Math.round((at - due) * 10) / 10;
-    else {
-      t.notFiredWithinS = wait;
-      t.after = await state();
+    const end = due2 + (n === 1 ? LONG_WAIT : WAIT);
+    while (!(await firedAt(due2)) && (await now()) < end) await sleep(2000);
+    const at = [await firedAt(due), await firedAt(due2)];
+    t.lateS = [late(at[0], due), late(at[1], due2)];
+    t.after = await state();
+    expect(inState(name, t.after), `state lost during the trial: ${JSON.stringify(t.after)}`);
+    if (!at[1]) {
+      t.waitedS = end - due2;
       t.alarmAfter = await alarm();
       writeFileSync(join(ctx.out, `alarm-${name}-${exact ? 'exact' : 'inexact'}-${n}.txt`), await quiet('dumpsys alarm'));
+    }
+    if (n === 1 && name !== 'control') {
+      // What opening the app does to the state: all the app could ever read about itself for the page.
+      await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
+      t.onOpen = await state();
+    } else if (!at[1]) {
       await lift();
       const lifted = await now();
-      while (!(at = await firedAt(due)) && (await now()) < lifted + 20) await sleep(2000);
-      t.firedAfterLiftS = at ? Math.round((at - lifted) * 10) / 10 : null;
+      while (!(await firedAt(due2)) && (await now()) < lifted + 20) await sleep(2000);
+      t.firedAfterLiftS = late(await firedAt(due2), lifted);
     }
     ctx.log('trial', JSON.stringify(t));
   }
@@ -126,9 +131,11 @@ export default async function reminderRestricted(ctx) {
   await shell(`pm clear ${pkg}`);
   await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`).catch(() => {}); // API 33+
   await shell('dumpsys battery unplug');
+  // API 34's control and bg are measured already (run 50924053161).
+  const states = r.api === '34' ? ['bucket'] : ['control', 'bg', 'bucket'];
   try {
     for (const exact of [true, false]) {
-      for (const name of ['control', 'bg', 'bucket']) {
+      for (const name of states) {
         for (let n = 1; n <= REPEATS; n++) {
           // A trial that breaks (emulator flake) does not cost the others: recorded, thrown at the end.
           await ctx.step(`${name}, ${exact ? 'exact' : 'no'} grant, ${n}`, () => trial(name, exact, n)).catch((e) => {
