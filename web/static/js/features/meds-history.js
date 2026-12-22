@@ -636,6 +636,10 @@ function addTimeInput(value = '') {
 
     const lead = document.createElement('span');
     lead.className = 'wg-row__lead';
+    lead.classList.add('wg-meds-editor__clock');
+    // A button for pointers and screen readers, not a tab stop: keys type the time.
+    lead.setAttribute('role', 'button');
+    lead.setAttribute('aria-label', 'Choose dose time');
     const clock = document.createElement('i');
     clock.className = 'wg-ico';
     clock.dataset.icon = 'clock';
@@ -667,12 +671,19 @@ function addTimeInput(value = '') {
     };
     input.addEventListener('input', sync);
     input.addEventListener('change', sync);
-    // Desktop Chrome only focuses a segment on click, and the row hides its own
-    // picker button (styles.css, med-euwj): every click opens the picker.
-    input.addEventListener('click', () => {
+    const openPicker = () => {
         if (typeof input.showPicker !== 'function') return;
         try { input.showPicker(); } catch (_) { /* the tap already focused it */ }
+    };
+    // Desktop Chrome only focuses a segment on click, and the row hides its own
+    // picker button (styles.css, med-euwj), so a click or tap opens the picker.
+    // Except a mouse click on a filled time: the popup swallows typed digits, so
+    // there the row's clock opens it.
+    input.addEventListener('click', () => {
+        if (input.value && window.matchMedia?.('(pointer: fine)').matches) return;
+        openPicker();
     });
+    lead.addEventListener('click', openPicker);
     sync();
     body.append(unset, input);
 

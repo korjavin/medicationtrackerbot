@@ -232,9 +232,22 @@ describe('Medication editor page (kit M5–M6)', () => {
         input.dispatchEvent(new window.Event('input'));
         expect(row.classList.contains('is-unset')).toBe(false);
         expect(row.querySelector('.wg-row__lead').classList.contains('wg-row__lead--sun')).toBe(false);
-        // A filled row has no picker button of its own (med-euwj): the click is it.
+        // A filled row has no picker button of its own (med-euwj): a tap is it.
         input.click();
         expect(input.showPicker).toHaveBeenCalledTimes(2);
+
+        // With a mouse the click leaves a filled time to the keyboard; the row's
+        // clock opens the picker, and is no tab stop.
+        // Fake mirrors MediaQueryList.matches of the real window.matchMedia.
+        window.matchMedia = vi.fn((q) => ({ matches: q === '(pointer: fine)' }));
+        input.click();
+        expect(input.showPicker).toHaveBeenCalledTimes(2);
+        const clock = row.querySelector('.wg-row__lead');
+        expect(clock.getAttribute('role')).toBe('button');
+        expect(clock.getAttribute('aria-label')).toBe('Choose dose time');
+        expect(clock.hasAttribute('tabindex')).toBe(false);
+        clock.click();
+        expect(input.showPicker).toHaveBeenCalledTimes(3);
 
         // A saved time opens as a plain time row.
         window.addTimeInput('20:00');
