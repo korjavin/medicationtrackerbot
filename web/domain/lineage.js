@@ -18,6 +18,10 @@
 // slot is cancelled unless logged. On a later date an old slot with no
 // same-time partner is cancelled; its replacement is the first new occurrence
 // after it on the same old-zone local date, else none.
+// `anchors` (optional, a zone plan only: String(medId) → slot instant of the
+// pill its steps are counted from, tzplan.js planAnchors): the steps are the
+// doses after that pill, so an old slot at or before it stays out of that order
+// (bd med-8lev).
 // An old slot that an earlier stored boundary (`lineage`, its alias table)
 // already cancelled into a dose with evidence is that dose's alias (bd
 // med-sogi): it pairs like a logged one, but it and its partner are both
@@ -149,7 +153,7 @@ function undoneToday(history, lineage, switchAt, { timeZone, medications }) {
 
 // Decides every slot; marks olds/news in place.
 function resolve({
-  oldGen, newGen, switchAt, evidence = [], lineage = new Map(), history = null,
+  oldGen, newGen, switchAt, evidence = [], lineage = new Map(), history = null, anchors = null,
   fromMs = switchAt - LINEAGE_WINDOW_MS, toMs = switchAt + LINEAGE_WINDOW_MS,
 }) {
   const ev = evidenceMap(evidence);
@@ -199,7 +203,7 @@ function resolve({
     if (o.state) continue;
     let n = byKey.get(key(o));
     if (n && used.has(n.occId)) n = null;
-    if (!n && o.localDate === switchDate) {
+    if (!n && o.localDate === switchDate && !(o.at <= anchors?.get(String(o.medId)))) {
       editDay.push(o);
       continue;
     }

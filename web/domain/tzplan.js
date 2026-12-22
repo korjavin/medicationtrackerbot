@@ -279,6 +279,36 @@ export function generatePlan({
   return { steps, direction, offsetDeltaMs };
 }
 
+// The pill each medicine's steps were counted from, as String(medId) → its
+// scheduled_at instant, for lineage.js: a step is a dose after that pill (bd
+// med-8lev). A hand log has no slot, its instant is only a cut in time.
+// Candidate: the last pill the planner could see. That is a row stamped no later
+// than the plan record (`planStamp`; both clientTs come from sync.js stampAndPut),
+// never one whose taken_at is earlier than the plan: "Mark all taken", an edited
+// time and a late Telegram tap all write an earlier taken_at after it.
+// Proof: the steps recomputed from it are exactly the plan's. Exact only with two
+// or more steps; the last one is snapped to a clock slot that several pills give.
+// Not proven → no anchor, and the medicine is paired as without this.
+function planAnchors({ medications, steps, oldTz, newTz, createdAt, planStamp, intakes }) {
+  const offsetDeltaMs = offsetMsAt(createdAt, newTz) - offsetMsAt(createdAt, oldTz);
+  const seen = intakes.filter((i) => i.clientTs <= planStamp);
+  const anchors = new Map();
+  for (const med of medications) {
+    const medId = String(med.recordId ?? med.id);
+    const own = steps.filter((s) => String(s.medicationId) === medId);
+    const cfg = parseSchedule(med.schedule);
+    if (own.length < 2 || !cfg?.times?.length) continue;
+    const takenAt = lastTakenAtMs(medId, seen);
+    if (takenAt === null) continue;
+    const pills = seen.filter((i) => lastTakenAtMs(medId, [i]) === takenAt);
+    if (pills.length !== 1) continue;
+    const proof = stepsForMedication(med, cfg, normalizeTzShiftPolicy(med.tz_shift_policy), offsetDeltaMs, oldTz, newTz, takenAt);
+    if (proof.length !== own.length || proof.some((s, k) => s.scheduledAtMs !== own[k].scheduledAtMs)) continue;
+    anchors.set(medId, Date.parse(pills[0].scheduled_at));
+  }
+  return anchors;
+}
+
 // planDosesWithTzPlan composes medschedule.js's planDoses with an APPROVED
 // tz transition plan: unions in the plan's own due/forecast steps and drops
 // a medication's normal-schedule targets only while that med is still mid-
@@ -421,8 +451,9 @@ export function createTzPlanDomain({ records, now, timeZone }) {
   }
   // The two generations either side of a zone change, for lineage.js: same
   // schedules, old vs new zone, the plan's steps on the new side. Evidence is
-  // RAW (a tombstone is evidence).
-  async function lineageArgs(oldTz, newTz, nowMs, steps) {
+  // RAW (a tombstone is evidence). `made`: the stored plan's creation time and
+  // stamp; the preview is the planner's own now, over every row it sees.
+  async function lineageArgs(oldTz, newTz, nowMs, steps, made = { createdAt: nowMs, planStamp: Infinity }) {
     const meds = await loadMeds();
     const evidence = records.listRaw ? await records.listRaw(INTAKE_RECORD_TYPE) : await loadIntakes();
     return {
@@ -431,12 +462,13 @@ export function createTzPlanDomain({ records, now, timeZone }) {
       switchAt: nowMs,
       evidence,
       lineage: await loadLineage(records),
+      ...(steps?.length ? { anchors: planAnchors({ medications: meds, steps, oldTz, newTz, ...made, intakes: evidence }) } : {}),
     };
   }
 
   // A user action (POST /api/settings, Apply), so a real now() stamp. The
   // boundary is decided here, once, and stored (bd med-wi09.10).
-  async function recordTransition(oldTz, newTz, nowMs, steps) {
+  async function recordTransition(oldTz, newTz, nowMs, steps, made) {
     await records.put(TZTRANSITION_RECORD_TYPE, {
       recordId: historyRecordId(TZTRANSITION_RECORD_TYPE, nowMs),
       clientTs: nowMs,
@@ -445,7 +477,7 @@ export function createTzPlanDomain({ records, now, timeZone }) {
       new_tz: newTz,
       switch_at: new Date(nowMs).toISOString(),
       steps: Array.isArray(steps) ? steps.map((s) => ({ ...s })) : [],
-      boundary: boundary(await lineageArgs(oldTz, newTz, nowMs, steps)),
+      boundary: boundary(await lineageArgs(oldTz, newTz, nowMs, steps, made)),
     });
   }
 
@@ -534,7 +566,8 @@ export function createTzPlanDomain({ records, now, timeZone }) {
       ...plan, clientTs: nowMs, status: 'APPROVED', approved_at: new Date(nowMs).toISOString(),
     });
     await settings.setTimezone(plan.new_tz);
-    await recordTransition(plan.old_tz, plan.new_tz, nowMs, plan.steps);
+    // `plan` is the record as it was read, before APPROVED restamped it.
+    await recordTransition(plan.old_tz, plan.new_tz, nowMs, plan.steps, { createdAt: Date.parse(plan.created_at), planStamp: plan.clientTs });
     return { status: 'approved' };
   }
 

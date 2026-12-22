@@ -10,8 +10,12 @@ import {
 import {
     applyIncomingReplica, createInMemoryRecordsPort, createStampingRecordsPort, loadCloudShimFrontendEnv
 } from './helpers/cloud-shim-harness.js';
+import { boundary } from '../../../domain/lineage.js';
+import { createIntakeDomain } from '../../../domain/medintake.js';
+import { computeReminderHorizon } from '../../../domain/reminders.js';
 import { createTzPlanDomain, planDosesWithTzPlan } from '../../../domain/tzplan.js';
 import { createApiRouter } from '../../../cloud/js/apishim.js';
+import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 
 // Apply/Cancel round-trip twice — the POST, then the re-read refresh() does so
 // the approved card can replace the pending one — so drain the queue instead of
@@ -759,5 +763,216 @@ describe('travel prompt dismissals across devices (bd med-wi09.26)', () => {
         expect(rec.dismissed_tz_suggestions).toEqual([...zones.slice(2).filter((z) => z !== 'Etc/GMT+5'), 'Etc/GMT+5']);
         expect(await onA.asks('Etc/GMT+1')).toBe(true);
         expect(await onA.asks('Etc/GMT+12')).toBe(false);
+    });
+});
+
+// bd med-8lev — a plan's steps are the doses after the pill they are counted
+// from. Apply paired the switch day's doses with the steps by order, so that
+// pill, taken before the plan was made, took step 1 for its own and hid it: a
+// night of up to 28 h with no dose listed and no reminder.
+describe('an approved plan lists every step after the pill it is counted from (bd med-8lev)', () => {
+    const MIN = 60_000;
+    const HOUR = 60 * MIN;
+    const BERLIN = 'Europe/Berlin';
+    const TOKYO = 'Asia/Tokyo';
+    const NEW_YORK = 'America/New_York';
+    const OFFSET = { [BERLIN]: 2, [TOKYO]: 9, [NEW_YORK]: -4, 'Europe/Athens': 3 }; // July
+    let ctx; let call; let records; let clock; let from; let to;
+
+    // An instant of 2 July in the zone being left; `day` 3 is the day after.
+    const at = (time, day = 2) => Date.parse(`2026-07-0${day}T${time}:00Z`) - OFFSET[from] * HOUR;
+    const slot = (time, day = 2) => `intake-1-${at(time, day) / 1000}`;
+    const iso = (ms) => new Date(ms).toISOString();
+
+    function open(trip, policy, times = ['08:00', '20:00']) {
+        if (ctx) cancelReminderRecompute(ctx);
+        [from, to] = trip;
+        clock = at('00:00');
+        records = createStampingRecordsPort({
+            settings: [{ recordId: 'settings', clientTs: 1, deleted: false, timezone: from }],
+            ledgercut: [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: '2026-07-01T00:00:00Z' }],
+            medication: [{
+                recordId: 1, clientTs: 1, deleted: false, name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'daily', times }), tz_shift_policy: policy, created_at: '2026-07-01T00:00:00Z'
+            }],
+            // 1 July, every dose on time.
+            intake: times.map((t) => ({
+                recordId: slot(t, 1), clientTs: at(t, 1) + MIN, deleted: false, medication_id: 1, status: 'TAKEN', scheduled_at: iso(at(t, 1)), taken_at: iso(at(t, 1) + MIN)
+            }))
+        });
+        ctx = {};
+        call = createApiRouter(ctx, { records, now: () => clock, timeZone: from });
+    }
+    // One thing the user does, at a time of the old zone's 2 July.
+    const take = (time, dose = time, takenAt = undefined) => ['take', time, dose, takenAt];
+    const plan = (time) => ['plan', time];
+    async function act([what, time, dose, takenAt]) {
+        clock = at(time) + (what === 'take' ? MIN : 0);
+        if (what === 'plan') {
+            expect(await call('/api/settings', 'POST', { timezone: to })).toEqual({ changed: false, planCreated: true });
+        } else {
+            const res = await call('/api/doses/act', 'POST', { occ_ids: [slot(dose)], action: 'take', ...(takenAt ? { taken_at: iso(at(takenAt)) } : {}) });
+            expect(res.failed ?? 0).toBe(0);
+        }
+    }
+
+    // Apply, then what is listed. `asToday`: the stored lineage is the one decided
+    // without knowing the pill, exactly.
+    async function approve(time, day = 2) {
+        clock = at(time, day);
+        const read = (type) => records.listRaw(type);
+        const medications = await read('medication');
+        const [{ steps }] = await read('tzplan');
+        const without = boundary({
+            oldGen: { timeZone: from, medications }, newGen: { timeZone: to, medications, steps }, switchAt: clock, evidence: await read('intake')
+        });
+        await call('/api/tz-plan/tzplan-current/approve', 'POST');
+        const rows = (await call(`/api/doses?from=${iso(clock - 30 * HOUR)}&to=${iso(clock + 72 * HOUR)}`))
+            .map((r) => ({ at: Date.parse(r.plannedAt), state: r.state }));
+        const reminders = computeReminderHorizon({
+            medications, intakes: await read('intake'), transitions: await read('tztransition'), tzPlan: (await read('tzplan'))[0],
+            cutMs: Date.parse('2026-07-01T00:00:00Z'), timeZone: to, now: clock, bps: [], weights: []
+        }).map((e) => e.fireAtUnix * 1000);
+        const planned = steps.map((s) => s.scheduledAtMs);
+        const ahead = rows.filter((r) => r.state === 'upcoming').map((r) => r.at);
+        // A reminder for every listed dose, whatever is listed.
+        expect(reminders.filter((t) => ahead.includes(t))).toEqual(ahead);
+        return {
+            ahead: ahead.filter((t) => t <= planned.at(-1)),
+            steps: planned.filter((t) => t > clock),
+            open: rows.filter((r) => r.state === 'due').map((r) => r.at),
+            asToday: JSON.stringify((await read('tztransition'))[0].boundary) === JSON.stringify(without)
+        };
+    }
+
+    beforeEach(() => vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 204 }))));
+    afterEach(() => {
+        cancelReminderRecompute(ctx);
+        vi.unstubAllGlobals();
+    });
+
+    describe.each([
+        [BERLIN, TOKYO, 'strict'], [BERLIN, TOKYO, 'medium'], [TOKYO, BERLIN, 'strict'], [TOKYO, BERLIN, 'medium'],
+        [BERLIN, NEW_YORK, 'strict'], [BERLIN, NEW_YORK, 'medium']
+    ])('%s → %s, %s', (a, b, policy) => {
+        const go = async (...events) => {
+            open([a, b], policy);
+            for (const e of events) await act(e);
+            return approve('10:00');
+        };
+
+        it('morning dose taken, then the plan: every step is listed with its reminder, the evening dose is step 1', async () => {
+            const { ahead, steps, open: due } = await go(take('08:00'), plan('09:59'));
+            expect(ahead).toEqual(steps);
+            expect(due).toEqual([]);
+        });
+
+        it('the evening dose logged early as well: every step is listed', async () => {
+            const { ahead, steps, open: due } = await go(take('08:00'), take('09:30', '20:00'), plan('09:59'));
+            expect(ahead).toEqual(steps);
+            expect(due).toEqual([]);
+        });
+
+        it('only the evening dose logged early: every step is listed, and the missed morning dose too', async () => {
+            const { ahead, steps, open: due } = await go(take('09:30', '20:00'), plan('09:59'));
+            expect(ahead).toEqual(steps);
+            expect(due).toEqual([at('08:00')]);
+        });
+
+        it('nothing taken today: the morning dose becomes step 1, listed once', async () => {
+            const { ahead, steps, open: due } = await go(plan('09:59'));
+            expect(ahead).toEqual(steps);
+            expect(due).not.toContain(at('08:00'));
+        });
+
+        it('a pill the planner did not see never counts, whatever time it carries', async () => {
+            // Taken after the plan; the same with an earlier time set on it.
+            for (const events of [
+                [plan('07:00'), take('08:00')],
+                [plan('08:30'), take('09:00', '08:00', '08:00')],
+                [plan('08:30'), take('09:00', '08:00', '07:45')]
+            ]) {
+                expect((await go(...events)).asToday).toBe(true);
+            }
+        });
+
+        it('a plan applied the day after it was made: as before', async () => {
+            open([a, b], policy);
+            for (const e of [take('08:00'), plan('09:59'), take('20:00')]) await act(e);
+            expect((await approve('10:00', 3)).asToday).toBe(true);
+        });
+    });
+
+    it('a Telegram tap applied after the plan with its earlier tap time does not count', async () => {
+        open([BERLIN, TOKYO], 'strict');
+        await act(plan('08:30'));
+        clock = at('09:00');
+        await records.put('intake', {
+            recordId: slot('08:00'), clientTs: 0, deleted: false, medication_id: 1, status: 'PENDING', scheduled_at: iso(at('08:00'))
+        });
+        await createIntakeDomain({ records: records, now: () => clock, timeZone: from }).confirm(slot('08:00'), at('08:05'));
+        expect((await approve('10:00')).asToday).toBe(true);
+    });
+
+    // Another device's stamp against this plan's: the right pill or none.
+    it('a pill stamped by a device with a wrong clock never asks a taken dose again', async () => {
+        // A pulled row; the port itself only ever raises a stamp.
+        const stamped = (days) => {
+            const { listRaw } = records;
+            records.listRaw = async (type) => (await listRaw(type))
+                .map((r) => (r.recordId === slot('08:00') ? { ...r, clientTs: r.clientTs + days * 24 * HOUR } : r));
+        };
+        open([BERLIN, TOKYO], 'strict');
+        await act(take('08:00'));
+        await act(plan('09:59'));
+        stamped(1); // fast: as if logged after the plan
+        expect((await approve('10:00')).asToday).toBe(true);
+
+        open([BERLIN, TOKYO], 'strict');
+        await act(plan('07:00'));
+        await act(take('08:00'));
+        stamped(-1); // slow: as if the planner had seen it
+        expect((await approve('10:00')).asToday).toBe(true);
+    });
+
+    it('no proof, no change: the medicine edited after the plan, two doses at the same minute, a plan of one step', async () => {
+        open([BERLIN, TOKYO], 'strict');
+        await act(take('08:00'));
+        await act(plan('09:00'));
+        clock = at('09:30');
+        const [med] = await records.list('medication');
+        await call('/api/medications/1', 'POST', { ...med, tz_shift_policy: 'medium' });
+        expect((await approve('10:00')).asToday).toBe(true);
+
+        open([BERLIN, TOKYO], 'strict');
+        await act(take('08:00'));
+        await act(take('08:00', '20:00'));
+        await act(plan('09:00'));
+        expect((await approve('10:00')).asToday).toBe(true);
+
+        // The step hidden here is a known limit: one step proves no pill.
+        open([BERLIN, 'Europe/Athens'], 'strict', ['08:00', '14:00', '20:00']);
+        await act(take('08:00'));
+        await act(plan('09:59'));
+        expect((await approve('10:00')).asToday).toBe(true);
+    });
+
+    it('a dose logged by hand can be the pill: every step is listed, the untouched 08:00 stays open as without a trip', async () => {
+        open([BERLIN, TOKYO], 'strict');
+        clock = at('09:00');
+        await call('/api/medications/log-past', 'POST', { medication_id: 1, taken_at: iso(at('08:45')) });
+        await act(plan('09:59'));
+        const { ahead, steps, open: due } = await approve('10:00');
+        expect(ahead).toEqual(steps);
+        expect(due).toEqual([at('08:00')]);
+    });
+
+    it('cancelled and proposed again the same day: the second plan lists every step', async () => {
+        open([BERLIN, TOKYO], 'strict');
+        await act(take('08:00'));
+        await act(plan('08:30'));
+        await call('/api/tz-plan/tzplan-current/reject', 'POST');
+        await act(plan('09:59'));
+        const { ahead, steps } = await approve('10:00');
+        expect(ahead).toEqual(steps);
     });
 });
