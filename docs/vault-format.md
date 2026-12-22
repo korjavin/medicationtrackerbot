@@ -116,6 +116,13 @@ show as upcoming again. `vaultToRecords` reports those doses to the caller
 (`guessed`), which hands them to `mergeRecords`; nothing about it is stored.
 Both unions keep the receiver's `clientTs`.
 
+A dose of a time zone plan (`source: tz_step`) sits under its slot id where the app stored it,
+and under that id + `-tz_step` where an import did. In a Merge the file's row takes the slot id
+when the receiver holds that dose live there (bd med-i81p, `alignPlanDoses`), so the rules below
+apply to it. This needs one row on each side. When a side holds the dose twice (an older app's
+Merge left that), the file also has a schedule row at that instant, which is another dose, or the
+receiver has deleted its `-tz_step` row, every row keeps its id. No stored row is renamed.
+
 Two live `intake` rows with one id (bd med-yhhj, `fileDoseWins`), planned doses and
 hand logs alike:
 
