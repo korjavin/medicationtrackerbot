@@ -1063,7 +1063,14 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then((m) => m.recomputeOnArrival(ctx, info))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // A sync found this device's clock off by another amount than the last
+        // schedule upload was cut at (bd med-zhrx): upload once more, debounced.
+        const onSkewChange = () => {
+            import('/js/reminders.js')
+                .then((m) => m.scheduleReminderRecompute(ctx))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        };
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
