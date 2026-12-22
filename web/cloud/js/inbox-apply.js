@@ -598,18 +598,13 @@ const lastWord = (op) => op.slice(op.lastIndexOf('.') + 1);
 const READ_WORDS = new Set(CATALOG.filter((op) => op.risk === 'read').map((op) => lastWord(op.id)));
 for (const op of CATALOG) if (op.risk !== 'read') READ_WORDS.delete(lastWord(op.id));
 
-// What a write call says it is about: every path=value of its input (dose ids,
-// food name, reading, time…) but the dry_run switch. The path keeps the fields
-// of one list item together (updates.0.id, updates.0.status).
-function callContent(value, path = '') {
-  if (value && typeof value === 'object') {
-    return Object.entries(value).flatMap(([k, v]) => callContent(v,
-      Array.isArray(value) && !(v && typeof v === 'object') ? path : (path ? `${path}.${k}` : k)));
-  }
-  if (value == null || path === 'dry_run') return [];
-  const ms = /(^|[._])(at|date|time|until)$/.test(path) ? Date.parse(value) : NaN;
-  return [`${path}=${Number.isNaN(ms) ? String(value).trim().toLowerCase() : ms}`];
-}
+// A call's arguments as JSON with sorted keys, without the dry_run switch (mode
+// and intent are not arguments).
+const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
+  if (key === 'dry_run') return undefined;
+  return v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v;
+});
 
 // noteTGEvent files one agent event on the running message. Reads are ignored;
 // a write call ends up as
@@ -634,41 +629,25 @@ function noteTGEvent(event) {
   if (!op || guessed) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
-  const content = [request.params, request.path_params, request.body].flatMap((v) => callContent(v));
+  const input = { ...request.params, ...request.body };
   // A medication call that resolved with fewer failed doses than it named: the
   // others are in the app, taken now or before, whether or not this call wrote.
-  const doses = content.filter((c) => /^([^=]*[._])?ids?=/.test(c)).length || 1;
+  const doses = Math.max(1, ...[input.occ_ids, input.intake_ids, input.medication_ids, input.updates].map((l) => (l ? l.length : 0)));
   const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < doses;
-  run.calls.push({ round, op, outcome, content, inApp });
-}
-
-// retries: is `call` provably another go at the earlier unsaved call `open`?
-// The same operation (or `open` guessed one that does not exist) that repeats
-// everything `open` said, so taking med B or logging meal B never covers for A.
-// It may add what `open` left out; any change could be a different request, and
-// then the answer is "may not have been saved".
-function retries(call, open) {
-  if (call.op !== open.op && (!open.op || OP_RISK.has(open.op) || !open.content.length)) return false;
-  return open.content.every((c) => call.content.includes(c));
+  run.calls.push({ round, op, outcome, args: canonicalArgs([request.path_params, input]), inApp });
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
-// and were not made good later. A call can only make good ONE call of an
-// EARLIER round: calls of the same round are separate requests ("took A and B").
-// A retry that saved nothing either takes the place of the call it repeats, and
-// a failure stays a failure (a refused meal, then a dry run of it).
+// and were not made good. Only the same operation with the same arguments,
+// saved in a later round, makes a call good; any difference could be another
+// request. Identical calls of one round need as many saves.
 function unsavedCalls(calls) {
-  let open = [];
-  for (const round of new Set(calls.map((c) => c.round))) {
-    const added = [];
-    for (const call of calls.filter((c) => c.round === round)) {
-      const i = open.findIndex((o) => retries(call, o));
-      const [before] = i >= 0 ? open.splice(i, 1) : [];
-      if (call.outcome !== 'saved') added.push(before && before.outcome === 'failed' ? { ...call, outcome: 'failed' } : call);
-    }
-    open = [...open, ...added];
-  }
-  return open;
+  return calls.filter((c) => {
+    if (c.outcome === 'saved') return false;
+    const same = calls.filter((o) => o.op === c.op && o.args === c.args);
+    return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
+      < same.filter((o) => o.outcome !== 'saved' && o.round === c.round).length;
+  });
 }
 
 // mayBeSaved: could something from the message be in the app, so that sending
