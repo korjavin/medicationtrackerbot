@@ -671,7 +671,7 @@ function unsavedCalls(calls) {
     if (inPlace(c)) return false;
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
-    return same.filter((o) => inPlace(o) && o.round > c.round).length
+    return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
       < same.filter((o) => !inPlace(o) && o.round === c.round).length;
   });
 }
@@ -688,9 +688,10 @@ const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 // how "how many calories in 2 eggs?" is answered.
 function savedVerdict(run, verbosity) {
   const open = unsavedCalls(run.calls);
-  // Taken against skipped, and no write was started: certainly nothing new. The
-  // fixed text speaks of private notifications, so detailed gets the other one.
-  if (!run.wroteFlag && open.length && open.every((c) => c.conflict)) {
+  // Only taken against skipped, no write started and no other dose there as
+  // asked: certainly nothing new. The fixed text speaks of private
+  // notifications, so detailed gets the other one.
+  if (!mayBeSaved(run) && open.length && open.every((c) => c.conflict)) {
     return { fixed: true, text: verbosity === 'generic' ? TG_NOTHING_SAVED_TEXT : TG_UNSURE_TEXT };
   }
   if (open.some((c) => c.outcome === 'failed')) {

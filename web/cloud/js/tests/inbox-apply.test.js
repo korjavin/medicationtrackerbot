@@ -2914,16 +2914,36 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     it.each(both.flatMap((v) => [
         [v, 'took it, recorded as skipped', 'SKIPPED', [turn(take(DOSE_A))]],
         [v, 'took it, recorded as skipped, confirm_schedule', 'SKIPPED', [turn(confirm(DOSE_A))]],
-        [v, 'took it, recorded as skipped, then the model asks for skipped', 'SKIPPED', [turn(take(DOSE_A)), turn(skip(DOSE_A))]],
+        [v, 'took it, recorded as skipped, then the model asks for skipped', 'SKIPPED', [turn(take(DOSE_A)), turn(skip(DOSE_A))], UNSURE_TEXT],
         [v, 'skipped it, recorded as taken', 'TAKEN', [turn(skip(DOSE_A))]],
         [v, 'skipped it, recorded as taken, medications.skip', 'TAKEN', [turn(write('medications.skip', { intake_id: DOSE_A }))]],
-        [v, 'skipped it, recorded as taken, then the model asks for taken', 'TAKEN', [turn(skip(DOSE_A)), turn(take(DOSE_A))]],
-    ]))('a dose recorded the other way round is never "already recorded" (%s): %s', async (verbosity, _name, status, script) => {
+        [v, 'skipped it, recorded as taken, then the model asks for taken', 'TAKEN', [turn(skip(DOSE_A)), turn(take(DOSE_A))], UNSURE_TEXT],
+    ]))('a dose recorded the other way round is never "already recorded" (%s): %s', async (verbosity, _name, status, script, text = NOTHING_SAVED_TEXT) => {
         const t = setup([...script, say('Already there!')], { verbosity, seedMore: marked(status) });
         await t.send();
-        expectReply(t.editReply, verbosity === 'generic' ? NOTHING_SAVED_TEXT : UNSURE_TEXT);
+        expectReply(t.editReply, verbosity === 'generic' ? text : UNSURE_TEXT);
         expect(await t.dose(DOSE_A)).toBe(status);
         expect(await stockA(t)).toBe(30);
+    });
+
+    it.each(both.flatMap((v) => [
+        [v, 'in one call', [turn(take(DOSE_A, DOSE_B))]],
+        [v, 'in two calls', [turn(take(DOSE_A)), turn(take(DOSE_B))]],
+        [v, 'with confirm_schedule', [turn(confirm(DOSE_A, DOSE_B))]],
+    ]))('one dose already taken and another recorded as skipped is uncertain (%s): %s', async (verbosity, _name, script) => {
+        const { intake } = marked('TAKEN');
+        intake[1].status = 'SKIPPED';
+        const t = setup([...script, say('Try again!')], { verbosity, seedMore: { intake } });
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
+        expect(await t.dose(DOSE_B)).toBe('SKIPPED');
+    });
+
+    // Finding the dose there is not a save, so it does not make a failed call good.
+    it.each(both)('a failed call, then the same one already recorded, is uncertain (%s)', async (verbosity) => {
+        const t = setup([turn({ ...take(DOSE_A), intent: '' }), turn(take(DOSE_A)), say('Try again!')], { verbosity, seedMore: marked('TAKEN') });
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
     });
 
     it('took it, recorded as skipped: a change that is really saved is Done', async () => {
