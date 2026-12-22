@@ -15,7 +15,7 @@
 //   dispatcher.handle(method, params) -> the cloud MCP responder
 // No browser globals here.
 
-const DEFAULT_MAX_ROUNDS = 8;
+const DEFAULT_MAX_ROUNDS = 5;
 
 const SYSTEM_PROMPT = `You are a health-tracking assistant reachable over Telegram chat. The user texts you in natural language to log health data (food, blood pressure, weight, medications, workouts, notes) or to ask about their own data.
 

@@ -806,9 +806,10 @@ Seal-only forces the immediate reply to be generic: the relay cannot confirm wha
 | The run threw, or a write call failed | "Not saved. …" | "This may not have been saved. …" |
 | The only failed calls took a dose recorded as skipped, or skipped one recorded as taken | "Nothing new was saved. It may already be recorded: …" (`generic`) / "This may not have been saved. …" | "This may not have been saved. …" |
 | Every write call saved, or its doses were already recorded | – | `✅ Done.` (`generic`) / the model's answer, cut to fit, then the app's own line `✅ Updated in the app.` |
+| As above, but one dose the run saved was named twice ("morning and evening" with the same id) | – | The same, with "One dose came up twice and was recorded once. If you meant another dose, log it in the app." after `✅ Done.` or the app's line; several such doses, or one named more often, get "This may not have been saved. …" |
 | Every write call found its doses already recorded | "Already recorded. Nothing was changed. If you meant another dose, log it in the app." (`generic`) / the model's answer, cut to fit, then that text as the app's line | – |
 | Another write call stored nothing (a meal dry run) | "This may not have been saved. …" (`generic`) / the model's answer | "This may not have been saved. …" |
-| The round budget (8) ran out after a save or an already recorded dose | "This may not have been saved. …" | "This may not have been saved. …" |
+| The round budget ran out after a save or an already recorded dose | "This may not have been saved. …" | "This may not have been saved. …" |
 | No write call (`generic`): a question, or a dose the run only read | "Nothing new was saved. It may already be recorded: …" | – |
 | Only `remember_preference`, no data call (`generic`) | "Noted. No health record was changed." | – |
 

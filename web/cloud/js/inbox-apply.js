@@ -587,6 +587,9 @@ function replyTrialConsent(reply, err, { wrote = false } = {}) {
 const TG_DONE_TEXT = '✅ Done.';
 // Under detailed the app adds this line to the model's answer (bd med-w6gx.57).
 const TG_SAVED_LINE = '✅ Updated in the app.';
+// Added to either when the run saved a dose and named it twice: the model may
+// have meant another one, "morning and evening" (bd med-w6gx.60).
+const TG_ONCE = ' One dose came up twice and was recorded once. If you meant another dose, log it in the app.';
 // Every dose the run acted on was already recorded as asked (bd med-w6gx.60).
 const TG_ALREADY_TEXT = 'Already recorded. Nothing was changed. If you meant another dose, log it in the app.';
 const TG_NOTED_TEXT = 'Noted. No health record was changed.';
@@ -656,7 +659,37 @@ function noteTGEvent(event) {
   const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < Math.max(1, named);
   // Resolved and found nothing to store, not because it was a dry run.
   const idle = outcome === 'unsure' && !stored && !input.dry_run;
-  run.calls.push({ round, op, outcome, conflict, idle, args: canonicalArgs([request.path_params, input]), inApp });
+  const refused = new Set((result.failures || []).map((f) => String(f.id)));
+  const doses = error ? [] : namedDoses(op, input).filter((id) => !refused.has(id));
+  run.calls.push({ round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp });
+}
+
+// The ids of the doses a call asked to record as taken or skipped, repeats
+// included. A medication at a time is named by its slot's id.
+const doseSlot = (medId, at) => `intake-${medId}-${Math.floor(Date.parse(at) / 1000)}`;
+function namedDoses(op, input) {
+  const list = (l) => (Array.isArray(l) ? l : []);
+  const marks = (status) => status === 'TAKEN' || status === 'SKIPPED';
+  switch (op) {
+    case 'medications.doses.act': return ['take', 'skip'].includes(input.action) ? list(input.occ_ids).map(String) : [];
+    case 'medications.confirm_schedule': return list(input.intake_ids).length
+      ? input.intake_ids.map(String) : list(input.medication_ids).map((id) => doseSlot(id, input.scheduled_at));
+    case 'medications.intake.update': return list(input.updates).filter((u) => u && marks(u.status)).map((u) => String(u.id));
+    case 'medications.skip': return [String(input.intake_id)];
+    default: return [];
+  }
+}
+
+// How often each dose that this run saved was named, for those named more than
+// once. run.doses maps a saved row's id to its slot, so both names count.
+function repeatedDoses(run) {
+  const saved = new Set(run.doses.values());
+  const times = new Map();
+  for (const id of run.calls.flatMap((c) => c.doses)) {
+    const slot = run.doses.get(id) || id;
+    if (saved.has(slot)) times.set(slot, (times.get(slot) || 0) + 1);
+  }
+  return [...times.values()].filter((n) => n > 1);
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
@@ -698,9 +731,13 @@ function savedVerdict(run, verbosity) {
     return { fixed: true, text: mayBeSaved(run) ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
   }
   if (run.calls.some((c) => c.outcome === 'saved')) {
+    // The sentence fits one dose named twice; for more there is no wording yet.
+    const repeats = repeatedDoses(run);
+    const once = repeats.length === 1 && repeats[0] === 2;
     // Out of rounds: the model may have had more to save.
-    const unsure = open.length > 0 || run.exhausted;
-    return { fixed: unsure, text: unsure ? TG_UNSURE_TEXT : TG_DONE_TEXT };
+    const unsure = open.length > 0 || run.exhausted || (repeats.length > 0 && !once);
+    if (unsure) return { fixed: true, text: TG_UNSURE_TEXT };
+    return { fixed: false, text: once ? TG_DONE_TEXT + TG_ONCE : TG_DONE_TEXT };
   }
   if (!run.wroteFlag && !open.length && !run.exhausted && run.calls.some((c) => c.outcome === 'already')) {
     return { fixed: false, text: TG_ALREADY_TEXT };
@@ -1035,7 +1072,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     // 3. Retry once, exactly as a first run.
     attempts = 1;
   }
-  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, calls: [], called: false, preference: false, exhausted: false };
+  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, doses: new Map(), calls: [], called: false, preference: false, exhausted: false };
   await records.put(TG_AGENT_MARKER_TYPE, { recordId: markerId, clientTs: run.startedAt, deleted: false, startedAt: run.startedAt, ...(attempts ? { attempts } : {}) });
 
   let answer;
@@ -1076,7 +1113,11 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   const text = verdict.fixed ? '' : (answer || '').trim();
   // The app, not the model, says that it was saved or already there: the answer
   // is cut first, the line never.
-  const line = { [TG_DONE_TEXT]: TG_SAVED_LINE, [TG_ALREADY_TEXT]: TG_ALREADY_TEXT }[verdict.text];
+  const line = {
+    [TG_DONE_TEXT]: TG_SAVED_LINE,
+    [TG_DONE_TEXT + TG_ONCE]: TG_SAVED_LINE + TG_ONCE,
+    [TG_ALREADY_TEXT]: TG_ALREADY_TEXT,
+  }[verdict.text];
   if (line) {
     const tail = `\n\n${line}`;
     await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES - [...tail].length) + tail : line);
@@ -1145,9 +1186,18 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     await flagWrote();
     return fn(...args);
   };
+  // Which doses the run really recorded (repeatedDoses).
+  const put = async (type, record, ...rest) => {
+    const run = currentTGRun;
+    const res = await records.put(type, record, ...rest);
+    if (run && type === 'intake' && (record.status === 'TAKEN' || record.status === 'SKIPPED')) {
+      run.doses.set(String(record.recordId), doseSlot(record.medication_id, record.scheduled_at));
+    }
+    return res;
+  };
   return createApiRouter(ctx, {
     records: {
-      ...records, put: writing(records.put), del: writing(records.del),
+      ...records, put: writing(put), del: writing(records.del),
       ...(records.update ? { update: writing(records.update) } : {}),
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
