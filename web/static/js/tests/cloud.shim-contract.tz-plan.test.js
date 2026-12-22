@@ -956,6 +956,14 @@ describe('an approved plan lists every step after the pill it is counted from (b
         const { created_at: _, ...plain } = (await records.list('tzplan'))[0];
         await records.put('tzplan', plain);
         expect((await approve('10:00')).asToday).toBe(true);
+
+        // Nor does a plan whose steps are not a list stop halfway.
+        open([BERLIN, TOKYO], 'strict');
+        await act(take('08:00'));
+        await act(plan('09:59'));
+        await records.put('tzplan', { ...(await records.list('tzplan'))[0], steps: 'broken' });
+        await call('/api/tz-plan/tzplan-current/approve', 'POST');
+        expect(await records.list('tztransition')).toHaveLength(1);
     });
 
     it('as before: a plan of one step', async () => {
@@ -1004,6 +1012,7 @@ describe('an approved plan lists every step after the pill it is counted from (b
 
         it('a dose ticked early and another taken after the plan: step 1 follows 105 minutes after it', async () => {
             open([TOKYO, BERLIN], 'strict');
+            await act(take('08:00'));
             await act(take('09:00', '20:00', '09:00'));
             await act(plan('18:30'));
             clock = at('21:00');
@@ -1045,6 +1054,19 @@ describe('an approved plan lists every step after the pill it is counted from (b
             const { next } = await approve('03:30');
             expect(next).toBe(at('08:00'));
         });
+    });
+
+    // WRONG, a known limit: before this rule step 1 was listed here.
+    it('known limit, wrong: a hand log as the pill and a later dose skipped before the plan hide step 1', async () => {
+        open([BERLIN, NEW_YORK], 'medium', ['06:00', '12:00', '18:00', '23:00']);
+        clock = at('12:05');
+        await call('/api/medications/log-past', 'POST', { medication_id: 1, taken_at: iso(at('12:05')) });
+        clock = at('18:01');
+        await call('/api/doses/act', 'POST', { occ_ids: [slot('18:00')], action: 'skip' });
+        await act(plan('19:30'));
+        const { ahead, steps } = await approve('19:36');
+        expect(steps[0]).toBe(at('21:05'));
+        expect(ahead).toEqual(steps.slice(1));
     });
 
     it('both doses ticked before the plan, in any order or in one tap: every step is listed', async () => {

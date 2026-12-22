@@ -474,7 +474,7 @@ export function createTzPlanDomain({ records, now, timeZone }) {
       switchAt: nowMs,
       evidence,
       lineage: await loadLineage(records),
-      ...(steps?.length ? { anchors: planAnchors({ medications: meds, steps, oldTz, newTz, ...made, intakes: evidence }) } : {}),
+      ...(Array.isArray(steps) && steps.length ? { anchors: planAnchors({ medications: meds, steps, oldTz, newTz, ...made, intakes: evidence }) } : {}),
     };
   }
 

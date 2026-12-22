@@ -17,7 +17,8 @@ invariants:
 # Known limits:
 #   - a plan of one step (Berlin to Athens or London), or a medicine edited between the plan and
 #     Apply: a pill taken before the plan can still hide a step (med-8wym)
-#   - a dose skipped before the plan can still hide a step
+#   - a dose skipped before the plan can still hide a step; wrong, rare: also one listed before
+#     med-8lev (the pill logged by hand, a later dose skipped)
 #   - a planned dose left open because the pill was logged by hand stays open, as without a trip
 #   - wrong: a dose ticked hours early and another taken between the plan and Apply: a step can
 #     follow soon after that dose
