@@ -822,13 +822,17 @@
             on = available && _trialConsent.ai === true;
         }
         const keySet = savedMainKeySet();
-        const show = on || (available && !keySet);
+        const local = !!trial;
+        // An own key replaces the account trial, which is only the AI. The
+        // local one also serves the food database and voice, so its card
+        // stays: the only way back on (bd med-w6gx.50).
+        const show = on || (available && (local || !keySet));
         wrap.classList.toggle('hidden', !show);
         mount.textContent = '';
         syncOwnKeyRows();
         if (!show) return;
-        const local = !!trial;
-        const meta = local ? 'Food AI · food database · voice' : 'Food logging · no API key';
+        let meta = 'Food logging · no API key';
+        if (local) meta = keySet && !on ? 'Food database · voice' : 'Food AI · food database · voice';
         let card;
         if (on) {
             const body = [];

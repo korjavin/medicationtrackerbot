@@ -14,6 +14,12 @@
 // and rerun fn once on Allow. The food AI call sites (features/food/log.js,
 // features/food/photo.js) wrap their CloudFoodAI calls in it; the tg drain
 // path deliberately does NOT (no user present — it must refuse, never prompt).
+//
+// Local mode (bd med-w6gx.50): a yes to an older `anon` text makes the gates
+// throw with err.once. That sheet is shown one time: every way of closing it
+// but Allow stores a no. Allow turns the trial on as the Settings card does
+// (CloudVault.trial.apply). In the phone app that reloads the page, since the
+// CSP must admit our server first: fn does not rerun, the user repeats it.
 (function () {
     'use strict';
 
@@ -166,7 +172,10 @@
     // not stack two modals for the same question.
     const _pending = {};
 
-    function request(scope) {
+    const localTrial = () => window.CloudVault && window.CloudVault.trial;
+
+    // once: closing the sheet without an answer is a no (see the header).
+    function request(scope, { once = false } = {}) {
         const copy = copyFor(scope);
         if (!copy) return Promise.resolve(false);
         if (_pending[scope]) return _pending[scope];
@@ -217,10 +226,12 @@
 
             let settled = false;
             // choice: true → persist grant, false → persist refusal,
-            // null → dismissed (Escape/backdrop) — no decision, nothing stored.
-            function settle(choice) {
+            // null → dismissed (Escape/backdrop) — no decision, nothing stored
+            // (`once`: a refusal).
+            function settle(answer) {
                 if (settled) return;
                 settled = true;
+                const choice = answer === null && once ? false : answer;
                 doc.removeEventListener('keydown', onKeydown, true);
                 window.ModalManager.close(modal.id);
                 window.ModalManager.register(modal.id, null);
@@ -231,7 +242,15 @@
                     resolve(false);
                     return;
                 }
-                persist(scope, choice).then((stored) => {
+                persist(scope, choice).then(async (stored) => {
+                    if (stored && !choice && scope === 'anon' && localTrial()) {
+                        // An outdated yes became a no: the call bar goes from its trigger to the hint.
+                        try {
+                            await localTrial().apply();
+                        } catch (e) {
+                            console.error('[trial-consent] applying the no failed', e);
+                        }
+                    }
                     resolve(choice === true && stored);
                 });
             }
@@ -254,7 +273,10 @@
             // On the ModalManager stack so Back / Esc dismiss it like any sheet.
             window.ModalManager.register(modal.id, () => settle(null));
             window.ModalManager.open(modal.id);
-            try { allowBtn.focus(); } catch (_) { /* ignore */ }
+            // `once` can open while the user types a food search: a Space or
+            // Enter meant for the field must not be an Allow (or a no).
+            if (once) modal.tabIndex = -1;
+            try { (once ? modal : allowBtn).focus(); } catch (_) { /* ignore */ }
         });
 
         _pending[scope] = promise;
@@ -266,8 +288,11 @@
             return await fn();
         } catch (err) {
             if (!err || err.code !== 'trial_consent_required' || !err.scope) throw err;
-            const allowed = await request(err.scope);
+            const allowed = await request(err.scope, { once: err.once === true });
             if (allowed !== true) throw err;
+            if (err.scope === 'anon' && localTrial() && await localTrial().apply()) {
+                return new Promise(() => {}); // the page is reloading
+            }
             return fn();
         }
     }

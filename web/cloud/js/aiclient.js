@@ -183,9 +183,23 @@ function trialConsentRequiredError(scope) {
 // sends it to our server's base-domain attest route. Unset everywhere else, so
 // the cloud path below (meta tag, same-origin fetch) is unchanged.
 let trialTransport = null;
+// The trial exists on this device (App Attest), on or off.
+let localTrialOffered = false;
 
-export function setTrialTransport(transport) {
+export function setTrialTransport(transport, { offered = !!transport } = {}) {
   trialTransport = transport || null;
+  localTrialOffered = offered;
+}
+
+// Local mode, trial off because its yes was given to an older consent text
+// (bd med-w6gx.50): throws the consent error so an interactive caller asks,
+// `once` (features/trial-consent.js: any answer but Allow is stored as a no).
+// Never asked, a no, or no trial on this device: returns, and the caller says
+// what it says today. The AI calls, the food lookup and the call share it.
+export async function refuseOutdatedLocalYes(settingsDomain) {
+  if (trialTransport || !localTrialOffered) return;
+  const consent = await settingsDomain.getTrialConsent();
+  if (consent?.outdated?.includes('anon')) throw Object.assign(trialConsentRequiredError('anon'), { once: true });
 }
 
 // The fetch the trial paths use: the installed transport, else the page's own.
@@ -762,13 +776,22 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
     if (!consent || consent[scope] !== true) throw trialConsentRequiredError(scope);
   }
 
+  // Every keyless call's gate: a trial must exist, and be consented to. Local
+  // mode's trial covers only the `ai` calls, so only those ask again there.
+  async function requireTrial(requested) {
+    if (!trialAIAvailable()) {
+      if (requested === 'ai') await refuseOutdatedLocalYes(settingsDomain);
+      throw noKeyError();
+    }
+    await ensureTrialConsent(requested);
+  }
+
   // catalog — the user's top catalog names (foodai.js withCatalog, med-5jq.5).
   async function parseMealFromDescription(description, { catalog } = {}) {
     const system = withCatalog(MealSystemPrompt, catalog);
     const { text } = await credentials();
     const useTrial = !text.apiKey;
-    if (useTrial && !trialAIAvailable()) throw noKeyError();
-    if (useTrial) await ensureTrialConsent('ai');
+    if (useTrial) await requireTrial('ai');
     const post = (body) => (useTrial
       ? postTrialChatCompletion(false, body)
       : postChatCompletion(`${text.url.replace(/\/$/, '')}/chat/completions`, text.apiKey, body));
@@ -799,8 +822,7 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
   async function parseActivityFromDescription(description) {
     const { text } = await credentials();
     const useTrial = !text.apiKey;
-    if (useTrial && !trialAIAvailable()) throw noKeyError();
-    if (useTrial) await ensureTrialConsent('ai');
+    if (useTrial) await requireTrial('ai');
     const post = (body) => (useTrial
       ? postTrialChatCompletion(false, body)
       : postChatCompletion(`${text.url.replace(/\/$/, '')}/chat/completions`, text.apiKey, body));
@@ -832,8 +854,7 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
     const system = withCatalog(MealPhotoSystemPrompt, catalog);
     const { vision } = await credentials();
     const useTrial = !vision.apiKey;
-    if (useTrial && !trialAIAvailable()) throw noKeyError();
-    if (useTrial) await ensureTrialConsent('ai');
+    if (useTrial) await requireTrial('ai');
     const post = (body) => (useTrial
       ? postTrialChatCompletion(true, body)
       : postChatCompletion(`${vision.url.replace(/\/$/, '')}/chat/completions`, vision.apiKey, body));
@@ -890,8 +911,7 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
   async function classifyExercises(names) {
     const { text } = await credentials();
     const useTrial = !text.apiKey;
-    if (useTrial && !trialAIAvailable()) throw noKeyError();
-    if (useTrial) await ensureTrialConsent('ai');
+    if (useTrial) await requireTrial('ai');
     const post = (body) => (useTrial
       ? postTrialChatCompletion(false, body)
       : postChatCompletion(`${text.url.replace(/\/$/, '')}/chat/completions`, text.apiKey, body));
@@ -942,8 +962,7 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
   async function parseWorkoutSheetImage(file, planContext) {
     const { vision } = await credentials();
     const useTrial = !vision.apiKey;
-    if (useTrial && !trialAIAvailable()) throw noKeyError();
-    if (useTrial) await ensureTrialConsent('ai');
+    if (useTrial) await requireTrial('ai');
     const post = (body) => (useTrial
       ? postTrialChatCompletion(true, body)
       : postChatCompletion(`${vision.url.replace(/\/$/, '')}/chat/completions`, vision.apiKey, body));
@@ -982,8 +1001,7 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
   async function chat({ messages, tools }) {
     const { text } = await credentials();
     const useTrial = !text.apiKey;
-    if (useTrial && !trialAIAvailable()) throw noKeyError();
-    if (useTrial) await ensureTrialConsent('tg');
+    if (useTrial) await requireTrial('tg');
     const body = { model: text.model, messages };
     if (tools && tools.length) {
       body.tools = tools;
@@ -1016,8 +1034,8 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
     const text = image ? creds.vision : creds.text;
     const useTrial = !text.apiKey;
     // The attest route answers no stream (stream_unsupported): no voice trial in local mode.
-    if (useTrial && (trialTransport || !trialAIAvailable())) throw noKeyError();
-    if (useTrial) await ensureTrialConsent('voice');
+    if (useTrial && trialTransport) throw noKeyError();
+    if (useTrial) await requireTrial('voice');
     // ElevenLabs-only fields an OpenAI-compatible provider may 400 on; the
     // rest of the request goes through untouched.
     const {

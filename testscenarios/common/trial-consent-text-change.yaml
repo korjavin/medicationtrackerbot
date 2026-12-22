@@ -7,17 +7,21 @@ preconditions:
 steps:
   - Open the updated app and leave the consent question unanswered
   - Let the dose reminder fire; press Take, Skip or Snooze in the app, and Confirm or Snooze on the Telegram message
-  - With an account, describe a meal for the AI; without one, start the trial again from Today or Settings
-  - Tap Allow, then use the AI again
+  - Describe a meal for the AI; without an account also try a food database search and the call button, each on a fresh start of this scenario
+  - Tap Allow, then use the AI again (without an account the app reloads after Allow; repeat the action)
 invariants:
   - Until the user allows again, that trial permission shows as not allowed yet and nothing is sent to the trial AI
   - The consent sheet shows the new text; after Allow the AI works and the sheet does not come back
   - Not now turns off that permission only; the other permissions keep their answers
   - A permission the user had said no to is still off
   - Dose reminders fire and Take, Skip and Snooze log as usual while the question is unanswered
-  - A user with their own key is never asked
+  - AI requests that go to the user's own key are never asked about
+  - Without an account, the first AI use, food lookup or call after the change opens the consent sheet and nothing is sent before Allow
+  - Without an account, any answer but Allow (Not now, Close, tapping outside, Back) counts as a no; the app shows its usual "Add an OpenAI key" or "Turn on the free trial" text and does not ask again
+  - Without an account, a user who never tried the trial or said no sees no sheet, only that usual text
+  - Without an account and with an own key, Settings → AI & integrations shows the trial card ("Food database · voice") while the trial is off; Allow there turns food lookup and voice back on
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.food-ai.test.js  # + cloud.shim-contract.settings (record), cloud.shim-contract.meds-history (doses), web/cloud/js/tests/inbox-apply (Telegram buttons)
   android: web/static/js/tests/cloud.local-mode.test.js  # shared web code, no native part
   ios: web/static/js/tests/cloud.local-mode.test.js  # shared web code, no native part
-source: [med-w6gx.48, med-w6gx.43]
+source: [med-w6gx.48, med-w6gx.43, med-w6gx.50]
