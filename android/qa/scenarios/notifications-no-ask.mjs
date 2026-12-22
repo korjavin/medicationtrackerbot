@@ -98,6 +98,13 @@ export default async function notificationsNoAsk(ctx) {
     await page.locator('[data-schedule-type="daily"]').click();
     if (!(await page.locator('.med-time-input').count())) await page.click('#add-time-btn');
     await page.locator('.med-time-input').first().fill('08:00');
+    // bd med-euwj: the row hides any picker button of its own; a tap on a filled time must still
+    // open the system picker (framework TimePickerDialog: android:id/timePicker, button2 = Cancel).
+    await page.locator('.med-time-input').first().click();
+    await ctx.waitFor({ res: 'android:id/timePicker' }, 20_000);
+    await ctx.stableShot('time-picker');
+    await ctx.device.tap({ res: 'android:id/button2' });
+    await ctx.device.wait({ res: 'android:id/timePicker' }, { state: 'gone', timeout: 10_000 });
     await page.click('#med-modal-save-btn');
     await page.locator('#med-modal').waitFor({ state: 'hidden' });
     await page.locator(`#${SHEET}`).waitFor({ state: 'visible', timeout: 20_000 });
