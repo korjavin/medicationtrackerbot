@@ -20,6 +20,7 @@ import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
 import { sortByEffective } from '../../../domain/medschedule.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { boundary } from '../../../domain/lineage.js';
 
 const EMA_ASSET = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/ema-article57-rev90-v1.json');
 
@@ -2821,14 +2822,18 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         };
         const step = async (records, zone, [t, what, arg]) => {
             const now = full(t);
+            const before = await records.list('medication');
             if (what === 'zone') await moveZone(records, now, arg);
             else if (what === 'take') {
                 const [dose] = await intake(records, zone, now).occurrences({ fromMs: full(arg), toMs: full(arg) });
                 expect(await intake(records, zone, now).act({ occIds: [dose.occId], action: 'take' })).toMatchObject({ updated: 1 });
             } else await save(records, zone, now, what === 'save' ? arg : { schedule: daily(...arg.split(' ')) });
-            if (what === 'old app') { // its boundary() wrote nothing for a time put back
+            if (what === 'old app') { // it called boundary() without the stored history
                 const last = sortByEffective(await records.list('medsched'), 'from').pop();
-                await records.put('medsched', { ...last, boundary: [] });
+                await records.put('medsched', { ...last, boundary: boundary({
+                    oldGen: { timeZone: zone, medications: before }, newGen: { timeZone: zone, medications: await records.list('medication') },
+                    switchAt: now, evidence: await records.listRaw('intake'),
+                }) });
             }
             return what === 'zone' ? arg : zone;
         };
@@ -2889,6 +2894,9 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             ['a dose taken in Kiritimati, back in Berlin, then a new time', BERLIN, '08:00 22:00',
                 [['07-01T17:05', 'zone', 'Pacific/Kiritimati'], ['07-01T17:35', 'take', '07-01T18:00'], ['07-01T18:35', 'zone', BERLIN], ['07-01T19:05', 'edit', '10:00']],
                 ['07-01T22:00', '07-02T21:59'], ['07-02T08:00 upcoming']],
+            ['a dose taken in Kiritimati, back in UTC, then a new time that day', 'UTC', '03:00 21:30 23:00',
+                [['07-01T13:05', 'zone', 'Pacific/Kiritimati'], ['07-01T13:35', 'take', '07-02T03:00'], ['07-01T14:35', 'zone', 'UTC'], ['07-01T15:05', 'edit', '07:30']],
+                ['07-01T12:00', '07-02T23:59'], ['07-02T07:30 upcoming']],
             ['Honolulu, Niue, Kiritimati: the next day is whole', 'Pacific/Honolulu', '01:00 14:00 17:00',
                 [['07-01T13:00', 'zone', 'Pacific/Niue'], ['07-01T14:00', 'zone', 'Pacific/Kiritimati']], ['07-02T10:00', '07-03T09:59'],
                 // 12:00Z is Niue's 01:00, which the trip keeps (bd med-tye1)
@@ -2909,6 +2917,11 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             ['taken in Berlin, moved to New York, wrong weekdays, corrected', BERLIN, '08:00',
                 [['07-01T06:05', 'take', '07-01T06:00'], ['07-01T07:00', 'zone', NEW_YORK], ['07-01T07:10', 'save', { schedule: weekly([5], '08:00') }], ['07-01T07:11', 'edit', '08:00']],
                 ['07-01T04:00', '07-03T03:59'], ['07-02T12:00 upcoming']],
+            // The older app itself still asks for 14:00 on 2 July here.
+            ['edits saved by an older app: a time no longer planned goes, planned and missed doses stay', 'UTC', '14:00 18:00 21:00',
+                [['07-01T05:00', 'old app', '14:00 18:00'], ['07-01T05:01', 'old app', '18:00 20:00'], ['07-01T05:02', 'old app', '12:00 21:00']],
+                ['06-30T00:00', '07-02T23:59'], ['06-30T14:00 due', '06-30T18:00 due', '06-30T21:00 due',
+                    '07-01T12:00 upcoming', '07-01T21:00 upcoming', '07-02T12:00 upcoming', '07-02T21:00 upcoming']],
             ['a link an older app left does not hide a due dose', 'UTC', '08:00',
                 [['07-01T09:00', 'edit', '12:00'], ['07-01T10:00', 'old app', '08:00 12:00'], ['07-02T08:30', 'take', '07-02T12:00'], ['07-02T08:40', 'edit', '09:00 12:00']],
                 ['07-02T00:00', '07-02T23:59'], ['07-02T09:00 upcoming']],
