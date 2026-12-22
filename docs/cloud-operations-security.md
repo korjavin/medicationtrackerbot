@@ -229,6 +229,125 @@ is immediate; backup removal, where backups exist, is by expiry within 30 days;
 and data already sent to a third party is retained per that party's policy, not
 ours.**
 
+### Deleting an account for someone who cannot sign in
+
+Someone who cannot sign in cannot use the delete button. They write to the
+support address, and the operator follows this rule (bd med-w6gx.46). The same
+rule holds for a request that arrives another way, such as in-app or Telegram
+feedback.
+
+**The rule**
+
+1. Any request that names an account address starts one window of 180 days for
+   that account. We ask for no proof. A second request does not restart it.
+2. A sign-in to the account after the request date cancels the request. Only two
+   things count: a passkey sign-in, and a passkey created after the request (with
+   the recovery code or from another device). A sync, an open tab, a Telegram tap
+   or a sent reminder does not count. A session is not extended, so an owner who
+   keeps using the app online has to sign in again well within the window.
+   Removing a device that signed in after the request date cancels the request
+   too, because the proof of that sign-in goes with the device.
+3. After 180 days with no sign-in, the operator deletes the account. After a
+   sign-in, the operator cancels the request and writes to nobody.
+4. Someone who has the Emergency Kit recovers the account and deletes it in the
+   app. Never ask for a recovery code, and never use one that someone sends.
+
+**When a request arrives**
+
+1. No account address in it: ask for the address, nothing else.
+2. Run `cloud admin delete-request <address>`, with the address as it is in the
+   mail: the subdomain, the host or the whole URL. It stores the date, warns the
+   linked Telegram chat if there is one, and prints the date for the mail reply.
+   - **It prints no date:** nothing is ready for a reply. After "failed", run it
+     again until it prints one. After "not an account address", copy the address
+     again; if the mail has no address of ours, go to step 1.
+   - **"no such subdomain":** nothing was recorded. Check the spelling against the
+     mail. Run it again if it differs; if it is the same, go on.
+3. Send the fixed reply below, the same for a known and an unknown address. Never
+   add whether the account exists, was warned or was signed in to.
+4. Only now delete the request wherever it arrived: the mail and the reply, the
+   pulled feedback file, the message in the developer's Telegram chat. Keep no
+   note: the account holds the date.
+
+If the command says someone signed in since an earlier request, that request is
+over. Run `delete-request --cancel <subdomain>`, then `delete-request` again for
+the new one. If it says "Telegram send failed", the date is stored; run it again
+to retry the warning.
+
+**The fixed reply**
+
+> We got your request to delete the account at the address you gave. If there is
+> an account at that address, we delete it and its data 180 days after the first
+> request for it. If yours is the first, that is on or after `<date>`.
+> After a technical fault we may have to start the wait again; then it takes
+> longer, and we can't tell you.
+>
+> Signing in to the account before then cancels the request. We don't write again
+> in either case.
+>
+> If you have your Emergency Kit, you don't have to wait. Open your account's web
+> address, choose "Recover with your Emergency Kit", then delete the account in
+> Settings → Your vault → Delete account. Please don't send us your recovery code.
+
+**On the due date**
+
+Run `cloud admin delete-due` right before you act; it lists every open request.
+
+| It shows | Do |
+|---|---|
+| `signed in since: yes` | `cloud admin delete-request --cancel <subdomain>`, any day |
+| `due today: yes` | `cloud admin delete --requested <subdomain>` |
+| `signed in since: unclear (…)` | Never delete. Look at the fact it names (below), then fix it or cancel the request |
+
+Always use `--requested` here. It refuses unless the account has an open request
+that is due with no sign-in since, so a list that is no longer true deletes
+nothing. It checks again after you confirm, so a sign-in during the prompt still
+saves the account. If it refuses, the account stays.
+
+Without the flag, the command is for every other deletion. It also refuses while a
+request is open and not due, but an account with no open request is deleted after
+the confirmation. If the owner asks for a deletion while signed in, cancel the
+open request first.
+
+A request is `unclear` in these cases:
+
+- **The server's clock is behind the request date.** If the clock is wrong now, set
+  it right and run `delete-due` again. If it was ahead when the request was made,
+  cancel the request and start it again.
+- **The request date is not a real date, or is before the account was created.**
+  Cancel the request and start it again.
+- **A passkey has no valid creation or sign-in date.** Nobody can say when it was
+  last used. Cancel the request, or wait for a sign-in with a good date.
+
+An account with no passkey left shows `no`, because removing a device that signed
+in after the request cancels the request at that moment.
+
+**After a rollback.** A build without that rule loses the sign-in dates of every
+device removed while it runs, and its `delete` does not check the request. So a
+`no` can be wrong afterwards, also for accounts that still have passkeys.
+
+1. While such a build runs, delete no account on request.
+2. Once a build with the rule runs again, run `delete-due`. A `yes` is still proof:
+   cancel that request and do not start it again, or the sign-in would no longer
+   count. Cancel every other open request and start it again. The due dates then
+   lie later than the requester was told; do not move them back.
+
+**Known limits**
+
+- An owner who does not sign in for the whole window loses the account for good.
+  Only accounts with a linked Telegram bot are warned.
+- Anyone who knows an address can start the window. Only a sign-in stops it.
+- An owner whose session has expired and who keeps using the app offline, without
+  signing in, does not cancel the request.
+- After `cloud.db` is restored from a backup, sign-ins made since that copy are
+  missing. Do step 2 of "After a rollback" before you delete on request. Requests
+  made after that copy are lost: those accounts stay until someone asks again.
+- The dates come from the server's clock, and a wrong clock is not always seen. If
+  it was ahead when the request was made, a sign-in before the clock reaches that
+  date does not count. If it was behind, the window ends early by the same
+  amount. After a clock error, cancel the requests made during it and start them
+  again, except those that show `yes`: only cancel these.
+
 ### Time-boxed rows: invite requests
 
 `invite_requests` rows (bd med-ta2n.14, `internal/cloudstore/invite_requests.go`)

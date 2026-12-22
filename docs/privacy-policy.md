@@ -79,7 +79,7 @@ list of categories; each is stored only as long as stated.
 
 | Category | What it is | Kept |
 |---|---|---|
-| Account | That an account exists, its address (subdomain), creation date, your passkeys' public keys, and for each device whether it is a browser, an Android phone or an iPhone | Life of the account |
+| Account | That an account exists, its address (subdomain), creation date, your passkeys' public keys, and for each device whether it is a browser, an Android phone or an iPhone; if someone asked us to delete the account, the date of that request (section 8) | Life of the account; the date of a request until it is cancelled |
 | Sync | When each device synced, the size of each encrypted blob, the IP address it came from, and each record's kind and id | Timestamps with the data; request logs per the log retention below |
 | Reminders | When a reminder should fire, and an encrypted payload we cannot read; for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content. On Android, Google also issues the app an installation id together with the push token; it stays between the phone and Google, and we never receive it | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; a phone's push token until you choose "Use this phone without an account" or "Switch account" on that phone, delete the account, or Apple or Google report the token dead (if we cannot delete the token when you leave or switch, it stays until one of the other cases applies); an account keeps only its 10 most recently used tokens. Google keeps the Android installation id until you remove the app, or, under Google's current rules, deletes it within 180 days after about 9 months unused; leaving your account does not delete it |
 | Hosted AI-assistant connector (if enabled) | The connector's credentials (access token and pairing key), stored encrypted under a server key; backups made before the conversion on 2026-10-25 hold the token in clear until they expire within 30 days | Until you disconnect it |
@@ -323,6 +323,15 @@ reports to Google under that setting.
   database pages are reused, not scrubbed. Invite-request rows and the
   developer's Telegram copy follow section 2 and 3h. Data already sent to a
   third party through a feature you used stays under that party's policy.
+- **If you can't sign in:** when someone asks us to delete an account they
+  can't sign in to, we delete it 180 days after the request, unless someone
+  signs in to it in that time. After a technical fault we may have to start
+  that wait again, and then it takes longer. Opening the app on a device that
+  is already signed in does not count as signing in. We store the date of the
+  request on the account until the account is deleted or the request is
+  cancelled. We delete the request itself once we have answered it; the mailbox
+  provider may keep its own copy for a time. If the account has a linked Telegram bot, we
+  send a warning to that chat; it stays in the chat under Telegram's policy.
 - **After deletion:** the keys were only ever yours, so we cannot read what a
   backup still holds. Another device you still have unlocked keeps its own
   copy until you erase it there. Export first.
@@ -354,6 +363,7 @@ create accounts for them.
 - 2026-12-04: section 2 states when a phone's push token is deleted.
 - 2026-12-21: section 3e: a drug name sent to RxNav is now used only to normalise the name.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
+- 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
