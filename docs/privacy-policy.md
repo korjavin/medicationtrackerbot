@@ -27,7 +27,7 @@ creates a new category of data leaving your device.
   names are checked in the US register, opening, naming or saving a medication
   sends its name to a drug database (section 3e says which accounts, and how to
   turn it off). Each category is
-  listed below. In the app: **Settings → Account & privacy → What the operator
+  listed below. In the app, with an account: **Settings → Account & privacy → What the operator
   can see**.
 - **You can use the app with no account at all.** In "Only on this device"
   mode nothing is synced and we receive nothing, unless you add your own
@@ -42,7 +42,7 @@ creates a new category of data leaving your device.
 
 {{NAME}} is a small, invite-only service run by {{OPERATOR}}. The server
 runs in the European Union (Finland). Questions and requests about your data:
-**Settings → Feedback** inside the app (encrypted to the developer), or write to
+**Settings → Send feedback** inside the app (encrypted to the developer), or write to
 <{{CONTACT}}>.
 
 ## Two ways to use the app
@@ -70,7 +70,8 @@ Health Connect — is one **vault**.
   blood pressure, diary, …) and an opaque record id, so devices can sync. Not
   its contents.
 - Because only you hold the keys, **we cannot reset or recover your data**.
-  Keep a recovery copy: **Settings → Backup & import → Export**.
+  Keep a recovery copy: **Settings → Backup & import → Save a backup** (without
+  an account: **Settings → Sync & backup → Save a backup**).
 
 ## 2. What we do see: account and operational metadata
 
@@ -97,8 +98,8 @@ providers in section 7, each for its own narrow job.
 
 Each category below is **off until you turn it on or use it** — with one
 exception, the drug lookup in 3e, which is on for some accounts — sends **what that feature needs
-and no more**, never the whole vault, and is listed in the app under
-**Settings → Account & privacy → What the operator can see**. Data sent
+and no more**, never the whole vault, and is listed in the app, with an account,
+under **Settings → Account & privacy → What the operator can see**. Data sent
 to another company is then under that company's privacy policy, which we do
 not control.
 
@@ -217,8 +218,8 @@ In this mode three things can leave the phone, each your choice:
   the trial.
 
 
-**Settings → Backup & import → Erase data on this device** deletes everything
-this mode stored on the phone except the anonymous trial pass, which the app
+**Settings → Sync & backup → Erase data on this iPhone** (on Android: **Erase
+data on this phone**) deletes everything this mode stored on the phone except the anonymous trial pass, which the app
 keeps (on Android it is part of the phone's backup, as above). If the app holds
 the key to an anonymous install record on the operator's server, it first asks
 the server to delete that record and its trial budget (an Android phone restored
@@ -310,7 +311,8 @@ reports to Google under that setting.
 
 ## 8. Your rights, and deleting your data
 
-- **Access and portability:** **Settings → Backup & import → Export** gives you
+- **Access and portability:** **Settings → Backup & import → Save a backup**
+  (without an account: **Settings → Sync & backup → Save a backup**) gives you
   every record in a documented file format, at any time, with no request to
   us.
 - **Correction:** edit or delete any record in the app; the change syncs to
@@ -364,6 +366,7 @@ create accounts for them.
 - 2026-12-21: section 3e: a drug name sent to RxNav is now used only to normalise the name.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
+- 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

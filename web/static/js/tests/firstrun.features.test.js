@@ -116,7 +116,8 @@ describe('firstrun W1 module picker', () => {
             expect(rows.map((r) => r.getAttribute('data-firstrun-feature'))).toEqual(W1_ORDER);
             expect(rows.map((r) => r.firstChild.firstChild.textContent))
                 .toEqual(['Medications', 'Blood pressure', 'Weight', 'Workouts', 'Sleep', 'Food', 'Diary']);
-            expect(row(document, 'health').textContent).toContain('From your watch or by hand');
+            expect(row(document, 'health').textContent).toContain('From your watch');
+            expect(row(document, 'health').textContent).not.toContain('by hand');
             for (const r of rows) {
                 expect(r.classList.contains('wg-choice--check')).toBe(true);
                 expect(r.getAttribute('aria-pressed')).toBe('false');
