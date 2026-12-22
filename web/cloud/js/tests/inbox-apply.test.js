@@ -2770,6 +2770,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         ['a refused reading, then a different reading', [turn(bp({ systolic: 150, diastolic: undefined })), turn(bp())]],
         ['the morning dose refused, then the evening dose of the same medication', [turn({ ...write('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO }), intent: '' }), turn(write('medications.log_past', { medication_id: 'med-a', taken_at: new Date((SLOT_UNIX + 43200) * 1000).toISOString() }))]],
         ['a guessed operation that says nothing, then a dose', [turn(write('food.add')), turn(take(DOSE_B))]],
+        ['a guessed operation without a mode, then a dose', [turn({ operation_id: 'food.add', body: { name: 'eggs' } }), turn(take(DOSE_B))]],
         ['unreadable arguments, then a dose', [turn('{"operation_id": "food'), turn(take(DOSE_B))]],
         ['two doses in one step, one refused', [turn(take('intake-med-a-1'), take(DOSE_B))]],
         ['one call for two doses, one refused', [turn(take('intake-med-a-1', DOSE_B))]],
@@ -2786,15 +2787,41 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         }
     });
 
-    it('a dose that was already taken is not Done and not "try again"; detailed lets the model explain', async () => {
+    it.each(both.flatMap((v) => [
+        [v, 'the model says try again', [turn(take(DOSE_A)), say('Try again!')], UNSURE_TEXT],
+        [v, 'another dose is refused', [turn(take(DOSE_A), take('intake-med-a-1')), say()], UNSURE_TEXT],
+        [v, 'the AI fails afterwards', [turn(take(DOSE_A)), new Error('boom')], UNSURE_TEXT],
+        [v, 'a meal has no permission', [turn(take(DOSE_A), meal()), say()], PARTLY_SAVED_TEXT, 'ai'],
+    ]))('a dose that was already taken is never Done and never "try again" (%s): %s', async (verbosity, _name, script, text, scope) => {
         const s = seed();
         Object.assign(s.intake[0], { status: 'TAKEN', taken_at: SLOT_ISO });
-        const t = setup([turn(take(DOSE_A)), say()], { seedMore: { intake: s.intake } });
+        const t = setup(script, { verbosity, ai: null, seedMore: { intake: s.intake } });
         await t.send();
-        expectReply(t.editReply, UNSURE_TEXT);
-        const detailed = setup([turn(take(DOSE_A)), say('You already took it.')], { verbosity: 'detailed', seedMore: { intake: s.intake } });
+        expectReply(t.editReply, text, scope);
+    });
+
+    it('a failed meal stays failed when only a dry run repeats it', async () => {
+        for (const verbosity of both) {
+            const t = setup([turn({ ...meal(), intent: '' }),turn(meal({ dry_run: true })), say('Done!')], { verbosity });
+            await t.send();
+            expectReply(t.editReply, NOT_SAVED_TEXT);
+            expect(await t.count('foodlog')).toBe(0);
+        }
+    });
+
+    it('a meal dry run answers a question under detailed; generic claims nothing', async () => {
+        const detailed = setup([turn(meal({ dry_run: true })), say('About 155 kcal.')], { verbosity: 'detailed' });
         await detailed.send();
-        expectReply(detailed.editReply, 'You already took it.');
+        expectReply(detailed.editReply, 'About 155 kcal.');
+        const generic = setup([turn(meal({ dry_run: true })), say()]);
+        await generic.send();
+        expectReply(generic.editReply, UNSURE_TEXT);
+    });
+
+    it('a guessed read next to a saved dose is still Done', async () => {
+        const t = setup([turn({ operation_id: 'medications.due.list' }), turn(take(DOSE_A)), say()]);
+        await t.send();
+        expectReply(t.editReply, DONE_TEXT);
     });
 
     it.each(both)('a run that used up its rounds cannot promise it saved everything (%s)', async (verbosity) => {

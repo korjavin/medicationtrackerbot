@@ -592,6 +592,11 @@ const TG_CONSENT_TEXT = 'Not saved yet. Tap Allow, then send your message again.
 const TG_NOTHING_SAVED_TEXT = 'Nothing was saved. To log something, try again or use the app. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
 
 const OP_RISK = new Map(CATALOG.map((op) => [op.id, op.risk]));
+// The last words only read operations end in (list, read, stats…): a guessed
+// operation that ends in one was a question, not a lost request.
+const lastWord = (op) => op.slice(op.lastIndexOf('.') + 1);
+const READ_WORDS = new Set(CATALOG.filter((op) => op.risk === 'read').map((op) => lastWord(op.id)));
+for (const op of CATALOG) if (op.risk !== 'read') READ_WORDS.delete(lastWord(op.id));
 
 // What a write call says it is about: every field=value of its input (dose ids,
 // food name, reading, time…), without the dry_run switch and times nobody can
@@ -614,7 +619,8 @@ function callContent(value, key = '') {
 //   failed — it threw, or resolved with `failed` items (doses/act and a meal
 //            parse report a refused dose or food that way instead of throwing)
 //   unsure — it resolved but stored nothing (a dry run, a dose already taken)
-//            or fewer rows than it was asked for, or its arguments were unreadable
+//            or fewer rows than it was asked for, its arguments were unreadable,
+//            or it guessed an operation without saying that it is a write
 function noteTGEvent(event) {
   const run = currentTGRun;
   if (!run) return;
@@ -623,10 +629,11 @@ function noteTGEvent(event) {
   const op = String(request.operation_id || '');
   const stored = run.writes > run.seenWrites;
   run.seenWrites = run.writes;
-  if (op && (OP_RISK.has(op) ? OP_RISK.get(op) === 'read' : request.mode !== 'write')) return;
+  const guessed = !OP_RISK.has(op) && request.mode !== 'write';
+  if (OP_RISK.get(op) === 'read' || (op && guessed && READ_WORDS.has(lastWord(op)))) return;
   const result = (response && response.result) || {};
   let outcome = 'saved';
-  if (!op) outcome = 'unsure';
+  if (!op || guessed) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
   run.calls.push({
@@ -647,37 +654,46 @@ function retries(call, open) {
 // unsavedCalls returns the write calls that failed or saved nothing for sure
 // and were not made good later. A call can only make good ONE call of an
 // EARLIER round: calls of the same round are separate requests ("took A and B").
+// A retry that saved nothing either takes the place of the call it repeats, and
+// a failure stays a failure (a refused meal, then a dry run of it).
 function unsavedCalls(calls) {
   let open = [];
   for (const round of new Set(calls.map((c) => c.round))) {
-    const inRound = calls.filter((c) => c.round === round);
-    for (const call of inRound) {
+    const added = [];
+    for (const call of calls.filter((c) => c.round === round)) {
       const i = open.findIndex((o) => retries(call, o));
-      if (i >= 0) open.splice(i, 1);
+      const [before] = i >= 0 ? open.splice(i, 1) : [];
+      if (call.outcome !== 'saved') added.push(before && before.outcome === 'failed' ? { ...call, outcome: 'failed' } : call);
     }
-    open = [...open, ...inRound.filter((c) => c.outcome !== 'saved')];
+    open = [...open, ...added];
   }
   return open;
 }
 
+// mayBeSaved: could something from the message be in the app, so that sending
+// it again might log it twice? A write was started, or a medication call
+// resolved without storing anything: that dose is already there.
+const mayBeSaved = (run) => !!run.wroteFlag
+  || run.calls.some((c) => c.outcome === 'unsure' && OP_RISK.has(c.op) && c.op.startsWith('medications.'));
+
 // savedVerdict: the fixed text a finished run must answer with, or '' when it
 // saved nothing and failed at nothing (a question, or a request the model did
 // not act on). `fixed`: that text replaces the model's own answer as well — a
-// call failed, or something was saved and something else may not have been, where
-// the model's "try again" would log the saved part twice. With nothing saved and
-// nothing failed (a dry run, a dose already taken) the model may explain.
+// call failed, or something may be in the app already, where the model's "try
+// again" would log it twice. A meal dry run keeps the model's answer: that is
+// how "how many calories in 2 eggs?" is answered.
 function savedVerdict(run) {
   const open = unsavedCalls(run.calls);
   if (open.some((c) => c.outcome === 'failed')) {
-    // The flag is set before the write, so with it "not saved" is not certain.
-    return { fixed: true, text: run.wroteFlag ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
+    return { fixed: true, text: mayBeSaved(run) ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
   }
   if (run.calls.some((c) => c.outcome === 'saved')) {
     // Out of rounds: the model may have had more to save.
     const unsure = open.length > 0 || run.exhausted;
     return { fixed: unsure, text: unsure ? TG_UNSURE_TEXT : TG_DONE_TEXT };
   }
-  return { fixed: false, text: open.some((c) => c.op) ? TG_UNSURE_TEXT : '' };
+  const unsure = mayBeSaved(run);
+  return { fixed: unsure, text: unsure || open.some((c) => OP_RISK.has(c.op)) ? TG_UNSURE_TEXT : '' };
 }
 
 // Confirmations respect the SAME verbosity the user picked for outbound
@@ -1014,7 +1030,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   try {
     answer = await agent.run(event.text, event.at_unix ? event.at_unix * 1000 : now());
   } catch (e) {
-    const wrote = !!run.wroteFlag;
+    const wrote = mayBeSaved(run);
     if (e && e.code === 'no_api_key' && !wrote) {
       await finalReply('🔑 To chat with the assistant, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
       return;
