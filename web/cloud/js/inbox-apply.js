@@ -37,7 +37,7 @@ import { createFoodDbClient } from './fooddb.js';
 import { createApiRouter } from './apishim.js';
 import { materializing } from './materialize-gate.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
-import { createDispatcher } from './mcp-responder.js';
+import { CATALOG, createDispatcher } from './mcp-responder.js';
 import { createTGAgent } from './tg-agent.js';
 import { recordsPort, ORIGIN_EXTERNAL, deviceValues } from './sync.js';
 
@@ -64,7 +64,8 @@ const TG_AGENT_LEASE_MS = 2 * 60 * 1000;
 
 // The free-text run in flight on this page — drains are serial per page, so
 // one slot is enough. The agent router's records port reads it to flag the
-// marker `wrote` before the first tool write (see createInboxRouter).
+// marker `wrote` before the first tool write (see createInboxRouter), and the
+// agent's onEvent collects the run's write calls on it (noteTGEvent).
 let currentTGRun = null;
 
 // A single user-scoped freeform note the free-text agent reads into its prompt
@@ -573,12 +574,104 @@ async function editTelegramReply(messageId, text, { fetchImpl = fetch, trialCons
 // drain path answers the same way — one short line plus the relay's "Allow
 // trial AI" button, which deep-links to the in-app consent dialog — so nobody
 // is sent hunting through Settings at first use (med-eas.61). `no_api_key` gets
-// no button: there is no trial to allow.
-function replyTrialConsent(reply, what, err) {
-  return reply(
-    `🔑 ${what} needs your OK to use the trial AI — tap below (or add your own OpenAI key in Settings).`,
-    { trialConsentScope: err.scope },
-  );
+// no button: there is no trial to allow. A refused message is never replayed
+// after Allow, so the text asks to send it again — unless an earlier part of it
+// was `wrote`, which sending again would log twice (bd med-w6gx.55).
+function replyTrialConsent(reply, err, { wrote = false } = {}) {
+  return reply(wrote ? TG_PARTLY_SAVED_TEXT : TG_CONSENT_TEXT, { trialConsentScope: err.scope });
+}
+
+// What the free-text assistant answers about saving (bd med-w6gx.55; Miles's
+// wording). Chosen from facts the run collected, never from the model's words;
+// none names a record, a value or an error, so they fit generic verbosity too.
+const TG_DONE_TEXT = '✅ Done.';
+const TG_NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
+const TG_PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
+const TG_UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
+const TG_CONSENT_TEXT = 'Not saved yet. Tap Allow, then send your message again.';
+const TG_NOTHING_SAVED_TEXT = 'Nothing was saved. To log something, try again or use the app. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
+
+const OP_RISK = new Map(CATALOG.map((op) => [op.id, op.risk]));
+
+// The record ids a medication call names (medication_id, occ_ids, updates[].id…).
+function namedIds(value, key = '') {
+  if (value && typeof value === 'object') {
+    return Object.entries(value).flatMap(([k, v]) => namedIds(v, Array.isArray(value) ? key : k));
+  }
+  return value != null && /(^|_)ids?$/.test(key) ? [String(value)] : [];
+}
+
+// noteTGEvent files one agent event on the running message. Reads are ignored;
+// a write call ends up as
+//   saved  — it resolved, stored something and reported no failed item
+//   failed — it threw, or resolved with `failed` items (doses/act and a meal
+//            parse report a refused dose or food that way instead of throwing)
+//   unsure — it resolved but stored nothing (a dry run, a dose already taken)
+//            or fewer rows than it was asked for, or its arguments were unreadable
+function noteTGEvent(event) {
+  const run = currentTGRun;
+  if (!run) return;
+  if (event.exhausted) { run.exhausted = true; return; }
+  const { round, request, response, error } = event;
+  const op = String(request.operation_id || '');
+  const stored = run.writes > run.seenWrites;
+  run.seenWrites = run.writes;
+  if (op && (OP_RISK.has(op) ? OP_RISK.get(op) === 'read' : request.mode !== 'write')) return;
+  const result = (response && response.result) || {};
+  let outcome = 'saved';
+  if (!op) outcome = 'unsure';
+  else if (error || result.failed > 0) outcome = 'failed';
+  else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
+  run.calls.push({
+    round, op, outcome,
+    ids: op.startsWith('medications.') ? namedIds([request.params, request.path_params, request.body]) : [],
+  });
+}
+
+// retries: is `call` another go at the earlier unsaved call `open`? The same
+// operation, or, where `open` named no real operation or stored nothing, one of
+// the same area (a dry run then food.log.create). A dose retry must also name
+// every id the first call did: taking med B is not a retry of med A.
+const opArea = (op) => op.slice(0, op.lastIndexOf('.'));
+function retries(call, open) {
+  if (!open.op) return true;
+  const sameArea = call.op && opArea(call.op) === opArea(open.op);
+  return (call.op === open.op || (sameArea && (open.outcome === 'unsure' || !OP_RISK.has(open.op))))
+    && open.ids.every((id) => call.ids.includes(id));
+}
+
+// unsavedCalls returns the write calls that failed or saved nothing for sure
+// and were not made good later. A call can only make good ONE call of an
+// EARLIER round: calls of the same round are separate requests ("took A and B").
+// ponytail: outside medications, giving up on one item and logging the next
+// with the same operation in a later round still reads as a retry.
+function unsavedCalls(calls) {
+  let open = [];
+  for (const round of new Set(calls.map((c) => c.round))) {
+    const inRound = calls.filter((c) => c.round === round);
+    for (const call of inRound) {
+      const i = open.findIndex((o) => retries(call, o));
+      if (i >= 0) open.splice(i, 1);
+    }
+    open = [...open, ...inRound.filter((c) => c.outcome !== 'saved')];
+  }
+  return open;
+}
+
+// savedVerdict: the fixed text a finished run must answer with, or '' when it
+// saved nothing and failed at nothing (a question, or a request the model did
+// not act on). `failed`: that text replaces the model's own answer as well.
+function savedVerdict(run) {
+  const open = unsavedCalls(run.calls);
+  if (open.some((c) => c.outcome === 'failed')) {
+    // The flag is set before the write, so with it "not saved" is not certain.
+    return { failed: true, text: run.wroteFlag ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
+  }
+  if (run.calls.some((c) => c.outcome === 'saved')) {
+    // Out of rounds: the model may have had more to save.
+    return { failed: false, text: open.length || run.exhausted ? TG_UNSURE_TEXT : TG_DONE_TEXT };
+  }
+  return { failed: false, text: open.some((c) => c.op) ? TG_UNSURE_TEXT : '' };
 }
 
 // Confirmations respect the SAME verbosity the user picked for outbound
@@ -693,7 +786,7 @@ export async function applyTGCommand(event, eventId, { bp, weight, notes, intake
           return;
         }
         if (e && e.code === 'trial_consent_required') {
-          await replyTrialConsent(reply, 'Logging food by message', e);
+          await replyTrialConsent(reply, e);
           return;
         }
         throw e;
@@ -712,7 +805,7 @@ export async function applyTGCommand(event, eventId, { bp, weight, notes, intake
           return;
         }
         if (e && e.code === 'trial_consent_required') {
-          await replyTrialConsent(reply, 'Logging cardio by message', e);
+          await replyTrialConsent(reply, e);
           return;
         }
         throw e;
@@ -802,7 +895,7 @@ export async function applyTGPhoto(event, eventId, { foodAI, verbosity = 'detail
       return;
     }
     if (e && e.code === 'trial_consent_required') {
-      await replyTrialConsent(reply, 'Logging food from a photo', e);
+      await replyTrialConsent(reply, e);
       return;
     }
     console.warn('[inbox] could not parse the Telegram photo', e && e.code);
@@ -866,7 +959,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   if (marker) {
     if (marker.reply) {
       // replyScope rides along so a replayed trial-consent refusal keeps its
-      // "Allow trial AI" button — the text says "tap below", so re-issuing it
+      // "Allow trial AI" button — the text says "Tap Allow", so re-issuing it
       // button-less would point at nothing. Absent for every other answer,
       // which must stay a two-argument edit.
       await reply(marker.reply, ...(marker.replyScope ? [{ trialConsentScope: marker.replyScope }] : []));
@@ -876,9 +969,9 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     // a throw) — or it is still going in another tab.
     // 0. Legacy: an older bundle's marker has no startedAt and never tracked
     //    wrote, so its run may already have logged something — a retry could
-    //    duplicate a row. Terminal, never retried, and no "nothing was saved".
+    //    duplicate a row. Terminal, never retried, and no "not saved".
     if (typeof marker.startedAt !== 'number') {
-      await finalReply('🤖 I could not finish handling that message.');
+      await finalReply(TG_UNSURE_TEXT);
       return;
     }
     // 1. Lease: startedAt is the (re)start time on THIS clock — not clientTs,
@@ -892,21 +985,22 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
       throw new Error('free-text run may still be in progress in another tab');
     }
     // 2. Wrote: its tool writes are already pending and flush with this drain;
-    //    a second run would double-write and re-bill. ponytail: a mixed "log X
-    //    and tell me Y" loses Y — a read-only re-run is the upgrade if asked.
+    //    a second run would double-write and re-bill. Nobody knows whether it
+    //    got to everything, so never "Done". ponytail: a mixed "log X and tell
+    //    me Y" loses Y — a read-only re-run is the upgrade if asked.
     if (marker.wrote === true) {
-      await finalReply('✅ Done.');
+      await finalReply(TG_UNSURE_TEXT);
       return;
     }
-    // 4. Exhausted: honest terminal state, never a request to resend.
+    // 4. Exhausted, and no write was ever started: certainly not saved.
     if ((marker.attempts || 0) >= 1) {
-      await finalReply('🤖 I could not finish handling that message; nothing was saved.');
+      await finalReply(TG_NOT_SAVED_TEXT);
       return;
     }
     // 3. Retry once, exactly as a first run.
     attempts = 1;
   }
-  const run = { markerId, attempts, startedAt: now(), wroteFlag: null };
+  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, calls: [], exhausted: false };
   await records.put(TG_AGENT_MARKER_TYPE, { recordId: markerId, clientTs: run.startedAt, deleted: false, startedAt: run.startedAt, ...(attempts ? { attempts } : {}) });
 
   let answer;
@@ -914,34 +1008,36 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   try {
     answer = await agent.run(event.text, event.at_unix ? event.at_unix * 1000 : now());
   } catch (e) {
-    if (e && e.code === 'no_api_key') {
+    const wrote = !!run.wroteFlag;
+    if (e && e.code === 'no_api_key' && !wrote) {
       await finalReply('🔑 To chat with the assistant, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
       return;
     }
     if (e && e.code === 'trial_consent_required') {
-      await replyTrialConsent(finalReply, 'Chatting with the assistant', e);
+      await replyTrialConsent(finalReply, e, { wrote });
       return;
     }
     console.warn('[inbox] free-text agent failed', e && e.code);
-    await finalReply('🤖 Something went wrong handling that — try again.');
+    await finalReply(wrote ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT);
     return;
   } finally {
     currentTGRun = null;
   }
 
+  const verdict = savedVerdict(run);
   // Generic verbosity means no health value may cross Telegram (the same rule
   // reminders and command confirmations honour). A free-text answer can contain
   // readings the user asked to keep off chat, and we cannot reliably tell, so
-  // fall back to a content-free ack.
+  // fall back to a content-free text.
   // ponytail: blanket-suppress under generic rather than scrubbing the answer —
-  // safe over clever; a greeting gets a terse "Done." which is harmless.
+  // safe over clever; a greeting gets the "Nothing was saved" text.
   if (verbosity === 'generic') {
-    await finalReply('✅ Done.');
+    await finalReply(verdict.text || TG_NOTHING_SAVED_TEXT);
     return;
   }
 
-  const text = (answer || '').trim();
-  await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES) : '✅ Done.');
+  const text = verdict.failed ? '' : (answer || '').trim();
+  await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES) : (verdict.text || TG_NOT_SAVED_TEXT));
 }
 
 // confirmDueIntakes confirms every PENDING dose due today up to `atMs` — the
@@ -985,15 +1081,16 @@ const queueMedsOutOfDate = (info) => {
 //
 // Its writes flag the running free-text marker `wrote` first (bd med-ramv):
 // the marker put is awaited before the tool write, so it is durable in the
-// local store first and any later local read sees `wrote`. Flag before write: a death between the two over-claims
-// "Done." on the next drain; flag after would double-write on the retry.
+// local store first and any later local read sees `wrote`. Flag before write: a death between the two reads as
+// "may not have been saved" on the next drain; flag after would double-write on the retry.
 // putIfAbsent does not flag: it is the read paths' derived materialization
 // (CLAUDE.md rule 12), idempotent by construction, so a retry cannot double it
-// — flagging it would turn an interrupted question into a bare "Done.".
+// — flagging it would turn an interrupted question into "may not have been saved".
 export function createInboxRouter(ctx, { records, now, timeZone }) {
   const flagWrote = () => {
     const run = currentTGRun;
     if (!run) return undefined;
+    run.writes += 1;
     run.wroteFlag = run.wroteFlag || records.put(TG_AGENT_MARKER_TYPE, {
       recordId: run.markerId, clientTs: now(), deleted: false, startedAt: run.startedAt, wrote: true, ...(run.attempts ? { attempts: run.attempts } : {}),
     });
@@ -1079,7 +1176,7 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     const router = createInboxRouter(ctx, { records, now, timeZone });
     const dispatcher = createDispatcher({ router, now });
     const aiClient = createAIClient({ settingsDomain: settings });
-    return createTGAgent({ chat: (a) => aiClient.chat(a), dispatcher, prefs, history });
+    return createTGAgent({ chat: (a) => aiClient.chat(a), dispatcher, prefs, history, onEvent: noteTGEvent });
   })();
 
   return async function apply(event, eventId) {

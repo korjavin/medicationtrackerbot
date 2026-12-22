@@ -40,6 +40,14 @@ const CUT_BEFORE_SLOT = [{ recordId: 'ledgercut', clientTs: 0, deleted: false, a
 // the regenerated dose (N5, known; bd med-wi09.12).
 const CUT_AFTER_SLOT_DAY = [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: new Date((SLOT_UNIX + 86400) * 1000).toISOString() }];
 
+// The assistant's fixed replies, word for word (bd med-w6gx.55).
+const DONE_TEXT = '✅ Done.';
+const NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
+const PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
+const UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
+const CONSENT_TEXT = 'Not saved yet. Tap Allow, then send your message again.';
+const NOTHING_SAVED_TEXT = 'Nothing was saved. To log something, try again or use the app. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
+
 // Records port over an in-memory map, keyed by recordId within each type.
 function fakeRecords(seed = {}) {
     const store = JSON.parse(JSON.stringify(seed));
@@ -1184,7 +1192,7 @@ describe('inbox-apply.js — createInboxApplier routing', () => {
     });
 
     // bd med-w6gx.48 — the consent text changed and nobody has answered yet:
-    // the reminder buttons still log, only the AI message gets "needs your OK".
+    // the reminder buttons still log, only the AI message gets the Allow button.
     it('an unanswered consent question leaves every Telegram reminder button working; a free-text message sends nothing and offers Allow', async () => {
         const yes = { recordId: 'trialconsent', clientTs: 1, deleted: false, ai: true, voice: true, tg: true, anon: null, updated_at: 1 };
         const records = fakeRecords({ ...seed(), trialconsent: [yes] });
@@ -1205,10 +1213,10 @@ describe('inbox-apply.js — createInboxApplier routing', () => {
             expect(dose[`intake-med-a-${SLOT_UNIX}`].status).toBe('TAKEN');
             expect(Date.parse(dose[`intake-med-b-${SLOT_UNIX}`].snoozed_until)).toBe((TAP_UNIX + 600) * 1000);
             expect((await createRemindersDomain({ records, now }).getBPStatus()).dont_remind_until).toBeGreaterThan(now());
-            expect(editReply).not.toHaveBeenCalledWith(expect.anything(), expect.stringMatching(/trial AI/), expect.anything());
+            expect(editReply).not.toHaveBeenCalledWith(expect.anything(), CONSENT_TEXT, expect.anything());
 
             await apply({ kind: TG_TEXT, text: 'how is my bp?', at_unix: TAP_UNIX, reply_message_id: 4 }, 4);
-            expect(editReply).toHaveBeenLastCalledWith(4, expect.stringMatching(/trial AI/), { trialConsentScope: 'tg' });
+            expect(editReply).toHaveBeenLastCalledWith(4, CONSENT_TEXT, { trialConsentScope: 'tg' });
             expect(fetchSpy).not.toHaveBeenCalled();
             expect(await records.list('trialconsent')).toEqual([yes]);
         } finally {
@@ -1972,7 +1980,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         expect(await records.list('foodlog')).toHaveLength(0);
         // The button (med-eas.61) carries the navigation, so the text no longer
         // spells out a Settings path — and it rides the scope the gate refused.
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, expect.stringMatching(/trial AI/), { trialConsentScope: 'ai' });
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, CONSENT_TEXT, { trialConsentScope: 'ai' });
     });
 
     it('/activity with trial consent not granted offers the same Allow button', async () => {
@@ -1983,7 +1991,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
             .resolves.toBeUndefined();
 
         expect(await records.list('miband')).toHaveLength(0);
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, expect.stringMatching(/trial AI/), { trialConsentScope: 'ai' });
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, CONSENT_TEXT, { trialConsentScope: 'ai' });
     });
 
     it('a failed edit never fails the drain — the record is already in the vault', async () => {
@@ -2084,7 +2092,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
             .resolves.toBeUndefined();
 
         expect(await records.list('foodlog')).toHaveLength(0);
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, expect.stringMatching(/trial AI/), { trialConsentScope: 'ai' });
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, CONSENT_TEXT, { trialConsentScope: 'ai' });
     });
 
     // --- Free-text AI agent (bd med-vcv.2) ---
@@ -2138,7 +2146,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         const opts = { agent, records, editReply };
         await applyTGText(textEvent('hi'), 49, opts);
         await applyTGText(textEvent('hi'), 49, opts);
-        expect(editReply.mock.calls[1]).toEqual([REPLY_ID, expect.stringMatching(/trial AI/), { trialConsentScope: 'tg' }]);
+        expect(editReply.mock.calls[1]).toEqual([REPLY_ID, CONSENT_TEXT, { trialConsentScope: 'tg' }]);
     });
 
     // bd med-ramv: a marker with no reply is an interrupted run (iOS suspended
@@ -2152,7 +2160,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         const records = fakeRecords({ tgagentrun: [{ recordId: 'tgtext-48', deleted: false, clientTs: NOW - 30 * 1000 }] });
         await applyTGText(textEvent('log 80kg'), 48, { agent, records, editReply, now: () => NOW });
         expect(agent.run).not.toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, '🤖 I could not finish handling that message.');
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, UNSURE_TEXT);
     });
 
     it('a startedAt beyond the lease in the future (clock jumped back) is stale, not leased', async () => {
@@ -2206,20 +2214,22 @@ describe('inbox-apply.js — a Telegram data command', () => {
         expect(await records.list('tgagentrun')).toEqual([expect.objectContaining({ attempts: 1, reply: 'Your BP averaged 128/84.' })]);
     });
 
-    it('a stale interrupted run that already wrote answers Done without a second run', async () => {
+    it('a stale interrupted run that already wrote never says Done and never runs again, on any later drain', async () => {
         const editReply = vi.fn();
         const agent = { run: vi.fn() };
-        await applyTGText(textEvent('log 80kg'), 48, { agent, records: staleMarker({ wrote: true }), editReply, now: () => NOW });
+        const opts = { agent, records: staleMarker({ wrote: true }), editReply, now: () => NOW };
+        await applyTGText(textEvent('log 80kg'), 48, opts);
+        await applyTGText(textEvent('log 80kg'), 48, opts);
         expect(agent.run).not.toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, '✅ Done.');
+        expect(editReply.mock.calls).toEqual([[REPLY_ID, UNSURE_TEXT], [REPLY_ID, UNSURE_TEXT]]);
     });
 
-    it('a stale interrupted retry gives up honestly instead of asking the user to resend', async () => {
+    it('a stale interrupted retry that never started a write says it was not saved', async () => {
         const editReply = vi.fn();
         const agent = { run: vi.fn() };
         await applyTGText(textEvent('what was my bp'), 48, { agent, records: staleMarker({ attempts: 1 }), editReply, now: () => NOW });
         expect(agent.run).not.toHaveBeenCalled();
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, '🤖 I could not finish handling that message; nothing was saved.');
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, NOT_SAVED_TEXT);
     });
 
     it('a tool write through the agent router flags the marker wrote BEFORE the row lands', async () => {
@@ -2263,7 +2273,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
 
     // The wrote re-put must keep the run's lease and retry count: without
     // startedAt a run that died after writing would read as legacy ("could not
-    // finish", no lease) instead of "Done.".
+    // finish", no lease).
     it('the wrote marker keeps the run\'s startedAt and attempts', async () => {
         const records = staleMarker();
         let clock = NOW;
@@ -2284,7 +2294,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         const agent = { run: vi.fn().mockResolvedValue('Your BP this week averaged 128/84.') };
         await applyTGText(textEvent('what was my bp?'), 41, { agent, records: fakeRecords(), verbosity: 'generic', editReply });
         const [, text] = editReply.mock.calls[0];
-        expect(text).toBe('✅ Done.');
+        expect(text).toBe(NOTHING_SAVED_TEXT);
         expect(text).not.toContain('128');
     });
 
@@ -2308,7 +2318,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         const editReply = vi.fn();
         const agent = { run: vi.fn().mockRejectedValue(Object.assign(new Error('consent'), { code: 'trial_consent_required', scope: 'tg' })) };
         await expect(applyTGText(textEvent('hi'), 45, { agent, records: fakeRecords(), editReply })).resolves.toBeUndefined();
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, expect.stringMatching(/trial AI/), { trialConsentScope: 'tg' });
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, CONSENT_TEXT, { trialConsentScope: 'tg' });
     });
 
     // The other refusal: no key of the user's own AND no trial to allow. An
@@ -2326,15 +2336,15 @@ describe('inbox-apply.js — a Telegram data command', () => {
         const editReply = vi.fn();
         const agent = { run: vi.fn().mockRejectedValue(new Error('provider exploded')) };
         await expect(applyTGText(textEvent('hi'), 44, { agent, records: fakeRecords(), editReply })).resolves.toBeUndefined();
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, expect.stringMatching(/went wrong/));
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, NOT_SAVED_TEXT);
         warn.mockRestore();
     });
 
-    it('an empty agent answer still edits the placeholder to a done ack', async () => {
+    it('an empty agent answer with nothing saved still answers, and not with Done', async () => {
         const editReply = vi.fn();
         const agent = { run: vi.fn().mockResolvedValue('   ') };
         await applyTGText(textEvent('hi'), 45, { agent, records: fakeRecords(), editReply });
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, '✅ Done.');
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, NOT_SAVED_TEXT);
     });
 });
 
@@ -2581,6 +2591,221 @@ describe('inbox-apply.js — self-refining tgprefs (med-vcv.3)', () => {
         expect(turns).toHaveLength(1);
         expect(turns[0]).toMatchObject({ user: 'what was my bp', assistant: 'Your BP averaged 128/84.' });
         expect(JSON.stringify(turns)).not.toContain('tool_call');
+    });
+});
+
+// bd med-w6gx.55 — "✅ Done." only when everything asked for was saved. The whole
+// drain path is real (applier, agent loop, MCP responder, router, domains, the
+// trial consent gate); only fetch is stubbed: the scripted model's turns, the
+// meal parse, and nothing else.
+describe('inbox-apply.js — the assistant says Done only when it saved (med-w6gx.55)', () => {
+    const MSG_UNIX = SLOT_UNIX + 3600;
+    const REPLY_ID = 5555;
+    const DOSE_A = `intake-med-a-${SLOT_UNIX}`;
+    const DOSE_B = `intake-med-b-${SLOT_UNIX}`;
+    const SECRET = 'zebra-41'; // in every message, model answer and food name
+    const EGGS = { name: `eggs ${SECRET}`, weight_grams: 100, carbs_100g: 1, protein_100g: 13, fat_100g: 11, uncertain: false };
+
+    const write = (operation_id, body = {}, extra = {}) => ({ operation_id, body, mode: 'write', intent: 'log it', ...extra });
+    const take = (...occ_ids) => write('medications.doses.act', { occ_ids, action: 'take' });
+    const meal = (extra = {}) => write('food.log.from_description', { description: `2 eggs ${SECRET}`, ...extra });
+    const bp = (body = {}) => write('health.bp.create', { measured_at: SLOT_ISO, systolic: 128, diastolic: 84, ...body });
+    const turn = (...requests) => ({
+        content: null,
+        tool_calls: requests.map((r, i) => ({ id: `c${i}`, function: { name: 'mcp_call', arguments: typeof r === 'string' ? r : JSON.stringify(r) } })),
+    });
+    const say = (content = `All logged, ${SECRET}!`) => ({ content });
+
+    beforeEach(() => {
+        vi.stubGlobal('document', { querySelector: (q) => (q === 'meta[name="medtracker-trial-ai"]' ? { content: '1' } : null) });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+    });
+    afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+    function setup(script, { verbosity = 'generic', ai = true, tg = true, parse = { items: [EGGS] }, seedMore = {} } = {}) {
+        const records = fakeRecords({
+            ...seed(),
+            trialconsent: [{ recordId: 'trialconsent', clientTs: 1, deleted: false, ai, voice: null, tg, anon: null, updated_at: 1, agreed: { ...TRIALCONSENT_VERSIONS } }],
+            reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery: 'telegram', verbosity }],
+            ...seedMore,
+        });
+        const turns = [...script];
+        const sent = { chat: 0, parse: 0 };
+        const answer = (message) => ({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message }] }) });
+        vi.stubGlobal('fetch', vi.fn(async (url, init) => {
+            if (!String(url).startsWith('/api/trial/openai/')) return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) };
+            const body = JSON.parse(init.body);
+            if (body.messages[0].content.includes('nutrition expert')) {
+                sent.parse += 1;
+                return answer({ content: JSON.stringify(parse) });
+            }
+            sent.chat += 1;
+            const next = turns.shift();
+            if (next instanceof Error) throw next;
+            return answer({ role: 'assistant', ...next });
+        }));
+        const editReply = vi.fn(async () => {});
+        const applier = () => createInboxApplier({ accountId: 'a' }, { records, now: () => DRAIN_MS, editReply });
+        const send = () => applier()({ kind: TG_TEXT, text: `took my pill ${SECRET}`, at_unix: MSG_UNIX, reply_message_id: REPLY_ID }, 9);
+        const dose = async (id) => (await records.list('intake')).find((r) => r.recordId === id).status;
+        const count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;
+        return { records, editReply, send, sent, dose, count };
+    }
+    // The one reply, word for word: no message text, value or tool error in it.
+    const expectReply = (editReply, text, scope) => expect(editReply.mock.calls)
+        .toEqual([scope ? [REPLY_ID, text, { trialConsentScope: scope }] : [REPLY_ID, text]]);
+
+    const both = ['generic', 'detailed'];
+
+    it.each(both)('a meal without the food permission gets the food Allow button (%s)', async (verbosity) => {
+        const t = setup([turn(meal()), say()], { verbosity, ai: null });
+        await t.send();
+        expectReply(t.editReply, CONSENT_TEXT, 'ai');
+        expect(await t.count('foodlog')).toBe(0);
+        expect(t.sent).toEqual({ chat: 1, parse: 0 }); // the model never got to answer for it
+    });
+
+    it.each(both)('a dose saved before a refused meal: "not everything", with the button, and a second drain takes nothing twice (%s)', async (verbosity) => {
+        const t = setup([turn(take(DOSE_A), meal()), say()], { verbosity, ai: null });
+        await t.send();
+        expectReply(t.editReply, PARTLY_SAVED_TEXT, 'ai');
+        expect(await t.dose(DOSE_A)).toBe('TAKEN');
+        const stock = (await t.records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count;
+        await t.send();
+        expect(t.editReply.mock.calls[1]).toEqual([REPLY_ID, PARTLY_SAVED_TEXT, { trialConsentScope: 'ai' }]);
+        expect(t.sent.chat).toBe(1);
+        expect((await t.records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count).toBe(stock);
+    });
+
+    // doses/act and confirm-schedule do not throw for a dose they cannot take.
+    it.each(both.flatMap((v) => [
+        [v, 'doses.act names no such dose', take('intake-med-a-1')],
+        [v, 'doses.act without an action', write('medications.doses.act', { occ_ids: [DOSE_A] })],
+        [v, 'confirm_schedule names no such dose', write('medications.confirm_schedule', { intake_ids: ['intake-med-a-1'] })],
+        [v, 'intake.update names no such dose', write('medications.intake.update', { updates: [{ id: 'nope', status: 'TAKEN' }] })],
+        [v, 'log_past for an unknown medication', write('medications.log_past', { medication_id: 99, taken_at: SLOT_ISO })],
+        [v, 'an operation that does not exist', write('medications.take', { medication_id: 'med-a' })],
+    ]))('a dose that was not logged is never Done (%s): %s', async (verbosity, _name, call) => {
+        const t = setup([turn(call), say()], { verbosity });
+        await t.send();
+        expectReply(t.editReply, NOT_SAVED_TEXT);
+        expect(await t.dose(DOSE_A)).toBe('PENDING');
+        expect(await t.count('intake')).toBe(3);
+    });
+
+    it('a dose write that dies in the store is uncertain, not "try again"', async () => {
+        const t = setup([turn(take(DOSE_A)), say()]);
+        const put = t.records.put;
+        t.records.put = async (type, r) => { if (type === 'intake') throw new Error('quota'); return put(type, r); };
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
+    });
+
+    it('the model calls no tool: generic says nothing was saved, detailed keeps its answer', async () => {
+        const generic = setup([say()]);
+        await generic.send();
+        expectReply(generic.editReply, NOTHING_SAVED_TEXT);
+        const detailed = setup([say('Which pill?')], { verbosity: 'detailed' });
+        await detailed.send();
+        expectReply(detailed.editReply, 'Which pill?');
+    });
+
+    it('a question that only reads is not Done', async () => {
+        const t = setup([turn({ operation_id: 'medications.doses.list' }, { operation_id: 'health.bp.list' }), say()]);
+        await t.send();
+        expectReply(t.editReply, NOTHING_SAVED_TEXT);
+    });
+
+    it.each([
+        ['a dose', take(DOSE_A), 'intake', 3],
+        ['a meal', meal(), 'foodlog', 1],
+        ['a blood pressure', bp(), 'bp', 1],
+    ])('%s that was saved is Done, once, also on a second drain', async (_name, call, type, rows) => {
+        const t = setup([turn(call), say()]);
+        await t.send();
+        await t.send();
+        expect(t.editReply.mock.calls).toEqual([[REPLY_ID, DONE_TEXT], [REPLY_ID, DONE_TEXT]]);
+        expect(t.sent.chat).toBe(2);
+        expect(await t.count(type)).toBe(rows);
+        if (type === 'intake') expect(await t.dose(DOSE_A)).toBe('TAKEN');
+        const detailed = setup([turn(call), say('Logged it.')], { verbosity: 'detailed' });
+        await detailed.send();
+        expectReply(detailed.editReply, 'Logged it.');
+    });
+
+    it.each(both.flatMap((v) => [
+        [v, 'a meal', meal(), { items: [] }],
+        [v, 'a blood pressure', write('health.bp.create', { systolic: 128 }), undefined],
+    ]))('a dose saved and then %s-verbosity %s failing is uncertain', async (verbosity, _name, call, parse) => {
+        const t = setup([turn(take(DOSE_A)), turn(call), say()], { verbosity, ...(parse ? { parse } : {}) });
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
+        expect(await t.dose(DOSE_A)).toBe('TAKEN');
+    });
+
+    it('a meal of which one food could not be stored is uncertain', async () => {
+        const t = setup([turn(meal()), say()], { parse: { items: [EGGS, { ...EGGS, name: 'toast' }] } });
+        const put = t.records.put;
+        t.records.put = async (type, r) => { if (type === 'foodlog' && r.name === 'toast') throw new Error('quota'); return put(type, r); };
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
+        expect(await t.count('foodlog')).toBe(1);
+    });
+
+    it.each([
+        ['mode and a field corrected one after the other', [turn({ ...bp(), mode: undefined }), turn(bp({ diastolic: undefined })), turn(bp())]],
+        ['the same dose again with its action', [turn(write('medications.doses.act', { occ_ids: [DOSE_A] })), turn(take(DOSE_A))]],
+        ['a dry run, then the parsed food logged', [turn(meal({ dry_run: true })), turn(write('food.log.create', { name: 'eggs', eaten_at: SLOT_ISO, weight: 100, calories: 155 }))]],
+        ['unreadable arguments sent again', [turn('{"operation_id": "health.bp.cre'), turn(bp())]],
+    ])('a retry that succeeds is Done: %s', async (_name, script) => {
+        const t = setup([...script, say()]);
+        await t.send();
+        expectReply(t.editReply, DONE_TEXT);
+    });
+
+    it.each([
+        ['two doses in one step, one refused', [turn(take('intake-med-a-1'), take(DOSE_B))]],
+        ['one call for two doses, one refused', [turn(take('intake-med-a-1', DOSE_B))]],
+        ['one confirm for two doses, one unknown', [turn(write('medications.confirm_schedule', { intake_ids: ['intake-med-a-1', DOSE_B] }))]],
+        ['a refused dose, then a different dose', [turn(take('intake-med-a-1')), turn(take(DOSE_B))]],
+        ['two readings in one step, one refused, no retry', [turn(bp({ systolic: undefined }), bp())]],
+        ['a dry run only, next to a saved dose', [turn(meal({ dry_run: true }), take(DOSE_B))]],
+        ['unreadable arguments next to a saved dose', [turn('{"operation_id": "food', take(DOSE_B))]],
+    ])('a success does not cover for another request: %s', async (_name, script) => {
+        const t = setup([...script, say()]);
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
+    });
+
+    it('a dose that was already taken is not Done and not "try again"', async () => {
+        const s = seed();
+        Object.assign(s.intake[0], { status: 'TAKEN', taken_at: SLOT_ISO });
+        const t = setup([turn(take(DOSE_A)), say()], { seedMore: { intake: s.intake } });
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
+    });
+
+    it('a run that used up its rounds cannot promise it saved everything', async () => {
+        const t = setup([turn(take(DOSE_A)), ...Array.from({ length: 4 }, () => turn({ operation_id: 'medications.list' })), say()]);
+        await t.send();
+        expectReply(t.editReply, UNSURE_TEXT);
+    });
+
+    it.each(both)('the AI failing before a write is "not saved", after one uncertain (%s)', async (verbosity) => {
+        const before = setup([new Error(`boom ${SECRET}`)], { verbosity });
+        await before.send();
+        expectReply(before.editReply, NOT_SAVED_TEXT);
+        const after = setup([turn(take(DOSE_A)), new Error(`boom ${SECRET}`)], { verbosity });
+        await after.send();
+        expectReply(after.editReply, UNSURE_TEXT);
+        expect(await after.dose(DOSE_A)).toBe('TAKEN');
+    });
+
+    it('no Telegram permission: its own Allow button, nothing sent', async () => {
+        const t = setup([say()], { tg: null });
+        await t.send();
+        expectReply(t.editReply, CONSENT_TEXT, 'tg');
+        expect(t.sent).toEqual({ chat: 0, parse: 0 });
     });
 });
 
