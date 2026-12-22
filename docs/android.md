@@ -453,6 +453,17 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
   **Reminders** channel; switching that channel off counts as `denied`, and
   Enable opens its settings.
+- **Battery use "Restricted" (bd med-nt9p.78):** Android then holds the alarm
+  until the user lifts it, exact grant or not. `notifications.restriction` →
+  `{restricted, canOpenSettings}`: `restricted` is
+  `ActivityManager.isBackgroundRestricted`, `canOpenSettings` whether Android
+  has a screen for the next op. `notifications.openRestriction` opens the app's
+  battery page (`android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL`), else its
+  details page, and replies `true` once launched (not on return), `false` when
+  neither opened. No event: the page reads the value again on every return. No
+  battery-optimisation permission is asked for: ordinary optimisation does not
+  hold allow-while-idle alarms. Phone makers' own battery managers do not
+  report here (Known limitations).
 - **Before the first unlock (Direct Boot, bd med-nt9p.57):** the `Fire` and
   `Rearm` receivers are `directBootAware` and `Rearm` also takes
   `LOCKED_BOOT_COMPLETED`, so after a reboot (e.g. an overnight OTA) the

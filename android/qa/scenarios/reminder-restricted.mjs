@@ -119,6 +119,8 @@ export default async function reminderRestricted(ctx) {
       // What opening the app does to the state: all the app could ever read about itself for the page.
       await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
       t.onOpen = await state();
+      const open = await ctx.attachPage();
+      t.op = open ? await rawCall(open, 'notifications.restriction') : 'no page';
     } else if (!at[1]) {
       await lift();
       const lifted = await now();
