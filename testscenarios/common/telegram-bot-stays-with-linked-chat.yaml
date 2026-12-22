@@ -1,0 +1,21 @@
+id: telegram-bot-stays-with-linked-chat
+title: A linked Telegram bot stays with its linked chat
+platforms: [web, android, ios]
+preconditions:
+  - Telegram is linked, and reminders arrive in the linked chat
+  - A second Telegram account is at hand
+steps:
+  - Send /start to the bot from the linked chat again
+  - Send /start to the same bot from the second Telegram account
+  - Let the next reminder come due
+  - In Settings → AI & integrations → Telegram tap Unlink, set the bot up again, and press Start from the second account
+invariants:
+  - A repeat /start from the linked chat answers that the bot is connected, and reminders go on as before
+  - /start from another chat gets one reply saying the bot is already connected to another chat, and nothing in the app changes
+  - The next reminder arrives in the linked chat only
+  - After Unlink and a new setup, the chat that presses Start is the linked one
+covered_by:
+  web: internal/cloudserver/telegram_test.go#TestChildWebhook_StartKeepsLinkedChat
+  android: internal/cloudserver/telegram_test.go#TestChildWebhook_StartKeepsLinkedChat  # the relay decides; the shell takes no part
+  ios: internal/cloudserver/telegram_test.go#TestChildWebhook_StartKeepsLinkedChat  # the relay decides; the shell takes no part
+source: [med-xmo1]

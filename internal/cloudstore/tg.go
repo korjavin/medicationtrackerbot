@@ -15,6 +15,10 @@ import (
 // username or a replayed managed_bot update lands here.
 var ErrPendingInvalid = errors.New("cloudstore: no matching pending telegram provisioning")
 
+// ErrChatLinkedElsewhere is returned by LinkChat when the bot is already linked
+// to a different chat; the link is left as it was.
+var ErrChatLinkedElsewhere = errors.New("cloudstore: bot is already linked to another chat")
+
 // TGBot is one account's linked Telegram bot. TokenCT/TokenNonce hold the bot
 // token sealed at rest (AES-GCM under an HKDF-derived key — see
 // internal/cloudserver); the plaintext never lives in a column. ChatID/LinkedAt
@@ -248,16 +252,19 @@ func (r *Repo) BotByWebhookRef(ctx context.Context, ref string) (*TGBot, error) 
 }
 
 // LinkChat records the chat_id the bot was /start'ed from (the end of the
-// managed/BYO flow). Returns sql.ErrNoRows if the account has no bot.
+// managed/BYO flow). A linked bot stays with its linked chat: only an unlinked
+// bot, or the linked chat itself, can be (re)linked; any other chat gets
+// ErrChatLinkedElsewhere and changes nothing. Moving a bot to another chat goes
+// through DeleteBot or UpsertBot. Returns sql.ErrNoRows if the account has no bot.
 func (r *Repo) LinkChat(ctx context.Context, accountID string, chatID int64, linkedAt time.Time) error {
 	// Read the chat this account was on BEFORE the update: only a change of chat
 	// invalidates the stored Telegram message ids. A repeat /start in the SAME
 	// chat (users do this) must keep them, or it would throw away the live
 	// reminder's id and with it the ability to delete that message on an in-app
 	// confirm/complete — and the pending nag chain along with it (med-r3dm).
-	// ponytail: read-then-write, not one transaction. The race needs two
-	// concurrent /starts for one account from two different chats; losing it
-	// costs a cleared chain, which is exactly the pre-med-r3dm behavior.
+	// ponytail: read-then-write, not one transaction. This read only decides the
+	// clearing; who may link is decided by the conditional UPDATE below. Two
+	// concurrent first /starts from one chat can at worst clear the chain twice.
 	var prevChat sql.NullInt64
 	switch err := r.db.QueryRowContext(ctx, `SELECT chat_id FROM tg_bots WHERE account_id = ?`, accountID).Scan(&prevChat); {
 	case errors.Is(err, sql.ErrNoRows):
@@ -267,8 +274,8 @@ func (r *Repo) LinkChat(ctx context.Context, accountID string, chatID int64, lin
 	}
 
 	result, err := r.db.ExecContext(ctx,
-		`UPDATE tg_bots SET chat_id = ?, linked_at_unix = ? WHERE account_id = ?`,
-		chatID, storedb.TimeToUnix(linkedAt), accountID)
+		`UPDATE tg_bots SET chat_id = ?, linked_at_unix = ? WHERE account_id = ? AND (chat_id IS NULL OR chat_id = ?)`,
+		chatID, storedb.TimeToUnix(linkedAt), accountID, chatID)
 	if err != nil {
 		return err
 	}
@@ -277,7 +284,7 @@ func (r *Repo) LinkChat(ctx context.Context, accountID string, chatID int64, lin
 		return err
 	}
 	if n == 0 {
-		return sql.ErrNoRows
+		return ErrChatLinkedElsewhere // the row exists (read above), so the chat condition refused
 	}
 	if prevChat.Valid && prevChat.Int64 == chatID {
 		return nil // same chat, same message-id space: nothing to invalidate
