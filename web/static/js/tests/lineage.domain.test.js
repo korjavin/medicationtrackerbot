@@ -463,6 +463,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         now = start0;
         let logged = 0;
         let lastDate = '';
+        const history = new Map();
         const steps = 2 + rnd(3);
         for (let k = 0; k <= steps; k++) {
             now += (1 + rnd(zones ? 240 : 60)) * 60_000;
@@ -476,6 +477,9 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                 }
             }
             const last = k === steps;
+            // Listed as history now: missed doses of earlier dates, and every answer.
+            const listed = await intake().occurrences({ fromMs: now - 96 * H, toMs: now + 20 * H });
+            const datesNow = [zone];
             const before = lineageTable([...await records.list('tztransition'), ...await records.list('medsched')]);
             if (zones && (last || rnd(2))) {
                 const to = last ? home : FAR[rnd(FAR.length)];
@@ -498,6 +502,20 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                     await records.put('medsched', { ...row, boundary: boundaryThen });
                 }
             }
+            datesNow.push(zone);
+            // A zone change pairs the missed doses of the last day and a half anew
+            // (their time shifts, across the date line one can go), so only a
+            // schedule edit is held to keeping them; an answer stays in any case.
+            if (datesNow[0] !== zone) for (const [id, line] of history) if (line.endsWith(' due')) history.delete(id);
+            for (const o of listed) {
+                if (datesNow[0] !== zone && o.state === 'due') continue;
+                const t = Date.parse(o.plannedAt);
+                if (['taken', 'skipped'].includes(o.state) || (o.state === 'due' && datesNow.every((z) => wall(t, z).slice(0, 10) < wall(now, z).slice(0, 10)))) history.set(o.occId, `${o.plannedAt} ${o.state}`);
+            }
+        }
+        for (const later of [0, 72 * H]) {
+            const kept = (await createIntakeDomain({ records, now: () => now + later, timeZone: zone }).occurrences({ fromMs: start0 - 100 * H, toMs: now + 24 * H })).map((o) => `${o.plannedAt} ${o.state}`);
+            expect([...history.values()].filter((h) => !kept.includes(h)), `${trace.join('; ')}: gone from the past`).toEqual([]);
         }
         const plan = JSON.parse((await records.list('medication'))[0].schedule).times;
         const dates = [1, 2, 3].map((d) => new Date(at(`${lastDate}T00:00:00Z`) + d * 24 * H).toISOString().slice(0, 10));
