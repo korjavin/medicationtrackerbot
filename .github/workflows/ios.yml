@@ -58,7 +58,7 @@ on:
         type: boolean
         default: false
       qa_parts:
-        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,pull-delete,rest; implies qa, never the qa gate); empty with qa = all + the gate
+        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,rest; implies qa, never the qa gate); empty with qa = all + the gate
         type: string
         default: ''
 
@@ -79,6 +79,7 @@ env:
      "held": ["FlowQAHeldRefreshTests"],
      "reminders": ["FlowQARemindersTests"],
      "reminders-denied": ["FlowQARemindersDeniedTests"],
+     "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"]}
   # Fixed green references in seconds: core/data/update from 42923864088
   # (restore from attempt 2), degraded from 42921440898, and backup chain,
@@ -215,16 +216,17 @@ jobs:
           grep -qF 'wgapp://local/?qa=' MedTracker MedTracker.debug.dylib 2>/dev/null \
             || { echo "::error::QA hook marker not found in the Debug binary; update the archive check in this file"; exit 1; }
 
-      # Local-mode diagnostic (bd med-o7zq.1): a broken page only shows on the
-      # phone, so check the bundle carries it and its scripts parse.
-      - name: Check local-mode diagnostic page
-        working-directory: ios
+      # App Store build (bd med-w6gx.40): no test switch or page in the bundle
+      # (guideline 2.2), no background mode until native push is connected
+      # (med-erq1.7 brings it back and drops that check). None of these files
+      # differs between Debug and Release.
+      - name: Check the bundle carries no test page or background mode
+        working-directory: ios/build/sim/Build/Products/Debug-iphonesimulator/MedTracker.app
         run: |
-          test -f build/sim/Build/Products/Debug-iphonesimulator/MedTracker.app/LocalSpike/index.html
-          node --check LocalSpike/js/boot.js
-          find LocalSpike -name '*.js' ! -name boot.js -print0 | while IFS= read -r -d '' f; do
-            node --input-type=module --check < "$f" || { echo "::error file=ios/$f::syntax error"; exit 1; }
-          done
+          plutil -p Settings.bundle/Root.plist | tee "$RUNNER_TEMP/settings.txt"
+          if [ -e LocalSpike ] || grep -qi 'diagnostic\|test build' "$RUNNER_TEMP/settings.txt"; then echo "::error::the bundle carries the local-mode diagnostic"; exit 1; fi
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' -c 'Print :NSHealthShareUsageDescription' Info.plist
+          if /usr/libexec/PlistBuddy -c 'Print :UIBackgroundModes' Info.plist; then echo "::error::Info.plist declares a background mode"; exit 1; fi
 
       # The local app's entry points are in the built bundle, and its
       # document loads the local entry, not cloud-boot.js.
@@ -594,6 +596,9 @@ jobs:
     # Green parts have run up to 29m39 on a slow runner (bd med-5yr8, Archie
     # 19273): a 30 min cap would cancel a part that was going to pass.
     timeout-minutes: 40
+    env:
+      # The Settings page as shipped (bd med-w6gx.40); the other parts need the Debug-only QA hooks.
+      QA_CONFIGURATION: ${{ matrix.part == 'ios-settings' && 'Release' || 'Debug' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -618,9 +623,11 @@ jobs:
           # (HealthWriteBackTests, bd med-8f4s.3).
           if xcodebuild build-for-testing -project MedTracker.xcodeproj -scheme MedTracker \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -configuration "$QA_CONFIGURATION" \
             -derivedDataPath build/sim CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
             WG_BASE_DOMAIN=qa.test > "$RUNNER_TEMP/qa-build.log" 2>&1; then
             tail -n 30 "$RUNNER_TEMP/qa-build.log"
+            ls -d build/sim/Build/Products/*/MedTracker.app  # names the configuration
           else
             grep -n -C 3 'error:' "$RUNNER_TEMP/qa-build.log" || true
             tail -n 30 "$RUNNER_TEMP/qa-build.log"
@@ -690,7 +697,7 @@ jobs:
           # (QA_PULL_DELETE_CLAIM_URL); the move part's QA_MOVE_FAIL_CLAIM_URL is
           # one-shot too (TEST_RUNNER_ → the runner's env).
           TEST_RUNNER_WG_QA_CLAIM_URL="$QA_CLAIM_URL" TEST_RUNNER_WG_QA_OFFLINE_CLAIM_URL="$QA_OFFLINE_CLAIM_URL" TEST_RUNNER_WG_QA_PULL_DELETE_CLAIM_URL="$QA_PULL_DELETE_CLAIM_URL" TEST_RUNNER_WG_QA_MOVE_FAIL_CLAIM_URL="$QA_MOVE_FAIL_CLAIM_URL" TEST_RUNNER_WG_QA_UPDATE_CLAIM_URL="$QA_UPDATE_CLAIM_URL" xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
-            "${sel[@]}" -destination "platform=iOS Simulator,id=$udid" \
+            "${sel[@]}" -destination "platform=iOS Simulator,id=$udid" -configuration "$QA_CONFIGURATION" \
             -derivedDataPath build/sim -resultBundlePath build/qa.xcresult < /dev/null \
             | grep --line-buffered -E ' error: |Added attachment|Test Case|Executed|\*\* TEST'
           status="${PIPESTATUS[0]}"
