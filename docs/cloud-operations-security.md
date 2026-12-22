@@ -17,10 +17,12 @@ not as a settled fact.
 > ciphertext, the wrapped-DEK envelopes and the recovery verifier, with one
 > exception named below; the DEK/NK exist only inside an unlocked browser tab. No
 > log, no backup, and no subprocessor ever holds a decryptable copy of **the
-> vault**. §1–§4's retention is about ciphertext and metadata. Two things are
-> stored in plaintext: the contact details of an invite request (§4), and, for
-> accounts with Telegram reminders, the text of each coming reminder until the
-> reminder's time has passed (Telegram relay row of the boundary table).
+> vault**, with the same exception for backups. §1–§4's retention is about
+> ciphertext and metadata. Two things are stored in plaintext, in the live
+> database and in its backups until those expire (§3): the contact details of an
+> invite request (§4), and, for accounts with Telegram reminders, the text of
+> each coming reminder until the reminder's time has passed (Telegram relay row
+> of the boundary table).
 >
 > The exception, stated up front rather than buried: the **opt-in integrations**
 > in §5 do handle plaintext by design — a trial-AI prompt, a voice transcript, a
@@ -164,7 +166,7 @@ not by assuming — because the answer differs:
 - **Litestream not configured** → no backup copy, snapshot, or off-box replica
   exists, and account deletion is physically immediate (modulo §2's free
   pages).
-- **Litestream configured** → a replica of the ciphertext exists off-box, and
+- **Litestream configured** → a replica of the database exists off-box, and
   §4's deletion timeline is governed by that replica's expiry.
 
 **One-time VACUUM on upgrade.** The first boot of a build with
@@ -195,12 +197,14 @@ busy_timeout, full disk) is a Warn, not a startup failure: the file stays at
   ≤ `720h`, or enforce the bound with an object-store lifecycle rule on the
   litestream prefix — and prefer the lifecycle rule, since it holds even if the
   replicator misbehaves.
-- **Ciphertext-only, isolated credentials.** As
+- **Private bucket, isolated credentials.** As
   [cloud-deployment.md → Bucket security](cloud-deployment.md#6-backups-and-restore)
   requires: a private bucket with its own scoped credentials, not shared with
   any other stack.
-- **No plaintext, no keys.** A backup holds exactly what `cloud.db` holds —
-  ciphertext, wrapped envelopes, verifiers — and never a DEK/NK.
+- **No vault keys, but some plaintext.** A backup holds exactly what `cloud.db`
+  holds: ciphertext, wrapped envelopes, verifiers and metadata, plus the invite
+  contact details and the Telegram reminder texts that were waiting when it was
+  copied. It never holds a DEK/NK.
 - **Rehearsed, not assumed.** An unrestored backup is a rumour, and a
   replicator that has silently stopped looks identical to one that is working.
   Run the non-destructive
@@ -495,7 +499,10 @@ submission.
   incident-avoidance control.
 - **What a database/backup compromise exposes.** Ciphertext plus everything
   needed for an **offline** brute force against every account at once (no rate
-  limit, no server in the way). The mitigation is the high-entropy recovery
+  limit, no server in the way), plus what the database holds in readable form:
+  waiting Telegram reminder texts, invite-request contact details, push tokens
+  and subscription endpoints, and the account metadata of section 2 of the
+  privacy policy. For the ciphertext, the mitigation is the high-entropy recovery
   material and passkey-PRF DEK, not secrecy of the ciphertext — but a bucket or
   volume disclosure is still a reportable incident.
 - **User notification.** On any incident that plausibly exposed account

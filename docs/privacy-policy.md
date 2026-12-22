@@ -33,7 +33,7 @@ creates a new category of data leaving your device.
   mode nothing is synced and we receive nothing, unless you add your own
   provider key, switch on the free trial, or send us feedback or an invite
   request.
-- **Deleting is immediate** in our live database; encrypted backups, where
+- **Deleting is immediate** in our live database; backups, where
   they run, expire within 30 days; a copy of your records exported to your
   device, or sent to a third party by a feature you used, is yours or theirs,
   not ours.
@@ -172,7 +172,8 @@ end-to-end encrypted). This includes the assistant's answers, with any health
 data in them. The text of a coming Telegram reminder is stored on our server in
 a form we can read until the reminder's time has passed; with detailed
 reminders it includes medication names. If our server is down at that time, the
-text is erased once it is running again. If the reminder repeats, the text for
+text is erased once it is running again. A copy can remain in our backups until
+they expire, within 30 days. If the reminder repeats, the text for
 the repeat is kept the same way until its time has passed or the dose is
 recorded. We keep only opaque ids for 48 hours so a tap on "Taken" still works. A
 message you send the bot is sealed to your devices the moment it arrives and
@@ -345,7 +346,7 @@ categories of service providers that handle data on our behalf are:
 | Provider category | What reaches them | When |
 |---|---|---|
 | Hosting | The encrypted database and the metadata in section 2 | Always |
-| Backup storage | A copy of the encrypted database; ciphertext and metadata only, expiring within 30 days | Where backups are enabled |
+| Backup storage | A copy of our database: your encrypted records and the data in section 2, including the few items we can read, expiring within 30 days | Where backups are enabled |
 | Push services (Apple, Google, browser vendors) | Browsers: reminder times and an opaque encrypted payload. Phone apps: a content-free wake-up only. Android app: Google also issues it an installation id with the push token, kept by Google and not sent to us | When you enable reminders |
 | Email relay | The email address and our approval or decline notice | When we decide an emailed invite request |
 | AI providers (ours on the free trial, or the one you chose) | The content of that feature's request: descriptions, photos, food names, exercise and plan names; for the assistant, the conversation, its notes on how you phrase things and every record it looks up, imported ones included | Section 3a, 3b |
@@ -371,7 +372,7 @@ reports to Google under that setting.
   all your devices.
 - **Deleting your account:** **Settings → Account & privacy → Delete account**
   removes your account and all its data from our live database at once, in
-  one transaction, and wipes this device's copy. Encrypted backups, where
+  one transaction, and wipes this device's copy. Backups, where
   they run, expire within 30 days; in the rare case we restore an older
   backup, a deleted account could reappear until we delete it again. Freed
   database pages are reused, not scrubbed. Invite-request rows and the
@@ -386,8 +387,9 @@ reports to Google under that setting.
   cancelled. We delete the request itself once we have answered it; the mailbox
   provider may keep its own copy for a time. If the account has a linked Telegram bot, we
   send a warning to that chat; it stays in the chat under Telegram's policy.
-- **After deletion:** the keys were only ever yours, so we cannot read what a
-  backup still holds. Another device you still have unlocked keeps its own
+- **After deletion:** the keys were only ever yours, so we cannot read your
+  records in a backup. The few items we can read (section 2) stay in it until it
+  expires. Another device you still have unlocked keeps its own
   copy until you erase it there. Export first.
 - Residents of the EU/EEA, the UK and similar jurisdictions have the rights
   described in their law (access, rectification, erasure, restriction,

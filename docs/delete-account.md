@@ -26,10 +26,11 @@ once, in one transaction, and wipes this device's copy.
 
 ### What can remain, and for how long
 
-- **Backups.** Encrypted backups, where they run, expire within 30 days; in the
+- **Backups.** Backups, where they run, expire within 30 days; in the
   rare case we restore an older backup, a deleted account could reappear until
-  we delete it again. The keys were only ever yours, so we cannot read what a
-  backup still holds.
+  we delete it again. The keys were only ever yours, so we cannot read your
+  records in a backup. The few items we can read (section 2 of the privacy
+  policy) stay in it until it expires.
 - **Database pages.** Freed database pages are reused, not scrubbed.
 - **Logs.** The server keeps about 30 MB of recent log lines and drops older
   ones; a redeploy wipes them. They hold account address, timestamps, request

@@ -133,8 +133,9 @@ func TestDeleteAccountPage_RetentionIsThePolicys(t *testing.T) {
 	page, policy := norm(docs.DeleteAccount), norm(docs.PrivacyPolicy)
 	for _, s := range []string{
 		"removes your account and all its data from our live database at once, in one transaction, and wipes this device's copy.",
-		"Encrypted backups, where they run, expire within 30 days; in the rare case we restore an older backup, a deleted account could reappear until we delete it again.",
-		"the keys were only ever yours, so we cannot read what a backup still holds.",
+		"Backups, where they run, expire within 30 days; in the rare case we restore an older backup, a deleted account could reappear until we delete it again.",
+		"the keys were only ever yours, so we cannot read your records in a backup. The few items we can read (section 2",
+		"stay in it until it expires.",
 		"Freed database pages are reused, not scrubbed.",
 		"the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them",
 		"account address, timestamps, request outcomes, fingerprints.",
