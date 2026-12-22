@@ -115,7 +115,7 @@ jobs:
             node android/qa/tlsfront/build-bundles.mjs
             # tlsfront keeps its CA and receipts alive, owns serial A→B restart, and
             # inherits the disposable session secret (environment only, never logged).
-            sudo --preserve-env=SESSION_SECRET,CLOUD_DB_PATH,PORT,CLOUD_BASE_DOMAIN -b nohup "$RUNNER_TEMP/tlsfront" -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" -cloud-a "$RUNNER_TEMP/cloud-A" -cloud-b "$RUNNER_TEMP/cloud-B" -cloud-log "$RUNNER_TEMP/cloud.log" > "$RUNNER_TEMP/tlsfront.log" 2>&1
+            sudo --preserve-env=SESSION_SECRET,CLOUD_DB_PATH,PORT,CLOUD_BASE_DOMAIN -b nohup "$RUNNER_TEMP/tlsfront" -listen 127.0.0.1:443 -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" -cloud-a "$RUNNER_TEMP/cloud-A" -cloud-b "$RUNNER_TEMP/cloud-B" -cloud-log "$RUNNER_TEMP/cloud.log" > "$RUNNER_TEMP/tlsfront.log" 2>&1
             cp "$RUNNER_TEMP/cloud-A" "$RUNNER_TEMP/cloud"
             echo "QA_BUNDLES=$RUNNER_TEMP/bundles.json" >> "$GITHUB_ENV"
           else
@@ -138,14 +138,17 @@ jobs:
           host="$sub.${rest%%/*}"; claim="https://$host/#claim=${landing##*#}"
           if [[ "$QA_SCENARIO" != update-banner && "$QA_SCENARIO" != update-resume && "$QA_SCENARIO" != degraded-boot ]]; then
             if [[ "$QA_SCENARIO" = local-to-cloud-seamless ]]; then
-              sudo -b nohup "$RUNNER_TEMP/tlsfront" -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" -move-fault "$host" > "$RUNNER_TEMP/tlsfront.log" 2>&1
+              sudo -b nohup "$RUNNER_TEMP/tlsfront" -listen 127.0.0.1:443 -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" -move-fault "$host" > "$RUNNER_TEMP/tlsfront.log" 2>&1
               echo "QA_MOVE_FAULT=1" >> "$GITHUB_ENV"
             else
-              sudo -b nohup "$RUNNER_TEMP/tlsfront" -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" "$host" > "$RUNNER_TEMP/tlsfront.log" 2>&1
+              sudo -b nohup "$RUNNER_TEMP/tlsfront" -listen 127.0.0.1:443 -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" "$host" > "$RUNNER_TEMP/tlsfront.log" 2>&1
             fi
           fi
           for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/ca.pem" ] && break; sleep 1; done
-          curl -sS --fail -o /dev/null --cacert "$RUNNER_TEMP/ca.pem" --resolve "$host:443:127.0.0.1" "https://$host/unlock"
+          # tlsfront binds loopback only: some hosted runners already hold 127.0.0.2:443, which
+          # refuses a wildcard bind (bd med-7qdo). On failure, name whoever holds the port.
+          curl -sS --fail -o /dev/null --cacert "$RUNNER_TEMP/ca.pem" --resolve "$host:443:127.0.0.1" "https://$host/unlock" ||
+            { cat "$RUNNER_TEMP/tlsfront.log"; sudo ss -ltnp 'sport = :443'; exit 1; }
           echo "QA_CLAIM_URL=$claim" >> "$GITHUB_ENV"
           if [[ "$QA_SCENARIO" = all ]]; then
             # bd med-nt9p.72: each scenario in all that claims an invite besides smoke gets its own,
