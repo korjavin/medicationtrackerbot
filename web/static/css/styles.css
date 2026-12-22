@@ -6771,6 +6771,11 @@ body:has(.wg-callbar--dock) .wg-toasts {
     cursor: pointer;
 }
 
+.wg-meds-editor__clock:focus-visible {
+    outline: 0;
+    box-shadow: var(--wg-focus);
+}
+
 /* NotifyPermission.renderNote's slot takes no gap while it holds no note. */
 .wg-notify-slot:empty {
     display: none;
