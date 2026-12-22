@@ -2022,8 +2022,7 @@ kept on this phone without an account are safe only if you never pick
 - [ ] Settings → **Use this phone without an account** → **Leave**. A copy of the
   account's records comes along. If it asks **Records already on this phone**,
   keep **Merge** (records on both sides may appear twice). **Cancel** goes back
-  to the account with its records unchanged (its push registration is renewed
-  when it opens).
+  to the account with its records unchanged.
 - [ ] A new test medicine rings, and is still there after closing the app.
   Delete it afterwards.
 - [ ] Settings → Health Connect on: a reading from another app appears in Vitals.
