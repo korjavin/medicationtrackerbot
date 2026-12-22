@@ -33,7 +33,7 @@
     const NOT_UPLOADED = {
         retrying: 'The upload retries by itself the next time you open the app while online.',
         auth: 'Your sign-in has expired, so the upload is paused. Sign in again with your passkey and it resumes.',
-        rejected: 'The server refused it: the backup is too large for your account or the account is over its storage limit. It will not finish by itself. Free up space or ask the operator, then restore the file again.',
+        get rejected() { return `The server refused it: the backup is too large for your account or the account is over its storage limit. It will not finish by itself. Free up space or ask ${window.operatorName()}, then restore the file again.`; },
     };
 
     function beforeUnloadGuard(e) {

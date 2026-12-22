@@ -107,6 +107,23 @@ describe('renderPrivacyInto', () => {
     expect(mount.innerHTML).not.toContain('<script');
   });
 
+  // bd med-w6gx.43: the copy is written with "the operator" and named at render.
+  it.each([
+    ['', 'the app provider'],
+    ['<meta name="medtracker-operator-name" content="&lt;i&gt;Example $&amp; Co&lt;/i&gt;">', '<i>Example $& Co</i>'],
+  ])('names the operator as plain text, never "the operator" (%s)', (head, shown) => {
+    const { JSDOM } = require('jsdom');
+    const dom = new JSDOM(`<head>${head}</head><div id="m"></div>`);
+    const mount = dom.window.document.getElementById('m');
+
+    renderPrivacyInto(mount, dom.window.document);
+
+    expect(mount.textContent).toContain(`What ${shown} can see`);
+    expect(mount.textContent).toContain(`${shown}'s AI provider account`);
+    expect(mount.textContent).not.toMatch(/\bthe operator\b/i);
+    expect(mount.querySelector('i')).toBeNull();
+  });
+
   it('is idempotent — re-render replaces rather than appends', () => {
     const { JSDOM } = require('jsdom');
     const dom = new JSDOM('<div id="m"></div>');

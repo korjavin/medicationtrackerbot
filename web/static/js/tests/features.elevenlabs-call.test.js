@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { createVoiceLLMResponder } from '../../../cloud/js/voice-llm-responder.js';
+import { operatorName } from '../../../cloud/js/operator-name.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,6 +35,10 @@ function createEnv() {
         runScripts: 'outside-only',
     });
     const { window } = dom;
+
+    // The real helper, installed as installApiShim does (web/cloud/js/apishim.js,
+    // next to CloudWorkoutSheetAI).
+    window.operatorName = () => operatorName(window.document);
 
     // Default BYO seam: vault key present, signed URL resolves. Tests
     // override per-case (trial, consent, failures).
@@ -144,6 +149,10 @@ function createConversationEnv({ conv, setup } = {}) {
     // A fetch that throws on any URL: a fetch here is a leak. Trial tests
     // reassign window.fetch per-case.
     window.fetch = makeThrowingFetchStub();
+
+    // The real helper, installed as installApiShim does (web/cloud/js/apishim.js,
+    // next to CloudWorkoutSheetAI).
+    window.operatorName = () => operatorName(window.document);
 
     // Default BYO seam: vault key present, signed URL resolves.
     // Tests override per-case (trial, consent, failures).
@@ -1978,7 +1987,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
             const err = await window.WGCallAgent.fetchSignedURL().catch((e) => e);
             expect(err.code).toBe('trial_consent_required');
             expect(err.scope).toBe('voice');
-            expect(err.message).toMatch(/needs your consent/);
+            expect(err.message).toMatch(/^Using the app provider's trial voice agent needs your consent/);
             expect(trialFetch).not.toHaveBeenCalled();
         } finally {
             cleanup();

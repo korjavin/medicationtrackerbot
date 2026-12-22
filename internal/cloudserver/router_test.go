@@ -135,6 +135,71 @@ func TestRouter_InstanceProductName(t *testing.T) {
 	}
 }
 
+// bd med-w6gx.43: PRIVACY_OPERATOR reaches the app escaped; unset, the public
+// pages' own default, or an unusable value emits no tag (the app then uses its
+// fallback words), and the value is never logged.
+func TestRouter_OperatorName(t *testing.T) {
+	store := setupStore(t)
+	const tag = `<meta name="medtracker-operator-name"`
+	for _, tc := range []struct{ name, env, want, page string }{
+		{"unset", "", "", "run by its developer"},
+		{"pages default", "its developer", "", "run by its developer"},
+		{"blank", "   ", "", ""},
+		{"set", " Example Operator ", "Example Operator", "run by"},
+		{"escaped", `"><script>x</script> & Co`, `&#34;&gt;&lt;script&gt;x&lt;/script&gt; &amp; Co`, ""},
+		{"100 characters", strings.Repeat("é", 100), strings.Repeat("é", 100), ""},
+		{"too long", strings.Repeat("Q", 101), "", ""},
+		{"two lines", "Qqq\nZzz", "", ""},
+		{"bidi override", "Qqq\u202eZzz", "", ""},
+		{"not UTF-8", "Qqq\xff", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PRIVACY_OPERATOR", tc.env)
+			var logs strings.Builder
+			captureSlog(t, slog.NewTextHandler(&logs, nil))
+			h := New("app.example.com", store, testFS(), testAppFS(), testDomainFS(), nil, "", false, false)
+			idx := string(h.appIndex)
+			if tc.want == "" && strings.Contains(idx, tag) {
+				t.Fatalf("unexpected operator tag: %s", idx)
+			}
+			if tc.want != "" && !strings.Contains(idx, tag+` content="`+tc.want+`">`) {
+				t.Fatalf("missing operator name %q: %s", tc.want, idx)
+			}
+			if !strings.Contains(string(h.privacyPage), tc.page) {
+				t.Fatalf("privacy page lost %q", tc.page)
+			}
+			if strings.Contains(logs.String(), "Qqq") || strings.Contains(logs.String(), "QQQ") || strings.Contains(logs.String(), "Example Operator") {
+				t.Fatalf("operator name logged: %s", logs.String())
+			}
+		})
+	}
+}
+
+// The trial AI provider names take the same path (one company, or two when
+// photos go elsewhere); a bad one is dropped without taking the other along.
+func TestRouter_AIProviderNames(t *testing.T) {
+	store := setupStore(t)
+	t.Setenv("TRIAL_AI_PROVIDER_NAME", " Text & Co ")
+	t.Setenv("TRIAL_AI_PHOTO_PROVIDER_NAME", "Photo\nCo")
+	var logs strings.Builder
+	captureSlog(t, slog.NewTextHandler(&logs, nil))
+	idx := string(New("app.example.com", store, testFS(), testAppFS(), testDomainFS(), nil, "", false, false).appIndex)
+	if !strings.Contains(idx, `<meta name="medtracker-ai-provider-name" content="Text &amp; Co">`) {
+		t.Fatalf("missing text provider: %s", idx)
+	}
+	if strings.Contains(idx, "medtracker-ai-photo-provider-name") {
+		t.Fatalf("unusable photo provider served: %s", idx)
+	}
+	if !strings.Contains(logs.String(), "TRIAL_AI_PHOTO_PROVIDER_NAME") || strings.Contains(logs.String(), "Co") {
+		t.Fatalf("want a warning naming the variable, not the value: %s", logs.String())
+	}
+	t.Setenv("TRIAL_AI_PHOTO_PROVIDER_NAME", "Photo Co")
+	idx = string(New("app.example.com", store, testFS(), testAppFS(), testDomainFS(), nil, "", false, false).appIndex)
+	if !strings.Contains(idx, `<meta name="medtracker-ai-photo-provider-name" content="Photo Co">`) {
+		t.Fatalf("missing photo provider: %s", idx)
+	}
+}
+
 // med-eas.52: the base-domain landing page grows an optional "request an
 // invite" contact line, injected before </main> only when the operator sets
 // REQUEST_INVITE_EMAIL (via SetRequestInviteEmail). Unset = byte-identical to
@@ -657,14 +722,14 @@ func TestRouter_ShellCarriesNoTrialAI(t *testing.T) {
 // flag (bd med-wa9c), never the CLOUD_FOOD_DB_URL value or its host.
 func TestInjectCloudBoot_FoodDBHostNeverServed(t *testing.T) {
 	const secret = "https://private-food.internal.example"
-	out := string(injectCloudBoot([]byte("<html><head></head></html>"), secret, false, false, "dev", "MyHealthBot"))
+	out := string(injectCloudBoot([]byte("<html><head></head></html>"), secret, false, false, "dev", "MyHealthBot", ""))
 	if strings.Contains(out, secret) || strings.Contains(out, "private-food") {
 		t.Fatalf("document leaks the food-DB URL: %s", out)
 	}
 	if !strings.Contains(out, `<meta name="medtracker-food-db" content="1">`) {
 		t.Errorf("configured flag missing: %s", out)
 	}
-	if out := string(injectCloudBoot([]byte("<html><head></head></html>"), "", false, false, "dev", "MyHealthBot")); strings.Contains(out, "medtracker-food-db") {
+	if out := string(injectCloudBoot([]byte("<html><head></head></html>"), "", false, false, "dev", "MyHealthBot", "")); strings.Contains(out, "medtracker-food-db") {
 		t.Errorf("flag emitted with no food DB configured: %s", out)
 	}
 }

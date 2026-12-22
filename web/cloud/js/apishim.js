@@ -41,6 +41,7 @@ import { createElevenLabsAgentProvisioner } from './elevenlabs-agent.js';
 import { createDispatcher } from './mcp-responder.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { registerEgressHosts } from './egress-hosts.js';
+import { operatorName, trialAIProvider } from './operator-name.js';
 import { materializing, materializationSettled, withMaterializationStopped } from './materialize-gate.js';
 
 // Re-exported for the store replacers (cloud-boot.js, local-policy.js) and the
@@ -2049,6 +2050,10 @@ export function installApiShim(ctx, {
   // straight from the browser, never through any /api surface.
   targetWindow.CloudFoodAI = foodAI;
   targetWindow.CloudWorkoutSheetAI = workoutSheetAI;
+  // The operator's and the trial AI provider's public names for the classic
+  // scripts' copy (bd med-w6gx.43).
+  targetWindow.operatorName = () => operatorName(targetWindow.document);
+  targetWindow.trialAIProvider = () => trialAIProvider(targetWindow.document);
   // remoteConfigured lets products.js distinguish "no food DB configured" from
   // "no matches" — without it an unconfigured operator renders as an empty
   // result set and the user blames the search (med-1j1). remoteHint says why

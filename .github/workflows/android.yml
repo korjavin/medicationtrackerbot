@@ -125,6 +125,11 @@ jobs:
         env:
           WG_BUNDLE_OUT: android/app/src/main/assets/web
           WG_BUNDLE_PREFIX: android
+          # The names in local mode's copy (docs/environment.md): secrets only so
+          # that these public logs mask them; unset = the app's fallback words.
+          PRIVACY_OPERATOR: ${{ secrets.PRIVACY_OPERATOR }}
+          TRIAL_AI_PROVIDER_NAME: ${{ secrets.TRIAL_AI_PROVIDER_NAME }}
+          TRIAL_AI_PHOTO_PROVIDER_NAME: ${{ secrets.TRIAL_AI_PHOTO_PROVIDER_NAME }}
         run: ios/bundle-web.sh "${{ github.run_number }}"
 
       # lintDebug: only NewApi/InlinedApi (app/build.gradle.kts), the minSdk 31 guard (bd med-5xx2).

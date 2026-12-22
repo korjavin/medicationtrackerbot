@@ -1415,7 +1415,9 @@ mode, gated on the bridge platform being `ios` or `android`
   test suites and Go files left out). It writes `index.html` from
   `web/static/index.html` with the `?v=` fingerprints set to `ios-<run number>`
   and, after `<head>`, only what the local entry needs of `injectCloudBoot`
-  (`internal/cloudserver/router.go`): the `medtracker-build-id` meta and a
+  (`internal/cloudserver/router.go`): the `medtracker-build-id` meta, the
+  public operator and AI provider names when set
+  ([environment.md](environment.md#changing-the-trial-ai-provider)), and a
   classic `<script src="/js/local-boot.js">` (the local entry, bd med-o7zq.2;
   `web/cloud/js/local-boot.js`, which must run before every web/static script,
   as `cloud-boot.js` does). No food-DB URL, no trial flags, no
