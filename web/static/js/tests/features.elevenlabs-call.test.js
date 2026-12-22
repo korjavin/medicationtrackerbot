@@ -1877,7 +1877,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
         const byoFetchSignedURL = vi.fn(async () => 'wss://byo.example/signed');
         const provision = vi.fn(async () => {
             // Mirrors elevenlabs-agent.js: provisioning needs the user's key.
-            if (!hasKey) throw new Error('Set your ElevenLabs API key in Settings → Integrations');
+            if (!hasKey) throw new Error('Set your ElevenLabs API key in Settings → AI & integrations');
             return 'agent-byo-1';
         });
         window.CloudElevenLabs = {
@@ -1920,7 +1920,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
         const { window, trialFetch, cleanup } = cloudEnv({ hasKey: false, trialFlag: false });
         try {
             await expect(window.WGCallAgent.fetchSignedURL())
-                .rejects.toThrow('Set your ElevenLabs API key in Settings → Integrations');
+                .rejects.toThrow('Set your ElevenLabs API key in Settings → AI & integrations');
             expect(trialFetch).not.toHaveBeenCalled();
         } finally {
             cleanup();
@@ -1941,7 +1941,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
         const { window, cleanup } = cloudEnv({ hasKey: false, trialFlag: true, trialStatus: 503 });
         try {
             await expect(window.WGCallAgent.fetchSignedURL())
-                .rejects.toThrow('Set your ElevenLabs API key in Settings → Integrations');
+                .rejects.toThrow('Set your ElevenLabs API key in Settings → AI & integrations');
         } finally {
             cleanup();
         }

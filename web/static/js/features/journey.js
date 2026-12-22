@@ -1021,7 +1021,7 @@
                     outEl.replaceChildren(block);
                 } else {
                     outEl.replaceChildren(el('p', 'wg-journey-narrator__status wg-muted',
-                        'AI narration unavailable — add an OpenAI key in Settings → Integrations to enable it.'));
+                        'AI narration unavailable — add an OpenAI key in Settings → AI & integrations to enable it.'));
                 }
             })
             .catch(() => {
