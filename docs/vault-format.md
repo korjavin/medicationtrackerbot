@@ -74,7 +74,8 @@ Replace-only is what the backup-file Restore does (Settings → Restore offers n
 The mode-switch pickups (local ↔ account) ask Merge / Replace. `importAll` also takes
 `{mode:'merge'}` (bd med-o7zq.38, `mergeRecords` in `web/domain/vault.js`):
 the union by recordId where the receiver wins every collision, except that a
-live floored placeholder (`clientTs` 0) yields to the file's row; a receiver
+live floored placeholder (`clientTs` 0) yields to the file's row, and a dose both
+sides hold keeps the later answer (below); a receiver
 tombstone holds its slot, a file tombstone lands only in an empty one, and an
 Apple Health row also holds its canonical `-hk-` id. So the file's copy is
 dropped for every deterministic id the receiver already has: singletons
@@ -113,10 +114,36 @@ med-9j4d) may be a corrected hand log, so it settles only a slot at or before th
 merge instant, never one still ahead: a dose taken early on the merge day can
 show as upcoming again. `vaultToRecords` reports those doses to the caller
 (`guessed`), which hands them to `mergeRecords`; nothing about it is stored.
-Both unions keep the receiver's `clientTs`. Re-minted leaf
+Both unions keep the receiver's `clientTs`.
+
+Two live `intake` rows with one id (bd med-yhhj, `fileDoseWins`), planned doses and
+hand logs alike:
+
+- a row somebody acted on (`rev` above 0, or an `acted_at`; without `rev`, any status but
+  `PENDING`) beats one nobody did, so taken beats planned or snoozed;
+- `TAKEN` beats `SKIPPED`, whatever the times (Skip is offered on an open dose only, so
+  that side did not know of the take), unless the skip corrects that take: its `undone_at`
+  is later than the take. Without `undone_at`, or when the `note` names a take after it (an
+  older app copied it along), the `note` decides: it must name that take or a later one.
+  With neither, `TAKEN` wins (`skipCorrects` in `medintake.js`);
+- of two other such rows the later action wins, by `acted_at`; a `TAKEN` row whose `via` is
+  not `app` or `mcp` counts from its `taken_at` when that is earlier (the tap, not the
+  moment the app applied it). A `TAKEN` row without `acted_at` counts from its `taken_at`,
+  any other row without one is earlier than any with one;
+- if that decides nothing, `TAKEN` beats any other status, else the receiver's row stays.
+
+A receiver's row that stays is not touched, and a snooze in the file is not taken over.
+A file's row that wins keeps its own fields except `rev`, which becomes the receiver's
+count plus one (1 for a planned dose with no row yet, when the receiver has the
+medicine): `rev` counts the actions of one store, and the file's count could beat a
+newer action from another device of the account. An undone dose gets 0 when nobody acted
+on it in the receiver: it was open there and stays open, so it must not beat a Take on
+another device.
+
+Re-minted leaf
 ids never collide, so a leaf row on both sides lands twice, except a hand-logged
-dose that carries its `record_id`: a second Merge finds it, and the receiver's
-copy, a deleted one included, stays. Merge is meant for
+dose that carries its `record_id`: a second Merge finds it, and a copy the receiver
+deleted stays deleted. Merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
 import numbers 1..n per file — `foodproduct-<n>` (a native product exports as a
 synthetic 1..n), `tzhistory-<n>`, `tzplanhistory-<n>` — are not identity: when
@@ -196,7 +223,9 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   without `rev` is legacy): `rev` (number), `acted_at` (RFC3339), `via`
   (`app`|`mcp`|`telegram`|`native`), `tz` (IANA zone of the action), `merged_tz`
   (the same, on a dose a merge brought in from another zone; `tz` is then absent and
-  names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str) and `conflict` (object); `status` may also be
+  names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str), `undone_at`
+  (RFC3339, when a take of this dose was last undone or set to skipped; never cleared, read by
+  a merge only, bd med-yhhj) and `conflict` (object); `status` may also be
   `UNTAKEN` (an explicit undo, read as pending). See
   [cloud-mode.md → Sync protocol](cloud-mode.md#sync-protocol). `record_id` tells a planned
   dose from a hand log on import:
@@ -206,7 +235,7 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
     row's own fields, never copied (a non-`schedule` source is appended,
     `intake-<medId>-<slot>-tz_step`, since both legitimately share one slot). So a dose
     marked with "Mark all taken", whose `taken_at` equals `scheduled_at`, stays planned;
-  - absent (an older file): guessed. `taken_at` equal to `scheduled_at` is a hand log with
+  - absent (an older file) or not a string: guessed. `taken_at` equal to `scheduled_at` is a hand log with
     a new `intake-manual-<ms>-<n>` id, anything else a planned dose.
 - **restock** — `medication_id` (number), `quantity` (num), `note` (str), `restocked_at` (RFC3339).
   Written only by clients older than the stock ledger; still counted as a refill.

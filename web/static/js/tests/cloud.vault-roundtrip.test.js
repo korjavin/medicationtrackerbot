@@ -13,7 +13,7 @@ import {
   recordsToVault, vaultToRecords, VAULT_MANAGED_TYPES, managedTypesForImport, hasUserContent,
   mergeRecords,
 } from '../../../../web/domain/vault.js';
-import { createIntakeDomain } from '../../../../web/domain/medintake.js';
+import { createIntakeDomain, intakeRev } from '../../../../web/domain/medintake.js';
 import { createVitalsDomain } from '../../../../web/domain/vitals.js';
 import { createRemindersDomain } from '../../../../web/domain/reminders.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
@@ -133,9 +133,27 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
       for (const odd of ['intake-manual-1-1-2', 'intake-manual-', 'intake-manual-x-1', 'intake-manual-1-1 ']) {
         expect(id(odd), odd).toBe(`intake-manual-${NOW}-1`);
       }
-      for (const other of ['settings', 'intake-9-9', '', 7, 'constructor']) {
+      for (const other of ['settings', 'intake-9-9', '', 'constructor']) {
         expect(id(other, EQUAL), String(other)).toBe(`intake-1-${slot}`);
       }
+    });
+
+    // bd med-yhhj: no app writes these; the file opens and the row is guessed.
+    it('a record_id that is not a string reads as none', () => {
+      for (const odd of [{ toString: 'x' }, { toString: null }, {}, 7, ['intake-manual-5-6'], true]) {
+        for (const extra of [{}, EQUAL]) {
+          const [guessed, old] = [new Set(), new Set()];
+          expect(importIntakes([dose({ record_id: odd, ...extra })], { guessed })).toEqual(importIntakes([dose(extra)], { guessed: old }));
+          expect(guessed).toEqual(old);
+        }
+      }
+    });
+
+    it('undone_at and the undo note survive export and import (bd med-yhhj)', () => {
+      const undone = { status: 'SKIPPED', taken_at: null, undone_at: '2026-07-08T11:00:00.000Z', note: 'Undone; was taken at 2026-07-08T10:00:00.000Z' };
+      const once = importIntakes([dose(undone)]);
+      expect(once).toMatchObject([undone]);
+      expect(intakes(vaultToRecords(recordsToVault(once, { now: NOW }), { now: NOW + 1 }))).toMatchObject([undone]);
     });
 
     it('one hand log id twice: both rows stay, as hand logs, through a second round trip', () => {
@@ -1015,6 +1033,67 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     const placeholder = row('intake', 'intake-7-1700000000', { clientTs: 0, status: 'PENDING' });
     const real = row('intake', 'intake-7-1700000000', { status: 'TAKEN' });
     expect(mergeRecords([placeholder], [real])).toEqual([real]);
+  });
+
+  // bd med-yhhj; the same rule over the real domains: cloud.shim-contract.meds.test.js.
+  it('one dose on both sides: the row that wins, and the receiver\'s own object when it does', () => {
+    const at = (h) => `2026-07-08T${h}:00:00.000Z`;
+    const dose = (status, extra = {}) => row('intake', 'intake-7-1783497600', { medication_id: 7, scheduled_at: at('08'), status, ...extra });
+    const acted = (status, h, rev = 1, via = 'app') => dose(status, { rev, via, acted_at: at(h), taken_at: status === 'TAKEN' ? at(h) : null });
+    const cases = [
+      // [receiver, file, the file wins]
+      [dose('PENDING'), acted('TAKEN', '10'), true],
+      [acted('TAKEN', '10'), dose('PENDING'), false],
+      [dose('PENDING', { rev: 0, snoozed_until: at('11') }), dose('PENDING', { rev: 0, snoozed_until: at('12') }), false],
+      // A row with no action time (older apps) is the earlier one.
+      [dose('TAKEN'), acted('UNTAKEN', '10'), true],
+      [acted('UNTAKEN', '10'), dose('TAKEN'), false],
+      [dose('SKIPPED'), acted('TAKEN', '10'), true],
+      // Taken beats skipped, whatever the times.
+      [acted('SKIPPED', '10'), dose('TAKEN'), true],
+      [acted('SKIPPED', '10', 3), acted('TAKEN', '09'), true],
+      [acted('TAKEN', '09'), acted('SKIPPED', '10', 3), false],
+      // Unless the skip corrects that take: a take undone here after it.
+      [{ ...acted('SKIPPED', '11', 3), undone_at: at('11') }, acted('TAKEN', '10'), false],
+      [acted('TAKEN', '10'), { ...acted('SKIPPED', '11', 3), undone_at: at('11') }, true],
+      [{ ...acted('SKIPPED', '11', 3), undone_at: at('09') }, acted('TAKEN', '10'), true],
+      // Without `undone_at`, or with one an older app copied along, the note tells.
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '10'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '09'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('09')}` }, acted('TAKEN', '10'), true],
+      [{ ...acted('SKIPPED', '11', 5), undone_at: at('09'), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '10'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: 'Undone' }, acted('TAKEN', '10'), true],
+      // A take without an action time counts from taken_at.
+      [{ ...dose('TAKEN'), taken_at: at('10') }, acted('UNTAKEN', '09'), false],
+      [{ ...dose('TAKEN'), taken_at: at('10') }, acted('UNTAKEN', '11'), true],
+      // The order can't be told: taken stays.
+      [dose('SKIPPED'), dose('TAKEN'), true],
+      [dose('TAKEN'), dose('SKIPPED'), false],
+      [dose('TAKEN'), dose('TAKEN'), false],
+      [acted('UNTAKEN', '10', 2), acted('TAKEN', '10'), true],
+      [acted('TAKEN', '10'), acted('UNTAKEN', '10', 2), false],
+    ];
+    for (const [mine, theirs, fileWins] of cases) {
+      const [out, ...more] = mergeRecords([mine], [theirs], { now: NOW });
+      const label = `${JSON.stringify(mine)} / ${JSON.stringify(theirs)}`;
+      expect(more, label).toEqual([]);
+      if (!fileWins) expect(out, label).toBe(mine);
+      else {
+        const { rev, ...body } = theirs;
+        expect(out, label).toMatchObject(body);
+        expect(intakeRev(out), label).toBe(intakeRev(mine) + 1);
+      }
+    }
+  });
+
+  it("a file's action count never enters the store: a dose the receiver has no row for counts one action", () => {
+    const theirs = row('intake', 'intake-7-1', { medication_id: 7, status: 'TAKEN', rev: 5, via: 'app', acted_at: '2026-07-08T10:00:00Z' });
+    const med = row('medication', '7');
+    expect(mergeRecords([med], [theirs])).toEqual([med, { ...theirs, rev: 1 }]);
+    // A medicine only the file has: no device of the account can have touched its doses.
+    expect(mergeRecords([], [theirs])).toEqual([theirs]);
+    const placeholder = row('intake', 'intake-7-1', { clientTs: 0, status: 'PENDING' });
+    expect(mergeRecords([placeholder], [theirs])).toEqual([{ ...theirs, rev: 1 }]);
   });
 
   it('an Apple Health row under a fresh id blocks its canonical hk id', () => {

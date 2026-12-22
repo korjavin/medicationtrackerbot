@@ -1,0 +1,32 @@
+id: merge-same-dose
+title: After a Merge, a dose both sides hold keeps the later answer
+platforms: [web, android, ios]
+preconditions:
+  - A phone app in local mode and an account that hold the same medicine, its stock counted
+  - Today's dose answered differently on the two sides (planned, snoozed, taken, "Mark all taken", undone or skipped)
+steps:
+  - Turn on sync on the phone and pick Merge, or open the account's data on the phone and pick Merge
+  - Look at the dose on Today and at the medicine's stock
+invariants:
+  - Taken on one side, planned or snoozed on the other, the dose is taken and not due
+  - The same holds for a dose marked with "Mark all taken"
+  - Taken on one side, skipped on the other, the dose is taken, whichever came first
+  - A dose corrected from Taken to Skipped stays skipped when the phone it came from is merged again, and its pill stays in stock
+  - Undone on one side, taken on the other, the later of the two actions stands, in both directions
+  - A Take tapped in a reminder counts from the tap, not from when the app was opened
+  - A dose nobody took is still due, upcoming or snoozed
+  - A dose of the normal schedule (not of a time zone plan) is there once and the stock went down once at most
+  - A second Merge of the same data changes nothing, and a Merge back gives the other side the same answer
+  - An action made later on another device of the account is not overruled by the merged dose
+# Known limits:
+#   - on two devices, a Take from a reminder can lose to a merged dose that was answered in the app
+#     earlier, when the other device had not synced yet
+#   - a Skip tapped in a reminder counts from when the app applied it
+#   - in two time zones the same dose can be two planned times; an undo of one does not undo the other
+#     (med-kr5t)
+#   - a dose of an approved time zone plan taken on both sides is there twice, stock included (med-i81p)
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # "a dose both sides hold keeps the later answer"
+  android: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
+  ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
+source: [med-yhhj, med-9j4d]

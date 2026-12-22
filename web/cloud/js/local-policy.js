@@ -756,7 +756,8 @@ export const LOCAL_VAULT = {
   // its writes or anchors land around it — and resumes if the replace fails;
   // the anchors are then reset, since they describe the replaced records.
   // mode 'merge' (bd med-o7zq.38) keeps every record here and adds the file's
-  // absent ones (vault.js mergeRecords, receiver wins).
+  // absent ones (vault.js mergeRecords: the receiver's row stands, except a dose
+  // the file answered later).
   async importAll(json, { win = globalThis.window, mode } = {}) {
     const vault = typeof json === 'string' ? JSON.parse(json) : json;
     const guessed = new Set();
