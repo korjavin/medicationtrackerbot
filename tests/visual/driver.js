@@ -575,6 +575,15 @@
             window.showAddFoodModal({ view: 'describe' });
             document.getElementById('food-add-describe-text').value = 'breakfast';
             document.getElementById('food-add-primary-btn').click();
+        } else if (step.scanReview) {
+            // The workout sheet scan's review without a camera or a provider on
+            // CI: "Scan a filled sheet" picks a blank file and the parse answers
+            // step.scanReview ({ sets, skipped }, the shape
+            // web/domain/workoutsheet.js convertParsedSheet returns).
+            window.MediaCapture.pickPhoto = async () => new File(['qa'], 'sheet.jpg', { type: 'image/jpeg' });
+            window.CloudWorkoutSheetAI = Object.assign({}, window.CloudWorkoutSheetAI, {
+                parseSheetFromPhoto: async () => step.scanReview,
+            });
         } else if (step.photoTrace) {
             // The photo the Add sheet's review got (bd med-w6gx.33), without a
             // provider on CI: the parse records the File into flow.memo.photo

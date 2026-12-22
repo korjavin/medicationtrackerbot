@@ -100,6 +100,44 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     delete window.CloudWorkoutSheetAI;
   });
 
+  // bd med-w6gx.44, with the real feedback sheet mounted the way cloud-boot.js
+  // does where feedback has a recipient. SETS is parseSheetFromPhoto's shape
+  // (web/domain/workoutsheet.js:157).
+  it('Report this answer: only with a recipient; the sets as the AI read them; closing keeps the edits', async () => {
+    const { window, document } = env;
+    const link = document.getElementById('workout-scan-report-btn');
+    window.WorkoutScan._pending = { group: GROUP, planContext: { groupId: 5 }, sets: SETS, skipped: [], unit: 'kg' };
+    window.WorkoutScan.renderReview();
+    window.ModalManager.workoutScan.open();
+    expect(link.classList.contains('hidden')).toBe(true);
+    const { mountFeedbackLauncher } = await import('../../../cloud/js/feedback-ui.js');
+    await mountFeedbackLauncher(null, window);
+    expect(link.classList.contains('hidden')).toBe(false);
+
+    const reps = document.querySelector('[data-scan-reps]');
+    reps.value = '12';
+    window.WorkoutScan.report();
+    const modal = document.getElementById('feedback-modal');
+    const box = modal.querySelector('textarea');
+    expect(box.value).toBe('About an AI answer: workout scan');
+    modal.querySelector('[data-feedback-add-answer]').click();
+    expect(box.value).toBe('About an AI answer: workout scan\n\nThe answer:\n'
+      + 'Bench press, set 1, 8 reps, 60 kg\nBench press, set 2, 6 reps, 60 kg\nOverhead press, set 1, 10 reps');
+
+    modal.querySelector('[data-feedback-choice="cancel"]').click();
+    expect(document.getElementById('feedback-modal')).toBeNull();
+    expect(document.getElementById('workout-scan-modal').classList.contains('hidden')).toBe(false);
+    expect(document.querySelector('[data-scan-reps]')).toBe(reps);
+    expect(reps.value).toBe('12');
+
+    // No readable sets: the link stays, nothing to add.
+    window.WorkoutScan._pending = { ...window.WorkoutScan._pending, sets: [] };
+    window.WorkoutScan.renderReview();
+    expect(link.classList.contains('hidden')).toBe(false);
+    window.WorkoutScan.report();
+    expect(document.querySelector('#feedback-modal [data-feedback-add-answer]')).toBeNull();
+  });
+
   it('a cancelled picker resolves to no-op', async () => {
     const { window } = env;
     stubApi(window);
