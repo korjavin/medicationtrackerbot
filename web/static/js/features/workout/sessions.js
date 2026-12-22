@@ -367,17 +367,132 @@ function renderWorkoutSessionLogs(logsContainer) {
     _renderSessionProgress();
     if (ui.overview) {
         logsContainer.replaceChildren(_buildSessionOverview());
-    } else if (ui.addStep || logs.length === 0) {
-        // Kit WA5/WA6: the Next › step after the last exercise, and the empty
-        // session's whole content.
-        logsContainer.replaceChildren(_buildSessionAddStep());
     } else {
-        logsContainer.replaceChildren(_buildSessionExerciseCard(logs[ui.current], ui.current));
-        _ensureExerciseHistory(logs[ui.current].exercise_name);
-        _ensureWeightCheck(logs[ui.current]);
+        _renderSessionStrip(logsContainer);
+        if (!ui.addStep) _ensureWeightCheck(logs[ui.current]);
     }
     const actions = document.getElementById('workout-session-actions');
     if (actions) renderSessionDetailActions(actions);
+}
+
+// -- The strip (med-gvp5) --
+// The exercise screen is a native horizontal scroller with scroll snap: one
+// box per exercise, then "What's next?" (kit WA5/WA6; an empty session has only
+// that box). ui.current / ui.addStep stay the one source and the position is
+// derived from them. At rest only the current box has content; the others are
+// empty and inert. A drag fills the boxes it can bring into view (still inert),
+// and once the strip stands on a box the settle goes there like Prev / Next.
+// The gesture itself is the engine's: no pointer or touch listeners here.
+const SESSION_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
+
+function _sessionStrip() {
+    return document.querySelector('#workout-session-logs > .wg-session-strip');
+}
+
+// The box on screen by state: an exercise's index, or logs.length for "What's next?".
+function _sessionBox() {
+    const ui = _sessionUi();
+    const n = window.WorkoutSessionsState.logs.length;
+    return ui.addStep || n === 0 ? n : ui.current;
+}
+
+function _stripStandsOn(strip, k) {
+    return Math.abs(strip.scrollLeft - strip.children[k].offsetLeft) <= 1;
+}
+
+function _fillSessionBox(strip, k) {
+    const log = window.WorkoutSessionsState.logs[k];
+    strip.children[k].replaceChildren(log ? _buildSessionExerciseCard(log, k) : _buildSessionAddStep());
+    if (log) _ensureExerciseHistory(log.exercise_name);
+}
+
+function _emptyOtherSessionBoxes(strip, keep) {
+    Array.from(strip.children).forEach((box, i) => {
+        box.toggleAttribute('inert', i !== keep);
+        if (i !== keep) box.replaceChildren();
+    });
+}
+
+function _placeSessionStrip(strip) {
+    const at = _sessionBox();
+    _emptyOtherSessionBoxes(strip, at);
+    if (!_stripStandsOn(strip, at)) strip.scrollLeft = strip.children[at].offsetLeft;
+}
+
+// A re-render of the same box replaces its content only: history or a weight
+// check may land under a finger, so the position is left alone.
+function _renderSessionStrip(container) {
+    const at = _sessionBox();
+    const count = window.WorkoutSessionsState.logs.length + 1;
+    let strip = container.firstElementChild;
+    if (!strip || !strip.classList.contains('wg-session-strip')) {
+        strip = document.createElement('div');
+        strip.className = 'wg-session-strip';
+        _bindSessionStrip(strip);
+        container.replaceChildren(strip);
+    }
+    const resized = strip.children.length !== count;
+    const moved = resized || strip.dataset.box !== String(at);
+    while (strip.children.length > count) strip.lastElementChild.remove();
+    while (strip.children.length < count) {
+        const box = document.createElement('div');
+        box.className = 'wg-content wg-session-strip__box';
+        strip.appendChild(box);
+    }
+    strip.dataset.box = String(at);
+    const box = strip.children[at];
+    // "What's next?" just dragged in keeps its list: building it again would
+    // re-read the suggestions and blink.
+    if (!(moved && !resized && at === count - 1 && box.firstChild)) _fillSessionBox(strip, at);
+    if (!moved) return;
+    if (resized) box.scrollTop = 0; // another exercise may now sit in this box
+    _placeSessionStrip(strip);
+}
+
+function _bindSessionStrip(strip) {
+    let quiet = null;
+    const settle = () => { clearTimeout(quiet); _settleSessionStrip(strip); };
+    strip.addEventListener('scroll', () => {
+        _fillSessionBoxesInReach(strip);
+        clearTimeout(quiet);
+        quiet = setTimeout(settle, SESSION_STRIP_QUIET_MS);
+    }, { passive: true });
+    strip.addEventListener('scrollend', settle);
+}
+
+// The previous and next box, and the one after when a second flick follows
+// before the first settled. Our own positioning lands on the current box: no fill.
+function _fillSessionBoxesInReach(strip) {
+    const width = strip.clientWidth;
+    if (!width || !window.WorkoutSessionsState.data || _stripStandsOn(strip, _sessionBox())) return;
+    Array.from(strip.children)
+        .map((box, i) => (!box.firstChild && Math.abs(box.offsetLeft - strip.scrollLeft) < width * 1.5 ? i : -1))
+        .filter((i) => i >= 0)
+        .forEach((i) => _fillSessionBox(strip, i));
+}
+
+function _settleSessionStrip(strip) {
+    const st = window.WorkoutSessionsState;
+    // Hidden (minimised) boxes all measure 0; a session being closed keeps its exercise.
+    if (!strip.isConnected || !strip.clientWidth || !st.data || st.closing) return;
+    const k = Array.from(strip.children).findIndex((_, i) => _stripStandsOn(strip, i));
+    if (k < 0) return; // a finger resting between two boxes
+    if (k === _sessionBox()) _emptyOtherSessionBoxes(strip, k);
+    else _goToSessionBox(k);
+}
+
+// The one way Prev, Next and a settled swipe change the exercise.
+function _canGoToSessionBox(k) {
+    return !_sessionUi().overview && k >= 0 && k <= window.WorkoutSessionsState.logs.length;
+}
+
+function _goToSessionBox(k) {
+    if (!_canGoToSessionBox(k)) return;
+    // Notes save on change: leave the field while its card is still there.
+    const strip = _sessionStrip();
+    if (strip && strip.contains(document.activeElement)) document.activeElement.blur();
+    if (k === window.WorkoutSessionsState.logs.length) _showSessionAddStep();
+    else _showSessionExercise(k);
 }
 
 // _targetSets is how many set rows an exercise shows: its done sets plus the
@@ -663,8 +778,16 @@ async function _ensureExerciseHistory(name) {
     const sets = _priorSessionSets(rows);
     if (!sets) return;
     ui.last[name] = sets;
+    if (ui.overview) return;
     const cur = st.logs[ui.current];
-    if (!ui.overview && !ui.addStep && cur && cur.exercise_name === name) _rerenderSessionLogs();
+    if (!ui.addStep && cur && cur.exercise_name === name) _rerenderSessionLogs();
+    // A neighbour already dragged in shows the same numbers it will settle with.
+    const strip = _sessionStrip();
+    if (!strip) return;
+    st.logs.forEach((l, i) => {
+        const box = strip.children[i];
+        if (l.exercise_name === name && i !== _sessionBox() && box && box.firstChild) _fillSessionBox(strip, i);
+    });
 }
 
 // -- Weight check (med-l5yr.5, kit WS1–WS3) --
@@ -2418,6 +2541,7 @@ async function showWorkoutSessionModal(sessionId) {
             _stopSessionTick();
             st.ui = null;
             _sessionUi().sessionId = data.session.id;
+            logsContainer.replaceChildren(); // a fresh strip: no scroll offsets of the last session
         } else {
             // Last-session values and the PR baseline re-read on every open.
             st.ui.hist = {};
@@ -2559,6 +2683,9 @@ async function showWorkoutSessionModal(sessionId) {
         _renderRest();
 
         window.ModalManager.workoutSession.open();
+        // Rendered while the page was still hidden, where a strip has no position.
+        const strip = _sessionStrip();
+        if (strip) _placeSessionStrip(strip);
         const modal = document.getElementById('workout-session-modal');
         if (modal && window.WGIcons && typeof window.WGIcons.hydrate === 'function') window.WGIcons.hydrate(modal);
         if (data.session.status === 'in_progress') _ensureSessionTick();
@@ -2777,13 +2904,12 @@ function renderSessionDetailActions(container) {
     if (add) add.hidden = !show || !!ui.addStep;
     if (!show) return;
 
-    const prev = _wgBtn('', 'wg-workouts-session-actions__prev',
-        () => _showSessionExercise(ui.addStep ? n - 1 : ui.current - 1));
-    prev.disabled = !ui.addStep && ui.current <= 0;
+    const at = _sessionBox();
+    const prev = _wgBtn('', 'wg-workouts-session-actions__prev', () => _goToSessionBox(at - 1));
+    prev.disabled = !_canGoToSessionBox(at - 1);
     prev.append(_wgIco('chev-l', 'wg-ico--sm'), document.createTextNode('Prev'));
-    const next = _wgBtn('', 'wg-workouts-session-actions__next',
-        () => (ui.current >= n - 1 ? _showSessionAddStep() : _showSessionExercise(ui.current + 1)));
-    next.disabled = !!ui.addStep;
+    const next = _wgBtn('', 'wg-workouts-session-actions__next', () => _goToSessionBox(at + 1));
+    next.disabled = !_canGoToSessionBox(at + 1);
     next.append(document.createTextNode('Next'), _wgIco('chev-r', 'wg-ico--sm'));
     container.append(prev, next);
 }
@@ -2795,11 +2921,20 @@ async function closeWorkoutSessionModal() {
     // inline error and restored the dirty flags, so bailing here preserves the
     // unsaved edit for a retry instead of tearing the modal down and losing it.
     // Runs before state is nulled so the save can still read WorkoutSessionsState.
-    if (!(await flushPendingAutosave())) return;
+    // st.closing: the left-edge Back also drags the strip (the iOS shell lets
+    // both see the touch); it must not change the exercise on its way out.
+    const st = window.WorkoutSessionsState;
+    st.closing = true;
+    let flushed = false;
+    try { flushed = await flushPendingAutosave(); } finally { st.closing = false; }
+    if (!flushed) {
+        const strip = _sessionStrip();
+        if (strip) _settleSessionStrip(strip);
+        return;
+    }
     // med-laj4: closing a still-running workout that has saved sets is how a
     // Finish gets forgotten. Nudge, never block. originalStatus tracks the
     // last persisted status, so the Finish path's own close stays quiet.
-    const st = window.WorkoutSessionsState;
     if (st.data && st.originalStatus === 'in_progress' && (st.logs || []).some(l => l.id > 0)) {
         safeToast('Workout still unfinished — open it and tap Finish when done.', 'info');
     }

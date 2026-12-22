@@ -532,6 +532,23 @@
             };
             for (const kg of wc.earlier || []) await logSession([kg, kg, kg]);
             await window.showWorkoutSessionModal(await logSession(wc.sets));
+        } else if (step.swipeSession) {
+            // A running session of three exercises for the swipe checks (bd
+            // med-gvp5): 3, 11 (taller than a phone) and 2 done sets, each
+            // with one pending row, opened on the first. qa.memo.strip records
+            // what a person would see while the strip moves. "timer": hide
+            // scrollend from the page, as on engines that don't have it.
+            const s = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;
+            for (const [i, [name, sets]] of [['Swipe one', 3], ['Swipe two', 11], ['Swipe three', 2]].entries()) {
+                await window.apiCall('/api/workout/sessions/logs/create', 'POST', {
+                    session_id: s.id, exercise_id: 9001 + i, exercise_name: name, source: 'library', status: 'completed',
+                    sets: Array.from({ length: sets }, () => ({ weight_kg: 20 + i, reps: 8 })),
+                });
+            }
+            await window.showWorkoutSessionModal(s.id);
+            [0, 1, 2].forEach((i) => window.addLocalSet(i));
+            if (step.swipeSession === 'timer') window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
+            traceStrip();
         } else if (step.exerciseIdentity) {
             // Kit EI1–EI6 (bd med-l5yr.4): library rows with other names and
             // history-only names, then the Edit sheet on `edit`. Seeded once
@@ -1830,9 +1847,66 @@
             fuel: all('#today-content [data-section="fuel"] .wg-stat__value').map(text),
             bp: all('#bp-list .wg-bp-reading-row').map((r) => ({ id: r.dataset.readingId, text: text(r) })),
             weight: all('#weight-list .wg-weight-history-row').map((r) => ({ id: r.dataset.weightId, text: text(r) })),
+            session: sessionState(),
             memo: qa.memo,
             targets,
         };
+    }
+
+    // The open workout session as the user sees it (bd med-gvp5). `box` is the
+    // box in view (null between two), `filled` the ones with content, `live`
+    // the ones that are not inert.
+    qa.session = sessionState;
+    function sessionState() {
+        const st = window.WorkoutSessionsState;
+        const strip = document.querySelector('#workout-session-logs > .wg-session-strip');
+        if (!st || !st.ui || !strip) return null;
+        const boxes = Array.from(strip.children);
+        const box = visible(strip) ? boxes.findIndex((b) => Math.abs(b.getBoundingClientRect().left - strip.getBoundingClientRect().left) <= 1) : -1;
+        const idx = (ok) => boxes.map((b, i) => (ok(b) ? i : -1)).filter((i) => i >= 0);
+        return {
+            open: visible(document.getElementById('workout-session-modal')),
+            current: st.ui.addStep ? boxes.length - 1 : st.ui.current,
+            box: box < 0 ? null : box,
+            name: box < 0 ? null : (boxes[box].querySelector('.wg-ex__name') || {}).textContent,
+            top: box < 0 ? null : Math.round(boxes[box].scrollTop),
+            room: box < 0 ? null : boxes[box].scrollHeight - boxes[box].clientHeight,
+            filled: idx((b) => b.firstChild), live: idx((b) => !b.hasAttribute('inert')),
+            sets: st.logs.map((l) => (l.sets || []).length),
+            rest: visible(document.getElementById('workout-session-rest')),
+            prompt: !!firstVisible('.mt-confirm-modal'),
+            strip: qa.memo.strip,
+        };
+    }
+
+    // Per frame while the strip is off a box start: how many frames, and in
+    // how many of them a box in view was empty. `path`: each box it stood on,
+    // with the exercise shown there. `touches`: ms between finger-downs.
+    function traceStrip() {
+        const t = qa.memo.strip = { frames: 0, blank: 0, path: [], touches: [] };
+        let down = 0;
+        document.addEventListener('touchstart', () => {
+            const now = Math.round(window.performance.now());
+            t.touches = [...t.touches.slice(-5), now - down];
+            down = now;
+        }, { passive: true, capture: true });
+        const frame = () => {
+            if (qa.memo.strip !== t) return;
+            const strip = document.querySelector('#workout-session-logs > .wg-session-strip');
+            if (strip && strip.clientWidth) {
+                const view = strip.getBoundingClientRect();
+                const seen = Array.from(strip.children).map((b, i) => ({ b, i, r: b.getBoundingClientRect() }))
+                    .filter(({ r }) => r.right > view.left + 1 && r.left < view.right - 1);
+                if (seen.some(({ b }) => !b.firstChild)) t.blank++;
+                if (seen.length > 1) t.frames++;
+                else if (seen.length === 1) {
+                    const at = `${seen[0].i} ${(seen[0].b.querySelector('.wg-ex__name') || {}).textContent}`;
+                    if (t.path.at(-1) !== at) t.path = [...t.path.slice(-11), at];
+                }
+            }
+            window.requestAnimationFrame(frame);
+        };
+        window.requestAnimationFrame(frame);
     }
 
     // An element's rect in points of the web view's visible area (as paintRect).

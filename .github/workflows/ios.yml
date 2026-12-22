@@ -16,7 +16,7 @@ name: iOS
 # today Lock + Navigation), update (A/B banner), degraded (boot recovery),
 # eu (EU register), move (local-to-cloud account half), health and health-denied (separate Health permission states),
 # held (open-session refresh), reminders and reminders-denied, and pull-delete
-# (account pull and deletion), joined by the `qa` gate. Lists: env QA_PARTS.
+# (account pull and deletion), swipe (session exercises), joined by the `qa` gate. Lists: env QA_PARTS.
 on:
   push:
     branches: [master]
@@ -85,7 +85,8 @@ env:
      "reminders": ["FlowQARemindersTests"],
      "reminders-denied": ["FlowQARemindersDeniedTests"],
      "ios-settings": ["FlowQAIOSSettingsTests"],
-     "pull-delete": ["FlowQAPullDeleteTests"]}
+     "pull-delete": ["FlowQAPullDeleteTests"],
+     "swipe": ["FlowQAWorkoutSwipeTests"]}
   # Fixed green references in seconds: core/data/update from 42923864088
   # (restore from attempt 2), degraded from 42921440898, and backup chain,
   # account/rest from 42915152895 attempt 1, testMedsFocusWholeSlot from
