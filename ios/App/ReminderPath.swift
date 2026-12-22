@@ -205,6 +205,26 @@ enum ReminderTag {
         }
     }
 
+    /// The replayed list cut to `cap` rows, order kept; a list that fits is
+    /// returned as is (bd med-w6gx.45). Dropped first: rows already past (they
+    /// never ring), then the latest-firing ones. A queued snooze's row (its tag
+    /// at press + 30 min) goes only after every other row, and the page's
+    /// final row (the lapse notice) last of all.
+    static func capped(_ rows: [[String: Any]], page: [[String: Any]], queue: [[String: Any]], now: Double, cap: Int) -> [[String: Any]] {
+        guard rows.count > cap else { return rows }
+        let num = { (v: Any?) -> Double in (v as? NSNumber)?.doubleValue ?? 0 }
+        let lapse = page.last.flatMap { last in rows.lastIndex { NSDictionary(dictionary: $0).isEqual(to: last) } }
+        let order = rows.enumerated().map { i, r -> (Int, Double, Int) in
+            let at = num(r["fireAtUnix"]), tag = r["tag"] as? String
+            let held = tag != nil && queue.contains {
+                $0["action"] as? String == "snooze" && $0["tag"] as? String == tag && num($0["atUnix"]) + snooze == at
+            }
+            return (at <= now ? 0 : i == lapse ? 3 : held ? 2 : 1, -at, -i)
+        }
+        let cut = Set(order.sorted(by: <).prefix(rows.count - cap).map { -$0.2 })
+        return rows.enumerated().filter { !cut.contains($0.offset) }.map(\.element)
+    }
+
     /// Appends a press; a newer one replaces the same tag's un-acked press of
     /// the same action; at most `queueCap`.
     static func enqueue(_ queue: [[String: Any]], _ press: [String: Any]) -> [[String: Any]] {
