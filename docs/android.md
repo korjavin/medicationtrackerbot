@@ -2003,6 +2003,11 @@ Note yes or no for each line, with a screenshot of anything that fails.
 - [ ] Settings → Reminders & notifications (tap **Enable** if it is off) →
   **Send test notification** arrives.
 - [ ] A medication reminder rings with the app closed, and in airplane mode.
+- [ ] On the next one, swipe the app away, then tap the reminder itself (not its
+  buttons) and watch: the sheet to take the dose should show within about 2
+  seconds. If another screen shows first, don't tap; count the seconds until the
+  sheet appears and tell us (on the slow CI emulator the previous screen stayed
+  about 10 seconds).
 - [ ] After restarting the phone, a reminder rings without opening the app.
 - [ ] Passkey in Chrome, on a throwaway account only (about 5 min). Ask an agent
   for a spare invite link. First note your own account address (Settings →
