@@ -99,12 +99,12 @@ const defaultOperator = "its developer"
 // warning never carries the value. ios/bundle-web.sh writes the same tags.
 func appNameTags() string {
 	var tags strings.Builder
-	for _, n := range []struct{ env, meta string }{
-		{"PRIVACY_OPERATOR", "medtracker-operator-name"},
-		{"TRIAL_AI_PROVIDER_NAME", "medtracker-ai-provider-name"},
-		{"TRIAL_AI_PHOTO_PROVIDER_NAME", "medtracker-ai-photo-provider-name"},
+	for _, n := range []struct{ env, value, meta string }{
+		{"PRIVACY_OPERATOR", os.Getenv("PRIVACY_OPERATOR"), "medtracker-operator-name"},
+		{"TRIAL_AI_PROVIDER_NAME", os.Getenv("TRIAL_AI_PROVIDER_NAME"), "medtracker-ai-provider-name"},
+		{"TRIAL_AI_PHOTO_PROVIDER_NAME", os.Getenv("TRIAL_AI_PHOTO_PROVIDER_NAME"), "medtracker-ai-photo-provider-name"},
 	} {
-		v, ok := publicName(n.env)
+		v, ok := publicName(n.value)
 		if !ok {
 			slog.Warn("cloudserver: name is not one line of at most 100 printable characters, the app shows its fallback words", "env", n.env)
 		}
@@ -116,10 +116,10 @@ func appNameTags() string {
 	return tags.String()
 }
 
-// publicName reads a name setting; ok is false, and the name empty, when it is
+// publicName trims a name setting; ok is false, and the name empty, when it is
 // not one line of at most 100 printable characters.
-func publicName(env string) (name string, ok bool) {
-	v := strings.TrimSpace(os.Getenv(env))
+func publicName(value string) (name string, ok bool) {
+	v := strings.TrimSpace(value)
 	if !utf8.ValidString(v) || utf8.RuneCountInString(v) > 100 || strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) {
 		return "", false
 	}
@@ -131,11 +131,11 @@ func publicName(env string) (name string, ok bool) {
 // and words as trialAIProvider in web/cloud/js/operator-name.js, so the policy
 // and the trial consent name the same company.
 func trialAICompany() string {
-	company, _ := publicName("TRIAL_AI_PROVIDER_NAME")
+	company, _ := publicName(os.Getenv("TRIAL_AI_PROVIDER_NAME"))
 	if company == "" {
 		return ""
 	}
-	if photos, _ := publicName("TRIAL_AI_PHOTO_PROVIDER_NAME"); photos != "" && photos != company {
+	if photos, _ := publicName(os.Getenv("TRIAL_AI_PHOTO_PROVIDER_NAME")); photos != "" && photos != company {
 		company += " for text, " + photos + " for photos"
 	}
 	return " (" + company + ")"
