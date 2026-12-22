@@ -148,7 +148,13 @@ export function userContentCount(records) {
 // day batch both sides hold gets the file's samples unioned in, and the general
 // settings record gets the fields it lacks (unionGeneralSettings).
 export function mergeRecords(existing, rawIncoming) {
-  const incoming = renumberCollisions(existing, rawIncoming);
+  // The receiver's register stands, absent included (absent means US), also when
+  // it holds no settings row and takes the file's (bd med-w6gx.37, 3a).
+  const incoming = renumberCollisions(existing, rawIncoming).map((r) => {
+    if (r.recordType !== 'settings' || r.med_register === undefined) return r;
+    const { med_register: _dropped, ...rest } = r;
+    return rest;
+  });
   const taken = new Map();
   for (const r of existing) {
     taken.set(r.recordId, r);
@@ -210,14 +216,14 @@ function unionDayBatches(existing, incoming, taken) {
 // (one held as null counts), the file fills the ones it lacks, and the row keeps
 // the receiver's clientTs, as a day batch union does. Without this a record that
 // holds one field (first run's 'eu') would drop the file's time zone and height.
-// med_register is never filled: absent means US there (bd med-w6gx.37, Archie
+// The caller already dropped the file's med_register (bd med-w6gx.37, Archie
 // 85931). Returns null when nothing is added.
 function unionGeneralSettings(existing, incoming) {
   const live = (r) => r.recordType === 'settings' && r.recordId === 'settings' && !r.deleted;
   const mine = existing.find(live);
   const theirs = incoming.find(live);
   if (!mine || !theirs) return null;
-  const extra = Object.entries(theirs).filter(([k, v]) => k !== 'med_register' && v !== undefined && mine[k] === undefined);
+  const extra = Object.entries(theirs).filter(([k, v]) => v !== undefined && mine[k] === undefined);
   return extra.length ? { ...mine, ...Object.fromEntries(extra) } : null;
 }
 

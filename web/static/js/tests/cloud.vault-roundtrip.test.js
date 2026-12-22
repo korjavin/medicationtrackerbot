@@ -946,6 +946,11 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(merge({ height_cm: null }, { height_cm: 180 }).height_cm).toBeNull();
     expect(merge({ med_register: 'eu' }, { med_register: 'us', height_cm: 180 }).med_register).toBe('eu');
     expect(merge({ timezone: 'UTC' }, { med_register: 'eu', height_cm: 180 })).not.toHaveProperty('med_register');
+    // No settings row on the receiver: it takes the file's, without the register.
+    for (const med_register of ['us', 'eu']) {
+      expect(mergeRecords([row('bp', 'bp-1')], [row('settings', 'settings', { timezone: 'UTC', med_register })]))
+        .toEqual([row('bp', 'bp-1'), row('settings', 'settings', { timezone: 'UTC' })]);
+    }
     // Nothing to add: the receiver's own row, so its queued write stays.
     const mine = row('settings', 'settings', { timezone: 'UTC' });
     expect(mergeRecords([mine], [row('settings', 'settings', { timezone: 'Asia/Tokyo', med_register: 'eu' })])[0]).toBe(mine);
