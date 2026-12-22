@@ -131,7 +131,15 @@ function resolve({
   fromMs = switchAt - LINEAGE_WINDOW_MS, toMs = switchAt + LINEAGE_WINDOW_MS,
 }) {
   const ev = evidenceMap(evidence);
-  const olds = occurrences(oldGen, fromMs, toMs);
+  // The logged dose an open slot id already stands for, or null.
+  const loggedAs = (id) => {
+    const k = ev.has(id) ? null : canonical(lineage, id);
+    return k && ev.has(k) ? k : null;
+  };
+  // Past the window only a logged dose's alias counts (one logged early and
+  // then moved across the date line sits there), so `added` can tell every
+  // slot that stands from one that is still an alias.
+  const olds = occurrences(oldGen, fromMs, toMs + 2 * DAY_MS).filter((o) => o.at <= toMs || loggedAs(o.occId));
   // Two days of slack each side: the same wall time on the same local date can
   // sit up to 26 h away in the other zone (UTC+14 ↔ UTC−12), and a fallback
   // replacement may lie past the window's edge.
@@ -143,11 +151,6 @@ function resolve({
     n.state = 'cancelled';
     n.replacement = keptOld.alias || keptOld.occId;
     keptOld.partnerAt = n.at;
-  };
-  // The logged dose an open slot id already stands for, or null.
-  const loggedAs = (id) => {
-    const k = ev.has(id) ? null : canonical(lineage, id);
-    return k && ev.has(k) ? k : null;
   };
   const oldIds = new Set(olds.map((o) => o.occId));
   for (const o of olds) {
@@ -252,9 +255,8 @@ function resolve({
   for (const o of [...olds, ...news]) if (o.state === 'cancelled' && standing.has(o.occId)) o.state = 'kept';
   for (const n of news) {
     if (n.replaces && !olds.some((o) => o.occId === n.replaces && o.state === 'cancelled')) delete n.replaces;
-    // Stands, but the table still says it is a logged dose. Not past toMs: the
-    // old slot at that instant, maybe still that dose's alias, was not judged.
-    n.added = n.state === 'kept' && !n.replaces && n.at >= switchAt && n.at <= toMs && !!loggedAs(n.occId);
+    // Stands, but the table still says it is a logged dose.
+    n.added = n.state === 'kept' && !n.replaces && n.at >= switchAt && !!loggedAs(n.occId);
   }
   // Worth listing: what stands from the switch on, or what cancels a twin
   // that would have stood from it.

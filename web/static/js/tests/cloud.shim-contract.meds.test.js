@@ -2739,6 +2739,24 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         expect((await reminders(phone, APIA, now))[0]).toBe('12-10T22:00');
     });
 
+    it('the same with that dose taken 16 h early, then a third zone: the day after keeps its dose', async () => {
+        const APIA = 'Pacific/Apia';
+        const phone = store();
+        await phone.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: APIA });
+        await addMed(phone, APIA, '2026-12-09T00:00:00Z', 'Phone', ['11:00']);
+        const early = at('2026-12-09T06:00:00Z');
+        const [next] = await intake(phone, APIA, early).occurrences({ fromMs: early, toMs: early + 17 * H });
+        expect(next.plannedAt.slice(5, 16)).toBe('12-09T22:00');
+        await intake(phone, APIA, early).act({ occIds: [next.occId], action: 'take' });
+        await moveZone(phone, early + H, 'Pacific/Pago_Pago');
+        await moveZone(phone, early + 2 * H, APIA);
+        const now = early + 6 * H;
+        await moveZone(phone, now, TOKYO);
+        expect(await openLines(phone, 'Phone', TOKYO, now, ['2026-12-09T12:00:00Z', '2026-12-12T00:00:00Z']))
+            .toEqual(['Phone 12-11T02:00 upcoming']);
+        expect((await reminders(phone, TOKYO, now))[0]).toBe('12-11T02:00');
+    });
+
     it('the same with the dose untaken: it is still due after the edit', async () => {
         const now = at('2026-12-10T10:00:00Z');
         for (const times of [['09:00', '20:00'], ['10:00', '21:00']]) {
