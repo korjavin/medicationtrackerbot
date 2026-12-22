@@ -814,6 +814,8 @@ Seal-only forces the immediate reply to be generic: the relay cannot confirm wha
 
 A message refused for consent is acked and never replayed, so its text asks to send it again; `/food`, `/activity` and photos use the same text. Under `detailed` only the app's line confirms a save (bd med-w6gx.57): the system prompt tells the model never to claim one, `marker.reply` holds the reply with the line, and the stored conversation holds the model's answer without it. Known limit: a model that still says "logged" without calling a tool has its own answer shown, without the app's line.
 
+Known limits of one message running twice: a second tab of the same device takes over a run that has written nothing for `TG_AGENT_LEASE_MS` (2 min) while the first tab may still be working, and two open devices can both process the same message at once, because the marker leaves the device only after the run. A dose taken by its id is stored once either way; meals, readings and `medications.log_past` doses can double.
+
 **Idempotency.** Writes use a deterministic `recordId` of `tg-<mailboxEventId>`, so a crash between flush and ack re-applies the event onto the same row instead of logging a second reading (drain rule 2). `/food` yields many rows from one message, so each item is keyed `tg-<mailboxEventId>-<index>`; a re-drain overwrites its own rows rather than appending. `/intake` needs no id — the domain's `PENDING` check is its own guard.
 
 **Retention and logging invariants** (test these, don't trust them):

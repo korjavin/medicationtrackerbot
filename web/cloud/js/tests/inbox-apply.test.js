@@ -2910,6 +2910,23 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         expect(await empty.dose(DOSE_A)).toBe('SKIPPED');
     });
 
+    // A scripted model cannot show that the real one follows the prompt; this
+    // pins what it is told and that the call it is told to make stores the dose.
+    it.each(both)('a second dose of an as-needed medicine is a new row, not "already recorded" (%s)', async (verbosity) => {
+        const s = seed();
+        const prn = { recordId: 'med-prn', deleted: false, name: 'Ibuprofen', dosage: '200mg', schedule: '{"type":"as_needed"}', inventory_count: 10 };
+        const first = { recordId: 'intake-manual-1', deleted: false, medication_id: 'med-prn', scheduled_at: SLOT_ISO, taken_at: SLOT_ISO, status: 'TAKEN', snoozed_until: null, source: 'schedule' };
+        const again = write('medications.log_past', { medication_id: 'med-prn', taken_at: new Date(MSG_UNIX * 1000).toISOString() });
+        const t = setup([turn({ operation_id: 'medications.doses.list' }), turn(again), say('Noted')], { verbosity, seedMore: { medication: [...s.medication, prn], intake: [...s.intake, first] } });
+        await t.send();
+        expectReply(t.editReply, verbosity === 'generic' ? DONE_TEXT : `Noted\n\n${SAVED_LINE}`);
+        expect((await t.records.list('intake')).filter((r) => r.medication_id === 'med-prn' && r.status === 'TAKEN')).toHaveLength(2);
+        const chat = fetch.mock.calls.find(([url]) => String(url).startsWith('/api/trial/openai/'));
+        const [{ content }] = JSON.parse(chat[1].body).messages;
+        expect(content).toMatch(/as-needed medicine[^\n]*medications\.log_past/);
+        expect(content).toMatch(/scheduled dose as taken or skipped, call medications\.doses\.act/);
+    });
+
     // The record says the opposite of the message: never "already recorded".
     it.each(both.flatMap((v) => [
         [v, 'took it, recorded as skipped', 'SKIPPED', [turn(take(DOSE_A))]],
