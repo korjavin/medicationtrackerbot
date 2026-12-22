@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -1253,6 +1254,17 @@ func linkedBotTap(t *testing.T, tg *recordingTG) tapFixture {
 	return tapFixture{store: store, db: db, accountID: account.ID, host: host, session: session, top: top, childPath: childPath, secret: bot.WebhookSecret, api: tgAPI}
 }
 
+// seedSent files the sent row a med tap on slot 1767225600 resolves its
+// medication ids from. No message id: the tap falls back to the stem.
+func (f tapFixture) seedSent(t *testing.T, medIDs string) {
+	t.Helper()
+	if _, err := f.db.ExecContext(t.Context(),
+		`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_callback, tg_med_ids, sent_at_unix) VALUES (?, ?, X'', 'telegram', 's:1767225600', ?, ?)`,
+		f.accountID, time.Now().Unix(), medIDs, time.Now().Unix()); err != nil {
+		t.Fatalf("seed sent reminder: %v", err)
+	}
+}
+
 func callbackUpdate(data string, chatID int64) string {
 	return `{"update_id":3,"callback_query":{"id":"cbq-1","data":"` + data +
 		`","from":{"id":6918132008},"message":{"message_id":9,"chat":{"id":` +
@@ -1287,6 +1299,7 @@ func inboxCount(t *testing.T, store *cloudstore.Repo, accountID string) int {
 func TestChildWebhook_CallbackQuerySealsEventToMailbox(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
+	f.seedSent(t, "1")
 	privRaw := publishInboxKey(t, f.store, f.accountID)
 
 	before := time.Now().UTC().Unix()
@@ -1341,6 +1354,7 @@ func TestChildWebhook_CallbackQuerySealsEventToMailbox(t *testing.T) {
 func TestChildWebhook_CallbackQueryWithoutMessage(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
+	f.seedSent(t, "1")
 	privRaw := publishInboxKey(t, f.store, f.accountID)
 
 	// callback_query with NO "message" field (cq.Message == nil). In a private
@@ -1391,6 +1405,7 @@ func TestChildWebhook_CallbackQueryWithoutMessage(t *testing.T) {
 func TestChildWebhook_MedConfirmEditsMessageAndClearsButtons(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
+	f.seedSent(t, "1")
 	publishInboxKey(t, f.store, f.accountID)
 
 	rec := postWebhook(t, f.top, f.childPath, f.secret, callbackUpdate("s:1767225600:confirm", 12345))
@@ -1418,6 +1433,7 @@ func TestChildWebhook_MedConfirmEditsMessageAndClearsButtons(t *testing.T) {
 func TestChildWebhook_MedSnoozeEditsMessageWithSnoozedText(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
+	f.seedSent(t, "1")
 	publishInboxKey(t, f.store, f.accountID)
 
 	rec := postWebhook(t, f.top, f.childPath, f.secret, callbackUpdate("s:1767225600:snooze", 12345))
@@ -1511,6 +1527,7 @@ func TestChildWebhook_MedSnoozeSchedulesRelayRefire(t *testing.T) {
 func TestChildWebhook_MedConfirmCancelsRelayRefire(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
+	f.seedSent(t, "1")
 	publishInboxKey(t, f.store, f.accountID)
 
 	// A prior snooze/primary send left a pending re-fire for this slot.
@@ -1661,6 +1678,7 @@ func TestCancelRefire(t *testing.T) {
 func TestChildWebhook_CallbackQueryWithoutInboxKeyDropsRatherThanStorePlaintext(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg) // no publishInboxKey
+	f.seedSent(t, "1")
 
 	rec := postWebhook(t, f.top, f.childPath, f.secret, callbackUpdate("s:1767225600:confirm", 12345))
 	if rec.Code != http.StatusOK {
@@ -1868,6 +1886,7 @@ func TestChildWebhook_ListensOnlyToLinkedChat(t *testing.T) {
 		t.Run(k.name, func(t *testing.T) {
 			tg := newRecordingTG(t)
 			f := linkedBotTap(t, tg) // linked to chat 12345
+			f.seedSent(t, "1")
 			publishInboxKey(t, f.store, f.accountID)
 			var logs bytes.Buffer
 			captureSlog(t, slog.NewTextHandler(&logs, nil))
@@ -1943,6 +1962,7 @@ func TestChildWebhook_ListensOnlyToLinkedChat(t *testing.T) {
 	t.Run("linked group", func(t *testing.T) {
 		tg := newRecordingTG(t)
 		f := linkedBotTap(t, tg)
+		f.seedSent(t, "1")
 		publishInboxKey(t, f.store, f.accountID)
 		if _, err := f.db.ExecContext(t.Context(), `UPDATE tg_bots SET chat_id = NULL, linked_at_unix = NULL`); err != nil {
 			t.Fatalf("clear link: %v", err)
@@ -2033,6 +2053,7 @@ func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
 func TestChildWebhook_CallbackQueryRedeliveryQueuesAgainAndStays200(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
+	f.seedSent(t, "1")
 	publishInboxKey(t, f.store, f.accountID)
 
 	body := callbackUpdate("s:1767225600:snooze", 12345)
@@ -3454,9 +3475,7 @@ func TestManagerWebhookOversizedBodyRejected(t *testing.T) {
 
 // med-kbpf: the sealed tap event carries the medication identity the reminder
 // row was uploaded with, so the drain confirms exactly the doses the message
-// named — no vault side-table, no time-band guessing. When nothing is on file
-// for the stem (a tap long past the re-fire chain) the event simply has no ids
-// and the drain says so rather than guessing.
+// named — no vault side-table, no time-band guessing.
 func TestChildWebhook_MedTapSealsMedicationIdentity(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
@@ -3487,28 +3506,93 @@ func TestChildWebhook_MedTapSealsMedicationIdentity(t *testing.T) {
 	if len(got.MedicationIDs) != 2 || got.MedicationIDs[0] != 2 || got.MedicationIDs[1] != 9 {
 		t.Fatalf("sealed medication_ids = %v, want [2 9]", got.MedicationIDs)
 	}
+}
 
-	// A slot the relay has no live row for seals no identity.
-	if rec := postWebhook(t, f.top, f.childPath, f.secret, callbackUpdate("s:1767311999:confirm", 12345)); rec.Code != http.StatusOK {
-		t.Fatalf("status (unknown slot) = %d", rec.Code)
+// med-w6gx.61: a med tap the server has no medication ids for saves nothing and
+// says so in an alert: no event, no message edit, and the slot's repeats, if
+// any are pending, stay as they were (none is armed either).
+func TestChildWebhook_MedTapWithoutIdentitySavesNothing(t *testing.T) {
+	const stem = "s:1767225600"
+	swept := func(t *testing.T, f *tapFixture) {
+		f.seedSent(t, "1")
+		if _, err := f.store.ScrubSentPushIdentity(t.Context(), time.Now().Add(time.Minute)); err != nil {
+			t.Fatalf("ScrubSentPushIdentity: %v", err)
+		}
 	}
-	events, err = f.store.ListInboxEvents(t.Context(), f.accountID, 10)
-	if err != nil {
-		t.Fatalf("ListInboxEvents (unknown slot): %v", err)
-	}
-	if len(events) != 2 {
-		t.Fatalf("queued %d events, want 2", len(events))
-	}
-	opened, err = openInbox(privRaw, f.accountID, events[1].CT)
-	if err != nil {
-		t.Fatalf("openInbox (unknown slot): %v", err)
-	}
-	var unknown intakeSlotEvent
-	if err := json.Unmarshal(opened, &unknown); err != nil {
-		t.Fatalf("unmarshal sealed event (unknown slot): %v", err)
-	}
-	if len(unknown.MedicationIDs) != 0 {
-		t.Fatalf("sealed medication_ids = %v, want none for a slot with no live row", unknown.MedicationIDs)
+	for _, state := range []struct {
+		name  string
+		setup func(t *testing.T, f *tapFixture)
+	}{
+		{"swept row, chain finished", swept},
+		{"swept row, repeat pending", func(t *testing.T, f *tapFixture) {
+			swept(t, f)
+			if err := f.store.InsertRelayRefire(t.Context(), f.accountID, time.Now().Add(time.Hour), "Medication reminder", stem); err != nil {
+				t.Fatalf("InsertRelayRefire: %v", err)
+			}
+		}},
+		{"after unlink and relink", func(t *testing.T, f *tapFixture) {
+			f.seedSent(t, "1")
+			if rec := doReq(t, f.top, http.MethodDelete, "http://"+f.host+"/api/telegram", f.host, f.session, nil); rec.Code != http.StatusOK {
+				t.Fatalf("unlink status = %d", rec.Code)
+			}
+			if rec := doReq(t, f.top, http.MethodPost, "http://"+f.host+"/api/telegram/byo", f.host, f.session, []byte(`{"token":"777:GOODTOKEN"}`)); rec.Code != http.StatusOK {
+				t.Fatalf("relink status = %d", rec.Code)
+			}
+			bot, err := f.store.BotByAccount(t.Context(), f.accountID)
+			if err != nil {
+				t.Fatalf("BotByAccount: %v", err)
+			}
+			f.secret, f.childPath = bot.WebhookSecret, "/tg/bot/"+f.accountID+"/"+bot.WebhookSecret
+			if err := f.store.LinkChat(t.Context(), f.accountID, f.secret, 12345, time.Now()); err != nil {
+				t.Fatalf("LinkChat: %v", err)
+			}
+		}},
+	} {
+		for _, action := range []string{tgclient.CallbackActionConfirm, tgclient.CallbackActionSnooze} {
+			t.Run(state.name+" "+action, func(t *testing.T) {
+				tg := newRecordingTG(t)
+				f := linkedBotTap(t, tg)
+				publishInboxKey(t, f.store, f.accountID)
+				state.setup(t, &f)
+				pending := func() []cloudstore.ScheduledPush {
+					due, err := f.store.DueScheduledPushes(t.Context(), time.Now().Add(3*time.Hour))
+					if err != nil {
+						t.Fatalf("DueScheduledPushes: %v", err)
+					}
+					return due
+				}
+				before := pending()
+
+				if rec := postWebhook(t, f.top, f.childPath, f.secret, callbackUpdate(stem+":"+action, 12345)); rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
+				}
+
+				if n := inboxCount(t, f.store, f.accountID); n != 0 {
+					t.Errorf("queued %d events, want 0", n)
+				}
+				if after := pending(); !reflect.DeepEqual(after, before) {
+					t.Errorf("pending repeats = %+v, want them unchanged: %+v", after, before)
+				}
+				tg.mu.Lock()
+				defer tg.mu.Unlock()
+				if len(tg.mu.edits) != 0 || len(tg.mu.deletes) != 0 {
+					t.Errorf("edits = %v, deletes = %v; want the message left alone", tg.mu.edits, tg.mu.deletes)
+				}
+				if len(tg.mu.answered) != 1 {
+					t.Fatalf("answered = %v, want one answer", tg.mu.answered)
+				}
+				var got struct {
+					Text  string `json:"text"`
+					Alert bool   `json:"show_alert"`
+				}
+				if err := json.Unmarshal([]byte(tg.mu.answered[0]), &got); err != nil {
+					t.Fatalf("decode answer: %v", err)
+				}
+				if got.Text != "This reminder is out of date, so nothing was saved. Open the app to check this dose." || !got.Alert {
+					t.Errorf("answer = %+v, want the out-of-date text as an alert", got)
+				}
+			})
+		}
 	}
 }
 
@@ -3673,7 +3757,7 @@ func TestChildWebhook_MedTapRefusedWhenIdentityLookupFails(t *testing.T) {
 	}
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
-	if len(tg.mu.answered) != 1 || !strings.Contains(tg.mu.answered[0], "please tap again") {
+	if len(tg.mu.answered) != 1 || !strings.Contains(tg.mu.answered[0], "please tap again") || strings.Contains(tg.mu.answered[0], "show_alert") {
 		t.Fatalf("answered = %v, want one retry ack", tg.mu.answered)
 	}
 	if len(tg.mu.edits) != 0 {
@@ -3724,6 +3808,7 @@ func TestTelegramDisabledStatus(t *testing.T) {
 func TestChildWebhook_MedConfirmForgetsSentMessage(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
+	f.seedSent(t, "1")
 	publishInboxKey(t, f.store, f.accountID)
 	ctx := t.Context()
 	now := time.Now().UTC()

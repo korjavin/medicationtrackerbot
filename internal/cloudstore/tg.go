@@ -305,7 +305,7 @@ func (r *Repo) LinkChat(ctx context.Context, accountID, webhookSecret string, ch
 // its delivery, ct, fire time and stem (a "both" row still sends its web push)
 // but loses tg_text and tg_med_ids. Sent rows too: if the same bot is linked
 // again, a tap on a message from before the unlink names no dose and records
-// none (inbox-apply.js "No identity"). tgPlaintext keeps later writes from
+// none (cloudserver callbackAckOutOfDate). tgPlaintext keeps later writes from
 // putting them back.
 func (r *Repo) DeleteBot(ctx context.Context, accountID string) error {
 	return r.db.WithTx(ctx, func(tx storedb.TX) error {

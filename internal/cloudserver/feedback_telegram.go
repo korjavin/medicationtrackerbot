@@ -95,7 +95,7 @@ func (t *TelegramAPI) handleManagerCallback(ctx context.Context, cq *tgclient.Ca
 		return
 	}
 	if cq.ID != "" {
-		if err := t.managerClient().AnswerCallbackQuery(ctx, cq.ID, ""); err != nil {
+		if err := t.managerClient().AnswerCallbackQuery(ctx, cq.ID, "", false); err != nil {
 			slog.Warn("telegram manager callback: answer failed", "error", err)
 		}
 	}

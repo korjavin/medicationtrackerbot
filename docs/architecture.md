@@ -279,8 +279,11 @@ scrubbed on send), so a tap resolves for 48h after the last send —
 same window the retired `slotmeds` records used. An unlink of the bot clears
 the ids at once, on sent rows too (med-w6gx.58). A tap with no ids (a reminder
 pushed before this shipped, one older than that window, or one from before an
-unlink of the same bot) applies nothing and says so, rather than guessing from
-a time band.
+unlink of the same bot) saves nothing, rather than guessing from a time band:
+the relay answers it with an alert ("This reminder is out of date, so nothing
+was saved. Open the app to check this dose."), seals no event, and leaves the
+message and the slot's repeats as they are (med-w6gx.61). A failed lookup is
+not "no ids": it asks for another tap.
 
 **Subscription eviction** is reconciled on every boot: `ensurePushSubscription()`
 demands a live `pushManager.getSubscription()` and re-subscribes if it is gone,
