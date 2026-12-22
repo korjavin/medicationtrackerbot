@@ -291,8 +291,8 @@ export function notLoggedCopy(items, nowMs) {
     const title = `Take not logged for ${dose(items[0])}`;
     return {
       title,
-      body: `${pressed} ${why}. Look in Meds first: if you took it and it is not there, log it.`,
-      note: { lead: `${title}.`, text: 'If the dose is not below, log it.' },
+      body: `${pressed} ${why}. Look in Meds first: if you took it and it is not marked taken, log it.`,
+      note: { lead: `${title}.`, text: 'If the dose is not marked taken below, log it.' },
     };
   }
   const why = {
@@ -304,8 +304,8 @@ export function notLoggedCopy(items, nowMs) {
   const title = `Take not logged for ${items.length} doses`;
   return {
     title,
-    body: `${pressed} ${why}: ${list}. Look in Meds first: if you took any that are not there, log them.`,
-    note: { lead: `${title}:`, text: `${list}. Log any that are not below.` },
+    body: `${pressed} ${why}: ${list}. Look in Meds first: if you took any that are not marked taken, log them.`,
+    note: { lead: `${title}:`, text: `${list}. Log any you took that are not marked taken below.` },
   };
 }
 
