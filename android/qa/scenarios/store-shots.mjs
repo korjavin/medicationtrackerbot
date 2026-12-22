@@ -87,6 +87,7 @@ export default async function storeShots(ctx) {
     },
     async launch(scene) {
       await shell('cmd statusbar collapse');
+      await shell('svc wifi disable'); // else the real icon can show beside the demo one; the app needs no network
       await morning();
       // Not launchLocal(scene): its page pins 23:00; clock=real reads the device's morning.
       const page = await ctx.launchLocal();
@@ -126,6 +127,12 @@ export default async function storeShots(ctx) {
       for (const key of (await keys()).filter((k) => k.split('|')[1] !== pkg)) {
         await shell(`cmd notification snooze --for 3600000 '${key}'`);
       }
+      // The shade's Internet tile shows the real network: without Wi-Fi it can carry a "!".
+      await shell('svc wifi enable');
+      for (const end = Date.now() + 60_000; !(await shell('cmd wifi status')).includes('Wifi is connected'); await sleep(2000)) {
+        if (Date.now() > end) throw new Error('Wi-Fi did not reconnect');
+      }
+      await sleep(5000); // and be checked for internet
       await shell('cmd statusbar expand-notifications');
       if (!(await device.wait({ text: step.expand }, { timeout: 5000 }).then(() => true, () => false))) {
         await device.tap({ desc: /^Expand/ });
@@ -138,7 +145,6 @@ export default async function storeShots(ctx) {
   try {
     await shell(`wm size ${SIZE}`);
     await shell('cmd uimode night yes'); // a dark shade behind the reminder, like the app
-    await shell('svc wifi disable'); // the real icon can show beside the demo one; the app needs no network
     await shell('settings put global sysui_demo_allowed 1');
     await shell(`${DEMO} enter`);
     await shell(`${DEMO} clock -e hhmm 0941`);
