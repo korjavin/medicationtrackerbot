@@ -550,7 +550,7 @@ export const PRIVACY_MANIFEST = [
       'internal/cloudserver/push.go:215',
       'internal/cloudserver/push.go:229',
       'internal/cloudserver/telegram.go:1',
-      'internal/cloudserver/inbox.go:207',
+      'internal/cloudserver/inbox.go:287',
     ],
     code: {
       go: [
@@ -574,11 +574,11 @@ export const PRIVACY_MANIFEST = [
     data: 'The text (or file reference) of a message you send the bot, in server memory for the instant it takes to seal it',
     destination: 'The operator\'s relay process',
     operatorVisibility: 'transient',
-    retention: 'Never stored unsealed; the sealed copy sits in your inbox until an unlocked device drains it',
+    retention: 'Never stored unsealed; the sealed copy sits in your inbox until an unlocked device drains it. While the assistant works on a free-text message, that row also holds a random number of the open page working on it, until when it may, and whether it began to save something (`claim_holder`, `claim_until_unix`, `claim_wrote`): no content, no device or account name, never logged, deleted with the row',
     activation: 'opt-in',
     activationNote: 'only if you linked Telegram',
     byo: 'n/a — Telegram delivers bot updates in the clear',
-    evidence: ['internal/cloudserver/inbox.go:207'],
+    evidence: ['internal/cloudserver/inbox.go:287', 'internal/cloudserver/inbox.go:216'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {

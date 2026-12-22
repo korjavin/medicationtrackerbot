@@ -15,6 +15,7 @@ steps:
   - "Send \"by my usual I mean 2 eggs and toast\""
   - Switch Telegram messages to detailed and send "took my pill" for a due dose, then a question
   - Close the app while it is working on a message, and open it again a few minutes later
+  - Open the app on two devices (or in two tabs), then send "took another ibuprofen" for an as-needed medicine and right after it "make that two"
 invariants:
   - "The answer is \"✅ Done.\" only if every dose, meal or reading in the message is in the app"
   - A dose the assistant could not log is answered with "Not saved" or "may not have been saved", never "Done"
@@ -29,9 +30,10 @@ invariants:
   - "With detailed messages the app's own line \"✅ Updated in the app.\" confirms a save: it ends the answer when everything was saved, and is missing for a question, a failure or an answer that only claims a save"
   - With private messages, a message that only teaches the assistant a preference is answered with "Noted. No health record was changed."
   - An interrupted message is never logged twice
+  - With the app open twice, each message is logged once and answered once, and the second message is handled after the first
   - Reminders and their Take, Skip and Snooze buttons work as before
 covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js
   android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
   ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
-source: [med-w6gx.55, med-w6gx.57, med-w6gx.60]
+source: [med-w6gx.55, med-w6gx.57, med-w6gx.60, med-w6gx.62]

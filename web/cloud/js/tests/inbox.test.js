@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ackInboxEvent, clearInbox, drainInbox, ensureInboxKey, getUnopenableCount, listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
+import { ackInboxEvent, claimInboxEvent, clearInbox, drainInbox, ensureInboxKey, getUnopenableCount, inboxHeldError, INBOX_CLAIM_TTL_MS,listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
 import { inboxPublicFromPrivate, fromBase64, toBase64 } from '../crypto.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -155,6 +155,35 @@ describe('inbox.js — mailbox transport', () => {
         const failing = vi.fn(async () => ({ ok: false, status: 500 }));
         await expect(ackInboxEvent(7, { fetchImpl: failing })).rejects.toThrow(/could not ack/);
     });
+
+    // bd med-w6gx.62. The bodies are what internal/cloudserver TestInbox_Claim pins.
+    it('claim POSTs one holder per page load and returns the state the server names', async () => {
+        const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ state: 'mine' }) }));
+        expect(await claimInboxEvent(7, { fetchImpl })).toBe('mine');
+        expect(await claimInboxEvent(7, { fetchImpl, wrote: true })).toBe('mine');
+        const [[url, opts], [, second]] = fetchImpl.mock.calls;
+        expect([url, opts.method]).toEqual(['/api/inbox/7/claim', 'POST']);
+        expect(opts.signal).toBeInstanceOf(AbortSignal);
+        const { holder, ...rest } = JSON.parse(opts.body);
+        expect(holder).toMatch(/^[\w-]{20,64}$/);
+        expect(rest).toEqual({});
+        expect(JSON.parse(second.body)).toEqual({ holder, wrote: true });
+
+        const answer = (status, json) => claimInboxEvent(7, { fetchImpl: async () => ({ ok: status < 300, status, json }) });
+        const notJSON = async () => { throw new SyntaxError('not json'); };
+        expect(await answer(409, async () => ({ state: 'held' }))).toBe('held');
+        expect(await answer(410, async () => ({ state: 'abandoned' }))).toBe('abandoned');
+        expect(await answer(404, async () => ({ state: 'gone' }))).toBe('gone');
+        expect(await answer(404, notJSON)).toBe('unsupported'); // a server without the route
+        expect(await answer(405, notJSON)).toBe('unsupported');
+        await expect(answer(502, notJSON)).rejects.toThrow(/could not claim/);
+        await expect(answer(200, notJSON)).rejects.toThrow(/could not claim/);
+    });
+
+    it('trusts a claim for as long as the server keeps it', () => {
+        const go = fs.readFileSync(path.resolve(REPO_ROOT, 'internal/cloudserver/inbox.go'), 'utf-8');
+        expect(Number(go.match(/inboxClaimTTL = (\d+) \* time\.Second/)[1]) * 1000).toBe(INBOX_CLAIM_TTL_MS);
+    });
 });
 
 // bd med-76c.2 part 2 — the drain. These pin the four binding rules from
@@ -236,6 +265,22 @@ describe('inbox.js — drainInbox', () => {
         expect(deleted).toEqual([8]); // 7 stays queued; one bad event strands nothing else
         expect(err).toHaveBeenCalled();
         err.mockRestore();
+    });
+
+    // bd med-w6gx.62: what waits behind a message another page works on may refer
+    // to it, so the pass ends there, under its own flag and without an error.
+    it('ends the pass at a message another page is working on', async () => {
+        const records = await seededRecords();
+        const { fetchImpl, deleted } = mailbox([
+            { id: 7, created_at_unix: 1, ct: VECTOR.sealed_b64 },
+            { id: 8, created_at_unix: 1, ct: VECTOR.sealed_b64 },
+            { id: 9, created_at_unix: 1, ct: VECTOR.sealed_b64 },
+        ]);
+        const apply = vi.fn(async (_event, id) => { if (id === 8) throw inboxHeldError(); });
+
+        expect(await drainInbox(ctx, { apply, records, fetchImpl, flush: async () => true })).toEqual({ applied: 1, failed: 0, held: true });
+        expect(apply.mock.calls.map(([, id]) => id)).toEqual([7, 8]);
+        expect(deleted).toEqual([7]);
     });
 
     // Rule 4: apply in SERVER-timestamp order, not mailbox arrival order. Event
@@ -525,6 +570,20 @@ describe('startInboxPolling', () => {
         expect(onApplied).toHaveBeenCalledTimes(1);
 
         stop();
+        vi.useRealTimers();
+    });
+
+    // bd med-w6gx.62: another page is working on the first message. It is free
+    // again within minutes, so the poll keeps its pace, also next to a failure.
+    it('keeps full cadence while another page holds a message', async () => {
+        vi.useFakeTimers();
+        for (const report of [{ applied: 0, failed: 0, held: true }, { applied: 0, failed: 1, held: true }]) {
+            const drain = vi.fn(async () => report);
+            const stop = startInboxPolling(ctx, { apply: () => {}, intervalMs: 1000, doc: fakeDoc('visible'), drain });
+            await vi.advanceTimersByTimeAsync(4000);
+            expect(drain).toHaveBeenCalledTimes(4);
+            stop();
+        }
         vi.useRealTimers();
     });
 
