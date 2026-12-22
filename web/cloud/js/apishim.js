@@ -138,8 +138,9 @@ function apiError(status, message) {
 }
 
 // The refusal of a meal dry run; inbox-apply.js tells it from a failed save by
-// this text, the only part of a 4xx that survives the MCP responder.
-export const DRY_RUN_REFUSED = 'dry_run is not supported';
+// this text, the only part of a 4xx that survives the MCP responder. It tells
+// the assistant not to retry without the flag: that would save the meal.
+export const DRY_RUN_REFUSED = 'dry_run is not supported: this operation always saves the meal. Nothing was saved. If the user only asked for an estimate, answer it yourself and do not call this again.';
 
 // workoutReminderStem rebuilds the Telegram callback stem the reminder horizon
 // put on this session's recurring reminder, so an in-app transition can end that

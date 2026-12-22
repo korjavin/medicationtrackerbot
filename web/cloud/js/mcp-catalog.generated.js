@@ -105,7 +105,7 @@ export const CATALOG = [
         },
         "name": {
           "type": "string",
-          "description": "REQUIRED unless you pass a product_id: the food's identity. Canonical English food name in generic form, intended to be reused across many log entries. Prefer a name already present in the user's catalog (food.products.search / food.products.frequent) or the food database. Use the singular, lowercase, ingredient-style form with no situational notes — good: \"boiled egg\", \"oatmeal\", \"chicken breast\". Bad: \"вареное яйцо\" (not English), \"boiled eggs breakfast\" (meal-time note), \"boiled eggs airline\" (context note), \"2 boiled eggs\" (quantity belongs in weight)."
+          "description": "REQUIRED unless you pass a product_id: the food's identity. Canonical English food name in generic form, intended to be reused across many log entries. Prefer a name already present in the user's catalog (food.products.search / food.products.frequent). Use the singular, lowercase, ingredient-style form with no situational notes — good: \"boiled egg\", \"oatmeal\", \"chicken breast\". Bad: \"вареное яйцо\" (not English), \"boiled eggs breakfast\" (meal-time note), \"boiled eggs airline\" (context note), \"2 boiled eggs\" (quantity belongs in weight)."
         },
         "product_id": {
           "type": [

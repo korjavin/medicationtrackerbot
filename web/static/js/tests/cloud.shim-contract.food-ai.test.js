@@ -852,15 +852,16 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
             const fetchSpy = vi.fn().mockResolvedValue(chatCompletionResponse(UNSURE));
             vi.stubGlobal('fetch', fetchSpy);
 
+            const message = 'dry_run is not supported: this operation always saves the meal. Nothing was saved. If the user only asked for an estimate, answer it yourself and do not call this again.';
             // 'true' as a string too: an assistant's guess must not become a saved meal.
             for (const dry_run of [true, 'true']) {
                 const body = { description: 'curry with naan', dry_run };
                 // apiCall logs a refusal and answers null.
                 expect(await window.apiCall('/api/food/log/from-description', 'POST', body)).toBeNull();
-                expect(console.error).toHaveBeenLastCalledWith(expect.objectContaining({ status: 400, message: 'dry_run is not supported' }));
+                expect(console.error).toHaveBeenLastCalledWith(expect.objectContaining({ status: 400, message }));
                 for (const input of [{ body }, { params: body }]) {
                     await expect(window.CloudMCPDispatcher.handle('mcp_call', { op: 'food.log.from_description', mode: 'write', intent: 'estimate a meal', ...input }))
-                        .rejects.toMatchObject({ code: -32602, message: 'dry_run is not supported' });
+                        .rejects.toMatchObject({ code: -32602, message });
                 }
             }
             expect(fetchSpy).not.toHaveBeenCalled();
