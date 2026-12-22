@@ -154,16 +154,20 @@ there. Medicine names are checked in the register set in **Settings → Features
 - **EU register:** the name is checked on your phone, against a list from the
   European Medicines Agency, when you press "Check name". The name is not sent
   to us or to anyone else. With an account, the list itself is downloaded from
-  our server the first time.
+  our server, and kept on the phone when the browser allows it; this shows us
+  that you use the EU list, not which medicine you checked.
 
 An account uses the US register unless one of these is true: EU register was
-picked; the account finished the first-run screen with no medications in it;
-or its records were moved in from the app used without an account, either into
-an empty account or replacing the records the account had. In the last two
-cases it starts on the EU register, and no name goes to RxNav until you pick US
-register. A register you picked on the phone before the move comes along, US
-register included. Replacing an account's records replaces its register too,
-even if US register was picked there. You can switch at any time. Without an
+picked; the account finished the first-run screen having never held a
+medication, with no register stored yet; or its records were moved in from the
+app used without an account, either into an empty account or replacing the
+records the account had. In the last two cases it starts on the EU register,
+and no name goes to RxNav unless you pick US register or restore a backup that
+means US register. A US register you had already picked stays: in the account
+through first run, and on the phone through the move. Moving records in over an
+account's own replaces its register too, even if US register was picked there.
+Restoring a backup over your records takes the register stored in that backup;
+a backup with none means US register. You can switch at any time. Without an
 account no name is sent, whichever register is picked. We do not store or log
 either kind of lookup.
 
@@ -347,11 +351,12 @@ create accounts for them.
 - 2026-12-03: section 5 names a workout's calories and distance and the Android read of entries older than 30 days; the Android push installation id (sections 2 and 7) and WebView crash reports (section 7) added.
 - 2026-12-04: section 2 states when a phone's push token is deleted.
 - 2026-12-21: section 3e: a drug name sent to RxNav is now used only to normalise the name.
-- 2026-12-22: section 3e: accounts that finish first run with no medications, or take their records from the app used without an account, now check medicine names on the phone (EU register) and send none to RxNav unless US register is picked; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
+- 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
 creates a new category of data leaving your device asks for your consent in
 the app before it runs, as the optional features in section 3 do today (the
 drug lookup in 3e predates this rule: accounts that had it keep it until they
-pick EU register).
+pick EU register, and restoring a backup with no register stored brings it
+back).

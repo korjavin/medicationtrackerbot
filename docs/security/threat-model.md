@@ -203,8 +203,9 @@ disclosure defect:
    (**always** proxied; there is no bring-your-own alternative at all). On
    while "Check names in" is US register, which is what nothing stored means;
    off on the EU register, where an account starts that finished first run
-   with no medications or took its records from the app used without an
-   account (bd med-w6gx.37).
+   having never held a medication, with no register stored, or took its records
+   from the app used without an account (bd med-w6gx.37). Restoring a backup
+   takes the backup's register; none means US.
 4. **Always on, inherent to running the service** — the operational metadata
    in §6.1–§6.3.
 

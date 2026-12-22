@@ -1659,7 +1659,9 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     const settingsHere = { recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, timezone: 'UTC' };
     expect(await register({}, { ...move, mode: 'merge' }, [settingsHere])).toBeUndefined();
     expect(await register({}, { ...move, mode: 'merge' })).toBeUndefined();
-    // Settings → Restore.
+    // Settings → Restore: a backup without the field means US, also over an
+    // account that was on EU (privacy policy 3e says so).
+    expect(await register({}, undefined, [{ ...settingsHere, med_register: 'eu' }])).toBeUndefined();
     expect(await register({})).toBeUndefined();
     expect(await register({}, {})).toBeUndefined();
   });
