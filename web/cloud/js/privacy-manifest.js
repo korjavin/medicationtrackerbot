@@ -765,7 +765,7 @@ export const PRIVACY_MANIFEST = [
     id: 'feedback',
     feature: 'In-app feedback',
     boundary: 'not-a-carve-out',
-    data: 'What you type, plus any screenshot or voice note you attach and, only if you turn it on, the app\'s diagnostic log (app events, timings, error codes, Health import record counts, device header: app version and build, maker and model, OS and WebView version, autofill/credential provider package names; no health values, no account name) — age-encrypted in your browser to the developer\'s public key',
+    data: 'The text in the message box as you see it when you tap Send (what you type and, from "Report this answer" on an AI meal review or workout sheet scan, a first line saying what it is about and, only if you tap "Add the answer", the AI\'s answer: food names, grams and kcal, or exercise names, sets, reps and weights), plus any screenshot or voice note you attach and, only if you turn it on, the app\'s diagnostic log (app events, timings, error codes, Health import record counts, device header: app version and build, maker and model, OS and WebView version, autofill/credential provider package names; no health values, no account name) — age-encrypted in your browser to the developer\'s public key',
     destination: 'The operator stores the ciphertext blindly; the developer decrypts it offline',
     operatorVisibility: 'ciphertext',
     retention: 'Queued until the developer drains it; the app version and feedback kind travel as plaintext metadata',
@@ -781,7 +781,7 @@ export const PRIVACY_MANIFEST = [
       // third-party calls that section promises. Caught by codex review.
       category: 'visible',
       title: 'Feedback you send from inside the app',
-      detail: 'Feedback sent from the app is encrypted in your browser to the developer\'s key before it is uploaded, so the operator stores it without being able to read it — but the developer can, including any screenshot or voice note you attach. It carries no account id. Only what you type and attach is sent; the app version and the kind of feedback travel unencrypted so the operator knows something arrived. If you turn on \'Attach the app log\', the last 200 lines of the app\'s diagnostic log go with it, encrypted to the developer like the rest of your feedback. Feedback sent to the Telegram bot instead is a different path — see below.',
+      detail: 'Feedback sent from the app is encrypted in your browser to the developer\'s key before it is uploaded, so the operator stores it without being able to read it — but the developer can, including any screenshot or voice note you attach. It carries no account id. Only the text in the message box and what you attach is sent; the app version and the kind of feedback travel unencrypted so the operator knows something arrived. \'Report this answer\' on an AI meal review or workout sheet scan opens the same sheet with one line already in the box; the AI\'s answer (the foods with grams and kcal, or the exercises with sets, reps and weights) goes in only if you tap \'Add the answer\', and you can edit or delete it before you send. If you turn on \'Attach the app log\', the last 200 lines of the app\'s diagnostic log go with it, encrypted to the developer like the rest of your feedback. Feedback sent to the Telegram bot instead is a different path — see below.',
     },
   },
   {
@@ -1041,12 +1041,12 @@ export const PRIVACY_MANIFEST = [
     mode: 'local',
     feature: 'On-device mode (iPhone and Android apps) — feedback you send',
     boundary: 'carve-out',
-    data: 'What you type plus any screenshot or voice note, age-encrypted on the phone to the developer\'s key; the app version; your install\'s attestation key id',
+    data: 'The text in the message box as you see it when you tap Send (what you type and, from "Report this answer" on an AI meal review or workout sheet scan, a first line saying what it is about and, only if you tap "Add the answer", the AI\'s answer: food names, grams and kcal, or exercise names, sets, reps and weights) plus any screenshot or voice note, age-encrypted on the phone to the developer\'s key; the app version; your install\'s attestation key id',
     destination: 'The operator\'s server (stores the ciphertext blindly), then the developer offline',
     operatorVisibility: 'ciphertext',
     retention: 'Until the developer drains the queue',
     activation: 'user-initiated',
-    activationNote: 'when you tap Send in Settings → Send feedback; the first send on an install without a key enrolls one — the app check only; it does not use or spend the free trial',
+    activationNote: 'when you tap Send in the feedback sheet (Settings → Send feedback, or "Report this answer" on an AI meal review or workout sheet scan); the first send on an install without a key enrolls one — the app check only; it does not use or spend the free trial',
     byo: 'n/a',
     evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:486', 'web/cloud/js/local-policy.js:516', 'web/cloud/js/local-boot.js:85', 'internal/cloudserver/attest.go:331'],
     code: { go: ['internal/cloudserver/attest.go'], hosts: [] },
@@ -1054,7 +1054,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'On-device mode: feedback you send',
-      detail: 'Feedback you send from the on-device app is encrypted on this phone to the developer\'s key and goes through our server, which stores it without being able to read it; the developer can, including any screenshot or voice note you attach. It carries no account, but it is signed with this app install\'s anonymous key (the same app check as the free trial), so the operator can tell two messages came from the same install. The app version travels unencrypted. Nothing else from your log leaves the phone.',
+      detail: 'Feedback you send from the on-device app is encrypted on this phone to the developer\'s key and goes through our server, which stores it without being able to read it; the developer can, including any screenshot or voice note you attach. It carries no account, but it is signed with this app install\'s anonymous key (the same app check as the free trial), so the operator can tell two messages came from the same install. The app version travels unencrypted. \'Report this answer\' on an AI meal review or workout sheet scan opens the same sheet with one line already in the box; the AI\'s answer (the foods with grams and kcal, or the exercises with sets, reps and weights) goes in only if you tap \'Add the answer\', and you can edit or delete it before you send. Nothing else from your log leaves the phone.',
     },
   },
   {

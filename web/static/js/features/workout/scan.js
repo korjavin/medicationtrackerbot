@@ -22,7 +22,30 @@
     // tests can seed and read it without opening a picker or a modal.
     window.WorkoutScan = window.WorkoutScan || {};
     window.WorkoutScan._pending = null;
+    document.addEventListener('feedback:mounted', () => paintScanReport());
 })();
+
+// "Report this answer" (bd med-w6gx.44, core/utils.js reportAnswer): the sets
+// as the AI read them. Edits live only in the inputs, so pending.sets stays
+// the original answer and the sheet keeps the edits under the report.
+function paintScanReport() {
+    paintReportAnswer(document.getElementById('workout-scan-report-btn'), !!window.WorkoutScan._pending);
+}
+
+function reportWorkoutScan() {
+    const pending = window.WorkoutScan._pending;
+    if (!pending) return;
+    reportAnswer('workout scan', pending.sets.map((s) => {
+        const weight = scanWeightText(s.weightKg, pending.unit);
+        return `${s.exerciseName}, set ${s.setIndex}, ${s.reps} reps${weight ? `, ${weight} ${pending.unit}` : ''}`;
+    }));
+}
+
+// The weight as the review shows it, '' when the AI read none.
+function scanWeightText(weightKg, unit) {
+    if (weightKg === null || weightKg === undefined) return '';
+    return String(unit === 'lb' ? Math.round((weightKg / 0.45359237) * 10) / 10 : weightKg);
+}
 
 // buildScanPlanContext(group, days, unit) → the planContext the sheet domain
 // validates against. Pure over its inputs (no fetch, no DOM) so the mapping
@@ -146,11 +169,7 @@ function renderScanReview() {
                 weight.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} weight (${pending.unit})`);
                 weight.className = 'wg-scan-row__input';
                 weight.placeholder = pending.unit;
-                if (s.weightKg !== null && s.weightKg !== undefined) {
-                    weight.value = String(pending.unit === 'lb'
-                        ? Math.round((s.weightKg / 0.45359237) * 10) / 10
-                        : s.weightKg);
-                }
+                weight.value = scanWeightText(s.weightKg, pending.unit);
                 row.appendChild(weight);
 
                 block.appendChild(row);
@@ -169,6 +188,7 @@ function renderScanReview() {
             skipped.classList.add('hidden');
         }
     }
+    paintScanReport();
 }
 
 async function readScanPlanDays(groupId) {
@@ -282,6 +302,7 @@ async function confirmWorkoutScan() {
 window.WorkoutScan.scan = scanWorkoutSheet;
 window.WorkoutScan.close = closeWorkoutScanModal;
 window.WorkoutScan.confirm = confirmWorkoutScan;
+window.WorkoutScan.report = reportWorkoutScan;
 window.WorkoutScan.buildContext = buildScanPlanContext;
 window.WorkoutScan.readList = readScanReviewList;
 window.WorkoutScan.renderReview = renderScanReview;
