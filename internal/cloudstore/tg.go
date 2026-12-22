@@ -301,17 +301,19 @@ func (r *Repo) LinkChat(ctx context.Context, accountID, webhookSecret string, ch
 
 // DeleteBot removes an account's linked bot row (the DELETE /api/telegram
 // unlink path) and, in the same transaction, the readable reminder text that
-// waited for it (med-w6gx.58): pending relay re-fires go, every other unsent
-// row keeps its delivery, ct, fire time and stem (a "both" row still sends its
-// web push) but loses tg_text and tg_med_ids. tgPlaintext keeps later writes
-// from putting them back.
+// waited for it (med-w6gx.58): pending relay re-fires go, every other row keeps
+// its delivery, ct, fire time and stem (a "both" row still sends its web push)
+// but loses tg_text and tg_med_ids. Sent rows too: if the same bot is linked
+// again, a tap on a message from before the unlink names no dose and records
+// none (inbox-apply.js "No identity"). tgPlaintext keeps later writes from
+// putting them back.
 func (r *Repo) DeleteBot(ctx context.Context, accountID string) error {
 	return r.db.WithTx(ctx, func(tx storedb.TX) error {
 		if err := clearRelayRefires(ctx, tx, accountID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE scheduled_pushes SET tg_text = '', tg_med_ids = '' WHERE account_id = ? AND sent_at_unix IS NULL`,
+			`UPDATE scheduled_pushes SET tg_text = '', tg_med_ids = '' WHERE account_id = ?`,
 			accountID); err != nil {
 			return err
 		}

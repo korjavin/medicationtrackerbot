@@ -15,13 +15,13 @@ import (
 // med-w6gx.58: unlinking the bot erases the readable reminder text waiting on
 // the server, and nothing that has not learned of the unlink puts it back.
 
-// readable counts the account's rows that still hold text, sent or not, and
-// the unsent ones that hold medication ids.
+// readable counts the account's rows, sent or not, that hold text or
+// medication ids.
 func (c chainFixture) readable(t *testing.T) int {
 	t.Helper()
 	var n int
 	if err := c.db.QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM scheduled_pushes WHERE account_id = ? AND (tg_text <> '' OR (tg_med_ids <> '' AND sent_at_unix IS NULL))`, c.accountID).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM scheduled_pushes WHERE account_id = ? AND (tg_text <> '' OR tg_med_ids <> '')`, c.accountID).Scan(&n); err != nil {
 		t.Fatalf("count readable rows: %v", err)
 	}
 	return n
@@ -61,7 +61,7 @@ func (c chainFixture) threeDeliveries(fireAt time.Time) string {
 func TestTelegramUnlink_ErasesReadableTextOnly(t *testing.T) {
 	c := newChainFixture(t)
 	// A reminder already sent: its text went at the send, its medication ids
-	// stay for the 48 h tap window (ScrubSentPushIdentity), unlink or not.
+	// wait out the 48 h tap window (ScrubSentPushIdentity).
 	c.put204(t, putBody(0, fmt.Sprintf(`{"fire_at_unix":%d,"delivery":"telegram","tg_text":"Weekly","tg_callback":"s:1767225600","tg_med_ids":"5"}`, time.Now().Add(-time.Minute).Unix()), ""))
 	c.relay.Tick(t.Context())
 	if _, err := c.store.CancelRelayRefire(t.Context(), c.accountID, "s:1767225600"); err != nil {
@@ -71,8 +71,8 @@ func TestTelegramUnlink_ErasesReadableTextOnly(t *testing.T) {
 	c.arm(t, c.stem, time.Now().Add(30*time.Minute), 7)         // the relay's hourly repeat
 	c.arm(t, "w:6:20260720", time.Now().Add(30*time.Minute), 8) // a Telegram snooze
 	before := c.clientRows(t)
-	if n := c.readable(t); n != 4 {
-		t.Fatalf("readable rows before the unlink = %d, want 4", n)
+	if n := c.readable(t); n != 5 {
+		t.Fatalf("readable rows before the unlink = %d, want 5", n)
 	}
 
 	c.tg.srv.Close() // Telegram unreachable: the webhook delete is best effort
@@ -83,10 +83,6 @@ func TestTelegramUnlink_ErasesReadableTextOnly(t *testing.T) {
 	}
 	if n := c.readable(t); n != 0 {
 		t.Fatalf("%d rows still readable after the unlink", n)
-	}
-	// Linked again, a tap on that old message can still name its dose.
-	if ids, err := c.store.MedIDsForCallback(t.Context(), c.accountID, "s:1767225600"); err != nil || ids != "5" {
-		t.Fatalf("sent row's medication ids = %q, %v; want 5", ids, err)
 	}
 	if after := c.clientRows(t); after != before {
 		t.Fatalf("client rows changed:\n%s\nwant\n%s", after, before)

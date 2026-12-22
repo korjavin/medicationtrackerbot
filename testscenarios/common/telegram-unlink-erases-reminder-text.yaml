@@ -9,7 +9,7 @@ steps:
   - On the second device, change a medication time, then let the dose come due
   - Link the bot again on the first device, press Start, and let the next dose come due
 invariants:
-  - After Unlink the server holds no readable text or medication ids of a coming reminder, also after the second device uploads its schedule
+  - After Unlink the server holds no readable text or medication ids of any reminder, coming or already sent, also after the second device uploads its schedule
   - The dose that comes due while Telegram is unlinked still notifies on the other channel, once
   - After linking again the page shows "Telegram connected", and the next reminder arrives in Telegram with its text
 covered_by:
