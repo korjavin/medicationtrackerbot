@@ -195,7 +195,7 @@ function openFeedbackModal(report = null) {
         native.has('diag.read').then((has) => {
             if (!has || settled) return;
             // One short line (two at 390px); the rest is behind "What's sent".
-            const made = switchRow('data-feedback-log', 'Attach the app log', 'App events, error codes, app version and phone model. No entries or names.');
+            const made = switchRow('data-feedback-log', 'Attach the app log', 'App events, error codes, app version and phone details. No health entries, no account name.');
             logBox = made.input;
             capture.after(made.row);
             if (sentLink) sentLink.hidden = !privacySection();
