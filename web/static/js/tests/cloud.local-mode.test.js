@@ -2491,6 +2491,9 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
                 expect(document.getElementById('integrations-trial').classList.contains('hidden')).toBe(false);
                 expect(trialState(document)).toBe('offer');
                 expect(cardMeta()).toBe('Food database · voice');
+                expect(document.querySelector('#integrations-trial-card .wg-card__title').textContent).toBe('Try food search and voice for free');
+                expect(document.getElementById('integrations-trial-card').textContent)
+                    .toContain('Meals you add in Food keep going to your own AI provider; what you say or send in a call goes to the trial.');
             };
             await window.SettingsIntegrations.load();
             await vi.waitFor(offered); // outdated yes
@@ -2502,11 +2505,36 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             await answerAnonSheet(document, 'allow');
             expect(await turningOn).toBe(true);
             expect(trialState(document)).toBe('on');
-            expect(cardMeta()).toBe('Food AI · food database · voice');
+            expect(cardMeta()).toBe('Food database · voice');
+            // Trial AI used up: no "add your own key" to someone who has one.
+            const status = vi.spyOn(window.CloudVault.trial, 'status').mockResolvedValue({ on: true, used: true, voiceRemaining: 480 });
+            await window.SettingsIntegrations._renderTrialCard();
+            status.mockRestore();
+            expect(document.getElementById('integrations-trial-status').textContent).toBe('Voice: 8 min left.');
             expect(lastHosts()).toEqual(['ai.example.test', TRIAL_BASE, 'api.elevenlabs.io']);
             expect(await window.CloudFoodSearch.remoteConfigured()).toBe(true);
             expect(window.CloudVoiceLLM.askFirst).toBeUndefined();
             expect((await window.apiCall('/api/settings/integrations')).openai.api_key).toBeTruthy();
+
+            // What the card promises: outside a call every AI request, photos
+            // included, stays on the own key while the trial is on.
+            const { createAIClient } = await import('../../../cloud/js/aiclient.js');
+            const { createSettingsDomain } = await import('../../../domain/settings.js');
+            const ai = createAIClient({ settingsDomain: createSettingsDomain({ records: localRecordsPort(), now: Date.now, timeZone: 'UTC' }) });
+            vi.stubGlobal('FileReader', window.FileReader);
+            const photo = new window.File(['x'], 'p.jpg', { type: 'image/jpeg' });
+            for (const ask of [
+                () => ai.parseMealFromDescription('two eggs'),
+                () => ai.parseMealFromImage(photo),
+                () => ai.parseActivityFromDescription('ran 5 km'),
+                () => ai.parseWorkoutSheetImage(photo, {}),
+                () => ai.classifyExercises(['Mystery Move']),
+            ]) {
+                fetched.length = 0;
+                await ask().catch(() => {}); // the stub provider answers 503
+                expect(fetched.length).toBeGreaterThan(0);
+                expect(new Set(fetched)).toEqual(new Set(['https://ai.example.test/v1/chat/completions']));
+            }
         });
     });
 

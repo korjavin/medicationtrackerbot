@@ -19,7 +19,7 @@ invariants:
   - Without an account, the first AI use, food lookup or call after the change opens the consent sheet and nothing is sent before Allow
   - Without an account, any answer but Allow (Not now, Close, tapping outside, Back) counts as a no; the app shows its usual "Add an OpenAI key" or "Turn on the free trial" text and does not ask again
   - Without an account, a user who never tried the trial or said no sees no sheet, only that usual text
-  - Without an account and with an own key, Settings → AI & integrations shows the trial card ("Food database · voice") while the trial is off; Allow there turns food lookup and voice back on
+  - Without an account and with an own key, Settings → AI & integrations shows the trial card ("Try food search and voice for free") while the trial is off; Allow there turns food lookup and voice back on, and the AI in Food and Workouts stays on the own key
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.food-ai.test.js  # + cloud.shim-contract.settings (record), cloud.shim-contract.meds-history (doses), web/cloud/js/tests/inbox-apply (Telegram buttons)
   android: web/static/js/tests/cloud.local-mode.test.js  # shared web code, no native part
