@@ -1924,8 +1924,8 @@ Integrity](cloud-mode.md#android--play-integrity).
   Auto Backup include rules ([Local mode backup](#local-mode-backup-bd-med-nt9p325)).
   A restored file brings the pass and counter back but not the key, so the
   first enroll makes a new key and presents the pass. Without a backup (off,
-  or no encryption) a reinstall founds a fresh bucket, so the Android consent
-  copy (`Attest.copy.trialTransit`) does not promise a rejoin.
+  or no encryption) a reinstall founds a fresh bucket. The consent text says
+  where the code is kept (`Attest.copy.trialCount`) and promises no rejoin.
 - **Play-installed build:** the server accepts `PLAY_RECOGNIZED` by default,
   which only a build installed from Play gets; a sideloaded CI APK reads
   `UNRECOGNIZED_VERSION` and needs the server's

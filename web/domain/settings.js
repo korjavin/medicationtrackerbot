@@ -167,12 +167,13 @@ const TG_PREFS_MAX_CHARS = 4096;
 const TRIALCONSENT_RECORD_TYPE = 'trialconsent';
 const TRIALCONSENT_RECORD_ID = 'trialconsent';
 // The version of each scope's consent text (features/trial-consent.js COPY,
-// LOCAL_COPY, FACTS and the shell's Attest.copy). A yes counts only for the
+// LOCAL_COPY, IPHONE and the shell's Attest.copy). A yes counts only for the
 // version it was given to or a lower one, so raising a number asks everyone
 // who said yes once more (bd med-w6gx.48). Raise it when what is sent, where
 // or what is kept reads differently; not for a typo. The pin in
 // features.trial-consent.test.js fails until a text change decides which.
-export const TRIALCONSENT_VERSIONS = { ai: 1, voice: 1, tg: 1, anon: 1 };
+// 2: the approved text of bd med-w6gx.43, new for all four.
+export const TRIALCONSENT_VERSIONS = { ai: 2, voice: 2, tg: 2, anon: 2 };
 const TRIALCONSENT_SCOPES = Object.keys(TRIALCONSENT_VERSIONS);
 
 // Raw trialconsent row (or null) → what every reader sees: the one gate. A

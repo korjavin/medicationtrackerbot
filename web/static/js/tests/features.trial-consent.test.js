@@ -3,7 +3,7 @@
 //
 //   - request(scope) renders a modal whose disclosure names the data
 //     categories per scope, the operator's provider account, and the
-//     add-your-own-key alternative (Settings → Integrations)
+//     add-your-own-key alternative (Settings → AI & integrations)
 //   - Allow PATCHes { [scope]: true } to /api/settings/trial-consent and
 //     resolves true; Not now PATCHes { [scope]: false } and resolves false
 //   - dismissal (backdrop / Escape) resolves false WITHOUT persisting a
@@ -93,62 +93,40 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
         expect(provider()).toBe('Example Operator’s AI provider');
     });
 
-    it('ai dialog names meal descriptions + photos, the operator’s AI provider account, and the BYO alternative', () => {
-        env.window.TrialConsent.request('ai');
-        const el = modal();
-        expect(el).not.toBeNull();
-        expect(el.getAttribute('data-trial-consent-scope')).toBe('ai');
-        const text = el.textContent;
-        expect(text).toMatch(/meal descriptions/i);
-        expect(text).toMatch(/photos/i);
-        expect(text).toMatch(/the app provider’s AI provider account \(OpenAI or Anthropic/);
-        expect(text).toMatch(/Settings → Integrations/);
-        expect(text).toMatch(/your own key/i);
-        el.querySelector('[data-trial-consent-choice="deny"]').click();
-    });
-
-    it('tg dialog names Telegram messages AND the vault health data the assistant reads', () => {
-        env.window.TrialConsent.request('tg');
-        const text = modal().textContent;
-        expect(text).toMatch(/Telegram messages/i);
-        expect(text).toMatch(/blood pressure history/i);
-        expect(text).toMatch(/vault/i);
-        expect(text).toMatch(/the app provider’s AI provider account \(OpenAI or Anthropic/);
-        // The gamification narrator rides this scope (plan ➕ note) — the
-        // disclosure must say so.
-        expect(text).toMatch(/narrator/i);
-        modal().querySelector('[data-trial-consent-choice="deny"]').click();
-    });
-
-    it('voice dialog names voice audio + transcripts, the vault data the tools read, and the operator’s ElevenLabs agent', () => {
-        env.window.TrialConsent.request('voice');
-        const text = modal().textContent;
-        expect(text).toMatch(/voice audio/i);
-        expect(text).toMatch(/transcripts/i);
-        // The agent reads vault records through its client tools, and since
-        // med-eas.82 it can reach the whole catalog — the disclosure has to say
-        // so, exactly like the `tg` scope does.
-        expect(text).toMatch(/health data the agent reads from your vault/i);
-        expect(text).toMatch(/blood pressure/i);
-        expect(text).toMatch(/the app provider’s ElevenLabs/);
+    // The words are pinned below; this is where the names go: in the facts and
+    // in the details, on every sheet.
+    it.each([
+        ['ai', 'account'], ['voice', 'account'], ['tg', 'account'], ['anon', 'phone'],
+    ])('the %s text names both AI companies and the operator, facts and details alike', (scope, where) => {
+        setMeta('operator-name', 'Example {health} Operator');
+        setMeta('ai-provider-name', 'Text Co');
+        setMeta('ai-photo-provider-name', 'Photo Co');
+        if (where === 'phone') env.document.documentElement.classList.add('wg-local-vault');
+        env.window.TrialConsent.request(scope);
+        const provider = 'Example {health} Operator’s AI provider (Text Co for text, Photo Co for photos)';
+        expect(modal().getAttribute('data-trial-consent-scope')).toBe(scope);
+        expect(modal().querySelector('.wg-facts').textContent).toContain(provider);
+        expect(modal().querySelector('.wg-disc__body').textContent).toContain(provider);
+        expect(modal().textContent).not.toMatch(/\{(operator|AI provider|trial count)\}/);
         modal().querySelector('[data-trial-consent-choice="deny"]').click();
     });
 
     // bd med-w6gx.48: a yes is stored with the version of the text it was
-    // given to. This pins what each sheet says (sha256 of its text, operator
-    // name left as the placeholder) next to that version. It failed? Then the
+    // given to. This pins what each sheet says (sha256 of its text, the names
+    // left as placeholders) next to that version. It failed? Then the
     // text changed: if it now says something different about what is sent,
     // where or what is kept, raise that scope in TRIALCONSENT_VERSIONS
     // (web/domain/settings.js) so everyone who said yes is asked again, and
     // update both columns. A typo or layout fix updates only the hash.
     it.each([
-        ['ai', 'account', 1, '987deafb192b9594'],
-        ['voice', 'account', 1, 'cf2dfa8c5e1c7fd5'],
-        ['tg', 'account', 1, 'b3cab992f808c2c2'],
-        ['anon', 'iPhone', 1, '3396fe12621bbccd'],
-        ['anon', 'Android', 1, '57afdc808cd96e1a'],
+        ['ai', 'account', 2, 'c08ede9a7b053fd3'],
+        ['voice', 'account', 2, '245b7fb823dfc942'],
+        ['tg', 'account', 2, '3059e47ef9239c81'],
+        ['anon', 'iPhone', 2, 'fe705df6952bd7e8'],
+        ['anon', 'Android', 2, '8ae2747dd85b938d'],
     ])('the %s text (%s) is the one its version %i was given to', (scope, where, version, hash) => {
         env.window.operatorName = () => '{operator}';
+        env.window.trialAIProvider = () => '{AI provider}';
         if (where !== 'account') env.document.documentElement.classList.add('wg-local-vault');
         if (where === 'Android') {
             env.window.eval(readFileSync(new URL('../native/attest.js', import.meta.url), 'utf8'));
@@ -179,9 +157,10 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
             const disc = el.querySelector('details.wg-disc');
             expect(disc.open).toBe(false);
             expect(disc.querySelector('summary').textContent).toMatch(/Full details/);
-            // The full disclosure is all inside the disclosure, word for word.
-            expect(disc.querySelectorAll('.wg-trial-consent-modal__text').length).toBe(3);
-            expect(el.querySelectorAll('.wg-trial-consent-modal__text').length).toBe(3);
+            // The full text is all inside the disclosure, one element a paragraph.
+            const paragraphs = { ai: 6, voice: 7, tg: 8 }[scope];
+            expect(disc.querySelectorAll('.wg-trial-consent-modal__text').length).toBe(paragraphs);
+            expect(el.querySelectorAll('.wg-trial-consent-modal__text').length).toBe(paragraphs);
             el.querySelector('.wg-sheethead [aria-label="Close"]').click();
             await expect(p).resolves.toBe(false);
         }

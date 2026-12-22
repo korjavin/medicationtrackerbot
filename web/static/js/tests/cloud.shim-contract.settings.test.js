@@ -718,6 +718,14 @@ describe('cloud shim contract — settings flows (features/settings.js over web/
             expect(await read()).toEqual({ ai: true, voice: false, tg: null, anon: true, updated_at: 5 });
         });
 
+        it('with the shipped versions every yes from before the approved text (bd med-w6gx.43) asks again, a no does not', async () => {
+            Object.assign(TRIALCONSENT_VERSIONS, shipped);
+            await seedRow({ ai: true, voice: true, tg: true, anon: true, agreed: { voice: 1, tg: 1 } });
+            expect(await read()).toMatchObject({ ai: null, voice: null, tg: null, anon: null });
+            await seedRow({ ai: false, voice: false, tg: false, anon: false });
+            expect(await read()).toMatchObject({ ai: false, voice: false, tg: false, anon: false });
+        });
+
         it('a yes below the current version reads null, at it or above reads true; a no reads false at any version', async () => {
             Object.assign(TRIALCONSENT_VERSIONS, { ai: 2, voice: 2, tg: 2 });
             await seedRow({ ai: true, voice: true, tg: true, anon: true, agreed: { voice: 2, tg: 3 } });

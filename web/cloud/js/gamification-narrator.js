@@ -25,14 +25,13 @@
 //   - BYO key set → device → the user's own OpenAI-compatible endpoint,
 //     never through /api.
 //   - no key → the operator-proxied trial path (POST /api/trial/openai), gated
-//     on the `tg` consent scope (aiclient.js ensureTrialConsent('tg')). The
-//     scope is shared deliberately: the tg disclosure names this narrator and
-//     what it sends ("computed health summaries (weekly weight-goal progress,
-//     workout and blood-pressure stats)"),
-//     so a user granting it has been told narration is included. Both callers
-//     feed vault-derived health data to the same model, which is what that
-//     scope actually authorizes — the name is Telegram-flavoured, the boundary
-//     is not (bd med-eas.80; carve-outs in docs/cloud-mode.md → Privacy boundary).
+//     on the `tg` consent scope (aiclient.js ensureTrialConsent('tg')), shared
+//     with the Telegram assistant (bd med-eas.80; carve-outs in
+//     docs/cloud-mode.md → Privacy boundary). THE CONSENT TEXT DOES NOT NAME
+//     THE NARRATOR (bd med-w6gx.43): its only caller, the Journey screen, is
+//     hidden (bd med-8xw5). Before that screen comes back, the `tg` text
+//     (features/trial-consent.js) must say what this sends, with its version
+//     raised.
 // This module is cloud-only (apishim.js is its sole wiring); bot mode 404s the
 // /narrate probe and journey.js keeps its deterministic card.
 

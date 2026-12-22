@@ -2370,6 +2370,8 @@ input.wg-stepper__val::-webkit-inner-spin-button {
    the dialog and swallow every tap as a dismiss. */
 .wg-trial-consent-modal {
     z-index: var(--z-confirm);
+    /* The operator's name may be 100 characters without a space. */
+    overflow-wrap: anywhere;
 }
 
 /* Backup & import sheets (kit S7, bd med-ckm5.7) open over the pushed page,
