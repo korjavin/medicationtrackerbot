@@ -2,7 +2,9 @@ package cloudserver
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -168,6 +170,7 @@ type relayStore interface {
 	AccountsNeedingStaleSyncWarning(ctx context.Context, now time.Time, dryQueueWithin, warnCooldown time.Duration) ([]string, error)
 	MarkStaleSyncWarned(ctx context.Context, accountID string, now time.Time) error
 	AccountVAPIDKeysByID(ctx context.Context, accountID string) (cloudstore.AccountVAPIDKeys, error)
+	BotByAccount(ctx context.Context, accountID string) (*cloudstore.TGBot, error)
 	LastReminderMessageID(ctx context.Context, accountID, tgCallback string) (int64, error)
 	RescheduleRelayRefire(ctx context.Context, accountID string, fireAt time.Time, tgText, tgCallback, tgMedIDs string, supersedesMessageID int64) error
 	ScrubSentPushIdentity(ctx context.Context, before time.Time) (int64, error)
@@ -419,20 +422,37 @@ func (rl *Relay) adoptLiveSlotMessage(ctx context.Context, p *cloudstore.Schedul
 	p.SupersedesMessageID = id
 }
 
+// neutralReminderText fits any reminder: the server no longer knows which one
+// it is (med-w6gx.58).
+const neutralReminderText = "You have a reminder due now. Open the app to see what it is."
+
 // sendTelegram forwards p.TGText to the account's linked bot. Every failure is
 // logged and swallowed: the caller still marks the row sent, so a revoked token
 // or an account that never tapped /start cannot re-fire the same reminder on
 // every tick forever. Returns the new TG message id and whether the send
 // succeeded, so the caller can chain the next re-fire after marking p sent.
 //
-// An empty text is a row whose bot was unlinked (cloudstore.DeleteBot): there
-// is nothing to send and nothing wrong, so no attempt and no log.
+// An empty text is a row that lost it to an unlink (cloudstore.DeleteBot). With
+// no chat linked there is nothing to send and nothing wrong. With one linked
+// again and no schedule upload since, the reminder must not vanish: a neutral
+// message goes out once, without buttons (the row names no dose to act on),
+// and reports not sent, so no repeat is armed and no message id is kept.
 func (rl *Relay) sendTelegram(ctx context.Context, p cloudstore.ScheduledPush) (int64, bool) {
 	if p.TGText == "" {
-		return 0, false
+		// On a lookup error go on: SendReminder looks the bot up itself.
+		if bot, err := rl.store.BotByAccount(ctx, p.AccountID); errors.Is(err, sql.ErrNoRows) || (err == nil && bot.ChatID == nil) {
+			return 0, false
+		}
 	}
 	if rl.tg == nil {
 		slog.Warn("push relay: telegram entry but no telegram sender configured", "accountID", p.AccountID)
+		return 0, false
+	}
+	if p.TGText == "" {
+		slog.Warn("push relay: reminder has no text since an unlink, sending the neutral message", "accountID", p.AccountID, "id", p.ID)
+		if _, err := rl.tg.SendReminder(ctx, p.AccountID, neutralReminderText, ""); err != nil {
+			slog.Error("push relay: telegram send", "accountID", p.AccountID, "error", err)
+		}
 		return 0, false
 	}
 	newID, err := rl.tg.SendReminder(ctx, p.AccountID, p.TGText, p.TGCallback)

@@ -168,6 +168,71 @@ func TestTelegramUnlink_RelinkRefills(t *testing.T) {
 	}
 }
 
+// Unlinked, a new bot, Start pressed, and no upload since: a due row that has
+// lost its text sends one neutral message without buttons, whatever it was
+// about, and nothing of it is stored. The next upload brings the text back.
+func TestTelegramUnlink_RelinkWithoutUploadSendsNeutralMessage(t *testing.T) {
+	for _, tc := range []struct {
+		delivery, stem string
+		web            int
+	}{
+		{"telegram", "", 0}, // "" = the fixture's dose stem
+		{"both", "", 1},
+		{"telegram", "w:6:20260720", 0},
+	} {
+		t.Run(tc.delivery+" "+tc.stem, func(t *testing.T) {
+			c := newChainFixture(t)
+			if err := c.store.UpsertPushSubscription(t.Context(), c.accountID, "https://push.example/ok", "p256dh", "auth", time.Now().UTC()); err != nil {
+				t.Fatalf("UpsertPushSubscription: %v", err)
+			}
+			stem, ids := tc.stem, ""
+			if stem == "" {
+				stem, ids = c.stem, "1"
+			}
+			entry := fmt.Sprintf(`{"fire_at_unix":%d,"delivery":%q,"ct":"Ym90aA==","tg_text":"Secret name","tg_callback":%q,"tg_med_ids":%q}`,
+				time.Now().Add(-time.Minute).Unix(), tc.delivery, stem, ids)
+			c.put204(t, putBody(0, entry, ""))
+			c.unlink(t)
+			addBotRow(t, c.store, c.accountID)
+			if err := c.store.LinkChat(t.Context(), c.accountID, "secret", 12345, time.Now()); err != nil {
+				t.Fatalf("LinkChat: %v", err)
+			}
+
+			var logs bytes.Buffer
+			captureSlog(t, slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
+			web, tg := &fakeSender{goneFor: map[string]bool{}}, &fakeTGSender{}
+			relay := NewRelay(c.store, web, tg, 0)
+			relay.Tick(t.Context())
+			relay.Tick(t.Context())
+
+			if len(tg.sent) != 1 || tg.sent[0] != "You have a reminder due now. Open the app to see what it is." || tg.callbacks[0] != "" {
+				t.Fatalf("telegram sends = %q with stems %q, want one neutral message without buttons", tg.sent, tg.callbacks)
+			}
+			if len(web.sent) != tc.web {
+				t.Fatalf("web pushes = %d, want %d", len(web.sent), tc.web)
+			}
+			if got := c.rows(t, stem, cloudstore.PushOriginRelayRefire); len(got) != 0 {
+				t.Fatalf("repeat rows = %+v, want none", got)
+			}
+			if n := c.readable(t); n != 0 {
+				t.Fatalf("%d rows hold text or ids after the neutral message", n)
+			}
+			if id, err := c.store.LastReminderMessageID(t.Context(), c.accountID, stem); err != nil || id != 0 {
+				t.Fatalf("message id stored = %d, %v; want 0", id, err)
+			}
+			if n := bytes.Count(logs.Bytes(), []byte("\n")); n != 1 || !bytes.Contains(logs.Bytes(), []byte("accountID="+c.accountID)) || !bytes.Contains(logs.Bytes(), []byte(" id=")) {
+				t.Fatalf("logs = %q, want one line with the account and row id", logs.String())
+			}
+
+			c.put204(t, putBody(0, entry, ""))
+			relay.Tick(t.Context())
+			if len(tg.sent) != 2 || tg.sent[1] != "Secret name" || tg.callbacks[1] != stem {
+				t.Fatalf("after the upload: sends %q with stems %q, want the text and its buttons back", tg.sent, tg.callbacks)
+			}
+		})
+	}
+}
+
 // A send that crossed the unlink files the old chat's message id after the
 // cleanup. Linking a bot clears it again, so nothing in the new chat is ever
 // deleted by that number.

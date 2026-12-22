@@ -347,7 +347,12 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
 
   // bd med-3p2h.4: a phone Take drained while the page is hidden keeps its
   // "not logged" report for the drain this recompute starts.
-  it('in a shell with local notifications, the page becoming visible recomputes; becoming hidden does not', async () => {
+  // med-w6gx.58: a web page returns through recomputeOnReturn, the same upload
+  // with a 10-minute limit. Both upload at the cold open (the waitFor below).
+  it.each([
+    ['in a shell with local notifications', true, 1, 0],
+    ['on the web', false, 0, 1],
+  ])('%s, the page becoming visible recomputes; becoming hidden does not', async (_where, shell, full, onReturn) => {
     const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
     const doc = dom.window.document;
     let state = 'visible';
@@ -355,9 +360,10 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     vi.stubGlobal('document', doc);
     try {
       const recomputeAndPush = vi.fn(async () => {});
+      const recomputeOnReturn = vi.fn(async () => {});
       await runBoot({
         // Mirrors native/local-notifications.js isSupported() / onAction(fn) (:24, :80).
-        setupWindow(win) { win.LocalNotifications = { isSupported: () => true, onAction() {} }; },
+        setupWindow(win) { win.LocalNotifications = { isSupported: () => shell, onAction() {} }; },
         modules: {
           'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
           'apishim.js': { installApiShim: () => async () => null },
@@ -368,7 +374,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
             startReconnectAutoDrain: () => () => {},
             getSyncStatus: async () => ({}),
           },
-          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush },
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush, recomputeOnReturn },
           'mcp-responder.js': { refreshResponder: () => {} },
         },
       });
@@ -381,8 +387,10 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       recomputeAndPush.mockClear();
       await turn('hidden');
       expect(recomputeAndPush).not.toHaveBeenCalled();
+      expect(recomputeOnReturn).not.toHaveBeenCalled();
       await turn('visible');
-      expect(recomputeAndPush).toHaveBeenCalledTimes(1);
+      expect(recomputeAndPush).toHaveBeenCalledTimes(full);
+      expect(recomputeOnReturn).toHaveBeenCalledTimes(onReturn);
     } finally {
       vi.unstubAllGlobals();
       dom.window.close();

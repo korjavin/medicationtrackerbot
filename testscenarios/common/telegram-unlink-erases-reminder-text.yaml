@@ -7,11 +7,13 @@ preconditions:
 steps:
   - In Settings → AI & integrations → Telegram tap Unlink
   - On the second device, change a medication time, then let the dose come due
-  - Link the bot again on the first device, press Start, and let the next dose come due
+  - Link a bot again on the first device, press Start in Telegram, do not go back to the app, and let the next dose come due
+  - Go back to the app, then let the dose after that come due
 invariants:
   - After Unlink the server holds no readable text or medication ids of any reminder, coming or already sent, also after the second device uploads its schedule
   - The dose that comes due while Telegram is unlinked still notifies on the other channel, once
-  - After linking again the page shows "Telegram connected", and the next reminder arrives in Telegram with its text
+  - The dose that comes due before the app is opened again sends one Telegram message, "You have a reminder due now. Open the app to see what it is.", without buttons and without a repeat
+  - After the return to the app the page shows "Telegram connected", and the next reminder arrives in Telegram with its text and buttons
 covered_by:
   web: internal/cloudserver/telegram_unlink_test.go
   android: internal/cloudserver/telegram_unlink_test.go  # the relay decides; the shell takes no part
