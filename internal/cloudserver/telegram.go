@@ -41,6 +41,10 @@ const (
 	welcomeMessage = "✅ Your Med Tracker bot is connected."
 	testMessage    = "🔔 Test notification from Med Tracker — your bot works."
 
+	// linkedElsewhereMessage answers a message from a chat that is not the linked one.
+	// The names are the Settings page's own (web/cloud/js/telegram.js renderLinked).
+	linkedElsewhereMessage = "This bot is already connected to another chat. To use a different chat, open Settings → AI & integrations → Telegram in the app, tap Unlink, then set up your bot again."
+
 	// Plain text: tgclient.SendMessage sends no parse_mode, so markdown would
 	// show up literally.
 	helpMessage = `Med Tracker — your self-hosted health tracker.
@@ -866,9 +870,10 @@ func (t *TelegramAPI) reply(ctx context.Context, chatID int64, text string) {
 
 // ChildWebhook receives a linked bot's updates. It loads the bot addressed by
 // the URL ref, checks the secret (path + header, constant-time) against that
-// bot's per-bot secret, then on a /start message links the chat and sends the
-// welcome message — the end-to-end proof the bot works. Non-/start content is
-// ignored in C3a (no command surface until C3b).
+// bot's per-bot secret and the sender against the linked chat (acceptsUpdate),
+// then hands the update to its handler. A /start links the chat (only if the bot
+// has none yet, or it is the linked one) and sends the welcome message — the
+// end-to-end proof the bot works.
 func (t *TelegramAPI) ChildWebhook(w http.ResponseWriter, r *http.Request) {
 	ref := r.PathValue("ref")
 	bot, err := t.store.BotByWebhookRef(r.Context(), ref)
@@ -915,6 +920,12 @@ func (t *TelegramAPI) ChildWebhook(w http.ResponseWriter, r *http.Request) {
 	if err := json.Unmarshal(body, &upd); err != nil {
 		slog.Warn("telegram child webhook: decode failed", "error", err, "ref", ref)
 		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	// The one sender check, ahead of every handler below: they all rely on it.
+	if !acceptsUpdate(bot, &upd) {
+		t.declineUpdate(r.Context(), ref, bot, &upd)
+		w.WriteHeader(http.StatusOK) // always: Telegram redelivers a non-2xx
 		return
 	}
 	if upd.CallbackQuery != nil {
@@ -981,7 +992,19 @@ func (t *TelegramAPI) ChildWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	now := time.Now()
-	if err := t.store.LinkChat(r.Context(), ref, upd.Message.Chat.ID, now); err != nil {
+	switch err := t.store.LinkChat(r.Context(), ref, bot.WebhookSecret, upd.Message.Chat.ID, now); {
+	case errors.Is(err, cloudstore.ErrChatLinkedElsewhere):
+		// Another chat was linked after the bot row was read above.
+		t.replyLinkedElsewhere(r.Context(), ref, bot, upd.Message.Chat.ID)
+		w.WriteHeader(http.StatusOK)
+		return
+	case errors.Is(err, sql.ErrNoRows):
+		// The bot was unlinked or set up anew after the row was read above, so
+		// this /start belongs to a setup that is gone.
+		slog.Warn("telegram child webhook: bot changed during /start, dropped", "ref", ref)
+		w.WriteHeader(http.StatusOK)
+		return
+	case err != nil:
 		slog.Error("telegram child webhook: link chat", "error", err, "ref", ref)
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -1002,6 +1025,59 @@ func (t *TelegramAPI) ChildWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.Info("telegram bot linked", "account", ref, "chat_id", upd.Message.Chat.ID)
 	w.WriteHeader(http.StatusOK)
+}
+
+// acceptsUpdate reports whether a child bot handles this update: a linked bot
+// listens only to its linked chat (bd med-n9ni). Two commands are open beyond
+// that: /help (fixed text) in any chat, and /start while no chat is linked yet.
+// An update kind that is not named here is not accepted.
+func acceptsUpdate(bot *cloudstore.TGBot, upd *tgclient.Update) bool {
+	linked := func(id int64) bool { return bot.ChatID != nil && id == *bot.ChatID }
+	switch {
+	case upd.CallbackQuery != nil:
+		cq := upd.CallbackQuery
+		if cq.Message != nil {
+			return linked(cq.Message.Chat.ID)
+		}
+		// No message, no chat to compare. In a private chat the chat id is the
+		// user's own id; a group's never is, so there such a tap is not accepted.
+		return cq.From != nil && linked(cq.From.ID)
+	case upd.Message != nil:
+		if linked(upd.Message.Chat.ID) {
+			return true
+		}
+		// Text is empty on photos and documents (they carry a caption instead).
+		cmd := botCommand(upd.Message.Text)
+		return cmd == "/help" || (cmd == "/start" && bot.ChatID == nil)
+	}
+	return false
+}
+
+// declineUpdate answers an update acceptsUpdate turned down: a tap gets its
+// spinner stopped, a message to a linked bot gets one fixed reply, anything else
+// gets nothing. The update's content and the sender's id are never logged.
+func (t *TelegramAPI) declineUpdate(ctx context.Context, ref string, bot *cloudstore.TGBot, upd *tgclient.Update) {
+	switch {
+	case upd.CallbackQuery != nil:
+		slog.Warn("telegram callback: not from the linked chat, ignoring", "ref", ref)
+		t.answerCallback(ctx, ref, bot, upd.CallbackQuery, callbackAckUnknown)
+	case upd.Message != nil && bot.ChatID != nil:
+		t.replyLinkedElsewhere(ctx, ref, bot, upd.Message.Chat.ID)
+	}
+}
+
+// replyLinkedElsewhere sends the fixed reply for a chat that is not the linked
+// one. Best-effort: a failure is only logged.
+func (t *TelegramAPI) replyLinkedElsewhere(ctx context.Context, ref string, bot *cloudstore.TGBot, chatID int64) {
+	slog.Warn("telegram child webhook: not the linked chat, refused", "ref", ref)
+	client, err := t.botClient(bot)
+	if err != nil {
+		slog.Error("telegram child webhook: open token", "error", err, "ref", ref)
+		return
+	}
+	if err := client.SendMessage(ctx, chatID, linkedElsewhereMessage); err != nil {
+		slog.Error("telegram child webhook: send linked-elsewhere reply", "error", err, "ref", ref)
+	}
 }
 
 // sealCommand handles every child-bot command the relay does not answer itself.
@@ -1973,8 +2049,24 @@ const (
 	callbackAckRetry   = "Couldn't save that just now — please tap again."
 )
 
+// answerCallback acknowledges a tap. Best-effort: a failure to answer only
+// leaves a spinner.
+func (t *TelegramAPI) answerCallback(ctx context.Context, ref string, bot *cloudstore.TGBot, cq *tgclient.CallbackQuery, text string) {
+	if cq.ID == "" {
+		return
+	}
+	client, err := t.botClient(bot)
+	if err != nil {
+		slog.Error("telegram callback: open token", "error", err, "ref", ref)
+		return
+	}
+	if err := client.AnswerCallbackQuery(ctx, cq.ID, text); err != nil {
+		slog.Warn("telegram callback: answer failed", "error", err, "ref", ref)
+	}
+}
+
 // handleCallbackQuery turns an inline Confirm/Snooze tap into a sealed mailbox
-// event. The server cannot apply the tap itself (it cannot write ciphertext it
+// event. The caller has checked that the tap is the linked chat's (acceptsUpdate). The server cannot apply the tap itself (it cannot write ciphertext it
 // cannot produce), so it seals the intent to the account's inbox key and lets an
 // unlocked client apply it through the domain layer at drain time.
 //
@@ -1984,30 +2076,7 @@ const (
 // store the tap in the clear when no inbox key exists: that plaintext is exactly
 // what this design withholds.
 func (t *TelegramAPI) handleCallbackQuery(w http.ResponseWriter, r *http.Request, ref string, bot *cloudstore.TGBot, cq *tgclient.CallbackQuery) {
-	// Best-effort ack helper: a failure to answer only leaves a spinner.
-	answer := func(text string) {
-		if cq.ID == "" {
-			return
-		}
-		client, err := t.botClient(bot)
-		if err != nil {
-			slog.Error("telegram callback: open token", "error", err, "ref", ref)
-			return
-		}
-		if err := client.AnswerCallbackQuery(r.Context(), cq.ID, text); err != nil {
-			slog.Warn("telegram callback: answer failed", "error", err, "ref", ref)
-		}
-	}
-
-	// A callback from a chat other than the linked one is not this account's
-	// user. Telegram omits Message for old messages, so this can only be
-	// enforced when it is present.
-	if cq.Message != nil && bot.ChatID != nil && cq.Message.Chat.ID != *bot.ChatID {
-		slog.Warn("telegram callback: chat mismatch, ignoring", "ref", ref)
-		answer(callbackAckUnknown)
-		w.WriteHeader(http.StatusOK)
-		return
-	}
+	answer := func(text string) { t.answerCallback(r.Context(), ref, bot, cq, text) }
 
 	// cq.Message is optional — Telegram omits it for old messages, leaving the id
 	// 0. A 0 message_id makes the drain-time edit a safe no-op (the confirm still

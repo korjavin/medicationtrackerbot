@@ -222,6 +222,7 @@ export default async function localToCloudSeamless(ctx) {
     await page.locator('#med-modal').waitFor({ state: 'visible' });
     await page.fill('#med-name', 'Candecor');
     await page.locator('#med-name').dispatchEvent('change');
+    await page.locator('#med-eu-check').click(); // the EU list loads only on the press (bd med-w6gx.37)
     await page.waitForFunction(() => document.getElementById('med-eu-chip')?.textContent.trim() === 'EU · Candesartan Cilexetil', null, { timeout: 60_000 });
     await page.fill('#med-dosage', '5mg');
     await page.locator('[data-schedule-type="daily"]').click();

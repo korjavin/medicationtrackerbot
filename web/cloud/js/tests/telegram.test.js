@@ -354,6 +354,22 @@ describe('telegram.js onboarding module', () => {
     expect(fetch).toHaveBeenCalledWith('/api/telegram/test', { method: 'POST' });
   });
 
+  it('a failed test notification names Start first, then Unlink', async () => {
+    global.fetch = fetchStub({
+      '/api/telegram/status': { ok: true, json: async () => ({ enabled: true, state: 'linked', bot_username: 'mt_abc_bot' }) },
+      // TelegramAPI.Test answers 502 when Telegram refuses the send
+      // (internal/cloudserver/telegram.go:1963).
+      'POST /api/telegram/test': { ok: false, status: 502, json: async () => ({}) },
+    });
+    await mountTelegram(app, {});
+    app.querySelector('#tg-test').dispatchEvent(new dom.window.Event('click'));
+    await vi.waitFor(() => {
+      expect(app.querySelector('#tg-test-result').textContent)
+        .toBe('Could not send. Open your bot and tap Start, then retry. If it still fails, tap Unlink and set up your bot again.');
+    });
+    expect(app.querySelector('#tg-unlink').textContent.trim()).toBe('Unlink');
+  });
+
   // med-v83g: Unlink asks through the app's styled in-page dialog — the same
   // safeConfirm in the account app and the passkey shell — never a native
   // confirm(). Declining keeps the bot; accepting DELETEs it.

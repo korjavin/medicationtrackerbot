@@ -1624,6 +1624,54 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     }
   });
 
+  // bd med-w6gx.37: a move that replaces the store puts the account on the EU
+  // register in that same replace; no other import adds the field.
+  it('a move stores med_register "eu" unless the file holds a pick or it merges; a file restore adds nothing', async () => {
+    const file = (settings) => JSON.stringify({
+      format: 'medtracker-vault', version: 1,
+      data: { settings, medications: { items: [{ id: 1, name: 'Lipitor', dosage: '10mg', schedule: '{"type":"as_needed"}' }] } },
+    });
+    const register = async (settings, opts, here = []) => {
+      const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => here });
+      const { window } = await runBoot({
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+          'sync.js': sync.mod,
+          '/domain/vault.js': realVault,
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      await window.CloudVault.importAll(file(settings), opts);
+      expect(sync.calls.replaceAllRecords).toBe(1);
+      expect(sync.calls.replaced.some((r) => r.recordType === 'medication')).toBe(true);
+      return sync.calls.replaced.find((r) => r.recordType === 'settings').med_register;
+    };
+    const move = { source: 'move' };
+    expect(await register({}, move)).toBe('eu');
+    expect(await register(undefined, move)).toBe('eu');
+    expect(await register({ med_register: 'uk' }, move)).toBe('eu'); // not a valid pick
+    expect(await register({}, { ...move, mode: 'replace' })).toBe('eu');
+    expect(await register({ med_register: 'us' }, move)).toBe('us');
+    expect(await register({ med_register: 'us' }, { ...move, mode: 'replace' })).toBe('us');
+    // Merge: absent stays absent, with and without a settings record here.
+    const settingsHere = { recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, timezone: 'UTC' };
+    expect(await register({}, { ...move, mode: 'merge' }, [settingsHere])).toBeUndefined();
+    expect(await register({}, { ...move, mode: 'merge' })).toBeUndefined();
+    // ...and a pick made on the phone does not come in.
+    for (const med_register of ['us', 'eu']) {
+      expect(await register({ med_register }, { ...move, mode: 'merge' }, [settingsHere])).toBeUndefined();
+      expect(await register({ med_register }, { ...move, mode: 'merge' })).toBeUndefined();
+    }
+    expect(await register({ med_register: 'us' }, { ...move, mode: 'merge' }, [{ ...settingsHere, med_register: 'eu' }])).toBe('eu');
+    // Settings → Restore: a backup without the field means US, also over an
+    // account that was on EU (privacy policy 3e says so).
+    expect(await register({}, undefined, [{ ...settingsHere, med_register: 'eu' }])).toBeUndefined();
+    expect(await register({})).toBeUndefined();
+    expect(await register({}, {})).toBeUndefined();
+  });
+
   it('drops pending managed writes before the replace so they cannot survive the backup', async () => {
     // Replace-only: a not-yet-flushed managed write (create/update/delete) must
     // be discarded before replaceAllRecords, or its pending overlay resurrects
@@ -2214,7 +2262,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     const { window, log } = await boot();
     await vi.waitFor(() => expect(log).toContain('move.clear'));
     expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'importAll', 'move.clear']);
-    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT);
+    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { source: 'move' });
     expect(window.safeConfirm).not.toHaveBeenCalled();
     expect(MOVED).toBeGreaterThan(1);
     expect(window.sessionStorage.getItem('wg-move-picked-up')).toBe(String(MOVED));
@@ -2341,14 +2389,14 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'choose', 'confirm', 'importAll', 'move.clear']);
     expect(window.safeChoose.mock.calls[0][2]).toMatchObject({ title: 'Records already in your account', confirmLabel: 'Continue', selected: 'merge' });
     expect(window.safeConfirm.mock.calls[0][2]).toMatchObject({ destructive: true, confirmLabel: 'Replace', typedConfirm: 'REPLACE' });
-    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'replace' });
+    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'replace', source: 'move' });
   });
 
   it('stash + account with content: Merge imports with no confirm', async () => {
     const { window, log } = await boot({ content: true, choice: 'merge' });
     await vi.waitFor(() => expect(log).toContain('move.clear'));
     expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'choose', 'importAll', 'move.clear']);
-    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'merge' });
+    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'merge', source: 'move' });
   });
 
   it.each([
@@ -2416,7 +2464,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
       await vi.waitFor(() => expect(log).toContain('move.clear'));
       expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'choose', 'confirm', 'importAll', 'move.clear']);
       expect(window.safeConfirm.mock.calls[0][2]).toMatchObject({ typedConfirm: 'REPLACE' });
-      expect(window.CloudVault.importAll).toHaveBeenCalledWith(file, { mode: 'replace' });
+      expect(window.CloudVault.importAll).toHaveBeenCalledWith(file, { mode: 'replace', source: 'move' });
       // Replace = the file's rows only; the account's own US settings are gone.
       const { router, rxnav } = await accountRouter(realVault.vaultToRecords(JSON.parse(file), { now: Date.now() }));
       expect((await router('/api/settings')).med_register).toBe('eu');
@@ -2429,7 +2477,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
       const { log } = await boot({ content: true, choice: 'merge', stash: { vault: await localStash() }, importAll: (json) => { file = json; return { upload: 'synced' }; } });
       await vi.waitFor(() => expect(log).toContain('move.clear'));
       const here = [{ recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, timezone: 'UTC' }];
-      const { router, rxnav } = await accountRouter(realVault.mergeRecords(here, realVault.vaultToRecords(JSON.parse(file), { now: Date.now() })));
+      const { router, rxnav } = await accountRouter(realVault.mergeRecords(here, realVault.vaultToRecords(JSON.parse(file), { now: Date.now() }), { keepRegister: true }));
       expect((await router('/api/settings')).med_register).toBe('us');
       await router('/api/medications', 'POST', MED('Lipitor'));
       expect(rxnav).toHaveBeenCalled();

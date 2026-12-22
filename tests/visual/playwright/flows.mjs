@@ -14,6 +14,8 @@
 //   meds-timeline-later-on-top (invariant 2)  the meds-timeline-focus-in-view
 //                         scene's inView probe as a gate: the overdue dose's
 //                         Take/Skip in view with two doses ahead (Pixel 7, 390)
+//   firstrun-expired-session  a fresh account's first-run page with the session
+//                         expired → "Re-authenticate" works over it → it saves
 //
 // and two-device flows (bd med-sz4k.2.3), device B being a second Chromium
 // context that joined the account through Settings → Add a device:
@@ -448,6 +450,40 @@ if (setupOk) await flow('meds-timeline-focus-in-view', async () => {
   return notes.join('; ');
 });
 
+// --- firstrun-expired-session (testscenarios new-account-eu-register) ----------------
+// A fresh account of its own, W1 unfinished, its session cookie gone. The
+// saves W1 needs a pull for are refused, so the banner must be reachable over
+// the page: Playwright's click fails if anything else takes the tap.
+await flow('firstrun-expired-session', async () => {
+  const ctx = await browser.newContext(DEVICE);
+  try {
+    const p = await ctx.newPage();
+    const home = await cloudSignup(ctx, p, server);
+    const w1 = p.locator('#wg-firstrun-overlay');
+    await w1.waitFor({ timeout: 30000 });
+    await synced(p);
+    await p.goto('about:blank');
+    await ctx.clearCookies();
+    await p.goto(`${home}/`);
+    await booted(p);
+    const banner = p.locator('#auth-expired-banner');
+    await banner.waitFor({ timeout: 30000 });
+    await w1.waitFor({ timeout: 10000 });
+    await p.screenshot({ path: join(out, 'firstrun-expired-session.png') });
+    await w1.locator('[data-firstrun-action="skip-all"]').click();
+    await w1.getByText('Check your connection').waitFor({ timeout: 10000 });
+    await banner.getByRole('button', { name: 'Re-authenticate' }).click({ timeout: 5000 });
+    await banner.waitFor({ state: 'detached', timeout: 30000 });
+    await w1.locator('[data-firstrun-action="skip-all"]').click();
+    await w1.waitFor({ state: 'detached', timeout: 15000 });
+    const register = await p.evaluate(async () => (await window.apiCall('/api/settings')).med_register);
+    check(register === 'eu', `after W1 the account checks in "${register}", expected eu`);
+  } finally {
+    await ctx.close();
+  }
+  return 'W1 refused the save, Re-authenticate was tappable over it, then W1 finished on EU';
+});
+
 // --- a second device ----------------------------------------------------------------
 // Device B joins the account the way a person adds a computer: A opens
 // Settings → Devices → Add a device and unlocks; B types the code at /claim
@@ -569,13 +605,14 @@ if (secondOk) await flow('eu-register-check', async () => {
   shown = await registerShown(pageB, 'EU register');
   check(shown === 'EU register', `after B's pull: B shows "${shown}", expected EU register`);
 
-  // B's next name check is the EU one: a new medication named Candecor shows
-  // the EU chip, and saving it sends nothing to RxNav.
+  // B's next name check is the EU one: a new medication named Candecor offers
+  // "Check name", the press shows the EU chip, and saving sends nothing to RxNav.
   await pageB.evaluate(() => window.switchTab('meds'));
   await pageB.locator('.med-tab[data-tab="schedule"]').first().click();
   await pageB.evaluate(() => window.showAddModal());
   await pageB.locator('#med-name').fill('Candecor');
   await pageB.locator('#med-name').dispatchEvent('change');
+  await pageB.locator('#med-eu-check').click();
   await pageB.locator('#med-eu-chip', { hasText: 'EU · Candesartan Cilexetil' }).waitFor({ timeout: 60000 });
   await pageB.locator('#med-dosage').fill('8mg');
   await pageB.locator('#med-modal-save-btn').click();

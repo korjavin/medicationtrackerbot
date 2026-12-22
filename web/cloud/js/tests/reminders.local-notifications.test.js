@@ -296,6 +296,28 @@ describe('recomputeAndPush asks for notification permission in context', () => {
     expect(maybeAsk).toHaveBeenCalledTimes(1);
   });
 
+  // Kit RB1 (bd med-nt9p.78.1). The fake mirrors window.NotifyPermission
+  // (web/static/js/features/notify-permission.js): maybeAsk() → Promise<boolean>,
+  // restrictionHint() → Promise<void>.
+  it.each([['account', {}], ['local', { relay: false }]])('%s mode: the restriction hint runs only after a UI write, once the ask is settled', async (_mode, mode) => {
+    let answer;
+    const maybeAsk = vi.fn(() => new Promise((resolve) => { answer = resolve; }));
+    const restrictionHint = vi.fn(async () => {});
+    globalThis.NotifyPermission = { maybeAsk, restrictionHint };
+    globalThis.LocalNotifications = { isSupported: () => true, schedule: vi.fn(async () => 0) };
+    const opts = { records: fakeRecords(seed('both')), timeZone: 'UTC', ...mode };
+    await recomputeAndPush(ctx, opts); // boot
+    await recomputeAndPush(ctx, { ...opts, records: fakeRecords({}), askPermission: true }); // nothing to remind of
+    expect(maybeAsk).not.toHaveBeenCalled();
+    await recomputeAndPush(ctx, { ...opts, askPermission: true });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(maybeAsk).toHaveBeenCalledTimes(1);
+    expect(restrictionHint).not.toHaveBeenCalled(); // the question is still open
+    answer(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(restrictionHint).toHaveBeenCalledTimes(1);
+  });
+
   it('a new grant reschedules the device right away', async () => {
     const maybeAsk = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
     globalThis.NotifyPermission = { maybeAsk };

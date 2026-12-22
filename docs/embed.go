@@ -9,3 +9,14 @@ import _ "embed"
 //
 //go:embed privacy-policy.md
 var PrivacyPolicy []byte
+
+// Support is support.md, rendered the same way at /support (bd med-w6gx.38).
+//
+//go:embed support.md
+var Support []byte
+
+// DeleteAccount is delete-account.md, rendered the same way at /delete-account
+// (bd med-w6gx.38).
+//
+//go:embed delete-account.md
+var DeleteAccount []byte

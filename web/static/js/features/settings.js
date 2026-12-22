@@ -58,6 +58,7 @@ async function paintCloudPush(toggleBtn, on) {
     const note = doc?.getElementById('cloud-push-note');
     const card = doc?.getElementById('cloud-push-card');
     if (!np || !note || !card) return;
+    np.renderRestriction?.(); // Enable just granted, or refused: RB2 follows
     try {
         // Undecided: the card's Enable is the one-tap path, so the note is for denied only.
         const denied = (await np.state()) === 'denied';
@@ -1264,6 +1265,7 @@ async function bindLocalNotifications() {
                 console.error('[settings] notification permission request failed', e);
             }
             enable.disabled = false;
+            window.NotifyPermission?.renderRestriction?.();
             await refreshLocalNotifyState();
         });
         test.addEventListener('click', async () => {
@@ -1437,9 +1439,9 @@ function bindMedRegister() {
         // With an account the choice syncs and survives a move or restore.
         const local = document.documentElement.classList.contains('wg-local-vault');
         const picked = await safeChoose('', [
-            { value: 'us', label: 'US register', sub: local ? 'Needs an account. Without one, no name check runs.' : 'Sends the name to RxNav (US NIH).', selected: current === 'us' },
+            { value: 'us', label: 'US register', sub: local ? 'Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.' : 'Sends the name through our server to NIH (RxNav).', selected: current === 'us' },
             { value: 'eu', label: 'EU register', sub: 'Checked on this phone; nothing is sent.', selected: current === 'eu' },
-        ], { title: 'Check medicine names in', hint: local ? 'Applies on this phone only.' : '' });
+        ], { title: 'Check medicine names in', hint: local ? 'Kept on this phone. If you create an account, it moves there.' : '' });
         if ((picked !== 'us' && picked !== 'eu') || picked === current) return;
         saveBodySettings({ med_register: picked });
     });
@@ -1689,6 +1691,7 @@ function openSettingsPage(name) {
     _openSettingsPages.set(name, page);
     if (name === 'integrations') window.SettingsIntegrations?.bindPage(page);
     if (name === 'devices') mountCloudDevices();
+    if (name === 'notifications') window.NotifyPermission?.renderRestriction?.();
     if (name === 'units') refreshBmiHint().catch(() => {});
     return page;
 }

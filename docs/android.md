@@ -453,6 +453,21 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
   **Reminders** channel; switching that channel off counts as `denied`, and
   Enable opens its settings.
+- **Battery use "Restricted" (bd med-nt9p.78):** Android then holds the alarm
+  until the user lifts it, exact grant or not. `notifications.restriction` →
+  `{restricted, canOpenSettings}`: `restricted` is
+  `ActivityManager.isBackgroundRestricted`, `canOpenSettings` whether Android
+  has a screen for the next op. `notifications.openRestriction` opens the app's
+  battery page (`android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL`), else its
+  details page, and replies `true` once launched (not on return), `false` when
+  neither opened. No event: the page reads the value again on every return. No
+  battery-optimisation permission is asked for: ordinary optimisation does not
+  hold allow-while-idle alarms. The RESTRICTED standby bucket is left out on
+  purpose: with *Alarms & reminders* allowed our alarm is on time in it,
+  without it the day's second reminder waits up to 24 hours, but
+  `notifications.permission` already reports that grant and opening the app
+  lifts the bucket. Phone makers' own battery managers do not report here
+  (Known limitations).
 - **Before the first unlock (Direct Boot, bd med-nt9p.57):** the `Fire` and
   `Rearm` receivers are `directBootAware` and `Rearm` also takes
   `LOCKED_BOOT_COMPLETED`, so after a reboot (e.g. an overnight OTA) the
@@ -1174,6 +1189,13 @@ invite, *Turn on sync* (records left on the phone) → the claim page past its
 due time: nothing posts, no alarm, an empty shade → claimed, the account's own
 reminder rings.
 
+**`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
+invite without claiming it): `notifications.restriction` follows the app's
+battery use (set through its app op) in local mode and on an account page; a
+due reminder is held while the app is restricted and closed, and posts once the
+restriction is lifted; `notifications.openRestriction` opens the system screen
+(`reminder-restricted-system-screen`) and Back returns.
+
 **Agent how-to.**
 
 ```bash
@@ -1514,15 +1536,17 @@ so local IndexedDB never mixes with an account's. The mode switch, first run
 and bridge ops are below ([Local mode: the shell](#local-mode-the-shell-bd-med-nt9p324)).
 
 The EU medicine register is bundled too: choosing **Settings → Features → Check
-names in → EU register** loads it on the first medication-name check from the
-local `appassets.androidplatform.net` origin. The explicit `medtracker-ema-*`
+names in → EU register** lets the editor's **Check name** button load it (opening
+or saving a medication never does, bd med-w6gx.37) from the local `appassets.androidplatform.net` origin. The explicit `medtracker-ema-*`
 Cache API cache stores the register on that origin and reuses it after an app
 relaunch; `LocalApp`'s HTTP `no-store` header does not disable this cache.
 Storage is best-effort: if denied or evicted, an already loaded register still
 works in memory and a later page load needs to read the bundled asset again.
-The choice persists locally across relaunches, separately from every account
-origin; moving into an account starts at US, so pick EU again there. The local
-US option needs an account and performs no name check without one.
+The choice persists locally across relaunches and travels with a move into an
+account; a move that replaces the account's store with no choice made on the
+phone starts it on EU, a Merge keeps the account's own
+([cloud-mode.md](cloud-mode.md#eu-medicines-register-on-device)). The local US
+option needs an account and performs no name check without one.
 
 - **Bundle (CI only):** `android.yml` (and `android-qa.yml`, with `QA=1` and
   prefix `android-qa`) runs [`ios/bundle-web.sh`](../ios/bundle-web.sh) before Gradle with
@@ -1938,7 +1962,8 @@ Play Console → Grow users → Store presence → Main store listing. English o
   `Private log for meds, blood pressure, weight, workouts, sleep and food`
 - **Category:** Medical.
 - **Contact details:** a public email `<public support email>`; website
-  <https://github.com/korjavin/medicationtrackerbot/issues> (the iOS support URL).
+  `https://<base>/support` (the iOS support URL; 404 until the server has
+  `SUPPORT_CONTACT`, [environment.md](environment.md)).
 - **Full description** (max 4000; it ends with the medical disclaimer, as on iOS):
 
 ```text
@@ -2015,8 +2040,8 @@ Overview answers:
   or in any browser at the account's address. On-device mode: Settings →
   Backup & import → Erase data on this device, which also deletes the
   anonymous trial record (`local-trial`). **Delete account URL:**
-  `https://<base>/privacy` (section 8 describes account deletion, section 4
-  the on-device erase).
+  `https://<base>/delete-account` ([delete-account.md](delete-account.md): the
+  account and the on-device erase; 404 until the server has `SUPPORT_CONTACT`).
 
 Data types (every type not listed: not collected, not shared):
 

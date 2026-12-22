@@ -13,6 +13,7 @@ import {
 } from 'vitest';
 import { loadCloudShimFrontendEnv, createInMemoryRecordsPort, applyIncomingReplica } from './helpers/cloud-shim-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
+import { mergeRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
@@ -601,6 +602,78 @@ describe('cloud medication identity through the real RxNorm port', () => {
             expect(settingsWrites(write)).toHaveLength(1); // the test's own put
             expect(env.window.localStorage.getItem('medRegister:unknown')).toBe('us');
         });
+
+        // bd med-w6gx.37: the W1 save's default. It only ever writes 'eu'.
+        describe('first run (POST /api/settings/med-register/first-run)', () => {
+            const FIRST_RUN = ['/api/settings/med-register/first-run', 'POST'];
+            const settingsRow = async () => (await env.records.list('settings')).find((r) => r.recordId === 'settings');
+
+            // testscenarios/common/new-account-eu-register.yaml
+            it('an empty vault gets EU: the first medicine sends no name and loads no EU register', async () => {
+                const ensure = vi.fn();
+                // Mirrors web/cloud/js/ema.js createEmaLoader: 'idle' before ensure().
+                const router = routerWith({ emaLoader: { ensure, state: () => ({ status: 'idle' }) } });
+                await env.records.put('settings', { recordId: 'settings', clientTs: 5, deleted: false, timezone: 'Asia/Tokyo' });
+                expect(await router(...FIRST_RUN)).toEqual({ ok: true, med_register: 'eu' });
+                expect(await settingsRow()).toMatchObject({ timezone: 'Asia/Tokyo', med_register: 'eu' });
+                const { id } = await router('/api/medications', 'POST', edit('Lipitor'));
+                await router(`/api/medications/${id}`, 'POST', edit('Sortis'));
+                expect((await router('/api/medications/ema-check?name=Sortis&poll=1')).status).toBe('idle');
+                expect(fetchRxnav).not.toHaveBeenCalled();
+                expect(ensure).not.toHaveBeenCalled();
+            });
+
+            it('a vault that ever held a medication, a deleted one too, writes nothing and stays on the US lookup', async () => {
+                for (const gone of [false, true]) {
+                    await env.records.put('medication', { ...LIPITOR });
+                    if (gone) await env.records.del('medication', 1);
+                    const write = vi.spyOn(env.records, 'put');
+                    // Not caught up: nothing to write, so W1 is not held up either.
+                    expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: true, med_register: 'us' });
+                    expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true, med_register: 'us' });
+                    expect(settingsWrites(write)).toHaveLength(0);
+                    write.mockRestore();
+                }
+                await routerWith()('/api/medications/rx-check?name=Lipitor');
+                expect(fetchRxnav).toHaveBeenCalled();
+            });
+
+            it('not caught up (canFloor false): ok false, nothing written', async () => {
+                const write = vi.spyOn(env.records, 'put');
+                expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: false, med_register: 'us' });
+                expect(settingsWrites(write)).toHaveLength(0);
+            });
+
+            it('not caught up but a register is already stored: ok, so W1 closes; nothing written', async () => {
+                for (const stored of ['us', 'eu']) {
+                    await env.records.put('settings', { recordId: 'settings', clientTs: 5, deleted: false, med_register: stored });
+                    const write = vi.spyOn(env.records, 'put');
+                    expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: true, med_register: stored });
+                    expect(settingsWrites(write)).toHaveLength(0);
+                    write.mockRestore();
+                }
+            });
+
+            it('a stored choice stands, also one that lands while the write is queued; no "us" is ever written', async () => {
+                const write = vi.spyOn(env.records, 'put');
+                await pick('us');
+                expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true, med_register: 'us' });
+                expect((await settingsRow()).med_register).toBe('us');
+                expect(settingsWrites(write)).toHaveLength(1); // the pick
+
+                // The user's pick is queued first; the default's re-read sees it.
+                await env.records.put('settings', { recordId: 'settings', clientTs: 6, deleted: false });
+                await Promise.all([pick('us'), routerWith()(...FIRST_RUN)]);
+                expect((await settingsRow()).med_register).toBe('us');
+            });
+
+            it('two at once write once', async () => {
+                const router = routerWith();
+                const write = vi.spyOn(env.records, 'put');
+                await Promise.all([router(...FIRST_RUN), router(...FIRST_RUN), router(...FIRST_RUN)]);
+                expect(settingsWrites(write).map(([, r]) => r.med_register)).toEqual(['eu']);
+            });
+        });
     });
 
     it('does not revive a saved chip or block Save when RxNav is unavailable', async () => {
@@ -643,6 +716,7 @@ describe('saved EU register match (bd med-3u28.10)', () => {
     });
     let env;
     let reg;
+    let ensure;
 
     beforeEach(async () => {
         env = loadCloudShimFrontendEnv();
@@ -650,9 +724,10 @@ describe('saved EU register match (bd med-3u28.10)', () => {
         env.window.loadMeds = vi.fn();
         env.window.safeAlert = vi.fn();
         reg = { status: 'ready', catalogue: REV90 };
+        ensure = vi.fn();
         env.window.offlineAwareApiCall = createApiRouter({}, {
             records: env.records, win: env.window, rxnorm: null,
-            emaLoader: { ensure: vi.fn(), state: () => reg },
+            emaLoader: { ensure, state: () => reg },
             now: () => Date.parse('2026-10-30T12:00:00Z'), timeZone: () => 'UTC',
             effects: { scheduleReminderRecompute: vi.fn() },
         });
@@ -814,6 +889,20 @@ describe('saved EU register match (bd med-3u28.10)', () => {
         expect(med.ema).toEqual(REF90('Voltaren', 'Diclofenac Potassium'));
         const rowEl = window._buildMedsRow(med, JSON.parse(med.schedule)); // ER13
         expect(rowEl.querySelector('.wg-meds-row__eu').textContent).toBe('EU Diclofenac Potassium');
+
+        // Reopened after a reload, list not loaded: the saved match with
+        // "Check name" under it (ER14); opening loads nothing.
+        reg = { status: 'idle' };
+        window.closeModal();
+        window.fillMedEditor(med);
+        await vi.waitFor(() => expect(document.getElementById('med-eu-check')).not.toBeNull());
+        expect(Array.from(document.getElementById('med-eu-slot').children, (el) => el.textContent)).toEqual([
+            'EU · Diclofenac Potassium', 'Saved EU entry · Rev.90, data of 09.10.2026',
+            'Check name', 'Checked on this phone; nothing is sent.',
+        ]);
+        expect(ensure).not.toHaveBeenCalled();
+        document.getElementById('med-eu-check').click();
+        await vi.waitFor(() => expect(ensure).toHaveBeenCalledTimes(1));
 
         // Offline reopen: the register can't load; the saved match still shows.
         reg = { status: 'unavailable' };
@@ -2226,6 +2315,118 @@ describe('account zone floor — one projection zone per account (bd med-wi09.19
         expect((await floorOf(b)).timezone).toBe('Europe/Berlin'); // B wrote no floor of its own
         expect((await callB('/api/doses/act', 'POST', { occ_ids: [onA[0].occId], action: 'take' })).updated).toBe(1);
         expect((await callB('/api/settings')).timezone_source).toBe('floor');
+    });
+
+    // bd med-w6gx.37 (Archie 86023): a zone filled in by a Merge is a pin and
+    // beats the floor, so it would move the doses with no plan or approval.
+    it('Merge: the phone\'s pinned zone stays out while the account holds a live medication, and comes in without one', async () => {
+        const row = (recordType, rec) => ({ recordType, clientTs: 5, deleted: false, ...rec });
+        const phone = [row('settings', {
+            recordId: 'settings', timezone: 'Asia/Tokyo', dismissed_tz_suggestion: 'UTC', dismissed_tz_suggestions: ['UTC'],
+            height_cm: 180, height_unit: 'cm', show_bmi: false,
+        })];
+        const floor = row('tzfloor', { recordId: 'tzfloor', clientTs: 0, timezone: 'Europe/Berlin', at: 1 });
+        const merged = async (here) => {
+            const byType = {};
+            for (const r of mergeRecords(here, phone)) (byType[r.recordType] = byType[r.recordType] || []).push(r);
+            const records = createInMemoryRecordsPort(byType);
+            const settings = (await records.list('settings'))[0];
+            return { settings, planned: (await doses(device(records, 'Europe/Berlin'))).map((d) => d.plannedAt) };
+        };
+        const berlin8 = [iso(Date.UTC(2026, 2, 10, 7, 0))];
+        const own = row('settings', { recordId: 'settings', height_unit: 'ftin' });
+        for (const here of [[own], []]) { // with and without a settings row
+            const { settings, planned } = await merged([...here, floor, row('medication', med)]);
+            for (const k of ['timezone', 'dismissed_tz_suggestion', 'dismissed_tz_suggestions']) expect(settings).not.toHaveProperty(k);
+            expect(settings).toMatchObject({ height_cm: 180, height_unit: here.length ? 'ftin' : 'cm', show_bmi: false });
+            expect(planned).toEqual(berlin8);
+
+            // No live medication (a deleted one does not count): the phone's zone comes in.
+            const gone = await merged([...here, floor, row('medication', { recordId: 1, deleted: true })]);
+            expect(gone.settings).toMatchObject({ timezone: 'Asia/Tokyo', dismissed_tz_suggestion: 'UTC', height_cm: 180 });
+        }
+    });
+
+    // bd med-w6gx.37 (Archie 86087): the breakage pass's three probes, over the
+    // real domains; now is 10 Dec 12:00Z, every medicine is daily at 09:00.
+    describe('Merge: the phone\'s zone changes come in only together with its zone', () => {
+        const MERGED_AT = Date.parse('2026-12-10T12:00:00Z');
+        const TYPES = ['settings', 'medication', 'medsched', 'intake', 'tzplan', 'tzhistory', 'tztransition', 'ledgercut'];
+        const dump = async (records) => (await Promise.all(TYPES.map(async (type) => (
+            (await records.listRaw(type)).map((r) => ({ ...r, recordType: type })))))).flat();
+        const load = (rows) => createInMemoryRecordsPort(Object.fromEntries(
+            TYPES.map((type) => [type, rows.filter((r) => r.recordType === type)])));
+        const addMed = (records, at, name, tz_shift_policy) => createMedicationsDomain({
+            records, now: () => at, timeZone: 'Europe/Berlin', rxnorm: null,
+        }).create({ name, dosage: '1', schedule: JSON.stringify({ type: 'daily', times: ['09:00'] }), tz_shift_policy });
+        const planned = async (records, from, to, timeZone = 'Europe/Berlin') => (await createIntakeDomain({
+            records, now: () => MERGED_AT, timeZone,
+        }).occurrences({ fromMs: Date.parse(from), toMs: Date.parse(to) }))
+            .map((d) => `${d.medId} ${d.plannedAt.slice(5, 16)} ${d.state}`).sort();
+        // A phone pinned to Berlin that moves to Tokyo at `movedAt`, plan approved.
+        const phoneTo = async (movedAt, medFrom) => {
+            const records = createInMemoryRecordsPort();
+            await device(records, 'Europe/Berlin', movedAt - 10 * 86400_000)('/api/settings', 'POST', { timezone: 'Europe/Berlin' });
+            if (medFrom) await addMed(records, medFrom, 'Phone', 'strict');
+            const call = device(records, 'Europe/Berlin', movedAt);
+            const { planCreated } = await call('/api/settings', 'POST', { timezone: 'Asia/Tokyo' });
+            if (planCreated) await call('/api/tz-plan/current/approve', 'POST', {});
+            return dump(records);
+        };
+
+        it('an account with its own zone or floor and a daily medicine taken: no extra due dose, today\'s stays 08:00Z', async () => {
+            const start = Date.parse('2026-11-05T06:00:00Z');
+            const phone = await phoneTo(Date.parse('2026-11-20T06:00:00Z'));
+            expect(phone.map((r) => r.recordType)).toContain('tztransition');
+            const account = createInMemoryRecordsPort({
+                ledgercut: [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: '2026-11-01T00:00:00Z' }],
+            });
+            await addMed(account, start, 'Account', 'flexible');
+            for (const day of ['2026-12-08', '2026-12-09']) {
+                const at = Date.parse(`${day}T08:10:00Z`);
+                const doseDomain = createIntakeDomain({ records: account, now: () => at, timeZone: 'Europe/Berlin' });
+                const due = await doseDomain.occurrences({ fromMs: at - 3600_000, toMs: at });
+                expect(due).toHaveLength(1);
+                await doseDomain.act({ occIds: due.map((d) => d.occId), action: 'take', takenAt: iso(at) });
+            }
+            const here = await dump(account);
+            const window = ['2026-12-08T00:00:00Z', '2026-12-12T23:00:00Z'];
+            const before = await planned(load(here), ...window);
+            expect(before.map((d) => d.split(' ').slice(1).join(' '))).toEqual([
+                '12-08T08:00 taken', '12-09T08:00 taken', '12-10T08:00 due', '12-11T08:00 upcoming', '12-12T08:00 upcoming',
+            ]);
+            const settings = (timezone) => ({ recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, ...timezone });
+            for (const own of [[settings({ timezone: 'Europe/Berlin' })], [settings({ height_cm: 170 })], []]) {
+                const merged = mergeRecords([...here, ...own], phone, { keepRegister: true });
+                expect(await planned(load(merged), ...window)).toEqual(before);
+            }
+        });
+
+        it('a medicine but no settings record, the phone\'s approved plan still running: one dose a day per medicine', async () => {
+            const start = Date.parse('2026-12-05T06:00:00Z');
+            const phone = await phoneTo(Date.parse('2026-12-09T12:00:00Z'), start);
+            expect(phone.find((r) => r.recordId === 'tzplan-current')).toMatchObject({ status: 'APPROVED' });
+            const account = createInMemoryRecordsPort();
+            await addMed(account, start + 60_000, 'Account', 'strict');
+            const merged = load(mergeRecords(await dump(account), phone, { keepRegister: true }));
+            const meds = (await merged.list('medication')).map((m) => String(m.recordId)).sort();
+            expect(meds).toHaveLength(2);
+            const coming = await planned(merged, '2026-12-10T12:00:00Z', '2026-12-13T00:00:00Z');
+            expect(coming).toEqual(meds.flatMap((m) => [`${m} 12-11T08:00 upcoming`, `${m} 12-12T08:00 upcoming`]));
+        });
+
+        it('no medicine and no zone in the account: zone, transitions and plan all come in', async () => {
+            const phone = await phoneTo(Date.parse('2026-12-09T12:00:00Z'), Date.parse('2026-12-05T06:00:00Z'));
+            const merged = mergeRecords([{
+                recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, med_register: 'eu',
+            }], phone, { keepRegister: true });
+            expect(merged.find((r) => r.recordType === 'settings')).toMatchObject({ med_register: 'eu', timezone: 'Asia/Tokyo' });
+            const zoneRows = phone.filter((r) => ['tzplan', 'tztransition'].includes(r.recordType));
+            expect(zoneRows.map((r) => r.recordType).sort()).toEqual(['tzplan', 'tztransition']);
+            expect(merged).toEqual(expect.arrayContaining(zoneRows));
+            const window = ['2026-12-08T00:00:00Z', '2026-12-13T00:00:00Z', 'Asia/Tokyo'];
+            expect(await planned(load(merged), ...window)).toEqual(await planned(load(phone), ...window));
+        });
     });
 
     it('an explicit pick on B replaces the floor on A after sync', async () => {

@@ -307,6 +307,8 @@ type recordMu struct {
 	// getFileTooBig makes getFile return Telegram's ">20 MB" rejection, standing
 	// in for a large Mi Band backup the public Bot API refuses to resolve.
 	getFileTooBig bool
+	// getFiles counts getFile calls, the first step of any download.
+	getFiles int
 }
 
 func newRecordingTG(t *testing.T) *recordingTG {
@@ -334,6 +336,7 @@ func newRecordingTG(t *testing.T) *recordingTG {
 		switch method {
 		case "getFile":
 			rec.mu.Lock()
+			rec.mu.getFiles++
 			tooBig := rec.mu.getFileTooBig
 			rec.mu.Unlock()
 			if tooBig {
@@ -711,7 +714,7 @@ func seedLinkedBot(t *testing.T, store *cloudstore.Repo, botUsername string, cha
 	}); err != nil {
 		t.Fatalf("UpsertBot: %v", err)
 	}
-	if err := store.LinkChat(t.Context(), inv.Account.ID, chatID, time.Now().UTC()); err != nil {
+	if err := store.LinkChat(t.Context(), inv.Account.ID, "secret", chatID, time.Now().UTC()); err != nil {
 		t.Fatalf("LinkChat: %v", err)
 	}
 }
@@ -1340,8 +1343,9 @@ func TestChildWebhook_CallbackQueryWithoutMessage(t *testing.T) {
 	f := linkedBotTap(t, tg)
 	privRaw := publishInboxKey(t, f.store, f.accountID)
 
-	// callback_query with NO "message" field (cq.Message == nil).
-	update := `{"update_id":3,"callback_query":{"id":"cbq-nomsg","data":"s:1767225600:confirm","from":{"id":6918132008}}}`
+	// callback_query with NO "message" field (cq.Message == nil). In a private
+	// chat the user's id (Bot API CallbackQuery.from) is the chat's id.
+	update := `{"update_id":3,"callback_query":{"id":"cbq-nomsg","data":"s:1767225600:confirm","from":{"id":12345}}}`
 	rec := postWebhook(t, f.top, f.childPath, f.secret, update)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("callback webhook status = %d, body %q", rec.Code, rec.Body.String())
@@ -1710,6 +1714,320 @@ func TestChildWebhook_CallbackQueryFromForeignChatIsIgnored(t *testing.T) {
 	}
 }
 
+// A linked bot stays with its linked chat (bd med-xmo1): /start from any other
+// chat changes nothing and gets one fixed reply; unlinking and setting the bot up
+// again is the way to move it. recordingTG's sendMessage mirrors the real Bot API
+// contract tgclient.SendMessageReturningID reads (internal/tgclient/tgclient.go:357).
+func TestChildWebhook_StartKeepsLinkedChat(t *testing.T) {
+	tg := newRecordingTG(t)
+	f := linkedBotTap(t, tg) // linked to chat 12345
+	publishInboxKey(t, f.store, f.accountID)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	const stem = "s:1767225600"
+	startFrom := func(chatID string) string {
+		return `{"update_id":7,"message":{"message_id":3,"text":"/start hello","chat":{"id":` + chatID + `,"type":"private"}}}`
+	}
+
+	// Backdate the link, so a rewritten linked_at_unix (whole seconds) shows.
+	if err := f.store.LinkChat(ctx, f.accountID, f.secret, 12345, now.Add(-time.Hour)); err != nil {
+		t.Fatalf("LinkChat (backdate): %v", err)
+	}
+	if err := f.store.ReplaceSchedule(ctx, f.accountID, []cloudstore.ScheduledPushInput{
+		{FireAt: now.Add(-time.Minute), Delivery: cloudstore.DeliveryTelegram, TGText: "Time to take", TGCallback: stem},
+	}, now); err != nil {
+		t.Fatalf("ReplaceSchedule: %v", err)
+	}
+	pending, err := f.store.DueScheduledPushes(ctx, now)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("DueScheduledPushes = %+v, %v", pending, err)
+	}
+	if err := f.store.MarkPushSent(ctx, pending[0].ID, now, 9); err != nil {
+		t.Fatalf("MarkPushSent: %v", err)
+	}
+	before, err := f.store.BotByAccount(ctx, f.accountID)
+	if err != nil {
+		t.Fatalf("BotByAccount: %v", err)
+	}
+
+	var logs bytes.Buffer
+	captureSlog(t, slog.NewTextHandler(&logs, nil))
+	rec := postWebhook(t, f.top, f.childPath, f.secret, startFrom("987654321"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	after, err := f.store.BotByAccount(ctx, f.accountID)
+	if err != nil {
+		t.Fatalf("BotByAccount: %v", err)
+	}
+	if after.ChatID == nil || *after.ChatID != 12345 || !after.LinkedAt.Equal(*before.LinkedAt) {
+		t.Fatalf("link changed: chat %v linked_at %v; want 12345, %v", after.ChatID, after.LinkedAt, before.LinkedAt)
+	}
+	if id, err := f.store.LastReminderMessageID(ctx, f.accountID, stem); err != nil || id != 9 {
+		t.Fatalf("LastReminderMessageID = %d, %v; want 9 kept", id, err)
+	}
+	if n := inboxCount(t, f.store, f.accountID); n != 0 {
+		t.Fatalf("queued %d events, want 0", n)
+	}
+	var sent struct {
+		ChatID int64  `json:"chat_id"`
+		Text   string `json:"text"`
+	}
+	if len(tg.mu.sent) != 1 {
+		t.Fatalf("sent %v, want exactly one reply", tg.mu.sent)
+	}
+	if err := json.Unmarshal([]byte(tg.mu.sent[0]), &sent); err != nil {
+		t.Fatalf("decode sent: %v", err)
+	}
+	if sent.ChatID != 987654321 || sent.Text != linkedElsewhereMessage {
+		t.Fatalf("reply = %+v, want the fixed text to the sender", sent)
+	}
+	if strings.Contains(logs.String(), "987654321") {
+		t.Fatalf("the other chat's id was logged: %s", logs.String())
+	}
+
+	// The linked chat's own repeat /start still works and keeps the message id.
+	if rec := postWebhook(t, f.top, f.childPath, f.secret, startFrom("12345")); rec.Code != http.StatusOK {
+		t.Fatalf("repeat /start status = %d", rec.Code)
+	}
+	if len(tg.mu.sent) != 2 || !strings.Contains(tg.mu.sent[1], welcomeMessage) {
+		t.Fatalf("sent %v, want a welcome for the linked chat", tg.mu.sent)
+	}
+	if id, err := f.store.LastReminderMessageID(ctx, f.accountID, stem); err != nil || id != 9 {
+		t.Fatalf("after repeat /start LastReminderMessageID = %d, %v; want 9", id, err)
+	}
+
+	// The way the reply describes: Unlink in Settings, set the bot up again.
+	if rec := doReq(t, f.top, http.MethodDelete, "http://"+f.host+"/api/telegram", f.host, f.session, nil); rec.Code != http.StatusOK {
+		t.Fatalf("unlink status = %d", rec.Code)
+	}
+	if rec := doReq(t, f.top, http.MethodPost, "http://"+f.host+"/api/telegram/byo", f.host, f.session, []byte(`{"token":"777:GOODTOKEN"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("set up again status = %d", rec.Code)
+	}
+	bot, err := f.store.BotByAccount(ctx, f.accountID)
+	if err != nil {
+		t.Fatalf("BotByAccount: %v", err)
+	}
+	if rec := postWebhook(t, f.top, "/tg/bot/"+f.accountID+"/"+bot.WebhookSecret, bot.WebhookSecret, startFrom("987654321")); rec.Code != http.StatusOK {
+		t.Fatalf("/start after new setup status = %d", rec.Code)
+	}
+	if bot, err = f.store.BotByAccount(ctx, f.accountID); err != nil || bot.ChatID == nil || *bot.ChatID != 987654321 {
+		t.Fatalf("after unlink + new setup bot = %+v, %v; want the new chat linked", bot, err)
+	}
+}
+
+// A linked bot listens only to its linked chat, an unlinked one only to /start
+// and /help (bd med-n9ni). Every update kind goes through the one check. The
+// bodies mirror the Bot API's Update object (core.telegram.org/bots/api#update):
+// message / edited_message / channel_post, and callback_query, whose message is
+// optional and whose from is the user who tapped.
+func TestChildWebhook_ListensOnlyToLinkedChat(t *testing.T) {
+	const linked, other, group = "12345", "987654321", "-1001234567890"
+	message := func(field, rest string) func(string) string {
+		return func(id string) string {
+			return `{"update_id":8,"` + field + `":{"message_id":4,"from":{"id":987654321},"chat":{"id":` + id + `},` + rest + `}}`
+		}
+	}
+	tap := func(data string) func(string) string {
+		return func(id string) string {
+			return `{"update_id":8,"callback_query":{"id":"cbq-k","data":"` + data + `","from":{"id":987654321},"message":{"message_id":9,"chat":{"id":` + id + `}}}}`
+		}
+	}
+	oldTap := func(data string) func(string) string {
+		return func(id string) string {
+			return `{"update_id":8,"callback_query":{"id":"cbq-k","data":"` + data + `","from":{"id":` + id + `}}}`
+		}
+	}
+	const photo = `"photo":[{"file_id":"large","file_size":9000,"width":900,"height":900}]`
+	const nxkDoc = `"document":{"file_id":"NXKFILE","file_name":"export.nxk","file_size":1024}`
+	kinds := []struct {
+		name     string
+		update   func(id string) string
+		sent     int // replies to another chat of a linked bot
+		answered int // answers to a tap that is not accepted
+		queued   int // events sealed when it comes from the linked chat
+	}{
+		{"command", message("message", `"text":"/bp 128 84"`), 1, 0, 1},
+		{"text", message("message", `"text":"felt dizzy"`), 1, 0, 1},
+		{"photo", message("message", photo), 1, 0, 1},
+		{"photo with a command as caption", message("message", photo+`,"caption":"/start"`), 1, 0, 1},
+		{"album photo", message("message", `"media_group_id":"13",`+photo), 1, 0, 1},
+		// The fake serves no real backup here, so the linked chat queues nothing;
+		// TestChildWebhook_NXKDocumentSealsVitalsToMailbox covers the import.
+		{"nxk document", message("message", nxkDoc), 1, 0, 0},
+		{"edited message", message("edited_message", `"text":"/bp 128 84"`), 0, 0, 0},
+		{"channel post", message("channel_post", `"text":"/bp 128 84"`), 0, 0, 0},
+		{"med tap", tap("s:1767225600:confirm"), 0, 1, 1},
+		{"med tap without message", oldTap("s:1767225600:confirm"), 0, 1, 1},
+		{"workout tap", tap("w:6:20260720:snooze1h"), 0, 1, 1},
+		{"workout tap without message", oldTap("w:6:20260720:snooze1h"), 0, 1, 1},
+		{"measure tap", tap("bp:1767225600:skip"), 0, 1, 1},
+		{"measure tap without message", oldTap("bp:1767225600:skip"), 0, 1, 1},
+	}
+	for _, k := range kinds {
+		t.Run(k.name, func(t *testing.T) {
+			tg := newRecordingTG(t)
+			f := linkedBotTap(t, tg) // linked to chat 12345
+			publishInboxKey(t, f.store, f.accountID)
+			var logs bytes.Buffer
+			captureSlog(t, slog.NewTextHandler(&logs, nil))
+
+			// declined posts the update and checks that only the fixed answer came of it.
+			declined := func(state, id string, wantSent int) {
+				t.Helper()
+				logs.Reset()
+				tg.mu.Lock()
+				tg.mu.sent, tg.mu.answered, tg.mu.edits, tg.mu.getFiles = nil, nil, nil, 0
+				tg.mu.Unlock()
+				if rec := postWebhook(t, f.top, f.childPath, f.secret, k.update(id)); rec.Code != http.StatusOK {
+					t.Fatalf("%s: status = %d, want 200", state, rec.Code)
+				}
+				if n := inboxCount(t, f.store, f.accountID); n != 0 {
+					t.Errorf("%s: queued %d events, want 0", state, n)
+				}
+				if due, err := f.store.DueScheduledPushes(t.Context(), time.Now().Add(3*time.Hour)); err != nil || len(due) != 0 {
+					t.Errorf("%s: scheduled %d re-fires (%v), want 0", state, len(due), err)
+				}
+				tg.mu.Lock()
+				defer tg.mu.Unlock()
+				if tg.mu.getFiles != 0 || len(tg.mu.edits) != 0 {
+					t.Errorf("%s: getFile calls = %d, edits = %v; want none", state, tg.mu.getFiles, tg.mu.edits)
+				}
+				if len(tg.mu.sent) != wantSent || len(tg.mu.answered) != k.answered {
+					t.Fatalf("%s: sent %v, answered %v; want %d and %d", state, tg.mu.sent, tg.mu.answered, wantSent, k.answered)
+				}
+				for _, s := range tg.mu.sent {
+					var got struct {
+						ChatID json.Number `json:"chat_id"`
+						Text   string      `json:"text"`
+					}
+					if err := json.Unmarshal([]byte(s), &got); err != nil || got.ChatID.String() != id || got.Text != linkedElsewhereMessage {
+						t.Errorf("%s: reply = %s (%v), want the fixed text to the sender", state, s, err)
+					}
+				}
+				for _, a := range tg.mu.answered {
+					if !strings.Contains(a, callbackAckUnknown) {
+						t.Errorf("%s: tap answered with %s, want the fixed text", state, a)
+					}
+				}
+				for _, leak := range []string{other, group, "128 84", "dizzy"} {
+					if strings.Contains(logs.String(), leak) {
+						t.Errorf("%s: log contains %q: %s", state, leak, logs.String())
+					}
+				}
+			}
+
+			declined("another chat", other, k.sent)
+			if _, err := f.db.ExecContext(t.Context(), `UPDATE tg_bots SET chat_id = NULL, linked_at_unix = NULL`); err != nil {
+				t.Fatalf("clear link: %v", err)
+			}
+			declined("no chat linked", other, 0)
+
+			// The linked chat: every kind works as before.
+			if err := f.store.LinkChat(t.Context(), f.accountID, f.secret, 12345, time.Now().UTC()); err != nil {
+				t.Fatalf("LinkChat: %v", err)
+			}
+			if rec := postWebhook(t, f.top, f.childPath, f.secret, k.update(linked)); rec.Code != http.StatusOK {
+				t.Fatalf("linked chat: status = %d", rec.Code)
+			}
+			if n := inboxCount(t, f.store, f.accountID); n != k.queued {
+				t.Errorf("linked chat: queued %d events, want %d", n, k.queued)
+			}
+			if strings.HasPrefix(k.name, "nxk") && tg.mu.getFiles != 1 {
+				t.Errorf("linked chat: getFile calls = %d, want 1", tg.mu.getFiles)
+			}
+		})
+	}
+
+	// A bot linked in a group: chat.id is the group's, from.id the member's.
+	t.Run("linked group", func(t *testing.T) {
+		tg := newRecordingTG(t)
+		f := linkedBotTap(t, tg)
+		publishInboxKey(t, f.store, f.accountID)
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE tg_bots SET chat_id = NULL, linked_at_unix = NULL`); err != nil {
+			t.Fatalf("clear link: %v", err)
+		}
+		for i, u := range []string{
+			message("message", `"text":"/start@mt_child_bot"`)(group),
+			message("message", `"text":"/bp@mt_child_bot 128 84"`)(group),
+			tap("s:1767225600:confirm")(group),
+			oldTap("s:1767225600:confirm")(other), // no chat to compare: not accepted
+		} {
+			if rec := postWebhook(t, f.top, f.childPath, f.secret, u); rec.Code != http.StatusOK {
+				t.Fatalf("update %d: status = %d", i, rec.Code)
+			}
+		}
+		if n := inboxCount(t, f.store, f.accountID); n != 2 {
+			t.Fatalf("queued %d events, want 2 (the command and the tap in the group)", n)
+		}
+	})
+}
+
+// A /start whose bot changes while it is being handled: the store decides, not
+// the row read at the start. duringBody runs after the secret check, while the
+// request body is read.
+func TestChildWebhook_StartWhileBotChanges(t *testing.T) {
+	setup := func(t *testing.T) (*recordingTG, tapFixture) {
+		tg := newRecordingTG(t)
+		f := linkedBotTap(t, tg)
+		if _, err := f.db.ExecContext(t.Context(), `UPDATE tg_bots SET chat_id = NULL, linked_at_unix = NULL`); err != nil {
+			t.Fatalf("clear link: %v", err)
+		}
+		return tg, f
+	}
+	start := func(t *testing.T, f tapFixture, duringBody func()) {
+		t.Helper()
+		body := io.MultiReader(readerFunc(func([]byte) (int, error) { duringBody(); return 0, io.EOF }),
+			strings.NewReader(`{"update_id":7,"message":{"message_id":3,"text":"/start","chat":{"id":987654321,"type":"private"}}}`))
+		r := httptest.NewRequest(http.MethodPost, "http://localhost"+f.childPath, body)
+		r.Header.Set("X-Telegram-Bot-Api-Secret-Token", f.secret)
+		rec := httptest.NewRecorder()
+		f.top.ServeHTTP(rec, r)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, want 200", rec.Code)
+		}
+	}
+
+	t.Run("another chat linked first", func(t *testing.T) {
+		tg, f := setup(t)
+		start(t, f, func() {
+			if err := f.store.LinkChat(t.Context(), f.accountID, f.secret, 12345, time.Now().UTC()); err != nil {
+				t.Errorf("LinkChat: %v", err)
+			}
+		})
+		if bot, err := f.store.BotByAccount(t.Context(), f.accountID); err != nil || bot.ChatID == nil || *bot.ChatID != 12345 {
+			t.Fatalf("bot = %+v, %v; want chat 12345 kept", bot, err)
+		}
+		if len(tg.mu.sent) != 1 || !strings.Contains(tg.mu.sent[0], "already connected") {
+			t.Fatalf("sent %v, want the fixed reply", tg.mu.sent)
+		}
+	})
+	t.Run("set up anew", func(t *testing.T) {
+		tg, f := setup(t)
+		start(t, f, func() {
+			bot, err := f.store.BotByAccount(t.Context(), f.accountID)
+			if err != nil {
+				t.Errorf("BotByAccount: %v", err)
+				return
+			}
+			bot.WebhookSecret = "new-setup"
+			if err := f.store.UpsertBot(t.Context(), *bot); err != nil {
+				t.Errorf("UpsertBot: %v", err)
+			}
+		})
+		if bot, err := f.store.BotByAccount(t.Context(), f.accountID); err != nil || bot.ChatID != nil {
+			t.Fatalf("bot = %+v, %v; want the new setup unlinked", bot, err)
+		}
+		if len(tg.mu.sent) != 0 {
+			t.Fatalf("sent %v, want nothing", tg.mu.sent)
+		}
+	})
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
 // Re-delivery of the same tap queues a second event. That is fine — the client's
 // apply is idempotent — but it must never be lost, and it must never 500.
 func TestChildWebhook_CallbackQueryRedeliveryQueuesAgainAndStays200(t *testing.T) {
@@ -1904,7 +2222,7 @@ func TestChildWebhook_WorkoutSnoozeWithoutMessageUsesGenericText(t *testing.T) {
 	publishInboxKey(t, f.store, f.accountID)
 
 	// callback_query with NO "message" field (cq.Message == nil).
-	update := `{"update_id":3,"callback_query":{"id":"cbq-w","data":"w:6:20260720:snooze1h","from":{"id":6918132008}}}`
+	update := `{"update_id":3,"callback_query":{"id":"cbq-w","data":"w:6:20260720:snooze1h","from":{"id":12345}}}`
 	if rec := postWebhook(t, f.top, f.childPath, f.secret, update); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
@@ -2310,6 +2628,12 @@ func TestChildWebhook_HelpAndUnknownCommands(t *testing.T) {
 		t.Fatalf("/help@bot did not produce the help reply: %v", got)
 	}
 
+	// Everything below needs a linked chat (bd med-n9ni).
+	if rec := postWebhook(t, top, childPath, bot.WebhookSecret,
+		`{"update_id":31,"message":{"message_id":21,"text":"/start","chat":{"id":777,"type":"private"}}}`); rec.Code != http.StatusOK {
+		t.Fatalf("/start status = %d", rec.Code)
+	}
+
 	// An unknown command is answered, not silently dropped. Since med-eas.29.2
 	// the relay may NOT tell /bogus from /bp (that would mean reading the
 	// command surface of a message it must not understand), so it tries to seal
@@ -2319,7 +2643,7 @@ func TestChildWebhook_HelpAndUnknownCommands(t *testing.T) {
 		`{"update_id":4,"message":{"message_id":3,"text":"/bogus","chat":{"id":777,"type":"private"}}}`); rec.Code != http.StatusOK {
 		t.Fatalf("/bogus status = %d", rec.Code)
 	}
-	if got := sentSince(2); len(got) != 1 || !strings.Contains(got[0], "finish setting up") {
+	if got := sentSince(3); len(got) != 1 || !strings.Contains(got[0], "finish setting up") {
 		t.Fatalf("unknown command not answered: %v", got)
 	}
 
@@ -2331,7 +2655,7 @@ func TestChildWebhook_HelpAndUnknownCommands(t *testing.T) {
 		`{"update_id":5,"message":{"message_id":4,"text":"I ate two eggs","chat":{"id":777,"type":"private"}}}`); rec.Code != http.StatusOK {
 		t.Fatalf("free text status = %d", rec.Code)
 	}
-	if got := sentSince(3); len(got) != 1 || !strings.Contains(got[0], "finish setting up") {
+	if got := sentSince(4); len(got) != 1 || !strings.Contains(got[0], "finish setting up") {
 		t.Fatalf("free text not routed to the mailbox: %v", got)
 	}
 }
@@ -2773,6 +3097,9 @@ func TestChildWebhook_CommandWithoutInboxKeyIsDropped(t *testing.T) {
 	postWebhook(t, top, "/tg/manager/"+managerSecret, managerSecret,
 		`{"update_id":1,"message":{"message_id":1,"from":{"id":6918132008},"chat":{"id":100,"type":"private"},"managed_bot_created":{"bot":{"id":909,"username":"`+prov.Suggested+`"}}}}`)
 	bot, _ := store.BotByAccount(t.Context(), account.ID)
+	if err := store.LinkChat(t.Context(), account.ID, bot.WebhookSecret, 12345, time.Now().UTC()); err != nil {
+		t.Fatalf("LinkChat: %v", err)
+	}
 
 	// A seal that never happened must wake nothing (bd med-5fo): there is no
 	// mail to drain, and a wake is a push the user may see.

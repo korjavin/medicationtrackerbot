@@ -57,6 +57,8 @@ type Handler struct {
 	aasa           []byte // apple-app-site-association JSON; nil = route off, see SetAppleAppSiteAssociation
 	assetLinks     []byte // assetlinks.json; nil = route off, see SetAndroidAssetLinks
 
+	supportPages map[string][]byte // /support and /delete-account; nil without SUPPORT_CONTACT, see renderSupportPages
+
 	privacyPage  []byte // docs/privacy-policy.md rendered with this base domain, see privacy.go
 	landingRaw   []byte // web/cloud/index.html verbatim, used to build landingIndex
 	landingIndex []byte // landingRaw + "request an invite" contact line; nil = serve the raw shell file (today's behavior), see SetRequestInviteEmail
@@ -108,6 +110,7 @@ func New(baseDomain string, store accountStore, shellFS fs.FS, appFS fs.FS, doma
 	buildID := buildIDFrom(idx)
 	idx, buildID = stampDevVersion(idx, buildID, vcsRevision())
 	productName := privacyEnv("PRIVACY_NAME", "MyHealthBot")
+	operator := privacyEnv("PRIVACY_OPERATOR", "its developer")
 	return &Handler{
 		baseDomain:   baseDomain,
 		store:        store,
@@ -119,7 +122,8 @@ func New(baseDomain string, store accountStore, shellFS fs.FS, appFS fs.FS, doma
 		buildID:      buildID,
 		api:          api,
 		landingRaw:   landing,
-		privacyPage:  renderPrivacyPage(docs.PrivacyPolicy, baseDomain, privacyContact(), productName, privacyEnv("PRIVACY_OPERATOR", "its developer")),
+		privacyPage:  renderPublicPage(docs.PrivacyPolicy, baseDomain, privacyContact(), productName, operator),
+		supportPages: renderSupportPages(baseDomain, supportContact(), productName, operator),
 		inviteIndex:  invite,
 		handoffIndex: handoff,
 	}
@@ -448,8 +452,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.serveVersion(w, r)
 			return
 		case privacyPath:
-			servePrivacy(w, h.privacyPage)
+			servePublicPage(w, h.privacyPage)
 			return
+		case supportPath, deleteAccountPath:
+			// Without a contact there is no page: on to the shell's ordinary 404.
+			if page, ok := h.supportPages[r.URL.Path]; ok {
+				servePublicPage(w, page)
+				return
+			}
 		case feedbackReaderPath:
 			noStore(w)
 			// Decrypted attachments only exist in page memory, so they are shown
