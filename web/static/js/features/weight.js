@@ -652,8 +652,7 @@ function renderWeightGoalCard(logs, goalData, goalLine, bmiRes) {
             if (Math.abs(diff) < 0.05) {
                 deltaLines.push('At goal');
             } else {
-                const sign = diff > 0 ? '+' : '\u2212';
-                deltaLines.push(`${sign}${fmt(Math.abs(diff))} to goal`);
+                deltaLines.push(`${fmt(Math.abs(diff))} to goal`);
             }
         }
     }
