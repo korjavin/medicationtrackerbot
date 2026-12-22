@@ -660,36 +660,45 @@ function noteTGEvent(event) {
   // Resolved and found nothing to store, not because it was a dry run.
   const idle = outcome === 'unsure' && !stored && !input.dry_run;
   const refused = new Set((result.failures || []).map((f) => String(f.id)));
-  const doses = error ? [] : namedDoses(op, input).filter((id) => !refused.has(id));
+  const doses = error ? [] : namedDoses(op, input).filter((d) => !refused.has(d.name));
   run.calls.push({ round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp });
 }
 
-// The ids of the doses a call asked to record as taken or skipped, repeats
-// included. A medication at a time is named by its slot's id.
+// The doses a call asked to record as taken or skipped, repeats included: `name`
+// as the call (and its failures) names it, plus the row id or the slot it means.
+const isMarked = (row) => !!row && (row.status === 'TAKEN' || row.status === 'SKIPPED');
 const doseSlot = (medId, at) => `intake-${medId}-${Math.floor(Date.parse(at) / 1000)}`;
 function namedDoses(op, input) {
   const list = (l) => (Array.isArray(l) ? l : []);
-  const marks = (status) => status === 'TAKEN' || status === 'SKIPPED';
+  const byId = (id) => ({ name: String(id), id: String(id), slot: String(id) });
   switch (op) {
-    case 'medications.doses.act': return ['take', 'skip'].includes(input.action) ? list(input.occ_ids).map(String) : [];
+    case 'medications.doses.act': return ['take', 'skip'].includes(input.action) ? list(input.occ_ids).map(byId) : [];
     case 'medications.confirm_schedule': return list(input.intake_ids).length
-      ? input.intake_ids.map(String) : list(input.medication_ids).map((id) => doseSlot(id, input.scheduled_at));
-    case 'medications.intake.update': return list(input.updates).filter((u) => u && marks(u.status)).map((u) => String(u.id));
-    case 'medications.skip': return [String(input.intake_id)];
+      ? input.intake_ids.map(byId) : list(input.medication_ids).map((id) => ({ name: String(id), slot: doseSlot(id, input.scheduled_at) }));
+    case 'medications.intake.update': return list(input.updates).filter(isMarked).map((u) => byId(u.id));
+    case 'medications.skip': return [byId(input.intake_id)];
     default: return [];
   }
 }
 
-// How often each dose that this run saved was named, for those named more than
-// once. run.doses maps a saved row's id to its slot, so both names count.
-function repeatedDoses(run) {
-  const saved = new Set(run.doses.values());
+// repeatedDoses: did the calls name a dose more than once that this run saved?
+// '' no, 'once' one dose twice, 'more' anything the sentence for that would not
+// fit, also a dose that a later call reverted. A name is resolved like the
+// domain does it: the row with that id, else the row of that medication and time.
+async function repeatedDoses(run, records) {
+  const named = run.calls.flatMap((c) => c.doses);
+  if (!run.savedDoses.size || named.length < 2) return '';
+  const rows = await records.list('intake');
   const times = new Map();
-  for (const id of run.calls.flatMap((c) => c.doses)) {
-    const slot = run.doses.get(id) || id;
-    if (saved.has(slot)) times.set(slot, (times.get(slot) || 0) + 1);
+  for (const { id, slot } of named) {
+    const row = rows.find((r) => String(r.recordId) === id)
+      || rows.find((r) => doseSlot(r.medication_id, r.scheduled_at) === slot);
+    const key = row ? String(row.recordId) : id;
+    if (run.savedDoses.has(key)) times.set(key, { n: (times.get(key)?.n || 0) + 1, row });
   }
-  return [...times.values()].filter((n) => n > 1);
+  const repeats = [...times.values()].filter((t) => t.n > 1);
+  if (!repeats.length) return '';
+  return repeats.length === 1 && repeats[0].n === 2 && isMarked(repeats[0].row) ? 'once' : 'more';
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
@@ -719,7 +728,7 @@ const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 // call failed, or something may be in the app already, where the model's "try
 // again" would log it twice. A meal dry run keeps the model's answer: that is
 // how "how many calories in 2 eggs?" is answered.
-function savedVerdict(run, verbosity) {
+function savedVerdict(run, verbosity, repeated) {
   const open = unsavedCalls(run.calls);
   // Only taken against skipped, no write started and no other dose there as
   // asked: certainly nothing new. The fixed text speaks of private
@@ -733,12 +742,9 @@ function savedVerdict(run, verbosity) {
   if (run.calls.some((c) => c.outcome === 'saved')) {
     // The sentence fits one dose named twice; more than that is rare and sends
     // the person to the app (Miles).
-    const repeats = repeatedDoses(run);
-    const once = repeats.length === 1 && repeats[0] === 2;
     // Out of rounds: the model may have had more to save.
-    const unsure = open.length > 0 || run.exhausted || (repeats.length > 0 && !once);
-    if (unsure) return { fixed: true, text: TG_UNSURE_TEXT };
-    return { fixed: false, text: once ? TG_DONE_TEXT + TG_ONCE : TG_DONE_TEXT };
+    if (open.length > 0 || run.exhausted || repeated === 'more') return { fixed: true, text: TG_UNSURE_TEXT };
+    return { fixed: false, text: repeated === 'once' ? TG_DONE_TEXT + TG_ONCE : TG_DONE_TEXT };
   }
   if (!run.wroteFlag && !open.length && !run.exhausted && run.calls.some((c) => c.outcome === 'already')) {
     return { fixed: false, text: TG_ALREADY_TEXT };
@@ -1073,7 +1079,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     // 3. Retry once, exactly as a first run.
     attempts = 1;
   }
-  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, doses: new Map(), calls: [], called: false, preference: false, exhausted: false };
+  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
   await records.put(TG_AGENT_MARKER_TYPE, { recordId: markerId, clientTs: run.startedAt, deleted: false, startedAt: run.startedAt, ...(attempts ? { attempts } : {}) });
 
   let answer;
@@ -1097,7 +1103,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     currentTGRun = null;
   }
 
-  const verdict = savedVerdict(run, verbosity);
+  const verdict = savedVerdict(run, verbosity, await repeatedDoses(run, records));
   // Generic verbosity means no health value may cross Telegram (the same rule
   // reminders and command confirmations honour). A free-text answer can contain
   // readings the user asked to keep off chat, and we cannot reliably tell, so
@@ -1191,9 +1197,7 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
   const put = async (type, record, ...rest) => {
     const run = currentTGRun;
     const res = await records.put(type, record, ...rest);
-    if (run && type === 'intake' && (record.status === 'TAKEN' || record.status === 'SKIPPED')) {
-      run.doses.set(String(record.recordId), doseSlot(record.medication_id, record.scheduled_at));
-    }
+    if (run && type === 'intake' && isMarked(record)) run.savedDoses.add(String(record.recordId));
     return res;
   };
   return createApiRouter(ctx, {

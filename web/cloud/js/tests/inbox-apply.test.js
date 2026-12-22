@@ -3015,10 +3015,26 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     it.each(both.flatMap((v) => [
         [v, 'two doses, each twice', [turn(take(DOSE_A, DOSE_B)), turn(take(DOSE_A, DOSE_B))]],
         [v, 'one dose three times', [turn(take(DOSE_A)), turn(take(DOSE_A)), turn(take(DOSE_A))]],
+        [v, 'one dose twice, then undone', [turn(take(DOSE_A)), turn(take(DOSE_A)), turn(write('medications.doses.act', { occ_ids: [DOSE_A], action: 'undo' }))]],
     ]))('more repeats than the sentence can say stay uncertain (%s): %s', async (verbosity, _name, script) => {
         const t = setup([...script, say()], { verbosity });
         await t.send();
         expectReply(t.editReply, UNSURE_TEXT);
+    });
+
+    // An older id for the same medicine and time: one row it is the same dose,
+    // next to a row with the slot's own id it is another.
+    it.each([
+        ['the only row, named by its id and by its slot', false, 1],
+        ['two rows, both taken now', true, 2],
+        ['two rows, one taken before', true, 2, 'TAKEN'],
+    ])('names are matched to the stored rows: %s', async (_name, keepSlotRow, taken, status) => {
+        const { intake } = marked(status || 'PENDING');
+        const old = { ...seed().intake[0], recordId: 'intake-old-1' };
+        const t = setup([turn(take('intake-old-1')), turn(take(DOSE_A)), say()], { seedMore: { intake: [old, ...intake.slice(keepSlotRow ? 0 : 1)] } });
+        await t.send();
+        expectReply(t.editReply, keepSlotRow ? DONE_TEXT : `${DONE_TEXT} One dose came up twice and was recorded once. If you meant another dose, log it in the app.`);
+        expect((await t.records.list('intake')).filter((r) => r.status === 'TAKEN')).toHaveLength(taken);
     });
 
     it.each(both)('a second identical entry that is lost stays uncertain (%s)', async (verbosity) => {
