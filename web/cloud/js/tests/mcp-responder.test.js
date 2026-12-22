@@ -15,12 +15,11 @@ import { openDb } from '../localdb.js';
 
 // The coverage sweep drives medications.create, whose domain module calls the
 // rxnorm port — the real one fetches RxNav over the network. Stub it file-wide;
-// no test here asserts on interaction warnings. It resolves a real rxcui so the
+// it mirrors createRxnormPort's searchRxNorm. It resolves a real rxcui so the
 // created row carries the rxcui/normalized_name that medications.list documents.
 vi.mock('../rxnorm.js', () => ({
   createRxnormPort: () => ({
     searchRxNorm: async () => ({ rxcui: '2601723', normalizedName: 'tirzepatide' }),
-    checkInteractions: async () => [],
   }),
 }));
 

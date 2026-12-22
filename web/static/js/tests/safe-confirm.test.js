@@ -117,6 +117,17 @@ describe('safeConfirm — in-page modal', () => {
         await expect(promise).resolves.toBe(true);
     });
 
+    it('tone danger with destructive: false keeps the clay icon and a sun, focused confirm (kit WD17)', async () => {
+        const { window, document } = env;
+        const promise = window.safeConfirm('Not logged.', null, { icon: 'pill', tone: 'danger', destructive: false });
+        expect(document.querySelector('.wg-dialog__icon').className).toBe('wg-dialog__icon');
+        const confirm = document.querySelector('.mt-confirm-modal__confirm');
+        expect(confirm.classList.contains('wg-btn--primary')).toBe(true);
+        expect(document.activeElement).toBe(confirm);
+        confirm.click();
+        await expect(promise).resolves.toBe(true);
+    });
+
     it('a safePrompt note callback is not mistaken for the static caution line', async () => {
         const { window, document } = env;
         const prompt = window.safePrompt('Goal', { value: '70', note: () => null });

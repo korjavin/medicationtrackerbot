@@ -125,7 +125,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         center.removeAllPendingNotificationRequests()
         // Every press the page has not acked yet edits the new list too, or a
         // schedule built before the press would bring the taken / snoozed rows back.
-        let edited = ReminderTag.queued(.standard, vault: owner).reduce(items, ReminderTag.edit)
+        let edited = ReminderTag.replay(items, ReminderTag.queued(.standard, vault: owner), openTags: openTags)
         let rows = edited.prefix(Notifications.cap).map { ($0, ReminderTag.row($0)) }
         // Shade cleanup (contract v1 C): only a page that sends openTags asks for it.
         if let openTags { await tidy(keep: openTags.union(rows.compactMap { $0.1.tag }), for: owner) }

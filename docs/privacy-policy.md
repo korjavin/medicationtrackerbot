@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-04. This policy covers the {{NAME}} web app at
+Effective 2026-12-21. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -142,7 +142,7 @@ disconnect it.
 **e. Lookups.** Food search terms and barcodes go to a food database — ours,
 through our server, unless you set your own, in which case they go directly
 there. Drug names go through our server to RxNav, a U.S. National Library of
-Medicine service, to normalise the name and check interactions. **This
+Medicine service, to normalise the name. **This
 happens automatically whenever you save or edit a medication with an
 account**; there is no separate switch for it today. We do not store or log
 either kind of lookup.
@@ -326,6 +326,7 @@ create accounts for them.
 - 2026-10-25: rewritten by data category; product name, contact address, metadata and retention tables, provider categories and your rights added.
 - 2026-12-03: section 5 names a workout's calories and distance and the Android read of entries older than 30 days; the Android push installation id (sections 2 and 7) and WebView crash reports (section 7) added.
 - 2026-12-04: section 2 states when a phone's push token is deleted.
+- 2026-12-21: section 3e: a drug name sent to RxNav is now used only to normalise the name.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

@@ -22,19 +22,12 @@ import { computeReminderHorizon } from '../../../domain/reminders.js';
 
 const EMA_ASSET = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/ema-article57-rev90-v1.json');
 
-// Fake rxnorm port (Task 8: "warning alert (fake rxnorm port)") — the real
-// browser impl does live RxNav fetches (Task 6); tests substitute a
-// deterministic port instead of hitting the network.
+// Fake rxnorm port — the real browser impl does live RxNav fetches; this one
+// always answers "ran, no match" (web/cloud/js/rxnorm.js searchRxNorm). The
+// suites below that need matches import the real port over a fake fetch.
 vi.mock('../../../cloud/js/rxnorm.js', () => ({
     createRxnormPort: () => ({
-        async searchRxNorm(name) {
-            return name === 'WarnDrug'
-                ? { rxcui: 'rx-warn', normalizedName: name }
-                : { rxcui: '', normalizedName: '' };
-        },
-        async checkInteractions(rxcuis) {
-            return rxcuis.length > 1 ? ['Interaction between A and B: severe'] : [];
-        }
+        async searchRxNorm() { return { rxcui: '', normalizedName: '' }; },
     })
 }));
 
@@ -156,47 +149,10 @@ describe('cloud shim contract — meds CRUD flows (features/meds.js over web/dom
         expect(list).toHaveLength(1);
     });
 
-    it('surfaces an interaction warning from the injected rxnorm port on the second interacting medication', async () => {
-        const { window, document } = env;
-        fillMedForm(window, document, { name: 'WarnDrug', dosage: '1mg' });
-        await window.saveMedication();
-        window.safeAlert.mockClear();
-
-        fillMedForm(window, document, { name: 'WarnDrug', dosage: '2mg' });
-        await window.saveMedication();
-
-        expect(window.safeAlert).toHaveBeenCalledWith(
-            expect.stringContaining('Interaction between A and B')
-        );
-    });
-
-    it('editor shows the interaction inline once the Rx match resolves (GET /api/medications/rx-check), and Save does not alert it again', async () => {
-        const { window, document } = env;
-        fillMedForm(window, document, { name: 'WarnDrug', dosage: '1mg' });
-        await window.saveMedication();
-        window.safeAlert.mockClear();
-
-        window.showAddModal();
-        const name = document.getElementById('med-name');
-        name.value = 'WarnDrug';
-        name.dispatchEvent(new window.Event('change'));
-        await vi.waitFor(() => {
-            expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(false);
-        });
-        expect(document.getElementById('med-rx-warning-text').textContent).toContain('Interaction between A and B');
-        expect(document.getElementById('med-rx-name').textContent).toBe('Rx · WarnDrug');
-
-        document.getElementById('med-dosage').value = '2mg';
-        document.getElementById('schedule-type').value = 'as_needed';
-        await window.saveMedication();
-        expect(window.safeAlert).not.toHaveBeenCalled();
-        expect(await window.apiCall('/api/medications')).toHaveLength(2);
-    });
-
-    it('rx-check answers no match (and no warning) for an unknown drug', async () => {
+    it('rx-check answers no match for an unknown drug', async () => {
         const { window } = env;
         const res = await window.offlineAwareApiCall('/api/medications/rx-check?name=Plain', 'GET');
-        expect(res).toEqual({ rxcui: '', normalized_name: '', warning: '' });
+        expect(res).toEqual({ rxcui: '', normalized_name: '' });
     });
 
     it('deleteMed archives a medication, then permanently deletes it once archived', async () => {
@@ -333,7 +289,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
             // if it reports rank=1 or a large score (scores are query-relative).
             else if (request.pathname === '/api/rxnav/approximate') {
                 data = { approximateGroup: { candidate: [{ rxcui: '999', name: 'Caldecort / Umecta', score: '1000', rank: '1' }] } };
-            } else data = { fullInteractionTypeGroup: [] };
+            } else return { ok: false, status: 404 }; // the only routes: internal/cloudserver/rxnav_proxy.go:48-50
             return { ok: true, json: async () => data };
         });
         vi.stubGlobal('fetch', fetchRxnav);
@@ -357,7 +313,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
             await window.checkMedRx();
             expect(document.getElementById('med-rx-display').classList.contains('hidden')).toBe(true);
             expect(await window.apiCall(`/api/medications/rx-check?name=${encodeURIComponent(name)}`)).toEqual({
-                rxcui: '', normalized_name: '', warning: '',
+                rxcui: '', normalized_name: '',
             });
             await window.saveMedication();
             const [stored] = await env.records.list('medication');
@@ -379,6 +335,52 @@ describe('cloud medication identity through the real RxNorm port', () => {
         expect(fetchRxnav.mock.calls.some(([url]) => url.includes('/approximate'))).toBe(false);
     });
 
+    // bd med-w6gx.36: the dead check of matched medicines against each other is
+    // gone; only the name lookup may leave the device.
+    it('saving, editing and unarchiving with several matched medicines sends only name lookups and shows no warning', async () => {
+        const { window, document } = env;
+        const ids = { lipitor: '153165', aspirin: '1191', warfarin: '11289' };
+        replyForName = (name) => ({ idGroup: { rxnormId: [ids[name.toLowerCase()]] } });
+        const save = async (name, dosage, id = null, archived = false) => {
+            if (id) window.showEditModal(id); else window.showAddModal();
+            document.getElementById('med-name').value = name;
+            document.getElementById('med-dosage').value = dosage;
+            document.getElementById('med-archived').checked = archived;
+            await window.checkMedRx();
+            await window.saveMedication();
+            window.medications = await window.apiCall('/api/medications?archived=true');
+            return window.medications.find((m) => m.name === name);
+        };
+        await save('Lipitor', '10mg');
+        await save('Aspirin', '100mg');
+        const { id } = await save('Warfarin', '5mg');
+        expect(await save('Warfarin', '3mg', id)).toMatchObject({ dosage: '3mg', rxcui: '11289' });
+        expect(await save('Warfarin', '3mg', id, true)).toMatchObject({ archived: true });
+        expect(await save('Warfarin', '3mg', id, false)).toMatchObject({ archived: false, rxcui: '11289' });
+
+        const paths = new Set(fetchRxnav.mock.calls.map(([url]) => new URL(url, 'https://example.test').pathname));
+        expect([...paths].sort()).toEqual(['/api/rxnav/properties', '/api/rxnav/rxcui']);
+        expect(window.safeAlert).not.toHaveBeenCalled();
+        expect(document.getElementById('med-rx-warning')).toBeNull();
+    });
+
+    it('a medication saved before the check was removed keeps every stored byte through an edit of another field', async () => {
+        const { window } = env;
+        const saved = {
+            recordId: 1, clientTs: 1, deleted: false, name: 'Lipitor', dosage: '10mg', schedule: '{"type":"as_needed"}',
+            archived: false, supplement: true, start_date: null, end_date: null, rxcui: '153165', normalized_name: 'Lipitor',
+            inventory_count: null, pack_size: null, tz_shift_policy: 'strict', created_at: '2026-10-01T12:00:00Z',
+            ema: { for_name: 'Lipitor', substances: 'Atorvastatin', revision: 'EMA/518502/2018, Rev.90', data_date: '09/10/2026', sha256: 'a'.repeat(64) },
+        };
+        await env.records.put('medication', saved);
+        const [before] = await env.records.list('medication');
+        expect(await window.apiCall('/api/medications/1', 'POST', {
+            name: 'Lipitor', dosage: '20mg', schedule: saved.schedule, supplement: true, tz_shift_policy: 'strict',
+        })).toEqual({ status: 'updated' });
+        const [after] = await env.records.list('medication');
+        expect(JSON.stringify({ ...after, clientTs: 1, dosage: '10mg' })).toBe(JSON.stringify(before));
+    });
+
     it.each([
         { idGroup: { rxnormId: [] } },
         { idGroup: { rxnormId: '153165' } },
@@ -389,7 +391,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
     ])('abstains on a malformed or ambiguous exact reply: %j', async (reply) => {
         replyForName = () => reply;
         expect(await env.window.apiCall('/api/medications/rx-check?name=Lipitor')).toEqual({
-            rxcui: '', normalized_name: '', warning: '',
+            rxcui: '', normalized_name: '',
         });
         expect(fetchRxnav).toHaveBeenCalledTimes(1);
     });
@@ -397,7 +399,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
     it('accepts duplicate copies of the same exact ID as one identity', async () => {
         replyForName = () => ({ idGroup: { rxnormId: ['153165', '153165'] } });
         expect(await env.window.apiCall('/api/medications/rx-check?name=Lipitor')).toEqual({
-            rxcui: '153165', normalized_name: 'Lipitor', warning: '',
+            rxcui: '153165', normalized_name: 'Lipitor',
         });
     });
 
@@ -415,12 +417,11 @@ describe('cloud medication identity through the real RxNorm port', () => {
         window.showEditModal(1);
         await vi.waitFor(() => expect(fetchRxnav).toHaveBeenCalled());
         expect(document.getElementById('med-rx-name').textContent).toBe('');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
         expect(await window.apiCall('/api/medications/rx-check?name=Candecor&rxcui=999&exclude_id=1')).toEqual({
-            rxcui: '', normalized_name: '', warning: '',
+            rxcui: '', normalized_name: '',
         });
         expect(await window.apiCall('/api/medications/rx-check?rxcui=999')).toEqual({
-            rxcui: '', normalized_name: '', warning: '',
+            rxcui: '', normalized_name: '',
         });
         expect(write).not.toHaveBeenCalled();
         expect((await env.records.list('medication'))[0]).toMatchObject(legacy);
@@ -450,7 +451,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
         it('EU register: no RxNav call at all; an unchanged name keeps the US match, a rename takes the empty result', async () => {
             await env.records.put('medication', { ...LIPITOR });
             await pick('eu');
-            expect(await env.window.apiCall('/api/medications/rx-check?name=Lipitor')).toEqual({ rxcui: '', normalized_name: '', warning: '' });
+            expect(await env.window.apiCall('/api/medications/rx-check?name=Lipitor')).toEqual({ rxcui: '', normalized_name: '' });
             await env.window.apiCall('/api/medications/1', 'POST', edit('lipitor '));
             const kept = await stored();
             expect(kept).toMatchObject({ name: 'lipitor', rxcui: '153165', normalized_name: 'Lipitor' });
@@ -527,7 +528,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
             expect((await env.window.apiCall('/api/settings')).med_register).toBe('us');
             await env.records.put('settings', { recordId: 'settings', clientTs: 5, deleted: false, med_register: 'eu' });
             expect((await env.window.apiCall('/api/settings')).med_register).toBe('eu');
-            expect(await env.window.apiCall('/api/medications/rx-check?name=Lipitor')).toEqual({ rxcui: '', normalized_name: '', warning: '' });
+            expect(await env.window.apiCall('/api/medications/rx-check?name=Lipitor')).toEqual({ rxcui: '', normalized_name: '' });
             expect(fetchRxnav).not.toHaveBeenCalled();
         });
 
@@ -540,7 +541,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
         // once this page may write from its mirror (canFloor); before that it
         // is read, never written; the key stays (an open slice-1 tab reads it).
         const routerWith = (extra = {}) => createApiRouter({}, {
-            records: env.records, win: env.window, rxnorm: { searchRxNorm: fetchRxnav, checkInteractions: fetchRxnav },
+            records: env.records, win: env.window, rxnorm: { searchRxNorm: fetchRxnav },
             now: () => Date.parse('2026-10-30T12:00:00Z'), timeZone: () => 'UTC',
             effects: { scheduleReminderRecompute: vi.fn() }, ...extra,
         });
@@ -551,7 +552,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
             let pulled = false;
             const router = routerWith({ canFloor: async () => pulled });
             const write = vi.spyOn(env.records, 'put');
-            expect(await router('/api/medications/rx-check?name=Lipitor', 'GET')).toEqual({ rxcui: '', normalized_name: '', warning: '' });
+            expect(await router('/api/medications/rx-check?name=Lipitor', 'GET')).toEqual({ rxcui: '', normalized_name: '' });
             expect((await router('/api/settings', 'GET')).med_register).toBe('eu');
             expect(settingsWrites(write)).toHaveLength(0);
 
@@ -606,10 +607,9 @@ describe('cloud medication identity through the real RxNorm port', () => {
         const { window, document } = env;
         fetchRxnav.mockRejectedValue(new Error('offline'));
         fillMedForm(window, document, { name: 'Candecor', dosage: '8mg' });
-        window.setMedRxMatch('Caldecort', 'legacy warning');
+        window.setMedRxMatch('Caldecort');
         await window.checkMedRx('999', 'Caldecort'); // old callers are not proof
         expect(document.getElementById('med-rx-name').textContent).toBe('');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
         await window.saveMedication();
         expect((await env.records.list('medication'))[0]).toMatchObject({ name: 'Candecor', rxcui: '', normalized_name: '' });
     });

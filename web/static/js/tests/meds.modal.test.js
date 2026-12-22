@@ -1,8 +1,8 @@
 // Medication editor (kit M5–M6, med-xso6.20).
 //
 // #med-modal is a pushed .wg-page on the modal stack: Cancel / Save in the
-// page bar, Basics → Schedule → Inventory → Advanced sections, Rx chip +
-// inline interaction warning, a times list, date value rows opening a hidden
+// page bar, Basics → Schedule → Inventory → Advanced sections, an
+// Rx chip, a times list, date value rows opening a hidden
 // picker, a stock stepper, a time-zone value row opening safeChoose, Archived
 // / Supplement toggles, and a destructive Delete only when deletion is
 // allowed. The saved payload keeps the existing shape.
@@ -117,7 +117,6 @@ describe('Medication editor page (kit M5–M6)', () => {
         expect(document.getElementById('med-end-date-value').textContent).toBe('Ongoing');
         expect(document.getElementById('med-tz-policy-value').textContent).toBe('Flexible');
         expect(document.getElementById('med-rx-display').classList.contains('hidden')).toBe(true);
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
         expect(document.getElementById('med-delete-block').classList.contains('hidden')).toBe(true);
     });
 
@@ -145,7 +144,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             id: 1, name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'daily', times: ['09:30'] }),
             archived: false, tz_shift_policy: 'flexible',
         }]);
-        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showEditModal(1);
         await flush();
         expect(document.getElementById('schedule-type').value).toBe('daily');
@@ -162,7 +161,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             { id: 1, name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'daily', times: ['09:30'] }), archived: false, tz_shift_policy: 'flexible' },
             { id: 2, name: 'Ibuprofen', dosage: '200mg', schedule: JSON.stringify({ type: 'as_needed' }), archived: false, tz_shift_policy: 'flexible' },
         ]);
-        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showEditModal(1);
         await flush();
         expect(document.getElementById('schedule-type').value).toBe('daily');
@@ -612,7 +611,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             stock: { counted: 20, counted_at: '2026-09-12T10:00:00Z', seed: false, refills: [{ n: 28, at: '2026-09-21T10:00:00Z' }], taken: 18 },
             tz_shift_policy: 'medium',
         }]);
-        window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'allopurinol', warning: '' }));
+        window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'allopurinol' }));
 
         window.showEditModal(1);
         await flush();
@@ -643,7 +642,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             id: 1, name: 'Metformin', dosage: '1000mg', schedule: JSON.stringify({ type: 'as_needed' }),
             archived: false, inventory_count: 47, tz_shift_policy: 'flexible',
         }]);
-        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showEditModal(1);
         await flush();
 
@@ -667,64 +666,22 @@ describe('Medication editor page (kit M5–M6)', () => {
             expect.objectContaining({ pack_size: 28, inventory_count: 47 }));
     });
 
-    it('shows the interaction warning inline once the Rx match resolves, and Save does not alert it again', async () => {
-        const { document, window } = env;
-        const warning = 'Interaction between candesartan and ibuprofen: reduced effect';
-        window.safeAlert = vi.fn();
-        window.apiCallDirect = usRegister(async (url) => {
-            if (url.startsWith('/api/medications/rx-check')) {
-                return { rxcui: '1', normalized_name: 'candesartan', warning };
-            }
-            return { id: 9, status: 'created', warning };
-        });
-        window.DataStore.invalidateTags = vi.fn().mockResolvedValue(undefined);
-        window.DataStore.invalidateKey = vi.fn().mockResolvedValue(undefined);
-        window.loadMeds = vi.fn();
-        window.showAddModal();
-
-        const name = document.getElementById('med-name');
-        name.value = 'Candesartan';
-        name.dispatchEvent(new window.Event('change'));
-        await flush();
-
-        expect(window.apiCallDirect).toHaveBeenCalledWith(
-            expect.stringContaining('/api/medications/rx-check?name=Candesartan'), 'GET');
-        expect(document.getElementById('med-rx-name').textContent).toBe('Rx · candesartan');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(false);
-        expect(document.getElementById('med-rx-warning-text').textContent).toBe(warning);
-
-        document.getElementById('schedule-type').value = 'as_needed';
-        await window.saveMedication();
-        expect(window.safeAlert).not.toHaveBeenCalled();
-
-        // A stale inline result (renamed, saved before the new check) never
-        // swallows the warning Save returns for the medication saved.
-        window.showAddModal();
-        window.setMedRxMatch('candesartan', warning);
-        document.getElementById('med-name').value = 'Warfarin';
-        document.getElementById('schedule-type').value = 'as_needed';
-        window.apiCallDirect = vi.fn().mockResolvedValue({ id: 10, status: 'created', warning: 'Interaction between warfarin and ibuprofen: bleeding' });
-        await window.saveMedication();
-        expect(window.safeAlert).toHaveBeenCalledWith('Interaction between warfarin and ibuprofen: bleeding');
-    });
-
     it('ignores an old lookup when another editor opens with the same name', async () => {
         const { document, window } = env;
         let resolveOld;
         const oldLookup = new Promise((resolve) => { resolveOld = resolve; });
         window.apiCallDirect = vi.fn()
             .mockReturnValueOnce(oldLookup)
-            .mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+            .mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showAddModal();
         document.getElementById('med-name').value = 'Candecor';
         const oldCheck = window.checkMedRx();
         window.showAddModal();
         document.getElementById('med-name').value = 'Candecor';
         await window.checkMedRx();
-        resolveOld({ rxcui: '999', normalized_name: 'Caldecort', warning: 'old warning' });
+        resolveOld({ rxcui: '999', normalized_name: 'Caldecort' });
         await oldCheck;
         expect(document.getElementById('med-rx-name').textContent).toBe('');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
     });
 
     it('does not paint a lookup that resolves after the medication editor closes', async () => {
@@ -735,10 +692,9 @@ describe('Medication editor page (kit M5–M6)', () => {
         document.getElementById('med-name').value = 'Candecor';
         const check = window.checkMedRx();
         window.closeModal();
-        resolveLookup({ rxcui: '999', normalized_name: 'Caldecort', warning: 'old warning' });
+        resolveLookup({ rxcui: '999', normalized_name: 'Caldecort' });
         await check;
         expect(document.getElementById('med-rx-name').textContent).toBe('');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
     });
 
     describe('EU register check (kit ER3–ER9, bd med-3u28.2)', () => {
@@ -880,7 +836,7 @@ describe('Medication editor page (kit M5–M6)', () => {
 
             window.DataStore.applyOptimistic = vi.fn().mockResolvedValue({ commit: vi.fn(), rollback: vi.fn() });
             window.loadMeds = vi.fn();
-            window.apiCallDirect = vi.fn().mockResolvedValue({ id: 1, status: 'created', warning: '' });
+            window.apiCallDirect = vi.fn().mockResolvedValue({ id: 1, status: 'created' });
             document.getElementById('schedule-type').value = 'as_needed';
             await window.saveMedication();
             expect(window.apiCallDirect).toHaveBeenCalledWith('/api/medications', 'POST', expect.objectContaining({ name: 'Candecor' }));
@@ -891,7 +847,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             const { document, window } = env;
             const loading = { status: 'loading', progress: 0.2, candidates: [], ambiguous: false, source: null };
             window.apiCallDirect = vi.fn(async (url) => (url.startsWith('/api/medications/ema-check')
-                ? loading : { id: 1, status: 'created', warning: '' }));
+                ? loading : { id: 1, status: 'created' }));
             window.DataStore.applyOptimistic = vi.fn().mockResolvedValue({ commit: vi.fn(), rollback: vi.fn() });
             window.loadMeds = vi.fn();
             window.showAddModal();
@@ -952,7 +908,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             const { document, window } = env;
             window.apiCallDirect = vi.fn(async (url) => {
                 if (url.startsWith('/api/medications/ema-check')) throw new Error('shim failure');
-                return { rxcui: '1', normalized_name: 'candesartan', warning: '' };
+                return { rxcui: '1', normalized_name: 'candesartan' };
             });
             window.showAddModal();
             commitName(document, window, 'Candesartan');
@@ -962,7 +918,7 @@ describe('Medication editor page (kit M5–M6)', () => {
 
         it('US register (ema-check answers off): the Rx check runs as before and no EU DOM appears', async () => {
             const { document, window } = env;
-            window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'candesartan', warning: '' }));
+            window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'candesartan' }));
             window.showAddModal();
             commitName(document, window, 'Candesartan');
             await vi.waitFor(() => expect(document.getElementById('med-rx-name').textContent).toBe('Rx · candesartan'));
