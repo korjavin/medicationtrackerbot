@@ -21,15 +21,16 @@ final class FlowQARemindersTests: XCTestCase {
         app.launchArguments = ["-wgAccountHost", "", "-wgLocalLockOn", "NO", "-wgLocalLock", "NO", "-wgQASoftAuthn", "YES"]
         app.launch()
         XCTAssertTrue(app.webViews.buttons.firstMatch.waitForExistence(timeout: 60))
-        app.open(link)
+        let opened = Date(); app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app, timeout: 120), "claim did not open account")
 
         let settings = app.webViews.buttons["Settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 30)); settings.tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 30))
         let notifications = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Reminders & notifications'")).firstMatch
+        QA.tapSettings(app, shows: notifications, ready: Date())
         XCTAssertTrue(notifications.waitForExistence(timeout: 30)); notifications.tap()
         let enable = app.webViews.buttons["Enable"]
         XCTAssertTrue(enable.waitForExistence(timeout: 30), "no notification Enable")

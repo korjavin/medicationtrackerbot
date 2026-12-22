@@ -32,9 +32,9 @@ final class FlowQAMoveAccountTests: XCTestCase {
         // without it before the invite reloads the local document.
         app.terminate(); launch(app, ["-wgAccountHost", ""])
         XCTAssertTrue(QA.tabBarShows(app, timeout: 60))
-        app.open(link)
+        let opened = Date(); app.open(link)
         let offer = button(app, "Turn on sync")
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         let create = QA.claimContinue(app)
         let stashURL = try XCTUnwrap(QA.appContainer()?.appendingPathComponent("Library/Application Support/move/vault.json"))
         let stash = try Data(contentsOf: stashURL)
@@ -126,9 +126,9 @@ final class FlowQAMoveAccountTests: XCTestCase {
         let app = XCUIApplication()
         launch(app, ["-wgAccountHost", "", "-wgQAScene", "today"])
         XCTAssertTrue(QA.readyNode(app).waitForExistence(timeout: 120))
-        app.open(link)
+        let opened = Date(); app.open(link)
         let offer = button(app, "Turn on sync")
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         let create = QA.claimContinue(app)
         let stashURL = try XCTUnwrap(QA.appContainer()?.appendingPathComponent("Library/Application Support/move/vault.json"))
         let stash = try Data(contentsOf: stashURL)
@@ -223,20 +223,26 @@ final class FlowQAMoveAccountTests: XCTestCase {
 
     private func command(_ app: XCUIApplication, _ name: String) throws -> [String: Any] {
         let b = app.webViews.buttons["QA Move " + name]
-        XCTAssertTrue(b.waitForExistence(timeout: 30)); b.tap()
-        let node = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'QA Move {'")).firstMatch
+        XCTAssertTrue(b.waitForExistence(timeout: 30))
+        // The click handler's first statement sets "<name>-running"; the probe
+        // ignores a tap once its phase is <name>-*.
+        QA.tapRecorded(app, "QA Move " + name, timeout: 120, ready: Date()) { (probe(app)?["phase"] as? String)?.hasPrefix(name + "-") }
         let end = Date().addingTimeInterval(120)
         repeat {
-            if node.exists, let data = String(node.label.dropFirst("QA Move ".count)).data(using: .utf8),
-               let state = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let phase = state["phase"] as? String, phase == name + "-done" || phase == name + "-error" {
+            if let state = probe(app), let phase = state["phase"] as? String, phase == name + "-done" || phase == name + "-error" {
                 XCTAssertEqual(phase, name + "-done", "move probe: \(QA.json(state))")
                 return state
             }
             Thread.sleep(forTimeInterval: 0.5)
         } while Date() < end
-        XCTFail("move probe \(name) timed out: \(node.label)")
+        XCTFail("move probe \(name) timed out: \(probe(app).map { QA.json($0) } ?? "no probe")")
         return [:]
+    }
+
+    private func probe(_ app: XCUIApplication) -> [String: Any]? {
+        let node = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'QA Move {'")).firstMatch
+        guard node.exists, let data = String(node.label.dropFirst("QA Move ".count)).data(using: .utf8) else { return nil }
+        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
     }
 
     private func fault(_ path: String, _ body: [String: String]? = nil) throws -> [String: Any] {
