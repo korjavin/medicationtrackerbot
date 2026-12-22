@@ -322,6 +322,46 @@ describe('boundary() — the edit day pairs slots by order', () => {
     });
 });
 
+// bd med-sogi: an earlier boundary cancelled 09:00 into the 08:00 dose.
+describe('boundary() — an old slot already cancelled into another dose', () => {
+    const DOSE = id('2026-07-01T08:00:00Z');
+    const SLOT = id('2026-07-01T09:00:00Z');
+    const lineage = new Map([[SLOT, DOSE]]);
+    const args = (times, extra) => ({
+        oldGen: gen('UTC', ['09:00', '20:00']), newGen: gen('UTC', times), switchAt: at('2026-07-01T08:30:00Z'), lineage, ...extra
+    });
+
+    it('logged (taken, skipped or deleted): the partner is cancelled into the dose, the slot is never kept', () => {
+        const logged = [taken('2026-07-01T08:00:00Z'), { ...taken('2026-07-01T08:00:00Z'), status: 'SKIPPED' }, { recordId: DOSE, deleted: true }];
+        for (const row of logged) {
+            const moved = one(args(['10:00', '20:00'], { evidence: [row] }));
+            expect(moved.replacement[id('2026-07-01T10:00:00Z')]).toBe(DOSE);
+            expect([...moved.kept, ...moved.cancelled]).not.toContain(SLOT);
+            const sameTime = one(args(['09:00', '21:00'], { evidence: [row] }));
+            expect(sameTime.replacement[SLOT]).toBe(DOSE);
+            expect(sameTime.kept).not.toContain(SLOT);
+        }
+    });
+
+    it('not logged: the same output as without the earlier boundary', () => {
+        const undone = { ...taken('2026-07-01T08:00:00Z'), status: 'UNTAKEN' };
+        for (const evidence of [[], [undone]]) {
+            for (const times of [['10:00', '20:00'], ['09:00', '21:00'], ['06:00', '08:00'], ['08:00', '09:00', '21:00']]) {
+                expect(boundary(args(times, { evidence }))).toEqual(boundary(args(times, { evidence, lineage: undefined })));
+            }
+        }
+    });
+
+    it('a zone-change preview lists the slot in neither Before nor After', () => {
+        for (const zone of ['Etc/GMT+3', 'Etc/GMT-3', 'Africa/Abidjan']) {
+            const { before, after } = transitionPreview(args([], { newGen: gen(zone, ['09:00', '20:00']), evidence: [taken('2026-07-01T08:00:00Z')] }));
+            const today = [...before, ...after].filter((r) => r.localTime === '09:00' && r.localDate === '2026-07-01');
+            expect(today, zone).toEqual([]);
+            expect(before.map((r) => r.occId), zone).toContain(id('2026-07-01T20:00:00Z'));
+        }
+    });
+});
+
 describe('transitionPreview — MT7 Before / After', () => {
     it('a dose already taken at its old time is kept in both lists with no replacement', () => {
         // Saturday 08:30 Berlin; the 08:20 Berlin dose is taken; Berlin → Lisbon.

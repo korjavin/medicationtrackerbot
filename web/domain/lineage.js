@@ -18,6 +18,13 @@
 // slot is cancelled unless logged. On a later date an old slot with no
 // same-time partner is cancelled; its replacement is the first new occurrence
 // after it on the same old-zone local date, else none.
+// An old slot that an earlier stored boundary (`lineage`, its alias table)
+// already cancelled into a dose with evidence is that dose's alias (bd
+// med-sogi): it pairs like a logged one, but its partner is cancelled into the
+// dose, and the alias itself is not stored again: a `kept` id leaves the table
+// (lineageTable), which would open it. When the new generation has the dose's
+// own instant, that is its partner, whatever the time order; a slot the edit
+// adds at an alias's instant is a dose of its own and is stored as `kept`.
 // Output per med: {medId, kept, cancelled, replacement} — `replacement` maps
 // every cancelled occId to its canonical occId (null = no replacement). It is
 // stored on the tztransition / medsched record at approve/edit time; the
@@ -119,7 +126,8 @@ function localDateIn(ms, tz) {
 
 // Decides every slot; marks olds/news in place.
 function resolve({
-  oldGen, newGen, switchAt, evidence = [], fromMs = switchAt - LINEAGE_WINDOW_MS, toMs = switchAt + LINEAGE_WINDOW_MS,
+  oldGen, newGen, switchAt, evidence = [], lineage = new Map(),
+  fromMs = switchAt - LINEAGE_WINDOW_MS, toMs = switchAt + LINEAGE_WINDOW_MS,
 }) {
   const ev = evidenceMap(evidence);
   const olds = occurrences(oldGen, fromMs, toMs);
@@ -132,14 +140,29 @@ function resolve({
   const byKey = new Map(news.map((n) => [key(n), n]));
   const cancelNew = (n, keptOld) => {
     n.state = 'cancelled';
-    n.replacement = keptOld.occId;
+    n.replacement = keptOld.alias || keptOld.occId;
     keptOld.partnerAt = n.at;
   };
+  // The logged dose an open slot id already stands for, or null.
+  const loggedAs = (id) => {
+    const k = ev.has(id) ? null : canonical(lineage, id);
+    return k && ev.has(k) ? k : null;
+  };
+  const oldIds = new Set(olds.map((o) => o.occId));
+  for (const o of olds) {
+    o.evidence = ev.get(o.occId) || null;
+    o.alias = loggedAs(o.occId);
+    const own = o.alias && !oldIds.has(o.alias) && !used.has(o.alias) && news.find((n) => n.occId === o.alias);
+    if (!own) continue;
+    used.add(own.occId);
+    own.state = 'alias';
+    o.state = 'alias';
+  }
 
   const switchDate = localDateIn(switchAt, oldGen.timeZone);
   const editDay = [];
   for (const o of olds) {
-    o.evidence = ev.get(o.occId) || null;
+    if (o.state) continue;
     let n = byKey.get(key(o));
     if (n && used.has(n.occId)) n = null;
     if (!n && o.localDate === switchDate) {
@@ -147,7 +170,10 @@ function resolve({
       continue;
     }
     if (n) used.add(n.occId);
-    if (n && n.occId === o.occId) {
+    if (o.alias) {
+      o.state = 'alias';
+      if (n) cancelNew(n, o);
+    } else if (n && n.occId === o.occId) {
       o.state = 'kept';
       n.state = 'kept';
     } else if (o.evidence || o.at < switchAt) {
@@ -183,8 +209,8 @@ function resolve({
       const n = partners[k];
       o.paired = true;
       if (n) used.add(n.occId);
-      if (o.evidence) {
-        o.state = 'kept';
+      if (o.evidence || o.alias) {
+        o.state = o.alias ? 'alias' : 'kept';
         if (n) cancelNew(n, o);
       } else {
         o.state = 'cancelled';
@@ -195,6 +221,9 @@ function resolve({
         }
       }
     });
+  }
+  for (const n of news) {
+    n.added = !used.has(n.occId) && n.localDate === switchDate && n.at >= switchAt && !!loggedAs(n.occId);
   }
   for (const o of olds) {
     if (o.state) continue;
@@ -228,7 +257,7 @@ function resolve({
   }
   // Worth listing: what stands from the switch on, or what cancels a twin
   // that would have stood from it.
-  for (const o of olds) o.shown = o.at >= switchAt || (o.partnerAt ?? -Infinity) >= switchAt || !!o.paired;
+  for (const o of olds) o.shown = !o.alias && (o.at >= switchAt || (o.partnerAt ?? -Infinity) >= switchAt || !!o.paired);
   return { olds, news };
 }
 
@@ -248,7 +277,9 @@ export function boundary(args) {
     entry(o.medId).cancelled.push(o.occId);
     entry(o.medId).replacement[o.occId] = o.replacement;
   }
-  return [...meds.values()].filter((e) => e.cancelled.length > 0);
+  const added = news.filter((n) => n.added);
+  for (const n of added) entry(n.medId).kept.push(n.occId);
+  return [...meds.values()].filter((e) => e.cancelled.length > 0 || added.some((n) => sameMed(n.medId, e.medId)));
 }
 
 // MT7 preview: Before (current zone/schedule) and After (if applied) for the

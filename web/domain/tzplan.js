@@ -28,7 +28,7 @@ import {
   parseSchedule, planDoses, targetInWindow, nominalIntervalHours, minDoseIntervalMs, maxDoseIntervalMs,
   localDateTimeParts, historyRecordId, localWallToUtcMs,
 } from './medschedule.js';
-import { boundary, transitionPreview } from './lineage.js';
+import { boundary, loadLineage, transitionPreview } from './lineage.js';
 import { offsetMsAt } from './bp.js';
 import { createSettingsDomain } from './settings.js';
 
@@ -430,6 +430,7 @@ export function createTzPlanDomain({ records, now, timeZone }) {
       newGen: { timeZone: newTz, medications: meds, steps: Array.isArray(steps) ? steps : [] },
       switchAt: nowMs,
       evidence,
+      lineage: await loadLineage(records),
     };
   }
 

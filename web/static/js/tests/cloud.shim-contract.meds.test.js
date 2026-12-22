@@ -2662,6 +2662,80 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             ['Phone 12-10T14:00 due', ...rows('Phone', '14:00', 'upcoming', ...NEXT)]);
     });
 
+    // bd med-sogi — an earlier boundary cancelled a slot into a logged dose; a
+    // later edit the same day must not open that slot again.
+    const edit = async (records, zone, now, name, ...times) => {
+        const m = (await records.list('medication')).find((x) => x.name === name);
+        await meds(records, zone, now).update(m.recordId, { ...m, schedule: daily(...times) });
+    };
+
+    it('the schedule edited later on the merge day does not bring the logged dose back', async () => {
+        for (const times of [['09:00', '20:00'], ['10:00', '21:00']]) {
+            const phone = store();
+            await addMed(phone, TOKYO, '2026-12-08T20:00:00Z', 'Phone', ['09:00', '21:00']);
+            await act(phone, TOKYO, at('2026-12-10T00:10:00Z'));
+            const mergedAt = at('2026-12-10T05:00:00Z');
+            const merged = load(await merge(await berlinAccount(), phone, mergedAt));
+            await edit(merged, BERLIN, mergedAt + H, 'Phone', ...times);
+            const today = await openLines(merged, 'Phone', BERLIN, mergedAt + H, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']);
+            expect(today, times.join()).toEqual([`Phone 12-10T${Number(times[1].slice(0, 2)) - 1}:00 upcoming`]);
+        }
+    });
+
+    // 10 Dec in New York, and 09:00 Berlin (08:00Z) logged before the move there.
+    const NY_DAY = ['2026-12-10T05:00:00Z', '2026-12-11T04:59:00Z'];
+    const movedToNewYork = async (taken) => {
+        const phone = store();
+        await addMed(phone, BERLIN, '2026-12-10T05:00:00Z', 'Phone', ['09:00', '21:00']);
+        if (taken) await act(phone, BERLIN, at('2026-12-10T08:10:00Z'));
+        await moveZone(phone, at('2026-12-10T09:00:00Z'), NEW_YORK);
+        return phone;
+    };
+
+    it('a zone change, then a schedule edit the same day: the logged dose is not open again', async () => {
+        const now = at('2026-12-10T10:00:00Z');
+        for (const [times, evening] of [[['09:00', '20:00'], '12-11T01:00'], [['10:00', '21:00'], '12-11T02:00']]) {
+            const phone = await movedToNewYork(true);
+            await edit(phone, NEW_YORK, now, 'Phone', ...times);
+            expect(await openLines(phone, 'Phone', NEW_YORK, now, NY_DAY), times.join()).toEqual([`Phone ${evening} upcoming`]);
+        }
+    });
+
+    it('the same with the dose untaken: it is still due after the edit', async () => {
+        const now = at('2026-12-10T10:00:00Z');
+        for (const times of [['09:00', '20:00'], ['10:00', '21:00']]) {
+            const phone = await movedToNewYork(false);
+            await edit(phone, NEW_YORK, now, 'Phone', ...times);
+            expect(await openLines(phone, 'Phone', NEW_YORK, now, NY_DAY), times.join()).toContain('Phone 12-10T08:00 due');
+        }
+    });
+
+    it('several schedule edits on one day after a take, no zone change: one dose less than planned is open', async () => {
+        // 08:00 of 08:00/20:00 is taken at 08:10; then the edits, a minute apart
+        // from 08:20 on, and what is open after the last one (Berlin times).
+        const cases = [
+            [['09:00', '20:00'], ['10:00', '20:00'], ['20:00 upcoming']],
+            [['09:00', '20:00'], ['10:00', '20:00'], ['11:00', '20:00'], ['20:00 upcoming']],
+            [['09:00', '20:00'], ['08:00', '20:00'], ['20:00 upcoming']],
+            // 08:00 is planned again, so it takes the taken dose and 06:00 is open
+            [['09:00', '20:00'], ['06:00', '08:00'], ['06:00 due']],
+            // a slot more than before, at an instant an earlier edit cancelled
+            [['09:00', '20:00'], ['08:00', '09:00', '20:00'], ['09:00 upcoming', '20:00 upcoming']],
+            [['09:00', '20:00'], ['08:00', '09:00', '21:00'], ['09:00 upcoming', '21:00 upcoming']],
+            [['09:00', '20:00'], ['10:00', '20:00'], ['09:00', '10:00', '20:00'], ['09:00 upcoming', '20:00 upcoming']],
+        ];
+        for (const steps of cases) {
+            const open = steps[steps.length - 1];
+            const phone = store();
+            await addMed(phone, BERLIN, '2026-12-10T04:00:00Z', 'Phone', ['08:00', '20:00']);
+            await act(phone, BERLIN, at('2026-12-10T07:10:00Z'));
+            let now = at('2026-12-10T07:20:00Z');
+            for (const times of steps.slice(0, -1)) await edit(phone, BERLIN, now += 60_000, 'Phone', ...times);
+            const lines = await openLines(phone, 'Phone', BERLIN, now, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']);
+            expect(lines, JSON.stringify(steps)).toEqual(open.map((l) => `Phone 12-10T${String(Number(l.slice(0, 2)) - 1).padStart(2, '0')}${l.slice(2)}`));
+        }
+    });
+
     // bd med-9j4d — the file carries each dose's record id.
     // "Mark all taken" over what is due: the button's own requests, one per
     // planned instant and stamped with it (features/meds.js _tlBulkBatches :811).

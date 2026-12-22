@@ -10,8 +10,10 @@ invariants:
   - The taken 08:00 dose stays taken and no 09:00 dose appears today
   - 21:00 replaces 20:00 today
   - With 08:00 untaken instead, 09:00 replaces it even though it is already past
+  - With 08:00 taken, more edits the same day (09:00 → 10:00 → 11:00), or an edit after a time zone change that day, do not open that dose again
+  - A dose added by such an edit, still ahead, is open
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.meds.test.js#editing a twice-daily schedule mid-day  # both branches: taken 08:00 kept, untaken 08:00 → 09:00
-  android: android/qa/scenarios/core-local.mjs#schedule
-  ios: ios/UITests/FlowQACoreLocalTests.swift#testCoreLocal  # both branches: taken 08:00 kept, untaken 08:00 → 09:00
-source: [med-wi09.12, '#1352']
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js#editing a twice-daily schedule mid-day  # both branches: taken 08:00 kept, untaken 08:00 → 09:00; repeated edits and the zone change: "several schedule edits on one day", "a zone change, then a schedule edit"
+  android: android/qa/scenarios/core-local.mjs#schedule  # one edit; repeated edits run the same page code as web
+  ios: ios/UITests/FlowQACoreLocalTests.swift#testCoreLocal  # both branches: taken 08:00 kept, untaken 08:00 → 09:00; repeated edits run the same page code as web
+source: [med-wi09.12, '#1352', med-sogi]
