@@ -1070,6 +1070,11 @@ the same way.
   `feature-graphic.png` (checked in with its source,
   [`docs/design/store/`](design/store/feature-graphic.html)). Nothing is
   uploaded to Play.
+- **`workout-swipe`** (on its own; bd med-gvp5): real swipes between a workout
+  session's exercises, with gesture navigation on: slow, quick, two in a row,
+  over a set's tick, from both screen edges. `results.workoutSwipe` also
+  measures how far from the right edge a left swipe still becomes Back
+  (`rightEdge`). Twin of the iOS `swipe` part.
 
 ### Local cloud on the runner (bd med-nt9p.24)
 

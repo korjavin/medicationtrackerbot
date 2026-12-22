@@ -1,0 +1,24 @@
+id: workout-swipe-exercises
+title: Swiping to another exercise never ticks a set and loses no note
+platforms: [web, android, ios]
+preconditions:
+  - A running workout with at least three exercises, one of them taller than the screen
+steps:
+  - Swipe left slowly, then quickly, then twice in a row without a pause
+  - Swipe left and right with the finger starting on a set's tick, and ending on one
+  - Scroll down in the long exercise, then swipe to the next one
+  - Type in Notes, swipe to the next exercise and back
+  - Tap a tick right after a swipe
+  - On the second exercise, use the phone's Back gesture
+invariants:
+  - A swipe goes one exercise on, two swipes in a row go two, and it always stops on a whole exercise; after the last one comes "What's next?"
+  - No swipe ticks or changes a set, starts the rest timer or asks anything
+  - The next exercise starts at its top
+  - The note is still there, on the exercise it was typed on
+  - The tap right after a swipe ticks that set
+  - Back minimises the workout and does not also change the exercise
+source: [med-gvp5]
+covered_by:
+  web: 'web/static/js/tests/workout.session-detail.test.js#the exercise strip (med-gvp5)'
+  android: android/qa/scenarios/workout-swipe.mjs#workoutSwipe  # emulator, gesture navigation
+  ios: ios/UITests/FlowQAWorkoutSwipeTests.swift#testSwipeExercises  # simulator; Notes typed before a swipe is asserted on web and Android

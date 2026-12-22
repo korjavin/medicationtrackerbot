@@ -548,6 +548,8 @@ function _showSessionExercise(index) {
 // Next › on the last exercise (kit WA5).
 function _showSessionAddStep() {
     const ui = _sessionUi();
+    // Two flicks in a row can arrive from an earlier exercise.
+    ui.current = Math.max(0, window.WorkoutSessionsState.logs.length - 1);
     ui.addStep = true;
     ui.overview = false;
     ui.active = null;
