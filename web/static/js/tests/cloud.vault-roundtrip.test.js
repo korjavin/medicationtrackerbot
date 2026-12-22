@@ -16,6 +16,9 @@ import {
 import { createIntakeDomain, intakeRev } from '../../../../web/domain/medintake.js';
 import { createVitalsDomain } from '../../../../web/domain/vitals.js';
 import { createRemindersDomain } from '../../../../web/domain/reminders.js';
+import { createFoodDomain } from '../../../../web/domain/food.js';
+import { createWeightDomain } from '../../../../web/domain/weight.js';
+import { deriveStock } from '../../../../web/domain/stock.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -39,7 +42,8 @@ const dropGps = (data) => {
 };
 
 // The kinds that carry record_id (bd med-9j4d). Intakes keep theirs through an
-// import; the others get new ids, so identity holds on them without the field.
+// import; a restock's number gets a prefix (bd med-zpkl) and the others get new
+// ids, so identity holds on them without the field.
 const REMINTED = {
   restock: (d) => d.medications.restocks,
   bp: (d) => d.bp.readings,
@@ -99,7 +103,8 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     });
 
     it('the ids of the re-minted kinds change nothing on import', () => {
-      expect(vaultToRecords({ ...fixture, data: dropIds(fixture.data) }, { now: NOW })).toEqual(vaultToRecords(fixture, { now: NOW }));
+      const { restock, ...reminted } = REMINTED;
+      expect(vaultToRecords({ ...fixture, data: dropIds(fixture.data, reminted) }, { now: NOW })).toEqual(vaultToRecords(fixture, { now: NOW }));
     });
 
     it('a store with planned, bulk-marked, hand and tz_step doses keeps every intake id', () => {
@@ -1265,6 +1270,157 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(entries.filter((e) => e.kind === 'medication').map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16)))
       .toEqual(['10', '11', '12', '13', '14', '15'].map((d) => `07-${d}T07:00`));
   });
+
+  // bd med-zpkl: the same file merged again and again, as importAll does it.
+  const FIRST = NOW;
+  const fileOf = (rows) => JSON.parse(JSON.stringify(recordsToVault(rows, { now: NOW })));
+  const mergeFile = (here, file, now) => mergeRecords(here, vaultToRecords(file, { now }), { now, deviceTimeZone: 'UTC' });
+  const mergeTimes = (here, file, times, from = FIRST) => {
+    let out = here;
+    for (let i = 0; i < times; i += 1) out = mergeFile(out, file, from + i * 3600_000);
+    return out;
+  };
+  const live = (rows, type) => rows.filter((r) => r.recordType === type && !r.deleted);
+  const stockOf = (rows, id = 7) => (deriveStock(live(rows, 'medication').find((m) => m.recordId === id), {
+    stock: live(rows, 'stock'), restocks: live(rows, 'restock'), intakes: live(rows, 'intake'),
+  }) || {}).count;
+  const RESTOCK_ID = 1782900000000417; // what older apps mint: ms * 1000 + 0..999
+  const restock = (recordId, extra = {}) => row('restock', recordId, { medication_id: 7, quantity: 30, note: '', restocked_at: '2026-07-01T10:00:00.123Z', ...extra });
+  // Seeded with 10 pills, one taken since, 30 bought: 39 left.
+  const med = row('medication', 7, { name: 'M', schedule: '', inventory_count: 39 });
+  const seed = row('stock', 'stock-7-1782000000000-seed10', { clientTs: 0, medication_id: 7, kind: 'audit', count: 10, at: '2026-06-21T00:00:00.000Z', seed: true });
+  const dose = row('intake', 'intake-manual-1782950000000-1', {
+    medication_id: 7, scheduled_at: '2026-07-02T00:00:00Z', taken_at: '2026-07-02T00:00:00Z', status: 'TAKEN', source: 'schedule', rev: 1,
+  });
+  const phone = [med, seed, dose, restock(RESTOCK_ID)];
+
+  it('a second Merge of the same file, kind by kind: rows, and the number each feeds', async () => {
+    const day = '2026-07-08';
+    const store = [
+      ...phone,
+      row('stock', 'stock-7-1782990000000-abcdefgh', { medication_id: 7, kind: 'refill', n: 5, at: '2026-07-02T10:00:00.000Z' }),
+      row('bp', 'bp-1', { measured_at: `${day}T08:00:00Z`, systolic: 120, diastolic: 80, pulse: 60 }),
+      row('weight', 'weight-1', { measured_at: '2026-07-06T08:00:00Z', weight: 100, weight_trend: 100 }),
+      row('weight', 'weight-2', { measured_at: '2026-07-07T08:00:00Z', weight: 80, weight_trend: 98 }),
+      row('weightgoal', 'weightgoal-1', { goal: 75, set_at: '2026-07-01T00:00:00Z' }),
+      row('foodlog', 'foodlog-1', { eaten_at: `${day}T09:00:00Z`, name: 'Oats', weight: 100, calories: 380, carbs: 60, protein: 13, fat: 7, product_id: null }),
+      row('exerciselog', 'log-1', { id: 5, session_id: 1, exercise_id: 1, logged_at: `${day}T10:00:00Z`, sets_completed: 3 }),
+      row('note', '1783000000000001', { created_at: `${day}T11:00:00Z`, content: 'n', tag: 'NOTE' }),
+      row('tracker', 'tracker-1', { name: 'Water', kind: 'count' }),
+      row('trackerlog', 'trackerlog-1', { trackerId: 'tracker-1', at: `${day}T11:00:00Z`, amount: 2 }),
+    ];
+    const file = fileOf(store);
+    const numbers = async (rows) => {
+      const records = createInMemoryRecordsPort(Object.fromEntries([...new Set(rows.map((r) => r.recordType))].map((t) => [t, live(rows, t)])));
+      const ports = { records, now: () => NOW, timeZone: 'UTC' };
+      const trends = (await createWeightDomain(ports).list({ days: 0 })).map((w) => Math.round(w.weight_trend * 10) / 10);
+      return {
+        intake: [live(rows, 'intake').length, stockOf(rows)],
+        stock: [live(rows, 'stock').length, stockOf(rows)],
+        restock: [live(rows, 'restock').length, stockOf(rows)],
+        bp: [live(rows, 'bp').length],
+        weight: [live(rows, 'weight').length, ...trends.sort((a, b) => b - a)],
+        weightgoal: [live(rows, 'weightgoal').length],
+        foodlog: [live(rows, 'foodlog').length, (await createFoodDomain(ports).stats({ date: day, days: 1 })).calories],
+        exerciselog: [live(rows, 'exerciselog').length],
+        note: [live(rows, 'note').length],
+        trackerlog: [live(rows, 'trackerlog').length, live(rows, 'trackerlog').reduce((n, r) => n + r.amount, 0)],
+      };
+    };
+    const before = await numbers(store);
+    const once = mergeTimes([], file, 1);
+    expect(await numbers(once)).toEqual(before);
+    // [rows, number] after the second Merge; the first one changed nothing.
+    expect(await numbers(mergeTimes(once, file, 1, FIRST + 3600_000))).toEqual({
+      ...before,
+      // Today's behaviour, still open in med-zpkl: these double.
+      bp: [2],
+      weight: [4, 100, 100, 98, 96.2],
+      weightgoal: [2],
+      foodlog: [2, 760],
+      exerciselog: [2],
+      note: [2],
+      trackerlog: [2, 4],
+    });
+  });
+
+  it('restocks: one, two or three Merges of one file leave the same rows and the same stock', () => {
+    const file = fileOf(phone);
+    const audit = row('stock', 'stock-7-1782000000001-abcdefgh', { medication_id: 7, kind: 'audit', count: 20, at: '2026-06-22T00:00:00.000Z' });
+    // A new device; the same store (its own backup); an account that counted the pills before the refill.
+    for (const [here, rows, left] of [[[], 1, 39], [phone, 1, 39], [[med, seed, audit], 1, 49]]) {
+      for (const times of [1, 2, 3]) {
+        const out = mergeTimes(here, file, times);
+        expect(live(out, 'restock'), `${left} x${times}`).toHaveLength(rows);
+        expect(stockOf(out), `${left} x${times}`).toBe(left);
+      }
+    }
+    // The way back: the account's file into the phone it came from, whose row still has the bare number.
+    const account = mergeFile([], file, FIRST);
+    expect(live(account, 'restock').map((r) => r.recordId)).toEqual([`restock-${RESTOCK_ID}`]);
+    expect(live(mergeTimes(phone, fileOf(account), 2), 'restock')).toEqual([phone[3]]);
+    // Two devices that merge the file before they sync write one id.
+    expect(live(mergeFile([], file, FIRST + 5), 'restock')[0].recordId).toBe(live(account, 'restock')[0].recordId);
+  });
+
+  it('restocks: a file without ids, and a copy an older app merged under a new id, are found by the whole body', () => {
+    const twins = [...phone, restock(RESTOCK_ID + 1)];
+    const old = { ...fileOf(twins), data: dropIds(fileOf(twins).data) };
+    // Two equal entries of one side stay two, however often they come.
+    for (const times of [1, 2, 3]) expect(live(mergeTimes([], old, times), 'restock'), `x${times}`).toHaveLength(2);
+    expect(live(mergeTimes(phone, old, 2), 'restock')).toHaveLength(2);
+    // An app of med-9j4d minted a number and kept record_id in the body.
+    const oldApp = [med, seed, dose, restock(1783500000000001, { record_id: RESTOCK_ID })];
+    expect(live(mergeTimes(oldApp, fileOf(phone), 2), 'restock')).toEqual([oldApp[3]]);
+    // Typed by hand on two devices: another moment, so another record. Any other field counts too.
+    for (const other of [{ restocked_at: '2026-07-01T10:00:00.124Z' }, { quantity: 31 }, { note: 'x' }, { medication_id: 8 }]) {
+      const mine = [med, seed, restock(1782900000001000, other)];
+      for (const times of [1, 2]) expect(live(mergeTimes(mine, fileOf(phone), times), 'restock'), JSON.stringify(other)).toHaveLength(2);
+    }
+  });
+
+  it('restocks: the row here stands, deleted or changed; without a file id a deleted one comes back', () => {
+    const file = fileOf(phone);
+    const once = mergeFile([], file, FIRST);
+    const change = (fields) => once.map((r) => (r.recordType === 'restock' ? fields(r) : r));
+    const gone = change((r) => ({ recordType: r.recordType, recordId: r.recordId, clientTs: 1, deleted: true }));
+    expect(live(mergeTimes(gone, file, 2), 'restock')).toEqual([]);
+    expect(stockOf(mergeTimes(gone, file, 2))).toBe(9);
+    const bare = phone.map((r) => (r.recordType === 'restock' ? { recordType: r.recordType, recordId: r.recordId, clientTs: 1, deleted: true } : r));
+    expect(live(mergeTimes(bare, file, 2), 'restock')).toEqual([]);
+    const changed = change((r) => ({ ...r, quantity: 60 }));
+    expect(live(mergeTimes(changed, file, 2), 'restock')).toMatchObject([{ quantity: 60 }]);
+    // Known limit: an older app's file names no id, so nothing says it is the deleted one.
+    expect(live(mergeTimes(gone, { ...file, data: dropIds(file.data) }, 2), 'restock')).toHaveLength(1);
+  });
+
+  it('restocks: a file id is never another record\'s, whatever the file says', () => {
+    const ids = (rows) => live(rows, 'restock').map((r) => r.recordId);
+    // The number of a medicine, here and in the file: both rows stay.
+    const file = fileOf([med, seed, restock(7)]);
+    for (const times of [1, 2]) {
+      const out = mergeTimes([med, seed], file, times);
+      expect(live(out, 'medication')).toEqual([med]);
+      expect(ids(out)).toEqual(['restock-7']);
+      expect(new Set(out.map((r) => r.recordId)).size).toBe(out.length);
+    }
+    const withIds = (...list) => ({ ...file, data: { ...file.data, medications: { ...file.data.medications,
+      restocks: list.map((record_id, i) => ({ medication_id: 7, quantity: i + 1, note: '', restocked_at: '2026-07-01T10:00:00Z', record_id })) } } });
+    // Not an id any app writes: a new one, and nothing else is overwritten.
+    const bad = withIds('settings', 'restock-', 'restock-1/2', '7', -1, 1.5, 1e21, null, {}, [7], true);
+    const out = vaultToRecords(bad, { now: NOW });
+    expect(ids(out)).toHaveLength(11);
+    for (const id of ids(out)) expect(id).toMatch(new RegExp(`^restock-${NOW}\\d{3}$`));
+    expect(new Set(out.map((r) => r.recordId)).size).toBe(out.length);
+    expect(ids(mergeTimes([], bad, 2))).toHaveLength(11);
+    // One id twice in a file: two rows, found again.
+    expect(ids(mergeTimes([], withIds(5, 5), 2))).toEqual(['restock-5', 'restock-5-2']);
+    expect(ids(mergeTimes([], fileOf(mergeTimes([], withIds(5, 5), 1)), 2))).toEqual(['restock-5', 'restock-5-2']);
+    // No such medicine: the row is kept once and moves no stock.
+    const orphan = mergeTimes([med, seed], fileOf([restock(RESTOCK_ID, { medication_id: 99 })]), 2);
+    expect([ids(orphan).length, stockOf(orphan)]).toEqual([1, 10]);
+  });
+
 
   it('into an empty vault, merge lands exactly what a replace would', () => {
     const incoming = vaultToRecords(fixture, { now: NOW });

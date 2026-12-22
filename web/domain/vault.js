@@ -20,6 +20,8 @@
 //     with a numeric medication recordId in the shared `records` store; export
 //     recovers the numeric id the vault format needs and foodlog.product_id
 //     references the namespaced recordId.
+//   - restock: the bare number older apps minted (a medication's id has the same
+//     form) lands as `restock-<number>`, see restockIdFromFile.
 //   - workout group/variant/exercise/library/session/miband/exerciselog: a
 //     separate numeric body `id` (workout.js mintNumericId); recordId is a
 //     distinct string. Scheduled sessions re-mint `session-<groupId>-<date>`
@@ -149,7 +151,8 @@ const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
 // tombstone holds its slot; an incoming tombstone lands only in an empty one.
 // Apple Health rows also hold their canonical hk id (an older client restored
 // them under a fresh id), as healthimport.js importSamples does. Rows with
-// different ids are all kept, so the same item created on both sides doubles.
+// different ids are all kept, so the same item created on both sides doubles;
+// a restock is also compared by its body (heldRestocks, bd med-zpkl).
 // When it adds a weight row, every manual weight trend is rewalked; a vitals
 // day batch both sides hold gets the file's samples unioned in, and the general
 // settings record gets the fields it lacks (unionGeneralSettings).
@@ -191,10 +194,14 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
     taken.set(r.recordId, r);
     const hk = healthImportRecordId(r.recordType, r);
     if (hk && !taken.has(hk)) taken.set(hk, r);
+    // A restock under an older app's bare number holds its file id too.
+    const rs = r.recordType === 'restock' && restockIdFromFile(r.recordId);
+    if (rs && !taken.has(rs)) taken.set(rs, r);
   }
+  const held = heldRestocks(existing, incoming, taken);
   const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && !inc.deleted
     && (r.clientTs === 0 || (r.recordType === 'intake' && inc.recordType === 'intake' && fileDoseWins(r, inc)));
-  const absent = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r))
+  const absent = incoming.filter((r) => !held.has(r) && (!taken.has(r.recordId) || yields(taken.get(r.recordId), r)))
     .map((r) => (taken.has(r.recordId) || heldMeds.has(String(r.medication_id)) ? countedHere(r, taken.get(r.recordId)) : r));
   const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone, guessed });
   const replaced = new Set(added.map((r) => r.recordId));
@@ -209,6 +216,34 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   const chain = out.filter((r) => r.recordType === 'weight' && !r.deleted).sort(compareChain);
   const trends = new Map(weightTrendChain(chain).map((t, i) => [chain[i], t]));
   return out.map((r) => (trends.has(r) && !isHealthWeight(r) ? { ...r, weight_trend: trends.get(r) } : r));
+}
+
+// A restock's id in the store, from the file's `record_id` or from a store's own
+// id: `restock-<number>`, so it can never be a medication's bare number. null =
+// not an id any app writes. The optional tail is push()'s, for an id twice in
+// one file.
+function restockIdFromFile(id) {
+  if (Number.isSafeInteger(id) && id > 0) return `restock-${id}`;
+  return typeof id === 'string' && /^restock-\d+(-\d+)?$/.test(id) ? id : null;
+}
+
+// The file's restocks the receiver holds under another id (bd med-zpkl): an
+// older app's file names no id, and an older app's Merge gave the row a new one.
+// The whole body must be equal, restocked_at (the millisecond it was entered)
+// included, and one receiver row stands for one of the file's.
+function heldRestocks(existing, incoming, taken) {
+  const body = (r) => JSON.stringify(Object.entries(stripMeta(r, ['record_id'])).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const restocks = incoming.filter((r) => r.recordType === 'restock');
+  const matched = new Set(restocks.map((r) => taken.get(r.recordId)));
+  const free = new Map();
+  for (const r of existing) {
+    if (r.recordType === 'restock' && !r.deleted && !matched.has(r)) free.set(body(r), (free.get(body(r)) || 0) + 1);
+  }
+  return new Set(restocks.filter((r) => {
+    const n = taken.has(r.recordId) ? 0 : free.get(body(r)) || 0;
+    if (n > 0) free.set(body(r), n - 1);
+    return n > 0;
+  }));
 }
 
 // Two live rows of one dose (bd med-yhhj): true when the file's replaces the
@@ -541,7 +576,7 @@ function stripMeta(rec, drop = []) {
 // A row whose recordId the import cannot rebuild from its body carries it as
 // `record_id` (bd med-9j4d). Written last: an older app that imported such a
 // file stores the field in the body, and the store's own id must win. The
-// import reads it on intakes only; the other kinds carry it for med-zpkl.
+// import reads it on intakes and restocks; the other kinds carry it for med-zpkl.
 function withRecordId(rec, drop) {
   return { ...stripMeta(rec, drop), record_id: rec.recordId };
 }
@@ -1035,7 +1070,7 @@ export function vaultToRecords(vault, { now, guessed } = {}) {
     const landed = push('intake', recordId, { ...it });
     if (guessed && fileId === null) guessed.add(landed);
   }
-  for (const r of meds.restocks || []) push('restock', mintNum(), { ...r });
+  for (const r of meds.restocks || []) push('restock', restockIdFromFile(r.record_id) || `restock-${mintNum()}`, { ...r });
   for (const s of meds.schedules || []) historyFromVault('medsched', s, push);
   for (const s of meds.stock || []) historyFromVault('stock', s, push);
 

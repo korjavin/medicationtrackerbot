@@ -142,8 +142,26 @@ another device.
 
 Re-minted leaf
 ids never collide, so a leaf row on both sides lands twice, except a hand-logged
-dose that carries its `record_id`: a second Merge finds it, and a copy the receiver
-deleted stays deleted. Merge is meant for
+dose that carries its `record_id` and a restock: a second Merge finds it, and a copy the
+receiver deleted stays deleted. The other leaf kinds (hand-entered bp and weight, weight
+goals, food logs, exercise logs, diary notes, count tracker logs) still land again at every
+Merge of the same data (bd med-zpkl).
+
+Restocks (bd med-zpkl), one after the other:
+
+- by id: the file's `record_id` lands as `restock-<number>`, and a receiver's row under the
+  bare number holds that id too. The receiver's row stands, a tombstone included;
+- else by the whole body (`heldRestocks`): a live receiver restock with equal fields,
+  `restocked_at` to the millisecond included, that no row of the file names by id stands for
+  one row of the file. It covers a file without `record_id` and a copy an older app merged
+  under a new id. Two equal rows on one side stay two;
+- anything else is added. A refill entered by hand on both sides has two times and stays two.
+
+Limits: a restock deleted in the receiver comes back from a file without `record_id`; two
+devices of one account that merge such a file before they sync both add it; rows an older app
+already doubled stay.
+
+Merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
 import numbers 1..n per file — `foodproduct-<n>` (a native product exports as a
 synthetic 1..n), `tzhistory-<n>`, `tzplanhistory-<n>` — are not identity: when
@@ -167,7 +185,7 @@ are the exception and are not remapped.
 - **`record_id`** (optional, bd med-9j4d) — the store's own recordId, unchanged: a string, or
   a number where the store's id is one (a restock or a note, for example). It is written on
   every intake, restock, bp reading, weight log, weight goal, food log, exercise log,
-  diary note and tracker log. Import reads it on **intakes only** (see
+  diary note and tracker log. Import reads it on **intakes and restocks only** (see
   [`medications`](#medications)); on the other kinds it is ignored and the id is minted or
   derived as before. It is never stored as a body field. The version stays 1: an older app
   ignores the field, keeps it as an unknown body field and exports it again, so a newer app
@@ -238,7 +256,10 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   - absent (an older file) or not a string: guessed. `taken_at` equal to `scheduled_at` is a hand log with
     a new `intake-manual-<ms>-<n>` id, anything else a planned dose.
 - **restock** — `medication_id` (number), `quantity` (num), `note` (str), `restocked_at` (RFC3339).
-  Written only by clients older than the stock ledger; still counted as a refill.
+  Written only by clients older than the stock ledger; still counted as a refill. Import
+  stores it as `restock-<number>` from a `record_id` that is a positive whole number or
+  already has that form (bd med-zpkl): the bare number has the form of a medication's id, and
+  the store is keyed by id alone. Any other value, or none, gets a new `restock-<number>`.
 - **stock** (bd med-wi09.13) — the stock ledger, one immutable row per movement: `id`
   (the recordId, `stock-<medId>-<ms>-<rand>`), `medication_id` (number → medication.id),
   `kind` (`refill`|`audit`), `n` (refill: pills added) or `count` (audit: pills counted),
