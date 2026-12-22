@@ -628,12 +628,14 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     }
     const focusCancel = !inputMode && !choiceMode && !contentMode && !alertMode && !typedPhrase
         && (danger || opts.focusCancel === true);
+    // A plain list with nothing pressed starts at its first choice: Cancel sits
+    // under it, maybe scrolled out of view. A danger list keeps Cancel.
+    const startAtFirst = choiceMode && !pickMode && !danger && opts.focusCancel !== true;
     const focusEl = input
         || (choiceMode ? modal.querySelector('.mt-confirm-modal__choice[aria-pressed="true"]') : null)
+        || (startAtFirst ? modal.querySelector('.mt-confirm-modal__choice:not(:disabled)') : null)
         || (focusCancel ? cancelBtn : confirmBtn) || cancelBtn;
-    // A plain choice list with nothing pressed focuses Cancel, now under the
-    // list: preventScroll keeps a long list (AI models) opening at its top.
-    try { focusEl.focus({ preventScroll: choiceMode && focusEl === cancelBtn }); } catch (_) { /* ignore */ }
+    try { focusEl.focus(); } catch (_) { /* ignore */ }
     if (input) { try { input.select(); } catch (_) { /* ignore */ } }
 }
 

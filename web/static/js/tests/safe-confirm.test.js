@@ -467,8 +467,9 @@ describe('safeChoose — choose + Continue', () => {
     it('a plain list: Esc and Back both resolve null and remove the dialog', async () => {
         const { window, document } = env;
         const escaped = list(window);
-        // Nothing pressed: focus stays on Cancel, as before the move.
-        expect(document.activeElement).toBe(document.querySelector('.mt-confirm-modal__cancel'));
+        // Nothing pressed: focus starts at the first choice, never on a Cancel
+        // that a long list has pushed out of view.
+        expect(document.activeElement).toBe(document.querySelector('.mt-confirm-modal__choice'));
         document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
         await expect(escaped).resolves.toBeNull();
         const backed = list(window);
