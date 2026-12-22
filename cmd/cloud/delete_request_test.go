@@ -548,7 +548,7 @@ func TestDelete_HoldsToTheOpenRequest(t *testing.T) {
 		requested bool // delete --requested
 		noRequest bool
 		now       time.Time
-		before   func(t *testing.T, r *cloudstore.Repo)
+		before    func(t *testing.T, r *cloudstore.Repo)
 		prompt    func(t *testing.T, r *cloudstore.Repo) // while the prompt is open
 		refused   []string                               // nil: deleted
 	}{
