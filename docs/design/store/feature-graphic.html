@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- Source of feature-graphic.png, the Play feature graphic (bd med-nt9p.76): 1024×500, no alpha.
+     Render from the repo root with any headless Chromium:
+       chromium --headless --hide-scrollbars --window-size=1024,500 --screenshot=docs/design/store/feature-graphic.png "file://$PWD/docs/design/store/feature-graphic.html"
+     Add #icon to the URL for the other variant (the launcher icon in place of the kit's mark). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Med Tracker feature graphic</title>
+<link rel="stylesheet" href="../claude-design/ui_kits/app-v2/tokens.css">
+<style>
+@font-face { font-family: 'Space Grotesk'; font-weight: 400 600; src: url('../../../web/static/fonts/space-grotesk-latin.woff2') format('woff2'); }
+html, body { margin: 0; width: 1024px; height: 500px; overflow: hidden; }
+body { display: flex; align-items: center; justify-content: center; gap: 56px; background: var(--wg-bg-screen); color: var(--wg-fg-1); font-family: var(--wg-font-ui); }
+/* .wg-mark-lg (the app's lock and splash mark), scaled to the banner. */
+.mark { width: 224px; height: 224px; display: grid; place-items: center; border-radius: 60px; background: var(--wg-gloss-hi), var(--wg-ink); box-shadow: inset 0 0 0 1px var(--wg-line-strong); }
+.mark svg { width: 108px; height: 108px; fill: none; stroke: var(--wg-sun); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+/* The launcher icon is a mock-up with a blurred surround: show only its rounded square. */
+.icon { display: none; width: 240px; height: 240px; overflow: hidden; border-radius: 48px; }
+.icon img { display: block; width: 338px; margin: -47px 0 0 -49px; }
+#icon:target ~ .mark { display: none; }
+#icon:target ~ .icon { display: block; }
+h1 { margin: 0; font-size: 80px; font-weight: 600; letter-spacing: -.01em; }
+p { margin: 16px 0 0; font-size: 34px; color: var(--wg-fg-2); }
+</style>
+</head>
+<body>
+<span id="icon"></span>
+<div class="mark">
+  <!-- android/app/src/main/res/drawable/wg_mark_pill.xml -->
+  <svg viewBox="0 0 24 24"><path d="M10.6 20.4a5 5 0 0 1-7-7l6.8-6.8a5 5 0 0 1 7 7z"/><path d="m7 10 7 7"/></svg>
+</div>
+<div class="icon"><img src="../../../web/static/icons/icon-512.png" alt=""></div>
+<div>
+  <h1>Med Tracker</h1>
+  <p>Your private health log</p>
+</div>
+</body>
+</html>

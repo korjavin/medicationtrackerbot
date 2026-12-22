@@ -1056,6 +1056,13 @@ the same way.
   `gh workflow run android-qa.yml --ref master -f scenario=local-visual`;
   rerun it after an intended UI change. Shots are Playwright's
   `AndroidDevice.screenshot()`, which is `adb` `screencap` underneath.
+- **`store-shots`** (on its own; bd med-nt9p.76): the Play listing graphics.
+  `gh workflow run android-qa.yml --ref <branch> -f scenario=store-shots` →
+  artifact `android-qa-store-shots`, folder `play/`: the eight
+  [`store-*` scenes](ios-visual-testing.md#store-screenshots) at 1080×1920 and
+  `feature-graphic.png` (checked in with its source,
+  [`docs/design/store/`](design/store/feature-graphic.html)). Nothing is
+  uploaded to Play.
 
 ### Local cloud on the runner (bd med-nt9p.24)
 
