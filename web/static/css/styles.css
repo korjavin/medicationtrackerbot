@@ -6766,6 +6766,8 @@ body:has(.wg-callbar--dock) .wg-toasts {
 }
 
 .wg-meds-editor__clock {
+    border: 0;
+    padding: 0;
     cursor: pointer;
 }
 

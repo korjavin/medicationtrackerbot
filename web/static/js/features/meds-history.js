@@ -634,11 +634,12 @@ function addTimeInput(value = '') {
     const row = document.createElement('div');
     row.className = 'wg-row time-row';
 
-    const lead = document.createElement('span');
-    lead.className = 'wg-row__lead';
-    lead.classList.add('wg-meds-editor__clock');
-    // A button for pointers and screen readers, not a tab stop: keys type the time.
-    lead.setAttribute('role', 'button');
+    // A button, but no tab stop: keys type the time, or open the picker from it
+    // with Alt+ArrowDown.
+    const lead = document.createElement('button');
+    lead.type = 'button';
+    lead.tabIndex = -1;
+    lead.className = 'wg-row__lead wg-meds-editor__clock';
     lead.setAttribute('aria-label', 'Choose dose time');
     const clock = document.createElement('i');
     clock.className = 'wg-ico';
@@ -679,8 +680,16 @@ function addTimeInput(value = '') {
     // picker button (styles.css, med-euwj), so a click or tap opens the picker.
     // Except a mouse click on a filled time: the popup swallows typed digits, so
     // there the row's clock opens it.
+    // Ask the pointer that made this click: a touchscreen laptop has both.
+    let pointer = '';
+    input.addEventListener('pointerdown', (e) => { pointer = e.pointerType; });
     input.addEventListener('click', () => {
-        if (input.value && window.matchMedia?.('(pointer: fine)').matches) return;
+        if (input.value && pointer === 'mouse') return;
+        openPicker();
+    });
+    input.addEventListener('keydown', (e) => {
+        if (!e.altKey || e.key !== 'ArrowDown') return;
+        e.preventDefault();
         openPicker();
     });
     lead.addEventListener('click', openPicker);

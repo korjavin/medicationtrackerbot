@@ -238,16 +238,24 @@ describe('Medication editor page (kit M5–M6)', () => {
 
         // With a mouse the click leaves a filled time to the keyboard; the row's
         // clock opens the picker, and is no tab stop.
-        // Fake mirrors MediaQueryList.matches of the real window.matchMedia.
-        window.matchMedia = vi.fn((q) => ({ matches: q === '(pointer: fine)' }));
+        // Fake mirrors PointerEvent.pointerType on the real pointerdown.
+        const down = (pointerType) => input.dispatchEvent(
+            Object.assign(new window.Event('pointerdown'), { pointerType }));
+        down('mouse');
         input.click();
         expect(input.showPicker).toHaveBeenCalledTimes(2);
         const clock = row.querySelector('.wg-row__lead');
-        expect(clock.getAttribute('role')).toBe('button');
+        expect(clock.tagName).toBe('BUTTON');
+        expect(clock.type).toBe('button');
         expect(clock.getAttribute('aria-label')).toBe('Choose dose time');
-        expect(clock.hasAttribute('tabindex')).toBe(false);
+        expect(clock.tabIndex).toBe(-1);
         clock.click();
         expect(input.showPicker).toHaveBeenCalledTimes(3);
+        down('touch');
+        input.click();
+        expect(input.showPicker).toHaveBeenCalledTimes(4);
+        input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true }));
+        expect(input.showPicker).toHaveBeenCalledTimes(5);
 
         // A saved time opens as a plain time row.
         window.addTimeInput('20:00');
