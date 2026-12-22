@@ -58,6 +58,7 @@ async function paintCloudPush(toggleBtn, on) {
     const note = doc?.getElementById('cloud-push-note');
     const card = doc?.getElementById('cloud-push-card');
     if (!np || !note || !card) return;
+    np.renderRestriction?.(); // Enable just granted, or refused: RB2 follows
     try {
         // Undecided: the card's Enable is the one-tap path, so the note is for denied only.
         const denied = (await np.state()) === 'denied';
@@ -1264,6 +1265,7 @@ async function bindLocalNotifications() {
                 console.error('[settings] notification permission request failed', e);
             }
             enable.disabled = false;
+            window.NotifyPermission?.renderRestriction?.();
             await refreshLocalNotifyState();
         });
         test.addEventListener('click', async () => {
@@ -1689,6 +1691,7 @@ function openSettingsPage(name) {
     _openSettingsPages.set(name, page);
     if (name === 'integrations') window.SettingsIntegrations?.bindPage(page);
     if (name === 'devices') mountCloudDevices();
+    if (name === 'notifications') window.NotifyPermission?.renderRestriction?.();
     if (name === 'units') refreshBmiHint().catch(() => {});
     return page;
 }

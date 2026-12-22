@@ -5,6 +5,7 @@
 // mode (and staying hidden outside it), and the real
 // (non-mocked) sendTestPush sending an immediate this-device-only test via
 // POST /api/push/test (never PUT /api/push/schedule).
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
@@ -696,6 +697,187 @@ describe('cloud Notifications controls inside the iOS app (LocalNotifications)',
         } finally {
             cleanup();
         }
+    });
+});
+
+// Kit RB1 / RB2 (bd med-nt9p.78.1): the phone's battery setting stops reminders.
+describe('the phone restricts reminders (RB1 hint, RB2 note)', () => {
+    const HINT_KEY = 'wg.reminderRestrictedHint.shown';
+    const NATIVE = ['index.js', 'local-notifications.js'].map((f) => new URL(`../native/${f}`, import.meta.url));
+
+    // The real native/ layer over a fake of the Android bridge: {op, args, id}
+    // in, {id, result | error} back (native/index.js call()). The two ops are
+    // Andy's contract, Zulip 85775: notifications.restriction →
+    // {restricted, canOpenSettings}, notifications.openRestriction → true once a
+    // screen launched, else false. An Error in `phone` is a rejected call; an
+    // op missing from phone.ops is an older shell.
+    async function boot({ local = false, ...over } = {}) {
+        const env = loadFrontendEnv();
+        const { window, document } = env;
+        const phone = {
+            ops: ['notifications.restriction', 'notifications.openRestriction'],
+            permission: 'granted', restriction: { restricted: true, canOpenSettings: true }, open: true, ...over,
+        };
+        const calls = [];
+        const bridge = new window.EventTarget();
+        bridge.postMessage = (data) => {
+            const { op, id } = JSON.parse(data);
+            calls.push(op);
+            const result = {
+                'shell.ops': phone.ops, 'notifications.permission': phone.permission,
+                'notifications.restriction': phone.restriction, 'notifications.openRestriction': phone.open,
+            }[op];
+            const reply = result === undefined || result instanceof Error ? { id, error: result ? result.message : `unsupported: ${op}` } : { id, result };
+            setTimeout(() => bridge.dispatchEvent(new window.MessageEvent('message', { data: JSON.stringify(reply) })), 0);
+        };
+        window.wgNative = bridge;
+        for (const f of NATIVE) window.eval(readFileSync(f, 'utf8'));
+        if (local) document.documentElement.classList.add('wg-local-vault');
+        window.apiCall = vi.fn(async () => null); // core/api.js apiCall's offline answer
+        await window.loadSettings();
+        const settle = () => new Promise((r) => setTimeout(r, 40));
+        return {
+            ...env, phone, calls, settle,
+            openPage: () => document.querySelector('.wg-settings-home [data-settings-open="notifications"]').click(),
+            comeBack: () => document.dispatchEvent(new window.Event('visibilitychange')),
+            // The slot of the section this mode shows.
+            slot: () => document.querySelector(`${local ? '.wg-local-only' : '.wg-settings-notifications-cloud'} [data-notify-restricted]`),
+            dialog: () => document.querySelector('.mt-confirm-modal'),
+        };
+    }
+
+    const NOTHING = [
+        ['the shell does not list the op', { ops: ['notifications.openSettings'] }],
+        ['the call is rejected', { restriction: new Error('boom') }],
+        ['restricted is false', { restriction: { restricted: false, canOpenSettings: true } }],
+        ['restricted is not exactly true', { restriction: { restricted: 'true', canOpenSettings: true } }],
+        ['the reply is empty', { restriction: null }],
+        ['notifications are off', { permission: 'denied' }],
+        ['notifications are undecided', { permission: 'default' }],
+    ];
+
+    describe.each([['account', false], ['no-account', true]])('%s mode', (_mode, local) => {
+        beforeEach(() => allowConsoleNoise());
+
+        it('RB2 shows on open, stays while restricted, and goes on return once lifted', async () => {
+            const { window, phone, calls, settle, openPage, comeBack, slot, cleanup } = await boot({ local });
+            try {
+                openPage();
+                await vi.waitFor(() => expect(slot().querySelector('.wg-note--warn')).not.toBeNull());
+                expect(slot().textContent).toBe('Reminders may not come. Android limits what Med Tracker can do in the background.Open Android Settings');
+                // Above the status card, in its section.
+                expect(slot().nextElementSibling.id).toBe(local ? 'local-notify-card' : 'cloud-push-card');
+
+                slot().querySelector('button').click();
+                await vi.waitFor(() => expect(calls).toContain('notifications.openRestriction'));
+                await settle();
+                expect(window.document.querySelector('.mt-confirm-modal')).toBeNull(); // opened: nothing to say
+                comeBack(); // back without lifting it
+                await settle();
+                expect(slot().querySelectorAll('.wg-note--warn')).toHaveLength(1);
+
+                phone.restriction = { restricted: false, canOpenSettings: true };
+                comeBack();
+                await vi.waitFor(() => expect(slot().children).toHaveLength(0));
+            } finally { cleanup(); }
+        });
+
+        it('RB1 shows once per device, stored outside the vault', async () => {
+            const { window, dialog, calls, settle, cleanup } = await boot({ local });
+            try {
+                window.apiCall.mockClear();
+                const hint = window.NotifyPermission.restrictionHint();
+                window.NotifyPermission.restrictionHint(); // a second write meanwhile
+                await vi.waitFor(() => expect(dialog()).not.toBeNull());
+                await settle();
+                expect(window.document.querySelectorAll('.mt-confirm-modal')).toHaveLength(1);
+                expect(dialog().querySelector('.wg-dialog__title').textContent).toBe('Your phone may stop reminders');
+                expect(dialog().querySelector('.wg-dialog__body').textContent).toBe('Android limits what Med Tracker can do in the background, so reminders may come late or not at all. Allow background use for Med Tracker in Android Settings.');
+                expect([...dialog().querySelectorAll('.wg-dialog__acts button')].map((b) => b.textContent)).toEqual(['Not now', 'Open Settings']);
+                dialog().querySelector('.mt-confirm-modal__cancel').click();
+                await hint;
+                expect(calls).not.toContain('notifications.openRestriction');
+                expect(window.localStorage.getItem(HINT_KEY)).toBe('1');
+                expect(window.apiCall).not.toHaveBeenCalled();
+
+                await window.NotifyPermission.restrictionHint();
+                expect(dialog()).toBeNull();
+            } finally { cleanup(); }
+        });
+
+        it.each(NOTHING)('nothing when %s, and the one hint is not spent', async (_name, over) => {
+            const { window, settle, openPage, comeBack, slot, dialog, cleanup } = await boot({ local, ...over });
+            try {
+                openPage();
+                comeBack();
+                await window.NotifyPermission.restrictionHint();
+                await settle();
+                expect(slot().children).toHaveLength(0);
+                expect(dialog()).toBeNull();
+                expect(window.localStorage.getItem(HINT_KEY)).toBeNull();
+            } finally { cleanup(); }
+        });
+    });
+
+    it('a device that already showed the hint is not asked again after a reload', async () => {
+        allowConsoleNoise();
+        const { window, calls, dialog, cleanup } = await boot();
+        try {
+            window.localStorage.setItem(HINT_KEY, '1');
+            calls.length = 0;
+            await window.NotifyPermission.restrictionHint();
+            expect(dialog()).toBeNull();
+            expect(calls).toEqual([]);
+        } finally { cleanup(); }
+    });
+
+    it('no system screen to open: the text says where, with no button', async () => {
+        allowConsoleNoise();
+        const { window, openPage, slot, dialog, cleanup } = await boot({ restriction: { restricted: true, canOpenSettings: false } });
+        try {
+            openPage();
+            await vi.waitFor(() => expect(slot().textContent).toBe('Reminders may not come. Android limits what Med Tracker can do in the background. Allow background use for Med Tracker in Android Settings.'));
+            expect(slot().querySelector('button')).toBeNull();
+            window.NotifyPermission.restrictionHint();
+            await vi.waitFor(() => expect(dialog()).not.toBeNull());
+            expect([...dialog().querySelectorAll('.wg-dialog__acts button')].map((b) => b.textContent)).toEqual(['OK']);
+        } finally { cleanup(); }
+    });
+
+    it.each([['false', false], ['a rejected call', new Error('boom')]])('openRestriction answering %s is said, from the hint and from the note', async (_name, open) => {
+        allowConsoleNoise();
+        const { window, openPage, slot, dialog, cleanup } = await boot({ open });
+        const FAILED = 'Couldn’t open Android Settings. Open it yourself and allow background use for Med Tracker.';
+        const said = () => vi.waitFor(() => expect(dialog()?.querySelector('.wg-dialog__body').textContent).toBe(FAILED));
+        try {
+            window.NotifyPermission.restrictionHint();
+            await vi.waitFor(() => expect(dialog()).not.toBeNull());
+            dialog().querySelector('.mt-confirm-modal__confirm').click();
+            await said();
+            dialog().querySelector('button').click();
+            openPage();
+            await vi.waitFor(() => expect(slot().querySelector('button')).not.toBeNull());
+            slot().querySelector('button').click();
+            await said();
+        } finally { cleanup(); }
+    });
+
+    it('an older read that answers last does not bring the note back', async () => {
+        allowConsoleNoise();
+        const { window, settle, slot, cleanup } = await boot({ restriction: { restricted: false, canOpenSettings: true } });
+        try {
+            await settle();
+            const answers = [];
+            window.LocalNotifications.restriction = () => new Promise((resolve) => { answers.push(resolve); });
+            const older = window.NotifyPermission.renderRestriction();
+            const newer = window.NotifyPermission.renderRestriction();
+            await vi.waitFor(() => expect(answers).toHaveLength(2));
+            answers[1]({ restricted: false, canOpenSettings: true });
+            await newer;
+            answers[0]({ restricted: true, canOpenSettings: true });
+            await older;
+            expect(slot().children).toHaveLength(0);
+        } finally { cleanup(); }
     });
 });
 

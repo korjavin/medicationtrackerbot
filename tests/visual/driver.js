@@ -865,6 +865,26 @@
                 onAction: () => {},
                 copy: { os: 'Android', device: 'phone', settingsPath: 'Android Settings → Apps → Med Tracker → Notifications' },
             });
+        } else if (step.restrictedShell) {
+            // Kit RB1 / RB2 (bd med-nt9p.78.1): Android's battery setting
+            // "Restricted", which no QA pass has. For this load, a stub of
+            // native/local-notifications.js's restriction() / openRestriction()
+            // (contract: docs/android.md, notifications.restriction).
+            // "hint" also opens the RB1 dialog as the first write would.
+            window.LocalNotifications = Object.assign(Object.create(window.LocalNotifications), {
+                isSupported: () => true,
+                permission: async () => 'granted',
+                schedule: async (items) => items.length,
+                restriction: async () => ({ restricted: true, canOpenSettings: true }),
+                openRestriction: async () => true,
+                copy: { os: 'Android', device: 'phone', settingsPath: 'Android Settings → Apps → Med Tracker → Notifications' },
+            });
+            // Local mode: boot scheduled against the QA stub (0 taken, "Off"); do it again on this one.
+            document.dispatchEvent(new window.CustomEvent('wg:local-reminders-reschedule'));
+            if (step.restrictedShell === 'hint') {
+                window.localStorage.removeItem('wg.reminderRestrictedHint.shown');
+                window.NotifyPermission.restrictionHint();
+            }
         } else if (step.localFeedback) {
             // Settings → Send feedback in local mode (bd med-ta2n.20) mounts
             // only where the shell has App Attest and base.post, which no QA

@@ -21,7 +21,10 @@ happened, and which phone or browser you use.
 
 Some Android phones stop apps in the background to save battery, and medication
 reminders stop with them. In your phone's settings, open the battery settings
-for Med Tracker and allow background use.
+for Med Tracker and allow background use. If Android reports such a limit, the
+Android app shows a note in **Settings → Reminders & notifications** while the
+limit is on, and may also tell you when you set up a reminder. Some phones do
+not report it, so check the battery settings even if you see no note.
 
 ## Privacy, and deleting your data
 

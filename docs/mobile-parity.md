@@ -48,13 +48,14 @@ Re-audited 2026-10-23 for iOS (bd med-w6gx.26) over `1ff23578..ab598cd5`: two iO
 | Reminder tap on a page without the deep-link router (e.g. unlock) loads the path | ✓ (med-w6gx.27, #1280) | ✓ (med-nt9p.53, #1273) | parity |
 | Stale reminder tap: url passed unchanged; logged dose → "Already logged" toast, moved slot → MT6 (QA-proven) | ✓ (med-wi09.6, #1406) | ✓ (med-wi09.7) | parity |
 | Notifications (bridge ops incl. `notifications.openSettings`) | ✓ | ✓ | parity |
+| Does the phone's battery setting stop reminders: `notifications.restriction` → `{restricted, canOpenSettings}`, `notifications.openRestriction` → `true` / `false` (med-nt9p.78) | n/a | ✓ shell (med-nt9p.78); page (med-nt9p.78.1): a hint once per phone after a change that leaves reminders to schedule, and a warning in Settings → Reminders & notifications while restricted, both modes; nothing unless `shell.ops` lists the op and `restricted` is `true` | platform: no battery setting an iPhone user can change stops local notifications, so iOS lists neither op and the page shows nothing |
 | Telegram (needs sync) upsell | ✓ | ✓ | parity (web) (med-ta2n.18) |
 | Account gone (`X-Account-Gone`) | ✓ → local mode, home `?invite=1` (med-ta2n.17) | ✓ → local mode, home `?invite=1` (med-ta2n.12, #1251) | parity |
 | Load-error screen (503 / 404 / local), Try again keeps the `#claim=` fragment, renderer-crash reload | ✓ (med-w6gx.3, med-ckm5.15) | ✓ (med-ckm5.16, med-nt9p.32.14) | parity |
 | Failed invite claim → native "Use another invite" exit | ✓ (med-w6gx.21) | ✓ (med-nt9p.20) | parity |
 | Local app lock (`lock.status` / `lock.set`; lifecycle: resume, taps deferred, snapshot cover, bridge says `locked`, screen-off) | ✓ Face ID (med-o7zq.8, .39) | ✓ BiometricPrompt (med-nt9p.32.9) | parity |
 | Switch account entry | Settings.bundle | launcher long-press shortcut (`MainActivity.kt`) | divergent: platform convention |
-| Local-mode storage diagnostic (owner spike page) | Settings.bundle toggle, test builds (med-o7zq.1) | debug-only `LocalSpikeActivity` (med-nt9p.32.1) | divergent: build flavour, not user-facing |
+| Local-mode storage diagnostic (owner spike page) | removed for the App Store build (med-w6gx.40) | debug-only `LocalSpikeActivity` (med-nt9p.32.1) | divergent: Android debug builds only, not user-facing |
 | Native token mirror (N1 first run / N2 local intro deleted, kit v2.1) | ✓ mirror only (med-ta2n.17) | ✓ mirror only (med-ta2n.12) | parity |
 | N3 lock / N4 load error / N5 web exit bar / N6 splash hand-off + `notifications.openSettings` (kit v2.1); N4 · local has no exit | ✓ (med-ckm5.15, med-ta2n.17); N4 only after quiet retries under the mark, never on a warm account (med-si05) | ✓ (med-ckm5.16, med-ta2n.12); retries: med-wcpg | parity |
 | Failed main-frame load: quiet retries under the mark (0.5/1.5/3 s); known account (`accountShown:<host>`) every 10 s, never N4, "Opening…" ~10 s, Switch account + Copy diagnostics ~30 s; flag kept on a plain switch, dropped with the account; first-ever open N4 after the retries | ✓ (med-si05) | ✓ (med-wcpg) | parity |

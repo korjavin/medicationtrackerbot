@@ -109,6 +109,9 @@ class LocalOriginTest {
         val local = LocalOrigin.ops(local = true)
         assertTrue(account.containsAll(listOf("ping", "shell.ops", "account.leave", "notifications.schedule", "health.query")))
         assertTrue(account.contains("notifications.openSettings") && local.contains("notifications.openSettings"))
+        // The page's gate for the "phone may stop reminders" hint (bd med-nt9p.78): both modes.
+        val restriction = listOf("notifications.restriction", "notifications.openRestriction")
+        assertTrue(account.containsAll(restriction) && local.containsAll(restriction))
         assertTrue(account.contains("app.openSettings") && local.contains("app.openSettings"))
         assertTrue(account.contains("back.state") && local.contains("back.state"))
         // The page's gate for reminder repeats (bd med-inf4.4): both modes.

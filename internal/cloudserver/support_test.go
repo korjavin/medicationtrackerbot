@@ -84,6 +84,9 @@ func TestRouter_SupportPages(t *testing.T) {
 			if p.path == "/support" && !strings.Contains(body, "<strong>Settings → Send feedback</strong>") {
 				t.Error("/support must name the in-app feedback")
 			}
+			if p.path == "/support" && !strings.Contains(body, "shows a note in <strong>Settings → Reminders &amp; notifications</strong>") {
+				t.Error("/support must name the in-app reminder note")
+			}
 		}
 	}
 }

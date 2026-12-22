@@ -1,6 +1,6 @@
-// Local-mode GO/NO-GO diagnostic page (bd med-o7zq.1). Served by the iOS
-// shell's WKURLSchemeHandler (ios/App/LocalSpike.swift) on a custom-scheme
-// origin; not part of the web app. Checks are numbered as in the bead and in
+// Local-mode GO/NO-GO diagnostic page (bd med-o7zq.1). Android's debug APK
+// serves it (LocalSpikeActivity.kt); the iOS app no longer carries it (bd
+// med-w6gx.40). Not part of the web app. Checks are numbered as in the bead and in
 // docs/ios.md. A result is PASS/FAIL only when this page can decide it; the
 // owner decides MANUAL rows on the device, INFO rows feed those decisions.
 import { nested } from './nested/a.js';
