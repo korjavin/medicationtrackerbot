@@ -102,8 +102,9 @@ const NOOP_HISTORY = { get: async () => [], append: async () => {} };
 // a stored remember_preference, and { exhausted: true } when the round budget
 // ran out before the model stopped by itself.
 //
-// checkIn is awaited before every model step and before the agent itself stores
-// a preference or the conversation; it throws when this run must stop because
+// checkIn is awaited before every model step, before every mcp_call (reading a
+// meal is an AI request of its own) and before the agent itself stores a
+// preference or the conversation; it throws when this run must stop because
 // another page has the message (bd med-w6gx.62). After a tool swallowed such an
 // error, the next step's checkIn throws again.
 export function createTGAgent({ chat: askModel, dispatcher, prefs = NOOP_PREFS, history = NOOP_HISTORY, maxRounds = DEFAULT_MAX_ROUNDS, onEvent = () => {}, checkIn = async () => {} }) {
@@ -113,6 +114,7 @@ export function createTGAgent({ chat: askModel, dispatcher, prefs = NOOP_PREFS, 
   };
 
   async function mcpCall(request, round) {
+    await checkIn();
     let response;
     try {
       response = await dispatcher.handle('mcp_call', request);

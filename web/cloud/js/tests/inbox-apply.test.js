@@ -3203,6 +3203,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         };
         const json = (status, body) => ({ ok: status < 300, status, json: async () => body });
         box.serve = (url, { method = 'GET', body } = {}) => {
+            if (url === '/api/version') return json(200, { build_id: 'x' });
             const [, id, isClaim] = String(url).match(/^\/api\/inbox(?:\/(\d+)(\/claim)?)?$/);
             if (isClaim) {
                 if (!box.hasClaims) return { ok: false, status: 404, json: async () => JSON.parse('404 page not found') };
@@ -3233,12 +3234,13 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         const p = { records, model, online: true, asked: 0, requests: [], editReply: vi.fn(async () => {}) };
         const request = async (url, init = {}) => {
             p.requests.push(`${init.method || 'GET'} ${url}`);
-            if (String(url).startsWith('/api/inbox')) {
+            if (/^\/api\/(inbox|version)/.test(url)) {
                 if (!p.online) throw new TypeError('Failed to fetch');
                 return box.serve(url, init);
             }
             const answer = (message) => ({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message }] }) });
             if (JSON.parse(init.body).messages[0].content.includes('nutrition expert')) {
+                if (p.parseSec) await new Promise((r) => { setTimeout(r, p.parseSec * SECOND); });
                 return answer({ content: JSON.stringify({ items: [{ name: 'eggs', weight_grams: 100, carbs_100g: 1, protein_100g: 13, fat_100g: 11, uncertain: false }] }) });
             }
             p.asked += 1;
@@ -3572,7 +3574,77 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect(await running).toEqual({ applied: 1, failed: 0 });
         expect(await a.count('intake')).toBe(1);
         expect(a.replies()).toEqual([DONE_TEXT]);
-        expect(a.requests.filter((r) => r.endsWith('/claim'))).toHaveLength(1);
+        expect(a.requests.filter((r) => r.endsWith('/claim'))).toHaveLength(2); // asked again once our server is known to be up
+    });
+
+    it.each([
+        ['still restarting', 404],
+        ['back up for the second look', 200],
+    ])('the proxy answers 404 during a redeploy, the server is %s: never two runs', async (_name, version) => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        const { serve } = box;
+        const proxy404 = () => ({ ok: false, status: 404, json: async () => JSON.parse('404 page not found') });
+        let gap = true;
+        box.serve = (url, init) => {
+            if (gap && url.endsWith('/claim')) { gap = false; return proxy404(); }
+            return url === '/api/version' && version === 404 ? proxy404() : serve(url, init);
+        };
+        const drains = Promise.all([a.drain(), b.drain()]);
+        await wait(10);
+        const reports = await drains;
+        expect(reports).toContainEqual(HELD);
+        expect(reports).toContainEqual({ applied: 1, failed: 0 });
+        if (version === 404) expect(reports[0]).toEqual(HELD);
+        expect(await a.count('intake') + await b.count('intake')).toBe(1);
+        expect([...a.replies(), ...b.replies()]).toEqual([DONE_TEXT]);
+    });
+
+    it('a page that cannot store leaves the message to another device', async () => {
+        const box = mailbox(free('took another ibuprofen'), { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX + 1, reply_message_id: 9 });
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        a.records.put = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        expect(await a.drain()).toEqual({ applied: 0, failed: 2 });
+        let second;
+        for (let t = 0; t < TTL + 60; t += 5) { // both poll, B as rarely as a hidden page
+            expect((await a.drain()).applied).toBe(0);
+            if (t % 60 === 55) { second = b.drain(); second.then((r) => { if (r.applied) t = Infinity; }); }
+            await wait(5);
+        }
+        expect(await second).toEqual({ applied: 2, failed: 0 });
+        expect(await b.count('intake')).toBe(1);
+        expect(b.replies()).toHaveLength(2);
+
+        // With no other device the page itself tries again later.
+        const alone = mailbox(free('took another ibuprofen'));
+        const c = await page(alone, slowModel(1, ibuprofen(), done()));
+        const { put: works } = c.records;
+        c.records.put = a.records.put;
+        expect(await c.drain()).toEqual({ applied: 0, failed: 1 });
+        c.records.put = works;
+        expect(await c.drain()).toEqual(HELD);
+        await wait(TTL + 76);
+        const later = c.drain();
+        await wait(5);
+        expect(await later).toEqual({ applied: 1, failed: 0 });
+        expect(await c.count('intake')).toBe(1);
+    });
+
+    it('a slow step and a slow meal reading (80 s each) keep the message: the meal is saved once', async () => {
+        const box = mailbox(free('2 eggs'));
+        const script = () => [call('food.log.from_description', { description: '2 eggs' }), done()];
+        const pages = [await page(box, slowModel(80, ...script())), await page(box, slowModel(80, ...script()))];
+        for (const p of pages) p.parseSec = 80;
+        for (let t = 0; t < 300; t += 5) {
+            for (const p of pages) p.drain();
+            await wait(5);
+        }
+        expect(await pages[0].count('foodlog') + await pages[1].count('foodlog')).toBe(1);
+        expect(pages.flatMap((p) => p.replies())).toEqual([DONE_TEXT]);
+        expect(box.rows).toEqual([]);
     });
 
     it('the server is rolled back in the middle of a run: it stops, and the message runs once later', async () => {

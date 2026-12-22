@@ -169,13 +169,18 @@ describe('inbox.js — mailbox transport', () => {
         expect(rest).toEqual({});
         expect(JSON.parse(second.body)).toEqual({ holder, closed: true });
 
-        const answer = (status, json) => claimInboxEvent(7, { fetchImpl: async () => ({ ok: status < 300, status, json }) });
+        const answer = (status, json, version = async () => ({ build_id: 'dev' })) => claimInboxEvent(7, {
+            fetchImpl: async (u) => (u === '/api/version' ? { ok: true, status: 200, json: version } : { ok: status < 300, status, json }),
+        });
         const notJSON = async () => { throw new SyntaxError('not json'); };
         expect(await answer(409, async () => ({ state: 'held' }))).toBe('held');
         expect(await answer(410, async () => ({ state: 'abandoned' }))).toBe('abandoned');
         expect(await answer(404, async () => ({ state: 'gone' }))).toBe('gone');
         expect(await answer(404, notJSON)).toBe('unsupported'); // a server without the route
         expect(await answer(405, notJSON)).toBe('unsupported');
+        // The proxy's 404: a 200 for the version that is not our own JSON does not count.
+        await expect(answer(404, notJSON, notJSON)).rejects.toThrow(/could not claim/);
+        await expect(answer(404, notJSON, async () => ({ error: 'x' }))).rejects.toThrow(/could not claim/);
         await expect(answer(502, notJSON)).rejects.toThrow(/could not claim/);
         await expect(answer(200, notJSON)).rejects.toThrow(/could not claim/);
     });

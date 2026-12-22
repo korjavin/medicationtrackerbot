@@ -151,18 +151,29 @@ const CLAIM_STATES = ['mine', 'held', 'abandoned', 'gone'];
 // 'held' by another page; 'abandoned' (its page closed it and went away: never
 // run it again); 'gone' (acked). 'unsupported' is a server without this route
 // (an older version, during a deploy or after a rollback): its 404 or 405 names
-// no state. Throws when there is no usable answer, also for the proxy's 502
-// during a deploy.
+// no state. The proxy answers such a 404 too while the server restarts, so it
+// counts only when our server is up (/api/version) and then says it again.
+// Throws when there is no usable answer.
 export async function claimInboxEvent(id, { closed = false, holder = PAGE_HOLDER, fetchImpl = fetch } = {}) {
-  const res = await fetchImpl(`/api/inbox/${id}/claim`, deadline({
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ holder, ...(closed ? { closed } : {}) }),
-  }));
-  const { state } = (await res.json().catch(() => null)) || {};
-  if (CLAIM_STATES.includes(state)) return state;
-  if (res.status === 404 || res.status === 405) return 'unsupported';
-  throw new Error(`could not claim inbox event ${id} (${res.status})`);
+  for (const last of [false, true]) {
+    const res = await fetchImpl(`/api/inbox/${id}/claim`, deadline({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ holder, ...(closed ? { closed } : {}) }),
+    }));
+    const { state } = (await res.json().catch(() => null)) || {};
+    if (CLAIM_STATES.includes(state)) return state;
+    const noRoute = res.status === 404 || res.status === 405;
+    if (noRoute && last) return 'unsupported';
+    if (!noRoute || !(await serverIsUp(fetchImpl))) throw new Error(`could not claim inbox event ${id} (${res.status})`);
+  }
+}
+
+// Only the version route's own JSON counts, not a page the proxy answers with.
+async function serverIsUp(fetchImpl) {
+  const res = await fetchImpl('/api/version', deadline({ cache: 'no-store' }));
+  const body = res.ok ? await res.json().catch(() => null) : null;
+  return !!body && typeof body.build_id === 'string';
 }
 
 // Thrown by `apply` for a message another page is working on: drainInbox ends

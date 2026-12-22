@@ -39,7 +39,7 @@ import { materializing } from './materialize-gate.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
 import { CATALOG, createDispatcher } from './mcp-responder.js';
 import { createTGAgent } from './tg-agent.js';
-import { claimInboxEvent, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_HELD } from './inbox.js';
+import { claimInboxEvent, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_CLAIM_TTL_MS, INBOX_HELD } from './inbox.js';
 import { recordsPort, ORIGIN_EXTERNAL, deviceValues } from './sync.js';
 
 export const INTAKE_SLOT_ACTION = 'intake_slot_action';
@@ -990,6 +990,13 @@ export async function applyTGPhoto(event, eventId, { foodAI, verbosity = 'detail
 
 const CLAIM_RETRY_MS = 5000;
 
+// A page that failed on a claimed message (storage full) leaves it alone for
+// this long, or its next polls would renew the claim and no other device would
+// ever get the message. The claim's time plus one look of a hidden page, whose
+// timers fire about once a minute.
+const CLAIM_PAUSE_MS = INBOX_CLAIM_TTL_MS + 75000;
+const claimPausedUntil = new Map(); // eventId -> performance.now()
+
 // keepClaim renews the running message's claim (bd med-w6gx.62), or throws and
 // ends the run when another page may have it. With `closed` it is the fence in
 // front of the first tool write, or of the reply when there was none. Without an
@@ -1386,7 +1393,13 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     if (event.kind === TG_TEXT) {
       const reminders = createRemindersDomain({ records, now });
       const { verbosity } = await reminders.getDeliveryPref();
-      await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim });
+      if (performance.now() < claimPausedUntil.get(eventId)) throw inboxHeldError();
+      try {
+        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim });
+      } catch (e) {
+        if (!e || e.code !== INBOX_HELD) claimPausedUntil.set(eventId, performance.now() + CLAIM_PAUSE_MS);
+        throw e;
+      }
       return;
     }
     if (event.kind === WORKOUT_SESSION_ACTION) {
