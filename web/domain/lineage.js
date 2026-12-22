@@ -24,8 +24,9 @@
 // cancelled into the dose, never kept: a `kept` id leaves the table
 // (lineageTable), which would open it. When the new generation has the dose's
 // own instant on the alias's local date, that is its partner, whatever the time
-// order. A link between two slots of the old schedule is stale (an older app
-// left it) and makes no alias.
+// order. Back in the zone the dose was logged in, the dose's date there counts
+// for it and for the slot linked to it last (bd med-is5q). A link between two
+// slots of the old schedule is stale (an older app left it) and makes no alias.
 // Every new slot that stands while the table still says it is another dose, or
 // none, is stored as `kept`, unless it is a replacement (freed as such) (bd
 // med-mvvg). One exception: a logged dose answers one slot, so when nothing
@@ -171,7 +172,15 @@ function resolve({
   // replacement may lie past the window's edge.
   const news = occurrences(newGen, fromMs - 2 * DAY_MS, toMs + 2 * DAY_MS);
   const used = new Set();
-  const key = (o) => `${o.medId}|${o.localTime}|${o.localDate}`;
+  // Back in the zone a dose was logged in (its row's tz), the dose and the slot
+  // linked to it last pair by the dose's date there. In the zone left
+  // behind its instant can be the next date (Apia, for a dose of Pago Pago), and
+  // the next date's dose at home would be cancelled into it (bd med-is5q).
+  const homeDates = new Map(oldGen.timeZone === newGen.timeZone ? [] : evidence
+    .filter((i) => i && i.tz === newGen.timeZone && Number.isFinite(Date.parse(i.scheduled_at)) && !String(i.recordId).startsWith('intake-manual-'))
+    .map((i) => [slotId(i.medication_id, Date.parse(i.scheduled_at)), localDateIn(Date.parse(i.scheduled_at), i.tz)]));
+  const dateOf = (o) => o.homeDate || o.localDate;
+  const key = (o) => `${o.medId}|${o.localTime}|${dateOf(o)}`;
   const byKey = new Map(news.map((n) => [key(n), n]));
   const cancelNew = (n, keptOld) => {
     n.state = 'cancelled';
@@ -181,11 +190,20 @@ function resolve({
   // Two slots of one schedule are two doses: when the logged dose is itself an
   // old slot, the link to it is a stale one (an older app wrote it).
   const oldIds = new Set(oldAll.map((o) => o.occId));
+  // One logged dose answers one slot: of several old slots linked to it, the
+  // one linked last.
+  const linked = new Map([...lineage.keys()].filter((id) => oldIds.has(id)).map((id) => [loggedAs(id), id]));
   for (const o of olds) {
     o.evidence = ev.get(o.occId) || null;
     o.alias = loggedAs(o.occId);
     if (oldIds.has(o.alias)) o.alias = null;
-    const own = o.alias && !used.has(o.alias) && news.find((n) => n.occId === o.alias && n.localDate === o.localDate);
+    const home = (o.evidence || o.alias) && homeDates.get(o.alias || o.occId);
+    if (home && o.alias && linked.get(o.alias) !== o.occId) {
+      o.state = 'alias';
+      continue;
+    }
+    if (home && home !== o.localDate) o.homeDate = home;
+    const own = o.alias && !used.has(o.alias) && news.find((n) => n.occId === o.alias && n.localDate === dateOf(o));
     if (!own) continue;
     used.add(own.occId);
     own.state = 'alias';
@@ -195,11 +213,12 @@ function resolve({
 
   const switchDate = localDateIn(switchAt, oldGen.timeZone);
   const editDay = [];
-  for (const o of olds) {
+  // Those with a home date first: an untaken slot must not take their partner.
+  for (const o of [...olds.filter((x) => x.homeDate), ...olds.filter((x) => !x.homeDate)]) {
     if (o.state) continue;
     let n = byKey.get(key(o));
     if (n && used.has(n.occId)) n = null;
-    if (!n && o.localDate === switchDate) {
+    if (!n && !o.homeDate && o.localDate === switchDate) {
       editDay.push(o);
       continue;
     }

@@ -365,6 +365,45 @@ describe('boundary() — an old slot already cancelled into another dose', () =>
     });
 });
 
+// bd med-is5q: 09:00 of 1 July taken in Pago Pago is 2 July 09:00 in Apia, where
+// the times became 13:00/20:00: 2 July 13:00 there is cancelled into it.
+describe('boundary — back in the zone the dose was logged in', () => {
+    const [APIA, PAGO] = ['Pacific/Apia', 'Pacific/Pago_Pago'];
+    const DOSE = id('2026-07-01T20:00:00Z');
+    const LINK = id('2026-07-02T00:00:00Z'); // 2 July 13:00 in Apia, 1 July 13:00 in Pago Pago
+    const TOMORROW = id('2026-07-03T00:00:00Z'); // 2 July 13:00 in Pago Pago
+    const back = (row, { lineage = new Map([[LINK, DOSE]]), times = ['13:00', '20:00'] } = {}) => one({
+        oldGen: gen(APIA, times), newGen: gen(PAGO, times), switchAt: at('2026-07-01T15:42:00Z'), lineage, evidence: [{ ...taken('2026-07-01T20:00:00Z'), ...row }]
+    });
+
+    it('the slot linked to it pairs by its date there, and is only cancelled into it', () => {
+        const row = back({ tz: PAGO });
+        expect(row.replacement[TOMORROW]).toBeUndefined();
+        expect(row.kept).not.toContain(LINK);
+        expect(row.kept).not.toContain(DOSE);
+        const without = back({});
+        const written = Object.entries(row.replacement).filter(([slot, k]) => k === DOSE && without.replacement[slot] !== DOSE);
+        expect(written).toEqual([[LINK, DOSE]]);
+    });
+
+    it('without a zone on the row, with another one, or logged by hand: as before', () => {
+        const before = back({});
+        expect(before.replacement[TOMORROW]).toBe(DOSE);
+        expect(back({ tz: 'Asia/Tokyo' })).toEqual(before);
+        expect(back({ tz: APIA })).toEqual(before);
+        const manual = { ...taken('2026-07-01T20:00:00Z'), recordId: 'intake-manual-1', tz: PAGO };
+        const args = { oldGen: gen(APIA, ['13:00', '20:00']), newGen: gen(PAGO, ['13:00', '20:00']), switchAt: at('2026-07-01T15:42:00Z'), lineage: new Map([[LINK, DOSE]]) };
+        expect(boundary({ ...args, evidence: [taken('2026-07-01T20:00:00Z'), manual] })).toEqual([before]);
+    });
+
+    it('two slots linked to it: it answers one, the one linked last', () => {
+        const EVENING = id('2026-07-02T07:00:00Z'); // 2 July 20:00 in Apia, 1 July 20:00 in Pago Pago
+        const into = (lineage) => Object.entries(back({ tz: PAGO }, { lineage }).replacement).filter(([, k]) => k === DOSE).map(([slot]) => slot);
+        expect(into(new Map([[EVENING, DOSE], [LINK, DOSE]]))).toEqual([LINK]);
+        expect(into(new Map([[LINK, DOSE], [EVENING, DOSE]]))).toEqual([EVENING]);
+    });
+});
+
 describe('transitionPreview — MT7 Before / After', () => {
     it('a dose already taken at its old time is kept in both lists with no replacement', () => {
         // Saturday 08:30 Berlin; the 08:20 Berlin dose is taken; Berlin → Lisbon.
@@ -492,6 +531,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                 zone,
                 travelled,
                 doseDate: slot(dose.occId).slice(0, 10), // in the zone of now
+                linked: [...table.keys()].map(slot),
                 answers: [...table.keys()].filter((id) => canonical(table, id) === dose.occId).map(slot),
                 open: rows.filter((o) => ['due', 'upcoming'].includes(o.state)).map((o) => slot(o.occId)),
                 ahead: rows.filter((o) => o.state === 'upcoming').map((o) => slot(o.occId)).filter((w) => plan.includes(w.slice(11))),
@@ -500,6 +540,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         };
         let lastDate = '';
         let travelled = false;
+        let edited = Infinity; // when the first schedule was replaced
         const history = new Map();
         const steps = 2 + rnd(3);
         for (let k = 0; k <= steps; k++) {
@@ -540,6 +581,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                 }
                 trace.push(`${wall(now, 'UTC').slice(11)} ${to}`);
             } else {
+                edited = Math.min(edited, now);
                 let schedule = daily(...(rnd(2) ? pool[rnd(3)] : times()));
                 if (gaps && !last && rnd(2)) schedule = rnd(2) ? JSON.stringify({ type: 'as_needed' }) : JSON.stringify({ type: 'weekly', days: [0], times: pool[rnd(3)] });
                 // An unchanged save writes no row, so it settles nothing either.
@@ -598,7 +640,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
             .filter((d) => d < dates[0]).flatMap((d) => plan.map((t) => `${d} ${t}`)).filter((w) => w > wall(now, zone) && !ahead.includes(w));
         if (dose) changes.push({ later: true, ...await openNow(72 * H) });
         return {
-            soon, missing: want.filter((w) => !listed.includes(w)), extra: doses.filter(([w, s]) => s === 'upcoming' && !want.includes(w)).map(([w]) => w), logged, trace: trace.join('; '), dose, changes,
+            soon, missing: want.filter((w) => !listed.includes(w)), extra: doses.filter(([w, s]) => s === 'upcoming' && !want.includes(w)).map(([w]) => w), logged, trace: trace.join('; '), dose, changes, start, edited,
         };
     }
 
@@ -659,8 +701,9 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         swap: 'the dose answers another time of its own date',
         is5q: 'med-is5q: after a trip the dose answers a row that is not its own',
         past: 'a time already past when the edit set it',
+        missed: 'an earlier date\'s own dose, in the first schedule and never answered',
     };
-    const whyAgain = ({ dose, changes, trace }, i, row, leadsTo, base, wasOpen, hidden) => {
+    const whyAgain = ({ dose, changes, trace, start, edited }, i, row, leadsTo, base, wasOpen, hidden) => {
         const c = changes[i];
         const before = changes.slice(0, i);
         if (c.old) return KNOWN.old;
@@ -676,6 +719,12 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         // It answers another row in place of its own.
         const instead = row === leadsTo && hidden.find((w) => c.answers.includes(w));
         if (instead) return whyHidden({ dose, changes }, i, instead, true);
+        // Back in the zone of the log: a missed dose nothing stands in for (bd
+        // med-is5q), or a row that was open earlier at the same instant.
+        if (c.trip && row < c.at && row.slice(0, 10) < dose.date && !c.linked.includes(row)) {
+            if (start.includes(row.slice(11)) && utc(row, c.zone) < edited) return KNOWN.missed;
+            if (before.some((p) => p.open.some((w) => utc(w, p.zone) === utc(row, c.zone)))) return KNOWN.moved;
+        }
         return c.ahead.includes(row) && [dose.date, ...[...before, c].map((p) => p.doseDate)].every((d) => d < row.slice(0, 10)) ? KNOWN.next : null;
     };
     // One logged dose answers one slot: `free` when its own row is not that one.
@@ -694,8 +743,8 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
             [KNOWN.D]: '41 9cb95f75fb3f', [KNOWN.moved]: '18 8da376d94bbd', [KNOWN.swap]: '14 8dc458cd35d3', [KNOWN.past]: '1 2de1ca92cc26',
         }],
         ['zone trips with edits', { log: true, zones: true }, {
-            [KNOWN.D]: '35 15f39adb2584', [KNOWN.E]: '7 fdcf39e0027d', [KNOWN.tye1]: '29 7aee646abf94', [KNOWN.is5q]: '28 dd1770581d2f',
-            [KNOWN.moved]: '20 2b18d0a05d01', [KNOWN.swap]: '14 5cbb7f0c9565', [KNOWN.next]: '1 4c8d1ee89c6d',
+            [KNOWN.D]: '35 15f39adb2584', [KNOWN.E]: '7 fdcf39e0027d', [KNOWN.tye1]: '28 4d5af2e9a245', [KNOWN.is5q]: '20 f5ee564081c9',
+            [KNOWN.moved]: '19 ab8ede6a4f92', [KNOWN.missed]: '4 a58325e0bedc', [KNOWN.swap]: '14 5cbb7f0c9565', [KNOWN.next]: '1 4c8d1ee89c6d',
         }],
         ['a schedule without a dose that day in between', { log: true, gaps: true }, {
             [KNOWN.D]: '23 58e78b11aa94', [KNOWN.C]: '2 5b2b77a38319', [KNOWN.moved]: '2 3fbf4f6e1d50', [KNOWN.swap]: '2 5a8c9e66dc9e',

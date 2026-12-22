@@ -2857,6 +2857,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         };
         const TWO_DAYS = ['07-01T00:00', '07-02T23:59'];
         const wrongDays = weekly([5], '09:00'); // 1 July 2026 is a Wednesday
+        const [APIA, PAGO] = ['Pacific/Apia', 'Pacific/Pago_Pago']; // the same clock, a day apart
         const cases = [
             ['a time removed is not asked for', 'UTC', '08:00 20:00', [['07-01T10:00', 'edit', '08:00']], TWO_DAYS,
                 ['07-01T08:00 due', '07-02T08:00 upcoming']],
@@ -2901,6 +2902,20 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
                 [['07-01T13:00', 'zone', 'Pacific/Niue'], ['07-01T14:00', 'zone', 'Pacific/Kiritimati']], ['07-02T10:00', '07-03T09:59'],
                 // 12:00Z is Niue's 01:00, which the trip keeps (bd med-tye1)
                 ['07-02T11:00 upcoming', '07-02T12:00 upcoming', '07-03T00:00 upcoming', '07-03T03:00 upcoming']],
+            // bd med-is5q: in the zone left behind the taken dose is on the next date.
+            ['taken, Apia and back: tomorrow\'s dose stays', PAGO, '03:00',
+                [['07-01T12:30', 'take', '07-01T14:00'], ['07-01T13:05', 'zone', APIA], ['07-01T15:00', 'zone', PAGO]],
+                ['07-01T11:00', '07-03T10:59'], ['07-02T14:00 upcoming']],
+            ['taken, Apia, new times there, back: tomorrow has both', PAGO, '09:00',
+                [['07-01T12:34', 'take', '07-01T20:00'], ['07-01T12:34', 'zone', APIA], ['07-01T15:20', 'edit', '13:00 20:00'], ['07-01T15:42', 'zone', PAGO]],
+                ['07-02T11:00', '07-03T10:59'], ['07-03T00:00 upcoming', '07-03T07:00 upcoming']],
+            ['taken, Apia, Honolulu and back: tomorrow has both, the taken one is not asked again', PAGO, '01:00 15:00',
+                [['07-01T12:30', 'take', '07-01T12:00'], ['07-01T13:05', 'zone', APIA], ['07-01T13:46', 'zone', 'Pacific/Honolulu'], ['07-01T15:00', 'zone', PAGO]],
+                ['07-01T11:00', '07-03T10:59'], ['07-02T02:00 upcoming', '07-02T12:00 upcoming', '07-03T02:00 upcoming']],
+            ['the evening dose taken early, Tokyo, new times there, back in Berlin: tomorrow has both', BERLIN, '08:00 13:00 22:00',
+                [['07-01T13:50', 'take', '07-01T20:00'], ['07-01T13:50', 'zone', TOKYO], ['07-01T17:39', 'edit', '05:00 08:00 19:00'],
+                    ['07-01T18:35', 'edit', '09:00 15:00'], ['07-01T22:11', 'zone', BERLIN]],
+                ['07-01T22:00', '07-02T21:59'], ['07-02T07:00 upcoming', '07-02T13:00 upcoming']],
             ['taken, moved, wrong weekdays, corrected', 'UTC', '08:00',
                 [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '09:00'], ['07-01T08:11', 'save', { schedule: wrongDays }], ['07-01T08:12', 'edit', '09:00']],
                 TWO_DAYS, ['07-02T09:00 upcoming']],
