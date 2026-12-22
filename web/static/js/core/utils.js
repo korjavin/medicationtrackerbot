@@ -405,7 +405,9 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     const outline = !!opts.dangerOutline;
     cancelBtn.className = alertMode
         ? 'wg-btn wg-btn--primary mt-confirm-modal__cancel'
-        : `wg-btn${outline ? '' : ' wg-btn--ghost'} mt-confirm-modal__cancel`;
+        // A tap-to-settle choice list has Cancel as its only action: the kit
+        // draws it raised, not ghost (ER2).
+        : `wg-btn${outline || (choiceMode && !pickMode) ? '' : ' wg-btn--ghost'} mt-confirm-modal__cancel`;
     cancelBtn.textContent = alertMode ? (opts.confirmLabel || 'OK') : (opts.cancelLabel || 'Cancel');
     actions.appendChild(cancelBtn);
     let confirmBtn = null;
@@ -513,12 +515,12 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     }
     if (contentMode) body.appendChild(opts.content);
 
-    // Dialogs with a field or a list keep their actions top-right beside the
-    // title so the mobile keyboard never covers them (med-8j5w.5); a confirm
-    // — typed or not — keeps the kit's full-width actions row below the body,
-    // where a long destructive label ("Verify passkey & delete") still fits,
-    // and so does choose + Continue (no keyboard; the D1 frame).
-    if (inputMode || (choiceMode && !pickMode) || (contentMode && !opts.actsBelow)) {
+    // Dialogs with a field keep their actions top-right beside the title so
+    // the mobile keyboard never covers them (med-8j5w.5). Everything else has
+    // no keyboard and keeps the kit's full-width actions row below the body:
+    // a confirm (typed or not; a long destructive label still fits), choose +
+    // Continue (D1) and a plain choice list (ER2, med-euwj).
+    if (inputMode || (contentMode && !opts.actsBelow)) {
         const head = doc.createElement('div');
         head.className = 'mt-confirm-modal__head';
         actions.classList.add('mt-confirm-modal__head-acts');
@@ -626,8 +628,12 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     }
     const focusCancel = !inputMode && !choiceMode && !contentMode && !alertMode && !typedPhrase
         && (danger || opts.focusCancel === true);
+    // A plain list with nothing pressed starts at its first choice: Cancel sits
+    // under it, maybe scrolled out of view. A danger list keeps Cancel.
+    const startAtFirst = choiceMode && !pickMode && !danger && opts.focusCancel !== true;
     const focusEl = input
         || (choiceMode ? modal.querySelector('.mt-confirm-modal__choice[aria-pressed="true"]') : null)
+        || (startAtFirst ? modal.querySelector('.mt-confirm-modal__choice:not(:disabled)') : null)
         || (focusCancel ? cancelBtn : confirmBtn) || cancelBtn;
     try { focusEl.focus(); } catch (_) { /* ignore */ }
     if (input) { try { input.select(); } catch (_) { /* ignore */ } }

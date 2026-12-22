@@ -634,8 +634,10 @@ function addTimeInput(value = '') {
     const row = document.createElement('div');
     row.className = 'wg-row time-row';
 
-    const lead = document.createElement('span');
-    lead.className = 'wg-row__lead';
+    const lead = document.createElement('button');
+    lead.type = 'button';
+    lead.className = 'wg-row__lead wg-meds-editor__clock';
+    lead.setAttribute('aria-label', 'Choose dose time');
     const clock = document.createElement('i');
     clock.className = 'wg-ico';
     clock.dataset.icon = 'clock';
@@ -667,11 +669,22 @@ function addTimeInput(value = '') {
     };
     input.addEventListener('input', sync);
     input.addEventListener('change', sync);
-    // Desktop Chrome only focuses a segment on click; open the picker there.
-    input.addEventListener('click', () => {
-        if (input.value || typeof input.showPicker !== 'function') return;
+    const openPicker = () => {
+        if (typeof input.showPicker !== 'function') return;
         try { input.showPicker(); } catch (_) { /* the tap already focused it */ }
+    };
+    // Desktop Chrome only focuses a segment on click, and the row hides its own
+    // picker button (styles.css, med-euwj), so a click or tap opens the picker.
+    // Except a mouse click on a filled time: the popup swallows typed digits, so
+    // there the row's clock opens it.
+    // Ask the pointer that made this click: a touchscreen laptop has both.
+    let pointer = '';
+    input.addEventListener('pointerdown', (e) => { pointer = e.pointerType; });
+    input.addEventListener('click', () => {
+        if (input.value && pointer === 'mouse') return;
+        openPicker();
     });
+    lead.addEventListener('click', openPicker);
     sync();
     body.append(unset, input);
 

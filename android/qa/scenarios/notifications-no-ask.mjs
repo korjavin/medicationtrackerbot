@@ -98,6 +98,19 @@ export default async function notificationsNoAsk(ctx) {
     await page.locator('[data-schedule-type="daily"]').click();
     if (!(await page.locator('.med-time-input').count())) await page.click('#add-time-btn');
     await page.locator('.med-time-input').first().fill('08:00');
+    // bd med-euwj: the row hides any picker button of its own; a tap on a filled time must still
+    // open the system picker (framework TimePickerDialog: android:id/timePicker, button2 = Cancel).
+    // The window manager says when it closed: UiAutomator kept finding the dismissed dialog.
+    const focused = async () => /mCurrentFocus=(Window\{\w+)/.exec(await shell('dumpsys window'))?.[1];
+    const editor = await focused();
+    await ctx.tapElement(page, '.med-time-input'); // a finger: a mouse click on a filled time is left to typing
+    await ctx.waitFor({ res: 'android:id/timePicker' }, 20_000);
+    if (!editor || (await focused()) === editor) throw new Error('mCurrentFocus does not tell the picker from the editor');
+    await ctx.stableShot('time-picker');
+    await ctx.device.tap({ res: 'android:id/button2' });
+    for (const end = Date.now() + 10_000; (await focused()) !== editor; await sleep(500)) {
+      if (Date.now() > end) throw new Error('the picker did not close on Cancel');
+    }
     await page.click('#med-modal-save-btn');
     await page.locator('#med-modal').waitFor({ state: 'hidden' });
     await page.locator(`#${SHEET}`).waitFor({ state: 'visible', timeout: 20_000 });
