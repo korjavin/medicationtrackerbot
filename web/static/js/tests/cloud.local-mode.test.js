@@ -2282,7 +2282,7 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             return createMockResponse({ status: 503, json: {} });
         });
         vi.stubGlobal('fetch', recorder);
-        env = loadFrontendEnv();
+        env = loadFrontendEnv({ withWorkout: true });
         env.window.fetch = recorder;
         // The shell: setEgressHosts {hosts} → {changed} (Shell.swift); no
         // device reminders here. window.Attest is native/attest.js's ios impl,
@@ -2463,6 +2463,35 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             expect(anonSheet(document)).toBeNull();
             expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining('Add an OpenAI key'));
             expect(lastHosts()).toEqual([]);
+            expect(toBase()).toEqual([]);
+        });
+
+        it('"Tag with AI" in the workout stats asks too, and sends no exercise name before Allow', async () => {
+            const { window, document } = env;
+            const local = window.fetch;
+            window.fetch = async (url, init) => (String(url).includes('exercises-catalog.json')
+                ? { ok: true, status: 200, json: async () => ({ exercises: [{ name: 'Bench Press', body_part: 'chest' }] }) }
+                : local(url, init));
+            window.safeToast = vi.fn();
+            await outdatedYes(window);
+            window.WorkoutStats.setView('balance');
+            const stats = document.getElementById('workout-stats-display');
+            window._renderWorkoutStats(stats, { total_sessions: 1, exercise_totals: [{ exercise_name: 'Mystery Move', session_count: 1, sets: 2, total_volume_kg: 50 }] });
+            const tag = await vi.waitFor(() => {
+                const btn = stats.querySelector('.wg-workouts-stats__auto-tag');
+                expect(btn).not.toBeNull();
+                return btn;
+            });
+            tag.click();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'deny');
+            await vi.waitFor(() => expect(tag.disabled).toBe(false));
+            expect(await storedConsent()).toMatchObject({ anon: false });
+
+            tag.click(); // a no is not asked again
+            await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledTimes(2));
+            expect(anonSheet(document)).toBeNull();
             expect(toBase()).toEqual([]);
         });
 
