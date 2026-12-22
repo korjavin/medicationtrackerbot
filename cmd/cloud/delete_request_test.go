@@ -131,9 +131,48 @@ func TestDeleteRequest_DateIsSetOnceAndCancelClearsIt(t *testing.T) {
 	if code != 1 {
 		t.Errorf("unknown subdomain: code %d", code)
 	}
-	mustHave(t, out, "no such subdomain: nobody", "date for the mail reply: "+writtenDate(delDue))
+	mustHave(t, out, "no such subdomain: nobody", "NOTHING WAS RECORDED. Check the spelling", "date for the mail reply: "+writtenDate(delDue))
 	if code, out := runDeleteRequest(t, r, config{}, delRequested, "--cancel", "nobody"); code != 1 || !strings.Contains(out, "no such subdomain: nobody") {
 		t.Errorf("cancel unknown: code %d, %s", code, out)
+	}
+}
+
+// The operator replies with the printed date and then deletes the mail, so a date
+// without a stored request is allowed only for an address with no account.
+func TestDeleteRequest_NoReplyDateUnlessHandled(t *testing.T) {
+	cfg := config{baseDomain: "example.invalid"}
+	for _, in := range []string{"sub-1", "Sub-1", " sub-1 ", "sub-1.example.invalid", "SUB-1.Example.Invalid", "https://sub-1.example.invalid", "https://sub-1.example.invalid/unlock?x=1#y", "http://sub-1.example.invalid:8443/"} {
+		r := newGraphStore(t)
+		mkAccount(t, r, "a1", "sub-1", true, delCreated, "")
+		code, out := runDeleteRequest(t, r, cfg, delRequested, in)
+		if code != 0 {
+			t.Errorf("%q: code %d", in, code)
+		}
+		mustHave(t, out, "date for the mail reply: ", "delete requested ")
+		mustHave(t, deleteDue(t, r, delRequested), "sub-1")
+		_, out = runDeleteRequest(t, r, cfg, delRequested, "--cancel", in)
+		mustHave(t, out, "cancelled the delete request for sub-1")
+	}
+
+	r := newGraphStore(t)
+	mkAccount(t, r, "a1", "sub-1", true, delCreated, "")
+	for _, in := range []string{" ", "sub_1", "sub 1", "sub-1.", "sub-1/", "https://sub-1", "sub-1.example.com", "sub-1.example.invalid.example.com", "sub-1example.invalid", "x.sub-1.example.invalid", "example.invalid", "https://example.invalid/sub-1", "me@sub-1.example.invalid", "mailto:me@sub-1.example.invalid", "ftp://sub-1.example.invalid"} {
+		code, out := runDeleteRequest(t, r, cfg, delRequested, in)
+		if code != 1 || strings.Contains(out, "mail reply") {
+			t.Errorf("%q: code %d, %s", in, code, out)
+		}
+		mustHave(t, out, "not an account address on example.invalid", "Nothing was changed")
+	}
+
+	broken, cancel := context.WithCancel(t.Context())
+	cancel()
+	code, out := captureOutput(t, func() int { return adminDeleteRequest(broken, r, cfg, []string{"sub-1"}, delRequested) })
+	if code != 1 || strings.Contains(out, "mail reply") {
+		t.Errorf("database error: code %d, %s", code, out)
+	}
+	mustHave(t, out, "The request is NOT recorded: run the command again before you reply")
+	if out := deleteDue(t, r, delRequested); out != "no delete requests\n" {
+		t.Errorf("recorded something: %s", out)
 	}
 }
 
@@ -195,6 +234,9 @@ func TestDeleteDue_SignInAndDueDate(t *testing.T) {
 			due := "no"
 			if tc.due {
 				due = "yes"
+			}
+			if strings.Contains(out, "cloud admin delete --requested <subdomain>") != tc.due {
+				t.Errorf("want the delete command only when one is due:\n%s", out)
 			}
 			if f := strings.Fields(row); len(f) < 5 || f[0] != "acme" || f[3] != due || !strings.HasPrefix(strings.Join(f[4:], " "), tc.signedIn) {
 				t.Errorf("want due %s, signed in %q, got:\n%s", due, tc.signedIn, out)
@@ -503,9 +545,10 @@ func TestDelete_HoldsToTheOpenRequest(t *testing.T) {
 	const wayOut = "To delete anyway: cloud admin delete-request --cancel acme, then cloud admin delete acme"
 	for _, tc := range []struct {
 		name      string
+		requested bool // delete --requested
 		noRequest bool
 		now       time.Time
-		before    func(t *testing.T, r *cloudstore.Repo)
+		before   func(t *testing.T, r *cloudstore.Repo)
 		prompt    func(t *testing.T, r *cloudstore.Repo) // while the prompt is open
 		refused   []string                               // nil: deleted
 	}{
@@ -523,10 +566,20 @@ func TestDelete_HoldsToTheOpenRequest(t *testing.T) {
 			removeLastPasskey(t, r, "k1")
 		}, refused: []string{"was cancelled while you confirmed"}},
 		{name: "request during the prompt", noRequest: true, now: delRequested, prompt: func(t *testing.T, r *cloudstore.Repo) {
-			if _, err := r.SetDeleteRequest(t.Context(), "acme", delRequested); err != nil {
+			if _, err := r.SetDeleteRequest(t.Context(), "acme", delRequested.Add(time.Second)); err != nil {
 				t.Fatal(err)
 			}
 		}, refused: []string{"it is not due yet", wayOut}},
+
+		{name: "requested, due", requested: true, now: delDue},
+		{name: "requested, no request", requested: true, noRequest: true, now: delDue, refused: []string{"no open delete request for acme", "refused, nothing deleted"}},
+		{name: "requested, not due", requested: true, now: delDue.Add(-time.Second), refused: []string{"it is not due yet"}},
+		{name: "requested, signed in since", requested: true, now: delDue, before: func(t *testing.T, r *cloudstore.Repo) { signIn(t, r, "k1", after) },
+			refused: []string{"someone signed in since the request"}},
+		{name: "requested, sign-in and device removal during the prompt", requested: true, now: delDue, prompt: func(t *testing.T, r *cloudstore.Repo) {
+			signIn(t, r, "k1", delDue)
+			removeLastPasskey(t, r, "k1")
+		}, refused: []string{"was cancelled while you confirmed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newGraphStore(t)
@@ -540,18 +593,31 @@ func TestDelete_HoldsToTheOpenRequest(t *testing.T) {
 			if tc.before != nil {
 				tc.before(t, r)
 			}
-			prompted := false
+			prompted, clock := false, tc.now
 			stdin := readerFunc(func(p []byte) (int, error) {
-				prompted = true
+				prompted, clock = true, clock.Add(time.Second)
 				if tc.prompt != nil {
 					tc.prompt(t, r)
 				}
 				return copy(p, "acme\n"), nil
 			})
-			code, out := captureOutput(t, func() int { return adminDelete(context.Background(), r, "acme", stdin, tc.now) })
+			args := []string{"acme"}
+			if tc.requested {
+				args = []string{"--requested", "acme"}
+			}
+			code, out := captureOutput(t, func() int {
+				return adminDelete(context.Background(), r, args, stdin, func() time.Time { return clock })
+			})
 			mustHave(t, out, tc.refused...)
-			if tc.noRequest == strings.HasPrefix(out, "delete requested ") {
-				t.Errorf("request line above the prompt: want %v\n%s", !tc.noRequest, out)
+			above := "delete requested "
+			if tc.noRequest {
+				above = "no open delete request for acme\n"
+			}
+			if !strings.HasPrefix(out, above) {
+				t.Errorf("want %q above the prompt:\n%s", above, out)
+			}
+			if tc.requested && strings.Contains(out, "To delete anyway") {
+				t.Errorf("--requested prints a way round the request:\n%s", out)
 			}
 			_, err := r.AccountBySubdomain(t.Context(), "acme")
 			if tc.refused == nil {
@@ -564,6 +630,44 @@ func TestDelete_HoldsToTheOpenRequest(t *testing.T) {
 				t.Errorf("code %d, account lookup %v, prompted %v\n%s", code, err, prompted, out)
 			}
 		})
+	}
+}
+
+// The operator works from a list that is no longer true: the owner signed in with
+// A, then removed A from B, which cleared the request.
+func TestDelete_RequestedFromAStaleList(t *testing.T) {
+	r := newGraphStore(t)
+	mkAccount(t, r, "a1", "acme", true, delCreated, "")
+	addPasskey(t, r, "kA", "a1", delCreated)
+	addPasskey(t, r, "kB", "a1", delCreated)
+	if _, err := r.SetDeleteRequest(t.Context(), "acme", delRequested); err != nil {
+		t.Fatal(err)
+	}
+	mustHave(t, deleteDue(t, r, delDue), "yes", "cloud admin delete --requested <subdomain>")
+	signIn(t, r, "kA", delDue.Add(time.Minute))
+	removePasskey(t, r, "kA")
+
+	run := func(args ...string) (int, string) {
+		return captureOutput(t, func() int {
+			return adminDelete(context.Background(), r, args, strings.NewReader("acme\n"), func() time.Time { return delDue.Add(time.Hour) })
+		})
+	}
+	code, out := run("--requested", "acme")
+	if code != 1 || strings.Contains(out, "Type the subdomain") {
+		t.Errorf("code %d, %s", code, out)
+	}
+	mustHave(t, out, "no open delete request for acme", "refused, nothing deleted")
+
+	// A misplaced or misspelled flag must not fall back to a plain delete.
+	for _, args := range [][]string{{}, {"acme", "--requested"}, {"--requested"}, {"--request", "acme"}, {"--requested", "acme", "x"}} {
+		code, out := run(args...)
+		if code != 1 {
+			t.Errorf("args %q: code %d", args, code)
+		}
+		mustHave(t, out, "usage: cloud admin delete [--requested] <subdomain>")
+	}
+	if _, err := r.AccountBySubdomain(t.Context(), "acme"); err != nil {
+		t.Errorf("account lookup: %v, want it intact", err)
 	}
 }
 

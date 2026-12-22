@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -47,8 +49,9 @@ func deleteRequestLine(r *cloudstore.DeleteRequest) string {
 }
 
 // printDeleteRefused says why `delete` stops at the open request, and the way
-// out. nil: the request the operator confirmed on is no longer there.
-func printDeleteRefused(subdomain string, r *cloudstore.DeleteRequest) {
+// out, which --requested leaves out: there the account must stay. nil: the
+// request the operator confirmed on is no longer there.
+func printDeleteRefused(subdomain string, r *cloudstore.DeleteRequest, requested bool) {
 	if r == nil {
 		fmt.Fprintf(os.Stderr, "refused, nothing deleted: the delete request for %s was cancelled while you confirmed. Check with: cloud admin inspect %s\n", subdomain, subdomain)
 		return
@@ -60,7 +63,31 @@ func printDeleteRefused(subdomain string, r *cloudstore.DeleteRequest) {
 	case cloudstore.SignedInUnclear:
 		reason = "it is unclear whether someone signed in since the request: " + r.Unclear
 	}
+	if requested {
+		fmt.Fprintf(os.Stderr, "refused, nothing deleted: %s\n", reason)
+		return
+	}
 	fmt.Fprintf(os.Stderr, "refused, nothing deleted: %s. To delete anyway: cloud admin delete-request --cancel %s, then cloud admin delete %s\n", reason, subdomain, subdomain)
+}
+
+var subdomainRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
+
+// requestedSubdomain takes the address as people write it in a mail: the
+// subdomain, or the host or URL of an account on our own base domain.
+func requestedSubdomain(input, baseDomain string) (string, bool) {
+	s := strings.ToLower(strings.TrimSpace(input))
+	if subdomainRE.MatchString(s) {
+		return s, true
+	}
+	if !strings.Contains(s, "://") {
+		s = "https://" + s
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.User != nil {
+		return "", false
+	}
+	sub, ours := strings.CutSuffix(u.Hostname(), "."+strings.ToLower(baseDomain))
+	return sub, ours && subdomainRE.MatchString(sub)
 }
 
 func adminDeleteRequest(ctx context.Context, store *cloudstore.Repo, cfg config, args []string, now time.Time) int {
@@ -73,28 +100,35 @@ func adminDeleteRequest(ctx context.Context, store *cloudstore.Repo, cfg config,
 		fmt.Fprintln(os.Stderr, deleteRequestUsage)
 		return 1
 	}
-	subdomain := args[0]
+	subdomain, ok := requestedSubdomain(args[0], cfg.baseDomain)
+	if !ok {
+		fmt.Fprintf(os.Stderr, "not an account address on %s: %q. Nothing was changed\n", cfg.baseDomain, args[0])
+		return 1
+	}
 	if cancel {
 		return adminCancelDeleteRequest(ctx, store, subdomain)
 	}
 
-	// Printed for an unknown address too: the mail reply is the same either way.
-	fmt.Printf("date for the mail reply: %s\n", writtenDate(cloudstore.DeleteRequestDue(now)))
+	// No date, no reply: it is printed only once the request is stored, or the
+	// address is known to have no account (the mail reply is the same for both).
+	replyDate := "date for the mail reply: " + writtenDate(cloudstore.DeleteRequestDue(now))
 
 	created, err := store.SetDeleteRequest(ctx, subdomain, now)
 	if errors.Is(err, sql.ErrNoRows) {
-		fmt.Fprintf(os.Stderr, "no such subdomain: %s\n", subdomain)
+		fmt.Fprintf(os.Stderr, "no such subdomain: %s\nNOTHING WAS RECORDED. Check the spelling against the mail before you reply. If it is wrong here, run the command again; if it is the same, send the usual reply\n", subdomain)
+		fmt.Println(replyDate)
 		return 1
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "delete-request failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "delete-request failed: %v\nThe request is NOT recorded: run the command again before you reply\n", err)
 		return 1
 	}
 	req, err := store.DeleteRequestBySubdomain(ctx, subdomain, now)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "delete-request failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "delete-request failed: %v\nThe request could not be read back: run the command again before you reply\n", err)
 		return 1
 	}
+	fmt.Println(replyDate)
 	if !created {
 		fmt.Println("already requested, dates unchanged")
 	}
@@ -161,15 +195,19 @@ func adminDeleteDue(ctx context.Context, store *cloudstore.Repo, now time.Time) 
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
 	fmt.Fprintln(w, "subdomain\trequested\tdue\tdue today\tsigned in since")
+	anyDue := false
 	for i := range reqs {
 		r := &reqs[i]
 		due := "no"
 		if r.Due {
-			due = "yes"
+			due, anyDue = "yes", true
 		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
 			r.Subdomain, r.RequestedAt.Format(time.RFC3339), r.DueAt.Format(time.RFC3339), due, signedInText(r))
 	}
 	w.Flush()
+	if anyDue {
+		fmt.Println("\ndue today: cloud admin delete --requested <subdomain>")
+	}
 	return 0
 }

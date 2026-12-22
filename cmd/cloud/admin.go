@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -65,11 +66,7 @@ func runAdmin(cfg config, args []string) int {
 		}
 		return adminRevoke(ctx, store, args[1])
 	case "delete":
-		if len(args) < 2 {
-			fmt.Fprintln(os.Stderr, "usage: cloud admin delete <subdomain>")
-			return 1
-		}
-		return adminDelete(ctx, store, args[1], os.Stdin, time.Now().UTC())
+		return adminDelete(ctx, store, args[1:], os.Stdin, func() time.Time { return time.Now().UTC() })
 	case "delete-request":
 		return adminDeleteRequest(ctx, store, cfg, args[1:], time.Now().UTC())
 	case "delete-due":
@@ -94,7 +91,9 @@ subcommands:
   inspect <subdomain>     show full read-only debug view of one account
   reset-claim <subdomain> issue a fresh claim token for an unclaimed account
   revoke <subdomain>      delete an unclaimed account (withdraw an unused invite)
-  delete <subdomain>      delete an account and all its data (asks for confirmation)
+  delete [--requested] <subdomain>
+                          delete an account and all its data (asks for confirmation);
+                          --requested: only if its delete request is open and due
   delete-request [--cancel] <subdomain>
                           record (or cancel) a request to delete an account whose
                           owner cannot sign in, and warn its linked Telegram chat
@@ -360,7 +359,19 @@ func adminRevoke(ctx context.Context, store *cloudstore.Repo, subdomain string) 
 	return 0
 }
 
-func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string, stdin io.Reader, now time.Time) int {
+// adminDelete deletes an account. --requested is the form for deletion on
+// request: without an open, due request it deletes nothing.
+func adminDelete(ctx context.Context, store *cloudstore.Repo, args []string, stdin io.Reader, now func() time.Time) int {
+	requested := len(args) == 2 && args[0] == "--requested"
+	if requested {
+		args = args[1:]
+	}
+	// Strict on purpose: "<subdomain> --requested" must not be a plain delete.
+	if len(args) != 1 || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintln(os.Stderr, "usage: cloud admin delete [--requested] <subdomain>")
+		return 1
+	}
+	subdomain := args[0]
 	if _, err := store.AccountBySubdomain(ctx, subdomain); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			fmt.Fprintf(os.Stderr, "no such subdomain: %s\n", subdomain)
@@ -370,7 +381,7 @@ func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string, 
 		return 1
 	}
 
-	req, err := store.DeleteRequestBySubdomain(ctx, subdomain, now)
+	req, err := store.DeleteRequestBySubdomain(ctx, subdomain, now())
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		fmt.Fprintf(os.Stderr, "delete failed: %v\n", err)
 		return 1
@@ -378,7 +389,13 @@ func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string, 
 	if req != nil {
 		fmt.Println(deleteRequestLine(req))
 		if !req.Due {
-			printDeleteRefused(subdomain, req)
+			printDeleteRefused(subdomain, req, requested)
+			return 1
+		}
+	} else {
+		fmt.Printf("no open delete request for %s\n", subdomain)
+		if requested {
+			fmt.Fprintln(os.Stderr, "refused, nothing deleted: if delete-due listed it before, a sign-in or --cancel has ended the request since")
 			return 1
 		}
 	}
@@ -392,11 +409,11 @@ func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string, 
 		return 1
 	}
 
-	err = store.DeleteAccountUnlessRequested(ctx, subdomain, req != nil, now)
+	err = store.DeleteAccountUnlessRequested(ctx, subdomain, req != nil, now())
 	if errors.Is(err, cloudstore.ErrDeleteRequestNotDue) {
 		// Something changed while the prompt was open; nil if the request is gone.
-		req, _ = store.DeleteRequestBySubdomain(ctx, subdomain, now)
-		printDeleteRefused(subdomain, req)
+		req, _ = store.DeleteRequestBySubdomain(ctx, subdomain, now())
+		printDeleteRefused(subdomain, req, requested)
 		return 1
 	}
 	if err != nil {

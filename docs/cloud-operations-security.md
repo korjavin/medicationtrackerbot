@@ -250,14 +250,19 @@ feedback.
 **When a request arrives**
 
 1. No account address in it: ask for the address, nothing else.
-2. Run `cloud admin delete-request <subdomain>`. It stores the date, warns the
-   linked Telegram chat if there is one, and prints the date for the mail reply,
-   also when it says "no such subdomain".
-3. Send the fixed reply below, whatever the command printed. Never add whether
-   the account exists, was warned or was signed in to.
-4. Delete the request wherever it arrived: the mail and the reply, the pulled
-   feedback file, the message in the developer's Telegram chat. Keep no note: the
-   account holds the date.
+2. Run `cloud admin delete-request <address>`, with the address as it is in the
+   mail: the subdomain, the host or the whole URL. It stores the date, warns the
+   linked Telegram chat if there is one, and prints the date for the mail reply.
+   - **It prints no date:** nothing is ready for a reply. After "failed", run it
+     again until it prints one. After "not an account address", copy the address
+     again; if the mail has no address of ours, go to step 1.
+   - **"no such subdomain":** nothing was recorded. Check the spelling against the
+     mail. Run it again if it differs; if it is the same, go on.
+3. Send the fixed reply below, the same for a known and an unknown address. Never
+   add whether the account exists, was warned or was signed in to.
+4. Only now delete the request wherever it arrived: the mail and the reply, the
+   pulled feedback file, the message in the developer's Telegram chat. Keep no
+   note: the account holds the date.
 
 If the command says someone signed in since an earlier request, that request is
 over. Run `delete-request --cancel <subdomain>`, then `delete-request` again for
@@ -284,19 +289,24 @@ Run `cloud admin delete-due` right before you act; it lists every open request.
 | It shows | Do |
 |---|---|
 | `signed in since: yes` | `cloud admin delete-request --cancel <subdomain>`, any day |
-| `due today: yes` | `cloud admin delete <subdomain>` |
+| `due today: yes` | `cloud admin delete --requested <subdomain>` |
 | `signed in since: unclear (…)` | Never delete. Look at the fact it names (below), then fix it or cancel the request |
 
-While a request is open, `cloud admin delete` prints it above the confirmation and
-refuses unless it is due with no sign-in since. It checks again after you confirm,
-so a sign-in during the prompt still saves the account. To delete anyway, for
-example when the owner asks for it while signed in, run
-`delete-request --cancel <subdomain>` first.
+Always use `--requested` here. It refuses unless the account has an open request
+that is due with no sign-in since, so a list that is no longer true deletes
+nothing. It checks again after you confirm, so a sign-in during the prompt still
+saves the account. If it refuses, the account stays.
+
+Without the flag, the command is for every other deletion. It also refuses while a
+request is open and not due, but an account with no open request is deleted after
+the confirmation. If the owner asks for a deletion while signed in, cancel the
+open request first.
 
 A request is `unclear` in these cases:
 
-- **The server's clock is behind the request date.** Set the clock right and run
-  `delete-due` again.
+- **The server's clock is behind the request date.** If the clock is wrong now, set
+  it right and run `delete-due` again. If it was ahead when the request was made,
+  cancel the request and start it again.
 - **The request date is not a real date, or is before the account was created.**
   Cancel the request and start it again.
 - **A passkey has no valid creation or sign-in date.** Nobody can say when it was
@@ -323,7 +333,13 @@ device removed while it runs, and its `delete` does not check the request. So a
   signing in, does not cancel the request.
 - After `cloud.db` is restored from a backup, sign-ins made since that copy are
   missing. Cancel every open request and start it again. The due dates
-  then lie later than the requester was told; do not move them back.
+  then lie later than the requester was told; do not move them back. Requests made
+  after that copy are lost: those accounts stay until someone asks again.
+- The dates come from the server's clock, and a wrong clock is not always seen. If
+  it was ahead when the request was made, a sign-in before the clock reaches that
+  date does not count. If it was behind, the window ends early by the same
+  amount. After a clock error, cancel the requests made during it and start them
+  again.
 
 ### Time-boxed rows: invite requests
 

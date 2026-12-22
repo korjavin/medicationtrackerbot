@@ -456,8 +456,9 @@ against a live container:
   account
 - `revoke <subdomain>` — delete an unclaimed account (withdraw an unused
   invite)
-- `delete <subdomain>` — delete an account and all its data (asks for
-  confirmation)
+- `delete [--requested] <subdomain>` — delete an account and all its data (asks
+  for confirmation). With `--requested`, only if its delete request is open and
+  due; always use it for deletion on request
 - `delete-request [--cancel] <subdomain>` / `delete-due` — record, cancel and
   list requests to delete an account whose owner cannot sign in. Use them only
   as [cloud-operations-security.md §4](cloud-operations-security.md#deleting-an-account-for-someone-who-cannot-sign-in)
@@ -706,6 +707,11 @@ Then finish in a browser: open an account subdomain, unlock with a passkey,
 and confirm the vault decrypts and data renders. **Only the browser step
 proves the ciphertext is usable**, because the server cannot decrypt anything
 — steps 3–6 only prove the bytes came back.
+
+Then run `cloud admin delete-due`: cancel every open delete request and start it
+again before you delete any account on request. The copy lacks later sign-ins, and
+requests made after it are lost
+([why](cloud-operations-security.md#deleting-an-account-for-someone-who-cannot-sign-in)).
 
 Step 5 deletes any stale `-wal` / `-shm` sidecars. A restored `.db` paired
 with the *old* WAL is a corrupted database, and SQLite will not always say so.

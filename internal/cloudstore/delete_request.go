@@ -196,8 +196,8 @@ var ErrDeleteRequestNotDue = errors.New("the delete request is not due")
 // DeleteAccountUnlessRequested is DeleteAccount for the operator's delete
 // command: it refuses with ErrDeleteRequestNotDue while an open request is not
 // Due. shown says whether the operator confirmed with an open request on
-// screen; if that is gone by now, a sign-in or a cancel came in between. The
-// check and the delete share one transaction (BEGIN IMMEDIATE, see
+// screen, as `delete --requested` always does; if that is gone by now, a sign-in
+// or a cancel came in between. The check and the delete share one transaction (BEGIN IMMEDIATE, see
 // storedb.Open), so no sign-in can land between them.
 func (r *Repo) DeleteAccountUnlessRequested(ctx context.Context, subdomain string, shown bool, now time.Time) error {
 	return r.db.WithTx(ctx, func(tx storedb.TX) error {
