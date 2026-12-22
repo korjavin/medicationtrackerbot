@@ -27,7 +27,7 @@ export default async function workoutSwipe(ctx) {
   const swipeCmd = (x0, x1, ms, y0 = mid, y1 = y0) => `input swipe ${X(x0)} ${Y(y0)} ${X(x1)} ${Y(y1)} ${ms}`;
   const left = [width * 0.8, width * 0.3];
   const right = [width * 0.25, width * 0.75];
-  const sessionId = await page.evaluate(() => window.WorkoutSessionsState.data.session.id);
+  const sessionId = await page.evaluate(() => window.WorkoutSessionsState.data.id);
   const centre = (sel) => page.evaluate((s) => {
     const b = document.querySelector(s).getBoundingClientRect();
     return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
