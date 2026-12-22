@@ -43,7 +43,7 @@ final class FlowQACeremonyExitTests: XCTestCase {
         QA.tapOffer(app, offer, ready: ready, opened: opened)
 
         let leave = app.webViews.buttons["Not your account?"]
-        XCTAssertTrue(leave.waitForExistence(timeout: 60), "local.leave {url} did not open the claim page (no web exit bar)")
+        XCTAssertTrue(leave.waitForExistence(timeout: 60), "local.leave {url} did not open the claim page (no web exit bar)\(QA.offerErrorNote(app))")
         XCTAssertFalse(app.buttons["Not your account? Use another invite"].exists, "the old native bar is still there")
         shot("ceremony-exit", "bar")
         let confirm = app.webViews.buttons["Use another invite"]

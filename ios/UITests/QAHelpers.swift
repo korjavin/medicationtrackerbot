@@ -100,15 +100,37 @@ enum QA {
     }
 
     /// The invite offer ("Turn on sync" / "Sign in with …"). A landed tap
-    /// relabels the button "Moving your data…" and disables it before anything
-    /// else (invite.js leaver, which also ignores a tap while moving), so the
-    /// idle label still there with no claim page is a tap that did nothing.
+    /// relabels the button "Moving your data…" and disables it (invite.js
+    /// leaver, which also ignores a tap while moving). The idle label alone
+    /// proves nothing: a failed move restores it, and offline it never
+    /// changes. Both show an error, so an error is a landed tap too: no retap,
+    /// and the caller's wait for the claim page fails. The error is read last:
+    /// the page restores the label and shows the error in one go. It can't be
+    /// older than the tap: each offer builds its own error line, hidden until
+    /// a tap fails.
     /// `opened`: just before `app.open(link)`, which reloads the local page.
     static func tapOffer(_ app: XCUIApplication, _ offer: XCUIElement, ready: Date, opened: Date,
                          file: StaticString = #filePath, line: UInt = #line) {
         let idle = offer.label
         let button = webButton(app, idle)
-        tapRecorded(app, idle, timeout: 30, ready: ready, opened: opened, file: file, line: line) { !button.exists || claimButton(app).exists }
+        tapRecorded(app, idle, timeout: 30, ready: ready, opened: opened, file: file, line: line) {
+            !button.exists || claimButton(app).exists || offerError(app).exists
+        }
+    }
+
+    /// The offer's error line, by invite.js leaver's three texts.
+    private static func offerError(_ app: XCUIApplication) -> XCUIElement {
+        app.webViews.descendants(matching: .any).matching(NSPredicate(
+            format: "label CONTAINS %@ OR label CONTAINS %@ OR label CONTAINS %@",
+            "The invite could not be opened: ",
+            "That isn't an invite link. Check the address, or ask whoever invited you for a new link.",
+            "You're offline — try again when connected.")).firstMatch
+    }
+
+    /// For the message of a failed wait after `tapOffer`: the offer's error, if it shows one.
+    static func offerErrorNote(_ app: XCUIApplication) -> String {
+        let error = offerError(app)
+        return error.exists ? "; the offer shows \"\(error.label)\"" : ""
     }
 
     /// The header's Settings gear, until `row` of the Settings page shows. The
@@ -148,7 +170,7 @@ enum QA {
         let shown = button.waitForExistence(timeout: 120)
         let waited = String(format: "%.1f", Date().timeIntervalSince(start))
         XCTContext.runActivity(named: "claim wait \(waited) s") { _ in }
-        XCTAssertTrue(shown, "the claim page shows no \"Continue with\" button after \(waited) s", file: file, line: line)
+        XCTAssertTrue(shown, "the claim page shows no \"Continue with\" button after \(waited) s\(offerErrorNote(app))", file: file, line: line)
         return button
     }
 
