@@ -462,8 +462,12 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   details page, and replies `true` once launched (not on return), `false` when
   neither opened. No event: the page reads the value again on every return. No
   battery-optimisation permission is asked for: ordinary optimisation does not
-  hold allow-while-idle alarms. Phone makers' own battery managers do not
-  report here (Known limitations).
+  hold allow-while-idle alarms. The RESTRICTED standby bucket is left out on
+  purpose: with *Alarms & reminders* allowed our alarm is on time in it,
+  without it the day's second reminder waits up to 24 hours, but
+  `notifications.permission` already reports that grant and opening the app
+  lifts the bucket. Phone makers' own battery managers do not report here
+  (Known limitations).
 - **Before the first unlock (Direct Boot, bd med-nt9p.57):** the `Fire` and
   `Rearm` receivers are `directBootAware` and `Rearm` also takes
   `LOCKED_BOOT_COMPLETED`, so after a reboot (e.g. an overnight OTA) the
@@ -1177,6 +1181,13 @@ a throwaway PIN → the tap shows the system credential screen with no WebView
 Shots: `reminders-offline-*` (system screens, the shade, the take sheets,
 `stale-taken-toast`, `stale-moved-mt6`, the offline start, `shade-locked`,
 `locked-prompt` (black: FLAG_SECURE), `locked-take-sheet`).
+
+**`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
+invite without claiming it): `notifications.restriction` follows the app's
+battery use (set through its app op) in local mode and on an account page; a
+due reminder is held while the app is restricted and closed, and posts once the
+restriction is lifted; `notifications.openRestriction` opens the system screen
+(`reminder-restricted-system-screen`) and Back returns.
 
 **Agent how-to.**
 

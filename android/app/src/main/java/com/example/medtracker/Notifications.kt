@@ -312,6 +312,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * The app's battery use is set to "Restricted" (bd med-nt9p.78): Android then holds our alarm,
          * exact or not, until the user lifts it (measured, docs/android.md). Not
          * isIgnoringBatteryOptimizations: false for nearly every app, and our alarms fire regardless.
+         * Not the RESTRICTED standby bucket: it delays only without the exact-alarm grant, which
+         * [permission] already reports, and opening the app lifts it, so the page could never read it.
          */
         internal fun restricted(c: Context): Boolean = c.getSystemService(ActivityManager::class.java).isBackgroundRestricted
 
