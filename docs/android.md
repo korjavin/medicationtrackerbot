@@ -2084,8 +2084,9 @@ PRIVATE BY DESIGN
 Med Tracker is a personal log. It is not a medical device and does not diagnose, treat, cure, or prevent any medical condition. It does not give medical advice. Consult a healthcare professional for medical advice, diagnosis, or treatment.
 ```
 
-**Graphics** (no images in the repo; made by an agent from invented demo data,
-bd med-nt9p.76 and med-w6gx.42):
+**Graphics** (no images in the repo; made by an agent, bd med-nt9p.76, from the
+invented demo data shared with iOS, `tests/visual/demo-vault.json`, which lands
+with bd med-w6gx.42):
 
 | Asset | Spec |
 |---|---|
@@ -2147,7 +2148,7 @@ Data types (every type not listed: not collected, not shared):
 | Messages → Other in-app messages | Yes | Yes: Telegram (`telegram-relay`), the operator's AI provider (`trial-chat`) | No | Optional | App functionality | `telegram-relay`, `telegram-inbound`, `trial-chat` |
 | App activity → In-app search history | Yes | Yes: RxNav (NIH) for drug names, only with "Check names in" on US register (`rxnav`; EU register sends nothing) | No (the term travels in the query string, so it can sit in HTTP access logs) | Optional | App functionality | `food-operator`, `local-food`, `rxnav`, `food-byo` |
 | App activity → Other user-generated content | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal text) | No | Optional | App functionality | `trial-ai`, `local-trial`, `feedback`, `local-feedback` (including "Report this answer"), `invite-request`, `workout-share-link` |
-| App activity → App interactions | Yes | No | No | Optional | App functionality | `sync-metadata`, `push-relay`, `mcp-local` |
+| App activity → App interactions | Yes | No | No | Optional | App functionality; Fraud prevention, security, and compliance | `sync-metadata`, `push-relay`, `mcp-local`, `local-trial` (trial counters) |
 | Personal info → Email address | Yes | No | No | Optional | Account management | `invite-request` (the in-app "Request an invite" form) |
 | Personal info → User IDs | Yes | No | No | Optional | App functionality, Account management | `account-existence` (the account subdomain), `telegram-relay` (the Telegram chat id) |
 | Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token; Google also issues a Firebase installation id when the app asks for it), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
