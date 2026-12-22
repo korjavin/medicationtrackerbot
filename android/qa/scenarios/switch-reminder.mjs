@@ -53,12 +53,17 @@ export default async function switchReminder(ctx) {
 
   const old = (r.pending = {});
   await ctx.step('a second phone-only reminder is armed, then the invite opens "Turn on sync?"', async () => {
-    // Not a coldStart: am force-stop would drop the alarms and the notification itself.
-    await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity --ez qaSoftAuthn true`);
+    // Not a coldStart: am force-stop would drop the alarms and the notification itself. Clear-task,
+    // or the killed activity comes back with its first intent (the ?qa=today scene, its pinned clock).
+    ctx.log('reopen the app');
+    await shell(`am start -W --activity-clear-task -n ${pkg}/com.example.medtracker.MainActivity --ez qaSoftAuthn true`);
     page = await ctx.attachPage();
     if (!page) throw new Error('no WebView page');
     await ctx.waitLocalReady(page);
+    if (await page.evaluate(() => !!window.Date.wgQAPinned)) throw new Error('the page clock is pinned');
+    ctx.log('add the second med');
     await addDueMed(ctx, page, old, 150_000); // past the switch below (~30 s on the CI emulator)
+    ctx.log('deliver the invite', old.hhmm);
     await shell(`am start -W -a android.intent.action.VIEW -d '${invite}'`);
     await sleep(2000);
     page = await ctx.attachPage();
