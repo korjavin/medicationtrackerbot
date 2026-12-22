@@ -596,7 +596,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 // the snapshot unchanged (a floored placeholder that yielded
                 // is dropped by the overlay). Except a receiver row the merge
                 // rewrote (weight trends rewalked, a vitals day gaining the
-                // file's samples): the overlay would lay its old copy back, so
+                // file's samples, the general settings gaining the fields they lack): the overlay would lay its old copy back, so
                 // its pending op goes (under the same lock); the snapshot
                 // carries the row.
                 // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.

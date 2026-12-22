@@ -145,7 +145,8 @@ export function userContentCount(records) {
 // them under a fresh id), as healthimport.js importSamples does. Rows with
 // different ids are all kept, so the same item created on both sides doubles.
 // When it adds a weight row, every manual weight trend is rewalked; a vitals
-// day batch both sides hold gets the file's samples unioned in.
+// day batch both sides hold gets the file's samples unioned in, and the general
+// settings record gets the fields it lacks (unionGeneralSettings).
 export function mergeRecords(existing, rawIncoming) {
   const incoming = renumberCollisions(existing, rawIncoming);
   const taken = new Map();
@@ -158,6 +159,8 @@ export function mergeRecords(existing, rawIncoming) {
   const added = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r));
   const replaced = new Set(added.map((r) => r.recordId));
   const unions = unionDayBatches(existing, incoming, taken);
+  const general = unionGeneralSettings(existing, incoming);
+  if (general) unions.set(general.recordId, general);
   const out = [...existing.filter((r) => !replaced.has(r.recordId)).map((r) => unions.get(r.recordId) || r), ...added];
   if (!added.some((r) => r.recordType === 'weight' && !r.deleted)) return out;
   // Each side's stored weight_trend is an EMA over its own history only: walk
@@ -201,6 +204,21 @@ function unionDayBatches(existing, incoming, taken) {
     unions.set(inc.recordId, { ...prev, samples: sortBy([...prev.samples, ...extra.map((smp) => ({ ...smp }))], (smp) => smp.date_time) });
   }
   return unions;
+}
+
+// The general settings singleton, live on both sides: the receiver's fields win
+// (one held as null counts), the file fills the ones it lacks, and the row keeps
+// the receiver's clientTs, as a day batch union does. Without this a record that
+// holds one field (first run's 'eu') would drop the file's time zone and height.
+// med_register is never filled: absent means US there (bd med-w6gx.37, Archie
+// 85931). Returns null when nothing is added.
+function unionGeneralSettings(existing, incoming) {
+  const live = (r) => r.recordType === 'settings' && r.recordId === 'settings' && !r.deleted;
+  const mine = existing.find(live);
+  const theirs = incoming.find(live);
+  if (!mine || !theirs) return null;
+  const extra = Object.entries(theirs).filter(([k, v]) => k !== 'med_register' && v !== undefined && mine[k] === undefined);
+  return extra.length ? { ...mine, ...Object.fromEntries(extra) } : null;
 }
 
 // Ids the vault does not carry, so vaultToRecords numbers them 1..n per file

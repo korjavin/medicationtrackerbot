@@ -345,11 +345,14 @@ export function createApiRouter(ctx, {
   // First run (W1 save): a vault that never held a medication starts on EU.
   // Raw, tombstones included: a deleted one's name may already have gone to
   // RxNav, so that account keeps what it had and nothing is written.
-  // ok: false (not caught up) keeps W1 open.
+  // A register already stored has nothing to write either. ok: false (not
+  // caught up) keeps W1 open. med_register is the one now in force.
   async function firstRunMedRegister() {
-    const caught = !!portFactory || await canFloor(); // before the read below: it must see the pulled mirror
-    if ((await records.listRaw('medication')).length) return { ok: true };
-    return { ok: caught && await writeEuRegister() };
+    const caught = !!portFactory || await canFloor(); // before the reads below: they must see the pulled mirror
+    const stored = (await records.list('settings')).find((r) => r.recordId === 'settings' && !r.deleted);
+    const settled = (stored && stored.med_register !== undefined) || (await records.listRaw('medication')).length > 0;
+    const ok = settled || (caught && await writeEuRegister());
+    return { ok, med_register: await medRegister() };
   }
   const records = recordsOverride || (portFactory ? portFactory(origin) : recordsPort(ctx, origin));
   const reminderEffects = { ...cloudReminders, ...effects };

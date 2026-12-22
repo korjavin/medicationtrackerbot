@@ -165,7 +165,9 @@ records the account had. In the last two cases it starts on the EU register,
 and no name goes to RxNav unless you pick US register or restore a backup that
 means US register. A US register you had already picked stays: in the account
 through first run, and on the phone through the move. Moving records in over an
-account's own replaces its register too, even if US register was picked there.
+account's own replaces its register too, even if US register was picked there;
+merging them into the account keeps the account's register, whatever was picked
+on the phone.
 Restoring a backup over your records takes the register stored in that backup;
 a backup with none means US register. You can switch at any time. Without an
 account no name is sent, whichever register is picked. We do not store or log

@@ -14,10 +14,12 @@ invariants:
   - Only after the user picks US register (or restores a backup that means US register) does a name go to RxNav
   - Settings → Restore takes the register stored in the backup; a backup with none leaves the account on US register, also when it was on EU register
   - If the choice cannot be stored, the first-run page stays open and nothing is written
+  - With an expired session the "Re-authenticate" banner can be pressed over the first-run page; after it the page saves and closes
+  - After "Run setup again" Settings shows the register now in force, and picking US register there saves
   - An account that already holds a medication (a deleted one counts) keeps the register it had
   - An existing account that never picked a register, and does not see the first-run page, still checks in the US register
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # restore without a register: web/cloud/js/tests/cloud-boot.test.js#importAll; the stored choice, the not-synced and failed-write cases, medication present; the first-run page's save and its stay-open: web/static/js/tests/firstrun.features.test.js
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # restore without a register: web/cloud/js/tests/cloud-boot.test.js#importAll; the stored choice, the not-synced and failed-write cases, medication present; the first-run page's save, its stay-open and "Run setup again": web/static/js/tests/firstrun.features.test.js; expired session: tests/visual/playwright/flows.mjs#firstrun-expired-session
   android: web/static/js/tests/cloud.shim-contract.meds.test.js  # same web code in the shell, data/logic only; page save: web/static/js/tests/firstrun.features.test.js
   ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # same web code in the shell, data/logic only; page save: web/static/js/tests/firstrun.features.test.js
 source: [med-w6gx.37]

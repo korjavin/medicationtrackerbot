@@ -935,10 +935,22 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(Object.keys(out)).toHaveLength(3);
   });
 
-  it("keeps the receiver's settings singleton", () => {
-    const mine = row('settings', 'settings', { timezone: 'Europe/Berlin' });
-    const out = mergeRecords([mine], vaultToRecords(fixture, { now: NOW }));
-    expect(out.filter((r) => r.recordId === 'settings')).toEqual([mine]);
+  // bd med-w6gx.37 (Archie 85931): first run leaves an account record holding
+  // only med_register; a whole-record win dropped the phone's zone and height.
+  it("the general settings singleton: the receiver's fields win, the file fills the gaps, never med_register", () => {
+    const merge = (mine, theirs) => mergeRecords([row('settings', 'settings', mine)], [row('settings', 'settings', { ...theirs, clientTs: 999 })])[0];
+    // Stamped as the receiver's, like a day batch union.
+    expect(merge({ med_register: 'eu' }, { timezone: 'Asia/Tokyo', height_cm: 180 }))
+      .toEqual(row('settings', 'settings', { med_register: 'eu', timezone: 'Asia/Tokyo', height_cm: 180 }));
+    expect(merge({ height_cm: 170 }, { height_cm: 180, height_unit: 'ftin' })).toMatchObject({ height_cm: 170, height_unit: 'ftin' });
+    expect(merge({ height_cm: null }, { height_cm: 180 }).height_cm).toBeNull();
+    expect(merge({ med_register: 'eu' }, { med_register: 'us', height_cm: 180 }).med_register).toBe('eu');
+    expect(merge({ timezone: 'UTC' }, { med_register: 'eu', height_cm: 180 })).not.toHaveProperty('med_register');
+    // Nothing to add: the receiver's own row, so its queued write stays.
+    const mine = row('settings', 'settings', { timezone: 'UTC' });
+    expect(mergeRecords([mine], [row('settings', 'settings', { timezone: 'Asia/Tokyo', med_register: 'eu' })])[0]).toBe(mine);
+    const tomb = { recordType: 'settings', recordId: 'settings', clientTs: 50, deleted: true };
+    expect(mergeRecords([tomb], [row('settings', 'settings', { timezone: 'UTC' })])).toEqual([tomb]);
   });
 
   it('an incoming secret lands when the receiver has none, and stays out when it has one', () => {

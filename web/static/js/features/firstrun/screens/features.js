@@ -81,9 +81,15 @@
         if (typeof window.apiCall !== 'function') return Promise.resolve();
         return Promise.resolve(window.apiCall('/api/settings/med-register/first-run', 'POST')).then(function (res) {
             if (!res || res.ok !== true) throw new Error('medicine register not saved');
-            // Settings paints the register from its cached bundle.
+            // Settings paints the register from its cached bundle; "Run setup
+            // again" starts there, so its row takes the register in force too.
             var ds = window.DataStore;
-            if (ds && typeof ds.invalidateTags === 'function') return ds.invalidateTags(['settings']);
+            return Promise.resolve(ds && typeof ds.invalidateTags === 'function' ? ds.invalidateTags(['settings']) : null)
+                .then(function () {
+                    if (res.med_register && typeof window.applyBundleBody === 'function') {
+                        window.applyBundleBody({ med_register: res.med_register });
+                    }
+                });
         });
     }
 

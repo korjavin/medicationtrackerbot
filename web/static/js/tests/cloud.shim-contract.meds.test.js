@@ -613,7 +613,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
                 // Mirrors web/cloud/js/ema.js createEmaLoader: 'idle' before ensure().
                 const router = routerWith({ emaLoader: { ensure, state: () => ({ status: 'idle' }) } });
                 await env.records.put('settings', { recordId: 'settings', clientTs: 5, deleted: false, timezone: 'Asia/Tokyo' });
-                expect(await router(...FIRST_RUN)).toEqual({ ok: true });
+                expect(await router(...FIRST_RUN)).toEqual({ ok: true, med_register: 'eu' });
                 expect(await settingsRow()).toMatchObject({ timezone: 'Asia/Tokyo', med_register: 'eu' });
                 const { id } = await router('/api/medications', 'POST', edit('Lipitor'));
                 await router(`/api/medications/${id}`, 'POST', edit('Sortis'));
@@ -628,8 +628,8 @@ describe('cloud medication identity through the real RxNorm port', () => {
                     if (gone) await env.records.del('medication', 1);
                     const write = vi.spyOn(env.records, 'put');
                     // Not caught up: nothing to write, so W1 is not held up either.
-                    expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: true });
-                    expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true });
+                    expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: true, med_register: 'us' });
+                    expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true, med_register: 'us' });
                     expect(settingsWrites(write)).toHaveLength(0);
                     write.mockRestore();
                 }
@@ -639,14 +639,24 @@ describe('cloud medication identity through the real RxNorm port', () => {
 
             it('not caught up (canFloor false): ok false, nothing written', async () => {
                 const write = vi.spyOn(env.records, 'put');
-                expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: false });
+                expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: false, med_register: 'us' });
                 expect(settingsWrites(write)).toHaveLength(0);
+            });
+
+            it('not caught up but a register is already stored: ok, so W1 closes; nothing written', async () => {
+                for (const stored of ['us', 'eu']) {
+                    await env.records.put('settings', { recordId: 'settings', clientTs: 5, deleted: false, med_register: stored });
+                    const write = vi.spyOn(env.records, 'put');
+                    expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: true, med_register: stored });
+                    expect(settingsWrites(write)).toHaveLength(0);
+                    write.mockRestore();
+                }
             });
 
             it('a stored choice stands, also one that lands while the write is queued; no "us" is ever written', async () => {
                 const write = vi.spyOn(env.records, 'put');
                 await pick('us');
-                expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true });
+                expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true, med_register: 'us' });
                 expect((await settingsRow()).med_register).toBe('us');
                 expect(settingsWrites(write)).toHaveLength(1); // the pick
 
