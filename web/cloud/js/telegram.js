@@ -85,6 +85,18 @@ export async function getStatus() {
   }
 }
 
+// The server keeps no reminder text for an account without a bot
+// (med-w6gx.58), so rows uploaded before the link are blank: upload the
+// schedule again once this page sees the bot linked. The signup wizard has no
+// app context yet; the app's own boot uploads after it.
+function refillReminderText() {
+  const ctx = window.MedTrackerCloud?.ctx;
+  if (!ctx) return;
+  import('./reminders.js')
+    .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
+    .catch((e) => console.error('[telegram] reminder upload after linking failed', e));
+}
+
 // mountTelegram renders the Telegram setup UI into container, driven by the
 // account's current status. opts.onDone (optional) is a "step complete"
 // callback the wizard passes to advance past the step (used by Skip and the
@@ -363,6 +375,8 @@ export async function mountTelegram(container, opts = {}) {
   function renderLinked(status) {
     if (renderBlocked()) { stopPolling(); return; }
     stopPolling();
+    const { tgState } = container.dataset;
+    if (tgState && tgState !== 'linked') refillReminderText();
     stamp('linked');
     container.innerHTML = `
       <section class="${C.step}">
@@ -444,6 +458,7 @@ export async function mountTelegram(container, opts = {}) {
       fetch('/api/telegram', { method: 'DELETE' })
         .then((res) => {
           if (!res.ok) throw new Error('Could not unlink.');
+          shown = null; // the same bot linked again must repaint
           renderConsent();
         })
         .catch(showError);

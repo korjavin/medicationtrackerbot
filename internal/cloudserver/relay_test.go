@@ -38,6 +38,18 @@ func (f *fakeSender) Send(ctx context.Context, sub cloudstore.PushSubscription, 
 	return http.StatusCreated, nil
 }
 
+// addBotRow gives the account a bot row: without one the store keeps no
+// Telegram text (med-w6gx.58).
+func addBotRow(t *testing.T, store *cloudstore.Repo, accountID string) {
+	t.Helper()
+	if err := store.UpsertBot(t.Context(), cloudstore.TGBot{
+		AccountID: accountID, BotID: 909, BotUsername: "mt_test_bot", TokenCT: []byte("ct"), TokenNonce: []byte("nonce"),
+		Kind: "byo", WebhookSecret: "secret", CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("UpsertBot: %v", err)
+	}
+}
+
 func putSchedule(t *testing.T, h http.Handler, host string, session *http.Cookie, req putScheduleRequest) {
 	t.Helper()
 	body, _ := json.Marshal(req)
@@ -487,6 +499,7 @@ func (f *fakeTGSender) DeleteReminder(ctx context.Context, accountID string, mes
 func TestRelay_DeliveryChannelRouting(t *testing.T) {
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")
@@ -539,6 +552,7 @@ func TestRelay_DeliveryChannelRouting(t *testing.T) {
 func TestRelay_TelegramFailureDoesNotWedgeQueue(t *testing.T) {
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")
@@ -573,6 +587,7 @@ func TestRelay_TelegramFailureDoesNotWedgeQueue(t *testing.T) {
 func TestRelay_TelegramEntryWithNoSenderIsDropped(t *testing.T) {
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")
@@ -607,6 +622,7 @@ func TestRelay_TelegramEntryWithNoSenderIsDropped(t *testing.T) {
 func TestRelay_ForwardsCallbackStemForButtons(t *testing.T) {
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")
@@ -685,6 +701,7 @@ func TestPutSchedule_RejectsMalformedCallbackStem(t *testing.T) {
 func TestRelay_MedRefireChain(t *testing.T) {
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")
@@ -759,6 +776,7 @@ func medRefireChainSetup(t *testing.T) (*cloudstore.Repo, http.Handler, string, 
 	t.Helper()
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")
@@ -859,6 +877,7 @@ func TestRelay_RefireDeleteFailureDoesNotAbortChain(t *testing.T) {
 func TestRelay_MarksSentMessageIDForEveryStem(t *testing.T) {
 	store := setupStore(t)
 	account, _ := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
@@ -907,6 +926,7 @@ func TestRelay_MarksSentMessageIDForEveryStem(t *testing.T) {
 func TestRelay_SweepScrubsAgedSentIdentity(t *testing.T) {
 	store := setupStore(t)
 	account, _ := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	ctx := context.Background()
 	now := time.Now().UTC()
 
@@ -962,6 +982,7 @@ func TestRelay_SentRefireLeavesAuditRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	addBotRow(t, store, acc.ID)
 
 	stem := fmt.Sprintf("s:%d", now.Add(-30*time.Minute).Unix())
 	if err := store.RescheduleRelayRefire(ctx, acc.ID, now.Add(-time.Second), "Time to take: X", stem, "", 5); err != nil {

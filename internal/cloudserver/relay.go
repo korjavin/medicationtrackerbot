@@ -424,7 +424,13 @@ func (rl *Relay) adoptLiveSlotMessage(ctx context.Context, p *cloudstore.Schedul
 // or an account that never tapped /start cannot re-fire the same reminder on
 // every tick forever. Returns the new TG message id and whether the send
 // succeeded, so the caller can chain the next re-fire after marking p sent.
+//
+// An empty text is a row whose bot was unlinked (cloudstore.DeleteBot): there
+// is nothing to send and nothing wrong, so no attempt and no log.
 func (rl *Relay) sendTelegram(ctx context.Context, p cloudstore.ScheduledPush) (int64, bool) {
+	if p.TGText == "" {
+		return 0, false
+	}
 	if rl.tg == nil {
 		slog.Warn("push relay: telegram entry but no telegram sender configured", "accountID", p.AccountID)
 		return 0, false

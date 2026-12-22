@@ -3521,6 +3521,7 @@ func TestChildWebhook_MedTapSealsMedicationIdentity(t *testing.T) {
 func TestRearmRefire(t *testing.T) {
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, tgTestSecret)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -265,6 +266,9 @@ type ChainsResult struct {
 // The two deletes act only inside the shorter DeleteWindow. Rows of a slot
 // past the window are never touched: a Telegram Snooze late in the window
 // arms a re-fire past it, and it must fire.
+//
+// For an account with no Telegram bot the entries' and chains' text and med
+// ids are stored empty (tgPlaintext); everything else is the same.
 func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entries []ScheduledPushInput, fence *ScheduleFence, chains *ScheduleChains, ledgerV2 bool, now time.Time) (ChainsResult, error) {
 	var res ChainsResult
 	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
@@ -350,6 +354,23 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 				accountID, PushOriginClient, e.TGCallback, storedb.TimeToUnix(e.FireAt)); err != nil {
 				return err
 			}
+		}
+		// Copies, so tgPlaintext never empties the caller's own values.
+		entries := slices.Clone(entries)
+		var plain []*string
+		for i := range entries {
+			plain = append(plain, &entries[i].TGText, &entries[i].TGMedIDs)
+		}
+		if chains != nil {
+			c := *chains
+			c.Items = slices.Clone(c.Items)
+			for i := range c.Items {
+				plain = append(plain, &c.Items[i].Text, &c.Items[i].MedIDs)
+			}
+			chains = &c
+		}
+		if err := tgPlaintext(ctx, tx, accountID, plain...); err != nil {
+			return err
 		}
 		if chains != nil && fence != nil {
 			var lastSeq int64
@@ -637,10 +658,15 @@ func (r *Repo) ScrubSentPushIdentity(ctx context.Context, before time.Time) (int
 // handled the tap (tg_text/tg_callback at a new fire_at) — ct is empty and the
 // relay never reads or produces it, preserving the zero-knowledge invariant.
 func (r *Repo) InsertRelayRefire(ctx context.Context, accountID string, fireAt time.Time, tgText, tgCallback string) error {
-	_, err := r.db.ExecContext(ctx,
-		`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_text, tg_callback, origin) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-		accountID, storedb.TimeToUnix(fireAt), []byte{}, DeliveryTelegram, tgText, tgCallback, PushOriginRelayRefire)
-	return err
+	return r.db.WithTx(ctx, func(tx storedb.TX) error {
+		if err := tgPlaintext(ctx, tx, accountID, &tgText); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx,
+			`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_text, tg_callback, origin) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			accountID, storedb.TimeToUnix(fireAt), []byte{}, DeliveryTelegram, tgText, tgCallback, PushOriginRelayRefire)
+		return err
+	})
 }
 
 // RescheduleRelayRefire atomically supersedes any pending relay re-fire for
@@ -664,6 +690,9 @@ func (r *Repo) InsertRelayRefire(ctx context.Context, accountID string, fireAt t
 // the same chat's id-space (med-eas.79).
 func (r *Repo) RescheduleRelayRefire(ctx context.Context, accountID string, fireAt time.Time, tgText, tgCallback, tgMedIDs string, supersedesMessageID int64) error {
 	return r.db.WithTx(ctx, func(tx storedb.TX) error {
+		if err := tgPlaintext(ctx, tx, accountID, &tgText, &tgMedIDs); err != nil {
+			return err
+		}
 		var pending sql.NullInt64
 		if err := tx.QueryRowContext(ctx,
 			`SELECT MAX(supersedes_message_id) FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
@@ -707,14 +736,22 @@ func (r *Repo) MedIDsForMessage(ctx context.Context, accountID, tgCallback strin
 // an in-app snooze of some of a slot's doses keeps nagging the rest on schedule
 // (med-4j49). Reports whether a pending row existed.
 func (r *Repo) RetargetRelayRefire(ctx context.Context, accountID, tgCallback, tgText, tgMedIDs string) (bool, error) {
-	res, err := r.db.ExecContext(ctx,
-		`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
-		tgText, tgMedIDs, accountID, PushOriginRelayRefire, tgCallback)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	found := false
+	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
+		if err := tgPlaintext(ctx, tx, accountID, &tgText, &tgMedIDs); err != nil {
+			return err
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
+			tgText, tgMedIDs, accountID, PushOriginRelayRefire, tgCallback)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		found = n > 0
+		return err
+	})
+	return found, err
 }
 
 // EnsureRelayRefire is RetargetRelayRefire that, when no pending re-fire exists,
@@ -724,6 +761,9 @@ func (r *Repo) RetargetRelayRefire(ctx context.Context, accountID, tgCallback, t
 func (r *Repo) EnsureRelayRefire(ctx context.Context, accountID, tgCallback, tgText, tgMedIDs string, fireAt time.Time) (bool, error) {
 	inserted := false
 	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
+		if err := tgPlaintext(ctx, tx, accountID, &tgText, &tgMedIDs); err != nil {
+			return err
+		}
 		res, err := tx.ExecContext(ctx,
 			`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
 			tgText, tgMedIDs, accountID, PushOriginRelayRefire, tgCallback)
@@ -765,10 +805,15 @@ func (r *Repo) CancelClientPushes(ctx context.Context, accountID, tgCallback str
 // bound as CancelClientPushes, so later rows (another dose's snooze end) are
 // left alone. ct cannot be narrowed.
 func (r *Repo) RetargetDueClientPush(ctx context.Context, accountID, tgCallback, tgText, tgMedIDs string, upTo time.Time) error {
-	_, err := r.db.ExecContext(ctx,
-		`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
-		tgText, tgMedIDs, accountID, PushOriginClient, tgCallback, storedb.TimeToUnix(upTo))
-	return err
+	return r.db.WithTx(ctx, func(tx storedb.TX) error {
+		if err := tgPlaintext(ctx, tx, accountID, &tgText, &tgMedIDs); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx,
+			`UPDATE scheduled_pushes SET tg_text = ?, tg_med_ids = ? WHERE account_id = ? AND origin = ? AND tg_callback = ? AND sent_at_unix IS NULL AND fire_at_unix <= ?`,
+			tgText, tgMedIDs, accountID, PushOriginClient, tgCallback, storedb.TimeToUnix(upTo))
+		return err
+	})
 }
 
 // MedIDsForCallback returns the comma-separated medication ids stored on the most
@@ -803,12 +848,16 @@ func (r *Repo) MedIDsForCallback(ctx context.Context, accountID, tgCallback stri
 // DeleteReminder an old chat's message id and delete whatever the NEW chat
 // happens to have at that number (med-r3dm). Same invariant, second column.
 func (r *Repo) ClearRelayRefires(ctx context.Context, accountID string) error {
-	if _, err := r.db.ExecContext(ctx,
+	return clearRelayRefires(ctx, r.db, accountID)
+}
+
+func clearRelayRefires(ctx context.Context, tx storedb.TX, accountID string) error {
+	if _, err := tx.ExecContext(ctx,
 		`DELETE FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND sent_at_unix IS NULL`,
 		accountID, PushOriginRelayRefire); err != nil {
 		return err
 	}
-	_, err := r.db.ExecContext(ctx,
+	_, err := tx.ExecContext(ctx,
 		`UPDATE scheduled_pushes SET tg_message_id = 0 WHERE account_id = ? AND sent_at_unix IS NOT NULL AND tg_message_id <> 0`,
 		accountID)
 	return err

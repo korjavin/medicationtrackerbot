@@ -300,10 +300,43 @@ func (r *Repo) LinkChat(ctx context.Context, accountID, webhookSecret string, ch
 }
 
 // DeleteBot removes an account's linked bot row (the DELETE /api/telegram
-// unlink path). No-op if none exists.
+// unlink path) and, in the same transaction, the readable reminder text that
+// waited for it (med-w6gx.58): pending relay re-fires go, every other unsent
+// row keeps its delivery, ct, fire time and stem (a "both" row still sends its
+// web push) but loses tg_text and tg_med_ids. tgPlaintext keeps later writes
+// from putting them back.
 func (r *Repo) DeleteBot(ctx context.Context, accountID string) error {
-	_, err := r.db.ExecContext(ctx, `DELETE FROM tg_bots WHERE account_id = ?`, accountID)
-	return err
+	return r.db.WithTx(ctx, func(tx storedb.TX) error {
+		if err := clearRelayRefires(ctx, tx, accountID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE scheduled_pushes SET tg_text = '', tg_med_ids = '' WHERE account_id = ? AND sent_at_unix IS NULL`,
+			accountID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `DELETE FROM tg_bots WHERE account_id = ?`, accountID)
+		return err
+	})
+}
+
+// tgPlaintext empties vals (a row's tg_text / tg_med_ids about to be stored)
+// when the account has no bot: a device that has not learned of an unlink, or a
+// send or tap in flight across it, must not put readable text back
+// (med-w6gx.58). Every write of those columns goes through it, inside the
+// write's own transaction, so an unlink before or after it ends with no text.
+func tgPlaintext(ctx context.Context, tx storedb.TX, accountID string, vals ...*string) error {
+	var linked bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM tg_bots WHERE account_id = ?)`, accountID).Scan(&linked); err != nil {
+		return err
+	}
+	if !linked {
+		for _, v := range vals {
+			*v = ""
+		}
+	}
+	return nil
 }
 
 // SetTGSkipped records that the user skipped Telegram setup so the stateless

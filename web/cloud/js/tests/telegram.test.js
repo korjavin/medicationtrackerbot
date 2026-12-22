@@ -10,6 +10,9 @@ import { createApiRouter } from '../apishim.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import { installDialogs, answerDialog } from './helpers/dialogs.js';
 
+const { recomputeAndPush } = vi.hoisted(() => ({ recomputeAndPush: vi.fn(async () => {}) }));
+vi.mock('../reminders.js', async (importOriginal) => ({ ...(await importOriginal()), recomputeAndPush }));
+
 let dom;
 let app;
 
@@ -392,6 +395,36 @@ describe('telegram.js onboarding module', () => {
     await vi.waitFor(() => {
       if (!fetch.mock.calls.some(([u, o]) => u === '/api/telegram' && o && o.method === 'DELETE')) throw new Error('not unlinked yet');
     });
+  });
+
+  // med-w6gx.58: the server erased the reminder text at the unlink, so linking
+  // the same bot again repaints the page and uploads the schedule once.
+  it('unlink then relink of the same bot uploads the schedule again', async () => {
+    recomputeAndPush.mockClear();
+    const ctx = { accountId: 'a' };
+    dom.window.MedTrackerCloud = { ctx };
+    let state = 'linked';
+    global.fetch = fetchStub({
+      '/api/telegram/status': () => ({ ok: true, json: async () => ({ enabled: true, state, bot_username: 'mt_abc_bot' }) }),
+      'DELETE /api/telegram': { ok: true, json: async () => ({}) },
+      'POST /api/telegram/byo': { ok: true, json: async () => ({ bot_username: 'mt_abc_bot' }) },
+    });
+    await mountTelegram(app, {});
+    app.querySelector('#tg-unlink').dispatchEvent(new dom.window.Event('click'));
+    await answerDialog(dom.window.document, true);
+    await vi.waitFor(() => expect(app.querySelector('#tg-byo-submit')).not.toBeNull());
+    expect(recomputeAndPush).not.toHaveBeenCalled(); // a page opened linked, and the unlink, upload nothing
+
+    vi.useFakeTimers();
+    app.querySelector('#tg-byo-token').value = '1:token';
+    app.querySelector('#tg-byo-submit').dispatchEvent(new dom.window.Event('click'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.dataset.tgState).toBe('bot_created');
+    await vi.advanceTimersByTimeAsync(2500); // Start was tapped before the first poll
+    vi.useRealTimers();
+    expect(app.dataset.tgState).toBe('linked');
+    await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalledTimes(1));
+    expect(recomputeAndPush).toHaveBeenCalledWith(ctx);
   });
 
   it('omits the open-bot link when linked without a bot_username (bd med-tgop)', async () => {
