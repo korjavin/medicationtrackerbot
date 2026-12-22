@@ -331,6 +331,23 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
             expect(settled).not.toHaveBeenCalled();
         });
 
+        // The shell reports a changed host list once; the document's CSP stays
+        // the old one for every caller until the reload.
+        it('two callers waiting on one sheet share the reload: neither reruns', async () => {
+            apply.mockResolvedValueOnce(true); // then false, as the shell answers
+            const fns = [vi.fn().mockRejectedValue(once()), vi.fn().mockRejectedValue(once())];
+            const settled = vi.fn();
+            for (const fn of fns) env.window.TrialConsent.retryAfterConsent(fn).then(settled, settled);
+            await flushPromises();
+            expect(env.document.querySelectorAll('.wg-trial-consent-modal')).toHaveLength(1);
+            modal().querySelector('[data-trial-consent-choice="allow"]').click();
+            await flushPromises();
+            await flushPromises();
+            expect(apply).toHaveBeenCalledTimes(1);
+            for (const fn of fns) expect(fn).toHaveBeenCalledTimes(1);
+            expect(settled).not.toHaveBeenCalled();
+        });
+
         // It can open while the user types a food search.
         it('does not put the keyboard on Allow', async () => {
             env.window.TrialConsent.retryAfterConsent(vi.fn().mockRejectedValue(once())).catch(() => {});

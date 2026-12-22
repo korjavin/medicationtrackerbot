@@ -283,6 +283,19 @@
         return promise;
     }
 
+    // One apply for every caller waiting on the same sheet: the shell reports
+    // a changed host list only once, so a second apply would say "no reload"
+    // in a document whose CSP is still the old one. A true answer is kept.
+    let _turningOn = null;
+    function turnTrialOn() {
+        if (!_turningOn) {
+            _turningOn = localTrial().apply();
+            const clear = () => { _turningOn = null; };
+            _turningOn.then((reloads) => { if (!reloads) clear(); }, clear);
+        }
+        return _turningOn;
+    }
+
     async function retryAfterConsent(fn) {
         try {
             return await fn();
@@ -290,7 +303,7 @@
             if (!err || err.code !== 'trial_consent_required' || !err.scope) throw err;
             const allowed = await request(err.scope, { once: err.once === true });
             if (allowed !== true) throw err;
-            if (err.scope === 'anon' && localTrial() && await localTrial().apply()) {
+            if (err.scope === 'anon' && localTrial() && await turnTrialOn()) {
                 return new Promise(() => {}); // the page is reloading
             }
             return fn();
