@@ -2753,17 +2753,24 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     });
 
     it.each([
-        ['mode and a field corrected one after the other', [turn({ ...bp(), mode: undefined }), turn(bp({ diastolic: undefined })), turn(bp())]],
+        ['mode and a field corrected one after the other', [turn({ ...bp({ diastolic: undefined }), mode: undefined }), turn(bp({ diastolic: undefined })), turn(bp())]],
         ['the same dose again with its action', [turn(write('medications.doses.act', { occ_ids: [DOSE_A] })), turn(take(DOSE_A))]],
-        ['a dry run, then the parsed food logged', [turn(meal({ dry_run: true })), turn(write('food.log.create', { name: 'eggs', eaten_at: SLOT_ISO, weight: 100, calories: 155 }))]],
-        ['unreadable arguments sent again', [turn('{"operation_id": "health.bp.cre'), turn(bp())]],
+        ['an unreadable time corrected', [turn(bp({ measured_at: 'yesterday evening', diastolic: undefined })), turn(bp())]],
+        ['a dry run, then the same meal for real', [turn(meal({ dry_run: true })), turn(meal())]],
+        ['a guessed operation, then the real one', [turn(write('medications.take', { medication_id: 'med-a' })), turn(write('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO }))]],
     ])('a retry that succeeds is Done: %s', async (_name, script) => {
         const t = setup([...script, say()]);
         await t.send();
         expectReply(t.editReply, DONE_TEXT);
     });
 
+    // Under detailed too: the model's own "try again" would log the saved part twice.
     it.each([
+        ['a refused meal, then a different meal', [turn(write('food.log.create', { name: 'soup', eaten_at: SLOT_ISO, weight: 300 })), turn(write('food.log.create', { name: 'eggs', eaten_at: SLOT_ISO, weight: 100, calories: 155 }))]],
+        ['a refused reading, then a different reading', [turn(bp({ systolic: 150, diastolic: undefined })), turn(bp())]],
+        ['the morning dose refused, then the evening dose of the same medication', [turn({ ...write('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO }), intent: '' }), turn(write('medications.log_past', { medication_id: 'med-a', taken_at: new Date((SLOT_UNIX + 43200) * 1000).toISOString() }))]],
+        ['a guessed operation that says nothing, then a dose', [turn(write('food.add')), turn(take(DOSE_B))]],
+        ['unreadable arguments, then a dose', [turn('{"operation_id": "food'), turn(take(DOSE_B))]],
         ['two doses in one step, one refused', [turn(take('intake-med-a-1'), take(DOSE_B))]],
         ['one call for two doses, one refused', [turn(take('intake-med-a-1', DOSE_B))]],
         ['one confirm for two doses, one unknown', [turn(write('medications.confirm_schedule', { intake_ids: ['intake-med-a-1', DOSE_B] }))]],
@@ -2772,21 +2779,26 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         ['a dry run only, next to a saved dose', [turn(meal({ dry_run: true }), take(DOSE_B))]],
         ['unreadable arguments next to a saved dose', [turn('{"operation_id": "food', take(DOSE_B))]],
     ])('a success does not cover for another request: %s', async (_name, script) => {
-        const t = setup([...script, say()]);
-        await t.send();
-        expectReply(t.editReply, UNSURE_TEXT);
+        for (const verbosity of both) {
+            const t = setup([...script, say('Try again!')], { verbosity });
+            await t.send();
+            expectReply(t.editReply, UNSURE_TEXT);
+        }
     });
 
-    it('a dose that was already taken is not Done and not "try again"', async () => {
+    it('a dose that was already taken is not Done and not "try again"; detailed lets the model explain', async () => {
         const s = seed();
         Object.assign(s.intake[0], { status: 'TAKEN', taken_at: SLOT_ISO });
         const t = setup([turn(take(DOSE_A)), say()], { seedMore: { intake: s.intake } });
         await t.send();
         expectReply(t.editReply, UNSURE_TEXT);
+        const detailed = setup([turn(take(DOSE_A)), say('You already took it.')], { verbosity: 'detailed', seedMore: { intake: s.intake } });
+        await detailed.send();
+        expectReply(detailed.editReply, 'You already took it.');
     });
 
-    it('a run that used up its rounds cannot promise it saved everything', async () => {
-        const t = setup([turn(take(DOSE_A)), ...Array.from({ length: 4 }, () => turn({ operation_id: 'medications.list' })), say()]);
+    it.each(both)('a run that used up its rounds cannot promise it saved everything (%s)', async (verbosity) => {
+        const t = setup([turn(take(DOSE_A)), ...Array.from({ length: 4 }, () => turn({ operation_id: 'medications.list' })), say()], { verbosity });
         await t.send();
         expectReply(t.editReply, UNSURE_TEXT);
     });

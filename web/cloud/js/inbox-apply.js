@@ -593,12 +593,19 @@ const TG_NOTHING_SAVED_TEXT = 'Nothing was saved. To log something, try again or
 
 const OP_RISK = new Map(CATALOG.map((op) => [op.id, op.risk]));
 
-// The record ids a medication call names (medication_id, occ_ids, updates[].id…).
-function namedIds(value, key = '') {
+// What a write call says it is about: every field=value of its input (dose ids,
+// food name, reading, time…), without the dry_run switch and times nobody can
+// read ("this morning"), which a retry corrects.
+function callContent(value, key = '') {
   if (value && typeof value === 'object') {
-    return Object.entries(value).flatMap(([k, v]) => namedIds(v, Array.isArray(value) ? key : k));
+    return Object.entries(value).flatMap(([k, v]) => callContent(v, Array.isArray(value) ? key : k));
   }
-  return value != null && /(^|_)ids?$/.test(key) ? [String(value)] : [];
+  if (value == null || key === 'dry_run') return [];
+  if (/(^|_)(at|date|time|until)$/.test(key)) {
+    const ms = Date.parse(value);
+    return Number.isNaN(ms) ? [] : [`${key}=${ms}`];
+  }
+  return [`${key}=${String(value).trim().toLowerCase()}`];
 }
 
 // noteTGEvent files one agent event on the running message. Reads are ignored;
@@ -623,28 +630,23 @@ function noteTGEvent(event) {
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
   run.calls.push({
-    round, op, outcome,
-    ids: op.startsWith('medications.') ? namedIds([request.params, request.path_params, request.body]) : [],
+    round, op, outcome, content: callContent([request.params, request.path_params, request.body]),
   });
 }
 
-// retries: is `call` another go at the earlier unsaved call `open`? The same
-// operation, or, where `open` named no real operation or stored nothing, one of
-// the same area (a dry run then food.log.create). A dose retry must also name
-// every id the first call did: taking med B is not a retry of med A.
-const opArea = (op) => op.slice(0, op.lastIndexOf('.'));
+// retries: is `call` provably another go at the earlier unsaved call `open`?
+// The same operation (or `open` guessed one that does not exist) that repeats
+// everything `open` said, so taking med B or logging meal B never covers for A.
+// It may add fields and replace an unreadable time; any other change could be a
+// different request, and then the answer is "may not have been saved".
 function retries(call, open) {
-  if (!open.op) return true;
-  const sameArea = call.op && opArea(call.op) === opArea(open.op);
-  return (call.op === open.op || (sameArea && (open.outcome === 'unsure' || !OP_RISK.has(open.op))))
-    && open.ids.every((id) => call.ids.includes(id));
+  if (call.op !== open.op && (!open.op || OP_RISK.has(open.op) || !open.content.length)) return false;
+  return open.content.every((c) => call.content.includes(c));
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
 // and were not made good later. A call can only make good ONE call of an
 // EARLIER round: calls of the same round are separate requests ("took A and B").
-// ponytail: outside medications, giving up on one item and logging the next
-// with the same operation in a later round still reads as a retry.
 function unsavedCalls(calls) {
   let open = [];
   for (const round of new Set(calls.map((c) => c.round))) {
@@ -660,18 +662,22 @@ function unsavedCalls(calls) {
 
 // savedVerdict: the fixed text a finished run must answer with, or '' when it
 // saved nothing and failed at nothing (a question, or a request the model did
-// not act on). `failed`: that text replaces the model's own answer as well.
+// not act on). `fixed`: that text replaces the model's own answer as well — a
+// call failed, or something was saved and something else may not have been, where
+// the model's "try again" would log the saved part twice. With nothing saved and
+// nothing failed (a dry run, a dose already taken) the model may explain.
 function savedVerdict(run) {
   const open = unsavedCalls(run.calls);
   if (open.some((c) => c.outcome === 'failed')) {
     // The flag is set before the write, so with it "not saved" is not certain.
-    return { failed: true, text: run.wroteFlag ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
+    return { fixed: true, text: run.wroteFlag ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
   }
   if (run.calls.some((c) => c.outcome === 'saved')) {
     // Out of rounds: the model may have had more to save.
-    return { failed: false, text: open.length || run.exhausted ? TG_UNSURE_TEXT : TG_DONE_TEXT };
+    const unsure = open.length > 0 || run.exhausted;
+    return { fixed: unsure, text: unsure ? TG_UNSURE_TEXT : TG_DONE_TEXT };
   }
-  return { failed: false, text: open.some((c) => c.op) ? TG_UNSURE_TEXT : '' };
+  return { fixed: false, text: open.some((c) => c.op) ? TG_UNSURE_TEXT : '' };
 }
 
 // Confirmations respect the SAME verbosity the user picked for outbound
@@ -1036,7 +1042,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     return;
   }
 
-  const text = verdict.failed ? '' : (answer || '').trim();
+  const text = verdict.fixed ? '' : (answer || '').trim();
   await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES) : (verdict.text || TG_NOT_SAVED_TEXT));
 }
 
