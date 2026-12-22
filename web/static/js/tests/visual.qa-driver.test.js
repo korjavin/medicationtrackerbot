@@ -145,6 +145,13 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         // Idempotent: the later loads found content and never imported again.
         expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
         expect(window.document.querySelectorAll('#wg-qa-ready')).toHaveLength(1);
+
+        // An open modal hides the rest from XCUITest, focused or not: the node stays inside it.
+        window.document.activeElement.blur();
+        window.document.dispatchEvent(new window.Event('focusout'));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(window.document.activeElement).toBe(window.document.body);
+        expect(window.document.getElementById('wg-qa-ready').closest('#food-add-sheet')).not.toBeNull();
     });
 
     it('the food portion scenes (PS1/PS2) show the seeded food from the real food.search: its last portion, chips from its history', async () => {

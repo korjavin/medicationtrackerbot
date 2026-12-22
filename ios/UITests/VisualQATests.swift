@@ -165,15 +165,20 @@ final class VisualQATests: XCTestCase {
             if let i = args.firstIndex(of: key) { args.removeSubrange(i...i + 1) }
         }
         app.launchArguments = args + scene.args
-        app.launch()
-
         var failure: String?
-        if scene.nativeOnly {
-            if !app.buttons.firstMatch.waitForExistence(timeout: 30) { failure = "the native scene never showed a button" }
-        } else if !QA.readyNode(app).waitForExistence(timeout: 60) {
-            failure = "ready node #wg-qa-ready never appeared"
+        // A store shot gets a second launch: a slow runner can miss the reminder's
+        // ~5 s banner, and a new load fires a new one.
+        for _ in 0..<(scene.demo ? 2 : 1) {
+            app.launch()
+            failure = nil
+            if scene.nativeOnly {
+                if !app.buttons.firstMatch.waitForExistence(timeout: 30) { failure = "the native scene never showed a button" }
+            } else if !QA.readyNode(app).waitForExistence(timeout: 60) {
+                failure = "ready node #wg-qa-ready never appeared"
+            }
+            if failure == nil { failure = perform(scene.steps, in: app) }
+            if failure == nil { break }
         }
-        if failure == nil { failure = perform(scene.steps, in: app) }
         Thread.sleep(forTimeInterval: 1) // keyboard and sheet animations settle; the driver re-publishes
         let region = scene.nativeOnly ? nil : paintRegion(app)
         var captureSamples = [[String: Any]]()
@@ -401,7 +406,8 @@ final class VisualQATests: XCTestCase {
                     .matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
                 guard banner.waitForExistence(timeout: step["timeout"] as? Double ?? 30) else { return "no notification \"\(body)\"" }
                 if let button = step["expand"] as? String {
-                    banner.press(forDuration: 1.5)
+                    // By place, not banner.press: that is a hard failure once the banner has gone.
+                    springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(forDuration: 1.5)
                     guard springboard.buttons[button].waitForExistence(timeout: 10) else { return "no \(button) on the notification" }
                 } else {
                     banner.tap()

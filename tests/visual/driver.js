@@ -1823,11 +1823,12 @@
             node.setAttribute('role', 'status');
             node.className = 'wg-qa-hidden';
         }
-        // WebKit drops everything outside an aria-modal that holds focus
-        // (mt-modal pages, sheets) from the accessibility tree, so XCUITest
-        // would lose the node: keep it inside that modal.
+        // WebKit drops everything outside an open aria-modal (mt-modal pages,
+        // sheets) from the accessibility tree, so XCUITest would lose the
+        // node: keep it inside the one that holds focus, else the last shown.
         const focused = document.activeElement;
-        const host = (focused && focused.closest && focused.closest('[aria-modal="true"]')) || document.body;
+        const host = (focused && focused.closest && focused.closest('[aria-modal="true"]'))
+            || Array.from(document.querySelectorAll('[aria-modal="true"]')).filter(visible).at(-1) || document.body;
         if (node.parentNode !== host) host.appendChild(node);
         node.setAttribute('aria-label', JSON.stringify(r));
         qa.report = r;
