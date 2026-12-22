@@ -322,12 +322,13 @@ frame AAD.
 
 ### 7.8 Deleted rows are not erased bytes
 
-`DELETE` frees SQLite pages without zeroing them and `secure_delete` is off;
-free pages are truncated off the file only by the `PRAGMA incremental_vacuum`
-that follows each snapshot compaction (any account's). The freed bytes are **ciphertext**, and the
-account's recovery verifier is deleted in the same transaction, so nothing
-that could unwrap them survives. Full semantics — including backup expiry and
-third-party retention — in
+`secure_delete` is on, so deleted and overwritten content is zeroed in its page
+of the live database. That is not erasure: the WAL holds earlier page images for
+a while, a replica holds them until its retention removes them, and a copy
+SQLite left when it moved a row between pages is not zeroed. For vault
+ciphertext, the account's recovery verifier is deleted in the same transaction
+as the account; the few readable values the server stores have no such second
+barrier. Full semantics — including backup expiry and third-party retention — in
 [cloud-operations-security.md §2–§4](../cloud-operations-security.md#2-sqlite-storage-reality--deleting-a-row-is-not-erasing-bytes).
 
 ### 7.9 Capability material can enter someone else's logs
