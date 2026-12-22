@@ -167,7 +167,8 @@ not assert one. **Determine it for your deployment before answering a user's
 not by assuming — because the answer differs:
 
 - **Litestream not configured** → no backup copy, snapshot, or off-box replica
-  exists, and account deletion is physically immediate (modulo §2's free
+  exists, and after an account is deleted only what §2 describes can remain (for
+  example in the WAL, or as copies of moved rows in the unused part of old
   pages).
 - **Litestream configured** → a replica of the ciphertext exists off-box, and
   §4's deletion timeline is governed by that replica's expiry.
@@ -230,7 +231,7 @@ What that means for each place data can live:
 |---|---|
 | **Server database (logical)** | **Immediately.** One transaction removes every account-keyed row; the recovery verifier goes with it. |
 | **Server database (physical bytes)** | **Normally at the next checkpoint.** Deleted content is zeroed in its page (`secure_delete`); the WAL and copies of rows SQLite had moved can hold it longer (§2). |
-| **Backups** | **Depends on your deployment (§3).** Litestream not configured → no replica exists and deletion is physically immediate. Litestream configured → by **expiry only** (policy: ≤ 30 days). There is **no proactive purge** on account deletion — the operator does not reach into a replica to scrub a deleted account; the object ages out within the retention window. |
+| **Backups** | **Depends on your deployment (§3).** Litestream not configured → no replica exists; the row above applies. Litestream configured → by **expiry only** (policy: ≤ 30 days). There is **no proactive purge** on account deletion — the operator does not reach into a replica to scrub a deleted account; the object ages out within the retention window. |
 | **Local device (browser vault)** | Client-side, and **verified**: `clearLocalVault()` awaits `deleteDatabase` on both the encrypted mirror and the plaintext cache, resolving only on `onsuccess` and surfacing `blocked` as a recoverable "close other tabs" error. It runs **twice** — before `DELETE /api/account`, so a blocked wipe fails while the account is still intact, and after, as the load-bearing erase (`web/cloud/js/account-delete.js:70-77`, `web/static/js/features/settings.js:548-556`). Push unsubscribe and SW unregister are best-effort. |
 | **Third parties (§5)** | Governed by each subprocessor's own retention — the server cannot delete data already transmitted to Telegram, an AI provider, RxNav, a food DB, or a push service. |
 
