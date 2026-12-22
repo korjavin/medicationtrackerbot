@@ -653,13 +653,19 @@ describe('a full vault reads as full, not as offline (med-d5t.4)', () => {
   it('recordsPort.horizonBasis reports the cursor and the unflushed writes', async () => {
     await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0 });
     const port = recordsPort(ctx);
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0 });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: 0 });
 
     opsStatus = 413;
     await writeRecord(ctx, 'note', { recordId: 'note-1', text: 'hello' });
     await flushConfirmed(ctx);
 
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1 });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1, skewMs: 0 });
+  });
+
+  // bd med-zhrx: the upload's "already past" cutoff runs on the server's clock.
+  it('recordsPort.horizonBasis carries the measured clock skew', async () => {
+    await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: -90_000 });
+    expect(await recordsPort(ctx).horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: -90_000 });
   });
 
   it('clears the error once the server accepts a batch again', async () => {

@@ -125,16 +125,28 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     trackers: features.trackers ? trackers.filter((r) => !r.deleted) : [],
     trackerLogs: trackerLogs.filter((r) => !r.deleted),
   };
-  const entries = await remindersDomain.buildHorizon(input);
-
-  const digest = await computeDigestEntry(records, timeZone, now(), features);
-  if (digest) entries.push(digest);
-  // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
+  const horizon = async (domain, clock) => {
+    const list = await domain.buildHorizon(input);
+    const digest = await computeDigestEntry(records, timeZone, clock(), features);
+    if (digest) list.push(digest);
+    return list;
+  };
+  const entries = await horizon(remindersDomain, now);
   return {
     entries,
+    // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
     repeats: async () => remindersDomain.buildRepeats(input, await remindersDomain.getRepeatPref()),
-    // The med slots still due (med-acmu), only for a fenced relay PUT.
-    dueSlots: () => remindersDomain.buildDueSlots(input),
+    // What a fenced relay PUT carries: the horizon and the med slots still due
+    // (med-acmu). The relay drops and sends by its own clock, so both are cut at
+    // the server's time (med-zhrx): on a fast device clock a slot the relay
+    // still counts as ahead would be left out and lost, on a slow one a slot
+    // already sent would be planned again. Fire times are not shifted.
+    upload: async (skewMs) => {
+      if (!skewMs) return { entries, dueSlots: await remindersDomain.buildDueSlots(input) };
+      const serverNow = () => Date.now() - skewMs;
+      const domain = createRemindersDomain({ records, now: serverNow });
+      return { entries: await horizon(domain, serverNow), dueSlots: await domain.buildDueSlots(input) };
+    },
   };
 }
 
@@ -250,9 +262,9 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
 //
 // opts.deviceOnly (bd med-inf4.11, a pull's arrivals): this device's own
 // schedule only, no relay PUT — the writing device PUTs its horizon, and every
-// accepted PUT replaces the account's whole one. Unlike relay: false it keeps
-// the delivery pref. A run that replayed a notification press is this
-// device's write, so it PUTs as usual.
+// accepted PUT replaces the account's rows that are not due yet. Unlike
+// relay: false it keeps the delivery pref. A run that replayed a notification
+// press is this device's write, so it PUTs as usual.
 export async function recomputeAndPush(ctx, opts = {}) {
   const wrote = await drainQueuedActions(ctx, opts);
   // A press that wrote is this device's write: the run goes full, and so does
@@ -265,7 +277,7 @@ export async function recomputeAndPush(ctx, opts = {}) {
     ? await records.horizonBasis()
     : null;
   const written = writtenToken(); // before the build: a write during it counts as newer
-  const [{ entries, repeats, dueSlots }, pref] = await Promise.all([
+  const [{ entries, repeats, upload }, pref] = await Promise.all([
     computeReminders(ctx, opts),
     domain.getDeliveryPref(),
   ]);
@@ -297,7 +309,8 @@ export async function recomputeAndPush(ctx, opts = {}) {
   const fence = basis ? { based_on_seq: basis.seq, generation: LEDGER_GENERATION } : null;
   // The due med slots ride every fenced PUT (med-acmu): the relay sets its
   // re-fire chains from them, repairing a lost or reordered cancel/rearm post.
-  const res = await pushSchedule(ctx, entries, pref, fence, fence ? await dueSlots() : null);
+  const relay = basis ? await upload(basis.skewMs) : { entries, dueSlots: null };
+  const res = await pushSchedule(ctx, relay.entries, pref, fence, relay.dueSlots);
   // A 409, or 200 {"chains":"stale"} (horizon stored, chains not applied):
   // one pull and one rebuild, never a loop (rebuildAfterPull's afterPull).
   if (res && res.stale) {

@@ -216,7 +216,10 @@ dose" — the client does:
 1. The client computes every reminder for the next horizon and uploads
    `(fire_at, app_ciphertext)` rows, replace-all per sync. A row already due
    but not sent yet survives the replace (bd med-4tkg): the relay sends it at
-   its next tick, unless the upload names the same instant again.
+   its next tick, unless the upload names the same instant again. What the
+   upload leaves out as already past is decided on the server's time, the
+   device clock minus the measured skew (bd med-zhrx); the phone's own
+   schedule keeps the device clock.
 2. At `fire_at` the relay wraps that ciphertext in RFC 8291 Web Push
    encryption per subscription and sends. Two independent layers: the push
    service cannot read RFC 8291 payloads, and the server cannot read the app
