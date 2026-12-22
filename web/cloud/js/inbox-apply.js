@@ -1393,14 +1393,14 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     if (event.kind === TG_TEXT) {
       const reminders = createRemindersDomain({ records, now });
       const { verbosity } = await reminders.getDeliveryPref();
-      if (performance.now() < claimPausedUntil.get(eventId)) throw inboxHeldError();
+      if (performance.now() < claimPausedUntil.get(eventId)) throw inboxHeldError({ paused: true });
       try {
         await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim });
       } catch (e) {
         if (e && e.code === INBOX_HELD) throw e;
         console.error('[inbox] free-text message failed, leaving it to another page', eventId, e);
         claimPausedUntil.set(eventId, performance.now() + CLAIM_PAUSE_MS);
-        throw inboxHeldError(); // ends this pass too: a later message may refer to this one
+        throw inboxHeldError({ paused: true }); // ends this pass too: a later message may refer to this one
       }
       return;
     }

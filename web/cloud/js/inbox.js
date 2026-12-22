@@ -177,9 +177,10 @@ async function serverIsUp(fetchImpl) {
 }
 
 // Thrown by `apply` for a message another page is working on: drainInbox ends
-// the pass there and leaves it queued.
+// the pass there and leaves it queued. `paused`: this page failed on it and
+// leaves it to another one, so its poller backs off.
 export const INBOX_HELD = 'inbox_held';
-export const inboxHeldError = () => Object.assign(new Error('another page is working on this message'), { code: INBOX_HELD });
+export const inboxHeldError = ({ paused = false } = {}) => Object.assign(new Error(paused ? 'this page leaves the message to another one' : 'another page is working on this message'), { code: INBOX_HELD, paused });
 
 // clearInbox drops the whole server-side backlog and returns the count cleared.
 // This DISCARDS any un-applied sealed events — the same recovery trade
@@ -304,8 +305,12 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         await ackInboxEvent(id, { fetchImpl });
         applied++;
       } catch (e) {
-        // Not a failure: the next 5s poll looks again.
-        if (e && e.code === INBOX_HELD) { held = true; break; }
+        // Held is not a failure: the next 5s poll looks again. A message this
+        // page itself failed on ends the pass like a stall, with the backoff.
+        if (e && e.code === INBOX_HELD) {
+          if (e.paused) stalled = true; else held = true;
+          break;
+        }
         failed++;
         console.error('[inbox] event failed, leaving it queued', id, e);
       }

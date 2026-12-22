@@ -3173,7 +3173,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
     };
 
     beforeEach(() => {
-        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'], now: DRAIN_MS });
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'], now: DRAIN_MS });
         vi.stubGlobal('document', { querySelector: (q) => (q === 'meta[name="medtracker-trial-ai"]' ? { content: '1' } : null) });
         // The debounced reminder upload after a save runs outside any page: ignored.
         vi.stubGlobal('fetch', (...args) => (pageFetch.getStore() || (async () => ({ ok: true, status: 200, json: async () => ({}) })))(...args));
@@ -3230,7 +3230,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
     async function page(box, model, { records = vault() } = {}) {
         vi.resetModules();
         const { createInboxApplier: applier } = await import('../inbox-apply.js');
-        const { drainInbox } = await import('../inbox.js');
+        const { drainInbox, startInboxPolling } = await import('../inbox.js');
         const p = { records, model, online: true, asked: 0, requests: [], editReply: vi.fn(async () => {}) };
         const request = async (url, init = {}) => {
             p.requests.push(`${init.method || 'GET'} ${url}`);
@@ -3247,7 +3247,9 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             return answer({ role: 'assistant', ...(await p.model()) });
         };
         const apply = applier({ accountId: 'a' }, { records, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
-        p.drain = () => pageFetch.run(request, () => drainInbox({ accountId: 'a' }, { apply, records, fetchImpl: request, flush: async () => true, wedged: async () => false }));
+        const ports = { apply, records, fetchImpl: request, flush: async () => true, wedged: async () => false };
+        p.drain = () => pageFetch.run(request, () => drainInbox({ accountId: 'a' }, ports));
+        p.poll = () => startInboxPolling({ accountId: 'a' }, { ...ports, doc: null, drain: p.drain });
         p.count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;
         p.replies = () => p.editReply.mock.calls.map(([, text]) => text);
         return p;
@@ -3259,6 +3261,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect(p.editReply).not.toHaveBeenCalled();
     }
     const HELD = { applied: 0, failed: 0, held: true };
+    const PAUSED = { applied: 0, failed: 0, stalled: true }; // backs off, unlike HELD
 
     it.each([
         ['another ibuprofen (as needed)', ibuprofen, 'intake'],
@@ -3609,7 +3612,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         const full = async () => { throw new DOMException('full', 'QuotaExceededError'); };
         a.records.put = full;
         const b = await page(box, slowModel(1, ibuprofen(), done()));
-        expect(await a.drain()).toEqual(HELD);
+        expect(await a.drain()).toEqual(PAUSED);
         a.records.put = works; // even when it could store the next one: order first
         let second;
         for (let t = 0; t < TTL + 60; t += 5) { // both poll, B as rarely as a hidden page
@@ -3626,9 +3629,9 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         const c = await page(alone, slowModel(1, ibuprofen(), done()));
         const { put } = c.records;
         c.records.put = full;
-        expect(await c.drain()).toEqual(HELD);
+        expect(await c.drain()).toEqual(PAUSED);
         c.records.put = put;
-        expect(await c.drain()).toEqual(HELD);
+        expect(await c.drain()).toEqual(PAUSED);
         await wait(TTL + 76);
         const later = c.drain();
         await wait(5);
@@ -3644,9 +3647,35 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         a.records.put = async () => { a.records.put = put; throw new DOMException('full', 'QuotaExceededError'); };
         const report = a.drain();
         await wait(5);
-        expect(await report).toEqual(HELD);
+        expect(await report).toEqual(PAUSED);
         await expectUntouched(a);
         expect(box.rows).toHaveLength(2);
+    });
+
+    it('polling backs off while the page cannot store, and stays at 5 s for a message another page holds', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const fetches = (p) => p.requests.filter((r) => r === 'GET /api/inbox').length;
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const { put } = a.records;
+        a.records.put = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+        const stop = a.poll();
+        await wait(20 * 60);
+        expect(fetches(a)).toBe(21); // 240 without the backoff
+        a.records.put = put;
+        await wait(300); // the pause and one backed-off poll
+        expect(a.replies()).toEqual([DONE_TEXT]);
+        stop();
+
+        const held = mailbox(free('took another ibuprofen'));
+        const d = await page(held, never);
+        const e = await page(held, never);
+        d.drain();
+        await wait(1);
+        const stopE = e.poll();
+        await wait(120);
+        expect(fetches(e)).toBe(24);
+        stopE();
     });
 
     it('a slow step and a slow meal reading (80 s each) keep the message: the meal is saved once', async () => {
