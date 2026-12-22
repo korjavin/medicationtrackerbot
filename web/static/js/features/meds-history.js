@@ -634,11 +634,8 @@ function addTimeInput(value = '') {
     const row = document.createElement('div');
     row.className = 'wg-row time-row';
 
-    // A button, but no tab stop: keys type the time, or open the picker from it
-    // with Alt+ArrowDown.
     const lead = document.createElement('button');
     lead.type = 'button';
-    lead.tabIndex = -1;
     lead.className = 'wg-row__lead wg-meds-editor__clock';
     lead.setAttribute('aria-label', 'Choose dose time');
     const clock = document.createElement('i');
@@ -685,11 +682,6 @@ function addTimeInput(value = '') {
     input.addEventListener('pointerdown', (e) => { pointer = e.pointerType; });
     input.addEventListener('click', () => {
         if (input.value && pointer === 'mouse') return;
-        openPicker();
-    });
-    input.addEventListener('keydown', (e) => {
-        if (!e.altKey || e.key !== 'ArrowDown') return;
-        e.preventDefault();
         openPicker();
     });
     lead.addEventListener('click', openPicker);

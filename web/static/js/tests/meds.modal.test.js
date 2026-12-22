@@ -237,7 +237,7 @@ describe('Medication editor page (kit M5–M6)', () => {
         expect(input.showPicker).toHaveBeenCalledTimes(2);
 
         // With a mouse the click leaves a filled time to the keyboard; the row's
-        // clock opens the picker, and is no tab stop.
+        // clock, a button in the tab order, opens the picker.
         // Fake mirrors PointerEvent.pointerType on the real pointerdown.
         const down = (pointerType) => input.dispatchEvent(
             Object.assign(new window.Event('pointerdown'), { pointerType }));
@@ -248,14 +248,12 @@ describe('Medication editor page (kit M5–M6)', () => {
         expect(clock.tagName).toBe('BUTTON');
         expect(clock.type).toBe('button');
         expect(clock.getAttribute('aria-label')).toBe('Choose dose time');
-        expect(clock.tabIndex).toBe(-1);
+        expect(clock.tabIndex).toBe(0);
         clock.click();
         expect(input.showPicker).toHaveBeenCalledTimes(3);
         down('touch');
         input.click();
         expect(input.showPicker).toHaveBeenCalledTimes(4);
-        input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', altKey: true }));
-        expect(input.showPicker).toHaveBeenCalledTimes(5);
 
         // A saved time opens as a plain time row.
         window.addTimeInput('20:00');
