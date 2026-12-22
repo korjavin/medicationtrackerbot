@@ -380,8 +380,9 @@ Not covered by flow QA; check on a TestFlight build before release:
    account with the platform passkey and check the records arrive.
 2. **Leave cloud → local:** in an account, Settings → "Use this iPhone without
    an account". Local mode opens with the account's records on the device.
-3. **Delete account:** Settings → delete account. The app lands in local mode
-   on "Have an invite?", and a relaunch stays local.
+3. **Delete account:** open the account again (Settings → Sync & backup →
+   "Already have an account? Open it"), then Settings → delete account. The app
+   lands in local mode on "Have an invite?", and a relaunch stays local.
 4. **Swipe back (bd med-y7b4.4, either mode):** a left-edge swipe closes an
    open sheet, then a Settings sub-page, then returns to the previous tab; on
    Today it does nothing (no Safari, no blank page). The `back-swipe-*`
@@ -417,8 +418,11 @@ The owner submits from this section, top to bottom, in App Store Connect (ASC).
 - The release build is on TestFlight ([Shipping a build](#shipping-a-build),
   from `master`) and installed on your iPhone.
 - [Store screenshots](ios-visual-testing.md#store-screenshots) are made.
-- Still to decide: the public seller name (`<SELLER NAME>`), the Apple account
-  type behind it, and the public and reviewer contacts (`<EMAIL>`, `<PHONE>`).
+- The Apple account is an organisation account, so the App Store shows the
+  organisation's name.
+- Still open: that public name as the console shows it (`<SELLER NAME>`; check
+  that Play shows the same one), the public support email and phone, and the
+  reviewer contact (`<EMAIL>`, `<PHONE>`).
 
 ### Steps in App Store Connect
 
@@ -453,15 +457,22 @@ On any TestFlight build, at any time (5 minutes, plus a 30-minute wait):
 2. Dose reminder → **Snooze** 30 min: it comes back once.
 3. Blood pressure reminder → **Skip**: no more of them today.
 
-On the release build, before Submit (about 20 minutes):
+On the release build, before Submit (about 30 minutes):
 
 1. Update over the previous build: records and app lock are still there.
-2. Open the sacrificial invite link (#0), create a passkey, see the account
-   open, then delete that account in Settings.
-3. Scan a real food barcode.
-4. Trial voice call: you hear it, and it describes a photo you take.
-
-Also run the [account checks that need a real passkey](#owner-device-checklist-account-flows-need-a-passkey).
+2. Get the iPhone into use without an account, with at least one record. If it
+   is signed in to your account, Settings → **Use this iPhone without an
+   account**. If the records are real, save a backup first: they move into a
+   test account that you delete.
+3. Open the sacrificial invite link (#0), tap **Turn on sync**, create a
+   passkey, and run all the
+   [account checks that need a real passkey](#owner-device-checklist-account-flows-need-a-passkey),
+   in order. #0 is the only link they need; the last account check deletes its
+   account.
+4. Scan a real food barcode.
+5. Trial voice call: you hear it, and it describes a photo you take.
+6. If you were signed in before, return: Settings → Sync & backup → **Already
+   have an account? Open it**.
 
 ### In the build
 
@@ -641,7 +652,7 @@ opens the installed app as a universal link, or the landing page, whose
 Note each link's subdomain and expiry somewhere private.
 
 1. **Dry run, sacrificial link (#0):** this is release-build
-   [phone check](#phone-checks) 2, which proves claim and deletion on prod
+   [phone check](#phone-checks) 3, which proves claim and deletion on prod
    without spending a reviewer link. If deleting in Settings fails:
    `echo <sub> | ./cloud admin delete <sub>`.
 2. **Check the 3 reviewer links without spending them:** for each one,
