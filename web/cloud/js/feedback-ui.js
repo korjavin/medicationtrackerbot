@@ -91,7 +91,8 @@ function openFeedbackModal(report = null) {
     body.className = 'wg-sheet__body';
 
     const textarea = doc.createElement('textarea');
-    textarea.className = 'wg-feedback-modal__textarea';
+    // The second class carries no style: it is the handle for this box.
+    textarea.className = 'wg-input wg-textarea wg-feedback-modal__textarea';
     textarea.setAttribute('aria-label', 'Your feedback');
     textarea.placeholder = 'What would you like to tell us?';
     if (report) {

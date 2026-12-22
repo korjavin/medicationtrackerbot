@@ -72,6 +72,8 @@ describe('feedback-ui', () => {
         expect(send.disabled).toBe(true);
 
         const ta = q('.wg-feedback-modal__textarea');
+        // The kit's inset box and focus ring, not the browser's (med-d4th).
+        expect(ta.className.split(' ')).toEqual(expect.arrayContaining(['wg-input', 'wg-textarea']));
         ta.value = 'hello';
         ta.dispatchEvent(new window.Event('input', { bubbles: true }));
         expect(send.disabled).toBe(false);

@@ -30,7 +30,7 @@
 .wg-app{position:relative;display:flex;flex-direction:column;height:100%;overflow:hidden;background:var(--wg-bg-screen);color:var(--wg-fg-1);font-family:var(--wg-font-ui);font-size:var(--wg-fs-md);-webkit-font-smoothing:antialiased}
 .wg-app *,.wg-app *::before,.wg-app *::after{box-sizing:border-box}
 .wg-app h1,.wg-app h2,.wg-app h3,.wg-app p{margin:0}
-.wg-app button{font-family:inherit;color:inherit}
+:where(.wg-app) button{font-family:inherit;color:inherit}
 button.wg-card{width:100%;text-align:left;cursor:pointer;font:inherit;color:inherit}button.wg-card:hover{background:linear-gradient(180deg,rgba(255,255,255,.06) 0%,rgba(0,0,0,0) 60%),var(--wg-bg-card-hi)}
 .wg-app a{color:var(--wg-sun);text-decoration:none}.wg-app a:hover{color:var(--wg-sun-hi);text-decoration:underline}
 .wg-mono{font-family:var(--wg-font-mono)}:where(.wg-muted){color:var(--wg-fg-3)}.wg-dim{color:var(--wg-fg-2)}

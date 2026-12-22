@@ -151,6 +151,15 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     delete window.CloudWorkoutSheetAI;
   });
 
+  it('reps and weight wear the kit input, not a native-looking one (med-d4th)', () => {
+    const { window, document } = env;
+    window.WorkoutScan._pending = { sets: SETS, skipped: [], unit: 'kg' };
+    window.WorkoutScan.renderReview();
+    const inputs = [...document.querySelectorAll('#workout-scan-list input')];
+    expect(inputs).toHaveLength(SETS.length * 2);
+    expect(inputs.every((i) => i.classList.contains('wg-input'))).toBe(true);
+  });
+
   it('readList converts lb rows to kg and drops emptied rows', () => {
     const { window, document } = env;
     window.WorkoutScan._pending = { sets: SETS, skipped: [], unit: 'lb' };
