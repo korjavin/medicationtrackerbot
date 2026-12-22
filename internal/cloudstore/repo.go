@@ -676,7 +676,11 @@ func (r *Repo) AddCredential(ctx context.Context, cred Credential) error {
 
 // CredentialsByAccount returns every credential registered for an account.
 func (r *Repo) CredentialsByAccount(ctx context.Context, accountID string) ([]Credential, error) {
-	rows, err := r.db.QueryContext(ctx,
+	return credentialsByAccount(ctx, r.db, accountID)
+}
+
+func credentialsByAccount(ctx context.Context, q storedb.TX, accountID string) ([]Credential, error) {
+	rows, err := q.QueryContext(ctx,
 		`SELECT id, account_id, public_key, transports, sign_count, backup_eligible, backup_state, created_at_unix, last_asserted_at_unix, platform FROM credentials WHERE account_id = ?`,
 		accountID)
 	if err != nil {
@@ -739,6 +743,9 @@ func (r *Repo) CredentialExists(ctx context.Context, accountID string, credentia
 func (r *Repo) DeleteCredentialWithEnvelope(ctx context.Context, accountID string, credentialID []byte) error {
 	credRef := base64.RawURLEncoding.EncodeToString(credentialID)
 	return r.db.WithTx(ctx, func(tx storedb.TX) error {
+		if err := cancelDeleteRequestSignedInWith(ctx, tx, accountID, credentialID); err != nil {
+			return err
+		}
 		result, err := tx.ExecContext(ctx, `DELETE FROM credentials WHERE id = ? AND account_id = ?`, credentialID, accountID)
 		if err != nil {
 			return err
