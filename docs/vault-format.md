@@ -152,7 +152,7 @@ Restocks (bd med-zpkl), one after the other:
 - by id: the file's `record_id` lands as `restock-<number>`, and a receiver's row under the
   bare number holds that id too. The receiver's row stands, a tombstone included;
 - else by the whole body (`heldRestocks`): a live receiver restock with equal fields,
-  `restocked_at` to the millisecond included, that no row of the file names by id stands for
+  `restocked_at` exactly as stored included, that no row of the file names by id stands for
   one row of the file. It covers a file without `record_id` and a copy an older app merged
   under a new id. Two equal rows on one side stay two, and so do two rows that both have the
   id they were entered with (its first digits are `restocked_at` in ms, an import's are not);
@@ -160,8 +160,14 @@ Restocks (bd med-zpkl), one after the other:
 
 Limits: a restock deleted in the receiver comes back from a file without `record_id`; two
 devices of one account that merge such a file before they sync both add it; rows an older app
-already doubled stay; two refills entered on two devices in the same millisecond, equal in
-every field, count as one when a side no longer has the id its row was entered with.
+already doubled stay; two refills entered on two devices, equal in every field, the recorded
+time included, count as one when a side no longer has the id its row was entered with (an older
+app gave it a new one, or the file has no `record_id`). An app records the time to the
+millisecond. A refill from the old bot has whole seconds and a medicine id of 1..n, and always
+an import's id: there a loss needs two separate bot databases with the same medicine number,
+amount, note and second. And when an older app doubled a refill before the stock ledger's
+first count (the seed), that count hides the double: one Merge with the side that was not
+doubled can raise the stock once, and later Merges leave it there.
 
 Merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
@@ -182,10 +188,12 @@ are the exception and are not remapped.
   `exercise_log.session_id`/`exercise_id`, `rotation.group_id`, …) use these numbers.
 - **Leaf records omit `id`** — bp readings, weight logs, food logs, diary notes,
   restocks, intakes, exercise logs, miband workouts, sleep/day-stat/sample rows.
-  Nothing references them; import mints fresh ids. A file may carry an `id` on a leaf
+  Nothing references them; import mints fresh ids, except where it reads `record_id` (next
+  item) or derives the id from the row (below). A file may carry an `id` on a leaf
   record but import ignores it and it is not part of the round-trip equality contract.
 - **`record_id`** (optional, bd med-9j4d) — the store's own recordId, unchanged: a string, or
-  a number where the store's id is one (a restock or a note, for example). It is written on
+  a number where the store's id is one (a restock still under the bare number an older app gave
+  it; once imported its id is the string `restock-<number>`). It is written on
   every intake, restock, bp reading, weight log, weight goal, food log, exercise log,
   diary note and tracker log. Import reads it on **intakes and restocks only** (see
   [`medications`](#medications)); on the other kinds it is ignored and the id is minted or
