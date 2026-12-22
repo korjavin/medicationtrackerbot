@@ -182,7 +182,8 @@ remote debugging (`chrome://inspect`) is on only in debug builds.
   that read runs, `invite.pending` replies are held (capped at 10 s) and answered
   with the slot once it settles; a page that got the invite that way needs no
   `?invite=1` reload (bd med-ydt2: W1 flashed before a late referrer). The
-  emulator has no Play: the hand-off is an owner internal-track check.
+  emulator has no Play; the hand-off passed on the owner's phone from the
+  internal track (build 738, bd med-ta2n.12.2).
   Bridge ops (both modes): `invite.pending` → `{url, receivedAt}` or `null`;
   `invite.clear` → `true`; `clipboard.read` (Android only) → the primary clip's
   text or `null`; `local.reset` also clears the slot. `local.leave {url}` /
@@ -570,8 +571,9 @@ Reminders stay local notifications (above).
   (nothing posted), tapped from the shade in the background (Add a device's
   "not open here" state) in both posting orders against `dry-queue`, and a
   server-style launch (`am start` launcher + `--activity-clear-top` + kind)
-  over a live flow (same page, flow resumed). A real FCM delivery is an owner device check after
-  med-erq1.7.
+  over a live flow (same page, flow resumed). A real FCM delivery is unproven and not part of the
+  [Owner checklist](#owner-checklist): builds carry no FCM until med-erq1.7 sets the `FIREBASE_*`
+  variables.
 
 ### Health Connect import (bd med-nt9p.8, med-nt9p.9)
 
@@ -2005,8 +2007,11 @@ Note yes or no for each line, with a screenshot of anything that fails.
   3. Does Chrome offer the passkey, and does the account open?
   4. In the app, check the address is the throwaway one, then Settings → Your
      vault → **Delete account**.
-  5. Go back to your own account: Settings → Sync & backup → **Already have an
-     account? Open it**. Send a test notification again.
+  5. The phone is now without an account, with the **Have an invite?** sheet
+     open (the first screen may sit behind it). Tap **Not now**, and **Skip** if
+     the first screen shows. Go back to your own account: Settings → Sync &
+     backup → **Already have an account? Open it**. Send a test notification
+     again.
 
 **B — without an account.** Your account stays on the server. Records already
 kept on this phone without an account are safe only if you never pick
@@ -2017,7 +2022,8 @@ kept on this phone without an account are safe only if you never pick
 - [ ] Settings → **Use this phone without an account** → **Leave**. A copy of the
   account's records comes along. If it asks **Records already on this phone**,
   keep **Merge** (records on both sides may appear twice). **Cancel** goes back
-  to the account and changes nothing.
+  to the account with its records unchanged (its push registration is renewed
+  when it opens).
 - [ ] A new test medicine rings, and is still there after closing the app.
   Delete it afterwards.
 - [ ] Settings → Health Connect on: a reading from another app appears in Vitals.
@@ -2122,8 +2128,10 @@ every row names the manifest ids it comes from. Rulings applied (med-nt9p.11,
   operator's server and AI provider, plus an anonymous install id (Device or
   other IDs); at trial enrollment Google receives one Play Integrity token.
 - Everything is **optional**: the app works fully with no account and no
-  trial, and then sends nothing (`local-egress`). A cloud account and each
-  carve-out is a choice the user makes.
+  trial. It then sends only requests to an AI provider or food database the
+  user added with their own key, and an invite request or feedback the user
+  sends (`local-egress`). A cloud account and each carve-out is a choice the
+  user makes.
 
 Overview answers:
 
