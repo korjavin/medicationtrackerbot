@@ -14,7 +14,7 @@ html, body { margin: 0; width: 1024px; height: 500px; overflow: hidden; }
 body { display: flex; align-items: center; justify-content: center; gap: 56px; background: var(--wg-bg-screen); color: var(--wg-fg-1); font-family: var(--wg-font-ui); }
 /* .wg-mark-lg (the app's lock and splash mark), scaled to the banner. */
 .mark { width: 224px; height: 224px; display: grid; place-items: center; border-radius: 60px; background: var(--wg-gloss-hi), var(--wg-ink); box-shadow: inset 0 0 0 1px var(--wg-line-strong); }
-.mark svg { width: 108px; height: 108px; fill: none; stroke: var(--wg-sun); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.mark svg { width: 112px; height: 112px; fill: none; stroke: var(--wg-sun); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* The launcher icon is a mock-up with a blurred surround: show only its rounded square. */
 .icon { display: none; width: 240px; height: 240px; overflow: hidden; border-radius: 48px; }
 .icon img { display: block; width: 338px; margin: -47px 0 0 -49px; }
@@ -27,8 +27,8 @@ p { margin: 16px 0 0; font-size: 34px; color: var(--wg-fg-2); }
 <body>
 <span id="icon"></span>
 <div class="mark">
-  <!-- android/app/src/main/res/drawable/wg_mark_pill.xml -->
-  <svg viewBox="0 0 24 24"><path d="M10.6 20.4a5 5 0 0 1-7-7l6.8-6.8a5 5 0 0 1 7 7z"/><path d="m7 10 7 7"/></svg>
+  <!-- the pill of web/static/js/components/wg-icons.js, half the tile as in .wg-mark -->
+  <svg viewBox="0 0 24 24"><path d="m10.5 20.5 10-10a4.95 4.95 0 1 0-7-7l-10 10a4.95 4.95 0 1 0 7 7Z"/><path d="m8.5 8.5 7 7"/></svg>
 </div>
 <div class="icon"><img src="../../../web/static/icons/icon-512.png" alt=""></div>
 <div>

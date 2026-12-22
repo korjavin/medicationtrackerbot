@@ -1063,7 +1063,8 @@ the same way.
   rerun it after an intended UI change. Shots are Playwright's
   `AndroidDevice.screenshot()`, which is `adb` `screencap` underneath.
 - **`store-shots`** (on its own; bd med-nt9p.76): the Play listing graphics.
-  `gh workflow run android-qa.yml --ref <branch> -f scenario=store-shots` →
+  `gh workflow run android-qa.yml --ref <branch> -f scenario=store-shots -f api_level=36`
+  (API 34's old WebView draws Today's Fuel tile without its bar; the run fails on it) →
   artifact `android-qa-store-shots`, folder `play/`: the eight
   [`store-*` scenes](ios-visual-testing.md#store-screenshots) at 1080×1920 and
   `feature-graphic.png` (checked in with its source,

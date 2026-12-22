@@ -65,7 +65,11 @@ export default async function storeShots(ctx) {
   const { shell, pkg, sleep, device } = ctx;
   const dir = join(ctx.out, 'play');
   mkdirSync(dir, { recursive: true });
-  const was = { demo: await shell('settings get global sysui_demo_allowed'), autoTime: await shell('settings get global auto_time') };
+  const was = {
+    demo: await shell('settings get global sysui_demo_allowed'),
+    autoTime: await shell('settings get global auto_time'),
+    night: (await shell('cmd uimode night')).split(': ')[1], // "Night mode: no"
+  };
 
   /** Today at 09:41 on the device: the page, the app's reminders and the status bar agree. */
   const morning = async () => {
@@ -88,6 +92,24 @@ export default async function storeShots(ctx) {
       const page = await ctx.launchLocal();
       await page.goto(`${ctx.LOCAL_ORIGIN}/?qa=${scene}&clock=real`, { waitUntil: 'load' });
       await ctx.waitLocalReady(page, scene);
+      if (scene === 'store-1-today') {
+        // API 34's WebView 113 draws no Fuel bar (its default `button { align-items: flex-start }`
+        // shrinks the meter to nothing); phones' current WebView does, and so does API 36's.
+        const bar = await page.evaluate(() => {
+          const tile = document.querySelector('.wg-tile[data-section="fuel"]');
+          const meter = tile.querySelector('.wg-meter');
+          return {
+            webView: navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1],
+            tileAlignItems: getComputedStyle(tile).alignItems,
+            tileWidth: tile.offsetWidth,
+            meterWidth: meter.offsetWidth,
+            meterHeight: meter.offsetHeight,
+            fillWidth: meter.firstElementChild.offsetWidth,
+          };
+        });
+        ctx.results.fuelBar = bar;
+        if (!bar.meterWidth) throw new Error(`no Fuel bar in WebView ${bar.webView}: run with -f api_level=36`);
+      }
       return page;
     },
     /** iOS's notification steps (scenes.json) on Android: the app's real reminder, open in the shade. */
@@ -115,6 +137,7 @@ export default async function storeShots(ctx) {
 
   try {
     await shell(`wm size ${SIZE}`);
+    await shell('cmd uimode night yes'); // a dark shade behind the reminder, like the app
     await shell('svc wifi disable'); // the real icon can show beside the demo one; the app needs no network
     await shell('settings put global sysui_demo_allowed 1');
     await shell(`${DEMO} enter`);
@@ -145,6 +168,7 @@ export default async function storeShots(ctx) {
     await shell(was.demo === 'null' ? 'settings delete global sysui_demo_allowed' : `settings put global sysui_demo_allowed ${was.demo}`).catch(() => {});
     await shell('wm size reset').catch(() => {});
     await shell('svc wifi enable').catch(() => {});
+    await shell(`cmd uimode night ${was.night}`).catch(() => {});
     await shell(`date @${Math.floor(Date.now() / 1000)}`).catch(() => {}); // the runner's clock
     await shell(`settings put global auto_time ${was.autoTime === '0' ? 0 : 1}`).catch(() => {});
   }
