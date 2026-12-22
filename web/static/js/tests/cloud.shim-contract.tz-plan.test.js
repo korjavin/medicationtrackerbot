@@ -839,6 +839,7 @@ describe('an approved plan lists every step after the pill it is counted from (b
         expect(reminders.filter((t) => ahead.includes(t))).toEqual(ahead);
         return {
             next: ahead[0],
+            upcoming: ahead,
             ahead: ahead.filter((t) => t <= planned.at(-1)),
             steps: planned.filter((t) => t > clock),
             open: rows.filter((r) => r.state === 'due').map((r) => r.at),
@@ -1098,6 +1099,20 @@ describe('an approved plan lists every step after the pill it is counted from (b
             expect(ahead).toEqual(steps);
             expect(due).toEqual([]);
         }
+    });
+
+    it('a dose ticked 23 h ahead is not asked for again at its own time after the last step', async () => {
+        open([BERLIN, NEW_YORK], 'medium', ['08:00', '14:00', '20:00']);
+        for (const [time, dose] of [['15:00', '14:00'], ['21:00', '20:00']]) {
+            clock = at(time, 1);
+            await call('/api/doses/act', 'POST', { occ_ids: [slot(dose)], action: 'take' });
+        }
+        await act(plan('00:29'));
+        const { upcoming, steps } = await approve('00:30');
+        // Step 2 is the instant of the ticked 20:00 dose, so it shows as taken.
+        expect(steps).toEqual([at('08:00'), at('20:00')]);
+        // Not 20:00 of 2 July in New York: that dose is taken. After step 1 comes 08:00 of 3 July.
+        expect(upcoming.slice(0, 2)).toEqual([steps[0], Date.parse('2026-07-03T08:00:00-04:00')]);
     });
 
     it('a step on the clock time and date of a dose already taken is listed', async () => {

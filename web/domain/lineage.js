@@ -205,7 +205,8 @@ function resolve({
     let n = byKey.get(key(o));
     if (n && used.has(n.occId)) n = null;
     const pill = anchors?.get(String(o.medId));
-    if (pill && n?.occId !== o.occId && (pill.seen.has(o.occId) || pill.seen.has(o.alias))) {
+    // A dose the planner saw as taken answers its own same-time normal slot, never a step.
+    if (pill && n?.occId !== o.occId && n?.source !== 'schedule' && (pill.seen.has(o.occId) || pill.seen.has(o.alias))) {
       o.state = o.alias ? 'alias' : 'kept';
       continue;
     }

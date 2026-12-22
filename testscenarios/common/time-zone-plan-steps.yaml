@@ -11,6 +11,7 @@ steps:
 invariants:
   - With a plan of two or more steps and the medicine unchanged since, a pill taken before the plan was made never hides a step ahead, the first one included; each is listed once and has its reminder
   - The same holds when the evening dose was logged early as well, whichever of the two was ticked first, or both in one tap
+  - A dose ticked early before the plan was made, even a day ahead, is not asked for again at its usual time in the new zone
   - With only the evening dose logged early, every step is listed and the missed 08:00 dose stays open too
   - With nothing taken that day, step 1 stands for the 08:00 dose, which is not listed again
   - Without a dose ticked hours early, the 08:00 dose taken after the plan was made is not asked for again as a step, whatever time was set for it (rare exceptions are listed below)
