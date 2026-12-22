@@ -1,6 +1,6 @@
 # iOS visual testing: runbook and agent QA
 
-Normative how-to. Design and rationale: [design/ios-visual-testing.md](design/ios-visual-testing.md). Ordinary full visual runs report scene/probe failures as warning evidence. Explicit `visual_scenes` runs and the native HealthKit diagnostic fail their jobs on XCTest errors; image diffs remain informational.
+Normative how-to. Design and rationale: [design/ios-visual-testing.md](design/ios-visual-testing.md). Ordinary full visual runs report single missing scenes, probe failures and XCTest errors as warning evidence. A Simulator job fails when a device has no screenshots at all (`no screenshots from: <device>`), or when its part lists web scenes (any not named `native-*`) and none of them has one (`no web scene screenshots from: <device>`: the app never showed the web page; native shots alone don't count). Screenshots still upload from a failed job. Explicit `visual_scenes` runs and the native HealthKit diagnostic fail their jobs on XCTest errors; image diffs remain informational.
 
 Flow tests (first run, relaunch, and later lock, stash, backup), which are a gate, are a separate job: see [ios.md → Flow QA (Simulator)](ios.md#flow-qa-simulator-bd-med-w6gx23) (label `ios-qa`).
 
