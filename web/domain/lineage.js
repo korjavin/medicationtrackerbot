@@ -444,11 +444,11 @@ export function regenerate({
   // instants a boundary named as a replacement — on the edit day one can lie
   // before the switch (an untaken 08:00 replaced by 09:00 at 10:00), where the
   // segment split alone would never plan it.
-  const kept = new Set();
+  const kept = new Map(); // id → the switches that kept it
   const targets = new Set();
   for (const r of [...tr, ...sc]) {
     for (const e of Array.isArray(r.boundary) ? r.boundary : []) {
-      for (const id of e.kept || []) kept.add(id);
+      for (const id of e.kept || []) kept.set(id, (kept.get(id) || new Set()).add(Date.parse(r.switch_at ?? r.from)));
       for (const id of Object.values(e.replacement || {})) if (id) targets.add(id);
     }
   }
@@ -488,6 +488,7 @@ export function regenerate({
     return (at && at.archived) || rows.some((h) => h.archived && Date.parse(h.from) > o.at);
   };
   const out = new Map();
+  const planned = [];
   for (let s = 0; s < bounds.length - 1; s++) {
     const [a, b] = [bounds[s], bounds[s + 1]];
     const t = lastAt(tr, 'switch_at', a);
@@ -504,9 +505,17 @@ export function regenerate({
         return h ? { ...m, schedule: h.schedule, tz_shift_policy: h.tz_shift_policy } : m;
       }),
     };
-    for (const o of occurrences(gen, a - LINEAGE_WINDOW_MS, Math.min(b - 1 + LINEAGE_WINDOW_MS, end))) {
+    const occ = occurrences(gen, a - LINEAGE_WINDOW_MS, Math.min(b - 1 + LINEAGE_WINDOW_MS, end));
+    // A slot of the switch's own new schedule needs no name: that schedule lists
+    // it while it is in force. Named, it would outlive a later change that never
+    // judged it (another device's edit, an archive) (bd med-mvvg).
+    for (const o of occ) if (o.at >= a) kept.get(o.occId)?.delete(a);
+    planned.push([a, b, occ]);
+  }
+  for (const [a, b, occ] of planned) {
+    for (const o of occ) {
       const inSegment = o.at >= a && o.at < b && o.at <= nowMs;
-      const named = kept.has(o.occId) || (targets.has(o.occId) && o.at <= nowMs);
+      const named = kept.get(o.occId)?.size > 0 || (targets.has(o.occId) && o.at <= nowMs);
       if (o.at < fromMs || o.at > end || !(inSegment || named) || out.has(o.occId)) continue;
       if (o.at < (floorMs.get(String(o.medId)) ?? -Infinity) || cancelledByArchive(o)) continue;
       out.set(o.occId, o);

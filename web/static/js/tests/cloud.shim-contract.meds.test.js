@@ -2947,6 +2947,16 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             await expectOpen(synced, ['07-01T12:00', '07-02T23:59'], ['07-01T20:00 upcoming', '07-02T08:00 upcoming', '07-02T20:00 upcoming'], 'after the sync');
             expect(sortByEffective(await records.list('medsched'), 'from').pop().boundary).not.toEqual([]);
         });
+
+        it('a time put back, then dropped by a change that never saw it, is not asked for', async () => {
+            const TOMORROW = ['07-02T00:00', '07-02T23:59'];
+            const { records } = await play('UTC', '10:00', [['07-01T16:38', 'edit', '08:00 10:00'], ['07-01T17:42', 'edit', '10:00']]);
+            await expectOpen(await twoDevices(records, full('07-01T18:39'), '08:00 10:00 20:00', '20:00'), TOMORROW, ['07-02T20:00 upcoming'], 'two devices');
+            const restored = await play('UTC', '08:00 18:00', [
+                ['07-01T11:10', 'edit', '07:00 09:00'], ['07-01T11:11', 'edit', '20:00'], ['07-01T12:30', 'edit', '07:00'],
+                ['07-01T12:41', 'save', { archived: true }], ['07-01T13:34', 'save', { archived: false, schedule: daily('08:00', '18:00') }]]);
+            await expectOpen(restored, TOMORROW, ['07-02T08:00 upcoming', '07-02T18:00 upcoming'], 'archived and restored');
+        });
     });
 
     // bd med-9j4d — the file carries each dose's record id.
