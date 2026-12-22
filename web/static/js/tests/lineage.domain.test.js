@@ -8,7 +8,8 @@ import {
     boundary, transitionPreview, lineageTable, applyLineage, regenerate, settledInLineage
 } from '../../../domain/lineage.js';
 import { localWallToUtcMs, localDateTimeParts } from '../../../domain/medschedule.js';
-import { projectOccurrences } from '../../../domain/medintake.js';
+import { createIntakeDomain, projectOccurrences } from '../../../domain/medintake.js';
+import { computeReminderHorizon } from '../../../domain/reminders.js';
 import { createTzPlanDomain } from '../../../domain/tzplan.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
@@ -336,7 +337,8 @@ describe('boundary() — an old slot already cancelled into another dose', () =>
         for (const row of logged) {
             const moved = one(args(['10:00', '20:00'], { evidence: [row] }));
             expect(moved.replacement[id('2026-07-01T10:00:00Z')]).toBe(DOSE);
-            expect([...moved.kept, ...moved.cancelled]).not.toContain(SLOT);
+            expect(moved.kept).not.toContain(SLOT);
+            expect(moved.replacement[SLOT]).toBe(DOSE);
             const sameTime = one(args(['09:00', '21:00'], { evidence: [row] }));
             expect(sameTime.replacement[SLOT]).toBe(DOSE);
             expect(sameTime.kept).not.toContain(SLOT);
@@ -424,6 +426,125 @@ describe('writers store the boundary at the change', () => {
         await meds.update(1, { name: 'Metformin', dosage: '500mg', schedule: daily('20:00') });
         const edit = (await records.list('medsched')).find((r) => !r.recordId.endsWith('-base'));
         expect(edit.boundary[0].replacement[id('2026-07-01T08:00:00Z')]).toBe(id('2026-07-01T20:00:00Z'));
+    });
+});
+
+// bd med-mvvg: seeded random runs through the real domains. On the three dates
+// after the last change, the open doses are the last schedule's, each once: a
+// planned dose may be absent only for a logged one, one for one.
+describe('random schedule edits and zone changes hide no planned dose', () => {
+    const H = 3600000;
+    const FAR = ['Pacific/Kiritimati', 'Pacific/Apia', 'Pacific/Pago_Pago', 'Pacific/Honolulu', 'America/New_York', 'Asia/Tokyo'];
+    const wall = (ms, tz) => { const p = localDateTimeParts(ms, tz); const d = (n) => String(n).padStart(2, '0'); return `${p.year}-${d(p.month)}-${d(p.day)} ${d(p.hour)}:${d(p.minute)}`; };
+    const randomFrom = (seed) => (n) => {
+        seed = (seed + 0x6D2B79F5) | 0;
+        let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * n);
+    };
+
+    // One run: what is missing from, and extra to, the plan of the three dates.
+    async function run(seed, { zones = false, log = false, gaps = false, oldApp = false }) {
+        const rnd = randomFrom(Math.imul(seed, 2654435761));
+        const times = () => [...new Set(Array.from({ length: 1 + rnd(3) }, () => `${String(rnd(24)).padStart(2, '0')}:${rnd(4) ? '00' : '30'}`))].sort();
+        const records = createInMemoryRecordsPort({ ledgercut: [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: '2026-06-01T00:00:00Z' }] });
+        const home = zones ? FAR[rnd(FAR.length)] : 'UTC';
+        let zone = home;
+        let now = at('2026-07-01T00:00:00Z') + rnd(20 * 60) * 60_000;
+        const meds = () => createMedicationsDomain({ records, now: () => now, timeZone: zone, rxnorm: null });
+        const intake = () => createIntakeDomain({ records, now: () => now, timeZone: zone });
+        const open = async (fromMs, toMs) => (await intake().occurrences({ fromMs, toMs })).filter((o) => ['due', 'upcoming'].includes(o.state));
+        const start = times();
+        const pool = [start, times(), times()];
+        const trace = [`seed ${seed}: ${wall(now, 'UTC')} ${zone} ${start}`];
+        const start0 = now;
+        now = at('2026-06-28T00:00:00Z');
+        await meds().create({ name: 'M', dosage: '1', schedule: daily(...start), tz_shift_policy: 'flexible' });
+        now = start0;
+        let logged = 0;
+        let lastDate = '';
+        const steps = 2 + rnd(3);
+        for (let k = 0; k <= steps; k++) {
+            now += (1 + rnd(zones ? 240 : 60)) * 60_000;
+            if (log && !logged && rnd(2)) {
+                const doses = await open(now - 20 * H, now + 20 * H);
+                if (doses.length) {
+                    const dose = doses[rnd(doses.length)];
+                    await intake().act({ occIds: [dose.occId], action: rnd(4) ? 'take' : 'skip' });
+                    logged += 1;
+                    trace.push(`log ${dose.plannedAt}`);
+                }
+            }
+            const last = k === steps;
+            const before = lineageTable([...await records.list('tztransition'), ...await records.list('medsched')]);
+            if (zones && (last || rnd(2))) {
+                const to = last ? home : FAR[rnd(FAR.length)];
+                if (to !== zone) await createTzPlanDomain({ records, now: () => now, timeZone: zone }).proposeTimezoneChange(to);
+                lastDate = [lastDate, wall(now, zone).slice(0, 10), wall(now, to).slice(0, 10)].sort().pop();
+                zone = to;
+                trace.push(`${wall(now, 'UTC').slice(11)} ${to}`);
+            } else {
+                const [m] = await records.list('medication');
+                let schedule = daily(...(rnd(2) ? pool[rnd(3)] : times()));
+                if (gaps && !last && rnd(2)) schedule = rnd(2) ? JSON.stringify({ type: 'as_needed' }) : JSON.stringify({ type: 'weekly', days: [0], times: pool[rnd(3)] });
+                // An unchanged save writes no row, so it settles nothing either.
+                if (schedule === m.schedule) schedule = daily('11:15');
+                await meds().update(m.recordId, { ...m, schedule });
+                lastDate = [lastDate, wall(now, zone).slice(0, 10)].sort().pop();
+                trace.push(`${wall(now, 'UTC').slice(11)} ${schedule}`);
+                if (oldApp && !last) { // the rows an app before bd med-mvvg writes: no time put back
+                    const row = (await records.list('medsched')).find((r) => at(r.from) === now);
+                    const boundaryThen = row.boundary.map((e) => ({ ...e, kept: e.kept.filter((x) => !before.has(x)) })).filter((e) => e.cancelled.length);
+                    await records.put('medsched', { ...row, boundary: boundaryThen });
+                }
+            }
+        }
+        const plan = JSON.parse((await records.list('medication'))[0].schedule).times;
+        const dates = [1, 2, 3].map((d) => new Date(at(`${lastDate}T00:00:00Z`) + d * 24 * H).toISOString().slice(0, 10));
+        const doses = (await intake().occurrences({ fromMs: now - 48 * H, toMs: now + 144 * H })).map((o) => [wall(Date.parse(o.plannedAt), zone), o.state])
+            .filter(([w]) => dates.includes(w.slice(0, 10)));
+        const listed = doses.map(([w]) => w);
+        const want = dates.flatMap((d) => plan.map((t) => `${d} ${t}`));
+        const fires = computeReminderHorizon({
+            medications: await records.list('medication'), intakes: await records.listRaw('intake'), scheds: await records.list('medsched'),
+            transitions: await records.list('tztransition'), cutMs: at('2026-06-01T00:00:00Z'), timeZone: zone, now, bps: [], weights: [],
+        }).map((e) => wall(e.fireAtUnix * 1000, zone)).filter((w) => dates.includes(w.slice(0, 10)));
+        expect(fires, trace.join('; ')).toEqual(doses.filter(([, s]) => s === 'upcoming').map(([w]) => w));
+        expect(new Set(listed).size, trace.join('; ')).toBe(listed.length);
+        return {
+            missing: want.filter((w) => !listed.includes(w)), extra: doses.filter(([w, s]) => s === 'upcoming' && !want.includes(w)).map(([w]) => w), logged, trace: trace.join('; ')
+        };
+    }
+
+    it('edits in one zone, nothing logged: exactly the last schedule', async () => {
+        for (let seed = 1; seed <= 500; seed++) {
+            const { missing, extra, trace } = await run(seed, {});
+            expect({ missing, extra }, trace).toEqual({ missing: [], extra: [] });
+        }
+    });
+
+    // Extra doses of a trip (an old zone's dose kept past it) are bd med-tye1.
+    it.each([
+        ['zone trips with edits', { zones: true }],
+        ['a schedule without a dose that day in between', { gaps: true }],
+        ['earlier edits by an older app', { oldApp: true }],
+    ])('%s, nothing logged: none is missing', async (name, options) => {
+        for (let seed = 1; seed <= 300; seed++) {
+            const { missing, trace } = await run(seed, options);
+            expect(missing, trace).toEqual([]);
+        }
+    });
+
+    it.each([
+        ['edits', { log: true }],
+        ['zone trips with edits', { log: true, zones: true }],
+        ['a schedule without a dose that day in between', { log: true, gaps: true }],
+        ['earlier edits by an older app', { log: true, oldApp: true }],
+    ])('%s, one dose logged up to 20 h early: at most that one is absent', async (name, options) => {
+        for (let seed = 1; seed <= 300; seed++) {
+            const { missing, logged, trace } = await run(seed, options);
+            expect(missing.length, `${trace} missing ${missing}`).toBeLessThanOrEqual(logged);
+        }
     });
 });
 

@@ -24,7 +24,7 @@
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
 import { getDaysOfStockRemaining, listLowOnStock, historyRecordId } from './medschedule.js';
-import { boundary, loadLineage } from './lineage.js';
+import { boundary, loadHistory } from './lineage.js';
 import {
   createStockDomain, deriveStock, withDerivedStock, STOCK_RECORD_TYPE,
 } from './stock.js';
@@ -452,7 +452,7 @@ export function createMedicationsDomain({
         newGen: { timeZone, medications: [updated] },
         switchAt: nowMs,
         evidence,
-        lineage: await loadLineage(records),
+        ...(await loadHistory(records)),
       });
       await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined, entries));
     }

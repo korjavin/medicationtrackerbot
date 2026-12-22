@@ -491,7 +491,7 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
 - **boundary** (bd med-wi09.10, on `transitions` and edit `schedules` rows) — the
   dose lineage decided once at the change by `web/domain/lineage.js`: an array,
   one entry per medication that had a slot cancelled or a cancelled one planned anew
-  (bd med-sogi: then `kept` alone may be filled), `{medId, kept: [occId],
+  (bd med-sogi, med-mvvg: then `kept` alone may be filled), `{medId, kept: [occId],
   cancelled: [occId], replacement: {cancelledOccId: occId | null}}`. occIds are
   scheduled-intake ids (`intake-<medId>-<slotUnixSeconds>`), so they survive
   export/import (re-minted identically). Carried verbatim; older clients ignore it.

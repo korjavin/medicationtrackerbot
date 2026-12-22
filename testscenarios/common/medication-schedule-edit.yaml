@@ -13,8 +13,10 @@ invariants:
   - With 08:00 taken, more edits the same day (09:00 → 10:00 → 11:00), or an edit after a time zone change that day, do not open that dose again
   - A dose added by such an edit, still ahead, is open
   - With today's dose taken, a time zone change across the date line and back the same day leaves tomorrow's dose and its reminder in place
+  - A dose time removed and put back the same day is still asked for, with its reminder, even when its time has passed
+  - With 08:00 taken and moved to 09:00, saving the wrong weekdays and then correcting them does not ask for 09:00 today
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.meds.test.js#editing a twice-daily schedule mid-day  # both branches: taken 08:00 kept, untaken 08:00 → 09:00; repeated edits and the zone change: "several schedule edits on one day", "a zone change, then a schedule edit"; the date line: "across the date line and back the same day"
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js#editing a twice-daily schedule mid-day  # both branches: taken 08:00 kept, untaken 08:00 → 09:00; repeated edits and the zone change: "several schedule edits on one day", "a zone change, then a schedule edit"; the date line: "across the date line and back the same day"; a time put back, wrong weekdays: "every planned dose is asked for once"
   android: android/qa/scenarios/core-local.mjs#schedule  # one edit; repeated edits run the same page code as web
   ios: ios/UITests/FlowQACoreLocalTests.swift#testCoreLocal  # both branches: taken 08:00 kept, untaken 08:00 → 09:00; repeated edits run the same page code as web
-source: [med-wi09.12, '#1352', med-sogi]
+source: [med-wi09.12, '#1352', med-sogi, med-mvvg]
