@@ -160,7 +160,8 @@ Restocks (bd med-zpkl), one after the other:
 
 Limits: a restock deleted in the receiver comes back from a file without `record_id`; two
 devices of one account that merge such a file before they sync both add it; rows an older app
-already doubled stay.
+already doubled stay; two refills entered on two devices in the same millisecond, equal in
+every field, count as one when a side no longer has the id its row was entered with.
 
 Merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
