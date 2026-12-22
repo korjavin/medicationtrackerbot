@@ -822,13 +822,17 @@
             on = available && _trialConsent.ai === true;
         }
         const keySet = savedMainKeySet();
-        const show = on || (available && !keySet);
+        const local = !!trial;
+        // An own key replaces the account trial, which is only the AI. The
+        // local one also serves the food database and voice, so its card
+        // stays: the only way back on (bd med-w6gx.50).
+        const show = on || (available && (local || !keySet));
         wrap.classList.toggle('hidden', !show);
         mount.textContent = '';
         syncOwnKeyRows();
         if (!show) return;
-        const local = !!trial;
-        const meta = local ? 'Food AI · food database · voice' : 'Food logging · no API key';
+        let meta = 'Food logging · no API key';
+        if (local) meta = keySet ?'Food database · voice' : 'Food AI · food database · voice';
         let card;
         if (on) {
             const body = [];
@@ -855,10 +859,14 @@
                 actions: [{ label: 'Turn off the trial', ghost: true, sm: true, action: 'trial-stop', onClick: () => { stopTrial(); } }],
             });
         } else {
+            // Shown with an own key only in local mode: the AI in Food stays on
+            // that key, a call runs on the trial (the relay answers its turns).
             card = window.WGOfferCard.create({
-                title: 'Try AI for free',
+                title: keySet ? 'Try food search and voice for free' : 'Try AI for free',
                 meta,
-                text: 'Describe a meal or snap a photo and the AI logs it, without your own key. You’ll see what is sent before you agree.',
+                text: keySet
+                    ? 'Search the food database and talk to the assistant on the free trial. Meals you add in Food keep going to your own AI provider; what you say or send in a call goes to the trial. You’ll see what is sent before you agree.'
+                    : 'Describe a meal or snap a photo and the AI logs it, without your own key. You’ll see what is sent before you agree.',
                 actions: [{ label: 'Try it', icon: 'sparkle', action: 'trial-start', onClick: () => { startTrial(); } }],
             });
         }
@@ -897,7 +905,7 @@
     function trialStatusText(status) {
         let text = '';
         if (status.on && (status.used || status.remaining === 0)) {
-            text = 'AI trial used — add your own key below to keep using the AI.';
+            text = savedMainKeySet() ? '' : 'AI trial used — add your own key below to keep using the AI.';
         } else if (status.on && typeof status.remaining === 'number') {
             text = status.remaining + ' free AI requests left' + (status.daily ? ' (up to ' + status.daily + ' a day).' : '.');
         } else if (status.on) {

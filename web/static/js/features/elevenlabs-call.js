@@ -980,8 +980,26 @@
         setState('error', trialTimeUpCopy(minted || {}));
     }
 
+    // Local mode, the trial's yes was given to an older consent text (bd
+    // med-w6gx.50, local-policy.js): ask before the call, outside its connect
+    // timeout. True once the trial is on; after a no the bar shows its hint.
+    async function askTrialAgain() {
+        try {
+            await window.TrialConsent.retryAfterConsent(window.CloudVoiceLLM.askFirst);
+        } catch (err) {
+            if (!err || err.code !== 'trial_consent_required') setState('error', (err && err.message) || 'Failed to start call');
+            return false;
+        }
+        return localTrialVoice() && !window.CloudVoiceLLM.askFirst;
+    }
+
     async function startCall(card) {
         if (callInFlight()) return;
+        activeCard = card;
+        if (localTrialVoice() && window.CloudVoiceLLM.askFirst) {
+            if (!(await askTrialAgain()) || callInFlight()) return;
+            card = activeCard || card; // Today may have re-rendered the bar under the sheet
+        }
         activeCard = card;
         cancelConnect();
         const gen = callGeneration;

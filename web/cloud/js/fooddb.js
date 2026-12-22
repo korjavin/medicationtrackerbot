@@ -21,6 +21,9 @@
 //   available()                 whether it can be asked at all
 //   get(pathAndQuery, signal)   → Response of GET /api/food/<…> (or null)
 //   hint()                      optional: why it is unavailable, as UI copy
+//   askFirst(settingsDomain)    optional, asked while unavailable: throws the
+//                               trial_consent_required error when the user must
+//                               be asked again first (bd med-w6gx.50)
 // The cloud's (the default, SAME_ORIGIN_FOOD_DB) is the meta above plus
 // same-origin /api/food/*. iOS local mode has no meta and no account:
 // local-policy.js LOCAL_FOOD_DB sends the same paths to the base domain's
@@ -139,8 +142,12 @@ export function createFoodDbClient({ settingsDomain, operatorFoodDb = SAME_ORIGI
   // vault, or the operator's DB through the operatorFoodDb port (the cloud's
   // CLOUD_FOOD_DB_URL default; local mode's trial). False means search()
   // can only ever return local results, which the UI must say out loud.
+  // Rejects with trial_consent_required when only the user's renewed consent
+  // is missing: the UI runs it through TrialConsent.retryAfterConsent.
   async function remoteConfigured() {
-    return (await baseURL()) !== null;
+    if ((await baseURL()) !== null) return true;
+    if (operatorFoodDb.askFirst) await operatorFoodDb.askFirst(settingsDomain);
+    return false;
   }
 
   // Why no remote food DB can be asked right now, as UI copy, or '' (one can,

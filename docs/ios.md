@@ -1535,7 +1535,11 @@ mode, gated on the bridge platform being `ios` or `android`
   responder that mints each voice call through it (bd med-o7zq.23;
   [cloud-mode.md → Anonymous trial](cloud-mode.md)); `<html>` then carries
   `wg-local-trial`, which shows the call trigger. Off, neither host is in the
-  CSP and the call bar says to turn the trial on.
+  CSP and the call bar says to turn the trial on. A yes given to an older
+  consent text is off too (same host list), but the next AI use, food lookup or
+  call tap opens the consent sheet once (bd med-w6gx.50): Allow stores the yes,
+  registers the hosts and reloads, and the user repeats the action; closing it
+  any other way stores a no.
   **Microphone:** a call uses WebKit's default per-origin capture prompt on
   `wgapp://local` (`NSMicrophoneUsageDescription` is in `project.yml`); there
   is no `WKUIDelegate` media-capture handler. If TestFlight shows WebKit
