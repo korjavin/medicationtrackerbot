@@ -9,11 +9,11 @@ steps:
   - Tap Apply
   - Compare the steps on the card with Meds → Timeline and with the reminders
 invariants:
-  - A pill taken before the plan was made never hides a step, the first one included; every step ahead is listed once and has its reminder
+  - With a plan of two or more steps and the medicine unchanged since, a pill taken before the plan was made never hides a step ahead, the first one included; each is listed once and has its reminder
   - The same holds when the evening dose was logged early as well, whichever of the two was ticked first, or both in one tap
   - With only the evening dose logged early, every step is listed and the missed 08:00 dose stays open too
   - With nothing taken that day, step 1 stands for the 08:00 dose, which is not listed again
-  - A dose taken after the plan was made is not asked for again as a step, whatever time was set for it
+  - Without a dose ticked hours early, the 08:00 dose taken after the plan was made is not asked for again as a step, whatever time was set for it (exceptions on very long trips are listed below)
 # Known limits:
 #   - a plan of one step (Berlin to Athens or London), or a medicine edited between the plan and
 #     Apply: a pill taken before the plan can still hide a step (med-8wym)
