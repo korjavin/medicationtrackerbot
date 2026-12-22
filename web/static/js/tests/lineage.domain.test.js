@@ -3,6 +3,7 @@
 // localWallToUtcMs). web/domain is a pure layer with no UI entry point for the
 // preview yet, so this pure-unit suite owns it; the cases are Socrates'
 // acceptance list from epic med-wi09 Phase 2 (b).
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
     boundary, canonical, transitionPreview, lineageTable, applyLineage, regenerate, settledInLineage
@@ -490,6 +491,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                 at: wall(now, zone),
                 zone,
                 travelled,
+                doseDate: slot(dose.occId).slice(0, 10), // in the zone of now
                 answers: [...table.keys()].filter((id) => canonical(table, id) === dose.occId).map(slot),
                 open: rows.filter((o) => ['due', 'upcoming'].includes(o.state)).map((o) => slot(o.occId)),
                 ahead: rows.filter((o) => o.state === 'upcoming').map((o) => slot(o.occId)).filter((w) => plan.includes(w.slice(11))),
@@ -644,6 +646,8 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
     // Row by row, never by number: a dose asked for again and another one hidden
     // must not cancel out. Why a row differs after change `i`, or null: a bug.
     // C and E need the older app to ask for the same row, med-tye1 no fewer rows.
+    // The rows themselves are fixed: per reason their number and a hash of the
+    // list (seed, change, the dose's second, row; its id also has a random part); a mismatch prints the rows.
     const KNOWN = {
         C: 'med-z4uc C: its date had no slot in between',
         D: 'med-z4uc D: its date is still ahead and gets other times',
@@ -651,7 +655,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         tye1: 'med-tye1: an old zone\'s row kept by the trip',
         old: 'saved by the older app',
         moved: 'asked for before this change already, now at its new time',
-        same: 'after a trip, a row the older app asks for as well',
+        next: 'the planned dose of a later date than the logged one ever had',
         swap: 'the dose answers another time of its own date',
         is5q: 'med-is5q: after a trip the dose answers a row that is not its own',
         past: 'a time already past when the edit set it',
@@ -666,13 +670,13 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         if (c.later || base.trace !== trace) return null;
         if (itsDose && base.changes[i].open.includes(row)) {
             if (c.on && before.some((p) => p.on && !p.on.length)) return KNOWN.C;
-            if ([...before, c].some((p) => p.trip)) return KNOWN.E;
         }
+        if (row === leadsTo && [dose.date, c.doseDate].includes(row.slice(0, 10)) && [...before, c].some((p) => p.trip) && base.changes[i].open.includes(row)) return KNOWN.E;
         if (c.trip && c.open.length <= base.changes[i].open.length && c.ofOldZone.includes(row)) return KNOWN.tye1;
         // It answers another row in place of its own.
         const instead = row === leadsTo && hidden.find((w) => c.answers.includes(w));
         if (instead) return whyHidden({ dose, changes }, i, instead, true);
-        return c.travelled && base.changes[i].open.includes(row) ? KNOWN.same : null;
+        return c.ahead.includes(row) && [dose.date, ...[...before, c].map((p) => p.doseDate)].every((d) => d < row.slice(0, 10)) ? KNOWN.next : null;
     };
     // One logged dose answers one slot: `free` when its own row is not that one.
     const whyHidden = ({ dose, changes }, i, row, free) => {
@@ -686,12 +690,21 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
     };
 
     it.each([
-        ['edits', { log: true }, { [KNOWN.D]: 41, [KNOWN.moved]: 18, [KNOWN.swap]: 14, [KNOWN.past]: 1 }],
-        ['zone trips with edits', { log: true, zones: true }, { [KNOWN.D]: 35, [KNOWN.E]: 5, [KNOWN.tye1]: 29, [KNOWN.same]: 3, [KNOWN.moved]: 20, [KNOWN.swap]: 14, [KNOWN.is5q]: 28 }],
-        ['a schedule without a dose that day in between', { log: true, gaps: true }, { [KNOWN.D]: 23, [KNOWN.C]: 2, [KNOWN.moved]: 2, [KNOWN.swap]: 2 }],
-        ['earlier edits by an older app', { log: true, oldApp: 'early' }, { [KNOWN.D]: 9, [KNOWN.old]: 156, [KNOWN.moved]: 54, [KNOWN.swap]: 3 }],
+        ['edits', { log: true }, {
+            [KNOWN.D]: '41 9cb95f75fb3f', [KNOWN.moved]: '18 8da376d94bbd', [KNOWN.swap]: '14 8dc458cd35d3', [KNOWN.past]: '1 2de1ca92cc26',
+        }],
+        ['zone trips with edits', { log: true, zones: true }, {
+            [KNOWN.D]: '35 15f39adb2584', [KNOWN.E]: '7 fdcf39e0027d', [KNOWN.tye1]: '29 7aee646abf94', [KNOWN.is5q]: '28 dd1770581d2f',
+            [KNOWN.moved]: '20 2b18d0a05d01', [KNOWN.swap]: '14 5cbb7f0c9565', [KNOWN.next]: '1 4c8d1ee89c6d',
+        }],
+        ['a schedule without a dose that day in between', { log: true, gaps: true }, {
+            [KNOWN.D]: '23 58e78b11aa94', [KNOWN.C]: '2 5b2b77a38319', [KNOWN.moved]: '2 3fbf4f6e1d50', [KNOWN.swap]: '2 5a8c9e66dc9e',
+        }],
+        ['earlier edits by an older app', { log: true, oldApp: 'early' }, {
+            [KNOWN.D]: '9 00ed0c0d21c3', [KNOWN.old]: '156 fab295accd38', [KNOWN.moved]: '54 bfc52cf15fcd', [KNOWN.swap]: '3 93724b011624',
+        }],
     ])('%s, one dose logged up to 20 h early: one planned dose absent at most, and every row that differs has a known reason', async (name, options, exceptions) => {
-        const known = {};
+        const rows = {};
         const bad = [];
         for (let seed = 1; seed <= 300; seed++) {
             const logRun = await run(seed, options);
@@ -726,12 +739,14 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
                 if (now.hidden.length > 1) why.push([now.hidden, null]);
                 for (const [w, name] of why) {
                     if (!name) bad.push(`${again.includes(w) ? 'asked for again' : 'hidden'} ${w}, ${where}`);
-                    else known[name] = (known[name] || 0) + 1;
+                    else (rows[name] ||= []).push(`${seed}/${i + 1} ${dose.occId.split('-').pop()} ${w}`);
                 }
             }
         }
         expect(bad).toEqual([]);
-        expect(known).toEqual(exceptions);
+        const known = Object.fromEntries(Object.entries(rows).map(([name, list]) => [name, `${list.length} ${createHash('sha256').update(list.sort().join('\n')).digest('hex').slice(0, 12)}`]));
+        const changed = Object.keys(rows).filter((name) => known[name] !== exceptions[name]).map((name) => `${name}\n${rows[name].join('\n')}`);
+        expect(known, changed.join('\n')).toEqual(exceptions);
     });
 });
 
