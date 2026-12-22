@@ -21,11 +21,13 @@ not as a settled fact.
 >
 > The exception, stated up front rather than buried: the **opt-in integrations**
 > in §5 do handle plaintext by design — a trial-AI prompt, a voice transcript, a
-> Telegram message, a hosted-MCP query. That plaintext is a single request's
-> worth, never the vault behind it. Telegram, the trial AI/voice proxies, and
-> hosted MCP are off until the user enables them; the food proxy has no separate
-> toggle and carries a query whenever the user uses that feature; the RxNav proxy
-> carries drug names only for accounts on the US register ("Check names in").
+> Telegram message, a hosted-MCP query. That plaintext is what the request
+> carries. For the assistant, voice and hosted MCP that can be any of your
+> records they look up; none of them ever gets the vault itself or its keys.
+> Telegram, the trial AI/voice proxies, and hosted MCP are off until the user
+> enables them; the food proxy has no separate toggle and carries a query
+> whenever the user uses that feature; the RxNav proxy carries drug names only
+> for accounts on the US register ("Check names in").
 > The canonical enumeration, with code evidence, is
 > [cloud-mode.md → Privacy boundary](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs).
 
@@ -378,9 +380,8 @@ plus the account that minted it, never plan contents.
 
 ## 5. Subprocessors — who sees what
 
-Every external party sees **only its own small slice**, listed below. **None of
-them can ever access the vault, the DEK, or the NK** — those exist only inside
-an unlocked browser tab and are never transmitted. There is no row in this
+Every party in this table sees only what its row says. **None of them can ever
+access the vault, the DEK, or the NK** — those exist only inside an unlocked browser tab and are never transmitted. There is no row in this
 table that implies vault access, because none exists.
 
 This table answers *which third party sees what, and for how long*. For the
@@ -400,19 +401,18 @@ two competing inventories.
 | **SMTP relay** (the operator's, `SMTP_HOST`) | Invite requests | The requester's **email address** and the **invite email** (claim link). | Only when the admin approves an emailed invite request. |
 | **Push services** (browser vendor endpoints, e.g. FCM/Mozilla/Apple) | Web Push reminders | An **encrypted, opaque push payload** and the subscription endpoint. Payloads are app-layer encrypted in addition to Web Push encryption; the push service relays ciphertext it cannot read. | Whenever the user has an active push subscription. |
 
-Each slice is scoped to the moment of use — a subprocessor sees a single
-request's data, not the account's history, and never the vault behind it. Data
-transmitted is thereafter governed by **that party's** retention and privacy
-terms, which the operator does not control (§4, third-parties row).
+Each party gets data only when its feature is used. For the assistant, voice and
+hosted MCP that can be any record they look up, older ones included; none of
+them gets the vault itself or its keys. Data transmitted is thereafter governed
+by **that party's** retention and privacy terms, which the operator does not
+control (§4, third-parties row).
 
-### 5.1 Hosted MCP — limited data horizon
+### 5.1 Hosted MCP — what it can reach
 
-Hosted MCP (Claude pairing) carries an additional guardrail beyond "no vault
-access": a **limited data horizon.** A pairing exposes only the scoped window
-the connection is set up to answer — the live queries the unlocked tab chooses
-to serve — not the full vault and not historical data outside that scope.
-Content is answered by the unlocked browser tab over the blind relay and never
-reaches the server as plaintext; closing the tab ends the horizon entirely.
+Hosted MCP answers only while the app is open and unlocked on one of your
+devices. While it is, the connected AI app can look up any record, and questions
+and answers pass through our server unencrypted, in memory only; the local
+connector (tier 1) keeps them unreadable to us.
 
 ### 5.2 Feedback channel — decrypt CLI (`cmd/feedbackpull`)
 

@@ -1037,7 +1037,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in-consent',
     activationNote: 'the same free-trial switch and consent as the trial AI (one enrollment per install; a reinstall rejoins the device\'s trial with its pass: the keychain on iPhone, the phone\'s Google backup on Android); off means no request to our server at all',
     byo: 'Set your own food-DB endpoint in Settings → AI & integrations and lookups go phone-direct to it, never through the operator',
-    evidence: ['web/cloud/js/fooddb.js:99', 'web/cloud/js/local-policy.js:259', 'web/cloud/js/local-trial.js:257', 'internal/cloudserver/attest.go:929', 'internal/cloudserver/food_proxy.go:93'],
+    evidence: ['web/cloud/js/fooddb.js:99', 'web/cloud/js/local-policy.js:259', 'web/cloud/js/local-trial.js:329', 'internal/cloudserver/attest.go:929', 'internal/cloudserver/food_proxy.go:93'],
     code: { go: ['internal/cloudserver/attest.go', 'internal/cloudserver/food_proxy.go'], hosts: [] },
     docSignal: null,
     userCopy: {
@@ -1091,7 +1091,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'user-initiated',
     activationNote: 'when you tap Send in the feedback sheet (Settings → Send feedback, or "Report this answer" on an AI meal review or workout sheet scan); the first send on an install without a key enrolls one — the app check only; it does not use or spend the free trial',
     byo: 'n/a',
-    evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:496', 'web/cloud/js/local-policy.js:526', 'web/cloud/js/local-boot.js:85', 'internal/cloudserver/attest.go:331'],
+    evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:496', 'web/cloud/js/local-policy.js:526', 'web/cloud/js/local-boot.js:85', 'internal/cloudserver/attest.go:679'],
     code: { go: ['internal/cloudserver/attest.go'], hosts: [] },
     docSignal: null,
     userCopy: {
