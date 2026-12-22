@@ -43,7 +43,7 @@ type inboxStore interface {
 	AccountInboxPublicKey(ctx context.Context, accountID string) ([]byte, error)
 	ListInboxEvents(ctx context.Context, accountID string, limit int) ([]cloudstore.InboxEvent, error)
 	DeleteInboxEvent(ctx context.Context, accountID string, id int64) error
-	ClaimInboxEvent(ctx context.Context, accountID string, id int64, holder string, wrote bool, now time.Time, ttl time.Duration) (cloudstore.InboxClaim, error)
+	ClaimInboxEvent(ctx context.Context, accountID string, id int64, holder string, closed bool, now time.Time, ttl time.Duration) (cloudstore.InboxClaim, error)
 	ClearInboxEvents(ctx context.Context, accountID string) (int64, error)
 }
 
@@ -192,7 +192,7 @@ func (a *InboxAPI) AckInboxEvent(w http.ResponseWriter, r *http.Request) {
 
 type claimInboxRequest struct {
 	Holder string `json:"holder"`
-	Wrote  bool   `json:"wrote"`
+	Closed bool   `json:"closed"`
 }
 
 type claimInboxResponse struct {
@@ -230,7 +230,7 @@ func (a *InboxAPI) ClaimInboxEvent(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request", http.StatusBadRequest)
 		return
 	}
-	state, err := a.store.ClaimInboxEvent(r.Context(), session.AccountID, id, req.Holder, req.Wrote, time.Now(), inboxClaimTTL)
+	state, err := a.store.ClaimInboxEvent(r.Context(), session.AccountID, id, req.Holder, req.Closed, time.Now(), inboxClaimTTL)
 	if err != nil {
 		slog.Error("inbox: claim", "accountID", session.AccountID, "id", id, "error", err)
 		http.Error(w, "server error", http.StatusInternalServerError)

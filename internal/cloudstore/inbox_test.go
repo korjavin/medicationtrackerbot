@@ -20,7 +20,7 @@ func TestClaimInboxEvent(t *testing.T) {
 	t0 := time.Unix(1_790_000_000, 0)
 	type call struct {
 		holder string
-		wrote  bool
+		closed bool
 		after  time.Duration
 		want   InboxClaim
 	}
@@ -35,7 +35,7 @@ func TestClaimInboxEvent(t *testing.T) {
 			{"b", false, 200 * time.Second, InboxClaimHeld},
 			{"b", false, 250 * time.Second, InboxClaimMine},
 		},
-		"expired before a save: taken over, the old holder is fenced off": {
+		"expired while open: taken over, the old holder is fenced off": {
 			{"a", false, 0, InboxClaimMine},
 			{"b", false, ttl, InboxClaimMine},
 			{"a", false, ttl, InboxClaimHeld},
@@ -45,7 +45,7 @@ func TestClaimInboxEvent(t *testing.T) {
 			{"a", false, 0, InboxClaimMine},
 			{"a", true, 2 * ttl, InboxClaimMine},
 		},
-		"expired after a save: never taken over": {
+		"expired after closing: never taken over": {
 			{"a", false, 0, InboxClaimMine},
 			{"a", true, 0, InboxClaimMine},
 			{"b", false, ttl - time.Second, InboxClaimHeld},
@@ -53,13 +53,13 @@ func TestClaimInboxEvent(t *testing.T) {
 			{"b", true, ttl, InboxClaimHeld},
 			{"a", false, 2 * ttl, InboxClaimMine},
 		},
-		"a renew keeps the save mark": {
+		"a renew keeps it closed": {
 			{"a", false, 0, InboxClaimMine},
 			{"a", true, 0, InboxClaimMine},
 			{"a", false, 0, InboxClaimMine},
 			{"b", false, ttl, InboxClaimAbandoned},
 		},
-		"a save needs a claim first": {
+		"closing needs a claim first": {
 			{"a", true, 0, InboxClaimHeld},
 			{"b", false, 0, InboxClaimMine},
 		},
@@ -68,7 +68,7 @@ func TestClaimInboxEvent(t *testing.T) {
 			ctx := context.Background()
 			r, id := inboxRepoWithEvent(t)
 			for i, c := range calls {
-				got, err := r.ClaimInboxEvent(ctx, "acc-1", id, c.holder, c.wrote, t0.Add(c.after), ttl)
+				got, err := r.ClaimInboxEvent(ctx, "acc-1", id, c.holder, c.closed, t0.Add(c.after), ttl)
 				if err != nil || got != c.want {
 					t.Fatalf("call %d %+v = %q, %v", i, c, got, err)
 				}

@@ -398,8 +398,8 @@ func TestInbox_Claim(t *testing.T) {
 
 	claim(id, `{"holder":"page-one-secret"}`, "mine", 200)
 	claim(id, `{"holder":"page-two-secret"}`, "held", 409)
-	claim(id, `{"holder":"page-two-secret","wrote":true}`, "held", 409)
-	claim(id, `{"holder":"page-one-secret","wrote":true}`, "mine", 200)
+	claim(id, `{"holder":"page-two-secret","closed":true}`, "held", 409)
+	claim(id, `{"holder":"page-one-secret","closed":true}`, "mine", 200)
 	// The holder goes away: its last renew is now longer ago than the TTL.
 	if _, err := store.ClaimInboxEvent(ctx, accountID, id, "page-one-secret", true, time.Now().Add(-2*inboxClaimTTL), inboxClaimTTL); err != nil {
 		t.Fatal(err)
