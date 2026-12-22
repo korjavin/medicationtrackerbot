@@ -815,6 +815,61 @@ func TestReplaceScheduleWorkoutSnoozeOneTelegramMessage(t *testing.T) {
 	}
 }
 
+// med-iiqb: the re-fire lookup is one indexed query per upload, not a table scan
+// per workout row inside the write transaction (that took seconds here).
+func TestReplaceScheduleWorkoutLookupIsOneQuery(t *testing.T) {
+	r := setupRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	acc, err := r.CreateAccount(ctx, "acc-iiqb-load", "keen-heron-iiq020", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	linkTestBot(t, r, acc.ID)
+	if _, err := r.db.ExecContext(ctx,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+		 INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, sent_at_unix) SELECT ?, ? - i, x'', ? - i FROM n`,
+		acc.ID, now.Unix(), now.Unix()); err != nil {
+		t.Fatalf("seed sent rows: %v", err)
+	}
+	upload := func(stem string) time.Duration {
+		entries := make([]ScheduledPushInput, 2000)
+		for i := range entries {
+			entries[i] = ScheduledPushInput{FireAt: now.Add(time.Duration(i+1) * time.Minute), Delivery: DeliveryTelegram, TGText: "x", TGCallback: stem}
+		}
+		start := time.Now()
+		if err := r.ReplaceSchedule(ctx, acc.ID, entries, now); err != nil {
+			t.Fatalf("ReplaceSchedule: %v", err)
+		}
+		return time.Since(start)
+	}
+	bp, workout := upload("bp:100"), upload("w:6:20260720")
+	t.Logf("2000 rows over 20000 sent ones: bp %v, workout %v", bp, workout)
+	if workout > 5*bp+time.Second {
+		t.Errorf("workout upload took %v, a bp one %v: is the lookup per row again?", workout, bp)
+	}
+
+	rows, err := r.db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+workoutRefiresQuery, now.Unix(), acc.ID, PushOriginRelayRefire)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		t.Log(detail)
+		if strings.HasPrefix(detail, "SCAN") {
+			t.Errorf("the lookup scans the table: %s", detail)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("plan rows: %v", err)
+	}
+}
+
 // TestReplaceScheduleKeepsDueStemRows pins med-dmd9: a fenced replace keeps an
 // unsent client row that is already due and carries a stem (the client leaves a
 // due dose out of its horizon), unless the batch plans the same instant again.

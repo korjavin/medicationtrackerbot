@@ -163,6 +163,17 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             });
         }
 
+        // med-iiqb: nothing would come back, so the chain must survive.
+        it.each([0, null, -5])('a snooze of %s minutes cancels nothing', async (minutes) => {
+            const { window } = env;
+            await makeRotatingGroup(window, ['Push', 'Pull']);
+            const first = await window.apiCallDirect('/api/workout/sessions/next');
+
+            await window.apiCall(`/api/workout/sessions/${first.session.id}/snooze`, 'POST', { minutes });
+
+            expect(cancelBodies(fetchMock)).toEqual([]);
+        });
+
         it('an ad-hoc session cancels nothing — it never carried a callback stem', async () => {
             const { window } = env;
             const session = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;

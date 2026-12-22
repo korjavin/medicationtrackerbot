@@ -1583,7 +1583,10 @@ export function createApiRouter(ctx, {
         // scheduled push for that day survives. The re-key path also implies today
         // had no live pending reminder for the group — getNext would have surfaced
         // today's occurrence instead of a future one if it had.
-        const answersReminder = action === 'start' || action === 'skip' || action === 'preskip' || action === 'snooze';
+        // A snooze of no minutes ends at once and plans nothing, so it cancels
+        // nothing either; one that fails to store throws before the cancel.
+        const answersReminder = action === 'start' || action === 'skip' || action === 'preskip'
+          || (action === 'snooze' && Number(body && body.minutes) > 0);
         const details = answersReminder ? await workout.getSessionDetails(id) : null;
         let startedId;
         if (action === 'start') startedId = await workout.startSession(id);
