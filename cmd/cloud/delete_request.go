@@ -1,0 +1,156 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/korjavin/medicationtrackerbot/internal/cloudserver"
+	"github.com/korjavin/medicationtrackerbot/internal/cloudstore"
+)
+
+// Deletion on request for someone who cannot sign in (bd med-w6gx.46). The rule
+// and the operator's steps: docs/cloud-operations-security.md §4.
+
+const deleteRequestUsage = "usage: cloud admin delete-request [--cancel] <subdomain>"
+
+// writtenDate is the date as people read it, in the warning and the mail reply.
+func writtenDate(t time.Time) string {
+	return t.UTC().Format("2 January 2006") + " (UTC)"
+}
+
+// deleteWarning is the one message the account's linked Telegram chat gets. It
+// never says who asked or how.
+func deleteWarning(productName string, due time.Time) string {
+	return fmt.Sprintf("Someone asked us to delete your %s account. If it wasn't you, sign in to the app before %s and the request is cancelled. If it was you, do nothing: the account and its data are deleted on or after that date.",
+		productName, writtenDate(due))
+}
+
+// signedInText is yes, no, or unclear with the fact that is missing.
+func signedInText(r *cloudstore.DeleteRequest) string {
+	if r.SignedIn == cloudstore.SignedInUnclear {
+		return fmt.Sprintf("%s (%s)", r.SignedIn, r.Unclear)
+	}
+	return string(r.SignedIn)
+}
+
+func deleteRequestLine(r *cloudstore.DeleteRequest) string {
+	return fmt.Sprintf("delete requested %s, due %s, signed in since: %s",
+		r.RequestedAt.Format(time.RFC3339), r.DueAt.Format(time.RFC3339), signedInText(r))
+}
+
+func adminDeleteRequest(ctx context.Context, store *cloudstore.Repo, cfg config, args []string, now time.Time) int {
+	cancel := len(args) == 2 && args[0] == "--cancel"
+	if cancel {
+		args = args[1:]
+	}
+	// Strict on purpose: "<subdomain> --cancel" must not start a window.
+	if len(args) != 1 || args[0] == "" || strings.HasPrefix(args[0], "-") {
+		fmt.Fprintln(os.Stderr, deleteRequestUsage)
+		return 1
+	}
+	subdomain := args[0]
+	if cancel {
+		return adminCancelDeleteRequest(ctx, store, subdomain)
+	}
+
+	// Printed for an unknown address too: the mail reply is the same either way.
+	fmt.Printf("date for the mail reply: %s\n", writtenDate(cloudstore.DeleteRequestDue(now)))
+
+	created, err := store.SetDeleteRequest(ctx, subdomain, now)
+	if errors.Is(err, sql.ErrNoRows) {
+		fmt.Fprintf(os.Stderr, "no such subdomain: %s\n", subdomain)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "delete-request failed: %v\n", err)
+		return 1
+	}
+	req, err := store.DeleteRequestBySubdomain(ctx, subdomain, now)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "delete-request failed: %v\n", err)
+		return 1
+	}
+	if !created {
+		fmt.Println("already requested, dates unchanged")
+	}
+	fmt.Println(deleteRequestLine(req))
+
+	// The warning names the due date and says a sign-in cancels: do not send it
+	// when either is no longer true.
+	switch {
+	case req.SignedIn == cloudstore.SignedInYes:
+		fmt.Println("warning not sent: someone signed in since the request; run delete-request --cancel, then delete-request again if this is a new request")
+		return 0
+	case req.DateUnclear:
+		fmt.Printf("warning not sent: %s\n", req.Unclear)
+		return 1
+	case !now.Before(req.DueAt):
+		fmt.Println("warning not sent: the window is over; see delete-due")
+		return 0
+	}
+
+	// The same client setup as the server's (main.go). ConfigureProxy only
+	// concerns the manager bot and webhooks, which this never touches.
+	tgAPI := cloudserver.NewTelegramAPI(store, cfg.sessionSecret, cfg.managerBotToken, cfg.baseDomain, cfg.tgAPIBaseURL, cfg.feedbackAgeRecipient, cfg.claimTTL)
+	_, err = tgAPI.SendReminder(ctx, req.AccountID, deleteWarning(cloudserver.ProductName(), req.DueAt), "")
+	switch {
+	case errors.Is(err, cloudserver.ErrNoLinkedChat):
+		fmt.Println("no Telegram linked")
+		return 0
+	case err != nil:
+		fmt.Println("Telegram send failed")
+		fmt.Fprintf(os.Stderr, "the request stays; run the command again to retry the warning: %v\n", err)
+		return 1
+	}
+	fmt.Println("warning sent")
+	return 0
+}
+
+func adminCancelDeleteRequest(ctx context.Context, store *cloudstore.Repo, subdomain string) int {
+	had, err := store.ClearDeleteRequest(ctx, subdomain)
+	if errors.Is(err, sql.ErrNoRows) {
+		fmt.Fprintf(os.Stderr, "no such subdomain: %s\n", subdomain)
+		return 1
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "delete-request --cancel failed: %v\n", err)
+		return 1
+	}
+	if had {
+		fmt.Printf("cancelled the delete request for %s\n", subdomain)
+	} else {
+		fmt.Printf("no delete request for %s\n", subdomain)
+	}
+	return 0
+}
+
+func adminDeleteDue(ctx context.Context, store *cloudstore.Repo, now time.Time) int {
+	reqs, err := store.DeleteRequests(ctx, now)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "delete-due failed: %v\n", err)
+		return 1
+	}
+	if len(reqs) == 0 {
+		fmt.Println("no delete requests")
+		return 0
+	}
+	w := tabwriter.NewWriter(os.Stdout, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(w, "subdomain\trequested\tdue\tdue today\tsigned in since")
+	for i := range reqs {
+		r := &reqs[i]
+		due := "no"
+		if r.Due {
+			due = "yes"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+			r.Subdomain, r.RequestedAt.Format(time.RFC3339), r.DueAt.Format(time.RFC3339), due, signedInText(r))
+	}
+	w.Flush()
+	return 0
+}

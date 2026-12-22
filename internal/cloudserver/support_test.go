@@ -5,11 +5,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/korjavin/medicationtrackerbot/docs"
+	"github.com/korjavin/medicationtrackerbot/internal/cloudstore"
 )
 
 func getPage(h http.Handler, host, path string) *httptest.ResponseRecorder {
@@ -29,7 +31,7 @@ func TestRouter_SupportPages(t *testing.T) {
 	pages := []struct{ path, title, contact string }{
 		{"/support", "MyHealthBot — Support", "By email: " + link},
 		{"/delete-account", "MyHealthBot — Delete your account or data",
-			"Can't sign in? Write to " + link + " and include your account's web address. Deletion can't be undone, so we first check that the account is yours."},
+			"Can't sign in? Write to " + link + " and include your account's web address. We delete the account after " + strconv.Itoa(cloudstore.DeleteRequestDays) + " days. Signing in to the account in that time cancels the request."},
 	}
 	for _, contact := range []string{email, "", "not-an-email", "help@example.invalid-", "help..desk@example.invalid"} {
 		t.Setenv("SUPPORT_CONTACT", contact)

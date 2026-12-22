@@ -17,7 +17,7 @@ You do not need the app for this: a browser works too.
 3. Tap **Delete account**, type DELETE and confirm.
 4. Confirm with your passkey.
 
-Can't sign in? Write to <{{CONTACT}}> and include your account's web address. Deletion can't be undone, so we first check that the account is yours.
+Can't sign in? Write to <{{CONTACT}}> and include your account's web address. We delete the account after {{DELETE_DAYS}} days. Signing in to the account in that time cancels the request.
 
 ### What is deleted
 

@@ -109,7 +109,7 @@ func New(baseDomain string, store accountStore, shellFS fs.FS, appFS fs.FS, doma
 	handoff, _ := fs.ReadFile(shellFS, "handoff.html")
 	buildID := buildIDFrom(idx)
 	idx, buildID = stampDevVersion(idx, buildID, vcsRevision())
-	productName := privacyEnv("PRIVACY_NAME", "MyHealthBot")
+	productName := ProductName()
 	operator := privacyEnv("PRIVACY_OPERATOR", "its developer")
 	return &Handler{
 		baseDomain:   baseDomain,

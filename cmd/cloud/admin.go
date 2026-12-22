@@ -69,6 +69,10 @@ func runAdmin(cfg config, args []string) int {
 			return 1
 		}
 		return adminDelete(ctx, store, args[1])
+	case "delete-request":
+		return adminDeleteRequest(ctx, store, cfg, args[1:], time.Now().UTC())
+	case "delete-due":
+		return adminDeleteDue(ctx, store, time.Now().UTC())
 	case "migrate-bots-to-proxy":
 		return adminMigrateBotsToProxy(ctx, store, cfg)
 	case "invite-graph":
@@ -90,6 +94,10 @@ subcommands:
   reset-claim <subdomain> issue a fresh claim token for an unclaimed account
   revoke <subdomain>      delete an unclaimed account (withdraw an unused invite)
   delete <subdomain>      delete an account and all its data (asks for confirmation)
+  delete-request [--cancel] <subdomain>
+                          record (or cancel) a request to delete an account whose
+                          owner cannot sign in, and warn its linked Telegram chat
+  delete-due              list open delete requests: due date, signed in since?
   migrate-bots-to-proxy   move pre-proxy linked bots to the local Bot API proxy
                           (logOut on cloud + re-setWebhook via proxy; one-time)
   invite-graph            show the invitation forest (who invited whom);
@@ -198,9 +206,19 @@ func adminInspect(ctx context.Context, store *cloudstore.Repo, subdomain string)
 		return 1
 	}
 
+	deleteReq, err := store.DeleteRequestBySubdomain(ctx, subdomain, time.Now().UTC())
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		fmt.Fprintf(os.Stderr, "inspect failed: %v\n", err)
+		return 1
+	}
+
 	fmt.Printf("account: %s\n", acc.Subdomain)
 	fmt.Printf("  created: %s\n", acc.CreatedAt.Format(time.RFC3339))
-	fmt.Printf("  claimed: %v\n\n", acc.ClaimTokenHash == nil)
+	fmt.Printf("  claimed: %v\n", acc.ClaimTokenHash == nil)
+	if deleteReq != nil {
+		fmt.Printf("  %s\n", deleteRequestLine(deleteReq))
+	}
+	fmt.Println()
 
 	fmt.Println("devices:")
 	if len(inspection.Devices) == 0 {

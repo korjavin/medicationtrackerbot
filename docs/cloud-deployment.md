@@ -458,6 +458,11 @@ against a live container:
   invite)
 - `delete <subdomain>` — delete an account and all its data (asks for
   confirmation)
+- `delete-request [--cancel] <subdomain>` / `delete-due` — record, cancel and
+  list requests to delete an account whose owner cannot sign in. Use them only
+  as [cloud-operations-security.md §4](cloud-operations-security.md#deleting-an-account-for-someone-who-cannot-sign-in)
+  says. The warning to a linked Telegram chat needs the server's
+  `SESSION_SECRET`
 - `migrate-bots-to-proxy` — one-time move of pre-proxy linked bots onto the
   local Bot API proxy (`logOut` on cloud → re-`setWebhook` via proxy) so their
   `file_id`s resolve. Idempotent; needs `CLOUD_TG_API_BASE_URL` + `SESSION_SECRET`.

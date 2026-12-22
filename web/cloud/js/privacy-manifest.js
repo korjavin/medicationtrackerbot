@@ -202,10 +202,10 @@ export const PRIVACY_MANIFEST = [
     id: 'account-existence',
     feature: 'Account existence + subdomain',
     boundary: 'carve-out',
-    data: 'That an account exists, its subdomain, and its creation date',
+    data: 'That an account exists, its subdomain, and its creation date; if someone asked the operator to delete the account, the date of that request (only the operator sees it)',
     destination: 'The operator; DNS/SNI observers on the network',
     operatorVisibility: 'metadata',
-    retention: 'For the life of the account',
+    retention: 'For the life of the account; the date of a deletion request until it is cancelled',
     activation: 'always-on',
     activationNote: 'a per-user origin is how the app is served',
     byo: 'n/a',
@@ -215,7 +215,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'That your account exists',
-      detail: 'Your account lives at its own subdomain, so the operator (and, over the network, DNS observers) can tell an account exists. The wildcard certificate keeps the name out of public certificate logs.',
+      detail: 'Your account lives at its own subdomain, so the operator (and, over the network, DNS observers) can tell an account exists. The wildcard certificate keeps the name out of public certificate logs. If someone asks the operator to delete your account, the date of that request is stored with it until the account is deleted or the request is cancelled.',
     },
   },
   {
