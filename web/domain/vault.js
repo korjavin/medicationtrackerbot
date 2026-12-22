@@ -170,9 +170,13 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   // lineage.js reads every tztransition as a change of this vault's zone, so in
   // a vault that keeps its own they plan doses that never were. A receiver's
   // own zone (null, '' and a tombstoned row hold it too) keeps the file's out,
-  // see unionGeneralSettings.
-  const mine = existing.find((r) => r.recordType === 'settings' && r.recordId === 'settings');
-  const takesZone = !holdsMedication && !(mine && (mine.deleted || mine.timezone !== undefined));
+  // see unionGeneralSettings; so does a file that names no zone (an unpinned
+  // phone; its tzfloor is never exported).
+  const settingsRow = (rows) => rows.find((r) => r.recordType === 'settings' && r.recordId === 'settings');
+  const mine = settingsRow(existing);
+  const theirs = settingsRow(rawIncoming);
+  const takesZone = !holdsMedication && !(mine && (mine.deleted || mine.timezone !== undefined))
+    && !!theirs && !theirs.deleted && readableZone(theirs.timezone);
   const incoming = renumberCollisions(existing, rawIncoming)
     .filter((r) => takesZone || !ZONE_RECORD_TYPES.has(r.recordType))
     .map((r) => (r.recordType === 'settings'
@@ -205,48 +209,59 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
 // vault's zone, so such a dose covers no slot and its day would show it as due
 // again; and with no tztransition its `tz` stamp would name the zone of that
 // day for every medicine (lineage.js evidenceTransitions). So:
-//   - the stamp moves to `merged_tz`, which names no zone;
+//   - the stamp moves to `merged_tz`, which names no zone for a day; a later
+//     Merge reads it as the dose's zone;
 //   - each of its medicines gets one medsched row (`merged: true`, schedule
-//     unchanged) whose boundary cancels this vault's slot of each logged dose;
+//     unchanged) whose boundary cancels the slots of this vault those doses
+//     settle (lineage.js mergedBoundary); nothing to cancel → no row;
 //   - a medicine the Merge itself adds regenerates from local midnight of the
 //     merge day only (`regen_floor`): its unlogged days before that are unknown.
+//     The earlier of the two local dates, so tonight's dose stays when only this
+//     vault is past midnight.
+// A `merged` row of the file goes with the medicine it came for: its slots and
+// floor are the file's, so a medicine this vault holds does not take it.
 // No such dose → the rows come back as they are.
-function mergeAcrossZones(existing, added, { now, deviceTimeZone }) {
+function mergeAcrossZones(existing, incoming, { now, deviceTimeZone }) {
+  const medIn = (rows, id) => rows.find((r) => r.recordType === 'medication' && !r.deleted && String(r.recordId) === String(id));
+  const added = incoming.filter((r) => !(r.recordType === 'medsched' && r.merged && medIn(existing, r.medication_id)));
   const only = (recordType, recordId) => existing.find((r) => r.recordType === recordType && r.recordId === recordId && !r.deleted) || null;
   const timeZone = zoneInForce(only('settings', 'settings'), only('tzfloor', 'tzfloor'), deviceTimeZone);
-  const foreign = (r) => r.recordType === 'intake' && !r.deleted && r.tz && r.tz !== timeZone;
-  const doses = new Map(); // medication id -> its logged foreign doses
-  for (const r of added) {
-    if (!foreign(r) || !['TAKEN', 'SKIPPED'].includes(r.status) || String(r.recordId).startsWith('intake-manual-')) continue;
-    const k = String(r.medication_id);
-    if (!doses.has(k)) doses.set(k, []);
-    doses.get(k).push({ ms: Date.parse(r.scheduled_at), tz: r.tz });
-  }
-  if (doses.size === 0) return added;
+  const isDose = (r) => r.recordType === 'intake' && !r.deleted && !String(r.recordId).startsWith('intake-manual-');
+  const zoneOf = (r) => r.tz || r.merged_tz;
+  const foreign = (r) => isDose(r) && !!zoneOf(r) && zoneOf(r) !== timeZone;
+  if (!added.some(foreign)) return added;
   const out = added.map((r) => {
-    if (!foreign(r)) return r;
+    if (!foreign(r) || !r.tz) return r;
     const { tz, ...rest } = r;
     return { ...rest, merged_tz: tz };
   });
   const cut = only('ledgercut', 'ledgercut');
   const cutMs = cut ? Date.parse(cut.at) : NaN;
   const vault = {
+    scheds: [...existing, ...added].filter((r) => r.recordType === 'medsched'),
     transitions: existing.filter((r) => r.recordType === 'tztransition'),
-    intakes: existing.filter((r) => r.recordType === 'intake'),
+    intakes: [...existing, ...out].filter((r) => r.recordType === 'intake'),
+    tzPlan: only('tzplan', 'tzplan-current'),
     timeZone,
     cutMs: Number.isFinite(cutMs) ? cutMs : null,
     nowMs: now,
   };
-  const { year, month, day } = localDateParts(now, timeZone);
-  const midnight = localWallToUtcMs(Date.UTC(year, month - 1, day), timeZone);
-  const isMed = (k) => (r) => r.recordType === 'medication' && !r.deleted && String(r.recordId) === k;
-  for (const [k, logged] of doses) {
-    const mine = existing.find(isMed(k));
-    const med = mine || added.find(isMed(k));
-    // A zone this engine's Intl does not know names no slot.
-    const entry = med && mergedBoundary({ medId: med.recordId, schedule: med.schedule, doses: logged.filter((d) => readableZone(d.tz)), vault });
-    if (!entry) continue;
-    out.push({
+  const today = (tz) => {
+    const { year, month, day } = localDateParts(now, tz);
+    return Date.UTC(year, month - 1, day);
+  };
+  for (const id of new Set(added.filter(foreign).map((r) => String(r.medication_id)))) {
+    const mine = medIn(existing, id);
+    const med = mine || medIn(added, id);
+    // Logged or undone; a stored PENDING row off this vault's slots is hidden
+    // anyway. A zone this engine's Intl does not know names no slot.
+    const doses = added
+      .filter((r) => isDose(r) && String(r.medication_id) === id && ['TAKEN', 'SKIPPED', 'UNTAKEN'].includes(r.status))
+      .map((r) => ({ ms: Date.parse(r.scheduled_at), tz: zoneOf(r), foreign: foreign(r) }))
+      .filter((d) => Number.isFinite(d.ms) && readableZone(d.tz))
+      .sort((a, b) => a.ms - b.ms);
+    if (!med || doses.length === 0) continue;
+    const row = {
       recordType: 'medsched',
       recordId: historyRecordId(`medsched-${med.recordId}`, now, 'merge'),
       clientTs: now,
@@ -256,9 +271,13 @@ function mergeAcrossZones(existing, added, { now, deviceTimeZone }) {
       tz_shift_policy: med.tz_shift_policy || 'flexible',
       from: new Date(now).toISOString(),
       merged: true,
-      ...(mine ? {} : { regen_floor: new Date(midnight).toISOString() }),
-      boundary: [entry],
-    });
+    };
+    if (!mine) {
+      const date = Math.min(today(timeZone), today(doses[doses.length - 1].tz));
+      row.regen_floor = new Date(localWallToUtcMs(date, timeZone)).toISOString();
+    }
+    const entry = mergedBoundary({ med, doses, row, vault });
+    if (entry) out.push({ ...row, boundary: [entry] });
   }
   return out;
 }

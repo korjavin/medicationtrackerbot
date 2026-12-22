@@ -404,6 +404,27 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         cancelReminderRecompute({ accountId: 'local' });
     });
 
+    // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
+    it('merge plans a medicine from another zone from today, in this device\'s zone', async () => {
+        const { window } = env;
+        const today = new Date().toLocaleDateString('en-CA');
+        const file = JSON.stringify({
+            format: 'medtracker-vault', version: 1, data: {
+                medications: {
+                    items: [{ id: 7, name: 'M', dosage: '1', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-01-01T00:00:00Z' }],
+                    intakes: [{
+                        medication_id: 7, scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), taken_at: new Date(`${today}T09:05:00+14:00`).toISOString(),
+                        status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Pacific/Kiritimati',
+                    }],
+                },
+            },
+        });
+        await window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        cancelReminderRecompute({ accountId: 'local' });
+        const [row] = (await readAllLocalRecords()).filter((r) => r.recordType === 'medsched' && !r.deleted);
+        expect(row).toMatchObject({ merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+    });
+
     // bd med-o7zq.38: the merge reads the records inside replaceAllRecords'
     // lock, so a write (a background Health import) issued while it reads
     // queues behind the replace instead of being reverted by it.

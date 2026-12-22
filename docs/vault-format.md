@@ -96,11 +96,19 @@ directions `timezone` and the `dismissed_tz_suggestion*` fields stay out while
 the receiver holds a live medication: a filled zone is a pin, beats `tzfloor`
 and would move dose times with no plan. The file's `tztransition`, `tzplan` and
 `tzhistory` rows come in only together with its zone: when the receiver holds a
-live medication or a `timezone` of its own, they are left out too, because
-`lineage.js` would read them as changes of the receiver's zone. `medsched` and
-dose history always come in; the file's doses with no stored row (missed ones)
-are then recomputed in the receiver's zone. Both unions keep the receiver's
-`clientTs`. Re-minted leaf
+live medication or a `timezone` of its own, or the file names no `timezone`, they
+are left out too, because `lineage.js` would read them as changes of the
+receiver's zone. `medsched` and dose history always come in; the file's doses
+with no stored row (missed ones) are then recomputed in the receiver's zone.
+When the receiver keeps its zone and the merge adds a dose logged in another one
+(bd med-1kro, `mergeAcrossZones`), its `tz` moves to `merged_tz`, and its
+medicine gets one `medsched` row that cancels the receiver-zone slots those
+doses settle (same local time and date, else the nearest free slot of that
+date), so a logged day never shows its dose as due. A medicine the merge itself
+adds is planned from the merge day only: its earlier unlogged days show nothing,
+not "missed", so its adherence for that time can read higher. A dose with no
+zone (a very old client's) cancels nothing and can keep a false due on past
+days. Both unions keep the receiver's `clientTs`. Re-minted leaf
 ids never collide, so a leaf row on both sides lands twice; merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
 import numbers 1..n per file — `foodproduct-<n>` (a native product exports as a
@@ -169,8 +177,9 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   `source` is `tz_step` — such a dose that loses its plan link is permanently invisible
   to every medication read. Cloud merge fields (bd med-wi09.11, all optional — a row
   without `rev` is legacy): `rev` (number), `acted_at` (RFC3339), `via`
-  (`app`|`mcp`|`telegram`|`native`), `tz` (IANA zone of the action), `snoozed_at`
-  (RFC3339), and on occasion `note` (str) and `conflict` (object); `status` may also be
+  (`app`|`mcp`|`telegram`|`native`), `tz` (IANA zone of the action), `merged_tz`
+  (the same, on a dose a merge brought in from another zone; `tz` is then absent and
+  names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str) and `conflict` (object); `status` may also be
   `UNTAKEN` (an explicit undo, read as pending). See
   [cloud-mode.md → Sync protocol](cloud-mode.md#sync-protocol). No stored `id`: scheduled intakes
   re-mint deterministically as `intake-<medId>-<slotUnixSeconds>` on cloud import
@@ -199,7 +208,11 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   rows written before it). An archive/unarchive writes a row too (bd
   med-wi09.12) carrying `archived` (boolean, the state from `from` on);
   doses are derived, so these rows are what keep an archived med's days
-  empty. Absent on every other row. Exported in effective
+  empty. Absent on every other row. A merge across time zones writes a row (bd
+  med-1kro, id suffix `merge`) with `merged: true`, the schedule unchanged and its
+  own `boundary`; when the merge also added the medicine, `regen_floor` (RFC3339):
+  no dose before it is recomputed, and from it on this row's schedule holds. A later
+  merge leaves a `merged` row out for a medicine the receiver holds. Exported in effective
   order (`from`, then `id`). Import keeps the id; an id without the
   `medsched-` prefix fails the import before the wipe.
 

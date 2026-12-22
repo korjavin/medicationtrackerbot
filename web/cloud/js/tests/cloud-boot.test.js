@@ -1807,6 +1807,35 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot', 'evict']);
   });
 
+  // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
+  it('merge plans a medicine from another zone from today, in this device\'s zone', async () => {
+    const today = new Date().toLocaleDateString('en-CA');
+    const theirs = [
+      {
+        recordType: 'medication', recordId: 7, clientTs: 9, deleted: false, name: 'M', created_at: '2026-01-01T00:00:00Z',
+        schedule: '{"type":"daily","times":["09:00"]}',
+      },
+      {
+        recordType: 'intake', recordId: 'intake-7-1', clientTs: 9, deleted: false, medication_id: 7, status: 'TAKEN',
+        scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), tz: 'Pacific/Kiritimati',
+      },
+    ];
+    const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => [] });
+    const { window } = await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+        'sync.js': sync.mod,
+        '/domain/vault.js': { ...VAULT_MOD, vaultToRecords: () => theirs },
+        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
+    const [row] = sync.calls.replaced.filter((r) => r.recordType === 'medsched');
+    expect(row).toMatchObject({ merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+  });
+
   it('merge also refuses to touch anything before the account cursor exists', async () => {
     const sync = syncModule({ isBootstrapped: async () => false, readAllRawRecords: async () => MINE });
     const window = await bootWithSync(sync);

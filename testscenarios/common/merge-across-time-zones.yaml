@@ -1,0 +1,23 @@
+id: merge-across-time-zones
+title: A Merge across time zones shows no dose that was never planned
+platforms: [web, android, ios]
+preconditions:
+  - A phone app in local mode, used in one time zone, with a daily medicine logged every day, today included
+  - An account used in another time zone, with its own daily medicine logged every day
+steps:
+  - Turn on sync on the phone and pick Merge, or open the account's data on the phone and pick Merge
+  - Look at Today, at the Meds timeline of the last days and at tomorrow
+invariants:
+  - A dose logged today, minutes before the Merge included, is not due or upcoming again, on either side of midnight
+  - Every past day with a logged dose shows that dose only, for the phone's medicine and for the account's
+  - Tonight's dose that nobody took is still due or upcoming
+  - Every logged dose is there once, at the instant it was logged
+  - From tomorrow each medicine has one dose per planned time, at the account's local time
+  - A medicine that came in shows nothing on its unlogged days before the Merge; a medicine both sides had keeps its missed doses
+  - A second Merge of the same data changes nothing
+  - A Merge in one time zone shows missed doses as before
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # data/logic: "Merge across time zones shows no dose that was never planned"
+  android: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
+  ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
+source: [med-1kro, med-w6gx.37]

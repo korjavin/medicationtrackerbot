@@ -754,7 +754,7 @@ export const LOCAL_VAULT = {
       // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
       await withMaterializationStopped(() => replaceAllRecords((here) => ({
         records: mode === 'merge'
-          ? mergeRecords(here, records)
+          ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
       })));
     } catch (e) {

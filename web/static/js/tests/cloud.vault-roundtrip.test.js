@@ -13,6 +13,7 @@ import {
   recordsToVault, vaultToRecords, VAULT_MANAGED_TYPES, managedTypesForImport, hasUserContent,
   mergeRecords,
 } from '../../../../web/domain/vault.js';
+import { createIntakeDomain } from '../../../../web/domain/medintake.js';
 import { createVitalsDomain } from '../../../../web/domain/vitals.js';
 import { createRemindersDomain } from '../../../../web/domain/reminders.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
@@ -1003,8 +1004,11 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
 
   it('renumbered tz history from another history appends under fresh indices', () => {
     const mine = [row('tzhistory', 'tzhistory-1', { tz: 'Europe/Berlin' })];
-    const out = mergeRecords(mine, [row('tzhistory', 'tzhistory-1', { tz: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-2', { tz: 'UTC' })]);
-    expect(out.map((r) => [r.recordId, r.tz])).toEqual([
+    // The file's zone history comes in with its zone.
+    const out = mergeRecords(mine, [
+      row('settings', 'settings', { timezone: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-1', { tz: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-2', { tz: 'UTC' }),
+    ]);
+    expect(out.filter((r) => r.recordType === 'tzhistory').map((r) => [r.recordId, r.tz])).toEqual([
       ['tzhistory-1', 'Europe/Berlin'], ['tzhistory-3', 'Asia/Tokyo'], ['tzhistory-2', 'UTC'],
     ]);
   });
@@ -1037,6 +1041,45 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     // An aggregate stays receiver-wins.
     const stats = row('daystats', 'daystats-2026-07-01', { steps: 100 });
     expect(mergeRecords([stats], [row('daystats', 'daystats-2026-07-01', { steps: 900 })])).toEqual([stats]);
+  });
+
+  // bd med-1kro: a dose logged in another zone. merged_tz sits on the dose row,
+  // merged / regen_floor / boundary on the medsched row the merge adds.
+  it('a merge across zones adds fields that survive an export and import', () => {
+    const med = row('medication', 7, { name: 'M', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-06-01T00:00:00Z' });
+    const slot = Date.parse('2026-07-08T00:00:00Z') / 1000; // 09:00 Tokyo; 07:00Z is 09:00 Berlin
+    const dose = row('intake', `intake-7-${slot}`, {
+      medication_id: 7, scheduled_at: '2026-07-08T00:00:00Z', taken_at: '2026-07-08T00:05:00Z', status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Asia/Tokyo',
+    });
+    const mine = [row('settings', 'settings', { timezone: 'Europe/Berlin' }), row('ledgercut', 'ledgercut', { at: '2026-07-01T00:00:00Z' })];
+    const pick = (rows) => rows.filter((r) => ['intake', 'medsched'].includes(r.recordType)).map(({ clientTs, ...r }) => r);
+    const merged = pick(mergeRecords(mine, [med, dose], { now: NOW, deviceTimeZone: 'UTC' }));
+    const { tz, clientTs, ...moved } = dose;
+    expect(merged).toEqual([{ ...moved, merged_tz: 'Asia/Tokyo' }, {
+      recordType: 'medsched', recordId: `medsched-7-${NOW / 1000}-merge`, deleted: false, medication_id: 7,
+      schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-07-08T12:00:00.000Z', merged: true, regen_floor: '2026-07-07T22:00:00.000Z',
+      boundary: [{ medId: 7, kept: [], cancelled: [`intake-7-${slot + 7 * 3600}`], replacement: { [`intake-7-${slot + 7 * 3600}`]: `intake-7-${slot}` } }],
+    }]);
+    const file = JSON.parse(JSON.stringify(recordsToVault(merged.map((r) => ({ ...r, clientTs: 1 })), { now: NOW })));
+    const back = pick(vaultToRecords(file, { now: NOW }));
+    for (const r of merged) expect(back).toContainEqual(expect.objectContaining(r));
+  });
+
+  it('a vault that never merged across zones: the fixture\'s doses and reminders are what they were (bd med-1kro)', async () => {
+    const all = [...vaultToRecords(fixture, { now: NOW }), row('ledgercut', 'ledgercut', { at: '2026-07-01T00:00:00Z' })];
+    const records = createInMemoryRecordsPort(Object.fromEntries([...new Set(all.map((r) => r.recordType))]
+      .map((type) => [type, all.filter((r) => r.recordType === type)])));
+    const timeZone = 'Europe/Berlin';
+    const doses = await createIntakeDomain({ records, now: () => NOW, timeZone }).occurrences({ fromMs: NOW - 10 * 86400_000, toMs: NOW + 2 * 86400_000 });
+    expect(doses.map((d) => `${d.plannedAt.slice(5, 16)} ${d.state}`)).toEqual([
+      ...['01', '02', '03', '04', '05', '06'].map((d) => `07-${d}T07:00 due`), '07-06T19:00 due', '07-07T07:00 taken',
+      '07-08T07:00 due', '07-08T15:32 taken', '07-10T07:00 upcoming',
+    ]);
+    const entries = await createRemindersDomain({ records, now: () => NOW }).buildHorizon({
+      medications: await records.list('medication'), intakes: await records.listRaw('intake'), bps: [], weights: [], timeZone, tzPlan: null,
+    });
+    expect(entries.filter((e) => e.kind === 'medication').map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16)))
+      .toEqual(['10', '11', '12', '13', '14', '15'].map((d) => `07-${d}T07:00`));
   });
 
   it('into an empty vault, merge lands exactly what a replace would', () => {

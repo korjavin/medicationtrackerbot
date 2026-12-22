@@ -602,7 +602,9 @@ window.MedTrackerCloudReady = (async function boot() {
                 // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
                 await replaceAllRecords((here) => {
                     const mine = new Set(here);
-                    const merged = mergeRecords(here, records, { keepRegister: true });
+                    const merged = mergeRecords(here, records, {
+                        keepRegister: true, now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+                    });
                     const rewritten = new Set(here.map((r) => r.recordId));
                     for (const r of merged) if (mine.has(r)) rewritten.delete(r.recordId);
                     return { records: merged, dropPendingIds: rewritten };

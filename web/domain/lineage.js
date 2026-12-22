@@ -349,7 +349,10 @@ export function regenerate({
   const end = Math.min(toMs, nowMs + LINEAGE_WINDOW_MS);
   if (!(Number.isFinite(fromMs) && end >= fromMs)) return [];
   const tr = sortByEffective(transitions, 'switch_at');
-  const sc = sortByEffective(scheds, 'from');
+  // A medicine a Merge across zones added (vault.js mergeAcrossZones, bd
+  // med-1kro) has no slots before its newest regen_floor, and from there on that
+  // row's schedule: the row counts from its floor, in its place by `from`.
+  const sc = sortByEffective(scheds, 'from').map((h) => (h.regen_floor ? { ...h, from: h.regen_floor } : h));
   // `kept`: old instants a boundary kept past its switch; `targets`: new
   // instants a boundary named as a replacement — on the edit day one can lie
   // before the switch (an untaken 08:00 replaced by 09:00 at 10:00), where the
@@ -376,12 +379,10 @@ export function regenerate({
     .filter((t) => t > start && t <= reach);
   const bounds = [start, ...[...new Set(changes)].sort((a, b) => a - b), reach + 1];
   const lastAt = (rows, key, at) => rows.filter((r) => Date.parse(r[key]) <= at).pop();
-  // A med a Merge across zones brought in regenerates nothing before the newest
-  // regen_floor of its rows either (vault.js mergeAcrossZones, bd med-1kro).
   const floorMs = new Map(medications.map((m) => {
     const id = m.recordId ?? m.id;
-    const merged = sc.filter((h) => h.regen_floor && sameMed(h.medication_id, id)).pop();
-    return [String(id), Math.max(m.created_at ? Date.parse(m.created_at) : -Infinity, merged ? Date.parse(merged.regen_floor) : -Infinity)];
+    const floors = sc.filter((h) => h.regen_floor && sameMed(h.medication_id, id)).map((h) => Date.parse(h.regen_floor));
+    return [String(id), Math.max(m.created_at ? Date.parse(m.created_at) : -Infinity, ...floors)];
   }));
   // Archiving (medications.js writes a medsched row with `archived` at each
   // flip) cancels every open dose of the med, as the old archive path
@@ -508,35 +509,63 @@ export function regenerationStartMs({ transitions = [], intakes = [], timeZone, 
 }
 
 // The boundary entry of one medicine whose doses a Merge brings in from another
-// zone (bd med-1kro): per logged dose {ms, tz}, this vault's slot at the same
-// local time on the same local date is cancelled into it. Not boundary(): its
-// rules 2 and 4 keep old instants that no segment of this vault lists. `vault`
-// is this vault's regenerateWindow inputs {transitions, intakes, timeZone,
-// cutMs, nowMs}; a slot before its regeneration start needs no entry. Null when
-// nothing is cancelled.
-export function mergedBoundary({ medId, schedule, doses, vault }) {
+// zone (bd med-1kro, Archie 86391): the slots this vault lists for `med` that
+// those doses settle, each cancelled into its dose. Not boundary(): its rules 2
+// and 4 keep old instants that no segment of this vault lists.
+// `doses` {ms, tz, foreign} are the medicine's doses the Merge adds, by time.
+// Per foreign one, on its local date in its own zone: the slot at the same
+// HH:MM; else, once all of those are taken, the free slot nearest by wall clock
+// (tie: the earlier). Nearness decides here only, once, and is stored; the
+// projection still never does. A slot is used once; one that is itself an
+// added dose, or already cancelled by a stored row, gets no entry. `row` is the
+// medsched row that will carry the entry; `vault` this vault's regenerateWindow
+// inputs, `scheds` including the ones the Merge adds. Null: nothing to cancel.
+export function mergedBoundary({ med, doses, row, vault }) {
+  const { scheds, transitions, tzPlan, cutMs, nowMs } = vault;
   let { timeZone } = vault;
-  let tr = vault.transitions.filter((t) => t && !t.deleted);
-  const cut = vault.cutMs ?? vault.nowMs;
+  let tr = transitions.filter((t) => t && !t.deleted);
+  const cut = cutMs ?? nowMs;
   if (tr.length === 0) {
-    const ev = evidenceTransitions(vault.intakes, timeZone, cut, vault.nowMs);
+    const ev = evidenceTransitions(vault.intakes, timeZone, cut, nowMs);
     tr = ev.transitions;
     timeZone = ev.initialZone;
   }
-  tr = sortByEffective(tr, 'switch_at');
+  const medId = med.recordId;
   const startMs = cutDayStartMs(tr, timeZone, cut);
-  const cfg = parseSchedule(schedule);
-  const times = (cfg ? cfg.times : []).map(parseTimeOfDay).filter(Boolean);
+  // regenerate() with its clock at the range's end: today's later slots too.
+  const plan = (rows, fromMs, toMs) => regenerate({
+    medications: [med], scheds: rows, transitions: tr, tzPlan, timeZone, fromMs, toMs, nowMs: toMs,
+  });
+  // The slots before row.regen_floor as well: an old tab does not know the floor.
+  const floor = Math.max(startMs, row.regen_floor ? Date.parse(row.regen_floor) : startMs);
+  const slots = [
+    ...plan(scheds, startMs, floor - 1),
+    ...plan([...scheds, row], floor, doses[doses.length - 1].ms + 2 * DAY_MS),
+  ];
+  const table = lineageTable([...transitions, ...scheds]);
+  const settled = new Set(slots.filter((s) => table.has(s.occId)).map((s) => canonical(table, s.occId)));
   const logged = new Set(doses.map((d) => slotId(medId, d.ms)));
+  const free = new Set(slots.filter((s) => !table.has(s.occId)));
   const replacement = {};
-  for (const { ms, tz } of doses) {
-    const p = localDateTimeParts(ms, tz);
-    const wall = (hm) => Date.UTC(p.year, p.month - 1, p.day, hm.hour, hm.minute);
-    // The schedule's own time first: in a DST gap the instant reads an hour off.
-    const hm = times.find((x) => localWallToUtcMs(wall(x), tz) === ms) || p;
-    const at = localWallToUtcMs(wall(hm), zoneAt(tr, timeZone, ms));
-    const id = slotId(medId, at);
-    if (at >= startMs && !logged.has(id)) replacement[id] = slotId(medId, ms);
+  const take = (s, d) => {
+    free.delete(s);
+    if (!logged.has(s.occId)) replacement[s.occId] = slotId(medId, d.ms);
+  };
+  const minutes = (hm) => hm.hour * 60 + hm.minute;
+  const slotMinutes = (s) => minutes(parseTimeOfDay(s.localTime));
+  const rest = [];
+  for (const d of doses.filter((x) => x.foreign && !settled.has(slotId(medId, x.ms)))) {
+    const date = localDateIn(d.ms, d.tz);
+    // The slot's wall time read in the dose's zone, so a DST gap still matches.
+    const same = [...free].find((s) => s.localDate === date && localWallToUtcMs(Date.parse(s.localDate) + slotMinutes(s) * 60_000, d.tz) === d.ms);
+    if (same) take(same, d);
+    else if (!slots.some((s) => s.occId === slotId(medId, d.ms))) rest.push(d);
+  }
+  for (const d of rest) {
+    const date = localDateIn(d.ms, d.tz);
+    const off = (s) => Math.abs(slotMinutes(s) - minutes(localDateTimeParts(d.ms, d.tz)));
+    const [near] = [...free].filter((s) => s.localDate === date && !logged.has(s.occId)).sort((a, b) => off(a) - off(b) || a.at - b.at);
+    if (near) take(near, d);
   }
   const cancelled = Object.keys(replacement);
   return cancelled.length ? { medId, kept: [], cancelled, replacement } : null;
