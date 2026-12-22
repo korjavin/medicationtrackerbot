@@ -23,7 +23,7 @@ final class FlowQAHeldRefreshTests: XCTestCase {
         XCTAssertTrue(app.webViews.buttons.firstMatch.waitForExistence(timeout: 60))
         let opened = Date(); app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, opened: opened)
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app, timeout: 120), "account did not open")
         // Claim can navigate again after the tab bar first appears. Begin in
@@ -96,7 +96,7 @@ final class FlowQAHeldRefreshTests: XCTestCase {
     /// The click handler's first statement sets "<name>-running"; the probe
     /// ignores a tap once its phase is <name>-*.
     private func tapProbe(_ app: XCUIApplication, _ name: String, timeout: TimeInterval) {
-        QA.tapRecorded(app, "QA held " + name, timeout: timeout) { (state(app)?["phase"] as? String)?.hasPrefix(name + "-") }
+        QA.tapRecorded(app, "QA held " + name, timeout: timeout, ready: Date()) { (state(app)?["phase"] as? String)?.hasPrefix(name + "-") }
     }
     private func action(_ app: XCUIApplication, _ name: String) throws {
         let button = app.webViews.buttons["QA held " + name]

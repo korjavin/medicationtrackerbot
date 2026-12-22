@@ -21,7 +21,7 @@ final class FlowQARemindersDeniedTests: XCTestCase {
         XCTAssertTrue(app.webViews.buttons.firstMatch.waitForExistence(timeout: 60))
         let opened = Date(); app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, opened: opened)
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         QA.claimContinue(app).tap()
         let end = Date().addingTimeInterval(120)
         while Date() < end && !QA.tabBarShows(app, timeout: 2) {
@@ -34,7 +34,7 @@ final class FlowQARemindersDeniedTests: XCTestCase {
         let settings = app.webViews.buttons["Settings"]
         XCTAssertTrue(settings.waitForExistence(timeout: 30))
         let notifications = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Reminders & notifications'")).firstMatch
-        QA.tapSettings(app, shows: notifications)
+        QA.tapSettings(app, shows: notifications, ready: Date())
         XCTAssertTrue(notifications.waitForExistence(timeout: 30)); notifications.tap()
         let enable = app.webViews.buttons["Enable"]
         XCTAssertTrue(enable.waitForExistence(timeout: 30)); enable.tap()

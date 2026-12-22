@@ -38,8 +38,9 @@ final class FlowQACeremonyExitTests: XCTestCase {
         let opened = Date(); app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
         XCTAssertTrue(offer.waitForExistence(timeout: 60), "the captured invite was not offered (no \"Turn on sync\" / \"Sign in with\")")
+        let ready = Date()
         shot("ceremony-exit", "offer")
-        QA.tapOffer(app, offer, opened: opened)
+        QA.tapOffer(app, offer, ready: ready, opened: opened)
 
         let leave = app.webViews.buttons["Not your account?"]
         XCTAssertTrue(leave.waitForExistence(timeout: 60), "local.leave {url} did not open the claim page (no web exit bar)")

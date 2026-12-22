@@ -34,7 +34,7 @@ final class FlowQAMoveAccountTests: XCTestCase {
         XCTAssertTrue(QA.tabBarShows(app, timeout: 60))
         let opened = Date(); app.open(link)
         let offer = button(app, "Turn on sync")
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, opened: opened)
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         let create = QA.claimContinue(app)
         let stashURL = try XCTUnwrap(QA.appContainer()?.appendingPathComponent("Library/Application Support/move/vault.json"))
         let stash = try Data(contentsOf: stashURL)
@@ -128,7 +128,7 @@ final class FlowQAMoveAccountTests: XCTestCase {
         XCTAssertTrue(QA.readyNode(app).waitForExistence(timeout: 120))
         let opened = Date(); app.open(link)
         let offer = button(app, "Turn on sync")
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, opened: opened)
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         let create = QA.claimContinue(app)
         let stashURL = try XCTUnwrap(QA.appContainer()?.appendingPathComponent("Library/Application Support/move/vault.json"))
         let stash = try Data(contentsOf: stashURL)
@@ -226,7 +226,7 @@ final class FlowQAMoveAccountTests: XCTestCase {
         XCTAssertTrue(b.waitForExistence(timeout: 30))
         // The click handler's first statement sets "<name>-running"; the probe
         // ignores a tap once its phase is <name>-*.
-        QA.tapRecorded(app, "QA Move " + name, timeout: 120) { (probe(app)?["phase"] as? String)?.hasPrefix(name + "-") }
+        QA.tapRecorded(app, "QA Move " + name, timeout: 120, ready: Date()) { (probe(app)?["phase"] as? String)?.hasPrefix(name + "-") }
         let end = Date().addingTimeInterval(120)
         repeat {
             if let state = probe(app), let phase = state["phase"] as? String, phase == name + "-done" || phase == name + "-error" {
