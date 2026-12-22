@@ -38,8 +38,9 @@
 // HONESTY CONSTRAINTS (inherited from med-yor.1 — do not "simplify" these away):
 //   * The vault claim is TRUE and stays stated unconditionally.
 //   * The carve-outs do NOT share one activation story. The operator-default
-//     food DB has no toggle; RxNav is on by default (off only by picking the
-//     EU register, bd med-3u28.2) and has no BYO alternative at all.
+//     food DB has no toggle; RxNav is on for an account that stored no register
+//     and off on the EU register, which some new accounts start on (bd
+//     med-3u28.2, med-w6gx.37); it has no BYO alternative at all.
 //     Flattening them into "all opt-in" is a banned pattern in the guard.
 
 // How much the OPERATOR (whoever runs this service) can see of an entry's data.
@@ -702,9 +703,11 @@ export const PRIVACY_MANIFEST = [
     data: 'Drug-name queries, through a blind same-origin proxy',
     destination: 'The operator in transit, then RxNav (NIH)',
     operatorVisibility: 'plaintext',
-    retention: 'Never logged or stored by the application; only the resolved rxcui lands on the medication record. Mind the reverse proxy\'s access logs — the name travels in the query string',
+    retention: 'Never logged or stored by the application; only the resolved id (rxcui) and standard name land on the medication record, in the vault. Mind the reverse proxy\'s access logs — the name travels in the query string',
     activation: 'opt-out',
-    activationNote: 'when "Check names in" is US register (the default); with EU register picked, names are checked on this phone against the EMA register and nothing is sent',
+    // Two activations in one row (bd med-w6gx.37): opt-out where nothing was
+    // ever stored (= US), opt-in where first run or the move stored EU.
+    activationNote: 'on while "Check names in" is US register, which is what an account has until something else is stored. **Opt-in** for an account that finished first run having never held a medication, with no register stored yet, or that took its records from the app used without an account (a move into an empty account, or one that replaced its records): it starts on EU register, unless US register was already picked on the phone. Restoring a backup over the records takes the register stored in that backup; a backup with none means US register. With EU register, names are checked on this phone against the EMA register and nothing is sent',
     byo: 'None — there is no BYO alternative for drug lookups',
     evidence: ['internal/cloudserver/rxnav_proxy.go:48'],
     code: {
@@ -717,7 +720,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'Drug-name lookups',
-      detail: 'Drug-name searches are relayed through the operator\'s server to RxNav (NIH) — the server can see the drug name in transit but is blind by design: the application never logs or stores the query. Only the resolved drug id is kept on the medication record. This runs while Settings → Features → "Check names in" is US register, the default; pick EU register and names are checked on this phone instead, with nothing sent. EU register data — Source: European Medicines Agency (EMA), Article 57 product data, EMA/518502/2018 Rev.90, accessed October 2026. Contact-free A-D projection; original substance/product grouping retained. EMA source acknowledgement and legal notice apply; third-party material exceptions remain. There is no way to point it at a service of your own.',
+      detail: 'Drug-name searches are relayed through the operator\'s server to RxNav (NIH) — the server can see the drug name in transit but is blind by design: the application never logs or stores the query. Only the resolved drug id and its standard name are kept, on the medication record in your vault. This runs while Settings → Features → "Check names in" is US register: when you open a medication, enter its name or save it. With EU register, names are checked on this phone instead, when you press "Check name", and the name is not sent; downloading the EU list shows the server that you use it, not which medicine you checked. Your account is on US register unless EU register was picked, you finished first run having never held a medication and with no register stored yet, or your records came from the app used without an account, into an empty account or replacing its records (a register picked on the phone comes along). Restoring a backup over your records takes the register stored in that backup; a backup with none means US register. EU register data — Source: European Medicines Agency (EMA), Article 57 product data, EMA/518502/2018 Rev.90, accessed October 2026. Contact-free A-D projection; original substance/product grouping retained. EMA source acknowledgement and legal notice apply; third-party material exceptions remain. There is no way to point it at a service of your own.',
     },
   },
 
@@ -762,7 +765,7 @@ export const PRIVACY_MANIFEST = [
     id: 'feedback',
     feature: 'In-app feedback',
     boundary: 'not-a-carve-out',
-    data: 'What you type, plus any screenshot or voice note you attach and, only if you turn it on, the app\'s diagnostic log (app events, timings, error codes, Health import record counts, device header: app version and build, maker and model, OS and WebView version, autofill/credential provider package names; no health values, no account name) — age-encrypted in your browser to the developer\'s public key',
+    data: 'The text in the message box as you see it when you tap Send (what you type and, from "Report this answer" on an AI meal review or workout sheet scan, a first line saying what it is about and, only if you tap "Add the answer", the AI\'s answer: food names, grams and kcal, or exercise names, sets, reps and weights), plus any screenshot or voice note you attach and, only if you turn it on, the app\'s diagnostic log (app events, timings, error codes, Health import record counts, device header: app version and build, maker and model, OS and WebView version, autofill/credential provider package names; no health values, no account name) — age-encrypted in your browser to the developer\'s public key',
     destination: 'The operator stores the ciphertext blindly; the developer decrypts it offline',
     operatorVisibility: 'ciphertext',
     retention: 'Queued until the developer drains it; the app version and feedback kind travel as plaintext metadata',
@@ -778,7 +781,7 @@ export const PRIVACY_MANIFEST = [
       // third-party calls that section promises. Caught by codex review.
       category: 'visible',
       title: 'Feedback you send from inside the app',
-      detail: 'Feedback sent from the app is encrypted in your browser to the developer\'s key before it is uploaded, so the operator stores it without being able to read it — but the developer can, including any screenshot or voice note you attach. It carries no account id. Only what you type and attach is sent; the app version and the kind of feedback travel unencrypted so the operator knows something arrived. If you turn on \'Attach the app log\', the last 200 lines of the app\'s diagnostic log go with it, encrypted to the developer like the rest of your feedback. Feedback sent to the Telegram bot instead is a different path — see below.',
+      detail: 'Feedback sent from the app is encrypted in your browser to the developer\'s key before it is uploaded, so the operator stores it without being able to read it — but the developer can, including any screenshot or voice note you attach. It carries no account id. Only the text in the message box and what you attach is sent; the app version and the kind of feedback travel unencrypted so the operator knows something arrived. \'Report this answer\' on an AI meal review or workout sheet scan opens the same sheet with one line already in the box; the AI\'s answer (the foods with grams and kcal, or the exercises with sets, reps and weights) goes in only if you tap \'Add the answer\', and you can edit or delete it before you send. If you turn on \'Attach the app log\', the last 200 lines of the app\'s diagnostic log go with it, encrypted to the developer like the rest of your feedback. Feedback sent to the Telegram bot instead is a different path — see below.',
     },
   },
   {
@@ -1038,12 +1041,12 @@ export const PRIVACY_MANIFEST = [
     mode: 'local',
     feature: 'On-device mode (iPhone and Android apps) — feedback you send',
     boundary: 'carve-out',
-    data: 'What you type plus any screenshot or voice note, age-encrypted on the phone to the developer\'s key; the app version; your install\'s attestation key id',
+    data: 'The text in the message box as you see it when you tap Send (what you type and, from "Report this answer" on an AI meal review or workout sheet scan, a first line saying what it is about and, only if you tap "Add the answer", the AI\'s answer: food names, grams and kcal, or exercise names, sets, reps and weights) plus any screenshot or voice note, age-encrypted on the phone to the developer\'s key; the app version; your install\'s attestation key id',
     destination: 'The operator\'s server (stores the ciphertext blindly), then the developer offline',
     operatorVisibility: 'ciphertext',
     retention: 'Until the developer drains the queue',
     activation: 'user-initiated',
-    activationNote: 'when you tap Send in Settings → Send feedback; the first send on an install without a key enrolls one — the app check only; it does not use or spend the free trial',
+    activationNote: 'when you tap Send in the feedback sheet (Settings → Send feedback, or "Report this answer" on an AI meal review or workout sheet scan); the first send on an install without a key enrolls one — the app check only; it does not use or spend the free trial',
     byo: 'n/a',
     evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:486', 'web/cloud/js/local-policy.js:516', 'web/cloud/js/local-boot.js:85', 'internal/cloudserver/attest.go:331'],
     code: { go: ['internal/cloudserver/attest.go'], hosts: [] },
@@ -1051,7 +1054,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'On-device mode: feedback you send',
-      detail: 'Feedback you send from the on-device app is encrypted on this phone to the developer\'s key and goes through our server, which stores it without being able to read it; the developer can, including any screenshot or voice note you attach. It carries no account, but it is signed with this app install\'s anonymous key (the same app check as the free trial), so the operator can tell two messages came from the same install. The app version travels unencrypted. Nothing else from your log leaves the phone.',
+      detail: 'Feedback you send from the on-device app is encrypted on this phone to the developer\'s key and goes through our server, which stores it without being able to read it; the developer can, including any screenshot or voice note you attach. It carries no account, but it is signed with this app install\'s anonymous key (the same app check as the free trial), so the operator can tell two messages came from the same install. The app version travels unencrypted. \'Report this answer\' on an AI meal review or workout sheet scan opens the same sheet with one line already in the box; the AI\'s answer (the foods with grams and kcal, or the exercises with sets, reps and weights) goes in only if you tap \'Add the answer\', and you can edit or delete it before you send. Nothing else from your log leaves the phone.',
     },
   },
   {

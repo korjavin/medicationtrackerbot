@@ -3,11 +3,13 @@ package cloudserver
 import (
 	"bytes"
 	"html"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
 
+	"github.com/korjavin/medicationtrackerbot/docs"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -31,6 +33,46 @@ func privacyContact() string {
 	return os.Getenv("SMTP_FROM")
 }
 
+// The public support and account-deletion pages (bd med-w6gx.38), served like
+// the policy: base host only, strict default CSP, no script. Play links
+// /delete-account, the App Store listing links /support.
+const (
+	supportPath       = "/support"
+	deleteAccountPath = "/delete-account"
+)
+
+// plainEmail has no character that HTML, markdown or a mailto: URL treats
+// specially, so such an address needs no escaping in any of them.
+// The part before the @ is dot-separated atoms (RFC 5322). The domain labels are
+// goldmark's emailDomainRegexp (util/util.go): an address it would not autolink
+// must not pass.
+var plainEmail = regexp.MustCompile(`^[A-Za-z0-9_+-]+(\.[A-Za-z0-9_+-]+)*@[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$`)
+
+// renderSupportPages renders both pages by path, or none without a contact:
+// they must not go public with no way to reach us.
+func renderSupportPages(host, contact, name, operator string) map[string][]byte {
+	if contact == "" {
+		return nil
+	}
+	return map[string][]byte{
+		supportPath:       renderPublicPage(docs.Support, host, contact, name, operator),
+		deleteAccountPath: renderPublicPage(docs.DeleteAccount, host, contact, name, operator),
+	}
+}
+
+// supportContact is SUPPORT_CONTACT, the address both pages show; empty = the
+// pages are off. Anything but a plain address counts as empty; the warning
+// never carries the value.
+func supportContact() string {
+	c := os.Getenv("SUPPORT_CONTACT")
+	// 64 before the @ and 254 in all are the SMTP limits (RFC 5321).
+	if c != "" && (!plainEmail.MatchString(c) || strings.Index(c, "@") > 64 || len(c) > 254) {
+		slog.Warn("cloudserver: SUPPORT_CONTACT is not a plain email address, /support and /delete-account stay off")
+		return ""
+	}
+	return c
+}
+
 // privacyEnv returns env var k, or def when unset/empty.
 func privacyEnv(k, def string) string {
 	if v := os.Getenv(k); v != "" {
@@ -39,11 +81,13 @@ func privacyEnv(k, def string) string {
 	return def
 }
 
-// renderPrivacyPage renders docs/privacy-policy.md (once, in New) with the
+// renderPublicPage renders one of docs/privacy-policy.md, support.md and
+// delete-account.md (once, in New) with the
 // {{HOST}}, {{CONTACT}}, {{NAME}} and {{OPERATOR}} placeholders filled in before parsing, so the repo
 // text carries no domain or address. goldmark escapes raw HTML by default (no
 // WithUnsafe), so neither the markdown nor the env values can inject markup.
-func renderPrivacyPage(md []byte, host, contact, name, operator string) []byte {
+// The first line, "# <title>", is also the HTML title.
+func renderPublicPage(md []byte, host, contact, name, operator string) []byte {
 	// One pass, so no value is re-expanded. A contact without "@" is not an
 	// autolink (goldmark would drop <...> as raw HTML): use the feedback-form text.
 	pairs := []string{"{{CONTACT}}", contact}
@@ -52,6 +96,7 @@ func renderPrivacyPage(md []byte, host, contact, name, operator string) []byte {
 	}
 	pairs = append(pairs, "{{NAME}}", name, "{{OPERATOR}}", operator, "{{HOST}}", host)
 	src := []byte(strings.NewReplacer(pairs...).Replace(string(md)))
+	title, _, _ := strings.Cut(strings.TrimPrefix(string(src), "# "), "\n")
 	gm := goldmark.New(goldmark.WithExtensions(extension.Table))
 	doc := gm.Parser().Parse(text.NewReader(src))
 	// Repo-relative links (cloud-mode.md#…) resolve to nothing on this host;
@@ -71,7 +116,7 @@ func renderPrivacyPage(md []byte, host, contact, name, operator string) []byte {
 	})
 	var body bytes.Buffer
 	if err := gm.Renderer().Render(&body, src, doc); err != nil {
-		panic("cloudserver: render privacy policy: " + err.Error())
+		panic("cloudserver: render public page: " + err.Error())
 	}
 	var b bytes.Buffer
 	b.WriteString(`<!DOCTYPE html>
@@ -79,7 +124,7 @@ func renderPrivacyPage(md []byte, host, contact, name, operator string) []byte {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>` + html.EscapeString(name) + ` — Privacy Policy</title>
+<title>` + html.EscapeString(title) + `</title>
 <link rel="stylesheet" href="/css/cloud.css">
 <link rel="stylesheet" href="/static/css/fonts.css">
 </head>
@@ -94,7 +139,7 @@ func renderPrivacyPage(md []byte, host, contact, name, operator string) []byte {
 	return b.Bytes()
 }
 
-func servePrivacy(w http.ResponseWriter, page []byte) {
+func servePublicPage(w http.ResponseWriter, page []byte) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// Changes ship with a deploy; an hour of staleness is fine for a policy.
 	w.Header().Set("Cache-Control", "public, max-age=3600")

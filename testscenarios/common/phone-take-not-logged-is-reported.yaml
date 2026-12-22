@@ -11,7 +11,7 @@ steps:
 invariants:
   - A dialog reads "Take not logged for <medicine> <time>" with the press time and the reason, and says to look in Meds first; several doses give one dialog, "Take not logged for N doses", naming at most four
   - Nothing is logged by the dialog or the press; stock is unchanged
-  - Open Meds lands on Meds → Timeline under a note with the dialog's title ("If the dose is not below, log it."), and for several doses its list ("Log any that are not below."); Close only closes, and has the focus
+  - Open Meds lands on Meds → Timeline under a note with the dialog's title ("If the dose is not marked taken below, log it."), and for several doses its list ("Log any you took that are not marked taken below."); Close only closes, and has the focus
   - The dialog comes once, and never behind the unlock or over the first-run screen (there it waits for a later open)
   - A press replayed while the app is in the background is reported when the app is next shown
   - A dose moved to another time (schedule edit, time-zone plan) and already taken, skipped or deleted there is not reported; still open there, it is

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1111,6 +1112,54 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	}
 	if got := pendingRefires(); got != 1 {
 		t.Fatalf("repeat /start in the same chat cleared the nag chain: pending re-fires = %d, want 1", got)
+	}
+
+	// med-xmo1: any other chat is refused, and the chain and message id stay.
+	if err := r.LinkChat(ctx, acc.ID, 44, now); !errors.Is(err, ErrChatLinkedElsewhere) {
+		t.Fatalf("LinkChat (another chat) = %v, want ErrChatLinkedElsewhere", err)
+	}
+	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 6000 {
+		t.Fatalf("refused link dropped the message id: got %d, %v; want 6000", id, err)
+	}
+	if got := pendingRefires(); got != 1 {
+		t.Fatalf("refused link cleared the nag chain: pending re-fires = %d, want 1", got)
+	}
+	if err := r.LinkChat(ctx, "no-such-account", 44, now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("LinkChat without a bot = %v, want sql.ErrNoRows", err)
+	}
+}
+
+// Of several first /starts at once exactly one chat is linked; the rest are refused.
+func TestLinkChatConcurrentFirstLink(t *testing.T) {
+	r := setupRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	acc, err := r.CreateAccount(ctx, "acc-firstlink", "keen-heron-fst019", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	if err := r.UpsertBot(ctx, TGBot{AccountID: acc.ID, BotID: 1, BotUsername: "b", TokenCT: []byte("x"), TokenNonce: []byte("y"), Kind: "byo", WebhookSecret: "s", CreatedAt: now}); err != nil {
+		t.Fatalf("UpsertBot: %v", err)
+	}
+	const chats = 8
+	errs := make([]error, chats)
+	var wg sync.WaitGroup
+	for i := range chats {
+		wg.Go(func() { errs[i] = r.LinkChat(ctx, acc.ID, int64(100+i), now) })
+	}
+	wg.Wait()
+	winner := int64(0)
+	for i, err := range errs {
+		switch {
+		case err == nil && winner == 0:
+			winner = int64(100 + i)
+		case !errors.Is(err, ErrChatLinkedElsewhere):
+			t.Fatalf("chat %d: err = %v, winner so far %d; want one link, the rest refused", 100+i, err, winner)
+		}
+	}
+	bot, err := r.BotByAccount(ctx, acc.ID)
+	if err != nil || winner == 0 || bot.ChatID == nil || *bot.ChatID != winner {
+		t.Fatalf("linked bot = %+v, %v; want chat %d", bot, err, winner)
 	}
 }
 

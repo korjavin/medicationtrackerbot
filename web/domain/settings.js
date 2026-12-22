@@ -346,8 +346,9 @@ export function createSettingsDomain({ records, now, timeZone }) {
   // setBodySettings merges a partial patch of BODY_FIELDS onto the general
   // singleton (same write path as setTimezone). null clears a field (it is
   // dropped, never stored as null); an unknown key or invalid value rejects
-  // the whole patch.
-  async function setBodySettings(patch) {
+  // the whole patch. ifAbsent writes nothing when the row, as re-read inside
+  // the write queue, already holds one of the patch's fields (any value).
+  async function setBodySettings(patch, { ifAbsent = false } = {}) {
     const keys = Object.keys(patch || {});
     const bad = keys.find((k) => !BODY_FIELDS[k] || (patch[k] !== null && !BODY_FIELDS[k].valid(patch[k])));
     if (!keys.length || bad) {
@@ -356,6 +357,7 @@ export function createSettingsDomain({ records, now, timeZone }) {
       throw err;
     }
     const next = await mergeGeneral((existing) => {
+      if (ifAbsent && existing && keys.some((k) => existing[k] !== undefined)) return null;
       const body = { ...existing };
       for (const k of keys) {
         if (patch[k] === null) delete body[k];
@@ -411,10 +413,12 @@ export function createSettingsDomain({ records, now, timeZone }) {
   // write) never read the same row and drop each other's field. Module-wide
   // rather than per-instance because apishim rebuilds this domain on a tz
   // change. ponytail: one tab only — cross-tab/device races stay LWW.
+  // A merge that answers null writes nothing.
   function mergeGeneral(merge) {
     const run = generalWrites.then(async () => {
       const existing = findSingleton(await records.list(GENERAL_RECORD_TYPE), GENERAL_RECORD_ID);
       const body = merge(existing);
+      if (!body) return existing;
       await records.put(GENERAL_RECORD_TYPE, {
         ...body, recordId: GENERAL_RECORD_ID, clientTs: now(), deleted: false,
       });

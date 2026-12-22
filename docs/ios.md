@@ -220,7 +220,7 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   (×2) in `tests/visual/scenes.json` (the visual tiers skip them). US (the
   default) checks nothing in local mode → Settings → "Check names in" shows
   the local US line, a native tap picks EU → relaunch: the choice held, the
-  first check loads the bundled register, Candecor's chip opens its sheet →
+  "Check name" loads the bundled register, Candecor's chip opens its sheet →
   relaunch: cache-first when WebKit stored it. The driver's `euRegister`
   step puts the numbers in the report; the test attaches them as
   `eu-register-<step>.json`, and the `qa-part` job writes the Simulator's
@@ -478,7 +478,9 @@ in `PrivacyInfo.xcprivacy`.
   a clickable link there would change the web app, so it is not added).
   The base domain serves it at `/privacy` (med-9u3s) alongside the landing
   page and the AASA.
-- **Support URL:** <https://github.com/korjavin/medicationtrackerbot/issues>.
+- **Support URL:** `https://<base>/support` ([support.md](support.md)). Set
+  `SUPPORT_CONTACT` on the server first ([environment.md](environment.md)), or
+  the page answers 404.
 - **Medical disclaimer** — end of the description (the native first-run
   footer that also carried it is gone, bd med-ta2n.17):
 
@@ -1663,7 +1665,8 @@ mode, gated on the bridge platform being `ios` or `android`
   not touched.
 - **EU register check** (bd med-3u28.4, web side med-3u28.2): with Settings →
   Features → "Check names in" on *EU register* (device-local, per origin), the
-  medication editor's first check loads the bundled
+  medication editor's "Check name" button (bd med-w6gx.37; opening or saving a
+  medication never loads it) loads the bundled
   `web/static/data/ema-article57-rev90-v1.json` (13 MB, already in
   `LocalApp/`) from `wgapp://local` — no network, no bridge op — and keeps it
   in memory for the page's lifetime. WKWebView treats the custom scheme as a
@@ -1677,7 +1680,8 @@ mode, gated on the bridge platform being `ios` or `android`
   "Couldn't load the EU register" with Retry; there is no "not stored" state
   (ruling on med-3u28.4). *US register* in local
   mode runs no check at all (RxNav is off, `rxnorm: null`); the choice says
-  so ("Needs an account. Without one, no name check runs.").
+  so ("Needs an account; then sends the name to RxNav (US NIH). Without one, no
+  name check runs.").
 - **Visual testing:** runbook, probe reading and bead-filing protocol in [ios-visual-testing.md](ios-visual-testing.md). Device testing by the owner comes after the Simulator matrix.
 - **Visual QA hook** (bd med-y5xx.2, [design](design/ios-visual-testing.md)):
   Debug builds only (`#if DEBUG` in `Shell.swift` / `LocalOrigin.qaHome`),

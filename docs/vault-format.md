@@ -78,7 +78,7 @@ live floored placeholder (`clientTs` 0) yields to the file's row; a receiver
 tombstone holds its slot, a file tombstone lands only in an empty one, and an
 Apple Health row also holds its canonical `-hk-` id. So the file's copy is
 dropped for every deterministic id the receiver already has: singletons
-(`settings`, `features`, `integrations`, `apitokens`, `bpgoal`, …), derived
+(`features`, `integrations`, `apitokens`, `bpgoal`, …), derived
 slots (`intake-<med>-<slot>`, `session-<group>-<date>`, `-hk-` rows,
 `daystats-<day>` and other per-day aggregates, `trackerlog:<tracker>:<date>`,
 gamification weeks and milestones), and secrets — `integrations` / `apitokens` land only when the
@@ -86,7 +86,21 @@ receiver has none, and are then whole rows (no per-key union). The vitals day
 batches (`hrsample-<day>`, `spo2sample-<day>`) are the
 exception: when both sides hold a day, the file's samples are unioned into the
 receiver's row by instant (the receiver's sample wins a shared instant), so a
-reading only the file has is not lost. Re-minted leaf
+reading only the file has is not lost. The general `settings` singleton is the
+other one (bd med-w6gx.37): the receiver's fields win, one held as null included,
+and the file fills the fields the receiver lacks. Two exceptions, which also hold
+when the receiver has no `settings` row and takes the file's. A merge into an
+account (`keepRegister`) never takes `med_register`: the account's stays, absent
+included; the account → phone pickup takes it like any other field. And in both
+directions `timezone` and the `dismissed_tz_suggestion*` fields stay out while
+the receiver holds a live medication: a filled zone is a pin, beats `tzfloor`
+and would move dose times with no plan. The file's `tztransition`, `tzplan` and
+`tzhistory` rows come in only together with its zone: when the receiver holds a
+live medication or a `timezone` of its own, they are left out too, because
+`lineage.js` would read them as changes of the receiver's zone. `medsched` and
+dose history always come in; the file's doses with no stored row (missed ones)
+are then recomputed in the receiver's zone. Both unions keep the receiver's
+`clientTs`. Re-minted leaf
 ids never collide, so a leaf row on both sides lands twice; merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
 import numbers 1..n per file — `foodproduct-<n>` (a native product exports as a
@@ -472,6 +486,8 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
 - **med_register** — Settings → "Check names in" (bd med-3u28.6): `"us"` | `"eu"`, on
   the same singleton through the same `BODY_FIELDS` entry, so the same rules apply:
   absent when unset (US), invalid ignored on import. The golden fixture has none.
+  A restore adds nothing; only the phone → account move stores `"eu"` for a file
+  without one, when it replaces the store (bd med-w6gx.37).
 - **features** — object map of feature-flag booleans (`food`, `bp`, `weight`,
   `medication`, `workout`, `health`, `gamification`, `weekly_digest`, …). Mirrors the
   `features` singleton `flags`.

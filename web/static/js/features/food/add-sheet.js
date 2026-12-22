@@ -49,6 +49,9 @@
         searchTimer: undefined,
         searchSeq: 0,
         review: null,
+        // The AI's items as they first came, before any edit: what "Report
+        // this answer" offers to add (med-w6gx.44).
+        answer: [],
         reviewSource: 'photo',
         reviewSeq: 0,
         // One Log sheet: 'today' when Today's Log opened it; food false =
@@ -182,6 +185,17 @@
             primary.disabled = noGrams || (st.view === 'review' && !(st.review && st.review.length));
         }
         if (discard) discard.classList.toggle('hidden', st.view !== 'review');
+        renderReport();
+    }
+
+    // Kit RA1–RA3 (med-w6gx.44, core/utils.js reportAnswer).
+    function renderReport() {
+        paintReportAnswer($('food-add-report-btn'), st.view === 'review' && !!st.review);
+    }
+
+    // Names, grams and kcal only: never the photo or the description.
+    function reportMeal() {
+        reportAnswer('meal review', st.answer.map((it) => `${it.name}, ${Math.round(it.weight)} g, ${Math.round(it.calories)} kcal`));
     }
 
     function setView(view) {
@@ -860,6 +874,7 @@
         }
         if (seq !== st.reviewSeq) return;
         st.review = (result && Array.isArray(result.items) ? result.items : []).map((it) => ({ ...it }));
+        st.answer = st.review.slice(); // edits replace items, never change them
         renderReview();
     }
 
@@ -1074,6 +1089,8 @@
         on('food-add-manual-btn', 'click', () => openManual());
         on('food-add-primary-btn', 'click', () => onPrimary());
         on('food-add-discard-btn', 'click', () => discard());
+        on('food-add-report-btn', 'click', () => reportMeal());
+        document.addEventListener('feedback:mounted', () => renderReport());
         document.querySelectorAll('#food-add-meal-picks .wg-pick').forEach((b) => {
             b.addEventListener('click', () => pickMeal(b.dataset.meal));
         });

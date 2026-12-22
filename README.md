@@ -65,7 +65,8 @@ The hard part of "the server can't read your data" is usually the stuff that *ne
 > Those integrations, in full, split by how each one switches on:
 >
 > - **Off until you turn them on:** **Telegram** (message text crosses the relay in the clear both ways; the bot token is sealed under a server-held key, not your vault key), **trial AI** and **trial voice** on the operator's OpenAI/ElevenLabs accounts, and the **hosted Claude connector** (tier 2: the operator runs the shim and sees query and response content). The local Claude shim is *not* in this list: it stays sealed end-to-end.
-> - **Active whenever you use the feature, with no separate switch:** the **operator-default food database** (search terms and barcodes cross an operator proxy; setting your own endpoint in Settings removes the operator from that path) and **drug lookups** to RxNav (always proxied; there is no bring-your-own alternative).
+> - **Active whenever you use the feature, with no separate switch:** the **operator-default food database** (search terms and barcodes cross an operator proxy; setting your own endpoint in Settings removes the operator from that path).
+> - **On for some accounts, with a switch:** **drug lookups** to RxNav (always proxied; there is no bring-your-own alternative). They run while Settings → Features → "Check names in" is US register, which is where an account stands until something else is stored. An account that finishes first run having never held a medication and with no register stored, or takes its records from the app used without an account, starts on EU register instead: names are checked on the device and not sent. A register you picked stands, and restoring a backup takes the register stored in it (none means US).
 >
 > Each is spelled out in Settings → Account & privacy → *What the operator can see* and in the [privacy boundary table](docs/cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs).
 

@@ -62,7 +62,12 @@ function toast(message) {
 
 // Build + show the compose modal. A fresh modal per open (like trial-consent);
 // removed on every exit path, releasing the mic if a recording is in flight.
-function openFeedbackModal() {
+// `report` ({ about, answer }, kit RA2/RA3, bd med-w6gx.44) makes it "Report an
+// AI answer": one editable first line, and the answer text only if the user
+// taps "Add the answer", which puts it in the box as plain text. Send still
+// reads nothing but the box and the attachments. It lives in this call alone,
+// so a later Send feedback opens empty.
+function openFeedbackModal(report = null) {
     const doc = w().document;
 
     const backdrop = doc.createElement('div');
@@ -78,7 +83,7 @@ function openFeedbackModal() {
     grab.className = 'wg-sheet__grab';
     const { el: header, buttons: [cancelBtn] } = w().WGSheet.header({
         eyebrow: 'Feedback',
-        title: 'Send feedback',
+        title: report ? 'Report an AI answer' : 'Send feedback',
         actions: [{ label: 'Close', icon: 'x', attrs: { 'data-feedback-choice': 'cancel' } }],
     });
 
@@ -89,11 +94,42 @@ function openFeedbackModal() {
     textarea.className = 'wg-feedback-modal__textarea';
     textarea.setAttribute('aria-label', 'Your feedback');
     textarea.placeholder = 'What would you like to tell us?';
+    if (report) {
+        const question = doc.createElement('span');
+        question.className = 'wg-label';
+        question.textContent = 'What is wrong with it?';
+        body.appendChild(question);
+        textarea.value = `About an AI answer: ${report.about}`;
+    }
     body.appendChild(textarea);
+
+    // A report's box grows with its text, so an added answer is on screen
+    // before Send; past 14 rows it scrolls.
+    function growReport() {
+        if (!report) return;
+        while (textarea.rows < 14 && textarea.scrollHeight > textarea.clientHeight) textarea.rows += 1;
+    }
 
     // Capture buttons row: attach image + (optional) record voice.
     const capture = doc.createElement('div');
     capture.className = 'wg-feedback-modal__capture';
+
+    if (report && report.answer) {
+        const addBtn = doc.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'wg-btn wg-btn--sm';
+        addBtn.setAttribute('data-feedback-add-answer', '');
+        addBtn.textContent = 'Add the answer';
+        addBtn.addEventListener('click', () => {
+            const written = textarea.value.trimEnd();
+            textarea.value = `${written ? `${written}\n\n` : ''}The answer:\n${report.answer}`;
+            addBtn.remove();
+            growReport();
+            refreshSend();
+            textarea.focus();
+        });
+        capture.appendChild(addBtn);
+    }
 
     const imageBtn = doc.createElement('button');
     imageBtn.type = 'button';
@@ -195,11 +231,23 @@ function openFeedbackModal() {
     chip.setAttribute('data-feedback-chip', '');
     body.appendChild(chip);
 
-    // Local mode (bd med-ta2n.20): where it goes. .wg-local-only hides it in cloud.
-    const localNote = doc.createElement('p');
-    localNote.className = 'wg-feedback-modal__chip wg-local-only';
-    localNote.textContent = 'Sent encrypted to the developer through our server; the server can\'t read it. Your records stay on this phone.';
-    body.appendChild(localNote);
+    // Local mode (bd med-ta2n.20): where it goes. .wg-local-only hides it in
+    // cloud. A report has one note, without "Your records stay on this phone":
+    // an added answer is in the message.
+    const localNote = doc.createElement(report ? 'span' : 'p');
+    if (report) {
+        const asSeen = doc.createElement('p');
+        asSeen.className = 'wg-hint';
+        asSeen.textContent = 'Sent as you see it, plus the app version.';
+        localNote.className = 'wg-local-only';
+        localNote.textContent = ' It goes encrypted to the developer through our server; the server can\'t read it.';
+        asSeen.appendChild(localNote);
+        body.appendChild(asSeen);
+    } else {
+        localNote.className = 'wg-feedback-modal__chip wg-local-only';
+        localNote.textContent = 'Sent encrypted to the developer through our server; the server can\'t read it. Your records stay on this phone.';
+        body.appendChild(localNote);
+    }
 
     // Why a send could not go out (local mode: no server key for this install,
     // feedback off on the server, offline before the recipient was known, the
@@ -243,6 +291,7 @@ function openFeedbackModal() {
     refreshSend();
 
     textarea.addEventListener('input', refreshSend);
+    textarea.addEventListener('input', growReport);
 
     imageBtn.addEventListener('click', async () => {
         if (!(w().MediaCapture && typeof w().MediaCapture.pickPhoto === 'function')) return;
@@ -457,11 +506,15 @@ export async function mountFeedbackLauncher(ctx, win, { errorLines } = {}) {
 
     btn.append(lead, body, chev);
     btn.addEventListener('click', () => openFeedbackModal());
+    // "Report this answer" (core/utils.js reportAnswer): the row doubles as
+    // the "feedback has a recipient" signal, so the listener lives on it.
+    btn.addEventListener('feedback:report-answer', (e) => openFeedbackModal(e.detail));
     group.appendChild(btn);
 
     // Kit S6 slot ⑥ (bd med-ckm5.6).
     (settingsView.querySelector('[data-settings-slot="feedback"]')
         || settingsView.querySelector('.wg-settings-home') || settingsView).appendChild(group);
     if (w().WGIcons && typeof w().WGIcons.hydrate === 'function') w().WGIcons.hydrate(group);
+    document.dispatchEvent(new (w().Event)('feedback:mounted'));
     return btn;
 }

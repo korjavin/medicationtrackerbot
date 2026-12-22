@@ -1507,15 +1507,17 @@ so local IndexedDB never mixes with an account's. The mode switch, first run
 and bridge ops are below ([Local mode: the shell](#local-mode-the-shell-bd-med-nt9p324)).
 
 The EU medicine register is bundled too: choosing **Settings → Features → Check
-names in → EU register** loads it on the first medication-name check from the
-local `appassets.androidplatform.net` origin. The explicit `medtracker-ema-*`
+names in → EU register** lets the editor's **Check name** button load it (opening
+or saving a medication never does, bd med-w6gx.37) from the local `appassets.androidplatform.net` origin. The explicit `medtracker-ema-*`
 Cache API cache stores the register on that origin and reuses it after an app
 relaunch; `LocalApp`'s HTTP `no-store` header does not disable this cache.
 Storage is best-effort: if denied or evicted, an already loaded register still
 works in memory and a later page load needs to read the bundled asset again.
-The choice persists locally across relaunches, separately from every account
-origin; moving into an account starts at US, so pick EU again there. The local
-US option needs an account and performs no name check without one.
+The choice persists locally across relaunches and travels with a move into an
+account; a move that replaces the account's store with no choice made on the
+phone starts it on EU, a Merge keeps the account's own
+([cloud-mode.md](cloud-mode.md#eu-medicines-register-on-device)). The local US
+option needs an account and performs no name check without one.
 
 - **Bundle (CI only):** `android.yml` (and `android-qa.yml`, with `QA=1` and
   prefix `android-qa`) runs [`ios/bundle-web.sh`](../ios/bundle-web.sh) before Gradle with
@@ -1931,7 +1933,8 @@ Play Console → Grow users → Store presence → Main store listing. English o
   `Private log for meds, blood pressure, weight, workouts, sleep and food`
 - **Category:** Medical.
 - **Contact details:** a public email `<public support email>`; website
-  <https://github.com/korjavin/medicationtrackerbot/issues> (the iOS support URL).
+  `https://<base>/support` (the iOS support URL; 404 until the server has
+  `SUPPORT_CONTACT`, [environment.md](environment.md)).
 - **Full description** (max 4000; it ends with the medical disclaimer, as on iOS):
 
 ```text
@@ -2008,8 +2011,8 @@ Overview answers:
   or in any browser at the account's address. On-device mode: Settings →
   Backup & import → Erase data on this device, which also deletes the
   anonymous trial record (`local-trial`). **Delete account URL:**
-  `https://<base>/privacy` (section 8 describes account deletion, section 4
-  the on-device erase).
+  `https://<base>/delete-account` ([delete-account.md](delete-account.md): the
+  account and the on-device erase; 404 until the server has `SUPPORT_CONTACT`).
 
 Data types (every type not listed: not collected, not shared):
 

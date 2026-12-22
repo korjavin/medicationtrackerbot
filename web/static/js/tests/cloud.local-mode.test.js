@@ -15,7 +15,7 @@ import {
     afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, allRecordTags } from '../../../cloud/js/sync.js';
+import { localRecordsPort, allRecordTags, readAllLocalRecords } from '../../../cloud/js/sync.js';
 import { openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { createApiRouter, installApiShim, materializationSettled } from '../../../cloud/js/apishim.js';
@@ -379,6 +379,29 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         await window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: window });
         expect(await weights()).toEqual([...fixtureWeights].sort());
         expect(fetched.filter((u) => u.includes('/api/'))).toEqual([]);
+    });
+
+    // bd med-w6gx.37 (Archie 86046): on the account → phone pickup the user's
+    // register pick fills a phone that has none; the phone's own pick stands.
+    it("merge takes the account's register when the phone has none, with or without a settings record", async () => {
+        const { window } = env;
+        const file = JSON.stringify({ format: 'medtracker-vault', version: 1, data: { settings: { med_register: 'eu' } } });
+        const merge = () => window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        const stored = async () => (await readAllLocalRecords()).find((r) => r.recordType === 'settings' && !r.deleted);
+        const patch = (body) => window.apiCall('/api/settings/body', 'PATCH', body);
+        expect(await stored()).toBeUndefined();
+        await merge();
+        expect((await stored()).med_register).toBe('eu');
+
+        await patch({ med_register: null, height_cm: 170 });
+        expect(await stored()).not.toHaveProperty('med_register');
+        await merge();
+        expect(await stored()).toMatchObject({ med_register: 'eu', height_cm: 170 });
+
+        await patch({ med_register: 'us' });
+        await merge();
+        expect((await stored()).med_register).toBe('us');
+        cancelReminderRecompute({ accountId: 'local' });
     });
 
     // bd med-o7zq.38: the merge reads the records inside replaceAllRecords'
@@ -3524,6 +3547,38 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
         await vi.waitFor(async () => expect(await outbox()).toEqual([]));
         // The memo keeps the reply's granted: a feedback-only key.
         expect(JSON.parse(env.window.localStorage.getItem('wg:local-feedback'))).toMatchObject({ keyed: true, granted: false });
+    });
+
+    // bd med-w6gx.44: the whole path in the no-account app, from the AI meal
+    // review to the sealed document: it holds what the box shows, nothing else.
+    it('Report this answer on a meal review sends only what the sheet shows', async () => {
+        await boot(freshInstall());
+        await vi.waitFor(() => expect(env.document.getElementById('feedback-launcher')).not.toBeNull());
+        // Mirrors web/domain/foodai.js:224, items of previewParsedMeal (:135).
+        env.window.CloudFoodAI = { parseMealFromDescription: async () => ({ status: 'parsed', items: [
+            { name: 'White rice', weight: 160, carbs: 45, protein: 4, fat: 0, calories: 196, carbs_100g: 28, protein_100g: 2.5, fat_100g: 0, uncertain: false },
+        ] }) };
+        env.window.FoodLog.addSheet.open({ view: 'describe' });
+        env.document.getElementById('food-add-describe-text').value = 'secret description';
+        env.document.getElementById('food-add-primary-btn').click();
+        const link = env.document.getElementById('food-add-report-btn');
+        await vi.waitFor(() => expect(link.classList.contains('hidden')).toBe(false));
+        link.click();
+        const modal = env.document.getElementById('feedback-modal');
+        // One note, and no "Your records stay on this phone" (the ordinary sheet's, above).
+        expect(modal.querySelector('.wg-hint').textContent).toBe('Sent as you see it, plus the app version. It goes encrypted to the developer through our server; the server can\'t read it.');
+        expect(modal.textContent).not.toContain('stay on this phone');
+        modal.querySelector('[data-feedback-add-answer]').click();
+        const shown = modal.querySelector('textarea').value;
+        expect(shown).toBe('About an AI answer: meal review\n\nThe answer:\nWhite rice, 160 g, 196 kcal');
+        expect(toBase()).toEqual([]);
+        send(modal);
+        await vi.waitFor(() => expect(toasts).toContain(SENT_TOAST));
+        const body = JSON.parse(fetched.find(({ url }) => url.endsWith('/api/attest/feedback')).body);
+        const d = new typage.Decrypter();
+        d.addIdentity(identity);
+        const plain = JSON.parse(new TextDecoder().decode(await d.decrypt(fromB64(body.ciphertext))));
+        expect(plain).toEqual({ v: 1, created_at: expect.any(String), text: shown, attachments: [] });
     });
 
     it('a 401 install_unknown on the POST re-enrolls once and re-signs', async () => {

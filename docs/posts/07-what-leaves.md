@@ -20,7 +20,7 @@ A record someone else can read gets softened, the same way people soften a numbe
 
 An app that never talks to the outside world cannot tell me which medicine a name stands for, or what is in a barcode. A few things deliberately step outside the vault, and I keep a public list of every one. This is the short version.
 
-When I ask the AI to read a meal photo, the photo and my description go to an AI provider. With my own key they travel straight from my browser to my provider. On the shared trial key they pass through my server first, and only after I agreed to exactly that, a consent I can revoke. Food and barcode searches go through my server to a food database, and there is no switch for that; adding your own database takes my server out of the path. Drug name checks go to RxNav, run by the US National Institutes of Health; it has no toggle and cannot be pointed anywhere else. Link a Telegram bot and the chat crosses my server in plain text both ways, because a chat bot cannot be sealed end to end. Turn on push reminders and the server learns when one fires, and nothing about what it says.
+When I ask the AI to read a meal photo, the photo and my description go to an AI provider. With my own key they travel straight from my browser to my provider. On the shared trial key they pass through my server first, and only after I agreed to exactly that, a consent I can revoke. Food and barcode searches go through my server to a food database, and there is no switch for that; adding your own database takes my server out of the path. Drug name checks against the US register go through my server to RxNav, run by the US National Institutes of Health; one setting switches them to the EU register, checked on the phone with nothing sent. Link a Telegram bot and the chat crosses my server in plain text both ways, because a chat bot cannot be sealed end to end. Turn on push reminders and the server learns when one fires, and nothing about what it says.
 
 The whole list lives in the app, on a Settings screen called "What can the operator see?" Nobody maintains that list by hand: it is generated from the code itself.
 
@@ -36,7 +36,7 @@ P.S. Next, the proof: the AI cannot do anything to my record that my own app can
 
 | Rule | Result |
 |---|---|
-| ≤400 words | 354 (measured: `awk '/^## LinkedIn/{f=1;next} /^---$/{if(f)exit} f' docs/posts/07-what-leaves.md \| wc -w`; generated-list paragraph compressed to one sentence 2026-08-10 so second-track note B keeps its thesis) |
+| ≤400 words | 366 (measured: `awk '/^## LinkedIn/{f=1;next} /^---$/{if(f)exit} f' docs/posts/07-what-leaves.md \| wc -w`; generated-list paragraph compressed to one sentence 2026-08-10 so second-track note B keeps its thesis) |
 | Hook inside 210 chars | 173 |
 | Em dashes | 0 |
 | Negative parallelism | none |
@@ -71,8 +71,10 @@ and the generated table in `docs/cloud-mode.md`:
   operator's proxy, activation `no-toggle`; setting your own endpoint removes the
   operator from the path (`food-byo`).
 - RxNav (`rxnav`): drug-name queries through a blind same-origin
-  proxy to RxNav (NIH), activation `no-toggle`, and `byo: "None — there is no BYO
-  alternative for drug lookups"`.
+  proxy to RxNav (NIH), activation `opt-out` (Settings → Features → "Check names
+  in" → EU register turns it off; some new accounts start there, see the entry's
+  `activationNote`), and `byo: "None — there is no BYO alternative for drug
+  lookups"`.
 - Telegram relay (`telegram-relay`): opt-in (you link your own bot), text crosses
   the relay in plain text both ways; "a chat bot cannot be made end-to-end
   encrypted".

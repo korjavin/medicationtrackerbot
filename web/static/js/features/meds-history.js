@@ -248,13 +248,15 @@ async function chooseMedTzPolicy() {
 }
 
 // Rx chip (kit M5). The check runs when the name is committed and when an
-// existing med opens.
+// existing med opens. On the EU register those checks only read a list this
+// page already loaded; start: true (the user pressed "Check name" or Retry)
+// loads it first (bd med-w6gx.37).
 function setMedRxMatch(normalizedName) {
     document.getElementById('med-rx-name').textContent = normalizedName ? `Rx · ${normalizedName}` : '';
     document.getElementById('med-rx-display').classList.toggle('hidden', !normalizedName);
 }
 
-async function checkMedRx() {
+async function checkMedRx({ start = false } = {}) {
     const checkVersion = ++_medRxCheckVersion;
     const editorId = editingMedId;
     const nameInput = document.getElementById('med-name');
@@ -270,7 +272,7 @@ async function checkMedRx() {
     const call = window.offlineAwareApiCall || window.apiCallDirect;
     // The register choice lives in the settings record: ema-check answers
     // 'off' for US, and only then does the rx-check path run.
-    if (await checkMedEu(call, name, stale)) return;
+    if (await checkMedEu(call, name, stale, start)) return;
     const params = new URLSearchParams({ name });
     let res;
     try {
@@ -289,12 +291,14 @@ async function checkMedRx() {
 const MED_EU_POLL_MS = 250;
 
 // The register downloads once; while it does the check answers 'loading'
-// with the progress so far, so ask again until it settles. Only the first
-// call starts a load; polls just read it, so a failed load ends on ER6.
+// with the progress so far, so ask again until it settles. Only a `start`
+// check's first call starts a load; polls just read it, so a failed load ends
+// on ER6 and a list nobody asked for yet on 'idle' (ER14).
 // Resolves false when the answer is 'off' (US register: the caller runs
 // rx-check), true when this check is handled.
-async function checkMedEu(call, name, stale) {
+async function checkMedEu(call, name, stale, start) {
     const params = new URLSearchParams({ name });
+    if (!start) params.set('poll', '1');
     for (;;) {
         let res = null;
         try {
@@ -367,6 +371,10 @@ function medEuSavedNodes(saved, withSubstance) {
     return nodes;
 }
 
+// A press on a slot button must not blur the name field first: its change event
+// would run the automatic check, which replaces the button before the click.
+const keepNameFocus = (e) => e.preventDefault();
+
 function paintMedEu(res, name) {
     const slot = document.getElementById('med-eu-slot');
     if (!slot) return;
@@ -408,10 +416,25 @@ function paintMedEu(res, name) {
         retry.type = 'button';
         retry.id = 'med-eu-retry';
         retry.append(_medsIcon('refresh', 'wg-ico--sm'), 'Retry');
-        retry.addEventListener('click', () => checkMedRx());
+        retry.addEventListener('mousedown', keepNameFocus);
+        retry.addEventListener('click', () => checkMedRx({ start: true }));
         const row = _medsEl('span', 'wg-hstack');
         row.appendChild(retry);
         show(line, row);
+        return;
+    }
+    if (res.status === 'idle') {
+        // ER14: the list loads only on this press. A saved match stays on top.
+        show();
+        const btn = _medsEl('button', 'wg-btn wg-btn--sm', 'Check name');
+        btn.type = 'button';
+        btn.id = 'med-eu-check';
+        btn.addEventListener('mousedown', keepNameFocus);
+        btn.addEventListener('click', () => checkMedRx({ start: true }));
+        const row = _medsEl('span', 'wg-hstack');
+        row.appendChild(btn);
+        slot.append(row, _medsEl('span', 'wg-hint', 'Checked on this phone; nothing is sent.'));
+        slot.classList.remove('hidden');
         return;
     }
     if (res.status !== 'ready') { show(); return; }

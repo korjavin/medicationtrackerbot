@@ -20,7 +20,7 @@ final class FlowQAMoveAccountTests: XCTestCase {
         launch(app, ["-wgAccountHost", "", "-wgQAScene", "eu-register-pick"])
         XCTAssertTrue(QA.readyNode(app).waitForExistence(timeout: 120))
         let eu = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'EU register'")).firstMatch
-        let dialog = text(app, "Needs an account. Without one, no name check runs.")
+        let dialog = text(app, "Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.")
         XCTAssertTrue(eu.waitForExistence(timeout: 10))
         for _ in 0..<3 where dialog.exists {
             eu.tap()

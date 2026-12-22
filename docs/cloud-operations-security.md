@@ -23,8 +23,9 @@ not as a settled fact.
 > in §5 do handle plaintext by design — a trial-AI prompt, a voice transcript, a
 > Telegram message, a hosted-MCP query. That plaintext is a single request's
 > worth, never the vault behind it. Telegram, the trial AI/voice proxies, and
-> hosted MCP are off until the user enables them; the food and RxNav proxies
-> have no separate toggle and carry a query whenever the user uses that feature.
+> hosted MCP are off until the user enables them; the food proxy has no separate
+> toggle and carries a query whenever the user uses that feature; the RxNav proxy
+> carries drug names only for accounts on the US register ("Check names in").
 > The canonical enumeration, with code evidence, is
 > [cloud-mode.md → Privacy boundary](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs).
 
@@ -270,7 +271,7 @@ two competing inventories.
 | **Trial AI (operator key; OpenAI or Anthropic Claude API, operator's choice)** | Food AI parse, chat | The specific prompt text and/or food **photo** the user submits for that request. Routed through the operator's trial key. | Only when the user uses the operator-provided trial AI and has not supplied their own key. |
 | **ElevenLabs** | Voice | The **audio / transcript** for that voice interaction. | Only when the user invokes voice. |
 | **Telegram** | Reminders, chat interface | The **reminder / chat text** delivered to or from the user's Telegram. | Only if the user links Telegram (optional). |
-| **RxNav (via blind proxy)** | Drug-name lookup | The **drug-name query** for that lookup. Reaches RxNav through the server's blind `/api/rxnav/*` proxy; the app never logs it (§1.1), but RxNav receives the query to answer it. | Only when a medication name lookup runs. |
+| **RxNav (via blind proxy)** | Drug-name lookup | The **drug-name query** for that lookup. Reaches RxNav through the server's blind `/api/rxnav/*` proxy; the app never logs it (§1.1), but RxNav receives the query to answer it. | Only when a medication name lookup runs: an account on the US register opens, names or saves a medication. |
 | **Food database** | Product search | The **search terms** the user types. With the operator default, they reach it through the operator's same-origin `/api/food/*` proxy, so the operator also sees them in transit; with a BYO endpoint the query is browser-direct. | Only when the user searches products (degrades to local-only if unset — [cloud-deployment.md](cloud-deployment.md)). |
 | **SMTP relay** (the operator's, `SMTP_HOST`) | Invite requests | The requester's **email address** and the **invite email** (claim link). | Only when the admin approves an emailed invite request. |
 | **Push services** (browser vendor endpoints, e.g. FCM/Mozilla/Apple) | Web Push reminders | An **encrypted, opaque push payload** and the subscription endpoint. Payloads are app-layer encrypted in addition to Web Push encryption; the push service relays ciphertext it cannot read. | Whenever the user has an active push subscription. |

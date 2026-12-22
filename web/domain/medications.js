@@ -220,11 +220,12 @@ function notFound(message) {
 //               resolves null when no lookup was performed (failed, or EU
 //               register picked) and {rxcui:''} when it ran with no match.
 //               Failures never block a med save.
-//   ema     — { register({ start }) -> { status: 'off'|'loading'|'ready'|'unavailable',
-//               catalogue?, progress? } } — the on-device EU register
-//               (web/cloud/js/ema.js, bd med-3u28.2); 'off' unless the EU
-//               register is picked. create/update only poll it (start:
-//               false) to fill or apply a saved reference (emaFor).
+//   ema     — { register({ start }) -> { status: 'off'|'idle'|'loading'|'ready'|
+//               'unavailable', catalogue?, progress? } } — the on-device EU
+//               register (web/cloud/js/ema.js, bd med-3u28.2); 'off' unless
+//               the EU register is picked; 'idle' = this page has not loaded
+//               it (start: false never starts it). create/update only poll it
+//               (start: false) to fill or apply a saved reference (emaFor).
 export function createMedicationsDomain({
   records, now, timeZone, rxnorm, ema,
 }) {
@@ -263,6 +264,9 @@ export function createMedicationsDomain({
   // While the register downloads it answers 'loading' with the progress so
   // far; the caller asks again with poll set, which only reads where the
   // load is, so a failed load stays 'unavailable' until a new check retries.
+  // The editor's own checks (open, name commit) always poll and get 'idle'
+  // while nothing asked for the register yet: only the user's "Check name" or
+  // Retry calls without poll and starts the load (bd med-w6gx.37).
   async function emaCheck({ name = '', poll = false } = {}) {
     let reg;
     try { reg = await eu.register({ start: !poll }); } catch { reg = { status: 'unavailable' }; }

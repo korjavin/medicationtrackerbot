@@ -1710,6 +1710,108 @@ func TestChildWebhook_CallbackQueryFromForeignChatIsIgnored(t *testing.T) {
 	}
 }
 
+// A linked bot stays with its linked chat (bd med-xmo1): /start from any other
+// chat changes nothing and gets one fixed reply; unlinking and setting the bot up
+// again is the way to move it. recordingTG's sendMessage mirrors the real Bot API
+// contract tgclient.SendMessageReturningID reads (internal/tgclient/tgclient.go:357).
+func TestChildWebhook_StartKeepsLinkedChat(t *testing.T) {
+	tg := newRecordingTG(t)
+	f := linkedBotTap(t, tg) // linked to chat 12345
+	publishInboxKey(t, f.store, f.accountID)
+	ctx := t.Context()
+	now := time.Now().UTC()
+	const stem = "s:1767225600"
+	startFrom := func(chatID string) string {
+		return `{"update_id":7,"message":{"message_id":3,"text":"/start hello","chat":{"id":` + chatID + `,"type":"private"}}}`
+	}
+
+	// Backdate the link, so a rewritten linked_at_unix (whole seconds) shows.
+	if err := f.store.LinkChat(ctx, f.accountID, 12345, now.Add(-time.Hour)); err != nil {
+		t.Fatalf("LinkChat (backdate): %v", err)
+	}
+	if err := f.store.ReplaceSchedule(ctx, f.accountID, []cloudstore.ScheduledPushInput{
+		{FireAt: now.Add(-time.Minute), Delivery: cloudstore.DeliveryTelegram, TGText: "Time to take", TGCallback: stem},
+	}, now); err != nil {
+		t.Fatalf("ReplaceSchedule: %v", err)
+	}
+	pending, err := f.store.DueScheduledPushes(ctx, now)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("DueScheduledPushes = %+v, %v", pending, err)
+	}
+	if err := f.store.MarkPushSent(ctx, pending[0].ID, now, 9); err != nil {
+		t.Fatalf("MarkPushSent: %v", err)
+	}
+	before, err := f.store.BotByAccount(ctx, f.accountID)
+	if err != nil {
+		t.Fatalf("BotByAccount: %v", err)
+	}
+
+	var logs bytes.Buffer
+	captureSlog(t, slog.NewTextHandler(&logs, nil))
+	rec := postWebhook(t, f.top, f.childPath, f.secret, startFrom("987654321"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	after, err := f.store.BotByAccount(ctx, f.accountID)
+	if err != nil {
+		t.Fatalf("BotByAccount: %v", err)
+	}
+	if after.ChatID == nil || *after.ChatID != 12345 || !after.LinkedAt.Equal(*before.LinkedAt) {
+		t.Fatalf("link changed: chat %v linked_at %v; want 12345, %v", after.ChatID, after.LinkedAt, before.LinkedAt)
+	}
+	if id, err := f.store.LastReminderMessageID(ctx, f.accountID, stem); err != nil || id != 9 {
+		t.Fatalf("LastReminderMessageID = %d, %v; want 9 kept", id, err)
+	}
+	if n := inboxCount(t, f.store, f.accountID); n != 0 {
+		t.Fatalf("queued %d events, want 0", n)
+	}
+	var sent struct {
+		ChatID int64  `json:"chat_id"`
+		Text   string `json:"text"`
+	}
+	if len(tg.mu.sent) != 1 {
+		t.Fatalf("sent %v, want exactly one reply", tg.mu.sent)
+	}
+	if err := json.Unmarshal([]byte(tg.mu.sent[0]), &sent); err != nil {
+		t.Fatalf("decode sent: %v", err)
+	}
+	if sent.ChatID != 987654321 || sent.Text != linkedElsewhereMessage {
+		t.Fatalf("reply = %+v, want the fixed text to the sender", sent)
+	}
+	if strings.Contains(logs.String(), "987654321") {
+		t.Fatalf("the other chat's id was logged: %s", logs.String())
+	}
+
+	// The linked chat's own repeat /start still works and keeps the message id.
+	if rec := postWebhook(t, f.top, f.childPath, f.secret, startFrom("12345")); rec.Code != http.StatusOK {
+		t.Fatalf("repeat /start status = %d", rec.Code)
+	}
+	if len(tg.mu.sent) != 2 || !strings.Contains(tg.mu.sent[1], welcomeMessage) {
+		t.Fatalf("sent %v, want a welcome for the linked chat", tg.mu.sent)
+	}
+	if id, err := f.store.LastReminderMessageID(ctx, f.accountID, stem); err != nil || id != 9 {
+		t.Fatalf("after repeat /start LastReminderMessageID = %d, %v; want 9", id, err)
+	}
+
+	// The way the reply describes: Unlink in Settings, set the bot up again.
+	if rec := doReq(t, f.top, http.MethodDelete, "http://"+f.host+"/api/telegram", f.host, f.session, nil); rec.Code != http.StatusOK {
+		t.Fatalf("unlink status = %d", rec.Code)
+	}
+	if rec := doReq(t, f.top, http.MethodPost, "http://"+f.host+"/api/telegram/byo", f.host, f.session, []byte(`{"token":"777:GOODTOKEN"}`)); rec.Code != http.StatusOK {
+		t.Fatalf("set up again status = %d", rec.Code)
+	}
+	bot, err := f.store.BotByAccount(ctx, f.accountID)
+	if err != nil {
+		t.Fatalf("BotByAccount: %v", err)
+	}
+	if rec := postWebhook(t, f.top, "/tg/bot/"+f.accountID+"/"+bot.WebhookSecret, bot.WebhookSecret, startFrom("987654321")); rec.Code != http.StatusOK {
+		t.Fatalf("/start after new setup status = %d", rec.Code)
+	}
+	if bot, err = f.store.BotByAccount(ctx, f.accountID); err != nil || bot.ChatID == nil || *bot.ChatID != 987654321 {
+		t.Fatalf("after unlink + new setup bot = %+v, %v; want the new chat linked", bot, err)
+	}
+}
+
 // Re-delivery of the same tap queues a second event. That is fine — the client's
 // apply is idempotent — but it must never be lost, and it must never 500.
 func TestChildWebhook_CallbackQueryRedeliveryQueuesAgainAndStays200(t *testing.T) {
