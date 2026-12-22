@@ -2374,6 +2374,11 @@ input.wg-stepper__val::-webkit-inner-spin-button {
     overflow-wrap: anywhere;
 }
 
+/* It holds the focus only so that no button does. */
+.wg-trial-consent-modal:focus {
+    outline: 0;
+}
+
 .wg-trial-consent-modal .wg-sheethead__title {
     white-space: normal;
 }
