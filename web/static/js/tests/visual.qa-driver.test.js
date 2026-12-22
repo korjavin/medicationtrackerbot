@@ -191,6 +191,38 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(seeded.vaultAudit.vaultHash).toMatch(/^[a-f0-9]{64}$/);
     });
 
+    it('a restored backup audits equal, and a changed value or dose id names its section (med-uqo5)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        const { vaultAudit: before } = await load('backup-audit');
+        const file = await window.CloudVault.exportAll();
+        const auditOf = async (edit) => {
+            const vault = JSON.parse(file);
+            edit(vault.data);
+            await window.CloudVault.importAll(JSON.stringify(vault));
+            window.ModalManager.closeTopMostVisibleModal(); // the Backup page a reload would close
+            const report = await load('backup-audit');
+            expect(report.error).toBeUndefined();
+            return report.vaultAudit;
+        };
+        const changed = (audit) => Object.keys(before.sections).filter((k) => audit.sections[k] !== before.sections[k]);
+
+        const restored = await auditOf(() => {});
+        // The restore did give a reading a new id: the audit skips it, not the row.
+        const ids = (json) => JSON.parse(json).data.bp.readings.map((r) => r.record_id);
+        expect(ids(await window.CloudVault.exportAll())).not.toEqual(ids(file));
+        expect(restored).toEqual(before);
+
+        const edited = await auditOf((d) => {
+            d.bp.readings[0].systolic += 1;
+            d.medications.intakes.find((i) => i.record_id.startsWith('intake-manual-')).record_id = 'intake-manual-1-1';
+        });
+        expect(changed(edited).sort()).toEqual(['bp', 'medications']);
+        expect(edited.vaultHash).not.toBe(before.vaultHash);
+        const restock = await auditOf((d) => { d.medications.restocks[0].record_id = 'restock-1'; });
+        expect(changed(restock)).toEqual(['medications']);
+    });
+
     it('reports a flow scene\'s page state and native tap targets (med-sz4k.6.1)', async () => {
         const { window } = env;
         expect(await load('today')).toBeNull();

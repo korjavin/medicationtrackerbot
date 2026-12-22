@@ -874,7 +874,8 @@ Export → import → export (and each single hop) must be
   same keys the `.nxk` migration path mints — so a full-vault import followed by a Mi Band
   `.nxk` migration of the same night/session converges to one record instead of double-
   counting.
-- **`record_id`** — kept on intakes; on the other kinds that carry it, each import mints a
+- **`record_id`** — kept on intakes and restocks (a bare number becomes `restock-<number>`);
+  on the other kinds that carry it, each import mints a
   new one (a check day's derived tracker log id excepted), so it is not compared there. An
   intake from a file without the field exports with one. Legacy bot files omit it.
 - **Cloud-only equipment** — `workouts.equipment`, `workouts.locations`,
