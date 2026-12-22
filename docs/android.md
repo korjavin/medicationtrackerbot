@@ -2085,8 +2085,10 @@ Med Tracker is a personal log. It is not a medical device and does not diagnose,
 ```
 
 **Graphics** (no images in the repo; made by an agent, bd med-nt9p.76, from the
-invented demo data shared with iOS, `tests/visual/demo-vault.json`, which lands
-with bd med-w6gx.42):
+invented demo data set
+[`tests/visual/demo-vault.json`](../tests/visual/demo-vault.json) and the
+`store-*` scenes shared with iOS,
+[ios-visual-testing.md](ios-visual-testing.md#store-screenshots)):
 
 | Asset | Spec |
 |---|---|

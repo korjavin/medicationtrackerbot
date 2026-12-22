@@ -27,6 +27,7 @@ export default async function localVisual(ctx) {
     if (scene.platform && scene.platform !== 'android') continue; // iOS-only native scenes (SwiftUI states)
     if (scene.cloudOnly) continue; // needs a cloud account; the local passes skip it, as iOS and Playwright do
     if (scene.flowOnly) continue; // an iOS flow test's step (FlowQAEURegisterTests), not a shot
+    if (scene.demo) continue; // a store screen: other data set, run by name only (tests/visual/demo-vault.json)
     // Android has no native-only scene (no native first run, bd med-ta2n.12); its N3/N4 shots are
     // native-screens / native-lock's.
     if (scene.nativeOnly ?? scene.name.startsWith('native-')) continue;

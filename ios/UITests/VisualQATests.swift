@@ -28,6 +28,7 @@ import XCTest
 ///   {"pullDown": true}         a real finger pull down from the upper middle (pull to refresh)
 ///   {"allowNotifications": true}  tap the system permission alert's Allow, if it shows within 3 s
 ///   {"notification": "body"}   tap the banner of a delivered notification with that text, 30 s
+///                              ("expand": "Take" long-presses it open instead, until that button shows)
 ///
 /// One scene: `TEST_RUNNER_WG_QA_SCENES=food-add-sheet-keyboard xcodebuild test ...`
 /// (comma-separated).
@@ -39,6 +40,8 @@ final class VisualQATests: XCTestCase {
         let steps: [[String: Any]]
         /// `"args"`: extra launch arguments (Dynamic Type, the Debug-only `-wgQALoadError`).
         let args: [String]
+        /// `"demo"`: a store screen over its own data set, run only when named.
+        let demo: Bool
     }
 
     func testScenes() throws {
@@ -56,7 +59,7 @@ final class VisualQATests: XCTestCase {
     /// Keep catalog order: later scenes can depend on earlier fixture writes.
     private func executeScenes(requested: String?, run: (Scene) -> Void) throws {
         let eligible = try Self.scenes()
-        var selected = eligible
+        var selected = eligible.filter { !$0.demo }
         if let requested, !requested.isEmpty {
             let names = requested.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             let eligibleNames = Set(eligible.map(\.name))
@@ -79,7 +82,7 @@ final class VisualQATests: XCTestCase {
         // relabelled green. Exercise the real selection/activity entry point,
         // replacing only the scene body so no apps or permissions are touched.
         continueAfterFailure = true
-        let all = try Self.scenes().map(\.name)
+        let all = try Self.scenes().filter { !$0.demo }.map(\.name)
         let pair = all.filter { ["today", "food-add-sheet"].contains($0) }
         XCTAssertEqual(pair, ["today", "food-add-sheet"])
         var evidence = [[String: Any]]()
@@ -141,7 +144,8 @@ final class VisualQATests: XCTestCase {
             return Scene(name: name,
                          nativeOnly: raw["nativeOnly"] as? Bool ?? name.hasPrefix("native-"),
                          steps: raw["native"] as? [[String: Any]] ?? [],
-                         args: raw["args"] as? [String] ?? [])
+                         args: raw["args"] as? [String] ?? [],
+                         demo: raw["demo"] as? Bool ?? false)
         }
     }
 
@@ -161,15 +165,20 @@ final class VisualQATests: XCTestCase {
             if let i = args.firstIndex(of: key) { args.removeSubrange(i...i + 1) }
         }
         app.launchArguments = args + scene.args
-        app.launch()
-
         var failure: String?
-        if scene.nativeOnly {
-            if !app.buttons.firstMatch.waitForExistence(timeout: 30) { failure = "the native scene never showed a button" }
-        } else if !QA.readyNode(app).waitForExistence(timeout: 60) {
-            failure = "ready node #wg-qa-ready never appeared"
+        // A store shot gets a second launch: a slow runner can miss the reminder's
+        // ~5 s banner, and a new load fires a new one.
+        for _ in 0..<(scene.demo ? 2 : 1) {
+            app.launch()
+            failure = nil
+            if scene.nativeOnly {
+                if !app.buttons.firstMatch.waitForExistence(timeout: 30) { failure = "the native scene never showed a button" }
+            } else if !QA.readyNode(app).waitForExistence(timeout: 60) {
+                failure = "ready node #wg-qa-ready never appeared"
+            }
+            if failure == nil { failure = perform(scene.steps, in: app) }
+            if failure == nil { break }
         }
-        if failure == nil { failure = perform(scene.steps, in: app) }
         Thread.sleep(forTimeInterval: 1) // keyboard and sheet animations settle; the driver re-publishes
         let region = scene.nativeOnly ? nil : paintRegion(app)
         var captureSamples = [[String: Any]]()
@@ -396,7 +405,13 @@ final class VisualQATests: XCTestCase {
                 let banner = springboard.descendants(matching: .any)
                     .matching(NSPredicate(format: "label CONTAINS %@", body)).firstMatch
                 guard banner.waitForExistence(timeout: step["timeout"] as? Double ?? 30) else { return "no notification \"\(body)\"" }
-                banner.tap()
+                if let button = step["expand"] as? String {
+                    // By place, not banner.press: that is a hard failure once the banner has gone.
+                    springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).press(forDuration: 1.5)
+                    guard springboard.buttons[button].waitForExistence(timeout: 10) else { return "no \(button) on the notification" }
+                } else {
+                    banner.tap()
+                }
             } else if step["keyboard"] as? Bool == true {
                 typed = true
             } else {

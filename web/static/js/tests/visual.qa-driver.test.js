@@ -23,6 +23,7 @@ const TODAY_SRC = read('../features/today.js');
 const QA_FILES = {
     '/qa/scenes.json': JSON.parse(read('../../../../tests/visual/scenes.json')),
     '/qa/vault-v1.json': JSON.parse(read('../../../../tests/fixtures/vault-v1.json')),
+    '/qa/demo-vault.json': JSON.parse(read('../../../../tests/visual/demo-vault.json')),
 };
 const MODULES = {
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
@@ -91,9 +92,9 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         }
     });
 
-    async function load(scene) {
+    async function load(scene, clock) {
         const { window } = env;
-        window.history.replaceState({}, '', `/?qa=${scene}`);
+        window.history.replaceState({}, '', `/?qa=${scene}${clock ? `&clock=${clock}` : ''}`);
         window.eval(DRIVER_SRC);
         // The domain (apishim, imported in Node's realm) reads Node's Date, not
         // the page's: share the driver's pinned clock (and a clockAdvance) so
@@ -144,6 +145,13 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         // Idempotent: the later loads found content and never imported again.
         expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
         expect(window.document.querySelectorAll('#wg-qa-ready')).toHaveLength(1);
+
+        // An open modal hides the rest from XCUITest, focused or not: the node stays inside it.
+        window.document.activeElement.blur();
+        window.document.dispatchEvent(new window.Event('focusout'));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(window.document.activeElement).toBe(window.document.body);
+        expect(window.document.getElementById('wg-qa-ready').closest('#food-add-sheet')).not.toBeNull();
     });
 
     it('the food portion scenes (PS1/PS2) show the seeded food from the real food.search: its last portion, chips from its history', async () => {
@@ -641,6 +649,36 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(report.failed).toContain('inView');
     });
 
+    it('imports the store demo set through Settings → Backup: a full month, no missed dose, both reminder meds due next', async () => {
+        const { window } = env;
+        await load('store-1-today', '09:41'); // seeds demo-vault.json, not the golden vault
+        expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
+        const { data } = JSON.parse(await window.CloudVault.exportAll());
+        const demo = QA_FILES['/qa/demo-vault.json'].data;
+        expect(data.medications.items.map((m) => m.name).sort()).toEqual(['Amlodipine', 'Metformin', 'Zinc']);
+        expect(data.bp.readings).toHaveLength(30);
+        expect(data.weight.logs).toHaveLength(30);
+        expect(data.food.logs).toHaveLength(demo.food.logs.length);
+        expect(data.workouts.sessions).toHaveLength(demo.workouts.sessions.length);
+        expect(data.workouts.exercise_logs).toHaveLength(demo.workouts.exercise_logs.length);
+        // Every time lands on local wall time, the last day on today.
+        const last = new Date(Math.max(...data.bp.readings.map((r) => Date.parse(r.measured_at))));
+        expect([last.toDateString(), last.getHours(), last.getMinutes()]).toEqual([new Date().toDateString(), 7, 40]);
+
+        const doses = await window.apiCall(`/api/doses?from=${new Date(Date.now() - 30 * 86400000).toISOString()}&to=${new Date().toISOString()}`);
+        expect(doses).toHaveLength(demo.medications.intakes.length);
+        expect(new Set(doses.map((d) => d.state))).toEqual(new Set(['taken']));
+        // The 10:00 pair is what Today and the reminder scene show.
+        const next = await window.apiCall(`/api/doses?from=${new Date().toISOString()}&to=${new Date(Date.now() + 3600000).toISOString()}`);
+        const name = (id) => data.medications.items.find((m) => String(m.id) === String(id)).name;
+        expect(next.map((d) => [name(d.medId), d.state]).sort()).toEqual([['Amlodipine', 'upcoming'], ['Zinc', 'upcoming']]);
+    });
+
+    it('refuses a store scene over the golden seed', async () => {
+        await load('today');
+        expect((await load('store-1-today', '09:41')).error).toContain('run the store-* scenes on their own');
+    });
+
     it('publishes a failed report for a scene the list does not have', async () => {
         expect(await load('no-such-scene')).toMatchObject({ scene: 'no-such-scene', ok: false });
         expect(env.window.CloudVault.importAll).not.toHaveBeenCalled();
@@ -660,6 +698,8 @@ describe('web visual scene selection', () => {
         const absent = list(undefined);
         expect(absent.status).toBe(0);
         expect(JSON.parse(absent.stdout)).toEqual(expect.arrayContaining(['today', 'meds-take-reminder-hint', 'trial-consent']));
+        expect(absent.stdout).not.toContain('store-'); // other data set: by name only
+        expect(JSON.parse(list('store-1-today,store-7-food').stdout)).toEqual(['store-1-today', 'store-7-food']);
         const empty = list('');
         expect(empty.status).toBe(1);
         expect(empty.stderr).toContain('WG_QA_SCENES contains an empty scene name');
