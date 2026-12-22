@@ -350,8 +350,8 @@ export function regenerate({
   if (!(Number.isFinite(fromMs) && end >= fromMs)) return [];
   const tr = sortByEffective(transitions, 'switch_at');
   // A medicine a Merge across zones added (vault.js mergeAcrossZones, bd
-  // med-1kro) has no slots before its newest regen_floor, and from there on that
-  // row's schedule: the row counts from its floor, in its place by `from`.
+  // med-1kro) has no slots before the regen_floor of its newest such row, and from
+  // there on that row's schedule: it counts from its floor, in its place by `from`.
   const sc = sortByEffective(scheds, 'from').map((h) => (h.regen_floor ? { ...h, from: h.regen_floor } : h));
   // `kept`: old instants a boundary kept past its switch; `targets`: new
   // instants a boundary named as a replacement — on the edit day one can lie
@@ -381,8 +381,8 @@ export function regenerate({
   const lastAt = (rows, key, at) => rows.filter((r) => Date.parse(r[key]) <= at).pop();
   const floorMs = new Map(medications.map((m) => {
     const id = m.recordId ?? m.id;
-    const floors = sc.filter((h) => h.regen_floor && sameMed(h.medication_id, id)).map((h) => Date.parse(h.regen_floor));
-    return [String(id), Math.max(m.created_at ? Date.parse(m.created_at) : -Infinity, ...floors)];
+    const merged = sc.filter((h) => h.regen_floor && sameMed(h.medication_id, id)).pop(); // the newest row, not the latest floor
+    return [String(id), Math.max(m.created_at ? Date.parse(m.created_at) : -Infinity, merged ? Date.parse(merged.regen_floor) : -Infinity)];
   }));
   // Archiving (medications.js writes a medsched row with `archived` at each
   // flip) cancels every open dose of the med, as the old archive path
@@ -537,9 +537,12 @@ export function mergedBoundary({ med, doses, row, vault }) {
     medications: [med], scheds: rows, transitions: tr, tzPlan, timeZone, fromMs, toMs, nowMs: toMs,
   });
   // The slots before row.regen_floor as well: an old tab does not know the floor.
+  // An earlier Merge's floor that this row moves back does not hide them either:
+  // with no slot to cancel there would be no row, and that floor would stand.
   const floor = Math.max(startMs, row.regen_floor ? Date.parse(row.regen_floor) : startMs);
+  const before = scheds.map((h) => (Date.parse(h.regen_floor) > floor ? { ...h, regen_floor: undefined } : h));
   const slots = [
-    ...plan(scheds, startMs, floor - 1),
+    ...plan(before, startMs, floor - 1),
     ...plan([...scheds, row], floor, doses[doses.length - 1].ms + 2 * DAY_MS),
   ];
   const table = lineageTable([...transitions, ...scheds]);

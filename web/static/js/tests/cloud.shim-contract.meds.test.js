@@ -2642,6 +2642,25 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         const lines = of('Phone', await list(merged, NEW_YORK, now, '2026-12-08T00:00:00Z', SPAN[1]));
         expect(lines.filter((l) => l.endsWith('due')), lines.join('\n')).toEqual([]);
     });
+
+    it('a second Merge whose floor is the earlier instant: the newest row\'s floor counts, today\'s untaken dose is due', async () => {
+        const SYDNEY = 'Australia/Sydney';
+        const phone = store();
+        await addMed(phone, SYDNEY, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
+        await takeDaily(phone, SYDNEY, '2026-12-01', '2026-12-08', '22:10'); // the mornings of 2–9 Dec
+        const account = store();
+        await addMed(account, TOKYO, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        const first = load(await merge(account, phone, at('2026-12-10T15:30:00Z'), TOKYO)); // 11 Dec in both zones
+        const third = store();
+        await addMed(third, NEW_YORK, '2026-12-01T12:00:00Z', 'Third', ['09:00']);
+        const now = at('2026-12-10T16:00:00Z'); // still 10 Dec in New York
+        const all = await merge(third, first, now, NEW_YORK);
+        const [medicine] = all.filter((r) => r.recordType === 'medication' && r.name === 'Phone');
+        expect(all.filter((r) => r.regen_floor && r.medication_id === medicine.recordId).map((r) => r.regen_floor).sort())
+            .toEqual(['2026-12-10T05:00:00.000Z', '2026-12-10T15:00:00.000Z']);
+        expect(await openLines(load(all), 'Phone', NEW_YORK, now, SPAN)).toEqual(
+            ['Phone 12-10T14:00 due', ...rows('Phone', '14:00', 'upcoming', ...NEXT)]);
+    });
 });
 
 // bd med-wi09.19 — an account with no pinned zone gets one: the first device
