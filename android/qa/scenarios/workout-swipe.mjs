@@ -82,12 +82,74 @@ export default async function workoutSwipe(ctx) {
   const sets = (await state()).sets;
   await ctx.stableShot('open');
 
+  // What each touch was for the page: its real length, and where the scroller stood from the touch on.
+  await page.evaluate(() => {
+    const all = (window.__swipeTrace = []);
+    const scroller = () => document.querySelector('#qa-control') || document.querySelector('.wg-session-strip');
+    addEventListener('touchstart', (e) => {
+      const g = { ms: null, moves: 0, dx: 0, at: [] };
+      const x = e.touches[0].clientX;
+      const t = e.timeStamp;
+      all.push(g);
+      const on = { passive: true, capture: true };
+      const move = (m) => { g.moves++; g.dx = Math.round(m.changedTouches[0].clientX - x); };
+      const end = (m) => {
+        g.ms = Math.round(m.timeStamp - t);
+        g.end = m.type;
+        g.dx = Math.round(m.changedTouches[0].clientX - x);
+        removeEventListener('touchmove', move, on);
+        removeEventListener('touchend', end, on);
+        removeEventListener('touchcancel', end, on);
+      };
+      addEventListener('touchmove', move, on);
+      addEventListener('touchend', end, on);
+      addEventListener('touchcancel', end, on);
+      const sample = () => {
+        const s = scroller();
+        const now = Math.round(performance.now() - t);
+        const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
+        if (g.at.at(-1)?.[1] !== pos) g.at.push([now, pos]);
+        if (now < 1500 && all.at(-1) === g) requestAnimationFrame(sample);
+      };
+      sample();
+    }, { passive: true, capture: true });
+  });
+  const trace = (n) => page.evaluate((k) => window.__swipeTrace.slice(-k), n);
+
+  // The same flicks on a bare scroll-snap scroller whose content never changes: what fails here is
+  // the injected input, what fails only on the strip is the strip.
+  await check('control: the same flicks on a bare snap scroller', async () => {
+    const seen = { single: [], double: [] };
+    await page.evaluate(() => {
+      const c = document.createElement('div');
+      c.id = 'qa-control';
+      c.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;background:gray';
+      c.innerHTML = '<div style="flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always"></div>'.repeat(4);
+      document.body.append(c);
+    });
+    const at = (n) => page.evaluate((k) => { const c = document.querySelector('#qa-control'); if (k !== null) c.scrollLeft = k * c.clientWidth; return c.scrollLeft / c.clientWidth; }, n);
+    for (let i = 0; i < 5; i++) {
+      await at(1);
+      await sleep(500);
+      await shell(swipeCmd(...left, 90));
+      await sleep(2500);
+      seen.single.push({ box: await at(null), trace: await trace(1) });
+      await at(0);
+      await sleep(500);
+      await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
+      await sleep(2500);
+      seen.double.push({ box: await at(null), trace: await trace(2) });
+    }
+    await page.evaluate(() => document.querySelector('#qa-control').remove());
+    return seen;
+  });
+
   await check('a. slow swipe: one forward, one back', async () => {
     await go(0);
-    await shell(swipeCmd(...left, 1200));
+    await shell(swipeCmd(width * 0.85, width * 0.2, 1200)); // no momentum: past the middle goes on
     expectAt(await settled(), 1, sets, 'forward');
     await ctx.stableShot('a-forward');
-    await shell(swipeCmd(...right, 1200));
+    await shell(swipeCmd(width * 0.2, width * 0.85, 1200));
     expectAt(await settled(), 0, sets, 'back');
     return { ok: true };
   });
@@ -109,13 +171,14 @@ export default async function workoutSwipe(ctx) {
 
   await check('b. quick flick ×10: exactly one exercise each', async () => {
     const landed = [];
+    r.flicks = [];
     for (let i = 0; i < 5; i++) {
-      await go(1);
-      await shell(swipeCmd(...left, 90));
-      landed.push((await settled()).box);
-      await go(1);
-      await shell(swipeCmd(...right, 90));
-      landed.push((await settled()).box);
+      for (const way of [left, right]) {
+        await go(1);
+        await shell(swipeCmd(...way, 90));
+        landed.push((await settled()).box);
+        r.flicks.push({ box: landed.at(-1), trace: await trace(1) });
+      }
     }
     if (String(landed) !== String([2, 0, 2, 0, 2, 0, 2, 0, 2, 0])) throw new Error(`landed on ${landed}`);
     return { landed };
@@ -127,7 +190,7 @@ export default async function workoutSwipe(ctx) {
       await go(0);
       await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
       const s = await settled();
-      landed.push({ box: s.box, current: s.current, gapMs: s.strip.touches.at(-1) });
+      landed.push({ box: s.box, current: s.current, gapMs: s.strip.touches.at(-1), trace: await trace(2) });
     }
     if (landed.some((l) => l.box !== 2 || l.current !== 2)) throw new Error(JSON.stringify(landed));
     return { landed };
@@ -186,9 +249,10 @@ export default async function workoutSwipe(ctx) {
 
   await check('accessibility tree at rest: one exercise', async () => {
     await go(1);
-    await shell('uiautomator dump /sdcard/wg-swipe.xml');
-    const xml = await shell('cat /sdcard/wg-swipe.xml');
-    const names = ['Swipe one', 'Swipe two', 'Swipe three'].filter((n) => xml.includes(`"${n}"`));
+    // The engine's own tree: uiautomator waits for an idle screen, and the session's clock ticks.
+    const cdp = await page.context().newCDPSession(page);
+    const { nodes } = await cdp.send('Accessibility.getFullAXTree');
+    const names = ['Swipe one', 'Swipe two', 'Swipe three'].filter((n) => nodes.some((x) => !x.ignored && x.name?.value === n));
     if (String(names) !== 'Swipe two') throw new Error(`exposed: ${JSON.stringify(names)}`);
     return { names };
   });
