@@ -2412,6 +2412,11 @@ input.wg-stepper__val::-webkit-inner-spin-button {
     gap: var(--space-sm);
 }
 
+/* Room for the message box's focus ring, which the scrolling body would clip. */
+.wg-feedback-modal .wg-sheet__body {
+    padding-top: var(--space-xs);
+}
+
 /* "What's sent" (med-kk1q.8): .wg-link's display beats the UA [hidden] rule. */
 .wg-feedback-modal [hidden] {
     display: none;
