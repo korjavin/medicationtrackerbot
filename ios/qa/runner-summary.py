@@ -101,7 +101,7 @@ for path in sorted(Path(sys.argv[3]).glob("*-activities.json")) if len(sys.argv)
         match = re.fullmatch(r"claim wait (\d+(?:\.\d+)?) s", title)
         if match:
             claims.append((test, float(match.group(1))))
-        match = re.fullmatch(r"tap (.+) (\d)/3, (-?\d+(?:\.\d+)? s after load(?: \(page ready\))?)", title)
+        match = re.fullmatch(r"tap (.+) (\d)/3, ((?:n/a|-?\d+(?:\.\d+)?) s after load(?: \(link opened\))?)", title)
         if match:
             if match.group(2) == "1" or step is None:
                 step = {"test": test, "label": match.group(1), "taps": [], "landed": False}

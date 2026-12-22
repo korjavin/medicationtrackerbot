@@ -57,19 +57,18 @@ enum QA {
     ///
     /// "After load" is the call's time since the newest GET / in the fake
     /// server's receipts (the service worker's own refresh counts too; negative
-    /// = the page loaded during the tap). A page the server did not send
-    /// (`served: false`) or no such GET: since this helper started, marked
-    /// "(page ready)".
-    static func tapRecorded(_ app: XCUIApplication, _ label: String, timeout: TimeInterval, served: Bool = true,
+    /// = the page loaded during the tap); "n/a" without one. The local page
+    /// has no receipt: `opened` is when the test opened the link that reloads
+    /// it, so its seconds are an upper bound, marked "(link opened)".
+    static func tapRecorded(_ app: XCUIApplication, _ label: String, timeout: TimeInterval, opened: Date? = nil,
                             file: StaticString = #filePath, line: UInt = #line, landed: () -> Bool?) {
         let button = webButton(app, label)
-        let ready = Date()
         var taps: [String] = []
         for k in 1...3 {
             let at = Date()
             button.tap()
-            let load = served ? lastDocumentGET() : nil
-            let after = String(format: "%.1f s after load", at.timeIntervalSince(load ?? ready)) + (load == nil ? " (page ready)" : "")
+            let seconds = (opened ?? lastDocumentGET()).map { String(format: "%.1f", at.timeIntervalSince($0)) } ?? "n/a"
+            let after = "\(seconds) s after load" + (opened == nil ? "" : " (link opened)")
             XCTContext.runActivity(named: "tap \(label) \(k)/3, \(after)") { _ in }
             taps.append("\(ISO8601DateFormatter().string(from: at)), \(after)")
             let tapped = Date()
@@ -98,10 +97,11 @@ enum QA {
     /// relabels the button "Moving your data…" and disables it before anything
     /// else (invite.js leaver, which also ignores a tap while moving), so the
     /// idle label still there with no claim page is a tap that did nothing.
-    static func tapOffer(_ app: XCUIApplication, _ offer: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+    /// `opened`: just before `app.open(link)`, which reloads the local page.
+    static func tapOffer(_ app: XCUIApplication, _ offer: XCUIElement, opened: Date, file: StaticString = #filePath, line: UInt = #line) {
         let idle = offer.label
         let button = webButton(app, idle)
-        tapRecorded(app, idle, timeout: 30, served: false, file: file, line: line) { !button.exists || claimButton(app).exists }
+        tapRecorded(app, idle, timeout: 30, opened: opened, file: file, line: line) { !button.exists || claimButton(app).exists }
     }
 
     /// The header's Settings gear, until `row` of the Settings page shows. The
