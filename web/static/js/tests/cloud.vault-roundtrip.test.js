@@ -1139,6 +1139,12 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     }
     // Deleted here under the import's id: it stays deleted.
     expect(merged([tomb(PLAN)], [dose(SLOT, 'tz_step')])).toEqual({ [PLAN]: 'deleted' });
+    // A deleted row is not a second form of the dose. A file can hold one under the
+    // slot id only: an export drops a deleted suffixed row, an import refuses it.
+    expect(merged([dose(SLOT, 'tz_step')], [tomb(SLOT), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: step });
+    expect(merged([dose(SLOT, 'tz_step', open)], [tomb(SLOT), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: step });
+    expect(merged([dose(PLAN, 'tz_step')], [dose(SLOT, 'tz_step'), tomb(PLAN)])).toEqual({ [PLAN]: step });
+    expect(() => vaultToRecords({ ...fixture, data: { tombstones: [{ recordType: 'intake', recordId: PLAN }] } }, { now: NOW })).toThrow(/Corrupt backup/);
     // Another medicine, another second, another suffix: another dose.
     for (const other of [dose('intake-8-1783497600', 'tz_step', { medication_id: 8 }), dose('intake-7-1783497601', 'tz_step', { scheduled_at: '2026-07-08T08:00:01.000Z' }), dose(`${PLAN}-2`, 'tz_step')]) {
       expect(Object.values(merged([other], [dose(SLOT, 'tz_step')])), other.recordId).toEqual([step, step]);
