@@ -674,7 +674,9 @@
     const CONSENT_MOUNTS = [
         ['medtracker-trial-ai', 'integrations-openai-trial-hint', [
             ['ai', 'Trial AI — meal descriptions & photos'],
-            ['tg', 'Trial AI — Telegram assistant & narrator (reads vault data to answer)']
+            // The narrator shares this scope; name it here again with its
+            // hidden screen (gamification-narrator.js, bd med-w6gx.43).
+            ['tg', 'Trial AI — Telegram assistant (reads vault data to answer)']
         ]],
         ['medtracker-trial-voice', 'integrations-elevenlabs-trial-hint', [
             ['voice', 'Trial voice — {operator}’s ElevenLabs agent']

@@ -35,7 +35,7 @@
     // a setting of the trial agent, not of this code.
     const COPY = {
         ai: {
-            eyebrow: 'Food logging',
+            eyebrow: 'Food and workout AI',
             icon: 'camera',
             sent: 'The meal or activity you describe, the photo you take, and names from your food list and workout plan. Not your blood pressure, body weight, sleep or heart rate.',
             where: 'Through our server to {AI provider}, encrypted in transit. Our server does not keep it after the reply.',
@@ -49,22 +49,24 @@
             ],
         },
         voice: {
+            // One text whatever own keys exist (either one still asks here): a
+            // text per case would let a yes outlive the key it was about.
             eyebrow: 'Voice calls',
             icon: 'mic',
             sent: 'Your voice, the transcript, and the health records the agent reads to answer you, including data imported from Apple Health or Health Connect.',
-            where: 'To ElevenLabs, the voice service, then through our server to {AI provider}, encrypted in transit. Our server does not store it. ElevenLabs keeps the transcript for about 1 day in {operator}’s account, not the recording.',
+            where: 'To ElevenLabs, the voice service, then through our server to {AI provider}, encrypted in transit. Our server does not store it. ElevenLabs keeps the transcript for about 1 day in {operator}’s account, not the recording. With your own ElevenLabs key, the call runs in your own account instead.',
             details: [
-                'During a call, ElevenLabs gets your voice and the transcript. The agent’s answers are written by {AI provider}, which gets the conversation so far each time you speak.',
+                'During a call, ElevenLabs gets your voice and the transcript. The agent’s answers are written by {AI provider}, which gets the conversation so far each time you speak. If you added your own AI key, your own AI provider writes the answers instead.',
                 'To answer you, the agent looks up any of your records, such as blood pressure, weight, workouts, medications, food, sleep, heart rate, trackers or notes. Both ElevenLabs and the AI provider get what it looks up, even the parts it doesn’t say aloud. If you import from Apple Health or Health Connect, that data is part of your records and can be sent too.',
                 'The agent can also add, change or delete records when you ask it to. When the agent logs a meal from a description, that description and the names from your food list go to the AI provider, like a meal you type.',
                 'A photo you send during a call goes, with the conversation so far, through our server to the AI provider that handles photos, not to ElevenLabs.',
-                'Our server passes the conversation on and does not store it. On the free trial, calls run in {operator}’s ElevenLabs account. The recording is not saved. The transcript is kept there for about 1 day, and {operator} could open it in that time. Beyond that, ElevenLabs and the AI provider handle it under their own terms and may keep it for a time.',
+                'Our server passes the conversation on and does not store it. On the free trial, calls run in {operator}’s ElevenLabs account. The recording is not saved. The transcript is kept there for about 1 day, and {operator} could open it in that time. If you added your own ElevenLabs key, the call runs in your own account instead, and its settings decide what is kept there. Beyond that, ElevenLabs and the AI provider handle it under their own terms and may keep it for a time.',
                 'Connecting Claude or ChatGPT is a separate switch and this permission does not turn it on. If you connect one, it can read the same records, including imported data.',
                 'Alternative: add your own ElevenLabs and AI keys in Settings → AI & integrations, and this data goes to your own accounts with those providers. The conversation still passes through our server on its way, and is not stored there.',
             ],
         },
         tg: {
-            eyebrow: 'Telegram agent',
+            eyebrow: 'Telegram assistant',
             icon: 'message',
             sent: 'Your Telegram messages, the recent conversation, and the records the assistant reads to answer them, including data imported from Apple Health or Health Connect.',
             where: 'Through our server to {AI provider}, encrypted in transit. The answer comes back to you through our server and Telegram, and both can read it.',
@@ -168,7 +170,7 @@
         sumTitle.textContent = 'Full details';
         const sumDesc = doc.createElement('span');
         sumDesc.className = 'wg-setting__desc';
-        sumDesc.textContent = copy.deviceCheck ? 'How the device check works and what our server keeps' : 'Exactly what is sent and where';
+        sumDesc.textContent = 'Exactly what is sent and where';
         sumBody.append(sumTitle, sumDesc);
         summary.append(sumBody, icon(doc, 'chev-d', 'wg-disc__chev'));
         const discBody = doc.createElement('div');
@@ -301,10 +303,10 @@
             // On the ModalManager stack so Back / Esc dismiss it like any sheet.
             window.ModalManager.register(modal.id, () => settle(null));
             window.ModalManager.open(modal.id);
-            // `once` can open while the user types a food search: a Space or
-            // Enter meant for the field must not be an Allow (or a no).
-            if (once) modal.tabIndex = -1;
-            try { (once ? modal : allowBtn).focus(); } catch (_) { /* ignore */ }
+            // The sheet can open while the user types a meal or a food search: a
+            // Space or Enter meant for the field must not be an Allow (or a no).
+            modal.tabIndex = -1;
+            try { modal.focus(); } catch (_) { /* ignore */ }
         });
 
         _pending[scope] = promise;

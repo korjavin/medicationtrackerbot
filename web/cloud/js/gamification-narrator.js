@@ -31,7 +31,7 @@
 //     THE NARRATOR (bd med-w6gx.43): its only caller, the Journey screen, is
 //     hidden (bd med-8xw5). Before that screen comes back, the `tg` text
 //     (features/trial-consent.js) must say what this sends, with its version
-//     raised.
+//     raised, and the Settings row (settings/integrations.js) must name it.
 // This module is cloud-only (apishim.js is its sole wiring); bot mode 404s the
 // /narrate probe and journey.js keeps its deterministic card.
 

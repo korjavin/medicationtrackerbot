@@ -119,11 +119,11 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
     // (web/domain/settings.js) so everyone who said yes is asked again, and
     // update both columns. A typo or layout fix updates only the hash.
     it.each([
-        ['ai', 'account', 2, 'c08ede9a7b053fd3'],
-        ['voice', 'account', 2, '245b7fb823dfc942'],
-        ['tg', 'account', 2, '3059e47ef9239c81'],
-        ['anon', 'iPhone', 2, 'fe705df6952bd7e8'],
-        ['anon', 'Android', 2, '8ae2747dd85b938d'],
+        ['ai', 'account', 2, 'a9f252789af05e62'],
+        ['voice', 'account', 2, 'dccf6c819f8758b7'],
+        ['tg', 'account', 2, 'c25fd22a3dfea03b'],
+        ['anon', 'iPhone', 2, '69f1e23fa1ddf4d7'],
+        ['anon', 'Android', 2, '8d6c34d5d20c844d'],
     ])('the %s text (%s) is the one its version %i was given to', (scope, where, version, hash) => {
         env.window.operatorName = () => '{operator}';
         env.window.trialAIProvider = () => '{AI provider}';
@@ -145,7 +145,7 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
     // top, the full disclosure in a closed "Full details" disclosure. The web
     // has no device check, so no fact for one.
     it('reads as facts: scope eyebrow, What’s sent / Where it goes / own key, no Device check on the web, details closed', async () => {
-        const eyebrows = { ai: 'Food logging', voice: 'Voice calls', tg: 'Telegram agent' };
+        const eyebrows = { ai: 'Food and workout AI', voice: 'Voice calls', tg: 'Telegram assistant' };
         for (const [scope, eyebrow] of Object.entries(eyebrows)) {
             const p = env.window.TrialConsent.request(scope);
             const el = modal();
@@ -165,6 +165,14 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
             await expect(p).resolves.toBe(false);
         }
         expect(env.window.apiCall).not.toHaveBeenCalled();
+    });
+
+    // It can open while the user types a meal or a food search.
+    it.each([['ai'], ['voice'], ['tg'], ['anon']])('the %s sheet does not put the keyboard on Allow', (scope) => {
+        if (scope === 'anon') env.document.documentElement.classList.add('wg-local-vault');
+        env.window.TrialConsent.request(scope);
+        expect(env.document.activeElement).toBe(modal());
+        modal().querySelector('[data-trial-consent-choice="deny"]').click();
     });
 
     it('Allow PATCHes { scope: true } and resolves true; the modal unmounts', async () => {
@@ -325,14 +333,6 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
             expect(apply).toHaveBeenCalledTimes(1);
             for (const fn of fns) expect(fn).toHaveBeenCalledTimes(1);
             expect(settled).not.toHaveBeenCalled();
-        });
-
-        // It can open while the user types a food search.
-        it('does not put the keyboard on Allow', async () => {
-            env.window.TrialConsent.retryAfterConsent(vi.fn().mockRejectedValue(once())).catch(() => {});
-            await flushPromises();
-            expect(env.document.activeElement).toBe(modal());
-            modal().querySelector('[data-trial-consent-choice="deny"]').click();
         });
 
         it('the card’s own ask is unchanged: closing it stores nothing', async () => {

@@ -2374,6 +2374,10 @@ input.wg-stepper__val::-webkit-inner-spin-button {
     overflow-wrap: anywhere;
 }
 
+.wg-trial-consent-modal .wg-sheethead__title {
+    white-space: normal;
+}
+
 /* Backup & import sheets (kit S7, bd med-ckm5.7) open over the pushed page,
    above #modal-overlay: they sit on their own dimmed backdrop
    (#importexport-sheet-backdrop, earlier in the DOM, same layer). It has its
