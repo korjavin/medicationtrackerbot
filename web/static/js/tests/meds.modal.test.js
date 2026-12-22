@@ -735,7 +735,8 @@ describe('Medication editor page (kit M5–M6)', () => {
             commitName(document, window, 'Candecor');
             await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
 
-            expect(window.apiCallDirect).toHaveBeenCalledWith('/api/medications/ema-check?name=Candecor', 'GET');
+            // The editor's own check only reads: it never starts the load.
+            expect(window.apiCallDirect).toHaveBeenCalledWith('/api/medications/ema-check?name=Candecor&poll=1', 'GET');
             expect(window.apiCallDirect.mock.calls.some(([url]) => url.includes('rx-check'))).toBe(false);
             const chip = document.getElementById('med-eu-chip');
             expect(chip.className).toBe('wg-chip wg-chip--ok');
@@ -798,20 +799,64 @@ describe('Medication editor page (kit M5–M6)', () => {
                 .toEqual(['2 separate products in one entry', '2 separate products in one entry']);
         });
 
+        // Mirrors web/domain/medications.js emaCheck over web/cloud/js/ema.js:
+        // 'idle' until a call without poll=1 starts the load.
+        const IDLE = { status: 'idle', candidates: [], ambiguous: false, source: null };
+
+        it('list not loaded (ER14): open and name commit only offer "Check name"; the press loads and checks (ER4), later names check by themselves', async () => {
+            const { document, window } = env;
+            let loaded = false;
+            window.apiCallDirect = vi.fn(async (url) => {
+                if (!url.includes('poll=1')) loaded = true;
+                return loaded ? ready(url.includes('Candecor') ? CANDECOR : []) : IDLE;
+            });
+            window.showAddModal();
+            commitName(document, window, '');
+            expect(slot(document).classList.contains('hidden')).toBe(true); // no name, no button
+
+            commitName(document, window, 'Candecor');
+            await vi.waitFor(() => expect(document.getElementById('med-eu-check')).not.toBeNull());
+            const btn = document.getElementById('med-eu-check');
+            expect(btn.className).toBe('wg-btn wg-btn--sm');
+            expect(slot(document).textContent).toBe('Check nameChecked on this phone; nothing is sent.');
+            expect(slot(document).classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('med-eu-retry')).toBeNull(); // not the "unavailable" state
+            expect(loaded).toBe(false);
+            // A press must not blur the name first (its change would repaint the slot).
+            const down = new window.MouseEvent('mousedown', { cancelable: true, bubbles: true });
+            btn.dispatchEvent(down);
+            expect(down.defaultPrevented).toBe(true);
+
+            btn.click();
+            await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
+            expect(document.getElementById('med-eu-check')).toBeNull();
+            commitName(document, window, 'Candekor');
+            await vi.waitFor(() => expect(slot(document).textContent).toContain('No exact match in the EU register.'));
+            expect(window.apiCallDirect.mock.calls.map(([url]) => url)).toEqual([
+                '/api/medications/ema-check?name=Candecor&poll=1',
+                '/api/medications/ema-check?name=Candecor',
+                '/api/medications/ema-check?name=Candekor&poll=1',
+            ]);
+        });
+
         it('first download shows real progress (ER4), then the chip; no match says the match is exact (ER6)', async () => {
             const { document, window } = env;
             window.apiCallDirect = vi.fn()
+                .mockResolvedValueOnce(IDLE)
                 .mockResolvedValueOnce({ status: 'loading', progress: 0.46, candidates: [], ambiguous: false, source: null })
                 .mockResolvedValue(ready(CANDECOR));
             window.showAddModal();
             commitName(document, window, 'Candecor');
+            await vi.waitFor(() => expect(document.getElementById('med-eu-check')).not.toBeNull());
+            document.getElementById('med-eu-check').click();
             await vi.waitFor(() => expect(slot(document).textContent).toContain('Loading the EU register, only this once.'));
             expect(slot(document).querySelector('.wg-meter__fill').style.getPropertyValue('--p')).toBe('46%');
             expect(slot(document).querySelector('.wg-macros__val').textContent).toBe('46%');
             await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
             expect(slot(document).textContent).not.toContain('Loading');
-            // Only the first call starts the load; the polls just read it.
+            // Only the press starts the load; the polls just read it.
             expect(window.apiCallDirect.mock.calls.map(([url]) => url)).toEqual([
+                '/api/medications/ema-check?name=Candecor&poll=1',
                 '/api/medications/ema-check?name=Candecor',
                 '/api/medications/ema-check?name=Candecor&poll=1',
             ]);
@@ -833,6 +878,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             window.apiCallDirect = vi.fn().mockResolvedValue(ready(CANDECOR));
             document.getElementById('med-eu-retry').click();
             await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
+            expect(window.apiCallDirect.mock.calls[0][0]).toBe('/api/medications/ema-check?name=Candecor'); // starts a load
 
             window.DataStore.applyOptimistic = vi.fn().mockResolvedValue({ commit: vi.fn(), rollback: vi.fn() });
             window.loadMeds = vi.fn();
@@ -923,7 +969,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             commitName(document, window, 'Candesartan');
             await vi.waitFor(() => expect(document.getElementById('med-rx-name').textContent).toBe('Rx · candesartan'));
             expect(window.apiCallDirect.mock.calls.map(([url]) => url)).toEqual([
-                '/api/medications/ema-check?name=Candesartan',
+                '/api/medications/ema-check?name=Candesartan&poll=1',
                 '/api/medications/rx-check?name=Candesartan',
             ]);
             expect(slot(document).classList.contains('hidden')).toBe(true);

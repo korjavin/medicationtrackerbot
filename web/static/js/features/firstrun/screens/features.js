@@ -70,6 +70,23 @@
         });
     }
 
+    // Account mode (bd med-w6gx.37): a new account checks medicine names
+    // against the EU register, on the phone. The shim writes it only for a
+    // vault that never held a medication and has no register stored; else it
+    // writes nothing. Not confirmed (not caught up yet, a failed write) keeps
+    // W1 open like the pref above: going on would leave the account on the US
+    // register, which sends names, without a pick.
+    function _startOnEuRegister() {
+        if (document.documentElement.classList.contains('wg-local-vault')) return Promise.resolve();
+        if (typeof window.apiCall !== 'function') return Promise.resolve();
+        return Promise.resolve(window.apiCall('/api/settings/med-register/first-run', 'POST')).then(function (res) {
+            if (!res || res.ok !== true) throw new Error('medicine register not saved');
+            // Settings paints the register from its cached bundle.
+            var ds = window.DataStore;
+            if (ds && typeof ds.invalidateTags === 'function') return ds.invalidateTags(['settings']);
+        });
+    }
+
     function _isEnabled(key) {
         var flags = window.featureSettings;
         if (!flags || typeof flags !== 'object' || typeof flags[key] !== 'boolean') return true;
@@ -272,6 +289,7 @@
             error.textContent = '';
             _persistAll(picked)
                 .then(_keepReminderText)
+                .then(_startOnEuRegister)
                 .then(function () { return helpers.finishPicker(picked); })
                 .catch(function () {
                     // Moving on now would leave unpicked sections silently ON

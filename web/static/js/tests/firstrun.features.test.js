@@ -241,6 +241,40 @@ describe('firstrun W1 module picker', () => {
         } finally { cleanup(); }
     });
 
+    // bd med-w6gx.37: the register default is part of the W1 save too. The fake
+    // mirrors web/cloud/js/apishim.js firstRunMedRegister: { ok } (false =
+    // not caught up, nothing written); apiCall answers null on a failure.
+    it('account mode asks for the EU register default; not confirmed keeps W1 open; local mode does not ask', async () => {
+        const URL_ = '/api/settings/med-register/first-run';
+        for (const local of [false, true]) {
+            const { window, document, cleanup } = loadFlow({ fetchMock: okFetch(), ...(local && { local }) });
+            try {
+                window.medications = [];
+                const register = vi.fn()
+                    .mockResolvedValueOnce({ ok: false })
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValue({ ok: true });
+                window.apiCall = vi.fn(async (url) => (url === URL_ ? register() : { ok: true, verbosity: 'generic' }));
+                const completed = () => window.apiCall.mock.calls.some((c) => c[0] === '/api/firstrun/complete');
+                window.WGFirstRun.mount();
+                if (!local) {
+                    for (let i = 0; i < 2; i++) {
+                        action(document, 'skip-all').click();
+                        await flush();
+                        expect(completed()).toBe(false);
+                        expect(document.getElementById('wg-firstrun-overlay').textContent).toContain('Couldn’t save your choices');
+                    }
+                }
+                action(document, 'skip-all').click();
+                await flush();
+                await flush();
+                expect(completed()).toBe(true);
+                expect(window.apiCall.mock.calls.filter((c) => c[0] === URL_))
+                    .toEqual(local ? [] : [[URL_, 'POST'], [URL_, 'POST'], [URL_, 'POST']]);
+            } finally { cleanup(); }
+        }
+    });
+
     // bd med-ta2n.21: Diary's notes live in Vitals, so Diary without Sleep
     // still keeps `health` on; Diary has no flag of its own but is a pick.
     it('Diary picked without Sleep keeps health on', async () => {

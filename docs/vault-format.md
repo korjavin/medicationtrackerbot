@@ -472,6 +472,8 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
 - **med_register** — Settings → "Check names in" (bd med-3u28.6): `"us"` | `"eu"`, on
   the same singleton through the same `BODY_FIELDS` entry, so the same rules apply:
   absent when unset (US), invalid ignored on import. The golden fixture has none.
+  A restore adds nothing; only the phone → account move stores `"eu"` for a file
+  without one, when it replaces the store (bd med-w6gx.37).
 - **features** — object map of feature-flag booleans (`food`, `bp`, `weight`,
   `medication`, `workout`, `health`, `gamification`, `weekly_digest`, …). Mirrors the
   `features` singleton `flags`.

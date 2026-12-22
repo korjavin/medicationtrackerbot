@@ -1437,7 +1437,7 @@ function bindMedRegister() {
         // With an account the choice syncs and survives a move or restore.
         const local = document.documentElement.classList.contains('wg-local-vault');
         const picked = await safeChoose('', [
-            { value: 'us', label: 'US register', sub: local ? 'Needs an account. Without one, no name check runs.' : 'Sends the name to RxNav (US NIH).', selected: current === 'us' },
+            { value: 'us', label: 'US register', sub: local ? 'Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.' : 'Sends the name through our server to NIH (RxNav).', selected: current === 'us' },
             { value: 'eu', label: 'EU register', sub: 'Checked on this phone; nothing is sent.', selected: current === 'eu' },
         ], { title: 'Check medicine names in', hint: local ? 'Applies on this phone only.' : '' });
         if ((picked !== 'us' && picked !== 'eu') || picked === current) return;

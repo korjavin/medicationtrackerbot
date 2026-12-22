@@ -38,8 +38,9 @@
 // HONESTY CONSTRAINTS (inherited from med-yor.1 — do not "simplify" these away):
 //   * The vault claim is TRUE and stays stated unconditionally.
 //   * The carve-outs do NOT share one activation story. The operator-default
-//     food DB has no toggle; RxNav is on by default (off only by picking the
-//     EU register, bd med-3u28.2) and has no BYO alternative at all.
+//     food DB has no toggle; RxNav is on for an account that stored no register
+//     and off on the EU register, which some new accounts start on (bd
+//     med-3u28.2, med-w6gx.37); it has no BYO alternative at all.
 //     Flattening them into "all opt-in" is a banned pattern in the guard.
 
 // How much the OPERATOR (whoever runs this service) can see of an entry's data.
@@ -702,9 +703,11 @@ export const PRIVACY_MANIFEST = [
     data: 'Drug-name queries, through a blind same-origin proxy',
     destination: 'The operator in transit, then RxNav (NIH)',
     operatorVisibility: 'plaintext',
-    retention: 'Never logged or stored by the application; only the resolved rxcui lands on the medication record. Mind the reverse proxy\'s access logs — the name travels in the query string',
+    retention: 'Never logged or stored by the application; only the resolved id (rxcui) and standard name land on the medication record, in the vault. Mind the reverse proxy\'s access logs — the name travels in the query string',
     activation: 'opt-out',
-    activationNote: 'when "Check names in" is US register (the default); with EU register picked, names are checked on this phone against the EMA register and nothing is sent',
+    // Two activations in one row (bd med-w6gx.37): opt-out where nothing was
+    // ever stored (= US), opt-in where first run or the move stored EU.
+    activationNote: 'on while "Check names in" is US register, which is what an account has until something else is stored. **Opt-in** for an account that finished first run with no medications, or that took its records from the app used without an account (a move into an empty account, or one that replaced its records): it starts on EU register, unless US register was already picked on the phone. With EU register, names are checked on this phone against the EMA register and nothing is sent',
     byo: 'None — there is no BYO alternative for drug lookups',
     evidence: ['internal/cloudserver/rxnav_proxy.go:48'],
     code: {
@@ -717,7 +720,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'Drug-name lookups',
-      detail: 'Drug-name searches are relayed through the operator\'s server to RxNav (NIH) — the server can see the drug name in transit but is blind by design: the application never logs or stores the query. Only the resolved drug id is kept on the medication record. This runs while Settings → Features → "Check names in" is US register, the default; pick EU register and names are checked on this phone instead, with nothing sent. EU register data — Source: European Medicines Agency (EMA), Article 57 product data, EMA/518502/2018 Rev.90, accessed October 2026. Contact-free A-D projection; original substance/product grouping retained. EMA source acknowledgement and legal notice apply; third-party material exceptions remain. There is no way to point it at a service of your own.',
+      detail: 'Drug-name searches are relayed through the operator\'s server to RxNav (NIH) — the server can see the drug name in transit but is blind by design: the application never logs or stores the query. Only the resolved drug id and its standard name are kept, on the medication record in your vault. This runs while Settings → Features → "Check names in" is US register: when you open a medication, enter its name or save it. With EU register, names are checked on this phone instead, when you press "Check name", and nothing is sent. Your account is on US register unless EU register was picked, you finished first run with no medications, or your records came from the app used without an account, into an empty account or replacing its records (a register picked on the phone comes along). EU register data — Source: European Medicines Agency (EMA), Article 57 product data, EMA/518502/2018 Rev.90, accessed October 2026. Contact-free A-D projection; original substance/product grouping retained. EMA source acknowledgement and legal notice apply; third-party material exceptions remain. There is no way to point it at a service of your own.',
     },
   },
 

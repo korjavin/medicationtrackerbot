@@ -198,9 +198,14 @@ disclosure defect:
    `web/cloud/js/aiclient.js:312-313`). Skipping key setup is not consent.
 2. **No toggle; active whenever the feature is used** — the operator-default
    food-DB proxy (setting your own endpoint removes the operator from the
-   path) and RxNav drug lookups (**always** proxied; there is no
-   bring-your-own alternative at all).
-3. **Always on, inherent to running the service** — the operational metadata
+   path).
+3. **On for some accounts, a setting turns it off** — RxNav drug lookups
+   (**always** proxied; there is no bring-your-own alternative at all). On
+   while "Check names in" is US register, which is what nothing stored means;
+   off on the EU register, where an account starts that finished first run
+   with no medications or took its records from the app used without an
+   account (bd med-w6gx.37).
+4. **Always on, inherent to running the service** — the operational metadata
    in §6.1–§6.3.
 
 The canonical, code-derived enumeration with per-row evidence is the

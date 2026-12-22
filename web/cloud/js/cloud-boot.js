@@ -543,7 +543,14 @@ window.MedTrackerCloudReady = (async function boot() {
         // mode 'merge' (bd med-o7zq.38): keep every record here and add the
         // file's absent ones (vault.js mergeRecords, receiver wins). Pending
         // writes stay queued: they are rows of the receiver, so they win too.
-        async importAll(json, { mode } = {}) {
+        // source 'move' (bd med-w6gx.37): the local → cloud pickup. The phone-only
+        // app sends no name anywhere, so records that replace an account's from
+        // there carry on without RxNav: with no register in the file the stored
+        // settings get 'eu' (absent means US). In the same store replace, since
+        // setBodySettings may not write before the pickup settles (canFloor) and
+        // the import ends in a reload. A merge writes nothing: the account keeps
+        // its own choice, absent included. A file restore keeps what the file says.
+        async importAll(json, { mode, source } = {}) {
             const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
@@ -607,6 +614,11 @@ window.MedTrackerCloudReady = (async function boot() {
                 // the delivery pref when the file carries none) stays queued —
                 // those records are in `survive`.
                 await dropPendingForTypes(VAULT_MANAGED_TYPES);
+                if (source === 'move') {
+                    // vaultToRecords always yields this row and drops an invalid register.
+                    const general = records.find((r) => r.recordType === 'settings');
+                    if (general.med_register === undefined) general.med_register = 'eu';
+                }
                 await replaceAllRecords([...records, ...survive], { armImport: true });
             } });
             // Every cached read predates the replace, and the caller reloads

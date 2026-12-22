@@ -3,10 +3,10 @@
 // asset is same-origin (router.go static, the native shells' local adapters),
 // so no medicine name leaves the phone.
 //
-// Lazy: nothing loads until the first EU check, and only with 'eu' picked in
-// Settings → Features → "Check names in" (the settings record's med_register,
-// bd med-3u28.6). One fetch per page (single-flight),
-// parsed once into createEMACatalogue.
+// Lazy: nothing loads until the user presses "Check name" (or Retry) in the
+// medication editor, and only with 'eu' in the settings record's med_register
+// (bd med-3u28.6, med-w6gx.37). Until then the state is 'idle'. One fetch per
+// page (single-flight), parsed once into createEMACatalogue.
 //
 // Own Cache API cache, named OUTSIDE the service worker's 'medtracker-cloud'
 // prefix (sw.js activate wipes every prefixed cache but the shell's):
@@ -135,8 +135,9 @@ let sharedLoader = null; // module-state: one register per page lifetime, shared
 
 // The domain's ema port. register() never waits for a download: it starts
 // the load and reports where it is, so the editor can paint real progress.
-// start: false (the editor's polls) only reads the state, so a failed load
-// stays 'unavailable' until the next check (or Retry) starts another.
+// start: false (the editor's own checks and polls, every Save) only reads the
+// state: 'idle' before the first load, and a failed load stays 'unavailable'
+// until "Check name" or Retry starts another.
 // register: async () => 'us' | 'eu' | null, the settings record's choice.
 export function createEmaPort({ register: picked, loader } = {}) {
   return {

@@ -1,0 +1,22 @@
+id: new-account-eu-register
+title: A new account sends no medicine name until the user picks the US register
+platforms: [web, android, ios]
+preconditions:
+  - A new account with no medication in it, at the first-run "What do you want to track?" page
+steps:
+  - Pick the features and continue
+  - Open Settings → Features and read "Check names in"
+  - Add a medication, press nothing else, and Save
+  - Pick US register, then rename the medication and Save
+invariants:
+  - After the first-run page "Check names in" shows EU register
+  - Adding and saving the medication sends no name to RxNav and downloads no EU register
+  - Only after the user picks US register does a name go to RxNav
+  - If the choice cannot be stored, the first-run page stays open and nothing is written
+  - An account that already holds a medication (a deleted one counts) keeps the register it had
+  - An existing account that never picked a register, and does not see the first-run page, still checks in the US register
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # the stored choice, the not-synced and failed-write cases, medication present; the first-run page's save and its stay-open: web/static/js/tests/firstrun.features.test.js
+  android: web/static/js/tests/cloud.shim-contract.meds.test.js  # same web code in the shell, data/logic only; page save: web/static/js/tests/firstrun.features.test.js
+  ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # same web code in the shell, data/logic only; page save: web/static/js/tests/firstrun.features.test.js
+source: [med-w6gx.37]

@@ -569,13 +569,14 @@ if (secondOk) await flow('eu-register-check', async () => {
   shown = await registerShown(pageB, 'EU register');
   check(shown === 'EU register', `after B's pull: B shows "${shown}", expected EU register`);
 
-  // B's next name check is the EU one: a new medication named Candecor shows
-  // the EU chip, and saving it sends nothing to RxNav.
+  // B's next name check is the EU one: a new medication named Candecor offers
+  // "Check name", the press shows the EU chip, and saving sends nothing to RxNav.
   await pageB.evaluate(() => window.switchTab('meds'));
   await pageB.locator('.med-tab[data-tab="schedule"]').first().click();
   await pageB.evaluate(() => window.showAddModal());
   await pageB.locator('#med-name').fill('Candecor');
   await pageB.locator('#med-name').dispatchEvent('change');
+  await pageB.locator('#med-eu-check').click();
   await pageB.locator('#med-eu-chip', { hasText: 'EU · Candesartan Cilexetil' }).waitFor({ timeout: 60000 });
   await pageB.locator('#med-dosage').fill('8mg');
   await pageB.locator('#med-modal-save-btn').click();

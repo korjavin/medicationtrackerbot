@@ -295,7 +295,9 @@ export function createApiRouter(ctx, {
     }
     if (rec && (rec.med_register === 'us' || rec.med_register === 'eu')) return rec.med_register;
     if (legacyMedRegister() !== 'eu') return 'us';
-    await carryLegacyMedRegister().catch(() => {}); // a failed write retries on the next read
+    // The carry-over (bd med-3u28.6, Archie 16428): the 'eu' key is the user's
+    // own pick, so it goes into the record. A failed write retries on the next read.
+    await writeEuRegister().catch(() => {});
     return 'eu';
   };
   const rxnorm = rxnormPort && {
@@ -316,25 +318,38 @@ export function createApiRouter(ctx, {
       return null;
     }
   }
-  // The carry-over (bd med-3u28.6, Archie 16428): 'eu' key + no field → one
-  // setBodySettings({ med_register: 'eu' }) at now() (the user's own pick;
-  // rule 12 n/a). mergeGeneral writes the whole singleton from this mirror,
-  // so only once this page may derive from it: canFloor (a pull in this page
-  // load reached the tail, the move pickup settled). Local mode has no pull
-  // and no other device, so it carries at once. Idempotent by the field's
-  // presence; single-flight so concurrent reads write once.
-  let carrying = null;
-  function carryLegacyMedRegister() {
-    carrying = carrying || (async () => {
+  // The only code that writes a register the user did not just pick, and it
+  // only ever writes 'eu' (bd med-w6gx.37): an absent field already means US,
+  // and a written 'us' would beat an 'eu' key another device still has to
+  // carry. Two callers: the carry-over above and the W1 save below.
+  // An ordinary now() write, not a floor (rule 12 n/a): setBodySettings puts
+  // the whole singleton from this mirror, so only once this page may derive
+  // from it: canFloor (a pull in this page load reached the tail, the move
+  // pickup settled). Local mode has no pull and no other device, so it writes
+  // at once. Only while the field is absent (re-read inside the write queue);
+  // single-flight so concurrent reads write once. Resolves false when canFloor
+  // refused and nothing was written.
+  let writingEu = null;
+  function writeEuRegister() {
+    writingEu = writingEu || (async () => {
       try {
-        if (!portFactory && !(await canFloor())) return;
-        const rec = (await records.list('settings')).find((r) => r.recordId === 'settings' && !r.deleted);
-        if (!rec || rec.med_register === undefined) await settings.setBodySettings({ med_register: 'eu' });
+        if (!portFactory && !(await canFloor())) return false;
+        await settings.setBodySettings({ med_register: 'eu' }, { ifAbsent: true });
+        return true;
       } finally {
-        carrying = null;
+        writingEu = null;
       }
     })();
-    return carrying;
+    return writingEu;
+  }
+  // First run (W1 save): a vault that never held a medication starts on EU.
+  // Raw, tombstones included: a deleted one's name may already have gone to
+  // RxNav, so that account keeps what it had and nothing is written.
+  // ok: false (not caught up) keeps W1 open.
+  async function firstRunMedRegister() {
+    const caught = !!portFactory || await canFloor(); // before the read below: it must see the pulled mirror
+    if ((await records.listRaw('medication')).length) return { ok: true };
+    return { ok: caught && await writeEuRegister() };
   }
   const records = recordsOverride || (portFactory ? portFactory(origin) : recordsPort(ctx, origin));
   const reminderEffects = { ...cloudReminders, ...effects };
@@ -809,6 +824,9 @@ export function createApiRouter(ctx, {
     // Partial patch of the body settings (height_cm, height_unit, show_bmi,
     // bmi_nudge_dismissed, med_register — settings.js BODY_FIELDS); null resets a field.
     if (path === '/api/settings/body' && method === 'PATCH') return settings.setBodySettings(body);
+
+    // The W1 save's register default (bd med-w6gx.37). Page only, no MCP op.
+    if (path === '/api/settings/med-register/first-run' && method === 'POST') return firstRunMedRegister();
 
     if (path === '/api/settings' && method === 'POST') {
       // Mirrors handleUpdateSettings: a timezone change goes through the tz

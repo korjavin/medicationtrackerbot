@@ -50,6 +50,8 @@
     input.value = 'Candecor';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
+    // Every caller is a page that has not loaded the list: only the press does (bd med-w6gx.37).
+    (await wait(() => document.querySelector('#med-eu-check'), 'Check name')).click();
     await wait(() => visible(document.querySelector('#med-eu-chip')), 'EU chip');
     state.chip = document.querySelector('#med-eu-chip').textContent.trim();
   }
@@ -83,6 +85,7 @@
     const row = await wait(() => document.querySelector(`[data-med-id="${med.id}"]`), 'saved row');
     row.click();
     const saved = await wait(() => visible(document.querySelector('#med-eu-saved')) && document.querySelector('#med-eu-saved'), 'saved entry');
+    (await wait(() => document.querySelector('#med-eu-check'), 'Check name')).click();
     const chip = await wait(() => visible(document.querySelector('#med-eu-chip')) && document.querySelector('#med-eu-chip'), 'offline chip');
     state.saved = saved.textContent.trim(); state.chip = chip.textContent.trim();
   }

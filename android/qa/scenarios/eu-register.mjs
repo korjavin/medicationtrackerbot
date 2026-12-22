@@ -49,7 +49,8 @@ async function timedCheck(name) {
     if (remaining <= 0) { res = { status: 'timeout', candidates: [] }; break; }
     let timer;
     try {
-      // Same contract as the editor (meds-history.js): poll=1 only observes the loader.
+      // Same contract as the editor's "Check name" (meds-history.js): the first call starts
+      // the load, poll=1 only observes the loader.
       // Starting again on every poll can hide a failed load in an endless retry loop.
       res = await Promise.race([
         window.apiCall(`/api/medications/ema-check?name=${encodeURIComponent(name)}${polls ? '&poll=1' : ''}`),
@@ -187,7 +188,7 @@ export default async function euRegister(ctx) {
     await openChoice();
     const choices = page.locator('.mt-confirm-modal__choice');
     r.usCopy = await choices.filter({ hasText: 'US register' }).textContent();
-    if (!r.usCopy.includes('Needs an account. Without one, no name check runs.')) throw new Error(`local US copy: ${r.usCopy}`);
+    if (!r.usCopy.includes('Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.')) throw new Error(`local US copy: ${r.usCopy}`);
     if (!(await page.locator('.mt-confirm-modal').textContent()).includes('Applies on this phone only.')) throw new Error('missing device-local choice hint');
     await ctx.stableShot('er2-local-choice');
     await choices.filter({ hasText: 'EU register' }).click();
@@ -259,6 +260,11 @@ export default async function euRegister(ctx) {
       await page.locator('#med-name').fill('QA loading medication');
       await page.locator('#med-dosage').fill('5mg');
       await page.locator('#med-name').dispatchEvent('change');
+      // ER14: opening and naming a medication load nothing; the button does.
+      await page.locator('#med-eu-check').waitFor({ timeout: 30_000 });
+      await ctx.stableShot('er14-check-name');
+      if (r.assetRequests.progress) throw new Error('the register loaded before "Check name"');
+      await page.locator('#med-eu-check').click();
       await page.locator('#med-eu-slot .wg-meter').waitFor({ timeout: 30_000 });
       r.progressText = await page.locator('#med-eu-slot').textContent();
       // The emulator launcher may raise an ANR over the WebView. Dismiss it promptly;
@@ -420,6 +426,7 @@ export default async function euRegister(ctx) {
       r.offlineRow = await row.textContent();
       if (!r.offlineRow.includes('EU Candesartan Cilexetil')) throw new Error(`offline row lost saved EU match: ${r.offlineRow}`);
       await row.click();
+      await page.locator('#med-eu-check').click(); // a new page load: nothing read until pressed
       await chipIs('EU · Candesartan Cilexetil');
       await page.locator('#med-eu-saved').waitFor({ timeout: 30_000 });
       r.offlineSaved = await page.locator('#med-eu-saved').textContent();
@@ -564,6 +571,7 @@ export default async function euRegister(ctx) {
     await page.evaluate(() => { window.switchTab('meds'); window.showAddModal(); });
     await page.locator('#med-name').fill('Candecor');
     await page.locator('#med-name').dispatchEvent('change');
+    await page.locator('#med-eu-check').click();
     await chipIs('EU · Candesartan Cilexetil');
     await waitForAsync('account cache', hasCachedAsset);
     r.accountCache = await page.evaluate(async (asset) => {

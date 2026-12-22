@@ -42,6 +42,8 @@
     input.value = 'Candecor';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
+    // The EU list loads only on the press (bd med-w6gx.37).
+    (await wait(() => document.querySelector('#med-eu-check'), 'Check name')).click();
     await wait(() => visible(document.querySelector('#med-eu-chip')), 'EU chip');
     document.querySelector('#med-dosage').value = '8mg';
     document.querySelector('[data-schedule-type="as_needed"]').click();

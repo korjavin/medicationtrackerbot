@@ -601,6 +601,68 @@ describe('cloud medication identity through the real RxNorm port', () => {
             expect(settingsWrites(write)).toHaveLength(1); // the test's own put
             expect(env.window.localStorage.getItem('medRegister:unknown')).toBe('us');
         });
+
+        // bd med-w6gx.37: the W1 save's default. It only ever writes 'eu'.
+        describe('first run (POST /api/settings/med-register/first-run)', () => {
+            const FIRST_RUN = ['/api/settings/med-register/first-run', 'POST'];
+            const settingsRow = async () => (await env.records.list('settings')).find((r) => r.recordId === 'settings');
+
+            // testscenarios/common/new-account-eu-register.yaml
+            it('an empty vault gets EU: the first medicine sends no name and loads no EU register', async () => {
+                const ensure = vi.fn();
+                // Mirrors web/cloud/js/ema.js createEmaLoader: 'idle' before ensure().
+                const router = routerWith({ emaLoader: { ensure, state: () => ({ status: 'idle' }) } });
+                await env.records.put('settings', { recordId: 'settings', clientTs: 5, deleted: false, timezone: 'Asia/Tokyo' });
+                expect(await router(...FIRST_RUN)).toEqual({ ok: true });
+                expect(await settingsRow()).toMatchObject({ timezone: 'Asia/Tokyo', med_register: 'eu' });
+                const { id } = await router('/api/medications', 'POST', edit('Lipitor'));
+                await router(`/api/medications/${id}`, 'POST', edit('Sortis'));
+                expect((await router('/api/medications/ema-check?name=Sortis&poll=1')).status).toBe('idle');
+                expect(fetchRxnav).not.toHaveBeenCalled();
+                expect(ensure).not.toHaveBeenCalled();
+            });
+
+            it('a vault that ever held a medication, a deleted one too, writes nothing and stays on the US lookup', async () => {
+                for (const gone of [false, true]) {
+                    await env.records.put('medication', { ...LIPITOR });
+                    if (gone) await env.records.del('medication', 1);
+                    const write = vi.spyOn(env.records, 'put');
+                    // Not caught up: nothing to write, so W1 is not held up either.
+                    expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: true });
+                    expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true });
+                    expect(settingsWrites(write)).toHaveLength(0);
+                    write.mockRestore();
+                }
+                await routerWith()('/api/medications/rx-check?name=Lipitor');
+                expect(fetchRxnav).toHaveBeenCalled();
+            });
+
+            it('not caught up (canFloor false): ok false, nothing written', async () => {
+                const write = vi.spyOn(env.records, 'put');
+                expect(await routerWith({ canFloor: async () => false })(...FIRST_RUN)).toEqual({ ok: false });
+                expect(settingsWrites(write)).toHaveLength(0);
+            });
+
+            it('a stored choice stands, also one that lands while the write is queued; no "us" is ever written', async () => {
+                const write = vi.spyOn(env.records, 'put');
+                await pick('us');
+                expect(await routerWith()(...FIRST_RUN)).toEqual({ ok: true });
+                expect((await settingsRow()).med_register).toBe('us');
+                expect(settingsWrites(write)).toHaveLength(1); // the pick
+
+                // The user's pick is queued first; the default's re-read sees it.
+                await env.records.put('settings', { recordId: 'settings', clientTs: 6, deleted: false });
+                await Promise.all([pick('us'), routerWith()(...FIRST_RUN)]);
+                expect((await settingsRow()).med_register).toBe('us');
+            });
+
+            it('two at once write once', async () => {
+                const router = routerWith();
+                const write = vi.spyOn(env.records, 'put');
+                await Promise.all([router(...FIRST_RUN), router(...FIRST_RUN), router(...FIRST_RUN)]);
+                expect(settingsWrites(write).map(([, r]) => r.med_register)).toEqual(['eu']);
+            });
+        });
     });
 
     it('does not revive a saved chip or block Save when RxNav is unavailable', async () => {
@@ -643,6 +705,7 @@ describe('saved EU register match (bd med-3u28.10)', () => {
     });
     let env;
     let reg;
+    let ensure;
 
     beforeEach(async () => {
         env = loadCloudShimFrontendEnv();
@@ -650,9 +713,10 @@ describe('saved EU register match (bd med-3u28.10)', () => {
         env.window.loadMeds = vi.fn();
         env.window.safeAlert = vi.fn();
         reg = { status: 'ready', catalogue: REV90 };
+        ensure = vi.fn();
         env.window.offlineAwareApiCall = createApiRouter({}, {
             records: env.records, win: env.window, rxnorm: null,
-            emaLoader: { ensure: vi.fn(), state: () => reg },
+            emaLoader: { ensure, state: () => reg },
             now: () => Date.parse('2026-10-30T12:00:00Z'), timeZone: () => 'UTC',
             effects: { scheduleReminderRecompute: vi.fn() },
         });
@@ -814,6 +878,20 @@ describe('saved EU register match (bd med-3u28.10)', () => {
         expect(med.ema).toEqual(REF90('Voltaren', 'Diclofenac Potassium'));
         const rowEl = window._buildMedsRow(med, JSON.parse(med.schedule)); // ER13
         expect(rowEl.querySelector('.wg-meds-row__eu').textContent).toBe('EU Diclofenac Potassium');
+
+        // Reopened after a reload, list not loaded: the saved match with
+        // "Check name" under it (ER14); opening loads nothing.
+        reg = { status: 'idle' };
+        window.closeModal();
+        window.fillMedEditor(med);
+        await vi.waitFor(() => expect(document.getElementById('med-eu-check')).not.toBeNull());
+        expect(Array.from(document.getElementById('med-eu-slot').children, (el) => el.textContent)).toEqual([
+            'EU · Diclofenac Potassium', 'Saved EU entry · Rev.90, data of 09.10.2026',
+            'Check name', 'Checked on this phone; nothing is sent.',
+        ]);
+        expect(ensure).not.toHaveBeenCalled();
+        document.getElementById('med-eu-check').click();
+        await vi.waitFor(() => expect(ensure).toHaveBeenCalledTimes(1));
 
         // Offline reopen: the register can't load; the saved match still shows.
         reg = { status: 'unavailable' };
