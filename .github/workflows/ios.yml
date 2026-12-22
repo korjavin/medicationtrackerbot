@@ -3,6 +3,9 @@ name: iOS
 # macOS minutes cost ~10x Linux and mobile CI was removed once for spend
 # (med-2ue): this runs ONLY on ios/, this file, or the web app the build
 # bundles for local mode (bd med-o7zq.4), or by hand. See docs/ios.md.
+# On a PR the Mac `build` runs only when the PR changes ios/, this file or
+# tests/visual/ (the `gate` job, bd med-bxwp); web-only PRs start no Mac.
+# Pushes to master and dispatches never ask the gate.
 # deploy.yml ignores ios/** and this file, so iOS-only merges never redeploy.
 # The `visual` job (Simulator screenshots, bd med-y5xx.3) is opt-in on top:
 # PR label `ios-visual`, or a dispatch with visual=true. So is the `qa` job
@@ -27,6 +30,8 @@ on:
     branches: [master]
     # labeled: adding `ios-visual` / `ios-qa` starts the visual / qa job (build skips that event).
     types: [opened, synchronize, reopened, labeled]
+    # Keep web/** here: this filter also applies to labeled events, so without
+    # it the labels would do nothing on a web-only PR. `gate` skips the build.
     paths:
       - 'ios/**'
       - '.github/workflows/ios.yml'
@@ -157,10 +162,32 @@ jobs:
           path: evidence/
           retention-days: 3
 
+  # Does this PR need the Mac build (bd med-bxwp)? Only an explicit "no iOS
+  # change" answers false; a git error answers true.
+  gate:
+    if: github.event_name == 'pull_request' && github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      # The PR's merge commit and its parents: HEAD^1 is the base it merges into.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          build=true
+          if git diff --quiet HEAD^1 HEAD -- ios tests/visual .github/workflows/ios.yml; then build=false; fi
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: gate
     # Simulator flags AND modifier-only dispatches must never reach TestFlight.
     # A default dispatch still intentionally runs the distribution build.
-    if: github.event.action != 'labeled' && !inputs.visual && !inputs.qa && !inputs.health_diagnostic && !inputs.health_sign && !inputs.visual_scenes && !inputs.qa_parts
+    # !cancelled() lets it run after a skipped gate (push, dispatch) or a failed
+    # one; both leave the output empty, which is not 'false', so it builds.
+    if: github.event.action != 'labeled' && !inputs.visual && !inputs.qa && !inputs.health_diagnostic && !inputs.health_sign && !inputs.visual_scenes && !inputs.qa_parts && !cancelled() && needs.gate.outputs.build != 'false'
     # Job-level, so a visual run never cancels a build or a TestFlight dispatch.
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
