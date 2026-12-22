@@ -1569,8 +1569,10 @@ export function createApiRouter(ctx, {
         // reminder is answered and must go (med-r3dm). These actions return void,
         // so read the session BEFORE the write — group_id/scheduled_date don't
         // change (next-variant replaces the slot in place, keeping its recordId
-        // and numeric id — bd med-8j12, bd med-qhpu). snooze
-        // (the chain re-fires on purpose), cancel-preskip (back to pending) and
+        // and numeric id — bd med-8j12, bd med-qhpu). snooze ends it too: an
+        // older Telegram Snooze's re-fire must not ring inside the new one, and
+        // the recompute below plans the reminder at the snooze end (med-iiqb).
+        // cancel-preskip (back to pending) and
         // next-variant/set-variant (same slot, new variant) deliberately keep it.
         //
         // startSession may re-key onto TODAY's slot when the tapped session is a
@@ -1581,7 +1583,7 @@ export function createApiRouter(ctx, {
         // scheduled push for that day survives. The re-key path also implies today
         // had no live pending reminder for the group — getNext would have surfaced
         // today's occurrence instead of a future one if it had.
-        const answersReminder = action === 'start' || action === 'skip' || action === 'preskip';
+        const answersReminder = action === 'start' || action === 'skip' || action === 'preskip' || action === 'snooze';
         const details = answersReminder ? await workout.getSessionDetails(id) : null;
         let startedId;
         if (action === 'start') startedId = await workout.startSession(id);
@@ -1593,8 +1595,10 @@ export function createApiRouter(ctx, {
         else await workout.nextVariant(id);
         if (details) cancelReminderRefire(workoutReminderStem(details.session));
         // start/snooze/skip change the session's status, which the horizon uses
-        // to suppress the recurring reminder — re-push so the relay follows.
-        scheduleReminderRecompute(ctx, { records, timeZone });
+        // to suppress the recurring reminder — re-push so the relay follows. A
+        // snooze uploads at once, as a dose's does: the cancel above just ended
+        // whatever else would have brought the reminder back.
+        scheduleReminderRecompute(ctx, { records, timeZone }, action === 'snooze' ? 0 : undefined);
         // start may run a different session than the tapped one (re-key onto
         // today, or ad-hoc) — name it so the caller opens the right one.
         return startedId != null ? { session_id: startedId } : true;

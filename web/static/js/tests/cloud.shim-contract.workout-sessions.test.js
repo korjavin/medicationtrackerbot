@@ -145,6 +145,9 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             ['skip', (window, id) => window.apiCall(`/api/workout/sessions/${id}/skip`, 'POST')],
             ['preskip', (window, id) => window.apiCall(`/api/workout/sessions/${id}/preskip`, 'POST')],
             ['start', (window, id) => window.apiCall(`/api/workout/sessions/${id}/start`, 'POST')],
+            // An older Telegram Snooze's re-fire must not ring inside this one
+            // (med-iiqb); the next schedule upload plans the snooze end.
+            ['snooze', (window, id) => window.apiCall(`/api/workout/sessions/${id}/snooze`, 'POST', { minutes: 60 })],
         ]) {
             it(`${name} posts exactly one cancel-refire for the session's own stem`, async () => {
                 const { window } = env;
@@ -159,16 +162,6 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
                 expect(cancelBodies(fetchMock)).toEqual([stemOf(group, first.session)]);
             });
         }
-
-        it('snooze keeps the chain — the reminder is meant to come back', async () => {
-            const { window } = env;
-            await makeRotatingGroup(window, ['Push', 'Pull']);
-            const first = await window.apiCallDirect('/api/workout/sessions/next');
-
-            await window.apiCall(`/api/workout/sessions/${first.session.id}/snooze`, 'POST', { minutes: 60 });
-
-            expect(cancelBodies(fetchMock)).toEqual([]);
-        });
 
         it('an ad-hoc session cancels nothing — it never carried a callback stem', async () => {
             const { window } = env;

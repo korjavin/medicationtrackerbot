@@ -395,6 +395,23 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 			if delivery == "" {
 				delivery = DeliveryWebPush
 			}
+			// A Telegram workout Snooze armed a relay re-fire, and the vault then
+			// plans the same snooze end (med-iiqb): Telegram gets the re-fire
+			// only, also when it was sent moments ago; Web Push has just this row.
+			if delivery != DeliveryWebPush && strings.HasPrefix(e.TGCallback, workoutPrefix) {
+				var n int
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM scheduled_pushes WHERE account_id = ? AND origin = ? AND tg_callback = ? AND fire_at_unix = ?`,
+					accountID, PushOriginRelayRefire, e.TGCallback, storedb.TimeToUnix(e.FireAt)).Scan(&n); err != nil {
+					return err
+				}
+				if n > 0 {
+					if delivery == DeliveryTelegram {
+						continue
+					}
+					delivery, e.TGText = DeliveryWebPush, ""
+				}
+			}
 			// ct is NOT NULL, and a telegram-only entry has no ciphertext: a nil
 			// []byte binds as NULL, an empty one as a zero-length blob.
 			ct := e.CT
@@ -415,6 +432,9 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 // medSlotPrefix is tgclient.CallbackSlotPrefix (cloudstore does not import
 // tgclient): the med dose stem "s:<slotUnix>".
 const medSlotPrefix = "s:"
+
+// workoutPrefix is the workout stem's, "w:<groupId>:<YYYYMMDD>" (tgclient).
+const workoutPrefix = "w:"
 
 // inChainWindow reports whether stem is a med slot stem whose slot is at most
 // window in the past (a future slot counts as inside).

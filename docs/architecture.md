@@ -259,7 +259,8 @@ So (bd med-kbpf):
   tap, still cancels via `POST /api/telegram/cancel-refire`.
 
 An in-app terminal transition (dose confirm, workout complete/skip/start, a BP
-or weight reading logged in the app) calls
+or weight reading logged in the app), or a workout snoozed in the app (its
+snooze end is a horizon entry, bd med-iiqb), calls
 `cancel-refire` with the reminder's own stem, which drops the pending re-fire
 **and** best-effort deletes the last live message for `s:`/`w:`/`bp:`/`wt:`
 alike — the stem is validated with `tgclient.ValidCallbackStem`, and the message
