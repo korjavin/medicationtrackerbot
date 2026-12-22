@@ -345,6 +345,50 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     expect(seen).toEqual([['a', true]]);
   });
 
+  // bd med-3p2h.4: a phone Take drained while the page is hidden keeps its
+  // "not logged" report for the drain this recompute starts.
+  it('in a shell with local notifications, the page becoming visible recomputes; becoming hidden does not', async () => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
+    const doc = dom.window.document;
+    let state = 'visible';
+    Object.defineProperty(doc, 'visibilityState', { get: () => state, configurable: true });
+    vi.stubGlobal('document', doc);
+    try {
+      const recomputeAndPush = vi.fn(async () => {});
+      await runBoot({
+        // Mirrors native/local-notifications.js isSupported() / onAction(fn) (:24, :80).
+        setupWindow(win) { win.LocalNotifications = { isSupported: () => true, onAction() {} }; },
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => async () => null },
+          'sync.js': {
+            pullOnOpen: async () => {},
+            pulledThisSession: () => false,
+            hasCaughtUp: async () => true,
+            startReconnectAutoDrain: () => () => {},
+            getSyncStatus: async () => ({}),
+          },
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      const turn = async (to) => {
+        state = to;
+        doc.dispatchEvent(new dom.window.Event('visibilitychange'));
+        await new Promise((r) => setTimeout(r, 0));
+      };
+      await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalled());
+      recomputeAndPush.mockClear();
+      await turn('hidden');
+      expect(recomputeAndPush).not.toHaveBeenCalled();
+      await turn('visible');
+      expect(recomputeAndPush).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
+  });
+
   // bd med-vjxz.1: in the app shells, the first drain to settle after a return
   // to the front logs its outcome as words, never record ids or error text.
   it('logs the resume pull outcome to the shell diagnostic log, words only', async () => {

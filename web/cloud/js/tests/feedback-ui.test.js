@@ -475,7 +475,7 @@ describe('feedback-ui', () => {
     describe('Report an AI answer (kit RA2/RA3, bd med-w6gx.44)', () => {
         const ANSWER = 'White rice, cooked, 160 g, 208 kcal\nBroccoli with olive oil, 120 g, 117 kcal';
         const FIRST_LINE = 'About an AI answer: meal review';
-        // Mirrors web/static/js/core/utils.js:704 reportAnswer: the event on the
+        // Mirrors web/static/js/core/utils.js:705 reportAnswer: the event on the
         // launcher row, detail { about, answer: lines joined by \n }.
         async function report(answer = ANSWER) {
             await mountFeedbackLauncher({});

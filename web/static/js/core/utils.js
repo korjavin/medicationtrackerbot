@@ -279,7 +279,8 @@ function safeForm(msg, content, opts) {
 // dialog family (kit components.html "Dialog family (D1)", med-ckm5.5):
 //   tone 'danger' (data loss) | 'warn' (reversible) | 'info' (a choice) picks
 //     the icon tile; destructive:true with no tone means tone 'danger'.
-//     destructive (or tone 'danger') paints the confirm filled clay.
+//     destructive (or tone 'danger') paints the confirm filled clay;
+//     destructive:false with tone 'danger' keeps it sun (kit WD17).
 //   hint: a quiet .wg-hint line under the message (the HW6 copy offer).
 //   caution: a warn-icon .wg-hint line (no box, never a red error) after the hint.
 //   facts: [{ text, gone }] — what goes (gone: ×, li.is-gone) and what stays
@@ -303,7 +304,7 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
         ? String(opts.typedConfirm).trim() : '';
     const typedPhrase = typedWord.toLowerCase();
     const tone = opts.tone || (opts.destructive ? 'danger' : 'warn');
-    const danger = !!opts.destructive || opts.tone === 'danger';
+    const danger = opts.destructive ?? opts.tone === 'danger';
     const iconSvg = (name, size) => {
         if (!window.WGIcons) return null;
         try { return window.WGIcons.iconSvg(name, { size }); } catch (_) { return null; }
