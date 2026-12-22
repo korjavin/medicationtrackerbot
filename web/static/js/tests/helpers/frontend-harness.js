@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import * as WorkoutDomain from '../../../../domain/workout.js';
+import { operatorName, trialAIProvider } from '../../../../cloud/js/operator-name.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -216,6 +217,10 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   // (messenger-adapter.js is BrowserAdapter-only), and no
   // BOT_USERNAME/OIDC_CONFIG globals (the bot config script is gone).
   window.__MEDTRACKER_CLOUD__ = true;
+  // The real helpers, installed the way installApiShim does (web/cloud/js/apishim.js,
+  // next to CloudWorkoutSheetAI) for suites that don't install the shim.
+  window.operatorName = () => operatorName(window.document);
+  window.trialAIProvider = () => trialAIProvider(window.document);
   window.alert = () => {};
   window.confirm = () => true;
   window.fetch = async () => createMockResponse({ status: 200, json: {} });

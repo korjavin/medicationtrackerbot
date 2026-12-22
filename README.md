@@ -68,7 +68,7 @@ The hard part of "the server can't read your data" is usually the stuff that *ne
 > - **Active whenever you use the feature, with no separate switch:** the **operator-default food database** (search terms and barcodes cross an operator proxy; setting your own endpoint in Settings removes the operator from that path).
 > - **On for some accounts, with a switch:** **drug lookups** to RxNav (always proxied; there is no bring-your-own alternative). They run while Settings → Features → "Check names in" is US register, which is where an account stands until something else is stored. An account that finishes first run having never held a medication and with no register stored, or takes its records from the app used without an account, starts on EU register instead: names are checked on the device and not sent. A register you picked stands, and restoring a backup takes the register stored in it (none means US).
 >
-> Each is spelled out in Settings → Account & privacy → *What the operator can see* and in the [privacy boundary table](docs/cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs).
+> Each is spelled out in Settings → Account & privacy → *What our server can see* and in the [privacy boundary table](docs/cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs).
 
 ## How it is put together
 

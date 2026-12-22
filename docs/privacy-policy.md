@@ -27,7 +27,7 @@ creates a new category of data leaving your device.
   names are checked in the US register, opening, naming or saving a medication
   sends its name to a drug database (section 3e says which accounts, and how to
   turn it off). Each category is
-  listed below. In the app: **Settings → Account & privacy → What the operator
+  listed below. In the app: **Settings → Account & privacy → What our server
   can see**.
 - **You can use the app with no account at all.** In "Only on this device"
   mode nothing is synced and we receive nothing, unless you add your own
@@ -98,7 +98,7 @@ providers in section 7, each for its own narrow job.
 Each category below is **off until you turn it on or use it** — with one
 exception, the drug lookup in 3e, which is on for some accounts — sends **what that feature needs
 and no more**, never the whole vault, and is listed in the app under
-**Settings → Account & privacy → What the operator can see**. Data sent
+**Settings → Account & privacy → What our server can see**. Data sent
 to another company is then under that company's privacy policy, which we do
 not control.
 

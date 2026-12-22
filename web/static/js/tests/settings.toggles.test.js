@@ -937,12 +937,12 @@ describe('Settings view extraction → features/settings.js (Plan 2026-06-10 Tas
                 expect(mount.textContent).toMatch(/encrypted on your device/i);
 
                 // Kit S9 (bd med-ckm5.9): the Account list names the host, and
-                // the content sits behind "What the operator can see".
+                // the content sits behind "What our server can see".
                 expect(document.getElementById('settings-account-host').textContent).toBe(window.location.hostname);
                 window.SettingsView.openSettingsPage('account');
                 document.querySelector('[data-settings-open="operator"]').click();
                 const top = Array.from(document.querySelectorAll('mt-modal.wg-page[id^="wg-page-"]')).pop();
-                expect(top.querySelector('.wg-pagebar__title').textContent).toBe('What the operator can see');
+                expect(top.querySelector('.wg-pagebar__title').textContent).toBe('What our server can see');
                 expect(top.contains(mount)).toBe(true);
             } finally {
                 delete window.__MEDTRACKER_CLOUD__;

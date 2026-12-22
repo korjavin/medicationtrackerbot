@@ -179,7 +179,13 @@ jobs:
       - uses: actions/checkout@v4
 
       # Before xcodegen: project.yml carries ios/LocalApp as a folder.
+      # The names in local mode's copy (docs/environment.md): secrets only so that
+      # these public logs mask them; unset = the app's fallback words.
       - name: Bundle the web app for local mode
+        env:
+          PRIVACY_OPERATOR: ${{ secrets.PRIVACY_OPERATOR }}
+          TRIAL_AI_PROVIDER_NAME: ${{ secrets.TRIAL_AI_PROVIDER_NAME }}
+          TRIAL_AI_PHOTO_PROVIDER_NAME: ${{ secrets.TRIAL_AI_PHOTO_PROVIDER_NAME }}
         run: ios/bundle-web.sh "${{ github.run_number }}"
 
       - name: Generate Xcode project

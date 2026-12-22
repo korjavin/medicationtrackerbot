@@ -27,6 +27,8 @@ const ALLOWED_GLOBALS = new Set([
     'window.MedTrackerDB',              // db.js — IndexedDB facade
     'window.SyncManager',               // sync.js — online/offline UI shell (banner, toasts, status bar)
     'window.offlineAwareApiCall',       // web/cloud/js/apishim.js — public API entry point installed by installApiShim (outside the scanned tree; entry kept so the seam stays documented)
+    'window.operatorName',              // web/cloud/js/apishim.js — the operator's public name for user-facing copy, one helper (web/cloud/js/operator-name.js) for modules and classic scripts (bd med-w6gx.43; outside the scanned tree)
+    'window.trialAIProvider',           // web/cloud/js/apishim.js — same helper file: who gets trial AI requests, for the consent text (bd med-w6gx.43)
     'window.isServerError',             // sync.js — canonical 5xx-as-offline detector exposed so cached-fetch.js can keep the policy defined in one place
     'window.SyncDebug',                 // sync.js — dev-mode diagnostics
     'window.DataStore',                 // data-store.js — SWR cache layer

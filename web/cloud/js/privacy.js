@@ -23,7 +23,11 @@
 //   device    — never leaves your device, but is readable by anyone who has it.
 //   leaves    — goes from your browser DIRECT to a third party, never through
 //               the operator. A different trust decision, made plain.
+//
+// The copy here and in the manifest says "the operator"; renderPrivacyInto puts
+// the operator's public name in its place (operator-name.js, bd med-w6gx.43).
 import { PRIVACY_MANIFEST } from './privacy-manifest.js';
+import { nameOperator } from './operator-name.js';
 
 export const PRIVACY_CATEGORIES = [
   {
@@ -38,7 +42,7 @@ export const PRIVACY_CATEGORIES = [
   },
   {
     key: 'visible',
-    title: 'What the operator can see',
+    title: 'What our server can see',
     intro: 'The server needs some metadata to function. Apart from the clearly-marked flows below, none of it is your health content — but metadata is not nothing: when you sync, when reminders fire, when messages arrive, how big each blob is and which kinds of record you keep are enough to infer a routine and a rough idea of what you track. Read this list as "what could be inferred", not "harmless".',
   },
   {
@@ -86,7 +90,7 @@ export function renderPrivacyInto(container, doc = (typeof document !== 'undefin
     if (cat.intro) {
       const p = doc.createElement('p');
       p.className = 'wg-privacy-group__intro';
-      p.textContent = cat.intro;
+      p.textContent = nameOperator(cat.intro, doc);
       section.appendChild(p);
     }
 
@@ -99,10 +103,10 @@ export function renderPrivacyInto(container, doc = (typeof document !== 'undefin
         li.className = 'wg-privacy-item';
         const t = doc.createElement('div');
         t.className = 'wg-privacy-item__title';
-        t.textContent = it.title;
+        t.textContent = nameOperator(it.title, doc);
         const d = doc.createElement('div');
         d.className = 'wg-privacy-item__detail';
-        d.textContent = it.detail;
+        d.textContent = nameOperator(it.detail, doc);
         li.append(t, d);
         list.appendChild(li);
       }

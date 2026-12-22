@@ -86,6 +86,11 @@ record verbatim:
   sealed under a key that stays in the URL fragment and never reaches the
   server — but it still records who resolved which link when).
 
+Food searches without an account also carry the search term in the **query
+string**, and the trial consent and the privacy policy tell users that our server
+does not store searches. An access log that records request addresses makes both
+texts false.
+
 **Required deployment decision — safe default OFF / redacted.** Traefik's
 access log is off by default and the app stack does not enable it, so out of
 the box there is no proxy log to leak. If you enable it:
