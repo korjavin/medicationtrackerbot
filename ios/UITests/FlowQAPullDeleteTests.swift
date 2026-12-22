@@ -41,7 +41,7 @@ final class FlowQAPullDeleteTests: XCTestCase {
         XCTAssertTrue(app.webViews.buttons.firstMatch.waitForExistence(timeout: 60))
         app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer)
         QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app), "claim did not open account")
 

@@ -45,13 +45,98 @@ enum QA {
         return target.exists
     }
 
+    /// A recorded tap on the web button labelled exactly `label`, repeated (at
+    /// most three taps) only on a page-side fact that the last one did nothing
+    /// (bd med-wqj8.4, F8: the button is pressed on screen, the page's click
+    /// handler never runs). A lever, not a fix: every tap is an activity
+    /// "tap <label> k/3, N s after load", a rescue adds "tap <label> landed
+    /// k/3", and the qa-part step summary counts them. `landed` reads the page:
+    /// true = it reacted, false = it is idle and the button would act, nil =
+    /// can't tell (never a reason to tap). Use it only where a second tap is
+    /// harmless. `timeout` counts from the last tap, for a page that can't be read.
+    ///
+    /// "After load" is the call's time since the newest GET / in the fake
+    /// server's receipts (the service worker's own refresh counts too; negative
+    /// = the page loaded during the tap). A page the server did not send
+    /// (`served: false`) or no such GET: since this helper started, marked
+    /// "(page ready)".
+    static func tapRecorded(_ app: XCUIApplication, _ label: String, timeout: TimeInterval, served: Bool = true,
+                            file: StaticString = #filePath, line: UInt = #line, landed: () -> Bool?) {
+        let button = webButton(app, label)
+        let ready = Date()
+        var taps: [String] = []
+        for k in 1...3 {
+            let at = Date()
+            button.tap()
+            let load = served ? lastDocumentGET() : nil
+            let after = String(format: "%.1f s after load", at.timeIntervalSince(load ?? ready)) + (load == nil ? " (page ready)" : "")
+            XCTContext.runActivity(named: "tap \(label) \(k)/3, \(after)") { _ in }
+            taps.append("\(ISO8601DateFormatter().string(from: at)), \(after)")
+            let tapped = Date()
+            var idle = false
+            while !idle {
+                let state = landed()
+                if state == true {
+                    if k > 1 { XCTContext.runActivity(named: "tap \(label) landed \(k)/3") { _ in } }
+                    return
+                }
+                let waited = Date().timeIntervalSince(tapped)
+                if state == false, waited >= 10, button.exists {
+                    idle = true
+                } else if waited >= timeout {
+                    XCTFail("\"\(label)\": the page neither reacted nor could be tapped again; taps: \(taps.joined(separator: "; "))", file: file, line: line)
+                    return
+                } else {
+                    Thread.sleep(forTimeInterval: 0.5)
+                }
+            }
+        }
+        XCTFail("\"\(label)\": three taps without a reaction: \(taps.joined(separator: "; "))", file: file, line: line)
+    }
+
+    /// The invite offer ("Turn on sync" / "Sign in with …"). A landed tap
+    /// relabels the button "Moving your data…" and disables it before anything
+    /// else (invite.js leaver, which also ignores a tap while moving), so the
+    /// idle label still there with no claim page is a tap that did nothing.
+    static func tapOffer(_ app: XCUIApplication, _ offer: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let idle = offer.label
+        let button = webButton(app, idle)
+        tapRecorded(app, idle, timeout: 30, served: false, file: file, line: line) { !button.exists || claimButton(app).exists }
+    }
+
+    /// The header's Settings gear, until `row` of the Settings page shows. The
+    /// gear leaves with its tab's header, and a second tap opens the same tab.
+    static func tapSettings(_ app: XCUIApplication, shows row: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        let gear = webButton(app, "Settings")
+        tapRecorded(app, "Settings", timeout: 30, file: file, line: line) { row.exists ? true : (gear.exists ? false : nil) }
+    }
+
+    /// A web button by its exact label, queried again at every use.
+    private static func webButton(_ app: XCUIApplication, _ label: String) -> XCUIElement {
+        app.webViews.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+    }
+
+    private static func claimButton(_ app: XCUIApplication) -> XCUIElement {
+        app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
+    }
+
+    /// When the fake server last got a GET / (receipts are in arrival order).
+    /// Go prints up to nine fraction digits, which ISO8601DateFormatter may refuse.
+    private static func lastDocumentGET() -> Date? {
+        guard let last = (try? receipts())?.last(where: { $0["method"] as? String == "GET" && $0["path"] as? String == "/" }),
+              let at = last["at"] as? String else { return nil }
+        let parts = at.dropLast().split(separator: ".")
+        guard let first = parts.first, let whole = ISO8601DateFormatter().date(from: "\(first)Z") else { return nil }
+        return whole.addingTimeInterval(parts.count > 1 ? Double("0.\(parts[1])") ?? 0 : 0)
+    }
+
     /// The claim page's "Continue with …" button, after the invite offer's
-    /// tap: waits up to 120 s, asserts, and records the wait as the activity
+    /// tap (`tapOffer`): waits up to 120 s, asserts, and records the wait as the activity
     /// "claim wait N s" (bd med-wqj8.3, F7: it showed at 59-66 s on slow
     /// runners). The qa-part step summary reads it from the activities json
     /// and flags a wait over 60 s as "slow claim", so the raise hides nothing.
     static func claimContinue(_ app: XCUIApplication, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
-        let button = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Continue with'")).firstMatch
+        let button = claimButton(app)
         let start = Date()
         let shown = button.waitForExistence(timeout: 120)
         let waited = String(format: "%.1f", Date().timeIntervalSince(start))

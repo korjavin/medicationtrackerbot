@@ -58,6 +58,7 @@
     for (const [name, fn] of Object.entries({ inspect, save })) {
       const b = document.createElement('button'); b.textContent = 'QA Move ' + name;
       b.addEventListener('click', async () => {
+        if (state.phase.startsWith(name + '-')) return; // a retap must not run it twice (QA.tapRecorded)
         state.phase = name + '-running'; publish();
         try { await fn(); state.phase = name + '-done'; }
         catch (e) { state.phase = name + '-error'; state.error = String(e?.message || e); }

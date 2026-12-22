@@ -59,7 +59,7 @@ final class FlowQAOfflineAccountTests: XCTestCase {
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync'")).firstMatch
         XCTAssertTrue(offer.waitForExistence(timeout: 60), "the invite over local records was not offered (no \"Turn on sync\")")
         shot("offline-account", "offer")
-        offer.tap()
+        QA.tapOffer(app, offer)
         let create = QA.claimContinue(app)
         shot("offline-account", "claim")
         create.tap()

@@ -147,6 +147,10 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   reference. Missing references are `n/a`. Each claim through
   `QA.claimContinue` (the claim page's "Continue with" button, 120 s) prints
   its waited seconds; a wait over 60 s prints as `slow claim: N s`.
+  `Retaps: N` counts the second and third taps of `QA.tapRecorded` (at most
+  three, only when the page shows the last one did nothing); each such step
+  prints as `passed with retap` or `no reaction`, with every tap's seconds
+  after the page load.
   It uploads `ios-qa-<part>` (14 days): `<flow>-<step>.png`, every test's
   `<Class>-<test>-activities.json` timeline,
   a failed test's UI hierarchy (`<Class>-<test>-hierarchy.txt`) and
