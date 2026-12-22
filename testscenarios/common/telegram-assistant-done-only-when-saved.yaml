@@ -11,6 +11,8 @@ steps:
   - Send "ate 2 eggs" while the food AI is not allowed; tap Allow and send it again
   - Send one message with a dose and a meal while the food AI is not allowed
   - Ask a question ("how was my blood pressure this week?")
+  - "Send \"by my usual I mean 2 eggs and toast\""
+  - Switch Telegram messages to detailed and send "took my pill" for a due dose, then a question
   - Close the app while it is working on a message, and open it again a few minutes later
 invariants:
   - "The answer is \"✅ Done.\" only if every dose, meal or reading in the message is in the app"
@@ -19,10 +21,12 @@ invariants:
   - A meal refused for missing permission shows the Allow button and asks to send the message again; nothing is logged until then
   - "\"Took my pill\" for a dose already confirmed with the button never invites logging or taking it again; the dose is there once and the stock went down once"
   - With private messages a question is answered with "Nothing new was saved. …", and no reply contains a health value, the message text or an error text
+  - "With detailed messages the app's own line \"✅ Saved in the app.\" confirms a save: it ends the answer when everything was saved, and is missing for a question, a failure or an answer that only claims a save"
+  - With private messages, a message that only teaches the assistant a preference is answered with "Noted. No health record was changed."
   - An interrupted message is never logged twice
   - Reminders and their Take, Skip and Snooze buttons work as before
 covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js
   android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
   ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
-source: [med-w6gx.55]
+source: [med-w6gx.55, med-w6gx.57]

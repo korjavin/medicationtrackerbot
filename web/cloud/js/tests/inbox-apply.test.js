@@ -42,6 +42,8 @@ const CUT_AFTER_SLOT_DAY = [{ recordId: 'ledgercut', clientTs: 0, deleted: false
 
 // The assistant's fixed replies, word for word (bd med-w6gx.55).
 const DONE_TEXT = '✅ Done.';
+const SAVED_LINE = '✅ Saved in the app.'; // detailed only (bd med-w6gx.57)
+const NOTED_TEXT = 'Noted. No health record was changed.';
 const NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
 const UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
@@ -2741,9 +2743,61 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         expect(t.sent.chat).toBe(2);
         expect(await t.count(type)).toBe(rows);
         if (type === 'intake') expect(await t.dose(DOSE_A)).toBe('TAKEN');
-        const detailed = setup([turn(call), say('Logged it.')], { verbosity: 'detailed' });
+        const detailed = setup([turn(call), say('Noted')], { verbosity: 'detailed' });
         await detailed.send();
-        expectReply(detailed.editReply, 'Logged it.');
+        await detailed.send(); // the marker holds the whole reply
+        const reply = [REPLY_ID, `Noted\n\n${SAVED_LINE}`];
+        expect(detailed.editReply.mock.calls).toEqual([reply, reply]);
+        expect(detailed.sent.chat).toBe(2);
+        expect(await detailed.count(type)).toBe(rows);
+        // The conversation the model reads next time has only its own words.
+        const [{ turns }] = await detailed.records.list('tgchat');
+        expect(turns.map((x) => x.assistant)).toEqual(['Noted']);
+    });
+
+    // bd med-w6gx.57 — the app, not the model, says that something was saved.
+    it('detailed: a model that only claims a save gets no app line', async () => {
+        const t = setup([say('Logged your pill')], { verbosity: 'detailed' });
+        await t.send();
+        expectReply(t.editReply, 'Logged your pill');
+        expect(await t.dose(DOSE_A)).toBe('PENDING');
+        expect(await t.count('intake')).toBe(3);
+    });
+
+    it('detailed: a question gets the model\'s answer, no app line', async () => {
+        const t = setup([turn({ operation_id: 'health.bp.list' }), say('128/84 on average.')], { verbosity: 'detailed' });
+        await t.send();
+        expectReply(t.editReply, '128/84 on average.');
+    });
+
+    it('detailed: a long answer is cut, the app line never; an empty answer is the line alone', async () => {
+        const long = setup([turn(take(DOSE_A)), say('💊'.repeat(900))], { verbosity: 'detailed' });
+        await long.send();
+        const [[, text]] = long.editReply.mock.calls;
+        expect([...text]).toHaveLength(900);
+        expect(text.endsWith(`💊…\n\n${SAVED_LINE}`)).toBe(true);
+        const empty = setup([turn(take(DOSE_A)), say('')], { verbosity: 'detailed' });
+        await empty.send();
+        expectReply(empty.editReply, SAVED_LINE);
+    });
+
+    it('only a preference: generic says noted, detailed adds no app line; with a look at the doses it says check the app', async () => {
+        const remember = { id: 'p', function: { name: 'remember_preference', arguments: JSON.stringify({ note: 'evening' }) } };
+        const only = { content: null, tool_calls: [remember] };
+        const looked = { content: null, tool_calls: [...turn({ operation_id: 'medications.doses.list' }).tool_calls, remember] };
+        for (const [script, verbosity, text] of [
+            [only, 'generic', NOTED_TEXT],
+            [only, 'detailed', 'Got it.'],
+            [looked, 'generic', NOTHING_SAVED_TEXT],
+        ]) {
+            const t = setup([script, say('Got it.')], { verbosity });
+            await t.send();
+            expectReply(t.editReply, text);
+            expect(await t.count('tgprefs')).toBe(1);
+        }
+        const saved = setup([{ content: null, tool_calls: [remember, ...turn(take(DOSE_A)).tool_calls] }, say()]);
+        await saved.send();
+        expectReply(saved.editReply, DONE_TEXT);
     });
 
     it.each(both.flatMap((v) => [

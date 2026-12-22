@@ -585,6 +585,9 @@ function replyTrialConsent(reply, err, { wrote = false } = {}) {
 // wording). Chosen from facts the run collected, never from the model's words;
 // none names a record, a value or an error, so they fit generic verbosity too.
 const TG_DONE_TEXT = '✅ Done.';
+// Under detailed the app adds this line to the model's answer (bd med-w6gx.57).
+const TG_SAVED_LINE = '✅ Saved in the app.';
+const TG_NOTED_TEXT = 'Noted. No health record was changed.';
 const TG_NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const TG_PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
 const TG_UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
@@ -619,6 +622,8 @@ function noteTGEvent(event) {
   const run = currentTGRun;
   if (!run) return;
   if (event.exhausted) { run.exhausted = true; return; }
+  if (event.preference) { run.preference = true; return; }
+  run.called = true;
   const { round, request, response, error } = event;
   const op = String(request.operation_id || '');
   const stored = run.writes > run.seenWrites;
@@ -1001,7 +1006,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     // 3. Retry once, exactly as a first run.
     attempts = 1;
   }
-  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, calls: [], exhausted: false };
+  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, calls: [], called: false, preference: false, exhausted: false };
   await records.put(TG_AGENT_MARKER_TYPE, { recordId: markerId, clientTs: run.startedAt, deleted: false, startedAt: run.startedAt, ...(attempts ? { attempts } : {}) });
 
   let answer;
@@ -1033,11 +1038,20 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // ponytail: blanket-suppress under generic rather than scrubbing the answer —
   // safe over clever; a greeting gets the "Nothing new was saved" text.
   if (verbosity === 'generic') {
-    await finalReply(verdict.text || TG_NOTHING_SAVED_TEXT);
+    // Only a preference: with any data call the "may already be recorded" text
+    // stays, because the run may have looked at a dose that is there.
+    await finalReply(verdict.text || (run.preference && !run.called ? TG_NOTED_TEXT : TG_NOTHING_SAVED_TEXT));
     return;
   }
 
   const text = verdict.fixed ? '' : (answer || '').trim();
+  if (verdict.text === TG_DONE_TEXT) {
+    // The app, not the model, says that it was saved: the answer is cut first,
+    // the line never.
+    const tail = `\n\n${TG_SAVED_LINE}`;
+    await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES - [...tail].length) + tail : TG_SAVED_LINE);
+    return;
+  }
   await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES) : (verdict.text || TG_NOT_SAVED_TEXT));
 }
 
