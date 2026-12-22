@@ -15,7 +15,10 @@
 //     other error passes through with no dialog
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 function flushPromises() {
     return new Promise((resolve) => setTimeout(resolve, 0));
@@ -129,6 +132,35 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
         expect(text).toMatch(/blood pressure/i);
         expect(text).toMatch(/the app provider’s ElevenLabs/);
         modal().querySelector('[data-trial-consent-choice="deny"]').click();
+    });
+
+    // bd med-w6gx.48: a yes is stored with the version of the text it was
+    // given to. This pins what each sheet says (sha256 of its text, operator
+    // name left as the placeholder) next to that version. It failed? Then the
+    // text changed: if it now says something different about what is sent,
+    // where or what is kept, raise that scope in TRIALCONSENT_VERSIONS
+    // (web/domain/settings.js) so everyone who said yes is asked again, and
+    // update both columns. A typo or layout fix updates only the hash.
+    it.each([
+        ['ai', 'account', 1, '987deafb192b9594'],
+        ['voice', 'account', 1, 'cf2dfa8c5e1c7fd5'],
+        ['tg', 'account', 1, 'b3cab992f808c2c2'],
+        ['anon', 'iPhone', 1, '3396fe12621bbccd'],
+        ['anon', 'Android', 1, '57afdc808cd96e1a'],
+    ])('the %s text (%s) is the one its version %i was given to', (scope, where, version, hash) => {
+        env.window.operatorName = () => '{operator}';
+        if (where !== 'account') env.document.documentElement.classList.add('wg-local-vault');
+        if (where === 'Android') {
+            env.window.eval(readFileSync(new URL('../native/attest.js', import.meta.url), 'utf8'));
+            env.window.Attest = env.window.Attest.__native.getImpl('Attest', 'android');
+        }
+        env.window.TrialConsent.request(scope);
+        const text = modal().textContent;
+        modal().querySelector('.wg-sheethead [aria-label="Close"]').click();
+        expect(text.includes('Google Play Integrity')).toBe(where === 'Android');
+        expect(text.includes('App Attest')).toBe(where === 'iPhone');
+        expect({ version: TRIALCONSENT_VERSIONS[scope], hash: createHash('sha256').update(text).digest('hex').slice(0, 16) })
+            .toEqual({ version, hash });
     });
 
     // med-ckm5.11: a scannable sheet — eyebrow per scope, bold-lead facts on

@@ -510,6 +510,34 @@ for (what, items, press, openTags, tag, want) in [
 // "Open" is read before the presses edit the list: a take of one med dropped the only row, the snooze still counts it.
 precondition(times(ReminderTag.replay([med(2000, meds: ["a"])], [pressed("take", 900, meds: ["a"]), heldDose], openTags: [])) == [2800])
 print("ReminderTag replay: ok")
+// The 64-row cut never takes a queued snooze's row (bd med-w6gx.45). A full page: rows at 10_001...10_063, then the lapse notice.
+let lapseRow: [String: Any] = ["fireAtUnix": 10_123.0, "body": "lapse"]
+let fullPage: [[String: Any]] = (1...63).map { med(Double(10_000 + $0), tag: "s:\($0)") } + [lapseRow]
+func cutAfter(_ page: [[String: Any]], _ queue: [[String: Any]], openTags: Set<String>, now: Double = 1100, cap: Int = 64) -> [[String: Any]] {
+    ReminderTag.capped(ReminderTag.replay(page, queue, openTags: openTags), page: page, queue: queue, now: now, cap: cap)
+}
+let heldA = pressed("snooze", 1000, tag: "s:900"), heldB = pressed("snooze", 1050, tag: "s:901")
+let oneHeld = cutAfter(fullPage, [heldA], openTags: ["s:900"])
+precondition(oneHeld.count == 64 && times(oneHeld, "s:900") == [2800], "the snoozed row stays")
+precondition(same(Array(oneHeld.prefix(63)), Array(fullPage.prefix(62)) + [lapseRow]), "only the latest-firing row before the lapse notice goes")
+let twoHeld = cutAfter(fullPage, [heldA, heldB], openTags: ["s:900", "s:901"])
+precondition(twoHeld.count == 64 && times(twoHeld, "s:900") == [2800] && times(twoHeld, "s:901") == [2850], "both snoozed rows stay")
+precondition(same(Array(twoHeld.prefix(62)), Array(fullPage.prefix(61)) + [lapseRow]))
+// At the cap or below: the replayed list as is.
+precondition(same(cutAfter(fullPage, [], openTags: []), fullPage))
+precondition(same(cutAfter(Array(fullPage.suffix(63)), [heldA], openTags: ["s:900"]), Array(fullPage.suffix(63)) + [med(2800, tag: "s:900")]))
+// A page row of another tag at the snooze's instant is an ordinary row.
+let tied = cutAfter([med(2800, tag: "s:1"), lapseRow], [heldA], openTags: ["s:900"], cap: 2)
+precondition(times(tied, "s:1").isEmpty && times(tied, "s:900") == [2800] && same([tied[0]], [lapseRow]), "\(tied)")
+// The page already holds the snooze's row (same tag and instant): protected too. Its tag's later repeat is not.
+let paged = cutAfter([med(2800, tag: "s:900"), med(9000, tag: "s:900"), lapseRow], [heldA, heldB], openTags: ["s:901"], cap: 3)
+precondition(times(paged, "s:900") == [2800] && times(paged, "s:901") == [2850] && paged.count == 3, "\(paged)")
+// A snooze already past never rings: it costs no other row its place.
+precondition(same(cutAfter(fullPage, [heldA], openTags: ["s:900"], now: 2800), fullPage), "a past snooze goes first")
+// More snoozes than droppable rows: never over the cap; the later snooze goes, the lapse notice stays.
+let crowded = cutAfter([med(5000, tag: "s:1"), lapseRow], [heldA, heldB], openTags: ["s:900", "s:901"], cap: 2)
+precondition(same(crowded, [lapseRow, med(2800, tag: "s:900")]), "\(crowded)")
+print("ReminderTag cap: ok")
 // A dose snooze copy still carries its medIds; a dose press carries its tag.
 precondition(((snoozeEntry?["row"] as? [String: Any])?["medIds"] as? [String]) == ["a"] && snoozeEntry?["tag"] as? String == "s:100")
 // notifications.actions answers the tag, and medIds [] for a measure press.

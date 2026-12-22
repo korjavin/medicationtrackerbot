@@ -121,7 +121,7 @@ function liveDismissedTzList(rec) {
 }
 
 // readableZone: may this engine format in `tz`? (bd med-wi09.19 F4)
-function readableZone(tz) {
+export function readableZone(tz) {
   if (!tz) return false;
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
@@ -129,6 +129,12 @@ function readableZone(tz) {
   } catch (_) {
     return false;
   }
+}
+
+// The zone in force: the pin, else the floor, else the device's. `general` and
+// `floor` are the live singletons or null.
+export function zoneInForce(general, floor, deviceTimeZone) {
+  return [general && general.timezone, floor && floor.timezone].find(readableZone) || deviceTimeZone;
 }
 
 export const FIRSTRUN_RECORD_TYPE = 'firstrun';
@@ -160,7 +166,28 @@ const TG_PREFS_MAX_CHARS = 4096;
 // travels in backups (a fresh account asks fresh consent).
 const TRIALCONSENT_RECORD_TYPE = 'trialconsent';
 const TRIALCONSENT_RECORD_ID = 'trialconsent';
-const TRIALCONSENT_SCOPES = ['ai', 'voice', 'tg', 'anon'];
+// The version of each scope's consent text (features/trial-consent.js COPY,
+// LOCAL_COPY, FACTS and the shell's Attest.copy). A yes counts only for the
+// version it was given to or a lower one, so raising a number asks everyone
+// who said yes once more (bd med-w6gx.48). Raise it when what is sent, where
+// or what is kept reads differently; not for a typo. The pin in
+// features.trial-consent.test.js fails until a text change decides which.
+export const TRIALCONSENT_VERSIONS = { ai: 1, voice: 1, tg: 1, anon: 1 };
+const TRIALCONSENT_SCOPES = Object.keys(TRIALCONSENT_VERSIONS);
+
+// Raw trialconsent row (or null) → what every reader sees: the one gate. A
+// stored yes to an older text reads null, "never asked"; a no reads false at
+// any version. `agreed` is absent on rows older bundles wrote: version 1.
+function trialConsentOf(rec) {
+  const out = { updated_at: (rec && rec.updated_at) || 0 };
+  for (const scope of TRIALCONSENT_SCOPES) {
+    const stored = rec && typeof rec[scope] === 'boolean' ? rec[scope] : null;
+    const version = rec && rec.agreed && rec.agreed[scope];
+    const agreed = Number.isInteger(version) ? version : 1;
+    out[scope] = stored === true && agreed < TRIALCONSENT_VERSIONS[scope] ? null : stored;
+  }
+  return out;
+}
 // Whether the CURRENT Emergency Kit was saved (bd med-ckm5.2, epic med-ckm5
 // decision 4): {savedAt, how: download|print|ack|none}, written by the kit
 // page and read by Settings (S6 chip, S9 row). Synced so the wording is true
@@ -321,7 +348,7 @@ export function createSettingsDomain({ records, now, timeZone }) {
     if (pin) source = 'pinned';
     else if (floored) source = 'floor';
     return {
-      timezone: [pin, floored].find(readableZone) || timeZone,
+      timezone: zoneInForce(rec, floor, timeZone),
       timezone_source: source,
       dismissed_tz_suggestion: (rec && rec.dismissed_tz_suggestion) || '',
       dismissed_tz_suggestions: liveDismissedTzList(rec),
@@ -632,29 +659,33 @@ export function createSettingsDomain({ records, now, timeZone }) {
 
   // getTrialConsent / setTrialConsent back the trial-provider consent gate:
   // aiclient.js / elevenlabs-call.js refuse trial transmission unless the
-  // relevant scope reads exactly `true`. setTrialConsent merges a partial
-  // {ai?, voice?, tg?, anon?} of booleans over the existing record — non-boolean
-  // values are ignored, so a malformed patch can never widen consent.
+  // relevant scope reads exactly `true` (trialConsentOf). setTrialConsent
+  // merges a partial {ai?, voice?, tg?, anon?} of booleans over the stored
+  // row, not over the gated read: a scope the patch does not name keeps its
+  // answer and the version it was given to. A yes is stamped with the current
+  // version. Non-boolean values are ignored, so a malformed patch can never
+  // widen consent; one that names no scope writes nothing.
   async function getTrialConsent() {
     const all = await records.list(TRIALCONSENT_RECORD_TYPE);
-    const rec = findSingleton(all, TRIALCONSENT_RECORD_ID);
-    const out = { updated_at: (rec && rec.updated_at) || 0 };
-    for (const scope of TRIALCONSENT_SCOPES) {
-      out[scope] = rec && typeof rec[scope] === 'boolean' ? rec[scope] : null;
-    }
-    return out;
+    return trialConsentOf(findSingleton(all, TRIALCONSENT_RECORD_ID));
   }
 
   async function setTrialConsent(patch) {
-    const cur = await getTrialConsent();
-    for (const scope of TRIALCONSENT_SCOPES) {
-      if (patch && typeof patch[scope] === 'boolean') cur[scope] = patch[scope];
-    }
-    cur.updated_at = now();
-    await records.put(TRIALCONSENT_RECORD_TYPE, {
-      recordId: TRIALCONSENT_RECORD_ID, clientTs: now(), deleted: false, ...cur,
-    });
-    return cur;
+    const named = TRIALCONSENT_SCOPES.filter((scope) => patch && typeof patch[scope] === 'boolean');
+    if (!named.length) return getTrialConsent();
+    return trialConsentOf(await records.update(TRIALCONSENT_RECORD_TYPE, TRIALCONSENT_RECORD_ID, (existing) => {
+      const stored = existing && !existing.deleted ? existing : {};
+      const next = { ...stored, agreed: { ...(isPlainObject(stored.agreed) ? stored.agreed : {}) } };
+      for (const scope of TRIALCONSENT_SCOPES) {
+        if (typeof stored[scope] !== 'boolean') next[scope] = null;
+      }
+      for (const scope of named) {
+        next[scope] = patch[scope];
+        if (patch[scope]) next.agreed[scope] = TRIALCONSENT_VERSIONS[scope];
+        else delete next.agreed[scope];
+      }
+      return { ...next, recordId: TRIALCONSENT_RECORD_ID, clientTs: now(), deleted: false, updated_at: now() };
+    }));
   }
 
   // null = no kit save recorded on any device yet.

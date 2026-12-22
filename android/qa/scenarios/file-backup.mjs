@@ -17,9 +17,16 @@ const snapshot = async (page) => JSON.parse(await page.evaluate(async () => {
 // local-policy.exportAll supplies a NEW backupAt on every call (vault.js recordsToVault).
 // Compare every data field, including all IDs/FKs/settings and unknown supported blocks,
 // except this one documented per-export stamp. Envelope exported_at is also a clock stamp.
+// A restore also gives the rows below new record ids (docs/vault-format.md, record_id);
+// an intake keeps its own, so medications.intakes is compared with it.
 function content(vault) {
   const canonical = structuredClone(vault);
   delete canonical.exported_at;
+  const d = canonical.data;
+  for (const list of [d.medications?.restocks, d.bp?.readings, d.weight?.logs, d.weight?.goals,
+    d.food?.logs, d.workouts?.exercise_logs, d.diary?.notes, d.trackers?.logs]) {
+    for (const row of list || []) delete row.record_id;
+  }
   if (canonical.data.protection) canonical.data.protection.last_backup_at = '<export time>';
   return canonical;
 }
