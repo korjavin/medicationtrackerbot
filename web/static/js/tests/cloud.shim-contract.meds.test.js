@@ -15,7 +15,7 @@ import { loadCloudShimFrontendEnv, createInMemoryRecordsPort, applyIncomingRepli
 import { mergeTzFloor } from '../../../domain/settings.js';
 import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
-import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
+import { createIntakeDomain, foldAdherence, mergeIntake } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
 import { sortByEffective } from '../../../domain/medschedule.js';
@@ -2802,6 +2802,134 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         await intake(account, BERLIN, NOON).unlog(log.id);
         const again = load(await merge(account, phone, NOON + H));
         expect((await again.list('intake')).some((r) => r.recordId.startsWith('intake-manual-'))).toBe(false);
+    });
+
+    describe('a dose both sides hold keeps the later answer (bd med-yhhj)', () => {
+        const time = (hhmm) => at(`2026-12-10T${hhmm}:00Z`);
+        const DAY_10 = ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z'];
+        // The same medicine, 30 pills, in an account and in a phone copied from it.
+        const pair = async (zone = BERLIN) => {
+            const account = store();
+            const id = await addMed(account, zone, '2026-12-09T20:00:00Z', 'Same', ['09:00']);
+            const [m] = await account.list('medication');
+            await meds(account, zone, at('2026-12-09T20:01:00Z')).update(id, { ...m, inventory_count: 30 });
+            return { account, phone: load(await dump(account)), id };
+        };
+        // 'take 10:00' and so on, on the dose at `slot`; "all" is the "Mark all
+        // taken" button, "clear" the history editor's undo of a dose nobody took.
+        const run = async (records, zone, slot, steps) => {
+            for (const step of steps) {
+                const [action, hhmm] = step.split(' ');
+                const domain = intake(records, zone, time(hhmm));
+                if (action === 'all') expect(await markAllTaken(records, zone, time(hhmm))).toBe(1);
+                else if (action === 'clear') expect(await domain.updateIntakes([{ id: slot, status: 'PENDING' }])).toMatchObject({ updated: 1 });
+                else expect(await domain.act({ occIds: [slot], action, minutes: 600 })).toMatchObject({ updated: 1 });
+            }
+        };
+        const pills = async (records, zone, now) => (await meds(records, zone, now).list()).find((m) => m.name === 'Same').inventory_count;
+        const ofMeds = (all) => all.filter((r) => ['medication', 'medsched', 'intake', 'stock'].includes(r.recordType));
+        const slotAt = (id, hhmm) => `intake-${id}-${time(hhmm) / 1000}`;
+
+        // Read both ways round: the later answer wins whichever side is merged into.
+        it.each([
+            ['planned / taken', [], ['take 10:00'], 'taken'],
+            ['planned / Mark all taken', [], ['all 10:00'], 'taken'],
+            ['snoozed / taken', ['snooze 08:30'], ['take 10:00'], 'taken'],
+            ['snoozed later / taken', ['snooze 11:00'], ['take 10:00'], 'taken'],
+            ['snoozed / Mark all taken', ['snooze 11:00'], ['all 10:00'], 'taken'],
+            ['undone / taken later', ['take 08:05', 'undo 08:10'], ['take 10:00'], 'taken'],
+            ['undone / Mark all taken later', ['take 08:05', 'undo 08:10'], ['all 10:00'], 'taken'],
+            ['undone later / taken', ['take 08:05', 'undo 11:00'], ['take 10:00'], 'due'],
+            ['undone later / Mark all taken', ['take 08:05', 'undo 11:00'], ['all 10:00'], 'due'],
+            ['undone once, later / taken after three actions', ['clear 11:00'], ['take 08:05', 'undo 08:10', 'take 10:00'], 'due'],
+            ['an open dose cleared earlier / taken', ['clear 08:10'], ['take 10:00'], 'taken'],
+            ['skipped / taken later', ['skip 08:10'], ['take 10:00'], 'taken'],
+            ['skipped later / taken', ['skip 11:00'], ['take 10:00'], 'taken'],
+            ['skipped later / Mark all taken', ['skip 11:00'], ['all 10:00'], 'taken'],
+            ['skipped later / undone', ['skip 11:00'], ['take 08:05', 'undo 10:00'], 'skipped'],
+            ['skipped / undone later', ['skip 08:10'], ['take 08:05', 'undo 10:00'], 'due'],
+            ['skipped / planned', ['skip 08:10'], [], 'skipped'],
+            ['snoozed / planned', ['snooze 11:00'], [], 'snoozed'],
+            ['taken / taken', ['take 08:10'], ['take 10:00'], 'taken'],
+        ])('%s', async (_, mine, theirs, state) => {
+            const { account, phone, id } = await pair();
+            await run(account, BERLIN, slotAt(id, '08:00'), mine);
+            await run(phone, BERLIN, slotAt(id, '08:00'), theirs);
+            const left = state === 'taken' ? 29 : 30;
+            for (const [here, there] of [[account, phone], [phone, account]]) {
+                const once = await merge(here, there, NOON);
+                const merged = load(once);
+                const seen = async (records) => [await list(records, BERLIN, NOON, ...DAY_10), await pills(records, BERLIN, NOON)];
+                expect(await seen(merged)).toEqual([[`Same 12-10T08:00 ${state}`], left]);
+                // A second Merge changes nothing; a Merge back brings the other side to the same answer.
+                expect(ofMeds(await merge(merged, there, NOON + 60_000))).toEqual(ofMeds(await dump(merged)));
+                expect(await seen(load(await merge(there, merged, NOON + 60_000)))).toEqual([[`Same 12-10T08:00 ${state}`], left]);
+            }
+        });
+
+        it('across zones: the phone\'s dose, merged once, then answered on both sides', async () => {
+            for (const [mine, theirs, state] of [
+                [[], ['take 02:00'], 'taken'],
+                [['take 01:00', 'undo 01:10'], ['take 02:00'], 'taken'],
+                [['take 01:00', 'undo 03:00'], ['take 02:00'], 'due'],
+                [['take 02:00'], ['skip 01:00'], 'taken'],
+            ]) {
+                const phone = store();
+                const id = await addMed(phone, TOKYO, '2026-12-09T20:00:00Z', 'Same', ['09:00']);
+                const slot = slotAt(id, '00:00');
+                await run(phone, TOKYO, slot, ['take 00:10', 'undo 00:20']);
+                const account = load(await merge(await berlinAccount(), phone, time('00:30')));
+                await run(account, BERLIN, slot, mine);
+                await run(phone, TOKYO, slot, theirs);
+                const merged = load(await merge(account, phone, NOON));
+                const want = [`Same 12-10T00:00 ${state}`];
+                expect(of('Same', await list(merged, BERLIN, NOON, ...DAY_10)), theirs.join()).toEqual(want);
+                expect(ofMeds(await merge(merged, phone, NOON + 60_000))).toEqual(ofMeds(await dump(merged)));
+                const back = load(await merge(phone, merged, NOON + 60_000, TOKYO));
+                expect(of('Same', await list(back, TOKYO, NOON, ...DAY_10)), theirs.join()).toEqual(want);
+            }
+        });
+
+        it('across zones: the account snoozed its own time of a dose the phone took', async () => {
+            const { account, phone, id } = await pair();
+            await moveZone(phone, at('2026-12-09T20:05:00Z'), TOKYO);
+            await run(phone, TOKYO, slotAt(id, '00:00'), ['take 00:10']);
+            await run(account, BERLIN, slotAt(id, '08:00'), ['snooze 08:30']);
+            const merged = load(await merge(account, phone, NOON));
+            expect(await list(merged, BERLIN, NOON, ...DAY_10)).toEqual(['Same 12-10T00:00 taken']);
+            expect(await pills(merged, BERLIN, NOON)).toBe(29);
+        });
+
+        it('a Telegram Take counts from the tap, not from when the app applied it', async () => {
+            for (const [undo, state] of [['11:00', 'due'], ['09:00', 'taken']]) {
+                const { account, phone, id } = await pair();
+                const slot = slotAt(id, '08:00');
+                await run(account, BERLIN, slot, ['take 08:05', `undo ${undo}`]);
+                await createIntakeDomain({ records: phone, now: () => time('11:30'), timeZone: BERLIN, via: 'telegram' }).confirm(slot, time('10:00'));
+                for (const [here, there] of [[account, phone], [phone, account]]) {
+                    expect(await list(load(await merge(here, there, NOON)), BERLIN, NOON, ...DAY_10)).toEqual([`Same 12-10T08:00 ${state}`]);
+                }
+            }
+        });
+
+        it('another device of the account: its later action beats the file\'s dose, its old row does not', async () => {
+            for (const before of [[], ['snooze 08:10'], ['take 08:05', 'undo 08:10']]) {
+                const { account, phone, id } = await pair();
+                const slot = slotAt(id, '08:00');
+                await run(account, BERLIN, slot, before);
+                await run(phone, BERLIN, slot, ['take 08:20', 'undo 08:30', 'take 10:00']); // three actions
+                const peer = load(await dump(account));
+                const rowOf = async (records) => (await records.list('intake')).find((r) => r.recordId === slot);
+                const idle = await rowOf(peer);
+                const merged = await rowOf(load(await merge(account, phone, NOON)));
+                expect(merged).toMatchObject({ status: 'TAKEN', rev: (idle ? idle.rev : 0) + 1 });
+                if (idle) expect(mergeIntake(merged, idle)).toMatchObject({ status: 'TAKEN' });
+                await run(peer, BERLIN, slot, ['skip 13:00']);
+                for (const pair2 of [[merged, await rowOf(peer)], [await rowOf(peer), merged]]) {
+                    expect(mergeIntake(...pair2)).toMatchObject({ status: 'SKIPPED' });
+                }
+            }
+        });
     });
 });
 

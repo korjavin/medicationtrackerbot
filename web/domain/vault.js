@@ -82,6 +82,7 @@ import {
 } from './settings.js';
 import { historyRecordId, localDateParts, localWallToUtcMs, sortByEffective } from './medschedule.js';
 import { mergedBoundary } from './lineage.js';
+import { intakeRev } from './medintake.js';
 import {
   DELIVERYPREF_RECORD_TYPE, DELIVERY_CHANNELS, VERBOSITIES, REPEATPREF_RECORD_TYPE, REPEAT_KINDS,
 } from './reminders.js';
@@ -142,8 +143,9 @@ const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
 
 // mergeRecords (bd med-o7zq.38): the record set a merge import lands — the
 // union by recordId, receiver (`existing`) wins, i.e. putIfAbsent semantics.
-// One exception: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
-// yields to an incoming row, as it loses every LWW merge anyway. A receiver
+// Two exceptions: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
+// yields to an incoming row, as it loses every LWW merge anyway, and a dose both
+// sides hold keeps the later answer (fileDoseWins, bd med-yhhj). A receiver
 // tombstone holds its slot; an incoming tombstone lands only in an empty one.
 // Apple Health rows also hold their canonical hk id (an older client restored
 // them under a fresh id), as healthimport.js importSamples does. Rows with
@@ -164,7 +166,8 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   // zone is a pin, which beats the account's tzfloor and would move its dose
   // times with no plan and no approval.
   const refused = new Set(keepRegister ? ['med_register'] : []);
-  const holdsMedication = existing.some((r) => r.recordType === 'medication' && !r.deleted);
+  const heldMeds = new Set(existing.filter((r) => r.recordType === 'medication' && !r.deleted).map((r) => String(r.recordId)));
+  const holdsMedication = heldMeds.size > 0;
   if (holdsMedication) {
     for (const k of ['timezone', 'dismissed_tz_suggestion', 'dismissed_tz_suggestions']) refused.add(k);
   }
@@ -189,8 +192,10 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
     const hk = healthImportRecordId(r.recordType, r);
     if (hk && !taken.has(hk)) taken.set(hk, r);
   }
-  const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && r.clientTs === 0 && !inc.deleted;
-  const absent = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r));
+  const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && !inc.deleted
+    && (r.clientTs === 0 || (r.recordType === 'intake' && inc.recordType === 'intake' && fileDoseWins(r, inc)));
+  const absent = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r))
+    .map((r) => (taken.has(r.recordId) || heldMeds.has(String(r.medication_id)) ? countedHere(r, taken.get(r.recordId)) : r));
   const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone, guessed });
   const replaced = new Set(added.map((r) => r.recordId));
   const unions = unionDayBatches(existing, incoming, taken);
@@ -204,6 +209,42 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   const chain = out.filter((r) => r.recordType === 'weight' && !r.deleted).sort(compareChain);
   const trends = new Map(weightTrendChain(chain).map((t, i) => [chain[i], t]));
   return out.map((r) => (trends.has(r) && !isHealthWeight(r) ? { ...r, weight_trend: trends.get(r) } : r));
+}
+
+// Two live rows of one dose (bd med-yhhj): true when the file's replaces the
+// receiver's. A dose somebody answered beats one nobody did (planned, snoozed);
+// taken beats skipped (Skip is offered on an open dose only, so that side did not
+// know of the take); of two other answers the later one; if the order can't be
+// told, a taken one. Not medintake.js mergeIntake: it compares rev first, and two stores that went
+// their own ways counted their actions separately.
+function fileDoseWins(mine, theirs) {
+  if (intakeRev(theirs) === 0) return false;
+  if (intakeRev(mine) === 0) return true;
+  const statuses = [mine.status, theirs.status];
+  if (statuses.includes('TAKEN') && statuses.includes('SKIPPED')) return theirs.status === 'TAKEN';
+  const [here, there] = [answeredAtMs(mine), answeredAtMs(theirs)];
+  if (here !== there) return there > here;
+  return theirs.status === 'TAKEN' && mine.status !== 'TAKEN';
+}
+
+// When a dose got its answer. A reminder's Take is stamped with the time the app
+// applied it, so its taken_at, the tap, counts if earlier. No action time (a row
+// from before October 2026 or of the old bot): earlier than any other.
+function answeredAtMs(row) {
+  const acted = Date.parse(row.acted_at);
+  if (!Number.isFinite(acted)) return -Infinity;
+  const tap = row.status === 'TAKEN' && row.via !== 'app' && row.via !== 'mcp' ? Date.parse(row.taken_at) : NaN;
+  return tap < acted ? tap : acted;
+}
+
+// An answered dose from the file, of a medicine the receiver has, counts as one
+// action on top of the receiver's own row (`mine`; none for a planned dose nobody
+// touched): rev counts actions inside one store. With the file's rev, an old
+// action in it would beat a newer one of the account's other device.
+function countedHere(row, mine) {
+  if (row.recordType !== 'intake' || row.deleted || intakeRev(row) === 0) return row;
+  const rev = (mine ? intakeRev(mine) : 0) + 1;
+  return intakeRev(row) === rev ? row : { ...row, rev };
 }
 
 // The rows a Merge adds to a vault that keeps its own zone, when they hold doses
@@ -240,12 +281,14 @@ function mergeAcrossZones(existing, incoming, { now, deviceTimeZone, guessed }) 
     const { tz, ...rest } = r;
     return { ...rest, merged_tz: tz };
   });
+  const landing = new Set(added.map((r) => r.recordId));
   const cut = only('ledgercut', 'ledgercut');
   const cutMs = cut ? Date.parse(cut.at) : NaN;
   const vault = {
     scheds: [...existing, ...added].filter((r) => r.recordType === 'medsched'),
     transitions: existing.filter((r) => r.recordType === 'tztransition'),
-    intakes: [...existing, ...out].filter((r) => r.recordType === 'intake'),
+    // Without the receiver's rows an incoming one replaces.
+    intakes: [...existing.filter((r) => !landing.has(r.recordId)), ...out].filter((r) => r.recordType === 'intake'),
     tzPlan: only('tzplan', 'tzplan-current'),
     timeZone,
     cutMs: Number.isFinite(cutMs) ? cutMs : null,
@@ -956,7 +999,8 @@ export function vaultToRecords(vault, { now, guessed } = {}) {
     // Hand log or planned dose (bd med-9j4d): the id in the file says which, by
     // its prefix alone. An older file has none: equal times mean a hand log,
     // which misreads a dose stamped with its planned time ("Mark all taken").
-    const fileId = it.record_id == null ? null : String(it.record_id);
+    // Not a string: no app writes that, it reads as none (bd med-yhhj).
+    const fileId = typeof it.record_id === 'string' ? it.record_id : null;
     const manual = fileId !== null
       ? fileId.startsWith('intake-manual-')
       : it.taken_at != null && it.taken_at === it.scheduled_at;
