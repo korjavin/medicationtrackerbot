@@ -137,13 +137,16 @@ are the exception and are not remapped.
   restocks, intakes, exercise logs, miband workouts, sleep/day-stat/sample rows.
   Nothing references them; import mints fresh ids. A file may carry an `id` on a leaf
   record but import ignores it and it is not part of the round-trip equality contract.
-- **`record_id`** (string, optional, bd med-9j4d) — the store's own recordId, written on
+- **`record_id`** (optional, bd med-9j4d) — the store's own recordId, unchanged: a string, or
+  a number where the store's id is one (a restock or a note, for example). It is written on
   every intake, restock, bp reading, weight log, weight goal, food log, exercise log,
   diary note and tracker log. Import reads it on **intakes only** (see
   [`medications`](#medications)); on the other kinds it is ignored and the id is minted or
   derived as before. It is never stored as a body field. The version stays 1: an older app
   ignores the field, keeps it as an unknown body field and exports it again, so a newer app
-  reading that file still gets the original id. Files without it stay importable forever.
+  reading that file still gets the original id. Once such a row has synced to a newer app,
+  that app's export writes the store's id over the kept one. Files without the field stay
+  importable forever.
 - **Deterministic re-mint on cloud import** — a scheduled intake's cloud recordId is
   `intake-<medId>-<slotUnixSeconds>`, a scheduled session's is
   `session-<groupId>-<localDate>`, a rotation's is `rotation-<groupId>` — derived from
