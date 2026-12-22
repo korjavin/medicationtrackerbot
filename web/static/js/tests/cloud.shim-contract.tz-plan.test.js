@@ -777,7 +777,7 @@ describe('an approved plan lists every step after the pill it is counted from (b
     const TOKYO = 'Asia/Tokyo';
     const NEW_YORK = 'America/New_York';
     const LOS_ANGELES = 'America/Los_Angeles';
-    const OFFSET = { [BERLIN]: 2, [TOKYO]: 9, [NEW_YORK]: -4, 'Europe/Athens': 3, [LOS_ANGELES]: -7 }; // July
+    const OFFSET = { [BERLIN]: 2, [TOKYO]: 9, [NEW_YORK]: -4, 'Europe/Athens': 3, [LOS_ANGELES]: -7, 'Pacific/Kiritimati': 14 }; // July
     let ctx; let call; let records; let clock; let from; let to;
 
     // An instant of 2 July in the zone being left; `day` 3 is the day after.
@@ -969,29 +969,72 @@ describe('an approved plan lists every step after the pill it is counted from (b
         expect(ahead).toEqual(steps.slice(1));
     });
 
-    // WRONG, and a known limit: the 12:00 dose ticked at 01:00 is the pill, so
-    // the untaken 06:00 no longer stands for step 1, and a step already past at
-    // Apply that no other dose stands for is not listed.
-    describe('known limit: a step past at Apply is lost after a later dose ticked hours early', () => {
-        const lose = async (trip, policy) => {
-            open(trip, policy, ['06:00', '12:00', '18:00', '23:00']);
-            await act(take('01:00', '12:00', '01:00'));
-            await act(plan('05:29'));
-            return approve('05:30');
-        };
+    // The 12:00 dose ticked at 01:00 is the pill; the untaken 06:00 after it still
+    // stands for step 1, already past at Apply.
+    it.each([[BERLIN, TOKYO, 'strict', '05:15'], [NEW_YORK, BERLIN, 'medium', '04:54']])('%s → %s, %s: a later dose ticked hours early leaves the step past at Apply (%s) due', async (a, b, policy, step1) => {
+        open([a, b], policy, ['06:00', '12:00', '18:00', '23:00']);
+        await act(take('01:00', '12:00', '01:00'));
+        await act(plan('05:29'));
+        expect((await approve('05:30')).open).toEqual([at(step1)]);
+    });
 
-        it('Berlin → Tokyo: step 1 (05:15) is lost, step 2 is next', async () => {
-            const { ahead, steps, open: due } = await lose([BERLIN, TOKYO], 'strict');
-            expect(ahead).toEqual(steps);
-            expect(steps[0]).toBe(at('09:30'));
-            expect(due).toEqual([]);
+    it('a later dose ticked hours early, the morning dose taken after the plan: that dose is step 1', async () => {
+        open([BERLIN, TOKYO], 'strict', ['08:00', '14:00', '20:00']);
+        await act(take('03:00', '14:00'));
+        await act(plan('05:30'));
+        await act(take('08:00'));
+        const { ahead, steps } = await approve('08:30');
+        expect(ahead).toEqual(steps.slice(1));
+    });
+
+    // WRONG, known limits: nothing stored says which dose a step stands for, so it
+    // is guessed at Apply. Before this rule none of these doses was listed.
+    describe('known limit, wrong: a dose is listed that is not needed', () => {
+        const KIRITIMATI = 'Pacific/Kiritimati';
+        const HONOLULU = 'Pacific/Honolulu';
+
+        it('a dose ticked early and another taken after the plan: step 1 follows 105 minutes after it', async () => {
+            open([TOKYO, BERLIN], 'strict');
+            await act(take('09:00', '20:00', '09:00'));
+            await act(plan('18:30'));
+            clock = at('21:00');
+            await call('/api/doses/act', 'POST', { occ_ids: [slot('08:00', 3)], action: 'take' });
+            const { ahead } = await approve('21:30');
+            expect(ahead[0]).toBe(at('22:45'));
         });
 
-        // Worse than before this rule, which kept step 1 (04:54) due.
-        it('New York → Berlin: step 1 is lost and no dose is open until 17:00', async () => {
-            const { next, open: due } = await lose([NEW_YORK, BERLIN], 'medium');
-            expect(due).toEqual([]);
-            expect(next).toBe(at('17:00'));
+        it('a very long trip, a dose taken on time after the plan: step 1 follows 4 h after it', async () => {
+            open([TOKYO, LOS_ANGELES], 'strict', ['08:00', '14:00', '20:00']);
+            for (const t of ['08:00', '14:00']) await act(take(t, t, t));
+            await act(plan('18:30'));
+            await act(take('20:00', '20:00', '20:00'));
+            const { ahead, steps } = await approve('21:30');
+            expect(steps[0]).toBe(at('00:00', 3));
+            expect(ahead).toEqual(steps);
+        });
+
+        // This one and the next: a step falls to the minute on a dose already taken.
+        // The open old dose paired with it can't fold into a taken one and stays.
+        it('a very long trip applied a day later: an old dose two hours before a step, with its own reminder', async () => {
+            open([TOKYO, LOS_ANGELES], 'strict', ['06:00', '12:00', '18:00', '23:00']);
+            for (const t of ['06:00', '12:00']) await act(take(t, t, t));
+            await act(plan('12:30'));
+            for (const t of ['18:00', '23:00']) await act(take(t, t, t));
+            for (const t of ['06:00', '12:00']) {
+                clock = at(t, 3) + MIN;
+                await call('/api/doses/act', 'POST', { occ_ids: [slot(t, 3)], action: 'take', taken_at: iso(at(t, 3)) });
+            }
+            const { ahead } = await approve('12:30', 3);
+            expect(ahead.slice(0, 2)).toEqual([at('18:00', 3), at('20:00', 3)]);
+        });
+
+        it('Kiritimati → Honolulu, a dose ticked early: an old dose 5 h after it', async () => {
+            open([KIRITIMATI, HONOLULU], 'medium', ['08:00', '14:00', '20:00']);
+            clock = at('03:00');
+            await call('/api/doses/act', 'POST', { occ_ids: [slot('14:00')], action: 'take', taken_at: iso(at('03:00')) });
+            await act(plan('03:29'));
+            const { next } = await approve('03:30');
+            expect(next).toBe(at('08:00'));
         });
     });
 

@@ -19,7 +19,11 @@ invariants:
 #     Apply: a pill taken before the plan can still hide a step (med-8wym)
 #   - a dose skipped before the plan can still hide a step
 #   - a planned dose left open because the pill was logged by hand stays open, as without a trip
-#   - wrong: after a later dose ticked hours early, a step already past at Apply can be lost
+#   - wrong: a dose ticked hours early and another taken between the plan and Apply: a step can
+#     follow soon after that dose
+#   - wrong, very long trips (Tokyo to Los Angeles): the same without an early tick, and an old
+#     dose can be listed next to the steps
+#   - wrong, rare: a step already past at Apply can be lost
 #   - a plan applied by an app version without med-8lev keeps its hidden step
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # "an approved plan lists every step after the pill it is counted from"

@@ -22,7 +22,7 @@
 // tzplan.js planAnchors): the steps are the doses after the pill they are
 // counted from, the last one the planner saw. So a dose it already saw as taken
 // (`seen`, occIds) stands for none of them, and an untaken old slot at or
-// before that pill's slot (`at`) stays out of the order (bd med-8lev).
+// before that pill (`at`) stays out of the order (bd med-8lev).
 // An old slot that an earlier stored boundary (`lineage`, its alias table)
 // already cancelled into a dose with evidence is that dose's alias (bd
 // med-sogi): it pairs like a logged one, but it and its partner are both
