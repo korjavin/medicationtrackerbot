@@ -583,6 +583,46 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         }
     });
 
+    // bd med-4tkg — a dose answered between its time and the relay's next tick
+    // still gets its push once. Neither opening the app nor tapping that push
+    // logs the dose again or turns a Skip into Taken; only the person does.
+    it.each([
+        ['take', 'TAKEN', 4],
+        ['skip', 'SKIPPED', 5],
+    ])('a late push for a dose already answered with %s adds no entry and takes no stock', async (action, status, stock) => {
+        const slotIso = reminderTapEnv('PENDING');
+        const { window } = env;
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        const act = (body) => window.apiCall('/api/doses/act', 'POST', body);
+        const doseA = async () => {
+            const { a, stockA } = await stateOf(window);
+            const rows = (await env.records.list('intake')).filter((i) => i.medication_id === 1 && !i.deleted);
+            return { a, stockA, entries: rows.length };
+        };
+        try {
+            await act({ action, occ_ids: ['intake-a', 'intake-b'] });
+            const answered = { a: status, stockA: stock, entries: 1 };
+            // Opening the app instead of tapping: it only reads the slot.
+            await window.apiCall(`/api/doses?at=${encodeURIComponent(slotIso)}`);
+            expect(await doseA()).toEqual(answered);
+
+            const toast = vi.spyOn(window, 'safeToast').mockImplementation(() => null);
+            const modal = vi.spyOn(window, 'showMedicationConfirmModal');
+            window.handleDeepLinks(); // the push's tap target
+            await waitFor(() => toast.mock.calls.length > 0);
+            expect(toast).toHaveBeenCalledWith('Already logged — nothing left to take for this reminder.', 'info');
+            expect(modal).not.toHaveBeenCalled();
+            expect(await doseA()).toEqual(answered);
+
+            // The person's own Undo and Take after it: still one entry, one decrement.
+            await act({ action: 'undo', occ_ids: ['intake-a'] });
+            await act({ action: 'take', occ_ids: ['intake-a'] });
+            expect(await doseA()).toEqual({ a: 'TAKEN', stockA: 4, entries: 1 });
+        } finally {
+            delete globalThis.fetch;
+        }
+    });
+
     // bd med-wi09.4 — a reminder tap resolves exact ids only. Metformin's dose
     // moved 30 min off the reminder's slot (a tz change / schedule edit): the
     // tap must not offer or confirm that neighbour; it lands on the MT6
