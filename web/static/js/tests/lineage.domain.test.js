@@ -444,14 +444,28 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
     };
 
     // One run: what is missing from, and extra to, the plan of the three dates.
-    async function run(seed, { zones = false, log = false, gaps = false, oldApp = false }) {
+    // oldApp: 'early' = all changes but the last are saved by an app before bd
+    // med-mvvg, 'all' = every one. devices: the last edit is made on two devices
+    // that have not synced, half a minute apart.
+    async function run(seed, { zones = false, log = false, gaps = false, oldApp = '', devices = false }) {
         const rnd = randomFrom(Math.imul(seed, 2654435761));
         const times = () => [...new Set(Array.from({ length: 1 + rnd(3) }, () => `${String(rnd(24)).padStart(2, '0')}:${rnd(4) ? '00' : '30'}`))].sort();
         const records = createInMemoryRecordsPort({ ledgercut: [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: '2026-06-01T00:00:00Z' }] });
         const home = zones ? FAR[rnd(FAR.length)] : 'UTC';
         let zone = home;
         let now = at('2026-07-01T00:00:00Z') + rnd(20 * 60) * 60_000;
-        const meds = () => createMedicationsDomain({ records, now: () => now, timeZone: zone, rxnorm: null });
+        const meds = (port = records) => createMedicationsDomain({ records: port, now: () => now, timeZone: zone, rxnorm: null });
+        // An app before bd med-mvvg called boundary() without the stored history.
+        const asOldApp = async (port, type, newGen) => {
+            const row = (await port.list(type)).find((r) => at(r.switch_at ?? r.from) === now && r.boundary);
+            const medications = [oldMed];
+            await port.put(type, { ...row, boundary: boundary({ oldGen: { timeZone: zone, medications }, newGen: { medications, ...newGen }, switchAt: now, evidence: await port.listRaw('intake') }) });
+        };
+        let oldMed;
+        const edit = async (port, schedule, old) => {
+            await meds(port).update(oldMed.recordId, { ...oldMed, schedule });
+            if (old) await asOldApp(port, 'medsched', { timeZone: zone, medications: await port.list('medication') });
+        };
         const intake = () => createIntakeDomain({ records, now: () => now, timeZone: zone });
         const open = async (fromMs, toMs) => (await intake().occurrences({ fromMs, toMs })).filter((o) => ['due', 'upcoming'].includes(o.state));
         const start = times();
@@ -480,27 +494,36 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
             // Listed as history now: missed doses of earlier dates, and every answer.
             const listed = await intake().occurrences({ fromMs: now - 96 * H, toMs: now + 20 * H });
             const datesNow = [zone];
-            const before = lineageTable([...await records.list('tztransition'), ...await records.list('medsched')]);
+            const old = oldApp === 'all' || (oldApp === 'early' && !last);
+            [oldMed] = await records.list('medication');
             if (zones && (last || rnd(2))) {
                 const to = last ? home : FAR[rnd(FAR.length)];
-                if (to !== zone) await createTzPlanDomain({ records, now: () => now, timeZone: zone }).proposeTimezoneChange(to);
+                if (to !== zone) {
+                    await createTzPlanDomain({ records, now: () => now, timeZone: zone }).proposeTimezoneChange(to);
+                    if (old) await asOldApp(records, 'tztransition', { timeZone: to });
+                }
                 lastDate = [lastDate, wall(now, zone).slice(0, 10), wall(now, to).slice(0, 10)].sort().pop();
                 zone = to;
                 trace.push(`${wall(now, 'UTC').slice(11)} ${to}`);
             } else {
-                const [m] = await records.list('medication');
                 let schedule = daily(...(rnd(2) ? pool[rnd(3)] : times()));
                 if (gaps && !last && rnd(2)) schedule = rnd(2) ? JSON.stringify({ type: 'as_needed' }) : JSON.stringify({ type: 'weekly', days: [0], times: pool[rnd(3)] });
                 // An unchanged save writes no row, so it settles nothing either.
-                if (schedule === m.schedule) schedule = daily('11:15');
-                await meds().update(m.recordId, { ...m, schedule });
+                if (schedule === oldMed.schedule) schedule = daily('11:15');
+                if (devices && last) {
+                    const TYPES = ['ledgercut', 'medication', 'medsched', 'tztransition', 'intake'];
+                    const other = createInMemoryRecordsPort(Object.fromEntries(await Promise.all(TYPES.map(async (t) => [t, structuredClone(await records.listRaw(t))]))));
+                    let first = daily(...times());
+                    if (first === oldMed.schedule) first = daily('11:45');
+                    await edit(other, first, old);
+                    trace.push(`${wall(now, 'UTC').slice(11)} other device ${first}`);
+                    now += 30_000;
+                    await edit(records, schedule, old);
+                    // The sync: the later save's schedule wins, both history rows stay.
+                    for (const row of await other.list('medsched')) await records.putIfAbsent('medsched', row);
+                } else await edit(records, schedule, old);
                 lastDate = [lastDate, wall(now, zone).slice(0, 10)].sort().pop();
                 trace.push(`${wall(now, 'UTC').slice(11)} ${schedule}`);
-                if (oldApp && !last) { // the rows an app before bd med-mvvg writes: no time put back
-                    const row = (await records.list('medsched')).find((r) => at(r.from) === now);
-                    const boundaryThen = row.boundary.map((e) => ({ ...e, kept: e.kept.filter((x) => !before.has(x)) })).filter((e) => e.cancelled.length);
-                    await records.put('medsched', { ...row, boundary: boundaryThen });
-                }
             }
             datesNow.push(zone);
             // A zone change pairs the missed doses of the last day and a half anew
@@ -541,15 +564,35 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         }
     });
 
-    // Extra doses of a trip (an old zone's dose kept past it) are bd med-tye1.
+    // The same steps saved by the older app throughout are the base: never more
+    // extra doses than it, seed by seed. (Those it has are bd med-tye1, an old
+    // zone's dose kept past a trip.)
     it.each([
         ['zone trips with edits', { zones: true }],
         ['a schedule without a dose that day in between', { gaps: true }],
-        ['earlier edits by an older app', { oldApp: true }],
-    ])('%s, nothing logged: none is missing', async (name, options) => {
-        for (let seed = 1; seed <= 300; seed++) {
-            const { missing, trace } = await run(seed, options);
+        ['earlier edits by an older app', { oldApp: 'early' }],
+    ])('%s, nothing logged: none is missing, no more extra than before', async (name, options) => {
+        for (let seed = 1; seed <= 150; seed++) {
+            const { missing, extra, trace } = await run(seed, options);
+            const base = await run(seed, { ...options, oldApp: 'all' });
             expect(missing, trace).toEqual([]);
+            expect(extra.length, `${trace} extra ${extra}, before ${base.extra}`).toBeLessThanOrEqual(base.extra.length);
+        }
+    });
+
+    // Here a dose can still be hidden, but only one the older app hides as well:
+    // by two unsynced devices (bd med-hzbr), or by an older app's link until the
+    // next edit in this one (a trip home that changes nothing is none).
+    it.each([
+        ['the last edit on two devices that have not synced', { devices: true }],
+        ['the same after edits by an older app', { devices: true, oldApp: 'early' }],
+        ['earlier edits and trips by an older app', { oldApp: 'early', zones: true }],
+    ])('%s: nothing more missing or extra than before', async (name, options) => {
+        for (let seed = 1; seed <= 150; seed++) {
+            const { missing, extra, trace } = await run(seed, options);
+            const base = await run(seed, { ...options, oldApp: 'all' });
+            expect(missing.filter((w) => !base.missing.includes(w)), `${trace}: missing`).toEqual([]);
+            expect(extra.length, `${trace} extra ${extra}, before ${base.extra}`).toBeLessThanOrEqual(base.extra.length);
         }
     });
 
@@ -557,7 +600,7 @@ describe('random schedule edits and zone changes hide no planned dose', () => {
         ['edits', { log: true }],
         ['zone trips with edits', { log: true, zones: true }],
         ['a schedule without a dose that day in between', { log: true, gaps: true }],
-        ['earlier edits by an older app', { log: true, oldApp: true }],
+        ['earlier edits by an older app', { log: true, oldApp: 'early' }],
     ])('%s, one dose logged up to 20 h early: at most that one is absent', async (name, options) => {
         for (let seed = 1; seed <= 300; seed++) {
             const { missing, logged, trace } = await run(seed, options);
