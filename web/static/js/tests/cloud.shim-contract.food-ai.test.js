@@ -477,11 +477,21 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
         expect(JSON.parse(nextSpy.mock.calls[0][1].body).response_format).toBeUndefined();
     });
 
-    it('trial upstream 401: message points at the operator, not at the user adding a key', async () => {
+    it.each([
+        ['Example Operator', 'contact Example Operator,'],
+        [null, 'contact the app provider,'],
+    ])('trial upstream 401: message points at the operator (name: %s), not at the user adding a key', async (name, shown) => {
         allowConsoleNoise();
         const { window, document } = env;
         enableTrialAI(env);
         await grantTrialConsent(window);
+        if (name) {
+            // The tag cmd/cloud injects: appNameTags, internal/cloudserver/privacy.go.
+            const tag = document.createElement('meta');
+            tag.name = 'medtracker-operator-name';
+            tag.content = name;
+            document.head.appendChild(tag);
+        }
 
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
             ok: false,
@@ -491,7 +501,7 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
 
         await describeAndLog(window, document, 'a banana');
 
-        expect(window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/operator/i));
+        expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining(shown));
         expect(window.safeAlert).not.toHaveBeenCalledWith(expect.stringContaining('upstream_error'));
     });
 

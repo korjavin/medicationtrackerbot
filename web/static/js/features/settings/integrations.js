@@ -677,7 +677,7 @@
             ['tg', 'Trial AI — Telegram assistant & narrator (reads vault data to answer)']
         ]],
         ['medtracker-trial-voice', 'integrations-elevenlabs-trial-hint', [
-            ['voice', 'Trial voice — operator’s ElevenLabs agent']
+            ['voice', 'Trial voice — {operator}’s ElevenLabs agent']
         ]]
     ];
     let _trialConsent = null;
@@ -716,7 +716,7 @@
 
                 const label = document.createElement('span');
                 label.className = 'wg-hint wg-spacer';
-                label.textContent = labelText + ': ';
+                label.textContent = labelText.replace('{operator}', () => window.operatorName()) + ': ';
                 row.appendChild(label);
 
                 const state = document.createElement('span');
@@ -849,8 +849,8 @@
                 meta,
                 trail: window.WGChip ? window.WGChip.create({ text: 'On', state: 'ok', small: true, icon: 'check' }) : null,
                 text: local
-                    ? 'Uses our keys, so you don’t need your own. Requests go through our server to the operator’s providers.'
-                    : 'Uses the operator’s shared key, so you don’t need your own. Rate-limited.',
+                    ? `Uses our keys, so you don’t need your own. Requests go through our server to ${window.operatorName()}’s providers.`
+                    : `Uses ${window.operatorName()}’s shared key, so you don’t need your own. Rate-limited.`,
                 body,
                 actions: [{ label: 'Turn off the trial', ghost: true, sm: true, action: 'trial-stop', onClick: () => { stopTrial(); } }],
             });

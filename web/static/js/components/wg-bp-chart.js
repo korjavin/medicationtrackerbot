@@ -164,7 +164,7 @@
     function formatXTickLabel(ms) {
         const d = new Date(ms);
         if (Number.isNaN(d.getTime())) return '';
-        return d.toLocaleDateString(undefined, { month: 'numeric', day: 'numeric' });
+        return window.ChartUtils.formatDayMonth(d);
     }
 
     function renderBpChart(opts) {

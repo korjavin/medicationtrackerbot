@@ -125,7 +125,7 @@
         if (window.TrialConsent && typeof window.TrialConsent.request === 'function') {
             if (await window.TrialConsent.request('voice') === true) return;
         }
-        const err = new Error("Using the operator's trial voice agent needs your consent first — allow it in Settings → Integrations.");
+        const err = new Error(`Using ${window.operatorName()}'s trial voice agent needs your consent first — allow it in Settings → Integrations.`);
         err.code = 'trial_consent_required';
         err.scope = 'voice';
         throw err;

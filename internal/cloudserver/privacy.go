@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/korjavin/medicationtrackerbot/docs"
 	"github.com/korjavin/medicationtrackerbot/internal/cloudstore"
@@ -84,6 +86,35 @@ func privacyEnv(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// defaultOperator is what the public pages say with PRIVACY_OPERATOR unset.
+const defaultOperator = "its developer"
+
+// appNameTags are the <meta> tags that carry the public names of the operator
+// and of the companies behind the trial AI into the app's copy (read by
+// web/cloud/js/operator-name.js, bd med-w6gx.43). A name gets no tag, and the
+// app says its fallback words, when it is unset, is the pages' default operator
+// spelled out, or is not one line of at most 100 printable characters. The
+// warning never carries the value. ios/bundle-web.sh writes the same tags.
+func appNameTags() string {
+	var tags strings.Builder
+	for _, n := range []struct{ env, value, meta string }{
+		{"PRIVACY_OPERATOR", os.Getenv("PRIVACY_OPERATOR"), "medtracker-operator-name"},
+		{"TRIAL_AI_PROVIDER_NAME", os.Getenv("TRIAL_AI_PROVIDER_NAME"), "medtracker-ai-provider-name"},
+		{"TRIAL_AI_PHOTO_PROVIDER_NAME", os.Getenv("TRIAL_AI_PHOTO_PROVIDER_NAME"), "medtracker-ai-photo-provider-name"},
+	} {
+		v := strings.TrimSpace(n.value)
+		if v == "" || v == defaultOperator {
+			continue
+		}
+		if !utf8.ValidString(v) || utf8.RuneCountInString(v) > 100 || strings.ContainsFunc(v, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			slog.Warn("cloudserver: name is not one line of at most 100 printable characters, the app shows its fallback words", "env", n.env)
+			continue
+		}
+		tags.WriteString("\n    <meta name=\"" + n.meta + "\" content=\"" + html.EscapeString(v) + "\">")
+	}
+	return tags.String()
 }
 
 // renderPublicPage renders one of docs/privacy-policy.md, support.md and

@@ -35,9 +35,23 @@ find "$out" -name '*.go' -delete
 # script. No food-DB URL, no trial flags (no operator in local mode), no
 # update-check.js (there is no /api/version to ask). The entry is a classic
 # script like cloud-boot.js: it must run before every web/static script.
+#
+# The public names in the app's copy (bd med-w6gx.43) are fixed here at build
+# time: the same variables and tags as appNameTags (internal/cloudserver/
+# privacy.go), unset = no tag = the fallback words of web/cloud/js/operator-name.js.
+# A value that is not one line stops the build, without printing it.
+name_tag() { # <meta name> <value>: HTML-escaped, then escaped for sed's s|||
+    [ -n "$2" ] || return 0
+    case "$2" in *[[:cntrl:]]*) echo "$1: the name must be one line" >&2; return 1;; esac
+    printf '<meta name="%s" content="%s">' "$1" "$(printf '%s' "$2" |
+        sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e 's/[\\&|]/\\&/g')"
+}
+operator_tag="$(name_tag medtracker-operator-name "${PRIVACY_OPERATOR:-}")"
+ai_tag="$(name_tag medtracker-ai-provider-name "${TRIAL_AI_PROVIDER_NAME:-}")"
+photo_tag="$(name_tag medtracker-ai-photo-provider-name "${TRIAL_AI_PHOTO_PROVIDER_NAME:-}")"
 sed -e "s|TIMESTAMP_PLACEHOLDER|$build|g" \
     -e "s|VERSION_PLACEHOLDER|$build|g" \
-    -e "s|<head>|<head><meta name=\"medtracker-build-id\" content=\"$build\"><script src=\"/js/local-boot.js\"></script>|" \
+    -e "s|<head>|<head><meta name=\"medtracker-build-id\" content=\"$build\">$operator_tag$ai_tag$photo_tag<script src=\"/js/local-boot.js\"></script>|" \
     "$repo/web/static/index.html" > "$out/index.html"
 grep -q 'src="/js/local-boot.js"' "$out/index.html"
 if grep -q PLACEHOLDER "$out/index.html"; then echo "unfilled placeholder in index.html" >&2; exit 1; fi
