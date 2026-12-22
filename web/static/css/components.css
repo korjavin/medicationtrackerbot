@@ -596,6 +596,12 @@ html{overscroll-behavior-y:contain}
        the first frame; dismiss() removes it synchronously. */
 }
 
+/* The banner strip while the overlay is open (firstrun/index.js _liftBanners):
+   one step above it, below the sheets that open over W1 (--z-confirm). */
+.wg-banners.wg-banners--over-firstrun {
+    z-index: calc(var(--z-modal) + 11);
+}
+
 .wg-firstrun-overlay__panel {
     flex: 1 1 auto;
     max-width: 480px;
@@ -604,6 +610,11 @@ html{overscroll-behavior-y:contain}
     display: flex;
     flex-direction: column;
     gap: var(--space-lg);
+}
+
+/* Room for one banner line above the app mark, so the strip covers nothing. */
+.wg-banners:has(> .wg-banner:not(.hidden)) ~ .wg-firstrun-overlay .wg-firstrun-overlay__panel {
+    padding-top: calc(var(--wg-hit) + var(--space-2xl));
 }
 
 /* Kit .wg-shell__title does the type; this only drops the h2 margin. */

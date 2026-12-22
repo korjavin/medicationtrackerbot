@@ -136,6 +136,8 @@ export function userContentCount(records) {
   return records.filter((r) => !r.deleted && r.recordType !== 'gamification' && USER_CONTENT_TYPES.has(r.recordType)).length;
 }
 
+const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
+
 // mergeRecords (bd med-o7zq.38): the record set a merge import lands — the
 // union by recordId, receiver (`existing`) wins, i.e. putIfAbsent semantics.
 // One exception: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
@@ -145,9 +147,33 @@ export function userContentCount(records) {
 // them under a fresh id), as healthimport.js importSamples does. Rows with
 // different ids are all kept, so the same item created on both sides doubles.
 // When it adds a weight row, every manual weight trend is rewalked; a vitals
-// day batch both sides hold gets the file's samples unioned in.
-export function mergeRecords(existing, rawIncoming) {
-  const incoming = renumberCollisions(existing, rawIncoming);
+// day batch both sides hold gets the file's samples unioned in, and the general
+// settings record gets the fields it lacks (unionGeneralSettings).
+// keepRegister (a merge into an account): the receiver's med_register stands,
+// absent included, since absent means US there. The account → phone pickup does
+// not ask for it: the pick follows the user (bd med-w6gx.37, Archie 86046).
+export function mergeRecords(existing, rawIncoming, { keepRegister = false } = {}) {
+  // General settings this merge does not take, neither to fill a gap nor with a
+  // whole row the receiver lacks: the register, if asked, and, when the receiver
+  // holds a live medication, the time zone with its dismissed prompts. A filled
+  // zone is a pin, which beats the account's tzfloor and would move its dose
+  // times with no plan and no approval.
+  const refused = new Set(keepRegister ? ['med_register'] : []);
+  const holdsMedication = existing.some((r) => r.recordType === 'medication' && !r.deleted);
+  if (holdsMedication) {
+    for (const k of ['timezone', 'dismissed_tz_suggestion', 'dismissed_tz_suggestions']) refused.add(k);
+  }
+  // The file's zone records come in only together with its zone (Archie 86087):
+  // lineage.js reads every tztransition as a change of this vault's zone, so in
+  // a vault that keeps its own they plan doses that never were. A receiver's
+  // own zone (null, '' and a tombstoned row hold it too) keeps the file's out,
+  // see unionGeneralSettings.
+  const mine = existing.find((r) => r.recordType === 'settings' && r.recordId === 'settings');
+  const takesZone = !holdsMedication && !(mine && (mine.deleted || mine.timezone !== undefined));
+  const incoming = renumberCollisions(existing, rawIncoming)
+    .filter((r) => takesZone || !ZONE_RECORD_TYPES.has(r.recordType))
+    .map((r) => (r.recordType === 'settings'
+      ? Object.fromEntries(Object.entries(r).filter(([k]) => !refused.has(k))) : r));
   const taken = new Map();
   for (const r of existing) {
     taken.set(r.recordId, r);
@@ -158,6 +184,8 @@ export function mergeRecords(existing, rawIncoming) {
   const added = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r));
   const replaced = new Set(added.map((r) => r.recordId));
   const unions = unionDayBatches(existing, incoming, taken);
+  const general = unionGeneralSettings(existing, incoming);
+  if (general) unions.set(general.recordId, general);
   const out = [...existing.filter((r) => !replaced.has(r.recordId)).map((r) => unions.get(r.recordId) || r), ...added];
   if (!added.some((r) => r.recordType === 'weight' && !r.deleted)) return out;
   // Each side's stored weight_trend is an EMA over its own history only: walk
@@ -201,6 +229,21 @@ function unionDayBatches(existing, incoming, taken) {
     unions.set(inc.recordId, { ...prev, samples: sortBy([...prev.samples, ...extra.map((smp) => ({ ...smp }))], (smp) => smp.date_time) });
   }
   return unions;
+}
+
+// The general settings singleton, live on both sides: the receiver's fields win
+// (one held as null counts), the file fills the ones it lacks, and the row keeps
+// the receiver's clientTs, as a day batch union does. Without this a record that
+// holds one field (first run's 'eu') would drop the file's time zone and height.
+// The caller already dropped the fields this merge does not take (bd
+// med-w6gx.37). Returns null when nothing is added.
+function unionGeneralSettings(existing, incoming) {
+  const live = (r) => r.recordType === 'settings' && r.recordId === 'settings' && !r.deleted;
+  const mine = existing.find(live);
+  const theirs = incoming.find(live);
+  if (!mine || !theirs) return null;
+  const extra = Object.entries(theirs).filter(([k, v]) => v !== undefined && mine[k] === undefined);
+  return extra.length ? { ...mine, ...Object.fromEntries(extra) } : null;
 }
 
 // Ids the vault does not carry, so vaultToRecords numbers them 1..n per file

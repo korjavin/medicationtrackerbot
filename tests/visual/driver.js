@@ -1587,7 +1587,7 @@
     // eu-register.mjs): `want` is the choice Settings must have stored (a
     // relaunch keeps it). "us": local mode has no RxNav, so after the editor's
     // name commit (the scene's steps before) nothing checks and nothing loads.
-    // "eu": opens the editor and commits the name itself, timing the real
+    // "eu": opens the editor, commits the name and presses "Check name", timing the real
     // first load to the chip with a 50 ms timer probe (its worst lateness is
     // the freeze proxy; WebKit has no longtask entries and no heap API, so
     // memory is the runner's WebContent RSS log, matched by the epoch ms
@@ -1626,7 +1626,7 @@
             return realFetch.call(this, input, ...rest);
         };
         r.storedBefore = await cacheHit(ASSET);
-        // The editor's own path: open it, commit the name, wait for the chip.
+        // The editor's own path: open it, commit the name, press "Check name", wait for the chip.
         probe();
         r.firstAt = epoch();
         const t0 = window.performance.now();
@@ -1637,6 +1637,10 @@
         input.value = 'Candecor';
         input.dispatchEvent(new window.Event('input', { bubbles: true }));
         input.dispatchEvent(new window.Event('change', { bubbles: true }));
+        // ER14 (bd med-w6gx.37): opening and naming load nothing; the button does.
+        await until(() => document.getElementById('med-eu-check'), STEP_MS, 'Check name');
+        if (assetFetches) throw new Error('euRegister: the register loaded before "Check name"');
+        document.getElementById('med-eu-check').click();
         let progress = false;
         const end = Date.now() + 60000;
         while (!visible(document.getElementById('med-eu-chip'))) {

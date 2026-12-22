@@ -935,10 +935,30 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(Object.keys(out)).toHaveLength(3);
   });
 
-  it("keeps the receiver's settings singleton", () => {
-    const mine = row('settings', 'settings', { timezone: 'Europe/Berlin' });
-    const out = mergeRecords([mine], vaultToRecords(fixture, { now: NOW }));
-    expect(out.filter((r) => r.recordId === 'settings')).toEqual([mine]);
+  // bd med-w6gx.37 (Archie 85931): first run leaves an account record holding
+  // only med_register; a whole-record win dropped the phone's zone and height.
+  it("the general settings singleton: the receiver's fields win, the file fills the gaps, med_register only without keepRegister", () => {
+    const merge = (mine, theirs, opts = { keepRegister: true }) => mergeRecords([row('settings', 'settings', mine)], [row('settings', 'settings', { ...theirs, clientTs: 999 })], opts)[0];
+    // Stamped as the receiver's, like a day batch union.
+    expect(merge({ med_register: 'eu' }, { timezone: 'Asia/Tokyo', height_cm: 180 }))
+      .toEqual(row('settings', 'settings', { med_register: 'eu', timezone: 'Asia/Tokyo', height_cm: 180 }));
+    expect(merge({ height_cm: 170 }, { height_cm: 180, height_unit: 'ftin' })).toMatchObject({ height_cm: 170, height_unit: 'ftin' });
+    expect(merge({ height_cm: null }, { height_cm: 180 }).height_cm).toBeNull();
+    expect(merge({ med_register: 'eu' }, { med_register: 'us', height_cm: 180 }).med_register).toBe('eu');
+    expect(merge({ timezone: 'UTC' }, { med_register: 'eu', height_cm: 180 })).not.toHaveProperty('med_register');
+    // No settings row on the receiver: it takes the file's, without the register.
+    for (const med_register of ['us', 'eu']) {
+      expect(mergeRecords([row('bp', 'bp-1')], [row('settings', 'settings', { timezone: 'UTC', med_register })], { keepRegister: true }))
+        .toEqual([row('bp', 'bp-1'), row('settings', 'settings', { timezone: 'UTC' })]);
+    }
+    // The account → phone pickup: the pick fills the gap, an own value stands.
+    expect(merge({ height_cm: 170 }, { med_register: 'eu' }, {})).toMatchObject({ height_cm: 170, med_register: 'eu' });
+    expect(merge({ med_register: 'us' }, { med_register: 'eu' }, {}).med_register).toBe('us');
+    // Nothing to add: the receiver's own row, so its queued write stays.
+    const mine = row('settings', 'settings', { timezone: 'UTC' });
+    expect(mergeRecords([mine], [row('settings', 'settings', { timezone: 'Asia/Tokyo', med_register: 'eu' })], { keepRegister: true })[0]).toBe(mine);
+    const tomb = { recordType: 'settings', recordId: 'settings', clientTs: 50, deleted: true };
+    expect(mergeRecords([tomb], [row('settings', 'settings', { timezone: 'UTC' })])).toEqual([tomb]);
   });
 
   it('an incoming secret lands when the receiver has none, and stays out when it has one', () => {
@@ -987,6 +1007,24 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(out.map((r) => [r.recordId, r.tz])).toEqual([
       ['tzhistory-1', 'Europe/Berlin'], ['tzhistory-3', 'Asia/Tokyo'], ['tzhistory-2', 'UTC'],
     ]);
+  });
+
+  // bd med-w6gx.37 (Archie 86087): one boolean, whichever side is the receiver.
+  it("the file's zone records come in only together with its zone; medsched and doses always do", () => {
+    const zoneRows = [row('tztransition', 'tztransition-1-a'), row('tzplan', 'tzplan-current'), row('tzplan', 'tzplanhistory-1'), row('tzhistory', 'tzhistory-1')];
+    const rest = [row('medsched', 'medsched-1-a'), row('intake', 'intake-7-1', { status: 'TAKEN' })];
+    const file = [row('settings', 'settings', { timezone: 'Asia/Tokyo' }), ...zoneRows, ...rest];
+    const landed = (mine) => {
+      const out = byId(mergeRecords(mine, file));
+      for (const r of rest) expect(out[r.recordId]).toEqual(r);
+      return zoneRows.filter((r) => out[r.recordId]).length;
+    };
+    const med = row('medication', 7);
+    expect(landed([])).toBe(4);
+    expect(landed([row('settings', 'settings', { med_register: 'eu' }), { ...med, deleted: true }])).toBe(4);
+    expect(landed([med])).toBe(0);
+    for (const timezone of ['Europe/Berlin', '', null]) expect(landed([row('settings', 'settings', { timezone })])).toBe(0);
+    expect(landed([{ recordType: 'settings', recordId: 'settings', clientTs: 50, deleted: true }])).toBe(0);
   });
 
   it('a vitals day both sides hold keeps the receiver samples and gains the file ones', () => {

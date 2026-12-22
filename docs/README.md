@@ -124,10 +124,11 @@ Kept for rationale and provenance. **Never cite as current behavior.**
    is `web/cloud/js/privacy-manifest.js`. Edit the manifest, run
    `pnpm privacy:docs`, commit the regenerated table. Hand-editing between the
    `<!-- BEGIN GENERATED … -->` markers fails CI.
-2. **Never flatten the three activation classes** (off-until-turned-on /
-   no-toggle-active-on-use / always-on). The operator-default food DB and RxNav
-   have no toggle, and RxNav has no bring-your-own alternative at all. A guard
-   bans the flattened phrasing.
+2. **Never flatten the activation classes** (off-until-turned-on /
+   on-until-turned-off / no-toggle-active-on-use / always-on). The
+   operator-default food DB has no toggle; RxNav is on by default for some
+   accounts and off for others ("Check names in", bd med-w6gx.37) and has no
+   bring-your-own alternative at all. A guard bans the flattened phrasing.
 3. **Ground normative claims in code**, with a `file:line` where the line
    carries weight. If you cannot verify something, say so in the document
    rather than guessing — a confidently wrong architecture doc is worse than an

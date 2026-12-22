@@ -344,9 +344,10 @@ third-party host in the Go and browser sources — and fails CI on anything no
 manifest entry claims. Adding an egress path means adding a manifest entry with
 real `file:line` evidence and user-facing copy, then regenerating.
 
-Do not flatten the three activation classes when summarizing: the
-operator-default food DB and RxNav have **no toggle**, and RxNav has **no
-bring-your-own alternative at all**.
+Do not flatten the activation classes when summarizing: the operator-default
+food DB has **no toggle**; RxNav is **on for an account that stored no register
+and off on the EU register**, which some new accounts start on (bd
+med-w6gx.37), and has **no bring-your-own alternative at all**.
 
 ## 9. Conventions
 

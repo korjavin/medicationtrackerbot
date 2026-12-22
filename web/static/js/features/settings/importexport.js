@@ -516,9 +516,8 @@
 
         setImportBusy(true);
         try {
-            const result = mode
-                ? await window.CloudVault.importAll(json, { mode })
-                : await window.CloudVault.importAll(json);
+            const importOpts = { ...(mode && { mode }), ...(move && { source: 'move' }) };
+            const result = await window.CloudVault.importAll(json, importOpts);
             // Clear busy BEFORE reload — otherwise beforeUnloadGuard would
             // prompt on our own intended navigation.
             setImportBusy(false);

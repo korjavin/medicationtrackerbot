@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-21. This policy covers the {{NAME}} web app at
+Effective 2026-12-22. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -23,8 +23,10 @@ creates a new category of data leaving your device.
   contents.
 - **Optional features send data off your device when you turn them on or use
   them**: AI, voice, Telegram, AI-assistant connectors, food lookups, imports,
-  sharing, feedback. One thing is automatic: saving a medication with an
-  account sends its name to a drug database (section 3e). Each category is
+  sharing, feedback. One thing is automatic for some accounts: while medicine
+  names are checked in the US register, opening, naming or saving a medication
+  sends its name to a drug database (section 3e says which accounts, and how to
+  turn it off). Each category is
   listed below. In the app: **Settings → Account & privacy → What the operator
   can see**.
 - **You can use the app with no account at all.** In "Only on this device"
@@ -84,7 +86,7 @@ list of categories; each is stored only as long as stated.
 | Free trial | Usage counters, on the account or on the anonymous install record of section 4 | Account counters for the life of the account; install records have no automatic expiry today; Erase data on this device deletes this phone's current record (section 4) |
 | Telegram (if linked) | Your chat id and your bot's token, stored encrypted on the server under a server key (this is server-side encryption, not vault-grade) | Until you unlink |
 | Invite request | The email address and note you sent us, or your Telegram name and id, and our decision | Deleted within an hour after 90 days; the copy shown to the developer in their Telegram chat stays there (section 3h) |
-| Feedback | What you write and attach, encrypted on your device to the developer; the app version and feedback kind are readable | Until the developer collects it |
+| Feedback | What is in the message box and what you attach, encrypted on your device to the developer; the app version and feedback kind are readable | Until the developer collects it |
 | Logs | Structured application logs: account address, timestamps, request outcomes, fingerprints. Secrets, provider keys, tokens and request bodies are never logged (enforced by tests). The reverse proxy's access log is off | Bounded by size, not time: the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them |
 
 We do not build profiles, do not correlate metadata with content (we have no
@@ -94,7 +96,7 @@ providers in section 7, each for its own narrow job.
 ## 3. Optional features that send data off your device
 
 Each category below is **off until you turn it on or use it** — with one
-exception, the automatic drug lookup in 3e — sends **what that feature needs
+exception, the drug lookup in 3e, which is on for some accounts — sends **what that feature needs
 and no more**, never the whole vault, and is listed in the app under
 **Settings → Account & privacy → What the operator can see**. Data sent
 to another company is then under that company's privacy policy, which we do
@@ -141,10 +143,34 @@ disconnect it.
 
 **e. Lookups.** Food search terms and barcodes go to a food database — ours,
 through our server, unless you set your own, in which case they go directly
-there. Drug names go through our server to RxNav, a U.S. National Library of
-Medicine service, to normalise the name. **This
-happens automatically whenever you save or edit a medication with an
-account**; there is no separate switch for it today. We do not store or log
+there. Medicine names are checked in the register set in **Settings → Features
+→ Check names in**:
+
+- **US register:** the name goes through our server to RxNav, a U.S. National
+  Library of Medicine service (part of NIH), to normalise the name. **This
+  happens automatically whenever you open a medication, enter its name or save
+  it with an account.** The id and standard name it returns are kept with the
+  medication in your vault.
+- **EU register:** the name is checked on your phone, against a list from the
+  European Medicines Agency, when you press "Check name". The name is not sent
+  to us or to anyone else. With an account, the list itself is downloaded from
+  our server, and kept on the phone when the browser allows it; this shows us
+  that you use the EU list, not which medicine you checked.
+
+An account uses the US register unless one of these is true: EU register was
+picked; the account finished the first-run screen having never held a
+medication, with no register stored yet; or its records were moved in from the
+app used without an account, either into an empty account or replacing the
+records the account had. In the last two cases it starts on the EU register,
+and no name goes to RxNav unless you pick US register or restore a backup that
+means US register. A US register you had already picked stays: in the account
+through first run, and on the phone through the move. Moving records in over an
+account's own replaces its register too, even if US register was picked there;
+merging them into the account keeps the account's register, whatever was picked
+on the phone.
+Restoring a backup over your records takes the register stored in that backup;
+a backup with none means US register. You can switch at any time. Without an
+account no name is sent, whichever register is picked. We do not store or log
 either kind of lookup.
 
 **f. Imports.** A Mi Band backup you send to the Telegram bot is parsed on our
@@ -327,9 +353,12 @@ create accounts for them.
 - 2026-12-03: section 5 names a workout's calories and distance and the Android read of entries older than 30 days; the Android push installation id (sections 2 and 7) and WebView crash reports (section 7) added.
 - 2026-12-04: section 2 states when a phone's push token is deleted.
 - 2026-12-21: section 3e: a drug name sent to RxNav is now used only to normalise the name.
+- 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
 creates a new category of data leaving your device asks for your consent in
 the app before it runs, as the optional features in section 3 do today (the
-automatic drug lookup in 3e predates this rule and is disclosed there).
+drug lookup in 3e predates this rule: accounts that had it keep it until they
+pick EU register, and restoring a backup with no register stored brings it
+back).
