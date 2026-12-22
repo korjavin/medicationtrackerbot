@@ -15,12 +15,13 @@ import (
 // med-w6gx.58: unlinking the bot erases the readable reminder text waiting on
 // the server, and nothing that has not learned of the unlink puts it back.
 
-// readable counts the account's rows that still hold text or medication ids.
+// readable counts the account's rows that still hold text, sent or not, and
+// the unsent ones that hold medication ids.
 func (c chainFixture) readable(t *testing.T) int {
 	t.Helper()
 	var n int
 	if err := c.db.QueryRowContext(t.Context(),
-		`SELECT COUNT(*) FROM scheduled_pushes WHERE account_id = ? AND (tg_text <> '' OR tg_med_ids <> '')`, c.accountID).Scan(&n); err != nil {
+		`SELECT COUNT(*) FROM scheduled_pushes WHERE account_id = ? AND (tg_text <> '' OR (tg_med_ids <> '' AND sent_at_unix IS NULL))`, c.accountID).Scan(&n); err != nil {
 		t.Fatalf("count readable rows: %v", err)
 	}
 	return n
@@ -59,6 +60,13 @@ func (c chainFixture) threeDeliveries(fireAt time.Time) string {
 
 func TestTelegramUnlink_ErasesReadableTextOnly(t *testing.T) {
 	c := newChainFixture(t)
+	// A reminder already sent: its text went at the send, its medication ids
+	// stay for the 48 h tap window (ScrubSentPushIdentity), unlink or not.
+	c.put204(t, putBody(0, fmt.Sprintf(`{"fire_at_unix":%d,"delivery":"telegram","tg_text":"Weekly","tg_callback":"s:1767225600","tg_med_ids":"5"}`, time.Now().Add(-time.Minute).Unix()), ""))
+	c.relay.Tick(t.Context())
+	if _, err := c.store.CancelRelayRefire(t.Context(), c.accountID, "s:1767225600"); err != nil {
+		t.Fatal(err)
+	}
 	c.put204(t, putBody(0, c.threeDeliveries(time.Now().Add(time.Hour)), ""))
 	c.arm(t, c.stem, time.Now().Add(30*time.Minute), 7)         // the relay's hourly repeat
 	c.arm(t, "w:6:20260720", time.Now().Add(30*time.Minute), 8) // a Telegram snooze
@@ -75,6 +83,10 @@ func TestTelegramUnlink_ErasesReadableTextOnly(t *testing.T) {
 	}
 	if n := c.readable(t); n != 0 {
 		t.Fatalf("%d rows still readable after the unlink", n)
+	}
+	// Linked again, a tap on that old message can still name its dose.
+	if ids, err := c.store.MedIDsForCallback(t.Context(), c.accountID, "s:1767225600"); err != nil || ids != "5" {
+		t.Fatalf("sent row's medication ids = %q, %v; want 5", ids, err)
 	}
 	if after := c.clientRows(t); after != before {
 		t.Fatalf("client rows changed:\n%s\nwant\n%s", after, before)
@@ -157,6 +169,31 @@ func TestTelegramUnlink_RelinkRefills(t *testing.T) {
 	NewRelay(c.store, &fakeSender{goneFor: map[string]bool{}}, tg, 0).Tick(t.Context())
 	if len(tg.sent) != 2 || tg.sent[0] != "Time to take: A" || tg.sent[1] != "Time to take: B" {
 		t.Fatalf("telegram sends after the relink = %v, want A and B once each", tg.sent)
+	}
+}
+
+// A send that crossed the unlink files the old chat's message id after the
+// cleanup. Linking a bot clears it again, so nothing in the new chat is ever
+// deleted by that number.
+func TestTelegramUnlink_LateSendLeavesNoMessageIDForNextBot(t *testing.T) {
+	c := newChainFixture(t)
+	c.put204(t, putBody(0, fmt.Sprintf(`{"fire_at_unix":%d,"delivery":"telegram","tg_text":"Time to take: A","tg_callback":%q,"tg_med_ids":"1"}`, c.slot.Unix(), c.stem), ""))
+	due, err := c.store.DueScheduledPushes(t.Context(), time.Now())
+	if err != nil || len(due) != 1 {
+		t.Fatalf("due rows = %+v, %v; want one", due, err)
+	}
+	c.unlink(t)
+	if err := c.store.MarkPushSent(t.Context(), due[0].ID, time.Now(), 42); err != nil {
+		t.Fatal(err)
+	}
+	c.arm(t, c.stem, time.Now().Add(time.Hour), 42)
+
+	addBotRow(t, c.store, c.accountID)
+	if id, err := c.store.LastReminderMessageID(t.Context(), c.accountID, c.stem); err != nil || id != 0 {
+		t.Fatalf("message id on file for the new bot = %d, %v; want 0", id, err)
+	}
+	if got := c.rows(t, c.stem, cloudstore.PushOriginRelayRefire); len(got) != 0 {
+		t.Fatalf("re-fires carried over to the new bot: %+v", got)
 	}
 }
 
