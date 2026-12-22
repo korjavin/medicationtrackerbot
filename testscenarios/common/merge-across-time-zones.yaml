@@ -14,7 +14,7 @@ invariants:
   - Every logged dose is there once, at the instant it was logged
   - From tomorrow each medicine has one dose per planned time, at the account's local time
   - A medicine that came in shows nothing on its unlogged days before the Merge; a medicine both sides had keeps its missed doses
-  - A second Merge of the same data changes nothing
+  - A second Merge of the same data adds no schedule row and opens no dose again
   - A Merge in one time zone shows missed doses as before
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds.test.js  # data/logic: "Merge across time zones shows no dose that was never planned"
