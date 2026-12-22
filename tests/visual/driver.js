@@ -129,8 +129,10 @@
             if (d.protection) d.protection.last_backup_at = '<export time>';
             // A restore gives these rows new record ids (docs/vault-format.md,
             // record_id; the Android twin is content() in file-backup.mjs).
-            // Doses, restocks and a tracker's check days keep theirs: compared.
-            for (const rows of [d.bp?.readings, d.weight?.logs, d.weight?.goals, d.food?.logs,
+            // Every id a restore keeps is compared: doses, restocks, a tracker's
+            // check days and Apple Health readings.
+            const manual = (rows) => rows?.filter((r) => !(r.source === 'apple_health' && r.source_id));
+            for (const rows of [manual(d.bp?.readings), manual(d.weight?.logs), d.weight?.goals, d.food?.logs,
                 d.workouts?.exercise_logs, d.diary?.notes, d.trackers?.logs?.filter((l) => l.date === undefined)]) {
                 for (const row of rows || []) delete row.record_id;
             }
