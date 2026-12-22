@@ -130,17 +130,23 @@ jobs:
       # Robolectric downloads its android-all jars itself at test time, outside Gradle's
       # caches, so one Maven error failed every unit test (bd med-h6bq). Never on a
       # dispatch: that run signs the release APK on this runner, so it restores nothing
-      # a PR or an earlier test run could have written. Saved only when the job succeeds.
-      # restore-keys is safe: jar paths carry their version, so an old jar is never used
-      # for a new one.
-      # ponytail: jars of dropped versions ride along; bump "v1" to shed them.
+      # a test run could have written. Saved only when the job succeeds.
+      # The key is the lines that pick the jars: the Robolectric version and every SDK
+      # level. No restore-keys: a new set starts clean, without the old jars.
+      - name: Robolectric cache key
+        id: robolectric
+        if: github.event_name != 'workflow_dispatch'
+        run: |
+          set -o pipefail
+          key=$(grep -rhiE 'org\.robolectric:robolectric:|sdk *=' android/app/build.gradle.kts android/app/src/test | tr -d ' \t' | LC_ALL=C sort -u | sha256sum | cut -c1-16)
+          echo "key=robolectric-$key" >> "$GITHUB_OUTPUT"
+
       - name: Cache Robolectric android-all jars
         if: github.event_name != 'workflow_dispatch'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2/repository/org/robolectric/android-all-instrumented
-          key: robolectric-v1-${{ hashFiles('android/app/build.gradle.kts', 'android/app/src/test/**') }}
-          restore-keys: robolectric-v1-
+          key: ${{ steps.robolectric.outputs.key }}
 
       # lintDebug: only NewApi/InlinedApi (app/build.gradle.kts), the minSdk 31 guard (bd med-5xx2).
       - name: Build debug APK, run unit tests and API-level lint
@@ -152,7 +158,7 @@ jobs:
       - name: PROBE (temporary) Robolectric jars and test counts
         run: |
           find "$HOME/.m2/repository/org/robolectric" -type f -printf '%s %P\n' | sort -k2
-          cat android/app/build/test-results/testDebugUnitTest/*.xml | grep -E "Transferring|in local maven repository|Checksums validated" | sed 's/.*\(Transferring\|Found\|Checksums\)/\1/' | sort | uniq -c || true
+          grep -E "Transferring|in local maven repository|Checksums validated" android/app/build/test-results/testDebugUnitTest/*.xml | sed 's/.*TEST-com\.example\.medtracker\.//; s/\.xml:.*\(Transferring\|Found\|Checksums\)/: \1/' | sort | uniq -c || true
           grep -oh '<testsuite name="[^"]*" tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml || true
           cat android/app/build/test-results/testDebugUnitTest/*.xml | grep -o '<testcase ' | wc -l
 
