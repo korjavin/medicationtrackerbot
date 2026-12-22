@@ -16,6 +16,7 @@ import { ActivitySystemPrompt, activitySchema } from '../../domain/activityai.js
 import { ExerciseTagSystemPrompt, exerciseTagSchema } from '../../domain/exercisetag.js';
 import { WorkoutSheetPhotoSystemPrompt, workoutSheetSchema } from '../../domain/workoutsheet.js';
 import { canAllowlist, providerURLPolicy } from './egress-hosts.js';
+import { operatorName } from './operator-name.js';
 
 const DEFAULT_URL = 'https://api.openai.com/v1';
 const DEFAULT_MODEL = 'gpt-6-luna';
@@ -170,7 +171,7 @@ function trialAlreadyUsedError() {
 // vault record. Interactive UI paths catch this code and run the disclosure
 // dialog; the Telegram drain path lets it surface (no user present to ask).
 function trialConsentRequiredError(scope) {
-  const err = new Error("Using the operator's trial AI needs your consent first — allow it in Settings → Integrations.");
+  const err = new Error(`Using ${operatorName()}'s trial AI needs your consent first — allow it in Settings → Integrations.`);
   err.code = 'trial_consent_required';
   err.scope = scope;
   return err;
@@ -486,7 +487,7 @@ function responseFormatUnsupportedError() {
 // separates "the operator's key is bad" from "try again in a bit".
 function trialFailureMessage(upstreamStatus) {
   if (upstreamStatus === 401 || upstreamStatus === 403) {
-    return 'Trial AI is temporarily unavailable — contact the operator, or add your own OpenAI key in Settings → Integrations.';
+    return `Trial AI is temporarily unavailable — contact ${operatorName()}, or add your own OpenAI key in Settings → Integrations.`;
   }
   if (upstreamStatus === 429) {
     return 'Trial AI quota is exhausted — try later, or add your own OpenAI key in Settings → Integrations.';

@@ -23,6 +23,7 @@ import { LOCAL_EFFECTS, shellPost, BASE_POST_PATHS, registerLocalEgress, egressI
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 const LOCAL_BOOT_SRC = readFileSync(
     fileURLToPath(new URL('../../../cloud/js/local-boot.js', import.meta.url)),
@@ -278,7 +279,15 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         const exported = JSON.parse(json);
         const now = Date.parse(exported.exported_at);
         // The export itself is a backup (bd med-ta2n.4): the file carries it.
-        const withoutBackup = (d) => { const c = { ...d }; delete c.protection; return c; };
+        // Every import gives these rows new record ids (bd med-9j4d); an intake keeps its own.
+        const withoutBackup = (d) => {
+            const c = structuredClone(d);
+            delete c.protection;
+            for (const r of [
+                c.medications.restocks, c.bp.readings, c.weight.logs, c.weight.goals, c.food.logs, c.workouts.exercise_logs, c.diary.notes, c.trackers.logs,
+            ].flat()) delete r.record_id;
+            return c;
+        };
         expect(exported.data.protection).toEqual({ ...VAULT_FIXTURE.data.protection, last_backup_at: expect.any(String) });
         expect(Date.parse(exported.data.protection.last_backup_at)).toBeLessThanOrEqual(now);
         // The restore ends with the legacy pass (bd med-0xad.4): the fixture's
@@ -402,6 +411,36 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         await merge();
         expect((await stored()).med_register).toBe('us');
         cancelReminderRecompute({ accountId: 'local' });
+    });
+
+    // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
+    // bd med-9j4d: and which doses the file names no record id for. At 06:00
+    // medicine 8's dose is one, so it settles nothing that is still ahead.
+    it('merge plans a medicine from another zone from today, in this device\'s zone', async () => {
+        const { window } = env;
+        const today = new Date().toLocaleDateString('en-CA');
+        const item = (id) => ({ id, name: `M${id}`, dosage: '1', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-01-01T00:00:00Z' });
+        const dose = (id) => ({
+            medication_id: id, scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), taken_at: new Date(`${today}T09:05:00+14:00`).toISOString(),
+            status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Pacific/Kiritimati',
+        });
+        const file = JSON.stringify({
+            format: 'medtracker-vault', version: 1, data: {
+                medications: { items: [item(7), item(8)], intakes: [{ ...dose(7), record_id: 'intake-7-1' }, dose(8)] },
+            },
+        });
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T06:00:00`) });
+        try {
+            await window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        } finally {
+            vi.useRealTimers();
+        }
+        cancelReminderRecompute({ accountId: 'local' });
+        const rows = (await readAllLocalRecords()).filter((r) => r.recordType === 'medsched' && !r.deleted);
+        const planned = (id) => expect.objectContaining({ medication_id: id, merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([planned(7), planned(8)]));
+        expect(rows.filter((r) => r.boundary).map((r) => r.medication_id)).toEqual([7]);
     });
 
     // bd med-o7zq.38: the merge reads the records inside replaceAllRecords'
@@ -2317,6 +2356,39 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
         expect(bridge).toHaveBeenLastCalledWith('setEgressHosts', { hosts: [] });
         expect(await window.CloudVault.trial.status()).toEqual({ on: false });
         expect(toBase()).toEqual([]);
+    });
+
+    // bd med-w6gx.48 — a changed consent text: the trial is off as if never
+    // asked (no server of ours in the CSP), the offer shows the sheet again.
+    it('after a consent text change the trial is off until Allow, which turns it back on', async () => {
+        const { window, document } = env;
+        const shipped = TRIALCONSENT_VERSIONS.anon;
+        const lastHosts = () => bridge.mock.calls.filter(([op]) => op === 'setEgressHosts').at(-1)[1].hosts;
+        await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon: true });
+        await window.CloudVault.trial.apply();
+        expect(lastHosts()).toContain(TRIAL_BASE);
+        try {
+            TRIALCONSENT_VERSIONS.anon += 1;
+            await window.CloudVault.trial.apply(); // what the new build's first boot runs
+            expect(lastHosts()).toEqual([]);
+            expect(await window.CloudVault.trial.status()).toEqual({ on: false });
+            await expect(window.CloudFoodAI.parseMealFromDescription('two eggs')).rejects.toMatchObject({ code: 'no_api_key' });
+            expect(toBase()).toEqual([]);
+            expect(await window.SettingsIntegrations.trialOffer()).toBe(true);
+
+            const starting = window.SettingsIntegrations.startTrial();
+            const allow = await vi.waitFor(() => {
+                const el = document.querySelector('.wg-trial-consent-modal[data-trial-consent-scope="anon"] [data-trial-consent-choice="allow"]');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            allow.click();
+            expect(await starting).toBe(true);
+            expect(lastHosts()).toContain(TRIAL_BASE);
+            expect(await window.CloudVault.trial.status()).toMatchObject({ on: true });
+        } finally {
+            TRIALCONSENT_VERSIONS.anon = shipped;
+        }
     });
 
     it('stays hidden where the shell has no App Attest (the Simulator)', async () => {

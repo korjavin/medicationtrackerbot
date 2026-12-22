@@ -34,6 +34,8 @@ TRIAL_OPENAI_VISION_API_KEY=...    # Vision triple; each field falls back to the
 TRIAL_OPENAI_VISION_URL=...
 TRIAL_OPENAI_VISION_MODEL=...
 TRIAL_AI_PROVIDER=openai           # Chat backend for the trial proxy: openai (default, the TRIAL_OPENAI_* triples) or anthropic (native Messages adapter, internal/cloudserver/trial_anthropic.go — client unchanged). Any other value: cmd/cloud refuses to start. The master switch follows the ACTIVE provider's key. Both blocks may stay set; rollback = flip this + redeploy
+TRIAL_AI_PROVIDER_NAME="Example AI"  # Optional. Public name of the company the trial AI sends to, for the trial consent text. Not derived from the settings above: keep them in step. Unset = "<operator>'s AI provider" with no company named, never a guess. Same rules as PRIVACY_OPERATOR (one line, 100 characters). READ "Changing the trial AI provider" below before switching provider
+TRIAL_AI_PHOTO_PROVIDER_NAME=...   # Optional. The company that gets photos, when it is not the one above; the text then names both. Used only together with TRIAL_AI_PROVIDER_NAME
 TRIAL_ANTHROPIC_API_KEY=...        # Anthropic key used when TRIAL_AI_PROVIDER=anthropic. Recommended: its own Console workspace with a spend limit
 TRIAL_ANTHROPIC_MODEL=claude-haiku-5-5  # Model forced on anthropic-provider trial calls (default shown)
 TRIAL_ANTHROPIC_VISION_MODEL=...   # ?vision=1 model on the anthropic provider; falls back to TRIAL_ANTHROPIC_MODEL
@@ -115,6 +117,24 @@ SMTP_FROM_NAME="Med Tracker"          # Optional. Display name on From.
 PRIVACY_CONTACT=privacy@example.com   # Optional. Contact address on the base-domain /privacy page: fills {{CONTACT}} in docs/privacy-policy.md as a mailto link ({{HOST}} becomes CLOUD_BASE_DOMAIN). Unset = SMTP_FROM; both unset = the page names the in-app feedback form instead, no mailto. Read once at startup.
 SUPPORT_CONTACT=support@example.com   # Optional. Public contact address on the base-domain /support and /delete-account pages (docs/support.md, docs/delete-account.md), shown as a mailto link. A plain address only (letters, digits, `.` `_` `+` `-`); anything else counts as unset, with a startup warning that does not print the value. Unset = both pages are off and answer 404 (no fallback to PRIVACY_CONTACT or SMTP_FROM). Set it before giving either URL to a store listing. Read once at startup.
 PRIVACY_NAME=MyHealthBot   # Optional. Instance product name on /privacy and in the voice agent's introduction. Fills {{NAME}} in docs/privacy-policy.md and the HTML title; the app receives it through escaped metadata for BYO voice provisioning. Default `MyHealthBot`. Read once at startup. BYO voice verifies its managed identity/relay on the first connect per page and repairs a stale name without rewriting tools. Use the same value when running `pnpm trial:agent --apply` to update the shared trial agent.
-PRIVACY_OPERATOR=its developer   # Optional. Fills {{OPERATOR}} ("run by ...") in docs/privacy-policy.md. Default `its developer`. Read once at startup.
+PRIVACY_OPERATOR="Example Operator"   # Optional. The operator's public name. Fills {{OPERATOR}} ("run by ...") in docs/privacy-policy.md (default there: `its developer`) and names the operator in the app's own copy, e.g. the trial consent (pick a name that reads well before "'s"; default there: "the app provider"). In the app a value that is not one line of at most 100 printable characters counts as unset, with a startup warning that does not print it. Read once at startup. The no-account app gets it at build time instead: see "Changing the trial AI provider" below.
 FEEDBACK_AGE_IDENTITY=/path/dev.key   # Dev/ops only, NOT read by the server. Default for the `-identity` flag of the `cmd/feedbackpull` decrypt CLI: the age private key (counterpart to FEEDBACK_AGE_RECIPIENT) the developer uses to drain + decrypt the feedback queue. Keep it off the server host.
 ```
+
+### Changing the trial AI provider
+
+**Changing the AI provider changes the consent.** People allow the trial for the
+company named in the consent text, so none of `TRIAL_AI_PROVIDER`,
+`TRIAL_OPENAI_URL` and `TRIAL_OPENAI_VISION_URL` may move the trial to another
+company on their own, not even for a short outage. Nothing in the server checks
+that `TRIAL_AI_PROVIDER_NAME` / `TRIAL_AI_PHOTO_PROVIDER_NAME` match them.
+
+Without an account the names are packed into the app: `ios.yml` and `android.yml`
+pass the GitHub Actions secrets `PRIVACY_OPERATOR`, `TRIAL_AI_PROVIDER_NAME` and
+`TRIAL_AI_PHOTO_PROVIDER_NAME` to `ios/bundle-web.sh` (secrets only so that the
+public build logs mask them). Installed phones keep showing the old company until
+they update. Set the secrets to the server's values before a store build; the
+apps opened with an account load their page, names included, from the server.
+
+So, before a switch: ship a store build with the new name, ask people for consent
+again, and only then change the provider. Until then the old provider stays.

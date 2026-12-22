@@ -15,7 +15,10 @@
 //     other error passes through with no dialog
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 function flushPromises() {
     return new Promise((resolve) => setTimeout(resolve, 0));
@@ -50,6 +53,46 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
         return env.document.querySelector('.wg-trial-consent-modal');
     }
 
+    // The tag cmd/cloud injects: appNameTags, internal/cloudserver/privacy.go.
+    function setMeta(name, content) {
+        const tag = env.document.createElement('meta');
+        tag.name = `medtracker-${name}`;
+        tag.content = content;
+        env.document.head.appendChild(tag);
+    }
+
+    // bd med-w6gx.43: the copy names who runs the app, as plain text.
+    it.each([
+        ['set', '<b>Example & Co</b> $&', '<b>Example & Co</b> $&'],
+        ['unset', null, 'the app provider'],
+        ['blank', '  ', 'the app provider'],
+    ])('operator name %s: every scope names it, with no placeholder and no "the operator" left', (_, value, shown) => {
+        if (value !== null) setMeta('operator-name', value);
+        for (const scope of ['ai', 'voice', 'tg']) {
+            env.window.TrialConsent.request(scope);
+            const text = modal().textContent;
+            expect(text).toContain(`${shown}’s`);
+            expect(text).not.toMatch(/\{operator\}|the operator/i);
+            expect(modal().querySelector('.wg-trial-consent-modal__text b')).toBeNull();
+            modal().querySelector('[data-trial-consent-choice="deny"]').click();
+        }
+    });
+
+    it('trialAIProvider names one company, two when photos go elsewhere, and none when unset', () => {
+        const provider = () => env.window.trialAIProvider();
+        expect(provider()).toBe('the app provider’s AI provider');
+        setMeta('operator-name', 'Example Operator');
+        expect(provider()).toBe('Example Operator’s AI provider');
+        setMeta('ai-provider-name', 'Text Co');
+        expect(provider()).toBe('Example Operator’s AI provider (Text Co)');
+        setMeta('ai-photo-provider-name', 'Photo Co');
+        expect(provider()).toBe('Example Operator’s AI provider (Text Co for text, Photo Co for photos)');
+        env.document.querySelector('meta[name="medtracker-ai-photo-provider-name"]').content = 'Text Co';
+        expect(provider()).toBe('Example Operator’s AI provider (Text Co)');
+        env.document.querySelector('meta[name="medtracker-ai-provider-name"]').remove();
+        expect(provider()).toBe('Example Operator’s AI provider');
+    });
+
     it('ai dialog names meal descriptions + photos, the operator’s AI provider account, and the BYO alternative', () => {
         env.window.TrialConsent.request('ai');
         const el = modal();
@@ -58,7 +101,7 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
         const text = el.textContent;
         expect(text).toMatch(/meal descriptions/i);
         expect(text).toMatch(/photos/i);
-        expect(text).toMatch(/operator[’']s AI provider account \(OpenAI or Anthropic/i);
+        expect(text).toMatch(/the app provider’s AI provider account \(OpenAI or Anthropic/);
         expect(text).toMatch(/Settings → Integrations/);
         expect(text).toMatch(/your own key/i);
         el.querySelector('[data-trial-consent-choice="deny"]').click();
@@ -70,7 +113,7 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
         expect(text).toMatch(/Telegram messages/i);
         expect(text).toMatch(/blood pressure history/i);
         expect(text).toMatch(/vault/i);
-        expect(text).toMatch(/operator[’']s AI provider account \(OpenAI or Anthropic/i);
+        expect(text).toMatch(/the app provider’s AI provider account \(OpenAI or Anthropic/);
         // The gamification narrator rides this scope (plan ➕ note) — the
         // disclosure must say so.
         expect(text).toMatch(/narrator/i);
@@ -87,8 +130,37 @@ describe('features/trial-consent.js — disclosure dialog + retry seam', () => {
         // so, exactly like the `tg` scope does.
         expect(text).toMatch(/health data the agent reads from your vault/i);
         expect(text).toMatch(/blood pressure/i);
-        expect(text).toMatch(/operator[’']s ElevenLabs/i);
+        expect(text).toMatch(/the app provider’s ElevenLabs/);
         modal().querySelector('[data-trial-consent-choice="deny"]').click();
+    });
+
+    // bd med-w6gx.48: a yes is stored with the version of the text it was
+    // given to. This pins what each sheet says (sha256 of its text, operator
+    // name left as the placeholder) next to that version. It failed? Then the
+    // text changed: if it now says something different about what is sent,
+    // where or what is kept, raise that scope in TRIALCONSENT_VERSIONS
+    // (web/domain/settings.js) so everyone who said yes is asked again, and
+    // update both columns. A typo or layout fix updates only the hash.
+    it.each([
+        ['ai', 'account', 1, '987deafb192b9594'],
+        ['voice', 'account', 1, 'cf2dfa8c5e1c7fd5'],
+        ['tg', 'account', 1, 'b3cab992f808c2c2'],
+        ['anon', 'iPhone', 1, '3396fe12621bbccd'],
+        ['anon', 'Android', 1, '57afdc808cd96e1a'],
+    ])('the %s text (%s) is the one its version %i was given to', (scope, where, version, hash) => {
+        env.window.operatorName = () => '{operator}';
+        if (where !== 'account') env.document.documentElement.classList.add('wg-local-vault');
+        if (where === 'Android') {
+            env.window.eval(readFileSync(new URL('../native/attest.js', import.meta.url), 'utf8'));
+            env.window.Attest = env.window.Attest.__native.getImpl('Attest', 'android');
+        }
+        env.window.TrialConsent.request(scope);
+        const text = modal().textContent;
+        modal().querySelector('.wg-sheethead [aria-label="Close"]').click();
+        expect(text.includes('Google Play Integrity')).toBe(where === 'Android');
+        expect(text.includes('App Attest')).toBe(where === 'iPhone');
+        expect({ version: TRIALCONSENT_VERSIONS[scope], hash: createHash('sha256').update(text).digest('hex').slice(0, 16) })
+            .toEqual({ version, hash });
     });
 
     // med-ckm5.11: a scannable sheet — eyebrow per scope, bold-lead facts on

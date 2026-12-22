@@ -13,6 +13,7 @@ import {
   recordsToVault, vaultToRecords, VAULT_MANAGED_TYPES, managedTypesForImport, hasUserContent,
   mergeRecords,
 } from '../../../../web/domain/vault.js';
+import { createIntakeDomain } from '../../../../web/domain/medintake.js';
 import { createVitalsDomain } from '../../../../web/domain/vitals.js';
 import { createRemindersDomain } from '../../../../web/domain/reminders.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
@@ -37,13 +38,112 @@ const dropGps = (data) => {
   return d;
 };
 
+// The kinds that carry record_id (bd med-9j4d). Intakes keep theirs through an
+// import; the others get new ids, so identity holds on them without the field.
+const REMINTED = {
+  restock: (d) => d.medications.restocks,
+  bp: (d) => d.bp.readings,
+  weight: (d) => d.weight.logs,
+  weightgoal: (d) => d.weight.goals,
+  foodlog: (d) => d.food.logs,
+  exerciselog: (d) => d.workouts.exercise_logs,
+  note: (d) => d.diary.notes,
+  trackerlog: (d) => d.trackers?.logs,
+};
+const ID_LISTS = { intake: (d) => d.medications.intakes, ...REMINTED };
+const dropIds = (data, lists = REMINTED) => {
+  const d = JSON.parse(JSON.stringify(data));
+  for (const list of Object.values(lists)) for (const r of list(d) || []) delete r.record_id;
+  return d;
+};
+// The fixture as a round trip gives it back: the one intake without an id has one.
+const roundTripped = (data) => {
+  const d = dropIds(dropGps(data));
+  d.medications.intakes.find((i) => !i.record_id).record_id = `intake-1-${Date.parse('2026-07-10T07:00:00Z') / 1000}-tz_step`;
+  return d;
+};
+
 describe('cloud vault round-trip (web/domain/vault.js)', () => {
   it('fixture -> vaultToRecords -> recordsToVault is identity on data (minus dropped gps)', () => {
     const records = vaultToRecords(fixture, { now: NOW });
     const back = recordsToVault(records, { now: NOW });
     expect(back.format).toBe('medtracker-vault');
     expect(back.version).toBe(1);
-    expect(back.data).toEqual(dropGps(fixture.data));
+    expect(dropIds(back.data)).toEqual(roundTripped(fixture.data));
+  });
+
+  // bd med-9j4d: the file names each row's record id. Only a hand log's is
+  // read; every other id is derived or minted as before.
+  describe('record_id', () => {
+    const slot = Date.parse('2026-07-07T07:00:00Z') / 1000;
+    const intakes = (recs) => recs.filter((r) => r.recordType === 'intake' && !r.deleted);
+    const importIntakes = (rows, opts) => intakes(vaultToRecords(
+      { format: 'medtracker-vault', version: 1, data: { medications: { intakes: rows } } }, { now: NOW, ...opts }));
+    const dose = (extra) => ({
+      medication_id: 1, scheduled_at: '2026-07-07T07:00:00Z', taken_at: '2026-07-07T07:05:00Z', status: 'TAKEN', source: 'schedule', ...extra,
+    });
+    const EQUAL = { taken_at: '2026-07-07T07:00:00Z' };
+
+    it('every row of a kind with no other identity carries it; no stored record does', () => {
+      const records = vaultToRecords(fixture, { now: NOW });
+      expect(records.filter((r) => 'record_id' in r)).toEqual([]);
+      const { data } = recordsToVault(records, { now: NOW });
+      for (const [type, list] of Object.entries(ID_LISTS)) {
+        const ids = records.filter((r) => r.recordType === type && !r.deleted).map((r) => r.recordId).sort();
+        expect(ids.length, type).toBeGreaterThan(1);
+        expect(list(data).map((r) => r.record_id).sort(), type).toEqual(ids);
+        // The golden fixture pins both shapes, this file and an older one.
+        expect(list(fixture.data).some((r) => 'record_id' in r), type).toBe(true);
+        expect(list(fixture.data).some((r) => !('record_id' in r)), type).toBe(true);
+      }
+    });
+
+    it('the ids of the re-minted kinds change nothing on import', () => {
+      expect(vaultToRecords({ ...fixture, data: dropIds(fixture.data) }, { now: NOW })).toEqual(vaultToRecords(fixture, { now: NOW }));
+    });
+
+    it('a store with planned, bulk-marked, hand and tz_step doses keeps every intake id', () => {
+      const row = (recordId, body) => ({ recordType: 'intake', recordId, clientTs: 1, deleted: false, ...body });
+      const stored = [
+        row(`intake-1-${slot}`, dose()),
+        row(`intake-2-${slot}`, dose({ medication_id: 2, ...EQUAL })), // "Mark all taken"
+        row('intake-manual-1783407000000-51', dose({ ...EQUAL })),
+        row('intake-manual-1783407000000-52', dose()), // its time was corrected
+        row(`intake-3-${slot}-tz_step`, dose({ medication_id: 3, source: 'tz_step', tz_plan_id: 2, tz_step_number: 1 })),
+      ];
+      // A field an older app stored in the body does not win over the store's id.
+      stored[0].record_id = 'intake-manual-1-1';
+      const back = intakes(vaultToRecords(JSON.parse(JSON.stringify(recordsToVault(stored, { now: NOW }))), { now: NOW }));
+      const { record_id, ...first } = stored[0];
+      const byId = (rows) => Object.fromEntries(rows.map(({ clientTs, ...r }) => [r.recordId, r]));
+      expect(byId(back)).toEqual(byId([first, ...stored.slice(1)]));
+    });
+
+    it('a file without it imports as before: equal times are a hand log, the rest planned doses', () => {
+      const guessed = new Set();
+      const rows = importIntakes([dose(), dose(EQUAL), dose({ source: 'tz_step' }), dose({ record_id: `intake-1-${slot}`, medication_id: 2 })], { guessed });
+      expect(rows.map((r) => r.recordId)).toEqual([`intake-1-${slot}`, `intake-manual-${NOW}-1`, `intake-1-${slot}-tz_step`, `intake-2-${slot}`]);
+      expect([...guessed]).toEqual(rows.slice(0, 3).map((r) => r.recordId)); // what a Merge treats as uncertain
+      expect(rows[1]).toEqual({ ...dose(EQUAL), recordType: 'intake', recordId: `intake-manual-${NOW}-1`, clientTs: NOW, deleted: false });
+    });
+
+    it('no id is copied from the file but a hand log\'s of the exact shape; a manual prefix never becomes a slot id', () => {
+      const id = (record_id, extra) => importIntakes([dose({ record_id, ...extra })])[0].recordId;
+      expect(id('intake-manual-1783407000000-51')).toBe('intake-manual-1783407000000-51');
+      for (const odd of ['intake-manual-1-1-2', 'intake-manual-', 'intake-manual-x-1', 'intake-manual-1-1 ']) {
+        expect(id(odd), odd).toBe(`intake-manual-${NOW}-1`);
+      }
+      for (const other of ['settings', 'intake-9-9', '', 7, 'constructor']) {
+        expect(id(other, EQUAL), String(other)).toBe(`intake-1-${slot}`);
+      }
+    });
+
+    it('one hand log id twice: both rows stay, as hand logs, through a second round trip', () => {
+      const twice = importIntakes([dose({ record_id: 'intake-manual-5-6' }), dose({ record_id: 'intake-manual-5-6', medication_id: 2 })]);
+      expect(twice.map((r) => r.recordId)).toEqual(['intake-manual-5-6', 'intake-manual-5-6-2']);
+      const again = intakes(vaultToRecords(recordsToVault(twice, { now: NOW }), { now: NOW + 1 }));
+      expect(again.map((r) => [r.recordId, r.medication_id])).toEqual([['intake-manual-5-6', 1], [`intake-manual-${NOW + 1}-1`, 2]]);
+    });
   });
 
   // med-a6fb.2: the body settings ride the general singleton; a legacy file
@@ -177,7 +277,7 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     const withEma = JSON.parse(JSON.stringify(fixture));
     withEma.data.medications.items[0].ema = ema;
     const back = recordsToVault(vaultToRecords(withEma, { now: NOW }), { now: NOW });
-    expect(JSON.stringify(back.data.medications)).toBe(JSON.stringify(withEma.data.medications));
+    expect(JSON.stringify(back.data.medications.items)).toBe(JSON.stringify(withEma.data.medications.items));
 
     const bad = JSON.parse(JSON.stringify(fixture));
     bad.data.medications.items[0].ema = { for_name: 'Lisinopril', substances: 5 };
@@ -318,7 +418,7 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     future.data.some_future_section = { anything: [1, 2, 3] };
     const records = vaultToRecords(future, { now: NOW });
     expect(records).toEqual(vaultToRecords(fixture, { now: NOW }));
-    expect(recordsToVault(records, { now: NOW }).data).toEqual(dropGps(fixture.data));
+    expect(dropIds(recordsToVault(records, { now: NOW }).data)).toEqual(roundTripped(fixture.data));
   });
 
   it('re-attaches goal milestones to the re-minted goal with their goal_set_at (med-8tur.5)', () => {
@@ -391,7 +491,13 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     // normalizations (same two the Go TestVaultImportRoundTrip applies).
     const back = recordsToVault(vaultToRecords(botExport, { now: NOW }), { now: NOW });
     const strip = (data) => {
-      const d = dropGps(data);
+      // Record ids are cloud-only (med-9j4d), and so are the fixture's second
+      // rows without one: the frozen bot export predates them.
+      const d = dropIds(dropGps(data), ID_LISTS);
+      d.medications.restocks = d.medications.restocks.filter((r) => r.restocked_at !== '2026-06-10T10:00:00Z');
+      d.food.logs = d.food.logs.filter((r) => r.name !== 'Apple');
+      d.workouts.exercise_logs = d.workouts.exercise_logs.filter((r) => r.notes !== 'warm-up');
+      d.diary.notes = d.diary.notes.filter((r) => r.tag !== 'SLEEP');
       delete d.settings.med_reminder_pref;
       // Height is cloud-only too (med-a6fb); the bot file has none.
       delete d.settings.height_cm;
@@ -1003,8 +1109,11 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
 
   it('renumbered tz history from another history appends under fresh indices', () => {
     const mine = [row('tzhistory', 'tzhistory-1', { tz: 'Europe/Berlin' })];
-    const out = mergeRecords(mine, [row('tzhistory', 'tzhistory-1', { tz: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-2', { tz: 'UTC' })]);
-    expect(out.map((r) => [r.recordId, r.tz])).toEqual([
+    // The file's zone history comes in with its zone.
+    const out = mergeRecords(mine, [
+      row('settings', 'settings', { timezone: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-1', { tz: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-2', { tz: 'UTC' }),
+    ]);
+    expect(out.filter((r) => r.recordType === 'tzhistory').map((r) => [r.recordId, r.tz])).toEqual([
       ['tzhistory-1', 'Europe/Berlin'], ['tzhistory-3', 'Asia/Tokyo'], ['tzhistory-2', 'UTC'],
     ]);
   });
@@ -1037,6 +1146,45 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     // An aggregate stays receiver-wins.
     const stats = row('daystats', 'daystats-2026-07-01', { steps: 100 });
     expect(mergeRecords([stats], [row('daystats', 'daystats-2026-07-01', { steps: 900 })])).toEqual([stats]);
+  });
+
+  // bd med-1kro: a dose logged in another zone. merged_tz sits on the dose row,
+  // merged / regen_floor / boundary on the medsched row the merge adds.
+  it('a merge across zones adds fields that survive an export and import', () => {
+    const med = row('medication', 7, { name: 'M', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-06-01T00:00:00Z' });
+    const slot = Date.parse('2026-07-08T00:00:00Z') / 1000; // 09:00 Tokyo; 07:00Z is 09:00 Berlin
+    const dose = row('intake', `intake-7-${slot}`, {
+      medication_id: 7, scheduled_at: '2026-07-08T00:00:00Z', taken_at: '2026-07-08T00:05:00Z', status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Asia/Tokyo',
+    });
+    const mine = [row('settings', 'settings', { timezone: 'Europe/Berlin' }), row('ledgercut', 'ledgercut', { at: '2026-07-01T00:00:00Z' })];
+    const pick = (rows) => rows.filter((r) => ['intake', 'medsched'].includes(r.recordType)).map(({ clientTs, ...r }) => r);
+    const merged = pick(mergeRecords(mine, [med, dose], { now: NOW, deviceTimeZone: 'UTC' }));
+    const { tz, clientTs, ...moved } = dose;
+    expect(merged).toEqual([{ ...moved, merged_tz: 'Asia/Tokyo' }, {
+      recordType: 'medsched', recordId: `medsched-7-${NOW / 1000}-merge`, deleted: false, medication_id: 7,
+      schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-07-08T12:00:00.000Z', merged: true, regen_floor: '2026-07-07T22:00:00.000Z',
+      boundary: [{ medId: 7, kept: [], cancelled: [`intake-7-${slot + 7 * 3600}`], replacement: { [`intake-7-${slot + 7 * 3600}`]: `intake-7-${slot}` } }],
+    }]);
+    const file = JSON.parse(JSON.stringify(recordsToVault(merged.map((r) => ({ ...r, clientTs: 1 })), { now: NOW })));
+    const back = pick(vaultToRecords(file, { now: NOW }));
+    for (const r of merged) expect(back).toContainEqual(expect.objectContaining(r));
+  });
+
+  it('a vault that never merged across zones: the fixture\'s doses and reminders are what they were (bd med-1kro)', async () => {
+    const all = [...vaultToRecords(fixture, { now: NOW }), row('ledgercut', 'ledgercut', { at: '2026-07-01T00:00:00Z' })];
+    const records = createInMemoryRecordsPort(Object.fromEntries([...new Set(all.map((r) => r.recordType))]
+      .map((type) => [type, all.filter((r) => r.recordType === type)])));
+    const timeZone = 'Europe/Berlin';
+    const doses = await createIntakeDomain({ records, now: () => NOW, timeZone }).occurrences({ fromMs: NOW - 10 * 86400_000, toMs: NOW + 2 * 86400_000 });
+    expect(doses.map((d) => `${d.plannedAt.slice(5, 16)} ${d.state}`)).toEqual([
+      ...['01', '02', '03', '04', '05', '06'].map((d) => `07-${d}T07:00 due`), '07-06T19:00 due', '07-07T07:00 taken',
+      '07-08T07:00 due', '07-08T15:32 taken', '07-10T07:00 upcoming',
+    ]);
+    const entries = await createRemindersDomain({ records, now: () => NOW }).buildHorizon({
+      medications: await records.list('medication'), intakes: await records.listRaw('intake'), bps: [], weights: [], timeZone, tzPlan: null,
+    });
+    expect(entries.filter((e) => e.kind === 'medication').map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16)))
+      .toEqual(['10', '11', '12', '13', '14', '15'].map((d) => `07-${d}T07:00`));
   });
 
   it('into an empty vault, merge lands exactly what a replace would', () => {

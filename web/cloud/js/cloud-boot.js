@@ -82,7 +82,7 @@ const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim c
     + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
     + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
-    + 'mcp-pairing mcp-remote mcp-responder notification-actions passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
+    + 'mcp-pairing mcp-remote mcp-responder notification-actions operator-name passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
     + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
 const errorLineFrame = (stack) => {
@@ -557,7 +557,8 @@ window.MedTrackerCloudReady = (async function boot() {
                 import('/js/apishim.js'),
             ]);
             const vault = typeof json === 'string' ? JSON.parse(json) : json;
-            const records = vaultToRecords(vault, { now: Date.now() });
+            const guessed = new Set();
+            const records = vaultToRecords(vault, { now: Date.now(), guessed });
             const merge = mode === 'merge';
             // Managed set is narrowed per-file: a secrets-free vault must not
             // wipe the destination's integrations keys / api tokens.
@@ -602,7 +603,9 @@ window.MedTrackerCloudReady = (async function boot() {
                 // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
                 await replaceAllRecords((here) => {
                     const mine = new Set(here);
-                    const merged = mergeRecords(here, records, { keepRegister: true });
+                    const merged = mergeRecords(here, records, {
+                        keepRegister: true, now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed,
+                    });
                     const rewritten = new Set(here.map((r) => r.recordId));
                     for (const r of merged) if (mine.has(r)) rewritten.delete(r.recordId);
                     return { records: merged, dropPendingIds: rewritten };

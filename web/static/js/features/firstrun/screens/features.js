@@ -43,7 +43,7 @@
         { key: 'bp', label: 'Blood pressure', copy: 'Readings and trends', icon: 'activity' },
         { key: 'weight', label: 'Weight', copy: 'Progress to a goal', icon: 'scale' },
         { key: 'workout', label: 'Workouts', copy: 'Plans and sets', icon: 'dumbbell' },
-        { key: 'health', label: 'Sleep', copy: 'From your watch or by hand', icon: 'moon' },
+        { key: 'health', label: 'Sleep', copy: 'From your watch', icon: 'moon' },
         { key: 'food', label: 'Food', copy: 'Meals and calories', icon: 'food' },
         { key: 'diary', label: 'Diary', copy: 'How you feel, in a line', icon: 'note', flag: false },
     ];

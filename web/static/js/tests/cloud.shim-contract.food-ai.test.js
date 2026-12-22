@@ -16,6 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createAIClient } from '../../../cloud/js/aiclient.js';
+import { createSettingsDomain, TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 import { installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
@@ -477,11 +478,21 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
         expect(JSON.parse(nextSpy.mock.calls[0][1].body).response_format).toBeUndefined();
     });
 
-    it('trial upstream 401: message points at the operator, not at the user adding a key', async () => {
+    it.each([
+        ['Example Operator', 'contact Example Operator,'],
+        [null, 'contact the app provider,'],
+    ])('trial upstream 401: message points at the operator (name: %s), not at the user adding a key', async (name, shown) => {
         allowConsoleNoise();
         const { window, document } = env;
         enableTrialAI(env);
         await grantTrialConsent(window);
+        if (name) {
+            // The tag cmd/cloud injects: appNameTags, internal/cloudserver/privacy.go.
+            const tag = document.createElement('meta');
+            tag.name = 'medtracker-operator-name';
+            tag.content = name;
+            document.head.appendChild(tag);
+        }
 
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
             ok: false,
@@ -491,7 +502,7 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
 
         await describeAndLog(window, document, 'a banana');
 
-        expect(window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/operator/i));
+        expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining(shown));
         expect(window.safeAlert).not.toHaveBeenCalledWith(expect.stringContaining('upstream_error'));
     });
 
@@ -647,6 +658,67 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
             expect(trialCall).toBeDefined();
             const consent = await window.apiCall('/api/settings/trial-consent', 'GET');
             expect(consent.ai).toBe(true);
+        });
+
+        // bd med-w6gx.48 — the consent text changed after the yes.
+        describe('after a consent text change', () => {
+            const shipped = { ...TRIALCONSENT_VERSIONS };
+            afterEach(() => { Object.assign(TRIALCONSENT_VERSIONS, shipped); });
+
+            async function estimateAndAnswer(choice) {
+                const { window, document } = env;
+                fillAIParse(window, document);
+                const pending = window.FoodLog.addSheet.estimate();
+                await flushPromises();
+                const button = document.querySelector(`.wg-trial-consent-modal[data-trial-consent-scope="ai"] [data-trial-consent-choice="${choice}"]`);
+                expect(button, 'expected the consent sheet').not.toBeNull();
+                expect(globalThis.fetch).not.toHaveBeenCalled();
+                button.click();
+                await pending;
+                await flushPromises();
+            }
+            const stored = async () => (await env.records.list('trialconsent'))[0];
+
+            beforeEach(async () => {
+                allowConsoleNoise();
+                enableTrialAI(env);
+                await grantTrialConsent(env.window, { ai: true, tg: true });
+                TRIALCONSENT_VERSIONS.ai += 1;
+                vi.stubGlobal('fetch', vi.fn(async () => chatCompletionResponse([
+                    { name: 'Banana', weight_grams: 120, carbs_100g: 23, protein_100g: 1.1, fat_100g: 0.3 },
+                ])));
+            });
+
+            it('the next parse sends nothing and asks; Allow stores the new version, the retry goes through, no second ask', async () => {
+                const { window, document } = env;
+                await estimateAndAnswer('allow');
+                expect(globalThis.fetch.mock.calls.map(([url]) => String(url))).toEqual(['/api/trial/openai/chat/completions']);
+                expect((await stored()).agreed).toEqual({ ai: shipped.ai + 1, tg: shipped.tg });
+
+                fillAIParse(window, document);
+                await window.FoodLog.addSheet.estimate();
+                expect(document.querySelector('.wg-trial-consent-modal')).toBeNull();
+                expect(globalThis.fetch).toHaveBeenCalledTimes(2);
+            });
+
+            it('Not now stores a no for that permission only, and nothing is sent', async () => {
+                await estimateAndAnswer('deny');
+                expect(globalThis.fetch).not.toHaveBeenCalled();
+                expect(await stored()).toMatchObject({ ai: false, tg: true });
+            });
+
+            it('the direct gate throws for that scope, another permission is not asked, an own key never is', async () => {
+                const client = createAIClient({ settingsDomain: createSettingsDomain({ records: env.records, now: Date.now, timeZone: 'UTC' }) });
+                await expect(client.parseMealFromDescription('a banana'))
+                    .rejects.toMatchObject({ code: 'trial_consent_required', scope: 'ai' });
+                expect(globalThis.fetch).not.toHaveBeenCalled();
+                await client.chat({ messages: [{ role: 'user', content: 'hi' }] });
+                expect(globalThis.fetch).toHaveBeenCalledTimes(1);
+
+                await setOpenAIKey(env.window);
+                await client.parseMealFromDescription('a banana');
+                expect(globalThis.fetch.mock.calls.at(-1)[0]).toBe('https://api.example.test/v1/chat/completions');
+            });
         });
 
         // bd med-oc8h / med-ta2n.2 — first run's W2 "Try it free" is the same

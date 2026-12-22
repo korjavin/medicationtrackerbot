@@ -21,22 +21,22 @@
 
     // Disclosure copy per scope. Must name: the data categories sent, that
     // the content transits the OPERATOR's provider account, and the BYO
-    // alternative. Rendered via textContent only.
+    // alternative. Rendered via textContent only; renderBody fills {operator}.
     const COPY = {
         ai: {
             title: 'Use the trial AI key?',
             data: 'Your meal descriptions and meal photos will be sent to an AI model for parsing.',
-            transit: 'This content transits the operator’s AI provider account (OpenAI or Anthropic, the operator’s choice) — the operator’s provider processes it on the operator’s key.',
+            transit: 'This content transits {operator}’s AI provider account (OpenAI or Anthropic, {operator}’s choice) — {operator}’s provider processes it on {operator}’s key.',
         },
         voice: {
             title: 'Use the trial voice agent?',
-            data: 'Your voice audio and the agent conversation (including transcripts) will be processed by the voice service, and the agent\u2019s answers are written by the operator\u2019s AI provider, which receives each turn (the conversation so far) — AND the health data the agent reads from your vault to answer you: blood pressure, weight, workouts, medications, food, sleep, notes, whatever you ask it about.',
-            transit: 'This content transits the operator’s ElevenLabs agent and then the operator’s server (in transit only, not stored) on its way to the operator’s AI provider account — the operator’s providers process it on the operator’s keys.',
+            data: 'Your voice audio and the agent conversation (including transcripts) will be processed by the voice service, and the agent\u2019s answers are written by {operator}\u2019s AI provider, which receives each turn (the conversation so far) — AND the health data the agent reads from your vault to answer you: blood pressure, weight, workouts, medications, food, sleep, notes, whatever you ask it about.',
+            transit: 'This content transits {operator}’s ElevenLabs agent and then {operator}’s server (in transit only, not stored) on its way to {operator}’s AI provider account — {operator}’s providers process it on {operator}’s keys.',
         },
         tg: {
             title: 'Let the Telegram assistant use the trial AI?',
             data: 'Your Telegram messages AND the health data the assistant reads from your vault to answer them — blood pressure history, notes, and other records — will be sent to an AI model. The in-app story narrator shares this consent: it sends computed health summaries (weekly weight-goal progress, workout and blood-pressure stats) to the same model.',
-            transit: 'This content transits the operator’s AI provider account (OpenAI or Anthropic, the operator’s choice) — the operator’s provider processes it on the operator’s key.',
+            transit: 'This content transits {operator}’s AI provider account (OpenAI or Anthropic, {operator}’s choice) — {operator}’s provider processes it on {operator}’s key.',
         },
     };
     const ALTERNATIVE = 'Alternative: add your own key in Settings → Integrations, and this data goes only to your own provider account.';
@@ -52,8 +52,8 @@
     const LOCAL_COPY = {
         anon: {
             title: 'Try the AI, food database and voice calls without your own keys?',
-            data: 'What you ask the AI to read — meal and activity descriptions, meal photos, workout-sheet photos with your plan’s exercise names, and exercise names to tag — and the barcodes and food names you look up will be sent through our server: AI requests to the operator’s AI provider account (OpenAI or Anthropic, the operator’s choice), lookups to the operator’s food database. Our server keeps no prompts, photos or searches.',
-            voice: 'Voice calls: your voice audio and the transcript go to the operator’s ElevenLabs account. The agent’s answers are written by the operator’s AI provider through our server, which receives each turn AND the health data the agent reads from this phone to answer you — blood pressure, weight, workouts, medications, food, sleep, notes. Our server keeps no call content. Photos you choose to send during a call pass through our server to the operator’s AI provider. Our server holds a photo in memory only for that turn, then discards it; it is not stored or logged.',
+            data: 'What you ask the AI to read — meal and activity descriptions, meal photos, workout-sheet photos with your plan’s exercise names, and exercise names to tag — and the barcodes and food names you look up will be sent through our server: AI requests to {operator}’s AI provider account (OpenAI or Anthropic, {operator}’s choice), lookups to {operator}’s food database. Our server keeps no prompts, photos or searches.',
+            voice: 'Voice calls: your voice audio and the transcript go to {operator}’s ElevenLabs account. The agent’s answers are written by {operator}’s AI provider through our server, which receives each turn AND the health data the agent reads from this phone to answer you — blood pressure, weight, workouts, medications, food, sleep, notes. Our server keeps no call content. Photos you choose to send during a call pass through our server to {operator}’s AI provider. Our server holds a photo in memory only for that turn, then discards it; it is not stored or logged.',
             transit: [
                 'To count the trial without an account, our server stores an anonymous install id from Apple’s App Attest and how many requests and seconds of calls this iPhone’s trial has used, and Apple’s DeviceCheck keeps a mark that this iPhone had its trial.',
                 'You get a limited number of free AI requests on this iPhone, a daily allowance of food lookups, and a limited number of free minutes of voice calls on this iPhone, with a daily limit (the minutes left are shown in Settings), counted by our server as call time: each call reserves its full time limit when it starts, and the time you don’t use comes back after the call ends, once ElevenLabs reports how long it ran. Reinstalling the app continues the same allowance — a trial pass kept in this iPhone’s keychain links the new install to it — and the trial does not start again.',
@@ -142,7 +142,7 @@
         for (const text of [copy.data, copy.voice, ...[].concat(copy.transit), copy.alternative].filter(Boolean)) {
             const p = doc.createElement('p');
             p.className = 'wg-trial-consent-modal__text';
-            p.textContent = text;
+            p.textContent = text.replaceAll('{operator}', () => window.operatorName());
             discBody.appendChild(p);
         }
         disc.append(summary, discBody);
