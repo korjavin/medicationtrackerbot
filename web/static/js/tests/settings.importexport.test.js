@@ -952,7 +952,16 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
     const storeData = async (dev) => {
         const { data } = JSON.parse(await dev.vault.exportAll());
         delete data.protection;
-        return data;
+        return withoutNewIds(data);
+    };
+    // A restore gives these rows new record ids (docs/vault-format.md,
+    // record_id); an intake keeps its own, so that one is compared.
+    const withoutNewIds = (d) => {
+        const lists = [
+            d.medications.restocks, d.bp.readings, d.weight.logs, d.weight.goals, d.food.logs, d.workouts.exercise_logs, d.diary.notes, d.trackers?.logs,
+        ];
+        for (const r of lists.flatMap((l) => l || [])) delete r.record_id;
+        return d;
     };
     const sections = (d) => ({
         medications: d.medications.items.length,
@@ -977,7 +986,7 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
         const bytes = new Uint8Array(await blobBytes(dev.window, downloads[0].blob));
         const { data } = JSON.parse(await dev.window.BackupCrypto.gunzipToString(bytes));
         delete data.protection;
-        return { bytes, name: downloads[0].filename, data };
+        return { bytes, name: downloads[0].filename, data: withoutNewIds(data) };
     };
     const pick = (dev, name, content) => {
         const file = new dev.window.File([content], name);

@@ -121,7 +121,7 @@ function liveDismissedTzList(rec) {
 }
 
 // readableZone: may this engine format in `tz`? (bd med-wi09.19 F4)
-function readableZone(tz) {
+export function readableZone(tz) {
   if (!tz) return false;
   try {
     Intl.DateTimeFormat(undefined, { timeZone: tz });
@@ -129,6 +129,12 @@ function readableZone(tz) {
   } catch (_) {
     return false;
   }
+}
+
+// The zone in force: the pin, else the floor, else the device's. `general` and
+// `floor` are the live singletons or null.
+export function zoneInForce(general, floor, deviceTimeZone) {
+  return [general && general.timezone, floor && floor.timezone].find(readableZone) || deviceTimeZone;
 }
 
 export const FIRSTRUN_RECORD_TYPE = 'firstrun';
@@ -321,7 +327,7 @@ export function createSettingsDomain({ records, now, timeZone }) {
     if (pin) source = 'pinned';
     else if (floored) source = 'floor';
     return {
-      timezone: [pin, floored].find(readableZone) || timeZone,
+      timezone: zoneInForce(rec, floor, timeZone),
       timezone_source: source,
       dismissed_tz_suggestion: (rec && rec.dismissed_tz_suggestion) || '',
       dismissed_tz_suggestions: liveDismissedTzList(rec),
