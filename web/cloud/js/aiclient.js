@@ -115,13 +115,13 @@ async function isCheckCompletion(response, trial) {
 }
 
 function noKeyError() {
-  const err = new Error('Add an OpenAI key in Settings → Integrations to use AI food logging.');
+  const err = new Error('Add an OpenAI key in Settings → AI & integrations to use AI food logging.');
   err.code = 'no_api_key';
   return err;
 }
 
 function trialLimitError() {
-  const err = new Error('Trial limit reached — try again in a minute or add your own OpenAI key in Settings → Integrations.');
+  const err = new Error('Trial limit reached — try again in a minute or add your own OpenAI key in Settings → AI & integrations.');
   err.code = 'trial_rate_limit';
   return err;
 }
@@ -144,7 +144,7 @@ function trialBudgetError(scope) {
   const whose = scope === 'global'
     ? "The shared AI budget for this server is used up for today"
     : "You've used your AI allowance for today";
-  const err = new Error(`${whose} — it resets tomorrow, or add your own OpenAI key in Settings → Integrations to keep going now.`);
+  const err = new Error(`${whose} — it resets tomorrow, or add your own OpenAI key in Settings → AI & integrations to keep going now.`);
   err.code = 'trial_budget_exhausted';
   err.scope = scope;
   return err;
@@ -153,7 +153,7 @@ function trialBudgetError(scope) {
 // A budget check that could not run refuses the call rather than spending the
 // operator's key blind, so the client says so plainly instead of "try again".
 function trialBudgetUnavailableError() {
-  const err = new Error('Trial AI is unavailable right now — add your own OpenAI key in Settings → Integrations, or try later.');
+  const err = new Error('Trial AI is unavailable right now — add your own OpenAI key in Settings → AI & integrations, or try later.');
   err.code = 'trial_budget_unavailable';
   return err;
 }
@@ -171,7 +171,7 @@ function trialAlreadyUsedError() {
 // vault record. Interactive UI paths catch this code and run the disclosure
 // dialog; the Telegram drain path lets it surface (no user present to ask).
 function trialConsentRequiredError(scope) {
-  const err = new Error(`Using ${operatorName()}'s trial AI needs your consent first — allow it in Settings → Integrations.`);
+  const err = new Error(`Using ${operatorName()}'s trial AI needs your consent first — allow it in Settings → AI & integrations.`);
   err.code = 'trial_consent_required';
   err.scope = scope;
   return err;
@@ -501,12 +501,12 @@ function responseFormatUnsupportedError() {
 // separates "the operator's key is bad" from "try again in a bit".
 function trialFailureMessage(upstreamStatus) {
   if (upstreamStatus === 401 || upstreamStatus === 403) {
-    return `Trial AI is temporarily unavailable — contact ${operatorName()}, or add your own OpenAI key in Settings → Integrations.`;
+    return `Trial AI is temporarily unavailable — contact ${operatorName()}, or add your own OpenAI key in Settings → AI & integrations.`;
   }
   if (upstreamStatus === 429) {
-    return 'Trial AI quota is exhausted — try later, or add your own OpenAI key in Settings → Integrations.';
+    return 'Trial AI quota is exhausted — try later, or add your own OpenAI key in Settings → AI & integrations.';
   }
-  return 'Trial AI request failed — try again or add your own OpenAI key in Settings → Integrations.';
+  return 'Trial AI request failed — try again or add your own OpenAI key in Settings → AI & integrations.';
 }
 
 // Trial proxy path: strip model (server forces the operator's model, the

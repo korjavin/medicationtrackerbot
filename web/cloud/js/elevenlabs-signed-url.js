@@ -13,7 +13,7 @@ export function createElevenLabsClient({ settingsDomain }) {
   async function fetchSignedURL(agentId) {
     const { elevenlabs } = await settingsDomain.readIntegrationsUnmasked();
     if (!elevenlabs || !elevenlabs.api_key) {
-      throw new Error('Set your ElevenLabs API key in Settings → Integrations');
+      throw new Error('Set your ElevenLabs API key in Settings → AI & integrations');
     }
     const id = agentId || (elevenlabs && elevenlabs.agent_id);
     if (!id) {
