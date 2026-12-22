@@ -21,6 +21,14 @@
 //   reminderHint(slot) → kit RD3 (med-mt0l): the one-time "Want the medication
 //                     name on the lock screen?" line on a take sheet opened from
 //                     a reminder. Generic pref, once per device, both modes.
+//   restrictionHint() → kit RB1 (med-nt9p.78.1): "Your phone may stop reminders",
+//                     once per device (localStorage, never the vault), while the
+//                     shell reports that the phone's battery setting stops them.
+//                     Called by reminders.js after maybeAsk() is settled.
+//   renderRestriction() → kit RB2: the same warning in every
+//                     [data-notify-restricted] slot (Settings → Reminders &
+//                     notifications), emptied once the limit is lifted. Settings
+//                     calls it on open; every return to the page runs it again.
 //
 // The lock-screen choice (kit RD1/RD2, med-mt0l; account mode too since
 // med-5vy0): the ask sheet and, after the first-run one-tap grant, a "What
@@ -35,6 +43,7 @@
 
     var ASKED_KEY = 'wg.notifyPermission.asked';
     var HINT_KEY = 'wg.reminderDetailHint.shown';
+    var RESTRICTION_KEY = 'wg.reminderRestrictedHint.shown';
     var DELIVERY_PATH = '/api/settings/reminder-delivery';
     var OPEN_SETTINGS_OP = 'notifications.openSettings';
 
@@ -452,5 +461,97 @@
         slot.replaceChildren(row);
     }
 
-    window.NotifyPermission = { state: state, maybeAsk: maybeAsk, renderNote: renderNote, reminderHint: reminderHint };
+    // {restricted: true, canOpenSettings} while the phone's battery setting
+    // stops this app's reminders, else null: op not listed, a rejected call,
+    // anything but restricted === true, or notifications not granted (then
+    // "Reminders won't fire" is the note to show).
+    async function restriction() {
+        var ln = shell();
+        if (!ln || typeof ln.restriction !== 'function') return null;
+        try {
+            if ((await ln.permission()) !== 'granted') return null;
+            var r = await ln.restriction();
+            return r && r.restricted === true ? r : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function osName() {
+        var ln = shell();
+        return (ln && ln.copy && ln.copy.os) || 'Android';
+    }
+
+    // The shell answers true once a system screen opened. Anything else is said.
+    async function openRestriction() {
+        var opened = false;
+        try {
+            opened = (await window.LocalNotifications.openRestriction()) === true;
+        } catch (e) {
+            console.error('[notify-permission] openRestriction failed', e);
+        }
+        if (opened) return;
+        window.safeAlert('Couldn’t open ' + osName() + ' Settings. Open it yourself and allow background use for Med Tracker.');
+    }
+
+    var restrictionShown = false; // private mode: at least once per page
+    function restrictionHintShown() {
+        try { return restrictionShown || window.localStorage.getItem(RESTRICTION_KEY) === '1'; } catch (_) { return restrictionShown; }
+    }
+
+    async function restrictionHint() {
+        if (restrictionHintShown()) return;
+        var r = await restriction();
+        if (!r || restrictionHintShown()) return; // a second write's call may have shown it meanwhile
+        restrictionShown = true;
+        try { window.localStorage.setItem(RESTRICTION_KEY, '1'); } catch (_) { /* private mode: may show again next session */ }
+        var text = osName() + ' limits what Med Tracker can do in the background, so reminders may come late or not at all. '
+            + 'Allow background use for Med Tracker in ' + osName() + ' Settings.';
+        var opts = { title: 'Your phone may stop reminders', icon: 'bell', tone: 'danger', destructive: false };
+        if (r.canOpenSettings !== true) {
+            await window.safeAlert(text, opts);
+            return;
+        }
+        opts.confirmLabel = 'Open Settings';
+        opts.cancelLabel = 'Not now';
+        if (await window.safeConfirm(text, null, opts)) await openRestriction();
+    }
+
+    function restrictionNote(canOpen) {
+        var note = el('div', 'wg-note wg-note--warn');
+        var body = el('div', 'wg-note__body');
+        var text = el('span');
+        text.append(el('b', null, 'Reminders may not come.'), ' ' + osName() + ' limits what Med Tracker can do in the background.'
+            + (canOpen ? '' : ' Allow background use for Med Tracker in ' + osName() + ' Settings.'));
+        body.appendChild(text);
+        if (canOpen) {
+            var open = button('wg-btn wg-btn--primary wg-btn--sm', 'Open ' + osName() + ' Settings', 'data-notify-open-restriction', '');
+            open.addEventListener('click', openRestriction);
+            body.appendChild(open);
+        }
+        note.append(icon('alert'), body);
+        hydrate(note);
+        return note;
+    }
+
+    var restrictionRun = 0;
+    async function renderRestriction() {
+        var run = ++restrictionRun;
+        var doc = document; // the read can land after the page went away
+        var r = await restriction();
+        // Only the newest read paints: an older one may still say "restricted".
+        if (run !== restrictionRun || doc.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        doc.querySelectorAll('[data-notify-restricted]').forEach(function (slot) {
+            slot.replaceChildren.apply(slot, r ? [restrictionNote(r.canOpenSettings === true)] : []);
+        });
+    }
+    // The shell sends no event when the user lifts the limit: read on every return.
+    document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'visible') renderRestriction();
+    });
+
+    window.NotifyPermission = {
+        state: state, maybeAsk: maybeAsk, renderNote: renderNote, reminderHint: reminderHint,
+        restrictionHint: restrictionHint, renderRestriction: renderRestriction,
+    };
 })();

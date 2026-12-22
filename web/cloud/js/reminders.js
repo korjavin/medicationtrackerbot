@@ -371,7 +371,12 @@ function askPermissionIfNeeded(ctx, opts, entries, pref) {
   if (!localNotificationItems(entries, opts.relay === false ? {} : pref).length) return;
   const { askPermission, ...rest } = opts;
   Promise.resolve(asker.maybeAsk())
-    .then((granted) => { if (granted === true) scheduleReminderRecompute(ctx, rest, 0); })
+    .then((granted) => {
+      if (granted === true) scheduleReminderRecompute(ctx, rest, 0);
+      // Kit RB1 (bd med-nt9p.78.1): once per device, only while the phone's
+      // battery setting stops reminders. After the ask, never over it.
+      return asker.restrictionHint?.();
+    })
     .catch((e) => console.error('[reminders] permission ask failed', e));
 }
 
