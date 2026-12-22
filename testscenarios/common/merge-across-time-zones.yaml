@@ -16,11 +16,14 @@ invariants:
   - A medicine that came in shows nothing on its unlogged days before the Merge; a medicine both sides had keeps its missed doses
   - A second Merge of the same data adds no schedule row and opens no dose again
   - A Merge in one time zone shows missed doses as before
-# STILL OPEN on every platform, asserted by no test: invariants 1 and 2 fail for a dose marked with
-# "Mark all taken"; it can show as due again after the Merge, today's included. The follow-up of
-# med-1kro (the vault file keeps the dose's id) fixes it and removes this note.
+# STILL OPEN on every platform until med-9j4d (the vault file keeps the dose's id), asserted by no
+# test here; that fix removes this note:
+#   - invariants 1 and 2 fail for a dose marked with "Mark all taken"; it can show as due again
+#     after the Merge, today's included
+#   - invariant 3 fails after a hand log whose time was corrected; the log can hide an untaken dose
+#     of that day, tonight's included
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # data/logic: "Merge across time zones shows no dose that was never planned"; missing: doses marked with "Mark all taken" (still open, above)
-  android: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code, the same open case; the Merge flow itself: local-to-cloud
-  ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code, the same open case; the Merge flow itself: local-to-cloud
+  web: manual  # partial: web/static/js/tests/cloud.shim-contract.meds.test.js "Merge across time zones shows no dose that was never planned" asserts the data and logic; missing: doses marked with "Mark all taken" and corrected hand logs (still open, above)
+  android: manual  # partial: the same test, the same page code; missing: the same open cases. The Merge flow itself: local-to-cloud
+  ios: manual  # partial: the same test, the same page code; missing: the same open cases. The Merge flow itself: local-to-cloud
 source: [med-1kro, med-w6gx.37]
