@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { TOOL_SPECS, TOOLSET_VERSION, buildAgentConfig, toolBody } from '../elevenlabs-agent.js';
+import { TOOL_SPECS, TOOLSET_VERSION, TRIAL_AGENT_PRIVACY, buildAgentConfig, toolBody } from '../elevenlabs-agent.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts/provision-trial-agent.mjs');
@@ -40,6 +40,9 @@ describe('scripts/provision-trial-agent.mjs', () => {
     expect(r.stdout).toContain(`TOOLSET_VERSION ${TOOLSET_VERSION}`);
     expect(r.stdout).toContain('Dry run — nothing was sent.');
     for (const spec of TOOL_SPECS) expect(r.stdout).toContain(spec.name);
+    expect(r.stdout).toContain('"record_voice": false');
+    expect(r.stdout).toContain('"retention_days": 1');
+    expect(r.stdout).toContain('"data_collection": {}');
   });
 
   it('prints the shared agent body rather than its own copy of the prompt', () => {
@@ -210,10 +213,112 @@ describe('scripts/provision-trial-agent.mjs', () => {
     expect(r.stdout).toBe('');
   });
 
-  it('refuses --apply --dry-run rather than silently applying', () => {
-    const r = run(['--apply', '--dry-run'], { TRIAL_ELEVENLABS_API_KEY: FAKE_KEY, TRIAL_ELEVENLABS_AGENT_ID: 'agent_fake' });
-    expect(r.status).toBe(2);
-    expect(r.stdout).toBe('');
+  it('refuses two modes at once rather than silently applying', () => {
+    for (const args of [['--apply', '--dry-run'], ['--apply', '--check'], ['--check', '--dry-run']]) {
+      const r = run(args, { TRIAL_ELEVENLABS_API_KEY: FAKE_KEY, TRIAL_ELEVENLABS_AGENT_ID: 'agent_fake' });
+      expect(r.status, args.join(' ')).toBe(2);
+      expect(r.stdout).toBe('');
+    }
+  });
+
+  describe('trial agent privacy settings (bd med-w6gx.49)', () => {
+    const SECRET = 'hop-secret-do-not-print';
+    const GOOD = { privacy: { ...TRIAL_AGENT_PRIVACY.privacy }, data_collection: {} };
+    const withPrivacy = (over) => ({ ...GOOD, privacy: { ...GOOD.privacy, ...over } });
+
+    // Fake ElevenLabs, per https://elevenlabs.io/docs/api-reference/agents/get:
+    // GET answers the whole agent, custom_llm.request_headers (the relay secret)
+    // included, and privacy carries more fields than we set. The agent never
+    // changes, so `settings` is also what the read-back after a PATCH sees.
+    // Each request is logged as "REQ <method>" for the no-write assertions.
+    function runLive(args, settings, { getAnswer, env } = {}) {
+      const agent = {
+        access_info: { role: 'admin' },
+        conversation_config: { agent: { prompt: { custom_llm: { request_headers: { 'X-Voice-Relay-Secret': SECRET } } } } },
+        platform_settings: settings,
+      };
+      const [status, body] = getAnswer || [200, JSON.stringify(agent)];
+      const mock = `globalThis.fetch = async (url, opts = {}) => {
+        const m = opts.method || 'GET';
+        console.log('REQ ' + m);
+        const json = (b) => new Response(JSON.stringify(b), { status: 200 });
+        if (String(url).includes('/tools')) return m === 'GET' ? json({ tools: [] }) : json({ id: 'tool_x' });
+        if (m === 'PATCH') return json({});
+        return new Response(${JSON.stringify(body)}, { status: ${status} });
+      };`;
+      const r = run(args, {
+        TRIAL_ELEVENLABS_API_KEY: FAKE_KEY, TRIAL_ELEVENLABS_AGENT_ID: 'agent_fake', ...env,
+        NODE_OPTIONS: `--import=data:text/javascript,${encodeURIComponent(mock)}`,
+      });
+      const out = r.stdout + r.stderr;
+      for (const leak of [FAKE_KEY, SECRET, 'request_headers']) expect(out).not.toContain(leak);
+      return { status: r.status, out, requests: out.match(/^REQ \w+$/gm) || [] };
+    }
+
+    it('are set on the trial agent only; BYO configs are unchanged', () => {
+      expect(TRIAL_AGENT_PRIVACY).toEqual({
+        privacy: { record_voice: false, retention_days: 1, apply_to_existing_conversations: false },
+        data_collection: {},
+      });
+      const byo = buildAgentConfig([], { llmURL: LLM_URL });
+      expect(byo.platform_settings).toEqual({ overrides: { custom_llm_extra_body: true } });
+      expect(buildAgentConfig([], { llmURL: LLM_URL, trialPrivacy: true }))
+        .toEqual({ ...byo, platform_settings: { ...byo.platform_settings, ...TRIAL_AGENT_PRIVACY } });
+    });
+
+    it('--check passes on a matching agent with one GET, needing only the key and the agent id', () => {
+      const live = { ...withPrivacy({ zero_retention_mode: false, delete_audio: false }), analysis_items: null };
+      // An apply-only setting must not stop a check, even a broken one.
+      const r = runLive(['--check'], live, { env: { TRIAL_VOICE_MAX_CALL_SECONDS: 'bad' } });
+      expect(r.status, r.out).toBe(0);
+      expect(r.requests).toEqual(['REQ GET']);
+      for (const missing of ['TRIAL_ELEVENLABS_API_KEY', 'TRIAL_ELEVENLABS_AGENT_ID']) {
+        const refused = runLive(['--check'], live, { env: { [missing]: '' } });
+        expect(refused.status).toBe(1);
+        expect(refused.out).toContain(`${missing} is not set`);
+        expect(refused.requests).toEqual([]);
+      }
+    });
+
+    it.each([
+      ['recording on', withPrivacy({ record_voice: true }), ['privacy.record_voice: live true, expected false']],
+      ['no retention limit', withPrivacy({ retention_days: -1 }), ['privacy.retention_days: live -1, expected 1']],
+      ['applies to existing calls', withPrivacy({ apply_to_existing_conversations: true }), ['privacy.apply_to_existing_conversations: live true, expected false']],
+      ['one field missing', withPrivacy({ record_voice: undefined }), ['privacy.record_voice: live missing, expected false']],
+      ['no privacy object', { data_collection: {} }, ['privacy.record_voice: live missing', 'privacy.retention_days: live missing', 'privacy.apply_to_existing_conversations: live missing']],
+      ['data collection on', { ...GOOD, data_collection: { mood: { type: 'string' } } }, ['data_collection: live 1 field(s), expected empty']],
+      ['data collection missing', { privacy: GOOD.privacy }, ['data_collection: live missing, expected empty']],
+      ['data collection still attached as an analysis item', { ...GOOD, analysis_items: { data_collection: [{ id: 'x' }] } }, ['analysis_items.data_collection: live 1 item(s), expected empty']],
+      ['no platform_settings', undefined, ['privacy.record_voice: live missing', 'data_collection: live missing']],
+    ])('--check fails and names the field: %s', (_name, live, lines) => {
+      const r = runLive(['--check'], live);
+      expect(r.status).toBe(1);
+      for (const line of lines) expect(r.out).toContain(`platform_settings.${line}`);
+      // Nothing else is reported as different.
+      expect(r.out.match(/: live /g).length).toBe(live ? lines.length : 4);
+      expect(r.requests).toEqual(['REQ GET']);
+    });
+
+    it('--check fails without quoting the answer when the agent cannot be read', () => {
+      const denied = runLive(['--check'], GOOD, { getAnswer: [422, `{"request_headers":"${SECRET}"}`] });
+      expect(denied.status).toBe(1);
+      expect(denied.out).toContain('read agent failed (422)');
+      // JSON.parse quotes the text it could not parse.
+      const garbled = runLive(['--check'], GOOD, { getAnswer: [200, SECRET] });
+      expect(garbled.status).toBe(1);
+      expect(garbled.out).toContain('no usable answer');
+    });
+
+    it('--apply reads the agent back after the PATCH and fails when the old values are still there', () => {
+      const env = { TRIAL_VOICE_LLM_URL: LLM_URL, TRIAL_VOICE_RELAY_SECRET: SECRET };
+      const ok = runLive(['--apply'], GOOD, { env });
+      expect(ok.status, ok.out).toBe(0);
+      expect(ok.requests.slice(-2)).toEqual(['REQ PATCH', 'REQ GET']);
+      const stale = runLive(['--apply'], withPrivacy({ record_voice: true, retention_days: -1 }), { env });
+      expect(stale.status).toBe(1);
+      expect(stale.out).toContain('privacy.record_voice: live true, expected false');
+      expect(stale.out).toContain('privacy.retention_days: live -1, expected 1');
+    });
   });
 
   it('never prints the API key', () => {
