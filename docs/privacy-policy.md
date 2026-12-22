@@ -82,7 +82,7 @@ list of categories; each is stored only as long as stated.
 |---|---|---|
 | Account | That an account exists, its address (subdomain), creation date, your passkeys' public keys, and for each device whether it is a browser, an Android phone or an iPhone; if someone asked us to delete the account, the date of that request (section 8) | Life of the account; the date of a request until it is cancelled |
 | Sync | When each device synced, the size of each encrypted blob, the IP address it came from, and each record's kind and id | Timestamps with the data; request logs per the log retention below |
-| Reminders | When a reminder should fire, and an encrypted payload we cannot read; for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content. On Android, Google also issues the app an installation id together with the push token; it stays between the phone and Google, and we never receive it | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; a phone's push token until you choose "Use this phone without an account" or "Switch account" on that phone, delete the account, or Apple or Google report the token dead (if we cannot delete the token when you leave or switch, it stays until one of the other cases applies); an account keeps only its 10 most recently used tokens. Google keeps the Android installation id until you remove the app, or, under Google's current rules, deletes it within 180 days after about 9 months unused; leaving your account does not delete it |
+| Reminders | When a reminder should fire, and an encrypted payload we cannot read (for Telegram reminders also the readable text until the reminder's time has passed, section 3c); for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content. On Android, Google also issues the app an installation id together with the push token; it stays between the phone and Google, and we never receive it | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; a phone's push token until you choose "Use this phone without an account" or "Switch account" on that phone, delete the account, or Apple or Google report the token dead (if we cannot delete the token when you leave or switch, it stays until one of the other cases applies); an account keeps only its 10 most recently used tokens. Google keeps the Android installation id until you remove the app, or, under Google's current rules, deletes it within 180 days after about 9 months unused; leaving your account does not delete it |
 | Hosted AI-assistant connector (if enabled) | The connector's credentials (access token and pairing key), stored encrypted under a server key; backups made before the conversion on 2026-10-25 hold the token in clear until they expire within 30 days | Until you disconnect it |
 | Free trial | Usage counters, on the account or on the anonymous install record of section 4 | Account counters for the life of the account; install records have no automatic expiry today; erasing the data on the phone in the app deletes this phone's current record (section 4) |
 | Telegram (if linked) | Your chat id and your bot's token, stored encrypted on the server under a server key (this is server-side encryption, not vault-grade) | Until you unlink |
@@ -169,8 +169,11 @@ voice call to a third party end-to-end encrypted.
 **c. Telegram.** If you link your own Telegram bot, reminder and message text
 passes through our server to Telegram in the clear (a chat bot cannot be
 end-to-end encrypted). This includes the assistant's answers, with any health
-data in them. We erase reminder text from our queue when it is sent
-and keep only opaque ids for 48 hours so a tap on "Taken" still works. A
+data in them. The text of a coming Telegram reminder is stored on our server in
+a form we can read until the reminder's time has passed; with detailed
+reminders it includes medication names. If the reminder repeats, the text for
+the repeat is kept the same way until its time has passed or the dose is
+recorded. We keep only opaque ids for 48 hours so a tap on "Taken" still works. A
 message you send the bot is sealed to your devices the moment it arrives and
 is never stored unsealed. Telegram keeps the chat under its own policy.
 
@@ -323,9 +326,10 @@ You can withdraw access at any time in the Health app or Health Connect.
 ## 6. Reminders
 
 Reminders are composed on your device. With an account, a browser gets
-reminders through our relay: it stores only the fire time and an encrypted
-payload, and the browser vendor's push service carries that opaque blob. The
-phone apps schedule reminders on the phone itself; what Apple or Google
+reminders through our relay: it stores the fire time and an encrypted
+payload, and for Telegram reminders the readable text until the reminder's time
+has passed (section 3c), and the browser vendor's push service carries only the
+encrypted payload. The phone apps schedule reminders on the phone itself; what Apple or Google
 deliver to them is a content-free wake-up. Without an account, reminders are
 scheduled on the phone itself. You choose
 what a reminder shows on the lock screen: only "Medication time", or
