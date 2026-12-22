@@ -2874,6 +2874,9 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             ['a dose missed yesterday stays when its time is removed today', 'UTC', '08:00 14:00',
                 [['07-01T08:05', 'take', '07-01T08:00'], ['07-02T10:00', 'edit', '08:00'], ['07-02T10:01', 'edit', '09:00']], TWO_DAYS,
                 ['07-01T14:00 due', '07-02T09:00 due']],
+            // On the day of the edit the new schedule counts for the whole day.
+            ['a dose missed this morning goes when its time is removed at noon', 'UTC', '08:00 20:00', [['07-02T12:00', 'edit', '20:00']], TWO_DAYS,
+                ['07-01T08:00 due', '07-01T20:00 due', '07-02T20:00 upcoming']],
             ['a dose missed yesterday stays when its time is moved today', 'UTC', '08:00 14:00',
                 [['07-01T08:05', 'take', '07-01T08:00'], ['07-02T10:00', 'edit', '08:00 15:00'], ['07-02T10:01', 'edit', '08:00 16:00']], TWO_DAYS,
                 ['07-01T14:00 due', '07-02T08:00 due', '07-02T16:00 upcoming']],
