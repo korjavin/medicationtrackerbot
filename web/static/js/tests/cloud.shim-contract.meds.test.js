@@ -2542,16 +2542,18 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         expect(await openLines(merged, 'Phone', BERLIN, NOON, [SPAN[0], '2026-12-10T22:59:00Z'])).toEqual(['Phone 12-10T08:00 due']);
     });
 
+    // When the reminders of a vault in `zone` fire from `now` on, 'MM-DDTHH:MM' UTC.
+    const reminders = async (records, zone, now) => computeReminderHorizon({
+        medications: await records.list('medication'), intakes: await records.listRaw('intake'), scheds: await records.list('medsched'),
+        transitions: await records.list('tztransition'), cutMs: at('2026-11-01T00:00:00Z'), timeZone: zone, now, bps: [], weights: [],
+    }).map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16));
+
     it('the reminders follow: nothing is sent for the slot of a logged dose', async () => {
         const now = at('2026-12-10T05:00:00Z');
         const account = store();
         await account.put('tzfloor', { recordId: 'tzfloor', clientTs: 0, deleted: false, timezone: BERLIN, at: 1 });
         const merged = load(await merge(account, await tokyoPhone(), now));
-        const entries = computeReminderHorizon({
-            medications: await merged.list('medication'), intakes: await merged.listRaw('intake'), scheds: await merged.list('medsched'),
-            transitions: [], cutMs: at('2026-11-01T00:00:00Z'), timeZone: BERLIN, now, bps: [], weights: [],
-        });
-        const fires = entries.map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16));
+        const fires = await reminders(merged, BERLIN, now);
         expect(fires).toContain('12-11T08:00');
         expect(fires.filter((f) => f.startsWith('12-10'))).toEqual([]);
     });
@@ -2678,7 +2680,10 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             const merged = load(await merge(await berlinAccount(), phone, mergedAt));
             await edit(merged, BERLIN, mergedAt + H, 'Phone', ...times);
             const today = await openLines(merged, 'Phone', BERLIN, mergedAt + H, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']);
-            expect(today, times.join()).toEqual([`Phone 12-10T${Number(times[1].slice(0, 2)) - 1}:00 upcoming`]);
+            const evening = `12-10T${Number(times[1].slice(0, 2)) - 1}:00`;
+            expect(today, times.join()).toEqual([`Phone ${evening} upcoming`]);
+            // One reminder is left that day (the account's own medicine is taken).
+            expect((await reminders(merged, BERLIN, mergedAt + H)).filter((f) => f.startsWith('12-10')), times.join()).toEqual([evening]);
         }
     });
 
@@ -2698,6 +2703,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             const phone = await movedToNewYork(true);
             await edit(phone, NEW_YORK, now, 'Phone', ...times);
             expect(await openLines(phone, 'Phone', NEW_YORK, now, NY_DAY), times.join()).toEqual([`Phone ${evening} upcoming`]);
+            expect((await reminders(phone, NEW_YORK, now))[0], times.join()).toBe(evening);
         }
     });
 
@@ -2733,7 +2739,22 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             for (const times of steps.slice(0, -1)) await edit(phone, BERLIN, now += 60_000, 'Phone', ...times);
             const lines = await openLines(phone, 'Phone', BERLIN, now, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']);
             expect(lines, JSON.stringify(steps)).toEqual(open.map((l) => `Phone 12-10T${String(Number(l.slice(0, 2)) - 1).padStart(2, '0')}${l.slice(2)}`));
+            // One reminder per dose still ahead today, none for the taken one.
+            expect((await reminders(phone, BERLIN, now)).filter((f) => f.startsWith('12-10')), JSON.stringify(steps))
+                .toEqual(lines.filter((l) => l.endsWith('upcoming')).map((l) => l.split(' ')[1]));
         }
+    });
+
+    it('a time planned again after it has passed takes over the evening dose: both open doses are listed', async () => {
+        const phone = store();
+        await addMed(phone, BERLIN, '2026-12-10T04:00:00Z', 'Phone', ['08:00', '20:00']);
+        await act(phone, BERLIN, at('2026-12-10T07:10:00Z'));
+        await edit(phone, BERLIN, at('2026-12-10T07:20:00Z'), 'Phone', '09:00', '20:00');
+        const now = at('2026-12-10T09:00:00Z'); // 10:00 in Berlin
+        await edit(phone, BERLIN, now, 'Phone', '08:00', '09:00', '21:00');
+        expect(await openLines(phone, 'Phone', BERLIN, now, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']))
+            .toEqual(['Phone 12-10T08:00 due', 'Phone 12-10T20:00 upcoming']);
+        expect((await reminders(phone, BERLIN, now)).filter((f) => f.startsWith('12-10'))).toEqual(['12-10T20:00']);
     });
 
     // bd med-9j4d — the file carries each dose's record id.
