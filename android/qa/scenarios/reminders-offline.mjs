@@ -119,7 +119,7 @@ export default async function remindersOffline(ctx) {
       page = await ctx.attachPage();
       if (!page) throw new Error('no WebView page after the tap');
       await waitForVault(page);
-      await waitSheet(page, med.name, acct);
+      await waitSheet(ctx, page, med.name, acct);
       await ctx.stableShot('account-take-sheet');
     });
 
@@ -252,7 +252,7 @@ async function lockedTap(ctx, out) {
     await ctx.waitFor({ clazz: 'android.webkit.WebView' }, 30_000);
     page = await ctx.attachPage();
     if (!page) throw new Error('no WebView page after the PIN');
-    await waitSheet(page, med.name, out);
+    await waitSheet(ctx, page, med.name, out);
     await ctx.stableShot('locked-take-sheet');
   } finally {
     // Back to the account for the reboot step, as openVault does for a retry.
@@ -595,8 +595,32 @@ export async function tapNotification(ctx, text, label) {
   await ctx.device.tap({ text });
 }
 
-/** The take sheet open on this dose: the med-confirm modal visible and naming the med. */
-export async function waitSheet(page, name, out) {
+/**
+ * The take sheet open on this dose — the med-confirm modal visible and naming the med — and on the
+ * device screen. The DOM is not the screen: the software-GPU emulator kept the frame from before the
+ * sheet for seconds, long enough to fool stableShot (runs 50932812657, 50123071761), so wait until
+ * a device screenshot has the primary (yellow) Take button where the DOM puts it.
+ */
+export async function waitSheet(ctx, page, name, out) {
   await page.waitForFunction(([id, n]) => window.ModalManager?._isVisible(id) && document.getElementById(id).innerText.includes(n), [MODAL, name], { timeout: 60_000 });
   out.sheetUrl = await page.evaluate(() => location.pathname + location.search);
+  const { bounds } = await ctx.device.info({ clazz: 'android.webkit.WebView' });
+  const t0 = Date.now();
+  for (;;) {
+    const png = (await ctx.device.screenshot()).toString('base64');
+    const rgb = await page.evaluate(async ([png, bounds]) => {
+      const b = document.getElementById('med-confirm-action-btn').getBoundingClientRect();
+      const k = bounds.width / innerWidth; // CSS px → screen px, as ctx.tapElement
+      const bytes = Uint8Array.from(atob(png), (c) => c.charCodeAt(0));
+      const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const canvas = new OffscreenCanvas(1, 1).getContext('2d');
+      // 10 px in from the button's left edge: its fill, clear of the label.
+      canvas.drawImage(image, -Math.round(bounds.x + (b.left + 10) * k), -Math.round(bounds.y + (b.top + b.height / 2) * k));
+      return [...canvas.getImageData(0, 0, 1, 1).data].slice(0, 3);
+    }, [png, bounds]);
+    out.sheetPaintedMs = Date.now() - t0;
+    if (rgb[0] > 180 && rgb[1] > 120 && rgb[2] < 110) return;
+    if (out.sheetPaintedMs > 60_000) throw new Error(`the take sheet is in the DOM but not on the screen: rgb ${rgb} at its Take button`);
+    await ctx.sleep(1000);
+  }
 }
