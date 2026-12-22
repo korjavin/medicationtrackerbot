@@ -806,7 +806,7 @@ Seal-only forces the immediate reply to be generic: the relay cannot confirm wha
 | The run threw, or a write call failed | "Not saved. …" | "This may not have been saved. …" |
 | Every write call saved | – | `✅ Done.` (`generic`) / the model's answer |
 | A write call stored nothing (a meal dry run, a dose already taken), or the round budget ran out after a save | "This may not have been saved. …" (`generic`) / the model's answer | "This may not have been saved. …" |
-| No write call (`generic`) | "Nothing was saved. …" | – |
+| No write call (`generic`): a question, or a dose the run saw is already taken | "Nothing new was saved. It may already be recorded: …" | – |
 
 A message refused for consent is acked and never replayed, so its text asks to send it again; `/food`, `/activity` and photos use the same text. Known limit: under `detailed`, a model that claims to have logged something without calling a tool still has its own answer shown.
 

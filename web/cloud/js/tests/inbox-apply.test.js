@@ -46,7 +46,7 @@ const NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
 const UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
 const CONSENT_TEXT = 'Not saved yet. Tap Allow, then send your message again.';
-const NOTHING_SAVED_TEXT = 'Nothing was saved. To log something, try again or use the app. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
+const NOTHING_SAVED_TEXT = 'Nothing new was saved. It may already be recorded: check the app before you log or take anything again. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
 
 // Records port over an in-memory map, keyed by recordId within each type.
 function fakeRecords(seed = {}) {
@@ -2649,7 +2649,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         const send = () => applier()({ kind: TG_TEXT, text: `took my pill ${SECRET}`, at_unix: MSG_UNIX, reply_message_id: REPLY_ID }, 9);
         const dose = async (id) => (await records.list('intake')).find((r) => r.recordId === id).status;
         const count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;
-        return { records, editReply, send, sent, dose, count };
+        return { records, editReply, applier, send, sent, dose, count };
     }
     // The one reply, word for word: no message text, value or tool error in it.
     const expectReply = (editReply, text, scope) => expect(editReply.mock.calls)
@@ -2709,6 +2709,18 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         const detailed = setup([say('Which pill?')], { verbosity: 'detailed' });
         await detailed.send();
         expectReply(detailed.editReply, 'Which pill?');
+    });
+
+    it('a dose confirmed by button, then "took my pill" and the model only looks: check the app, one row, stock once', async () => {
+        const t = setup([turn({ operation_id: 'medications.doses.list' }), say('You already took it.')]);
+        await t.applier()(medsNamed(confirmEvent, ['med-a']), 8);
+        expect(await t.dose(DOSE_A)).toBe('TAKEN');
+        t.editReply.mockClear();
+        await t.send();
+        expectReply(t.editReply, NOTHING_SAVED_TEXT);
+        expect(await t.dose(DOSE_A)).toBe('TAKEN');
+        expect((await t.records.list('intake')).filter((r) => r.medication_id === 'med-a' && r.status === 'TAKEN')).toHaveLength(1);
+        expect((await t.records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count).toBe(29);
     });
 
     it('a question that only reads is not Done', async () => {

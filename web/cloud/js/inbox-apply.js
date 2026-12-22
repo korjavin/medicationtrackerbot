@@ -589,7 +589,8 @@ const TG_NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const TG_PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
 const TG_UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
 const TG_CONSENT_TEXT = 'Not saved yet. Tap Allow, then send your message again.';
-const TG_NOTHING_SAVED_TEXT = 'Nothing was saved. To log something, try again or use the app. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
+// Never "try again": the dose may be there already and the run only read it.
+const TG_NOTHING_SAVED_TEXT = 'Nothing new was saved. It may already be recorded: check the app before you log or take anything again. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
 
 const OP_RISK = new Map(CATALOG.map((op) => [op.id, op.risk]));
 // The last words only read operations end in (list, read, stats…): a guessed
@@ -1030,7 +1031,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // readings the user asked to keep off chat, and we cannot reliably tell, so
   // fall back to a content-free text.
   // ponytail: blanket-suppress under generic rather than scrubbing the answer —
-  // safe over clever; a greeting gets the "Nothing was saved" text.
+  // safe over clever; a greeting gets the "Nothing new was saved" text.
   if (verbosity === 'generic') {
     await finalReply(verdict.text || TG_NOTHING_SAVED_TEXT);
     return;

@@ -7,6 +7,7 @@ preconditions:
   - A medication is due
 steps:
   - Send the bot "took my pill", then open the app
+  - Tap Confirm on a reminder, then send "took my pill"
   - Send "ate 2 eggs" while the food AI is not allowed; tap Allow and send it again
   - Send one message with a dose and a meal while the food AI is not allowed
   - Ask a question ("how was my blood pressure this week?")
@@ -16,7 +17,8 @@ invariants:
   - A dose the assistant could not log is answered with "Not saved" or "may not have been saved", never "Done"
   - When something from the message may already be saved, the answer says to check the app before sending it again, never "try again"
   - A meal refused for missing permission shows the Allow button and asks to send the message again; nothing is logged until then
-  - With private messages a question is answered with "Nothing was saved. …", and no reply contains a health value, the message text or an error text
+  - "\"Took my pill\" for a dose already confirmed with the button never invites logging or taking it again; the dose is there once and the stock went down once"
+  - With private messages a question is answered with "Nothing new was saved. …", and no reply contains a health value, the message text or an error text
   - An interrupted message is never logged twice
   - Reminders and their Take, Skip and Snooze buttons work as before
 covered_by:
