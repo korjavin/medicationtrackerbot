@@ -3,6 +3,7 @@ package cloudstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	storedb "github.com/korjavin/medicationtrackerbot/internal/store/db"
@@ -83,6 +84,61 @@ func (r *Repo) DeleteInboxEvent(ctx context.Context, accountID string, id int64)
 	_, err := r.db.ExecContext(ctx,
 		`DELETE FROM inbox_events WHERE account_id = ? AND id = ?`, accountID, id)
 	return err
+}
+
+// InboxClaim is the answer to one ClaimInboxEvent call.
+type InboxClaim string
+
+const (
+	InboxClaimMine      InboxClaim = "mine"      // the caller holds the event until now + ttl
+	InboxClaimHeld      InboxClaim = "held"      // another page holds it
+	InboxClaimAbandoned InboxClaim = "abandoned" // its holder began to save and went away: never run it again
+	InboxClaimGone      InboxClaim = "gone"      // no such event: acked, or never this account's
+)
+
+// ClaimInboxEvent claims or renews one event for holder until now + ttl (bd
+// med-w6gx.62). A holder keeps its claim until another one takes it over, also
+// past the ttl; a takeover needs an expired claim that never began to save.
+// wrote records that the holder is about to save something, and only succeeds
+// while it still holds the event, so a page that lost it saves nothing.
+func (r *Repo) ClaimInboxEvent(ctx context.Context, accountID string, id int64, holder string, wrote bool, now time.Time, ttl time.Duration) (InboxClaim, error) {
+	claim := InboxClaimHeld
+	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
+		nowUnix := storedb.TimeToUnix(now)
+		res, err := tx.ExecContext(ctx,
+			`UPDATE inbox_events
+			 SET claim_wrote = CASE WHEN ?1 OR (claim_holder = ?2 AND claim_wrote = 1) THEN 1 ELSE 0 END,
+			     claim_holder = ?2, claim_until_unix = ?3
+			 WHERE account_id = ?4 AND id = ?5 AND (
+			     claim_holder = ?2
+			     OR (NOT ?1 AND (claim_holder IS NULL OR (claim_until_unix <= ?6 AND claim_wrote = 0))))`,
+			wrote, holder, storedb.TimeToUnix(now.Add(ttl)), accountID, id, nowUnix)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			claim = InboxClaimMine
+			return nil
+		}
+		var abandoned bool
+		err = tx.QueryRowContext(ctx,
+			`SELECT COALESCE(claim_until_unix <= ? AND claim_wrote = 1, 0) FROM inbox_events WHERE account_id = ? AND id = ?`,
+			nowUnix, accountID, id).Scan(&abandoned)
+		if errors.Is(err, sql.ErrNoRows) {
+			claim = InboxClaimGone
+			return nil
+		}
+		// A page that asks to save has lost the event, whatever became of it.
+		if err == nil && abandoned && !wrote {
+			claim = InboxClaimAbandoned
+		}
+		return err
+	})
+	return claim, err
 }
 
 // ClearInboxEvents drops every pending event for the account, returning the

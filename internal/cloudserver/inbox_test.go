@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -353,6 +355,7 @@ func TestInbox_RequiresSession(t *testing.T) {
 		{http.MethodPut, "/api/inbox/key"},
 		{http.MethodDelete, "/api/inbox/1"},
 		{http.MethodDelete, "/api/inbox"},
+		{http.MethodPost, "/api/inbox/1/claim"},
 	} {
 		r := httptest.NewRequest(tc.method, tc.path, bytes.NewReader([]byte(`{}`)))
 		r.Host = host
@@ -364,7 +367,61 @@ func TestInbox_RequiresSession(t *testing.T) {
 	}
 }
 
-// Guards the base64 wire encoding of `ct` — the JS drain does fromBase64 on it.
+// bd med-w6gx.62: the claim's wire answers, and that the holder and the claims
+// themselves stay out of the log. The branches of the UPDATE are covered in
+// cloudstore's TestClaimInboxEvent.
+func TestInbox_Claim(t *testing.T) {
+	h, host, accountID, session, store := inboxTestServer(t)
+	ctx := context.Background()
+	priv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	putInboxKey(t, h, host, session, priv.PublicKey().Bytes())
+	if err := SealAndQueue(ctx, store, accountID, []byte("x"), time.Now().UTC()); err != nil {
+		t.Fatalf("SealAndQueue: %v", err)
+	}
+	id := listInbox(t, h, host, session).Events[0].ID
+
+	var log bytes.Buffer
+	captureSlog(t, slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	claim := func(id any, body, wantState string, wantCode int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/inbox/%v/claim", id), strings.NewReader(body))
+		r.Host = host
+		r.AddCookie(session)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var res struct{ State string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		if rec.Code != wantCode || res.State != wantState {
+			t.Fatalf("claim %v %s = %d %q, want %d %q", id, body, rec.Code, res.State, wantCode, wantState)
+		}
+	}
+
+	claim(id, `{"holder":"page-one-secret"}`, "mine", 200)
+	claim(id, `{"holder":"page-two-secret"}`, "held", 409)
+	claim(id, `{"holder":"page-two-secret","wrote":true}`, "held", 409)
+	claim(id, `{"holder":"page-one-secret","wrote":true}`, "mine", 200)
+	// The holder goes away: its last renew is now longer ago than the TTL.
+	if _, err := store.ClaimInboxEvent(ctx, accountID, id, "page-one-secret", true, time.Now().Add(-2*inboxClaimTTL), inboxClaimTTL); err != nil {
+		t.Fatal(err)
+	}
+	claim(id, `{"holder":"page-two-secret"}`, "abandoned", 410)
+
+	claim("nope", `{"holder":"page-one-secret"}`, "", 400)
+	claim(id, `{}`, "", 400)
+	claim(id, `not json`, "", 400)
+	claim(id, `{"holder":"`+strings.Repeat("h", maxInboxHolderLen+1)+`"}`, "", 400)
+
+	if code := ackInbox(t, h, host, session, id); code != http.StatusNoContent {
+		t.Fatalf("ack of a claimed event = %d", code)
+	}
+	claim(id, `{"holder":"page-one-secret"}`, "gone", 404)
+
+	if out := log.String(); strings.Contains(out, "secret") || strings.Contains(out, "claim") {
+		t.Fatalf("the log shows a claim or its holder:\n%s", out)
+	}
+}
+
+// Guards the base64 wire encoding of `ct`— the JS drain does fromBase64 on it.
 func TestInbox_CTIsBase64OnTheWire(t *testing.T) {
 	h, host, accountID, session, store := inboxTestServer(t)
 
