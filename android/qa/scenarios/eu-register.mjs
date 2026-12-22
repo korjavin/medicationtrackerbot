@@ -189,7 +189,7 @@ export default async function euRegister(ctx) {
     const choices = page.locator('.mt-confirm-modal__choice');
     r.usCopy = await choices.filter({ hasText: 'US register' }).textContent();
     if (!r.usCopy.includes('Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.')) throw new Error(`local US copy: ${r.usCopy}`);
-    if (!(await page.locator('.mt-confirm-modal').textContent()).includes('Applies on this phone only.')) throw new Error('missing device-local choice hint');
+    if (!(await page.locator('.mt-confirm-modal').textContent()).includes('Kept on this phone. If you create an account, it moves there.')) throw new Error('missing device-local choice hint');
     await ctx.stableShot('er2-local-choice');
     await choices.filter({ hasText: 'EU register' }).click();
     await page.waitForFunction(() => document.getElementById('med-register-value')?.textContent === 'EU register');

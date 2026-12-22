@@ -1439,7 +1439,7 @@ function bindMedRegister() {
         const picked = await safeChoose('', [
             { value: 'us', label: 'US register', sub: local ? 'Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.' : 'Sends the name through our server to NIH (RxNav).', selected: current === 'us' },
             { value: 'eu', label: 'EU register', sub: 'Checked on this phone; nothing is sent.', selected: current === 'eu' },
-        ], { title: 'Check medicine names in', hint: local ? 'Applies on this phone only.' : '' });
+        ], { title: 'Check medicine names in', hint: local ? 'Kept on this phone. If you create an account, it moves there.' : '' });
         if ((picked !== 'us' && picked !== 'eu') || picked === current) return;
         saveBodySettings({ med_register: picked });
     });

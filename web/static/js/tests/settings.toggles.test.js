@@ -115,7 +115,7 @@ describe('Settings Features page (kit S2, med-xso6.23)', () => {
             await vi.waitFor(() => expect(window.safeChoose).toHaveBeenCalled());
             expect(window.safeChoose.mock.calls[0][1][0].sub).toBe('Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.');
             expect(window.safeChoose.mock.calls[0][1][1].selected).toBe(true);
-            expect(window.safeChoose.mock.calls[0][2].hint).toBe('Applies on this phone only.');
+            expect(window.safeChoose.mock.calls[0][2].hint).toBe('Kept on this phone. If you create an account, it moves there.');
             expect(value.textContent).toBe('EU register');
         } finally {
             cleanup();
@@ -140,10 +140,10 @@ describe('Settings Features page (kit S2, med-xso6.23)', () => {
         const { window, document, cleanup } = loadFrontendEnv();
         try {
             const picked = window.safeChoose('', [{ value: 'us', label: 'US register', sub: 'Sends the name to RxNav (US NIH).' }],
-                { title: 'Check medicine names in', hint: 'Applies on this phone only.' });
+                { title: 'Check medicine names in', hint: 'Kept on this phone. If you create an account, it moves there.' });
             const body = document.querySelector('.mt-confirm-modal__body');
             expect(body.lastElementChild.className).toBe('wg-hint');
-            expect(body.lastElementChild.textContent).toBe('Applies on this phone only.');
+            expect(body.lastElementChild.textContent).toBe('Kept on this phone. If you create an account, it moves there.');
             expect(body.querySelector('.wg-choice__sub').textContent).toBe('Sends the name to RxNav (US NIH).');
             document.querySelector('.mt-confirm-modal__choice').click();
             expect(await picked).toBe('us');
