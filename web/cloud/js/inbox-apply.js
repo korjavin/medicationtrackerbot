@@ -636,9 +636,12 @@ function noteTGEvent(event) {
   if (!op || guessed) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
-  run.calls.push({
-    round, op, outcome, content: callContent([request.params, request.path_params, request.body]),
-  });
+  const content = callContent([request.params, request.path_params, request.body]);
+  // A medication call that resolved with fewer failed doses than it named: the
+  // others are in the app, taken now or before, whether or not this call wrote.
+  const doses = content.filter((c) => /^(\w+_)?ids?=/.test(c)).length || 1;
+  const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < doses;
+  run.calls.push({ round, op, outcome, content, inApp });
 }
 
 // retries: is `call` provably another go at the earlier unsaved call `open`?
@@ -671,10 +674,8 @@ function unsavedCalls(calls) {
 }
 
 // mayBeSaved: could something from the message be in the app, so that sending
-// it again might log it twice? A write was started, or a medication call
-// resolved without storing anything: that dose is already there.
-const mayBeSaved = (run) => !!run.wroteFlag
-  || run.calls.some((c) => c.outcome === 'unsure' && OP_RISK.has(c.op) && c.op.startsWith('medications.'));
+// it again might log it twice? A write was started, or a named dose was there.
+const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 
 // savedVerdict: the fixed text a finished run must answer with, or '' when it
 // saved nothing and failed at nothing (a question, or a request the model did

@@ -2681,7 +2681,8 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     it.each(both.flatMap((v) => [
         [v, 'doses.act names no such dose', take('intake-med-a-1')],
         [v, 'doses.act without an action', write('medications.doses.act', { occ_ids: [DOSE_A] })],
-        [v, 'confirm_schedule names no such dose', write('medications.confirm_schedule', { intake_ids: ['intake-med-a-1'] })],
+        [v, 'doses.act names two doses, neither exists', take('intake-med-a-1', 'intake-med-b-1')],
+        [v, 'confirm_schedule names no such dose',write('medications.confirm_schedule', { intake_ids: ['intake-med-a-1'] })],
         [v, 'intake.update names no such dose', write('medications.intake.update', { updates: [{ id: 'nope', status: 'TAKEN' }] })],
         [v, 'log_past for an unknown medication', write('medications.log_past', { medication_id: 99, taken_at: SLOT_ISO })],
         [v, 'an operation that does not exist', write('medications.take', { medication_id: 'med-a' })],
@@ -2790,6 +2791,9 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     it.each(both.flatMap((v) => [
         [v, 'the model says try again', [turn(take(DOSE_A)), say('Try again!')], UNSURE_TEXT],
         [v, 'another dose is refused', [turn(take(DOSE_A), take('intake-med-a-1')), say()], UNSURE_TEXT],
+        [v, 'the same call names an unknown dose', [turn(take(DOSE_A, 'intake-med-a-1')), say('Try again!')], UNSURE_TEXT],
+        [v, 'the same confirm names an unknown dose', [turn(write('medications.confirm_schedule', { intake_ids: [DOSE_A, 'intake-med-a-1'] })), say('Try again!')], UNSURE_TEXT],
+        [v, 'the same update names an unknown dose', [turn(write('medications.intake.update', { updates: [{ id: DOSE_A, status: 'TAKEN' }, { id: 'nope', status: 'TAKEN' }] })), say('Try again!')], UNSURE_TEXT],
         [v, 'the AI fails afterwards', [turn(take(DOSE_A)), new Error('boom')], UNSURE_TEXT],
         [v, 'a meal has no permission', [turn(take(DOSE_A), meal()), say()], PARTLY_SAVED_TEXT, 'ai'],
     ]))('a dose that was already taken is never Done and never "try again" (%s): %s', async (verbosity, _name, script, text, scope) => {
