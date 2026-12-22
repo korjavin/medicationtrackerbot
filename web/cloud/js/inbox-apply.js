@@ -20,6 +20,7 @@
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
 import { createIntakeDomain, dosesAtInstant } from '../../domain/medintake.js';
+import { loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
 import { createNotesDomain } from '../../domain/notes.js';
@@ -258,13 +259,18 @@ function intakeReceiptLines({ confirmed, already, skipped, stale, notRecorded },
 // throw after some confirms carries them as e.taken: those writes stand, and a
 // retry, finding them settled, never lists them again. wrote (bd med-inf4.11)
 // counts this call's dose writes, confirms and snoozes, carried as e.wrote on
-// a throw too: a replay that wrote nothing is 0.
+// a throw too: a replay that wrote nothing is 0. notLogged (bd med-3p2h.4):
+// [{ medId, reason }], the named doses a confirm did NOT log: 'unresolved' (no
+// such dose any more), 'stale' (a newer action in the app won) or 'open'. A
+// tombstoned, already taken or skipped dose is not listed (also when it was
+// moved and settled at its other time), nor any snooze. A throw carries none: the retry settles every dose again.
 export async function applyIntakeSlotAction(event, opts) {
   const taken = [];
+  const notLogged = [];
   const count = { wrote: 0 };
   try {
-    await applySlot(event, opts, taken, count);
-    return { taken, wrote: count.wrote };
+    await applySlot(event, opts, taken, count, notLogged);
+    return { taken, wrote: count.wrote, notLogged };
   } catch (e) {
     if (e && typeof e === 'object') {
       if (taken.length) e.taken = taken;
@@ -274,7 +280,7 @@ export async function applyIntakeSlotAction(event, opts) {
   }
 }
 
-async function applySlot(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }, taken, count) {
+async function applySlot(event, { intake, records, now = Date.now, verbosity = 'detailed', delivery = 'telegram', editReply = editTelegramReply, rearmRefire = () => {}, cancelRefire = () => {}, onOutOfDate = () => {} }, taken, count, notLogged) {
   const snoozeMinutes = Number.isInteger(event.snooze_minutes) && event.snooze_minutes >= 1 && event.snooze_minutes <= 720
     ? event.snooze_minutes : DEFAULT_SNOOZE_MINUTES;
   const slotUnix = event.slot_unix;
@@ -307,8 +313,9 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
   // nameOf: medId → the projection's med name at this instant, from the last
   // resolveNamed read — the re-armed re-fire's text (bd med-lmd6).
   const nameOf = new Map();
+  const rawIntakes = () => (records.listRaw ? records.listRaw(INTAKE_RECORD_TYPE) : records.list(INTAKE_RECORD_TYPE));
   const resolveNamed = async () => {
-    const raw = records.listRaw ? await records.listRaw(INTAKE_RECORD_TYPE) : await records.list(INTAKE_RECORD_TYPE);
+    const raw = await rawIntakes();
     const rows = await dosesAtInstant(intake, slotMs);
     for (const r of rows) if (r.name) nameOf.set(String(r.medId), r.name);
     const out = new Map();
@@ -420,8 +427,18 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
     // recorded nothing. A tombstoned slot is the user's deletion and stays
     // silent.
     const settled = { confirmed: 0, already: 0, skipped: 0, stale: 0, notRecorded: 0 };
+    // Only a dose that is gone from the schedule or still open is notLogged:
+    // said over a taken, skipped or deleted one it could get it logged twice.
+    // A vanished slot may be a moved dose (a schedule edit, a zone change)
+    // already settled at its other time.
+    const vanished = named.filter((medId) => after.get(medId) === null);
+    const [lineage, raw] = vanished.length ? await Promise.all([loadLineage(records), rawIntakes()]) : [];
+    for (const medId of vanished) {
+      if (!settledInLineage(lineage, `intake-${medId}-${slotUnix}`, raw)) notLogged.push({ medId: String(medId), reason: 'unresolved' });
+    }
     for (const medId of named) {
       const dose = after.get(medId);
+      if (isOpen(dose)) notLogged.push({ medId: String(medId), reason: stale.has(medId) ? 'stale' : 'open' });
       if (unresolved.includes(medId) || dose === 'gone') continue;
       if (dose && dose.status === 'TAKEN') settled[dose.taken_at === atIso ? 'confirmed' : 'already'] += 1;
       else if (stale.has(medId)) settled.stale += 1;

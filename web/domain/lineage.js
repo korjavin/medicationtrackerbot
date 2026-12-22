@@ -537,6 +537,26 @@ export function canonical(table, id) {
   return k && seen.has(k) ? null : (k ?? null);
 }
 
+// True when the logical dose of slot `id` is settled at any instant it was
+// moved to or from: an id whose replacements end at the same slot has
+// evidence. Not canonical(): that is null for a chain whose last slot was
+// itself dropped (A → B → none), which would lose B's evidence and could not
+// tell two dropped chains apart. `intakes` RAW.
+export function settledInLineage(table, id, intakes) {
+  const ev = evidenceMap(intakes);
+  const end = (slot) => {
+    const seen = new Set([slot]);
+    let last = slot;
+    for (let k = table.get(slot); k && !seen.has(k); k = table.get(k)) {
+      seen.add(k);
+      last = k;
+    }
+    return last;
+  };
+  const last = end(id);
+  return ev.has(last) || [...table.keys()].some((c) => ev.has(c) && end(c) === last);
+}
+
 // Projection pass over projectOccurrences' rows. Per cancelled id C with
 // canonical K: no evidence at C → C's row is hidden (when K is listed or
 // there is no K); evidence at C and at K →
