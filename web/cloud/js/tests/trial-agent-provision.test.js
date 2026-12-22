@@ -268,7 +268,8 @@ describe('scripts/provision-trial-agent.mjs', () => {
 
     it('--check passes on a matching agent with one GET, needing only the key and the agent id', () => {
       const live = { ...withPrivacy({ zero_retention_mode: false, delete_audio: false }), analysis_items: null };
-      const r = runLive(['--check'], live);
+      // An apply-only setting must not stop a check, even a broken one.
+      const r = runLive(['--check'], live, { env: { TRIAL_VOICE_MAX_CALL_SECONDS: 'bad' } });
       expect(r.status, r.out).toBe(0);
       expect(r.requests).toEqual(['REQ GET']);
       for (const missing of ['TRIAL_ELEVENLABS_API_KEY', 'TRIAL_ELEVENLABS_AGENT_ID']) {

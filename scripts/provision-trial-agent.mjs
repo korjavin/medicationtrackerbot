@@ -63,7 +63,7 @@ const llmHeaders = (secret) => (secret ? { 'X-Voice-Relay-Secret': secret } : un
 // also caps account trial calls. BYO agents never get it.
 const maxCallRaw = process.env.TRIAL_VOICE_MAX_CALL_SECONDS || '120';
 const maxDurationSeconds = Number(maxCallRaw);
-if (!/^[1-9][0-9]*$/.test(maxCallRaw)) {
+if (!check && !/^[1-9][0-9]*$/.test(maxCallRaw)) {
   console.error('TRIAL_VOICE_MAX_CALL_SECONDS must be a positive integer (seconds). Refusing.');
   process.exit(2);
 }
