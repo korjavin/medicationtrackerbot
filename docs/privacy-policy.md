@@ -84,10 +84,10 @@ list of categories; each is stored only as long as stated.
 | Sync | When each device synced, the size of each encrypted blob, the IP address it came from, and each record's kind and id | Timestamps with the data; request logs per the log retention below |
 | Reminders | When a reminder should fire, and an encrypted payload we cannot read; for the phone apps, a push token issued by Apple or Google, held only for a content-free wake-up, not to carry reminder content. On Android, Google also issues the app an installation id together with the push token; it stays between the phone and Google, and we never receive it | The payload is erased when the reminder is sent and Telegram tap ids after 48 hours; the row with its fire and sent times stays with the account; a phone's push token until you choose "Use this phone without an account" or "Switch account" on that phone, delete the account, or Apple or Google report the token dead (if we cannot delete the token when you leave or switch, it stays until one of the other cases applies); an account keeps only its 10 most recently used tokens. Google keeps the Android installation id until you remove the app, or, under Google's current rules, deletes it within 180 days after about 9 months unused; leaving your account does not delete it |
 | Hosted AI-assistant connector (if enabled) | The connector's credentials (access token and pairing key), stored encrypted under a server key; backups made before the conversion on 2026-10-25 hold the token in clear until they expire within 30 days | Until you disconnect it |
-| Free trial | Usage counters, on the account or on the anonymous install record of section 4 | Account counters for the life of the account; install records have no automatic expiry today; Erase data on this device deletes this phone's current record (section 4) |
+| Free trial | Usage counters, on the account or on the anonymous install record of section 4 | Account counters for the life of the account; install records have no automatic expiry today; erasing the data on the phone in the app deletes this phone's current record (section 4) |
 | Telegram (if linked) | Your chat id and your bot's token, stored encrypted on the server under a server key (this is server-side encryption, not vault-grade) | Until you unlink |
 | Invite request | The email address and note you sent us, or your Telegram name and id, and our decision | Deleted within an hour after 90 days; the copy shown to the developer in their Telegram chat stays there (section 3h) |
-| Feedback | What is in the message box and what you attach, encrypted on your device to the developer; the app version and feedback kind are readable | Until the developer collects it |
+| Feedback | What is in the message box and what you attach, encrypted on your device to the developer; if you turn on "Attach the app log" in the iPhone or Android app, up to the last 200 lines of the app's diagnostic log and a short device header go the same way (app version, phone model and system version; on Android also the WebView version and the names of the phone's password and autofill services); the app version and feedback kind are readable | Until the developer collects it |
 | Logs | Structured application logs: account address, timestamps, request outcomes, fingerprints. Secrets, provider keys, tokens and request bodies are never logged (enforced by tests). The reverse proxy's access log is off | Bounded by size, not time: the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them |
 
 We do not build profiles, do not correlate metadata with content (we have no
@@ -211,8 +211,8 @@ In this mode three things can leave the phone, each your choice:
   hash of the trial pass — and keeps no prompts, photos or health data. To tell
   installs apart the app uses Apple App Attest and DeviceCheck on iPhone and
   one Google Play Integrity token on Android; no health data and no account
-  are involved. The install record has no automatic expiry today; **Erase data on
-  this device** (below) deletes this phone's current record. It holds no health data.
+  are involved. The install record has no automatic expiry today; erasing the
+  data on the phone (below) deletes this phone's current record. It holds no health data.
 - **Feedback and invite requests**, which reach us as in section 2. Sending
   feedback from this mode creates the same anonymous install record, without
   the trial.
@@ -366,7 +366,7 @@ create accounts for them.
 - 2026-12-21: section 3e: a drug name sent to RxNav is now used only to normalise the name.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
-- 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account.
+- 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
