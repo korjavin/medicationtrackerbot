@@ -279,9 +279,11 @@ export function generatePlan({
   return { steps, direction, offsetDeltaMs };
 }
 
-// The pill each medicine's steps were counted from, as String(medId) → its
-// scheduled_at instant, for lineage.js: a step is a dose after that pill (bd
-// med-8lev). A hand log has no slot, its instant is only a cut in time.
+// The pill each medicine's steps were counted from, for lineage.js: a step is a
+// dose after that pill (bd med-8lev). String(medId) → { at: its scheduled_at
+// instant, seen: the ids of every dose the planner saw as taken }. A hand log has
+// no slot, its instant is only a cut in time. Two pills with one taken_at (both
+// ticked in one tap): the later slot is the cut.
 // Candidate: the last pill the planner could see. That is a row stamped no later
 // than the plan record (`planStamp`; both clientTs come from sync.js stampAndPut),
 // never one whose taken_at is earlier than the plan: "Mark all taken", an edited
@@ -300,11 +302,13 @@ function planAnchors({ medications, steps, oldTz, newTz, createdAt, planStamp, i
     if (own.length < 2 || !cfg?.times?.length) continue;
     const takenAt = lastTakenAtMs(medId, seen);
     if (takenAt === null) continue;
-    const pills = seen.filter((i) => lastTakenAtMs(medId, [i]) === takenAt);
-    if (pills.length !== 1) continue;
     const proof = stepsForMedication(med, cfg, normalizeTzShiftPolicy(med.tz_shift_policy), offsetDeltaMs, oldTz, newTz, takenAt);
     if (proof.length !== own.length || proof.some((s, k) => s.scheduledAtMs !== own[k].scheduledAtMs)) continue;
-    anchors.set(medId, Date.parse(pills[0].scheduled_at));
+    const pills = seen.filter((i) => lastTakenAtMs(medId, [i]) !== null);
+    anchors.set(medId, {
+      at: Math.max(...pills.filter((i) => Date.parse(i.taken_at) === takenAt).map((i) => Date.parse(i.scheduled_at))),
+      seen: new Set(pills.map((i) => String(i.recordId))),
+    });
   }
   return anchors;
 }

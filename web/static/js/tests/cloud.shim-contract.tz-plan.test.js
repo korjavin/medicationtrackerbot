@@ -776,7 +776,8 @@ describe('an approved plan lists every step after the pill it is counted from (b
     const BERLIN = 'Europe/Berlin';
     const TOKYO = 'Asia/Tokyo';
     const NEW_YORK = 'America/New_York';
-    const OFFSET = { [BERLIN]: 2, [TOKYO]: 9, [NEW_YORK]: -4, 'Europe/Athens': 3 }; // July
+    const LOS_ANGELES = 'America/Los_Angeles';
+    const OFFSET = { [BERLIN]: 2, [TOKYO]: 9, [NEW_YORK]: -4, 'Europe/Athens': 3, [LOS_ANGELES]: -7 }; // July
     let ctx; let call; let records; let clock; let from; let to;
 
     // An instant of 2 July in the zone being left; `day` 3 is the day after.
@@ -826,7 +827,7 @@ describe('an approved plan lists every step after the pill it is counted from (b
             oldGen: { timeZone: from, medications }, newGen: { timeZone: to, medications, steps }, switchAt: clock, evidence: await read('intake')
         });
         await call('/api/tz-plan/tzplan-current/approve', 'POST');
-        const rows = (await call(`/api/doses?from=${iso(clock - 30 * HOUR)}&to=${iso(clock + 72 * HOUR)}`))
+        const rows = (await call(`/api/doses?from=${iso(clock - 30 * HOUR)}&to=${iso(clock + 96 * HOUR)}`))
             .map((r) => ({ at: Date.parse(r.plannedAt), state: r.state }));
         const reminders = computeReminderHorizon({
             medications, intakes: await read('intake'), transitions: await read('tztransition'), tzPlan: (await read('tzplan'))[0],
@@ -837,6 +838,7 @@ describe('an approved plan lists every step after the pill it is counted from (b
         // A reminder for every listed dose, whatever is listed.
         expect(reminders.filter((t) => ahead.includes(t))).toEqual(ahead);
         return {
+            next: ahead[0],
             ahead: ahead.filter((t) => t <= planned.at(-1)),
             steps: planned.filter((t) => t > clock),
             open: rows.filter((r) => r.state === 'due').map((r) => r.at),
@@ -934,26 +936,85 @@ describe('an approved plan lists every step after the pill it is counted from (b
         expect((await approve('10:00')).asToday).toBe(true);
     });
 
-    it('no proof, no change: the medicine edited after the plan, two doses at the same minute, a plan of one step', async () => {
+    // Known limits: these hide step 1 as before.
+    it('as before: the medicine edited between the plan and Apply', async () => {
         open([BERLIN, TOKYO], 'strict');
         await act(take('08:00'));
         await act(plan('09:00'));
         clock = at('09:30');
         const [med] = await records.list('medication');
         await call('/api/medications/1', 'POST', { ...med, tz_shift_policy: 'medium' });
-        expect((await approve('10:00')).asToday).toBe(true);
+        const { ahead, steps, asToday } = await approve('10:00');
+        expect(asToday).toBe(true);
+        expect(ahead).toEqual(steps.slice(1));
+    });
 
+    it('as before: a plan of one step', async () => {
+        open([BERLIN, 'Europe/Athens'], 'strict', ['08:00', '14:00', '20:00']);
+        for (const t of ['08:00', '14:00']) await act(take(t));
+        await act(plan('14:30'));
+        const { ahead, steps, asToday } = await approve('14:31');
+        expect(asToday).toBe(true);
+        expect(steps).toHaveLength(1);
+        expect(ahead).toEqual([]);
+    });
+
+    it('as before: a later dose skipped before the plan takes the next step for its own', async () => {
         open([BERLIN, TOKYO], 'strict');
         await act(take('08:00'));
-        await act(take('08:00', '20:00'));
-        await act(plan('09:00'));
-        expect((await approve('10:00')).asToday).toBe(true);
-
-        // The step hidden here is a known limit: one step proves no pill.
-        open([BERLIN, 'Europe/Athens'], 'strict', ['08:00', '14:00', '20:00']);
-        await act(take('08:00'));
+        clock = at('09:00');
+        await call('/api/doses/act', 'POST', { occ_ids: [slot('20:00')], action: 'skip' });
         await act(plan('09:59'));
-        expect((await approve('10:00')).asToday).toBe(true);
+        const { ahead, steps } = await approve('10:00');
+        expect(ahead).toEqual(steps.slice(1));
+    });
+
+    // WRONG, and a known limit: the 12:00 dose ticked at 01:00 is the pill, so
+    // the untaken 06:00 no longer stands for step 1, and a step already past at
+    // Apply that no other dose stands for is not listed.
+    describe('known limit: a step past at Apply is lost after a later dose ticked hours early', () => {
+        const lose = async (trip, policy) => {
+            open(trip, policy, ['06:00', '12:00', '18:00', '23:00']);
+            await act(take('01:00', '12:00', '01:00'));
+            await act(plan('05:29'));
+            return approve('05:30');
+        };
+
+        it('Berlin → Tokyo: step 1 (05:15) is lost, step 2 is next', async () => {
+            const { ahead, steps, open: due } = await lose([BERLIN, TOKYO], 'strict');
+            expect(ahead).toEqual(steps);
+            expect(steps[0]).toBe(at('09:30'));
+            expect(due).toEqual([]);
+        });
+
+        // Worse than before this rule, which kept step 1 (04:54) due.
+        it('New York → Berlin: step 1 is lost and no dose is open until 17:00', async () => {
+            const { next, open: due } = await lose([NEW_YORK, BERLIN], 'medium');
+            expect(due).toEqual([]);
+            expect(next).toBe(at('17:00'));
+        });
+    });
+
+    it('both doses ticked before the plan, in any order or in one tap: every step is listed', async () => {
+        for (const [first, second] of [['08:05', '08:06'], ['08:06', '08:05'], ['08:05', '08:05']]) {
+            open([BERLIN, TOKYO], 'strict');
+            await act(take(first, '08:00'));
+            await act(take(second, '20:00'));
+            await act(plan('09:59'));
+            const { ahead, steps, open: due } = await approve('10:00');
+            expect(ahead).toEqual(steps);
+            expect(due).toEqual([]);
+        }
+    });
+
+    it('a step on the clock time and date of a dose already taken is listed', async () => {
+        // Tokyo → Los Angeles goes back over the date: 14:00 of 2 July comes twice.
+        open([TOKYO, LOS_ANGELES], 'strict', ['08:00', '14:00', '20:00']);
+        for (const t of ['08:00', '14:00', '20:00']) await act(take(t, t, t));
+        await act(plan('20:30'));
+        const { ahead, steps } = await approve('20:31');
+        expect(steps[0]).toBe(at('14:00') + 16 * HOUR);
+        expect(ahead).toEqual(steps);
     });
 
     it('a dose logged by hand can be the pill: every step is listed, the untouched 08:00 stays open as without a trip', async () => {

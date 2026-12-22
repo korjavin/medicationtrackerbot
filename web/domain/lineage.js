@@ -18,10 +18,11 @@
 // slot is cancelled unless logged. On a later date an old slot with no
 // same-time partner is cancelled; its replacement is the first new occurrence
 // after it on the same old-zone local date, else none.
-// `anchors` (optional, a zone plan only: String(medId) → slot instant of the
-// pill its steps are counted from, tzplan.js planAnchors): the steps are the
-// doses after that pill, so an old slot at or before it stays out of that order
-// (bd med-8lev).
+// `anchors` (optional, a zone plan only: String(medId) → { at, seen } from
+// tzplan.js planAnchors): the steps are the doses after the pill they are
+// counted from, the last one the planner saw. So a dose it already saw as taken
+// (`seen`, occIds) stands for none of them, and an untaken old slot at or
+// before that pill's slot (`at`) stays out of the order (bd med-8lev).
 // An old slot that an earlier stored boundary (`lineage`, its alias table)
 // already cancelled into a dose with evidence is that dose's alias (bd
 // med-sogi): it pairs like a logged one, but it and its partner are both
@@ -203,7 +204,12 @@ function resolve({
     if (o.state) continue;
     let n = byKey.get(key(o));
     if (n && used.has(n.occId)) n = null;
-    if (!n && o.localDate === switchDate && !(o.at <= anchors?.get(String(o.medId)))) {
+    const pill = anchors?.get(String(o.medId));
+    if (pill && n?.occId !== o.occId && (pill.seen.has(o.occId) || pill.seen.has(o.alias))) {
+      o.state = o.alias ? 'alias' : 'kept';
+      continue;
+    }
+    if (!n && o.localDate === switchDate && !(o.at <= pill?.at)) {
       editDay.push(o);
       continue;
     }
