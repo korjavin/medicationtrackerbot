@@ -325,11 +325,12 @@ reports to Google under that setting.
   third party through a feature you used stays under that party's policy.
 - **If you can't sign in:** when someone asks us to delete an account they
   can't sign in to, we delete it 180 days after the request, unless someone
-  signs in to it in that time. Opening the app on a device that is already
-  signed in does not count as signing in. We store the date of the request on
-  the account until the account is deleted or the request is cancelled. We
-  delete the request itself once we have answered it; the mailbox provider may
-  keep its own copy for a time. If the account has a linked Telegram bot, we
+  signs in to it in that time. After a technical fault we may have to start
+  that wait again, and then it takes longer. Opening the app on a device that
+  is already signed in does not count as signing in. We store the date of the
+  request on the account until the account is deleted or the request is
+  cancelled. We delete the request itself once we have answered it; the mailbox
+  provider may keep its own copy for a time. If the account has a linked Telegram bot, we
   send a warning to that chat; it stays in the chat under Telegram's policy.
 - **After deletion:** the keys were only ever yours, so we cannot read what a
   backup still holds. Another device you still have unlocked keeps its own

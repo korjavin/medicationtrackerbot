@@ -466,6 +466,17 @@ func TestDeleteRequest_TelegramWarning(t *testing.T) {
 	if len(calls) != 0 {
 		t.Errorf("warned after a sign-in: %+v", calls)
 	}
+
+	// Cancelled and started again, for example after a rollback: the chat gets a
+	// new warning with the new date.
+	removePasskey(t, r, "k0") // its zero creation date would keep it unclear
+	restarted := delRequested.Add(30 * 24 * time.Hour)
+	runDeleteRequest(t, r, cfg, restarted, "--cancel", "acme")
+	_, out = runDeleteRequest(t, r, cfg, restarted, "acme")
+	mustHave(t, out, "warning sent")
+	if want := deleteWarning("Acme Health", cloudstore.DeleteRequestDue(restarted)); len(calls) != 1 || calls[0].body["text"] != want {
+		t.Errorf("after a restart sent %+v\nwant one, text %q", calls, want)
+	}
 }
 
 // The column is named only in the store file. That file's functions are called

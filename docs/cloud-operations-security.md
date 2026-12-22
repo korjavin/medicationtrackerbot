@@ -274,6 +274,8 @@ to retry the warning.
 > We got your request to delete the account at the address you gave. If there is
 > an account at that address, we delete it and its data 180 days after the first
 > request for it. If yours is the first, that is on or after `<date>`.
+> After a technical fault we may have to start the wait again; then it takes
+> longer, and we can't tell you.
 >
 > Signing in to the account before then cancels the request. We don't write again
 > in either case.
