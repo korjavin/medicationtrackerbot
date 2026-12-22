@@ -151,16 +151,7 @@ jobs:
       # lintDebug: only NewApi/InlinedApi (app/build.gradle.kts), the minSdk 31 guard (bd med-5xx2).
       - name: Build debug APK, run unit tests and API-level lint
         working-directory: android
-        env:
-          JAVA_TOOL_OPTIONS: -Drobolectric.logging.enabled=true
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
-
-      - name: PROBE (temporary) Robolectric jars and test counts
-        run: |
-          find "$HOME/.m2/repository/org/robolectric" -type f -printf '%s %P\n' | sort -k2
-          grep -E "Transferring|in local maven repository|Checksums validated" android/app/build/test-results/testDebugUnitTest/*.xml | sed 's/.*TEST-com\.example\.medtracker\.//; s/\.xml:.*\(Transferring\|Found\|Checksums\)/: \1/' | sort | uniq -c || true
-          grep -oh '<testsuite name="[^"]*" tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*" errors="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml || true
-          cat android/app/build/test-results/testDebugUnitTest/*.xml | grep -o '<testcase ' | wc -l
 
       # The bundle reached the APK (it is never committed: only the step above makes it), its
       # document loads the local entry, and no QA driver or test suite came along.
