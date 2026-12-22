@@ -937,16 +937,25 @@ describe('an approved plan lists every step after the pill it is counted from (b
     });
 
     // Known limits: these hide step 1 as before.
-    it('as before: the medicine edited between the plan and Apply', async () => {
+    it.each(['medium', 'flexible'])('as before: the medicine edited (%s) between the plan and Apply', async (policy) => {
         open([BERLIN, TOKYO], 'strict');
         await act(take('08:00'));
         await act(plan('09:00'));
         clock = at('09:30');
         const [med] = await records.list('medication');
-        await call('/api/medications/1', 'POST', { ...med, tz_shift_policy: 'medium' });
+        await call('/api/medications/1', 'POST', { ...med, tz_shift_policy: policy });
         const { ahead, steps, asToday } = await approve('10:00');
         expect(asToday).toBe(true);
         expect(ahead).toEqual(steps.slice(1));
+    });
+
+    it('as before: a restored plan without a creation time is applied, the boundary stored', async () => {
+        open([BERLIN, TOKYO], 'strict');
+        await act(take('08:00'));
+        await act(plan('09:59'));
+        const { created_at: _, ...plain } = (await records.list('tzplan'))[0];
+        await records.put('tzplan', plain);
+        expect((await approve('10:00')).asToday).toBe(true);
     });
 
     it('as before: a plan of one step', async () => {

@@ -291,9 +291,10 @@ export function generatePlan({
 // time and a late Telegram tap all write an earlier taken_at after it.
 // Proof: the steps recomputed from it are exactly the plan's. Exact only with two
 // or more steps; the last one is snapped to a clock slot that several pills give.
-// Not proven → no anchor, and the medicine is paired as without this.
+// Not proven → no anchor, and the medicine is paired as without this. That holds
+// for a proof that throws too (switched to flexible since, a restored plan without
+// a creation time): Apply has already stored the plan as approved by then.
 function planAnchors({ medications, steps, oldTz, newTz, createdAt, planStamp, intakes }) {
-  const offsetDeltaMs = offsetMsAt(createdAt, newTz) - offsetMsAt(createdAt, oldTz);
   const seen = intakes.filter((i) => i.clientTs <= planStamp);
   const anchors = new Map();
   for (const med of medications) {
@@ -303,7 +304,13 @@ function planAnchors({ medications, steps, oldTz, newTz, createdAt, planStamp, i
     if (own.length < 2 || !cfg?.times?.length) continue;
     const takenAt = lastTakenAtMs(medId, seen);
     if (takenAt === null) continue;
-    const proof = stepsForMedication(med, cfg, normalizeTzShiftPolicy(med.tz_shift_policy), offsetDeltaMs, oldTz, newTz, takenAt);
+    let proof;
+    try {
+      const offsetDeltaMs = offsetMsAt(createdAt, newTz) - offsetMsAt(createdAt, oldTz);
+      proof = stepsForMedication(med, cfg, normalizeTzShiftPolicy(med.tz_shift_policy), offsetDeltaMs, oldTz, newTz, takenAt);
+    } catch {
+      continue;
+    }
     if (proof.length !== own.length || proof.some((s, k) => s.scheduledAtMs !== own[k].scheduledAtMs)) continue;
     const pills = seen.filter((i) => lastTakenAtMs(medId, [i]) !== null);
     anchors.set(medId, {
