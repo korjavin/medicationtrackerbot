@@ -425,7 +425,7 @@ export async function mountTelegram(container, opts = {}) {
           btn.disabled = false;
           result.textContent = res.ok
             ? 'Sent — check your Telegram chat.'
-            : 'Could not send. Open your bot and tap Start, then retry.';
+            : 'Could not send. Open your bot and tap Start, then retry. If it still fails, tap Unlink and set up your bot again.';
         })
         .catch(() => {
           if (renderBlocked()) return;

@@ -1053,7 +1053,7 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	if got := pendingRefires(); got != 1 {
 		t.Fatalf("before LinkChat, pending re-fires = %d; want 1", got)
 	}
-	if err := r.LinkChat(ctx, acc.ID, 42, now); err != nil {
+	if err := r.LinkChat(ctx, acc.ID, "s", 42, now); err != nil {
 		t.Fatalf("LinkChat: %v", err)
 	}
 	if got := pendingRefires(); got != 0 {
@@ -1091,7 +1091,7 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 5000 {
 		t.Fatalf("before relink, LastReminderMessageID = %d, %v; want 5000", id, err)
 	}
-	if err := r.LinkChat(ctx, acc.ID, 43, now); err != nil {
+	if err := r.LinkChat(ctx, acc.ID, "s", 43, now); err != nil {
 		t.Fatalf("LinkChat (new chat): %v", err)
 	}
 	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 0 {
@@ -1104,7 +1104,7 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 		t.Fatalf("MarkPushSent (re-stamp): %v", err)
 	}
 	scheduleRefire()
-	if err := r.LinkChat(ctx, acc.ID, 43, now); err != nil {
+	if err := r.LinkChat(ctx, acc.ID, "s", 43, now); err != nil {
 		t.Fatalf("LinkChat (same chat): %v", err)
 	}
 	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 6000 {
@@ -1115,7 +1115,7 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	}
 
 	// med-xmo1: any other chat is refused, and the chain and message id stay.
-	if err := r.LinkChat(ctx, acc.ID, 44, now); !errors.Is(err, ErrChatLinkedElsewhere) {
+	if err := r.LinkChat(ctx, acc.ID, "s", 44, now); !errors.Is(err, ErrChatLinkedElsewhere) {
 		t.Fatalf("LinkChat (another chat) = %v, want ErrChatLinkedElsewhere", err)
 	}
 	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 6000 {
@@ -1124,8 +1124,20 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	if got := pendingRefires(); got != 1 {
 		t.Fatalf("refused link cleared the nag chain: pending re-fires = %d, want 1", got)
 	}
-	if err := r.LinkChat(ctx, "no-such-account", 44, now); !errors.Is(err, sql.ErrNoRows) {
+	if err := r.LinkChat(ctx, "no-such-account", "s", 44, now); !errors.Is(err, sql.ErrNoRows) {
 		t.Fatalf("LinkChat without a bot = %v, want sql.ErrNoRows", err)
+	}
+
+	// A new setup has its own secret: a /start of the earlier setup links nothing.
+	bot.WebhookSecret = "s2"
+	if err := r.UpsertBot(ctx, bot); err != nil {
+		t.Fatalf("UpsertBot (new setup): %v", err)
+	}
+	if err := r.LinkChat(ctx, acc.ID, "s", 43, now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("LinkChat with the earlier setup's secret = %v, want sql.ErrNoRows", err)
+	}
+	if got, err := r.BotByAccount(ctx, acc.ID); err != nil || got.ChatID != nil {
+		t.Fatalf("new setup = %+v, %v; want no chat linked", got, err)
 	}
 }
 
@@ -1145,7 +1157,7 @@ func TestLinkChatConcurrentFirstLink(t *testing.T) {
 	errs := make([]error, chats)
 	var wg sync.WaitGroup
 	for i := range chats {
-		wg.Go(func() { errs[i] = r.LinkChat(ctx, acc.ID, int64(100+i), now) })
+		wg.Go(func() { errs[i] = r.LinkChat(ctx, acc.ID, "s", int64(100+i), now) })
 	}
 	wg.Wait()
 	winner := int64(0)

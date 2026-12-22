@@ -255,8 +255,10 @@ func (r *Repo) BotByWebhookRef(ctx context.Context, ref string) (*TGBot, error) 
 // managed/BYO flow). A linked bot stays with its linked chat: only an unlinked
 // bot, or the linked chat itself, can be (re)linked; any other chat gets
 // ErrChatLinkedElsewhere and changes nothing. Moving a bot to another chat goes
-// through DeleteBot or UpsertBot. Returns sql.ErrNoRows if the account has no bot.
-func (r *Repo) LinkChat(ctx context.Context, accountID string, chatID int64, linkedAt time.Time) error {
+// through DeleteBot or UpsertBot. webhookSecret names the setup the /start was
+// authenticated for (every new setup has its own): sql.ErrNoRows if the account
+// has no bot, or has been set up anew since.
+func (r *Repo) LinkChat(ctx context.Context, accountID, webhookSecret string, chatID int64, linkedAt time.Time) error {
 	// Read the chat this account was on BEFORE the update: only a change of chat
 	// invalidates the stored Telegram message ids. A repeat /start in the SAME
 	// chat (users do this) must keep them, or it would throw away the live
@@ -266,7 +268,7 @@ func (r *Repo) LinkChat(ctx context.Context, accountID string, chatID int64, lin
 	// clearing; who may link is decided by the conditional UPDATE below. Two
 	// concurrent first /starts from one chat can at worst clear the chain twice.
 	var prevChat sql.NullInt64
-	switch err := r.db.QueryRowContext(ctx, `SELECT chat_id FROM tg_bots WHERE account_id = ?`, accountID).Scan(&prevChat); {
+	switch err := r.db.QueryRowContext(ctx, `SELECT chat_id FROM tg_bots WHERE account_id = ? AND webhook_secret = ?`, accountID, webhookSecret).Scan(&prevChat); {
 	case errors.Is(err, sql.ErrNoRows):
 		return sql.ErrNoRows
 	case err != nil:
@@ -274,8 +276,8 @@ func (r *Repo) LinkChat(ctx context.Context, accountID string, chatID int64, lin
 	}
 
 	result, err := r.db.ExecContext(ctx,
-		`UPDATE tg_bots SET chat_id = ?, linked_at_unix = ? WHERE account_id = ? AND (chat_id IS NULL OR chat_id = ?)`,
-		chatID, storedb.TimeToUnix(linkedAt), accountID, chatID)
+		`UPDATE tg_bots SET chat_id = ?, linked_at_unix = ? WHERE account_id = ? AND webhook_secret = ? AND (chat_id IS NULL OR chat_id = ?)`,
+		chatID, storedb.TimeToUnix(linkedAt), accountID, webhookSecret, chatID)
 	if err != nil {
 		return err
 	}
@@ -284,7 +286,9 @@ func (r *Repo) LinkChat(ctx context.Context, accountID string, chatID int64, lin
 		return err
 	}
 	if n == 0 {
-		return ErrChatLinkedElsewhere // the row exists (read above), so the chat condition refused
+		// The row was there a moment ago, so another chat holds it (or it was
+		// replaced in between; either way nothing was linked).
+		return ErrChatLinkedElsewhere
 	}
 	if prevChat.Valid && prevChat.Int64 == chatID {
 		return nil // same chat, same message-id space: nothing to invalidate
