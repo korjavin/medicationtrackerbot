@@ -13,7 +13,7 @@ import {
 } from 'vitest';
 import { loadCloudShimFrontendEnv, createInMemoryRecordsPort, applyIncomingReplica } from './helpers/cloud-shim-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
-import { mergeRecords } from '../../../domain/vault.js';
+import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
@@ -2263,6 +2263,262 @@ describe('stock ledger (bd med-wi09.13)', () => {
         const [m] = await env.window.apiCall('/api/medications');
         expect(m.pack_size).toBeUndefined();
         expect(m.inventory_count).toBe(10);
+    });
+});
+
+// bd med-1kro — a Merge of two stores that lived in different time zones. Both
+// stores are written by the real domains and the file goes through the real
+// export and import, as cloud-boot.js importAll does; only the clock is fixed.
+describe('Merge across time zones shows no dose that was never planned (bd med-1kro)', () => {
+    const H = 3600_000;
+    const DAY = 24 * H;
+    const at = (s) => Date.parse(s);
+    const BERLIN = 'Europe/Berlin';
+    const TOKYO = 'Asia/Tokyo';
+    const NEW_YORK = 'America/New_York';
+    const NOON = at('2026-12-10T12:00:00Z');
+    const effects = { scheduleReminderRecompute() {}, cancelMedRefire() {}, rearmMedRefire() {} };
+    const TYPES = [
+        'settings', 'medication', 'medsched', 'intake', 'stock', 'tzplan', 'tzhistory', 'tztransition', 'tzfloor', 'ledgercut',
+    ];
+    const daily = (...times) => JSON.stringify({ type: 'daily', times });
+    // The ledger cut of medintake.js ensureLedgerCut (:767).
+    const store = (cut = '2026-11-01T00:00:00Z') => createInMemoryRecordsPort({
+        ledgercut: [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: cut }],
+    });
+    const dump = async (records) => (await Promise.all(TYPES.map((type) => records.listRaw(type)))).flat();
+    const load = (rows) => createInMemoryRecordsPort(Object.fromEntries(
+        TYPES.map((type) => [type, rows.filter((r) => r.recordType === type)])));
+    const meds = (records, zone, now) => createMedicationsDomain({ records, now: () => now, timeZone: zone, rxnorm: null });
+    const addMed = async (records, zone, from, name, times, policy = 'flexible') => (await meds(records, zone, at(from)).create({
+        name, dosage: '1', schedule: daily(...times), tz_shift_policy: policy,
+    })).id;
+    const intake = (records, zone, now) => createIntakeDomain({ records, now: () => now, timeZone: zone });
+    // Every dose that came due in the last 12 h is acted on at `now`, by the
+    // projection's own ids.
+    const act = async (records, zone, now, action = 'take') => {
+        const due = await intake(records, zone, now).occurrences({ fromMs: now - 12 * H, toMs: now, states: ['due'] });
+        const occIds = due.map((d) => d.occId);
+        const res = await intake(records, zone, now).act({ occIds, action });
+        expect(res).toMatchObject({ updated: occIds.length, failed: 0 });
+        return occIds;
+    };
+    // Once a day at `hhmm` UTC, from one date to another, both included.
+    const takeDaily = async (records, zone, from, to, hhmm) => {
+        for (let t = at(`${from}T${hhmm}:00Z`); t <= at(`${to}T${hhmm}:00Z`); t += DAY) await act(records, zone, t);
+    };
+    const moveZone = async (records, now, zone) => createApiRouter({}, {
+        records, win: {}, effects, now: () => now, timeZone: BERLIN,
+    })('/api/settings', 'POST', { timezone: zone });
+    const file = async (records, now) => vaultToRecords(JSON.parse(JSON.stringify(
+        recordsToVault(await dump(records), { now }))), { now });
+    const merge = async (here, phone, now, deviceTimeZone = BERLIN) => mergeRecords(
+        await dump(here), await file(phone, now), { keepRegister: true, now, deviceTimeZone });
+    const list = async (records, zone, now, from, to) => (await intake(records, zone, now)
+        .occurrences({ fromMs: at(from), toMs: at(to) })).map((d) => `${d.name} ${d.plannedAt.slice(5, 16)} ${d.state}`);
+    // `days` as 'MM-DD', each one row 'name MM-DDTHH:MM state'.
+    const rows = (name, time, state, ...days) => days.map((d) => `${name} ${d}T${time} ${state}`);
+    const of = (name, lines) => lines.filter((l) => l.startsWith(`${name} `));
+    const instants = (all) => all.filter((r) => r.recordType === 'intake' && !r.deleted)
+        .map((r) => `${r.recordId} ${r.scheduled_at} ${r.taken_at} ${r.status}`).sort();
+
+    // The Berlin account: its own 09:00 medicine, taken daily up to 10 Dec.
+    const berlinAccount = async () => {
+        const account = store();
+        await addMed(account, BERLIN, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        await takeDaily(account, BERLIN, '2026-12-01', '2026-12-10', '08:10');
+        return account;
+    };
+    const EARLY = at('2026-12-11T05:00:00Z'); // next morning, before Berlin's 09:00
+    const SPAN = ['2026-12-05T00:00:00Z', '2026-12-13T00:00:00Z'];
+    const PAST = ['12-05', '12-06', '12-07', '12-08', '12-09', '12-10'];
+    const NEXT = ['12-11', '12-12'];
+
+    it('(a) the phone moved Berlin → Tokyo, its medicine always taken: one row a day, none due', async () => {
+        const phone = store();
+        await moveZone(phone, at('2026-11-20T06:00:00Z'), BERLIN);
+        await addMed(phone, BERLIN, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
+        await takeDaily(phone, BERLIN, '2026-12-01', '2026-12-03', '08:10');
+        await moveZone(phone, at('2026-12-04T10:00:00Z'), TOKYO);
+        await act(phone, TOKYO, at('2026-12-04T11:00:00Z'));
+        await takeDaily(phone, TOKYO, '2026-12-05', '2026-12-10', '00:10');
+        const account = await berlinAccount();
+        const merged = await merge(account, phone, NOON);
+        const lines = await list(load(merged), BERLIN, NOON, ...SPAN);
+        expect(of('Phone', lines)).toEqual([...rows('Phone', '00:00', 'taken', ...PAST), ...rows('Phone', '08:00', 'upcoming', ...NEXT)]);
+        expect(of('Account', lines)).toEqual([...rows('Account', '08:00', 'taken', ...PAST), ...rows('Account', '08:00', 'upcoming', ...NEXT)]);
+        expect(instants(merged)).toEqual(instants([...await dump(account), ...await file(phone, NOON)]));
+        const next = await list(load(merged), BERLIN, EARLY, '2026-12-10T23:00:00Z', SPAN[1]);
+        expect(next.sort()).toEqual([...rows('Account', '08:00', 'upcoming', ...NEXT), ...rows('Phone', '08:00', 'upcoming', ...NEXT)]);
+    });
+
+    const tokyoPhone = async () => {
+        const phone = store();
+        await addMed(phone, TOKYO, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
+        await takeDaily(phone, TOKYO, '2026-12-02', '2026-12-10', '00:10');
+        return phone;
+    };
+
+    it('(b) the phone always lived in Tokyo: one row a day, none due, with and without a zone change stored in the account', async () => {
+        const moved = await berlinAccount();
+        await moveZone(moved, at('2026-12-01T05:00:00Z'), NEW_YORK);
+        await moveZone(moved, at('2026-12-01T05:30:00Z'), BERLIN);
+        expect(await moved.list('tztransition')).toHaveLength(2);
+        for (const account of [await berlinAccount(), moved]) {
+            const lines = await list(load(await merge(account, await tokyoPhone(), NOON)), BERLIN, NOON, ...SPAN);
+            expect(of('Phone', lines)).toEqual([...rows('Phone', '00:00', 'taken', ...PAST), ...rows('Phone', '08:00', 'upcoming', ...NEXT)]);
+            expect(of('Account', lines)).toEqual([...rows('Account', '08:00', 'taken', ...PAST), ...rows('Account', '08:00', 'upcoming', ...NEXT)]);
+        }
+    });
+
+    it('(c) the receiver\'s own medicine, no zone change stored on either side: unchanged, today and tomorrow included', async () => {
+        const account = await berlinAccount();
+        const merged = await merge(account, await tokyoPhone(), NOON);
+        expect(merged.some((r) => r.recordType === 'tztransition')).toBe(false);
+        for (const now of [NOON, EARLY]) {
+            expect(of('Account', await list(load(merged), BERLIN, now, ...SPAN))).toEqual(await list(account, BERLIN, now, ...SPAN));
+        }
+    });
+
+    it('(d) the same medicine on both sides: no false due, the receiver\'s own missed dose stays', async () => {
+        const account = store();
+        await addMed(account, BERLIN, '2026-12-01T06:00:00Z', 'Same', ['09:00']);
+        await takeDaily(account, BERLIN, '2026-12-01', '2026-12-05', '08:10');
+        const phone = load(await dump(account)); // restored from the account, then used in Tokyo; 6 Dec is missed
+        await moveZone(phone, at('2026-12-06T20:00:00Z'), TOKYO);
+        await takeDaily(phone, TOKYO, '2026-12-07', '2026-12-10', '00:10');
+        const merged = load(await merge(account, phone, NOON));
+        expect(await list(merged, BERLIN, NOON, ...SPAN)).toEqual([
+            'Same 12-05T08:00 taken', 'Same 12-06T08:00 due',
+            ...rows('Same', '00:00', 'taken', '12-07', '12-08', '12-09', '12-10'), ...rows('Same', '08:00', 'upcoming', ...NEXT),
+        ]);
+        expect(await list(merged, BERLIN, EARLY, '2026-12-10T23:00:00Z', SPAN[1])).toEqual(rows('Same', '08:00', 'upcoming', ...NEXT));
+    });
+
+    it('(e) a New York phone, 20:00, Merge at 21:00 Berlin before tonight\'s dose: it is due, not gone', async () => {
+        const phone = store();
+        await addMed(phone, NEW_YORK, '2026-12-01T12:00:00Z', 'Phone', ['20:00']);
+        await takeDaily(phone, NEW_YORK, '2026-12-02', '2026-12-10', '01:10'); // the evenings of 1–9 Dec
+        const now = at('2026-12-10T20:00:00Z');
+        const lines = await list(load(await merge(await berlinAccount(), phone, now)), BERLIN, now, ...SPAN);
+        expect(of('Phone', lines)).toEqual([
+            ...rows('Phone', '01:00', 'taken', ...PAST), 'Phone 12-10T19:00 due', ...rows('Phone', '19:00', 'upcoming', ...NEXT),
+        ]);
+        expect(of('Account', lines)).toEqual([...rows('Account', '08:00', 'taken', ...PAST), ...rows('Account', '08:00', 'upcoming', ...NEXT)]);
+    });
+
+    it('(f) a same-zone Merge adds the file\'s rows and nothing else, missed doses included', async () => {
+        const phone = store();
+        await addMed(phone, BERLIN, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
+        await takeDaily(phone, BERLIN, '2026-12-01', '2026-12-07', '08:10');
+        const account = await berlinAccount();
+        const merged = await merge(account, phone, NOON);
+        // The settings row follows its own rule (bd med-w6gx.37), tested above.
+        const noSettings = (all) => all.filter((r) => r.recordType !== 'settings');
+        expect(noSettings(merged)).toEqual(noSettings([...await dump(account), ...await file(phone, NOON)]));
+        expect(of('Phone', await list(load(merged), BERLIN, NOON, ...SPAN))).toEqual([
+            ...rows('Phone', '08:00', 'taken', '12-05', '12-06', '12-07'), ...rows('Phone', '08:00', 'due', '12-08', '12-09', '12-10'),
+            ...rows('Phone', '08:00', 'upcoming', ...NEXT),
+        ]);
+    });
+
+    it('(g) a medicine that arrives without its base medsched row keeps its schedule', async () => {
+        const phone = await tokyoPhone();
+        for (const r of await phone.listRaw('medsched')) phone.put('medsched', { ...r, deleted: true });
+        const merged = load(await merge(await berlinAccount(), phone, NOON));
+        expect(of('Phone', await list(merged, BERLIN, NOON, '2026-12-10T23:00:00Z', SPAN[1]))).toEqual(rows('Phone', '08:00', 'upcoming', ...NEXT));
+    });
+
+    it('a DST night, both directions: 02:30 taken on the night Berlin skips it', async () => {
+        const now = at('2026-03-29T12:00:00Z');
+        const cut = '2026-03-01T00:00:00Z';
+        for (const [here, there, taken] of [[BERLIN, TOKYO, '03-28T17:30'], [TOKYO, BERLIN, '03-29T01:30']]) {
+            const account = store(cut);
+            await addMed(account, here, '2026-03-20T00:00:00Z', 'Account', ['12:00']);
+            await act(account, here, now);
+            const phone = store(cut);
+            await addMed(phone, there, '2026-03-28T06:00:00Z', 'Phone', ['02:30']);
+            await act(phone, there, at(`2026-${taken}:00Z`) + 600_000);
+            const merged = load(await merge(account, phone, now, here));
+            expect(of('Phone', await list(merged, here, now, '2026-03-28T12:00:00Z', '2026-03-29T12:00:00Z')))
+                .toEqual([`Phone ${taken} taken`]);
+        }
+    });
+
+    // PROBES
+    it('P1 a gradual plan step taken today at an off-schedule hour', async () => {
+        const phone = store();
+        await moveZone(phone, at('2026-11-20T06:00:00Z'), BERLIN);
+        await addMed(phone, BERLIN, '2026-12-01T06:00:00Z', 'Phone', ['09:00'], 'strict');
+        await takeDaily(phone, BERLIN, '2026-12-01', '2026-12-08', '08:10');
+        await moveZone(phone, at('2026-12-08T12:00:00Z'), TOKYO);
+        await createApiRouter({}, { records: phone, win: {}, effects, now: () => at('2026-12-08T12:00:00Z'), timeZone: BERLIN })('/api/tz-plan/current/approve', 'POST', {});
+        await takeDaily(phone, TOKYO, '2026-12-09', '2026-12-10', '08:10');
+        const merged = load(await merge(await berlinAccount(), phone, NOON));
+        const lines = of('Phone', await list(merged, BERLIN, NOON, '2026-12-08T00:00:00Z', SPAN[1]));
+        expect(lines.filter((l) => l.endsWith('due')), lines.join('\n')).toEqual([]);
+    });
+
+    it('P2 the schedule edited on the phone today, after today\'s dose', async () => {
+        const phone = await tokyoPhone();
+        const [m] = await phone.list('medication');
+        await meds(phone, TOKYO, at('2026-12-10T01:00:00Z')).update(m.recordId, { ...m, schedule: daily('11:00') });
+        const merged = load(await merge(await berlinAccount(), phone, NOON));
+        const lines = of('Phone', await list(merged, BERLIN, NOON, '2026-12-08T00:00:00Z', SPAN[1]));
+        expect(lines.filter((l) => l.endsWith('due')), lines.join('\n')).toEqual([]);
+    });
+
+    it('P3 tonight\'s untaken dose when the receiver is already past midnight', async () => {
+        const phone = store();
+        await addMed(phone, NEW_YORK, '2026-12-01T12:00:00Z', 'Phone', ['20:00']);
+        await takeDaily(phone, NEW_YORK, '2026-12-02', '2026-12-10', '01:10');
+        const now = at('2026-12-10T23:30:00Z'); // 11 Dec 00:30 Berlin, 10 Dec 18:30 New York
+        const merged = load(await merge(await berlinAccount(), phone, now));
+        const lines = of('Phone', await list(merged, BERLIN, now, '2026-12-08T00:00:00Z', SPAN[1]));
+        expect(lines, lines.join('\n')).toContain('Phone 12-10T19:00 due');
+    });
+
+    it('P4 no medicine and no zone in the account, an unpinned phone', async () => {
+        const account = store();
+        await account.put('tzfloor', { recordId: 'tzfloor', clientTs: 0, deleted: false, timezone: BERLIN, at: 1 });
+        const merged = load(await merge(account, await tokyoPhone(), at('2026-12-10T05:00:00Z')));
+        const lines = of('Phone', await list(merged, BERLIN, at('2026-12-10T05:00:00Z'), '2026-12-08T00:00:00Z', SPAN[1]));
+        expect(lines, lines.join('\n')).not.toContain('Phone 12-10T08:00 upcoming');
+    });
+
+    it('P5 a dose undone on the phone today', async () => {
+        const phone = await tokyoPhone();
+        const [dose] = (await phone.list('intake')).filter((r) => r.scheduled_at.startsWith('2026-12-10'));
+        await intake(phone, TOKYO, at('2026-12-10T01:00:00Z')).act({ occIds: [dose.recordId], action: 'undo' });
+        const merged = load(await merge(await berlinAccount(), phone, NOON));
+        const lines = of('Phone', await list(merged, BERLIN, NOON, '2026-12-10T00:00:00Z', '2026-12-10T23:00:00Z'));
+        expect(lines, lines.join('\n')).toHaveLength(1);
+    });
+
+    it('P6 merge back: the phone keeps its own missed dose', async () => {
+        const phone = store();
+        await addMed(phone, TOKYO, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
+        await takeDaily(phone, TOKYO, '2026-12-02', '2026-12-07', '00:10');
+        await takeDaily(phone, TOKYO, '2026-12-09', '2026-12-10', '00:10');
+        const account = load(await merge(await berlinAccount(), phone, NOON));
+        await takeDaily(account, BERLIN, '2026-12-11', '2026-12-11', '08:10');
+        const now = at('2026-12-11T12:00:00Z');
+        const back = load(await merge(phone, account, now, TOKYO));
+        const lines = of('Phone', await list(back, TOKYO, now, '2026-12-07T00:00:00Z', SPAN[1]));
+        expect(lines).toEqual([
+            'Phone 12-07T00:00 taken', 'Phone 12-08T00:00 due', 'Phone 12-09T00:00 taken', 'Phone 12-10T00:00 taken',
+            'Phone 12-11T08:00 taken', 'Phone 12-12T00:00 upcoming', 'Phone 12-13T00:00 upcoming',
+        ]);
+    });
+
+    it('P7 a merged account merged again into a third zone', async () => {
+        const account = load(await merge(await berlinAccount(), await tokyoPhone(), NOON));
+        const third = store();
+        await addMed(third, NEW_YORK, '2026-12-01T12:00:00Z', 'Third', ['09:00']);
+        const now = at('2026-12-10T15:00:00Z');
+        const merged = load(await merge(third, account, now, NEW_YORK));
+        const lines = of('Phone', await list(merged, NEW_YORK, now, '2026-12-08T00:00:00Z', SPAN[1]));
+        expect(lines.filter((l) => l.endsWith('due')), lines.join('\n')).toEqual([]);
     });
 });
 

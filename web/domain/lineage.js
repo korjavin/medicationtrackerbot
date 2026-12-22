@@ -376,7 +376,13 @@ export function regenerate({
     .filter((t) => t > start && t <= reach);
   const bounds = [start, ...[...new Set(changes)].sort((a, b) => a - b), reach + 1];
   const lastAt = (rows, key, at) => rows.filter((r) => Date.parse(r[key]) <= at).pop();
-  const createdMs = new Map(medications.map((m) => [String(m.recordId ?? m.id), m.created_at ? Date.parse(m.created_at) : -Infinity]));
+  // A med a Merge across zones brought in regenerates nothing before the newest
+  // regen_floor of its rows either (vault.js mergeAcrossZones, bd med-1kro).
+  const floorMs = new Map(medications.map((m) => {
+    const id = m.recordId ?? m.id;
+    const merged = sc.filter((h) => h.regen_floor && sameMed(h.medication_id, id)).pop();
+    return [String(id), Math.max(m.created_at ? Date.parse(m.created_at) : -Infinity, merged ? Date.parse(merged.regen_floor) : -Infinity)];
+  }));
   // Archiving (medications.js writes a medsched row with `archived` at each
   // flip) cancels every open dose of the med, as the old archive path
   // tombstoned every PENDING row, and nothing is due while archived. A
@@ -414,7 +420,7 @@ export function regenerate({
       const inSegment = o.at >= a && o.at < b && o.at <= nowMs;
       const named = kept.has(o.occId) || (targets.has(o.occId) && o.at <= nowMs);
       if (o.at < fromMs || o.at > end || !(inSegment || named) || out.has(o.occId)) continue;
-      if (o.at < (createdMs.get(String(o.medId)) ?? -Infinity) || cancelledByArchive(o)) continue;
+      if (o.at < (floorMs.get(String(o.medId)) ?? -Infinity) || cancelledByArchive(o)) continue;
       out.set(o.occId, o);
     }
   }
@@ -499,6 +505,41 @@ export function regenerationStartMs({ transitions = [], intakes = [], timeZone, 
     timeZone = ev.initialZone;
   }
   return cutDayStartMs(tr, timeZone, cut);
+}
+
+// The boundary entry of one medicine whose doses a Merge brings in from another
+// zone (bd med-1kro): per logged dose {ms, tz}, this vault's slot at the same
+// local time on the same local date is cancelled into it. Not boundary(): its
+// rules 2 and 4 keep old instants that no segment of this vault lists. `vault`
+// is this vault's regenerateWindow inputs {transitions, intakes, timeZone,
+// cutMs, nowMs}; a slot before its regeneration start needs no entry. Null when
+// nothing is cancelled.
+export function mergedBoundary({ medId, schedule, doses, vault }) {
+  let { timeZone } = vault;
+  let tr = vault.transitions.filter((t) => t && !t.deleted);
+  const cut = vault.cutMs ?? vault.nowMs;
+  if (tr.length === 0) {
+    const ev = evidenceTransitions(vault.intakes, timeZone, cut, vault.nowMs);
+    tr = ev.transitions;
+    timeZone = ev.initialZone;
+  }
+  tr = sortByEffective(tr, 'switch_at');
+  const startMs = cutDayStartMs(tr, timeZone, cut);
+  const cfg = parseSchedule(schedule);
+  const times = (cfg ? cfg.times : []).map(parseTimeOfDay).filter(Boolean);
+  const logged = new Set(doses.map((d) => slotId(medId, d.ms)));
+  const replacement = {};
+  for (const { ms, tz } of doses) {
+    const p = localDateTimeParts(ms, tz);
+    const wall = (hm) => Date.UTC(p.year, p.month - 1, p.day, hm.hour, hm.minute);
+    // The schedule's own time first: in a DST gap the instant reads an hour off.
+    const hm = times.find((x) => localWallToUtcMs(wall(x), tz) === ms) || p;
+    const at = localWallToUtcMs(wall(hm), zoneAt(tr, timeZone, ms));
+    const id = slotId(medId, at);
+    if (at >= startMs && !logged.has(id)) replacement[id] = slotId(medId, ms);
+  }
+  const cancelled = Object.keys(replacement);
+  return cancelled.length ? { medId, kept: [], cancelled, replacement } : null;
 }
 
 export function regenerateWindow({

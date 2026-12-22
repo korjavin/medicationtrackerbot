@@ -77,9 +77,10 @@ import { calculateBPCategory } from './bp.js';
 import { compareChain, isHealthWeight, weightTrendChain } from './weight.js';
 import { healthImportRecordId, healthNumericId } from './healthsource.js';
 import {
-  FIRSTRUN_RECORD_TYPE, FIRSTRUN_RECORD_ID, normalizeDismissedTzList, storedBodySettings,
+  FIRSTRUN_RECORD_TYPE, FIRSTRUN_RECORD_ID, normalizeDismissedTzList, readableZone, storedBodySettings, zoneInForce,
 } from './settings.js';
-import { sortByEffective } from './medschedule.js';
+import { historyRecordId, localDateParts, localWallToUtcMs, sortByEffective } from './medschedule.js';
+import { mergedBoundary } from './lineage.js';
 import {
   DELIVERYPREF_RECORD_TYPE, DELIVERY_CHANNELS, VERBOSITIES, REPEATPREF_RECORD_TYPE, REPEAT_KINDS,
 } from './reminders.js';
@@ -152,7 +153,9 @@ const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
 // keepRegister (a merge into an account): the receiver's med_register stands,
 // absent included, since absent means US there. The account → phone pickup does
 // not ask for it: the pick follows the user (bd med-w6gx.37, Archie 86046).
-export function mergeRecords(existing, rawIncoming, { keepRegister = false } = {}) {
+// now (the merge instant) and deviceTimeZone are for doses logged in another
+// zone, see mergeAcrossZones.
+export function mergeRecords(existing, rawIncoming, { keepRegister = false, now = 0, deviceTimeZone = 'UTC' } = {}) {
   // General settings this merge does not take, neither to fill a gap nor with a
   // whole row the receiver lacks: the register, if asked, and, when the receiver
   // holds a live medication, the time zone with its dismissed prompts. A filled
@@ -181,7 +184,8 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false } = {
     if (hk && !taken.has(hk)) taken.set(hk, r);
   }
   const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && r.clientTs === 0 && !inc.deleted;
-  const added = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r));
+  const absent = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r));
+  const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone });
   const replaced = new Set(added.map((r) => r.recordId));
   const unions = unionDayBatches(existing, incoming, taken);
   const general = unionGeneralSettings(existing, incoming);
@@ -194,6 +198,69 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false } = {
   const chain = out.filter((r) => r.recordType === 'weight' && !r.deleted).sort(compareChain);
   const trends = new Map(weightTrendChain(chain).map((t, i) => [chain[i], t]));
   return out.map((r) => (trends.has(r) && !isHealthWeight(r) ? { ...r, weight_trend: trends.get(r) } : r));
+}
+
+// The rows a Merge adds to a vault that keeps its own zone, when they hold doses
+// logged in another one (bd med-1kro). Past doses are regenerated in this
+// vault's zone, so such a dose covers no slot and its day would show it as due
+// again; and with no tztransition its `tz` stamp would name the zone of that
+// day for every medicine (lineage.js evidenceTransitions). So:
+//   - the stamp moves to `merged_tz`, which names no zone;
+//   - each of its medicines gets one medsched row (`merged: true`, schedule
+//     unchanged) whose boundary cancels this vault's slot of each logged dose;
+//   - a medicine the Merge itself adds regenerates from local midnight of the
+//     merge day only (`regen_floor`): its unlogged days before that are unknown.
+// No such dose → the rows come back as they are.
+function mergeAcrossZones(existing, added, { now, deviceTimeZone }) {
+  const only = (recordType, recordId) => existing.find((r) => r.recordType === recordType && r.recordId === recordId && !r.deleted) || null;
+  const timeZone = zoneInForce(only('settings', 'settings'), only('tzfloor', 'tzfloor'), deviceTimeZone);
+  const foreign = (r) => r.recordType === 'intake' && !r.deleted && r.tz && r.tz !== timeZone;
+  const doses = new Map(); // medication id -> its logged foreign doses
+  for (const r of added) {
+    if (!foreign(r) || !['TAKEN', 'SKIPPED'].includes(r.status) || String(r.recordId).startsWith('intake-manual-')) continue;
+    const k = String(r.medication_id);
+    if (!doses.has(k)) doses.set(k, []);
+    doses.get(k).push({ ms: Date.parse(r.scheduled_at), tz: r.tz });
+  }
+  if (doses.size === 0) return added;
+  const out = added.map((r) => {
+    if (!foreign(r)) return r;
+    const { tz, ...rest } = r;
+    return { ...rest, merged_tz: tz };
+  });
+  const cut = only('ledgercut', 'ledgercut');
+  const cutMs = cut ? Date.parse(cut.at) : NaN;
+  const vault = {
+    transitions: existing.filter((r) => r.recordType === 'tztransition'),
+    intakes: existing.filter((r) => r.recordType === 'intake'),
+    timeZone,
+    cutMs: Number.isFinite(cutMs) ? cutMs : null,
+    nowMs: now,
+  };
+  const { year, month, day } = localDateParts(now, timeZone);
+  const midnight = localWallToUtcMs(Date.UTC(year, month - 1, day), timeZone);
+  const isMed = (k) => (r) => r.recordType === 'medication' && !r.deleted && String(r.recordId) === k;
+  for (const [k, logged] of doses) {
+    const mine = existing.find(isMed(k));
+    const med = mine || added.find(isMed(k));
+    // A zone this engine's Intl does not know names no slot.
+    const entry = med && mergedBoundary({ medId: med.recordId, schedule: med.schedule, doses: logged.filter((d) => readableZone(d.tz)), vault });
+    if (!entry) continue;
+    out.push({
+      recordType: 'medsched',
+      recordId: historyRecordId(`medsched-${med.recordId}`, now, 'merge'),
+      clientTs: now,
+      deleted: false,
+      medication_id: med.recordId,
+      schedule: med.schedule || '',
+      tz_shift_policy: med.tz_shift_policy || 'flexible',
+      from: new Date(now).toISOString(),
+      merged: true,
+      ...(mine ? {} : { regen_floor: new Date(midnight).toISOString() }),
+      boundary: [entry],
+    });
+  }
+  return out;
 }
 
 // Day-batched vitals ({day, samples}, recordId '<type>-<day>', overflow parts
