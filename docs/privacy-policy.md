@@ -157,9 +157,9 @@ keeps nothing else.
 A photo you send during a call goes, with the conversation so far, to the AI
 provider that handles photos, not to ElevenLabs. With an account, your device
 keeps it in memory and sends it with the next turn, directly to your own AI
-provider or through our server to ours. Without an account, our server holds it in memory only until it is answered or the call
-ends. There is no way to make a voice call to a third party end-to-end
-encrypted.
+provider or through our server to ours. Without an account, our server holds it
+in memory only until it is answered or the call ends. There is no way to make a
+voice call to a third party end-to-end encrypted.
 
 **c. Telegram.** If you link your own Telegram bot, reminder and message text
 passes through our server to Telegram in the clear (a chat bot cannot be
