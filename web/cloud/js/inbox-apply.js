@@ -991,23 +991,23 @@ export async function applyTGPhoto(event, eventId, { foodAI, verbosity = 'detail
 const CLAIM_RETRY_MS = 5000;
 
 // keepClaim renews the running message's claim (bd med-w6gx.62), or throws and
-// ends the run when another page may have it. With `wrote` it is the fence in
-// front of the first tool write. Without an answer it asks again until the last
-// one is too old to trust. Once the run has written, nobody can take it over,
-// so it goes on whatever the answer.
-async function keepClaim(run, { wrote = false } = {}) {
+// ends the run when another page may have it. With `closed` it is the fence in
+// front of the first tool write, or of the reply when there was none. Without an
+// answer it asks again until the last one is too old to trust. Past the fence
+// nobody can take the run over, so it goes on whatever the answer.
+async function keepClaim(run, { closed = false } = {}) {
   if (!run || !run.claim) return;
-  if (run.wrote) {
+  if (run.closed) {
     await run.claim(run.eventId).catch(() => {});
     return;
   }
   while (!run.lost) {
     const askedAt = performance.now();
     // A claimed message whose route is missing now is a deploy, not an answer.
-    const state = await run.claim(run.eventId, { wrote }).catch(() => 'unsupported');
+    const state = await run.claim(run.eventId, { closed }).catch(() => 'unsupported');
     if (state === 'mine') {
       run.claimedAt = askedAt;
-      run.wrote = wrote;
+      run.closed = closed;
       return;
     }
     if (state !== 'unsupported' || performance.now() - run.claimedAt >= INBOX_CLAIM_TRUST_MS) run.lost = true;
@@ -1054,7 +1054,12 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   let attempts = 0;
   // Every terminal answer goes through here so the marker remembers it. Same
   // ...rest passthrough as `reply` — the trial-consent path carries a scope.
+  // A run that saved nothing closes the claim first, like a save does: from here
+  // on nobody runs the message again, however long this page sleeps before the
+  // edit below, so its answer cannot land on another page's "Done". When the
+  // claim is lost this throws: no reply, and no ack either.
   const finalReply = async (text, ...rest) => {
+    if (!run.closed) await keepClaim(run, { closed: true });
     await records.put(TG_AGENT_MARKER_TYPE, {
       recordId: markerId,
       clientTs: now(),
@@ -1091,10 +1096,11 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // The claim (bd med-w6gx.62): before anything is written or answered, also
   // before the rules below, whose texts are wrong while another page still runs
   // this message. No usable answer counts as "not mine"; the next poll asks again.
-  const run = { eventId, claim, claimedAt: performance.now(), wrote: false, lost: false, markerId, attempts, startedAt: 0, wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
+  const run = { eventId, claim, claimedAt: performance.now(), closed: false, lost: false, markerId, attempts, startedAt: 0, wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
   const state = await claim(eventId).catch((e) => { console.warn('[inbox] could not claim the message', e); return 'held'; });
   if (state === 'gone') return; // acked by the page that answered it
   if (state === 'abandoned') { // rule 2 below, for a run of another page
+    run.claim = null;
     await finalReply(TG_UNSURE_TEXT);
     return;
   }
@@ -1135,10 +1141,8 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   try {
     answer = await agent.run(event.text, event.at_unix ? event.at_unix * 1000 : now());
   } catch (e) {
-    // The page that has the message now also has its reply. Asked again after a
-    // failure: a page that slept through its last step wakes up with one.
+    // The page that has the message now also has its reply.
     if (e && e.code === INBOX_HELD) throw e;
-    if (!run.wrote) await keepClaim(run);
     const wrote = mayBeSaved(run);
     if (e && e.code === 'no_api_key' && !wrote) {
       await finalReply('🔑 To chat with the assistant, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
@@ -1237,7 +1241,7 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     const run = currentTGRun;
     if (!run) return undefined;
     run.writes += 1;
-    run.wroteFlag = run.wroteFlag || keepClaim(run, { wrote: true }).then(() => records.put(TG_AGENT_MARKER_TYPE, {
+    run.wroteFlag = run.wroteFlag || keepClaim(run, { closed: true }).then(() => records.put(TG_AGENT_MARKER_TYPE, {
       recordId: run.markerId, clientTs: now(), deleted: false, startedAt: run.startedAt, wrote: true, ...(run.attempts ? { attempts: run.attempts } : {}),
     }));
     return run.wroteFlag;

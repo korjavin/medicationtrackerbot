@@ -574,7 +574,7 @@ export const PRIVACY_MANIFEST = [
     data: 'The text (or file reference) of a message you send the bot, in server memory for the instant it takes to seal it',
     destination: 'The operator\'s relay process',
     operatorVisibility: 'transient',
-    retention: 'Never stored unsealed; the sealed copy sits in your inbox until an unlocked device drains it. While the assistant works on a free-text message, that row also holds a random number of the open page working on it, until when it may, and whether it began to save something (`claim_holder`, `claim_until_unix`, `claim_wrote`): no content, no device or account name, never logged, deleted with the row',
+    retention: 'Never stored unsealed; the sealed copy sits in your inbox until an unlocked device drains it. While the assistant works on a free-text message, that row also holds a random number of the open page working on it, until when it may, and whether it began to save something or to answer (`claim_holder`, `claim_until_unix`, `claim_closed`): no content, no device or account name, never logged, deleted with the row',
     activation: 'opt-in',
     activationNote: 'only if you linked Telegram',
     byo: 'n/a — Telegram delivers bot updates in the clear',

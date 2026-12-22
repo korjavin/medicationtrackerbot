@@ -3190,16 +3190,16 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
 
     const free = (text, i = 0) => ({ kind: TG_TEXT, text, at_unix: MSG_UNIX + i, reply_message_id: 500 + i });
     function mailbox(...events) {
-        const box = { hasClaims: true, rows: events.map((event, i) => ({ id: i + 1, event, holder: null, until: 0, wrote: false })) };
-        const claim = (id, { holder, wrote = false }) => {
+        const box = { hasClaims: true, rows: events.map((event, i) => ({ id: i + 1, event, holder: null, until: 0, closed: false })) };
+        const claim = (id, { holder, closed = false }) => {
             const row = box.rows.find((r) => r.id === id);
             if (!row) return 'gone';
             const expired = row.until <= nowSec();
-            if (row.holder === holder || (!wrote && (row.holder === null || (expired && !row.wrote)))) {
-                Object.assign(row, { wrote: wrote || (row.holder === holder && row.wrote), holder, until: nowSec() + TTL });
+            if (row.holder === holder || (!closed && (row.holder === null || (expired && !row.closed)))) {
+                Object.assign(row, { closed: closed || (row.holder === holder && row.closed), holder, until: nowSec() + TTL });
                 return 'mine';
             }
-            return expired && row.wrote && !wrote ? 'abandoned' : 'held';
+            return expired && row.closed && !closed ? 'abandoned' : 'held';
         };
         const json = (status, body) => ({ ok: status < 300, status, json: async () => body });
         box.serve = (url, { method = 'GET', body } = {}) => {
@@ -3393,6 +3393,55 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect(chat).toEqual([[500, UNSURE_TEXT], [500, DONE_TEXT]]);
         expect(await a.count('intake') + await b.count('intake')).toBe(1);
         expect(b.asked).toBe(0);
+    });
+
+    // A run that saved nothing, asleep at one point of its last steps for longer
+    // than its claim lasts. Its "nothing was saved" must never land on a "Done".
+    it.each([
+        ['storing the conversation', 'tgchat', true],
+        ['the marker with its reply', 'tgagentrun', false],
+    ])('a page without a save sleeps in %s', async (_name, type, takenOver) => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, done()));
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        const chat = [];
+        for (const p of [a, b]) p.editReply.mockImplementation(async (id, text) => { chat.push(text); });
+        const put = a.records.put;
+        a.records.put = async (t, record) => {
+            if (t === type && (t !== 'tgagentrun' || record.reply)) await new Promise((r) => { setTimeout(r, (TTL + 20) * SECOND); });
+            return put(t, record);
+        };
+        const asleep = a.drain();
+        await wait(TTL + 5);
+        const second = b.drain();
+        await wait(5);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        await wait(30);
+        await asleep;
+        expect(chat).toEqual(takenOver ? [DONE_TEXT] : [UNSURE_TEXT, NOTHING_SAVED_TEXT]);
+        expect(b.asked).toBe(takenOver ? 2 : 0);
+        expect(await b.count('intake')).toBe(takenOver ? 1 : 0);
+    });
+
+    it('a page without a save that wakes up while another one works leaves the message to it', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, done()));
+        const b = await page(box, slowModel(20, ibuprofen(), done()));
+        const put = a.records.put; // past its last renewal, before its reply
+        a.records.put = async (t, record) => {
+            if (t === 'tgchat') await new Promise((r) => { setTimeout(r, (TTL + 5) * SECOND); });
+            return put(t, record);
+        };
+        const asleep = a.drain();
+        await wait(TTL + 1);
+        const second = b.drain();
+        await wait(10);
+        expect(await asleep).toEqual(HELD);
+        expect(box.rows).toHaveLength(1);
+        await wait(60);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        expect(await b.count('intake')).toBe(1);
+        expect([...a.replies(), ...b.replies()]).toEqual([DONE_TEXT]);
     });
 
     it('a preference stored before the takeover is in the note once', async () => {

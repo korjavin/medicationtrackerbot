@@ -146,17 +146,18 @@ const PAGE_HOLDER = crypto.randomUUID();
 const CLAIM_STATES = ['mine', 'held', 'abandoned', 'gone'];
 
 // claimInboxEvent claims or renews one free-text message for this page (bd
-// med-w6gx.62), so two open pages do not both run it. `wrote` says that the run
-// is about to save something. Returns the server's state: 'mine'; 'held' by
-// another page; 'abandoned' (its page began to save and went away: never run it
-// again); 'gone' (acked). 'unsupported' is a server without this route (an older
-// version, during a deploy or after a rollback): its 404 names no state. Throws
-// when there is no usable answer, also for the proxy's 502 during a deploy.
-export async function claimInboxEvent(id, { wrote = false, holder = PAGE_HOLDER, fetchImpl = fetch } = {}) {
+// med-w6gx.62), so two open pages do not both run it. `closed` says that the run
+// is about to save something or to answer. Returns the server's state: 'mine';
+// 'held' by another page; 'abandoned' (its page closed it and went away: never
+// run it again); 'gone' (acked). 'unsupported' is a server without this route
+// (an older version, during a deploy or after a rollback): its 404 or 405 names
+// no state. Throws when there is no usable answer, also for the proxy's 502
+// during a deploy.
+export async function claimInboxEvent(id, { closed = false, holder = PAGE_HOLDER, fetchImpl = fetch } = {}) {
   const res = await fetchImpl(`/api/inbox/${id}/claim`, deadline({
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ holder, ...(wrote ? { wrote } : {}) }),
+    body: JSON.stringify({ holder, ...(closed ? { closed } : {}) }),
   }));
   const { state } = (await res.json().catch(() => null)) || {};
   if (CLAIM_STATES.includes(state)) return state;

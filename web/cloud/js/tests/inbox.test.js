@@ -160,14 +160,14 @@ describe('inbox.js — mailbox transport', () => {
     it('claim POSTs one holder per page load and returns the state the server names', async () => {
         const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ state: 'mine' }) }));
         expect(await claimInboxEvent(7, { fetchImpl })).toBe('mine');
-        expect(await claimInboxEvent(7, { fetchImpl, wrote: true })).toBe('mine');
+        expect(await claimInboxEvent(7, { fetchImpl, closed: true })).toBe('mine');
         const [[url, opts], [, second]] = fetchImpl.mock.calls;
         expect([url, opts.method]).toEqual(['/api/inbox/7/claim', 'POST']);
         expect(opts.signal).toBeInstanceOf(AbortSignal);
         const { holder, ...rest } = JSON.parse(opts.body);
         expect(holder).toMatch(/^[\w-]{20,64}$/);
         expect(rest).toEqual({});
-        expect(JSON.parse(second.body)).toEqual({ holder, wrote: true });
+        expect(JSON.parse(second.body)).toEqual({ holder, closed: true });
 
         const answer = (status, json) => claimInboxEvent(7, { fetchImpl: async () => ({ ok: status < 300, status, json }) });
         const notJSON = async () => { throw new SyntaxError('not json'); };
