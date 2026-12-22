@@ -13,11 +13,14 @@ decisions of 2026-07-13; where a production choice was never confirmed, this
 document marks it as a **required deployment decision** with a safe default,
 not as a settled fact.
 
-> **One-line reality check.** The vault ciphertext, the wrapped-DEK envelopes,
-> and the recovery verifier are all the server ever *stores*; the DEK/NK exist
-> only inside an unlocked browser tab. No log, no backup, and no subprocessor
-> ever holds a decryptable copy of **the vault**, and §1–§4's retention is about
-> *ciphertext and metadata*, not plaintext.
+> **One-line reality check.** Of **the vault**, the server only ever *stores*
+> ciphertext, the wrapped-DEK envelopes and the recovery verifier, with one
+> exception named below; the DEK/NK exist only inside an unlocked browser tab. No
+> log, no backup, and no subprocessor ever holds a decryptable copy of **the
+> vault**. §1–§4's retention is about ciphertext and metadata. Two things are
+> stored in plaintext: the contact details of an invite request (§4), and, for
+> accounts with Telegram reminders, the text of each coming reminder until it is
+> sent (Telegram relay row of the boundary table).
 >
 > The exception, stated up front rather than buried: the **opt-in integrations**
 > in §5 do handle plaintext by design — a trial-AI prompt, a voice transcript, a
@@ -381,10 +384,13 @@ plus the account that minted it, never plan contents.
 ## 5. Subprocessors — who sees what
 
 Every party in this table sees only what its row says. **None of them can ever
-access the vault, the DEK, or the NK** — those exist only inside an unlocked browser tab and are never transmitted. There is no row in this
-table that implies vault access, because none exists.
+access the vault, the DEK, or the NK** — those exist only inside an unlocked
+browser tab and are never transmitted. There is no row in this table that
+implies vault access, because none exists.
 
-This table answers *which third party sees what, and for how long*. For the
+This table answers *which third party sees what, and for how long*. Google Play
+(invite links on Android) and the AI app you connect through MCP are in the
+boundary table, not here. For the
 complementary question — *which features move plaintext past the operator, and
 where in the code that happens* — see the canonical
 [Privacy boundary carve-out table](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs)
@@ -395,11 +401,12 @@ two competing inventories.
 |---|---|---|---|
 | **Trial AI (operator key; the AI provider the operator chose: Anthropic, or a service with an OpenAI-compatible interface; photos may go to a different one)** | Meal, activity and workout-sheet parsing, sorting exercises, Telegram assistant, voice answers | The **content of that request**: descriptions, photos, food, exercise and plan names; for the assistant and voice, the conversation and **every record it looks up**. Routed through the operator's trial key. Full list: the trial AI and trial voice rows of the [boundary table](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs). | Only when the user uses the operator-provided trial AI and has not supplied their own key. |
 | **ElevenLabs** | Voice | The **audio, the transcript and every record the agent looks up**, spoken or not. On the trial the answers come from the operator's AI provider, through the operator's server. Full list: the voice rows of the [boundary table](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs). | Only when the user invokes voice. |
-| **Telegram** | Reminders, chat interface | The **reminder / chat text** delivered to or from the user's Telegram. | Only if the user links Telegram (optional). |
+| **Telegram** | Reminders, chat interface | The **reminder and chat text, the assistant's answers with any health data in them, and photos, voice notes and files** sent to the bot; for an emailed invite request, the **email address and note**, in the admin's chat. | If the user links Telegram, sends the bot feedback, or sends an invite request. |
 | **RxNav (via blind proxy)** | Drug-name lookup | The **drug-name query** for that lookup. Reaches RxNav through the server's blind `/api/rxnav/*` proxy; the app never logs it (§1.1), but RxNav receives the query to answer it. | Only when a medication name lookup runs: an account on the US register opens, names or saves a medication. |
-| **Food database** | Product search | The **search terms** the user types. With the operator default, they reach it through the operator's same-origin `/api/food/*` proxy, so the operator also sees them in transit; with a BYO endpoint the query is browser-direct. | Only when the user searches products (degrades to local-only if unset — [cloud-deployment.md](cloud-deployment.md)). |
-| **SMTP relay** (the operator's, `SMTP_HOST`) | Invite requests | The requester's **email address** and the **invite email** (claim link). | Only when the admin approves an emailed invite request. |
+| **Food database** | Product search | The **search terms** the user types and the **barcodes** they scan. With the operator default, they reach it through the operator's same-origin `/api/food/*` proxy, so the operator also sees them in transit; with a BYO endpoint the query is browser-direct. | Only when the user searches products (degrades to local-only if unset — [cloud-deployment.md](cloud-deployment.md)). |
+| **SMTP relay** (the operator's, `SMTP_HOST`) | Invite requests | The requester's **email address** and the **invite email** (claim link) **or the decline email**. | When the admin approves or declines an emailed invite request. |
 | **Push services** (browser vendor endpoints, e.g. FCM/Mozilla/Apple) | Web Push reminders | An **encrypted, opaque push payload** and the subscription endpoint. Payloads are app-layer encrypted in addition to Web Push encryption; the push service relays ciphertext it cannot read. | Whenever the user has an active push subscription. |
+| **Apple (APNs) / Google (FCM)** | Wake-ups for the phone app | A **push token** for the phone and a **fixed-text wake** with none of your data, so they see that and when a notification went to the phone; on Android, Google also gets a Firebase installation id. | When the user allows notifications in the phone app with an account. |
 
 Each party gets data only when its feature is used. For the assistant, voice and
 hosted MCP that can be any record they look up, older ones included; none of
@@ -423,8 +430,9 @@ installs post the same ciphertext to the attested `POST /api/attest/feedback`
 (bd med-ta2n.19); those rows carry `account_id = 'attest:<trial bucket id>'`
 (no account exists), are capped at 100 undrained items per bucket, and are
 drained by the same CLI. Account deletion never touches them; they leave the
-queue only when drained. Plaintext is recovered **only** on the developer's
-machine, never on the server.
+queue only when drained. For feedback sent from the app, plaintext is recovered
+**only** on the developer's machine, never on the server. Feedback sent to the
+Telegram bot reaches the server in plaintext (see below).
 
 Setup (one-time):
 
