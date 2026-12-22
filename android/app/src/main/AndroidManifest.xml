@@ -41,6 +41,19 @@
     <!-- Older than 30 days before the grant; requested only where Health Connect offers it. -->
     <uses-permission android:name="android.permission.health.READ_HEALTH_DATA_HISTORY" />
 
+    <!-- Package visibility, not a permission: may Notifications.kt ask whether these Settings screens exist
+         (notifications.restriction's canOpenSettings, bd med-nt9p.78). -->
+    <queries>
+        <intent>
+            <action android:name="android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL" />
+            <data android:scheme="package" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.APPLICATION_DETAILS_SETTINGS" />
+            <data android:scheme="package" />
+        </intent>
+    </queries>
+
     <application
         android:name=".App"
         android:label="Med Tracker"

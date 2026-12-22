@@ -2,9 +2,13 @@ package com.example.medtracker
 
 import android.Manifest
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.provider.Settings
 import org.json.JSONArray
@@ -95,6 +99,48 @@ class NotificationsTest {
         notifications.onRequestPermissionsResult(7001, intArrayOf(PackageManager.PERMISSION_DENIED))
         assertEquals(listOf("denied"), replies)
         assertNull(shadowOf(activity).nextStartedActivity)
+    }
+
+    // bd med-nt9p.78: the battery setting "Restricted", and the system screen that lifts it.
+    @Test
+    fun restrictionReadsTheBatterySettingAndOpensItsScreen() {
+        val battery = "android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL"
+        val details = Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+        val activity = Robolectric.buildActivity(PermissionActivity::class.java).setup().get()
+        shadowOf(activity.application).checkActivities(true) // startActivity throws when nothing handles it
+        val pm = shadowOf(activity.packageManager)
+        val notifications = Notifications(activity) { "qa.test" }
+        fun call(op: String): Any? {
+            val replies = mutableListOf<Any?>()
+            notifications.handle(op, null) { value, error -> assertNull(error); replies += value }
+            return replies.single()
+        }
+        fun status() = (call("notifications.restriction") as JSONObject).let { it.getBoolean("restricted") to it.getBoolean("canOpenSettings") }
+        fun install(action: String) {
+            val settings = ComponentName("com.android.settings", action)
+            pm.addActivityIfNotPresent(settings)
+            pm.addIntentFilterForActivity(settings, IntentFilter(action).apply { addDataScheme("package"); addCategory(Intent.CATEGORY_DEFAULT) })
+        }
+
+        assertEquals("unrestricted, no settings screen", false to false, status())
+        assertEquals("nothing handles it: never a success", false, call("notifications.openRestriction"))
+        assertNull(shadowOf(activity).nextStartedActivity)
+
+        shadowOf(activity.getSystemService(ActivityManager::class.java)).setBackgroundRestricted(true)
+        install(details)
+        assertEquals(true to true, status())
+        assertEquals(true, call("notifications.openRestriction"))
+        assertEquals("no battery page: the app's details", details, shadowOf(activity).nextStartedActivity.action)
+
+        install(battery)
+        assertEquals(true, call("notifications.openRestriction"))
+        val opened = shadowOf(activity).nextStartedActivity
+        assertEquals(battery, opened.action)
+        assertEquals("package:${activity.packageName}", opened.dataString)
+        assertNull("one screen only", shadowOf(activity).nextStartedActivity)
+
+        shadowOf(activity.getSystemService(ActivityManager::class.java)).setBackgroundRestricted(false)
+        assertEquals("read live", false to true, status())
     }
 
     // Bridge contract v1 (epic med-inf4, bd med-inf4.4): the repeat fields ride only on a valid tag.

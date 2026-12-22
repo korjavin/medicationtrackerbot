@@ -294,7 +294,7 @@ func seedLinkedBotAccount(t *testing.T, store *cloudstore.Repo, chatID int64) st
 	}); err != nil {
 		t.Fatalf("UpsertBot: %v", err)
 	}
-	if err := store.LinkChat(ctx, acc.ID, chatID, now); err != nil {
+	if err := store.LinkChat(ctx, acc.ID, "secret", chatID, now); err != nil {
 		t.Fatalf("LinkChat: %v", err)
 	}
 	return acc.ID

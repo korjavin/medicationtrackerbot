@@ -69,7 +69,7 @@ func TestTGBotSealRoundtrip(t *testing.T) {
 	}
 
 	// Link the chat and confirm it round-trips.
-	if err := repo.LinkChat(ctx, acc.ID, 9001, now); err != nil {
+	if err := repo.LinkChat(ctx, acc.ID, "whsec", 9001, now); err != nil {
 		t.Fatalf("LinkChat: %v", err)
 	}
 	got, err = repo.BotByWebhookRef(ctx, acc.ID)

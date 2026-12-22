@@ -1,0 +1,19 @@
+id: reminder-battery-restricted
+title: With battery use set to Restricted, the app says reminders may not come and opens the right screen
+platforms: [android]
+preconditions:
+  - Notifications and Alarms & reminders are allowed; battery use for Med Tracker is at Android's default (Optimized)
+steps:
+  - Add a medication with a time; open Settings → Reminders & notifications
+  - In Android Settings set Med Tracker's battery use to Restricted, come back and open the same page
+  - Close the app and wait past the medication's time
+  - Open the app, tap Open Android Settings, set battery use back to Optimized and return
+invariants:
+  - At the default battery use there is no hint and no warning line
+  - While Restricted, Reminders & notifications warns that reminders may not come; the hint after the first reminder shows once per phone
+  - While Restricted and the app closed, the reminder does not post; it posts once the restriction is lifted
+  - Open Android Settings lands on Med Tracker's battery page, or its app details page where the phone has none
+  - Back in the app with the restriction lifted, the warning line is gone without a restart
+covered_by:
+  android: manual  # partial: android/qa/scenarios/reminder-restricted.mjs (emulator) covers the status in both states, the held reminder and the screen that opens; the hint and the warning line are the page's half; phone makers' own battery managers need real devices
+source: [med-nt9p.78]
