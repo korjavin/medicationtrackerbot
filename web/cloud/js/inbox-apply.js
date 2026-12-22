@@ -731,7 +731,8 @@ function savedVerdict(run, verbosity) {
     return { fixed: true, text: mayBeSaved(run) ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
   }
   if (run.calls.some((c) => c.outcome === 'saved')) {
-    // The sentence fits one dose named twice; for more there is no wording yet.
+    // The sentence fits one dose named twice; more than that is rare and sends
+    // the person to the app (Miles).
     const repeats = repeatedDoses(run);
     const once = repeats.length === 1 && repeats[0] === 2;
     // Out of rounds: the model may have had more to save.
