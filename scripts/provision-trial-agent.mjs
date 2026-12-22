@@ -4,6 +4,7 @@
 //
 //   pnpm trial:agent            # dry run: prints the payload, calls nothing
 //   pnpm trial:agent --apply    # really rewrites the shared trial agent
+//   pnpm trial:agent --check    # reads the live agent's privacy settings, writes nothing
 //
 // The BYO path provisions itself from code on the next voice connect, updating
 // tools on TOOLSET_VERSION changes and verifying managed identity/relay once
@@ -23,6 +24,7 @@
 import {
   TOOL_SPECS,
   TOOLSET_VERSION,
+  TRIAL_AGENT_PRIVACY,
   buildAgentConfig,
   ensureTools,
   fetchAgent,
@@ -31,16 +33,18 @@ import {
 } from '../web/cloud/js/elevenlabs-agent.js';
 
 const argv = process.argv.slice(2);
-const unknown = argv.filter((a) => a !== '--apply' && a !== '--dry-run');
+const MODES = ['--apply', '--dry-run', '--check'];
+const unknown = argv.filter((a) => !MODES.includes(a));
 if (unknown.length) {
-  console.error(`Unknown argument(s): ${unknown.join(' ')}\nUsage: pnpm trial:agent [--apply|--dry-run]`);
+  console.error(`Unknown argument(s): ${unknown.join(' ')}\nUsage: pnpm trial:agent [${MODES.join('|')}]`);
   process.exit(2);
 }
-if (argv.includes('--apply') && argv.includes('--dry-run')) {
-  console.error('--apply and --dry-run are alternatives. Refusing rather than guessing which you meant.');
+if (new Set(argv).size > 1) {
+  console.error(`${MODES.join(', ')} are alternatives. Refusing rather than guessing which you meant.`);
   process.exit(2);
 }
 const apply = argv.includes('--apply');
+const check = argv.includes('--check');
 
 const agentId = process.env.TRIAL_ELEVENLABS_AGENT_ID || '';
 const apiKey = process.env.TRIAL_ELEVENLABS_API_KEY || '';
@@ -68,7 +72,53 @@ if (!/^[1-9][0-9]*$/.test(maxCallRaw)) {
 // (ElevenLabs default -1 = never; https://elevenlabs.io/docs/api-reference/agents/update).
 const SILENCE_END_CALL_SECONDS = 30;
 
-if (!apply) {
+// The agent's GET answer holds custom_llm.request_headers, so it can carry the
+// relay secret even when this run has none set. toError and a JSON parse error
+// both quote the answer: report the status only.
+async function readAgent() {
+  try {
+    return await fetchAgent(apiKey, agentId);
+  } catch (err) {
+    throw new Error(`ElevenLabs read agent failed (${(err && err.status) || 'no usable answer'}); upstream detail suppressed because the answer can carry the relay secret`);
+  }
+}
+
+// Compares what ElevenLabs really holds with TRIAL_AGENT_PRIVACY, one line per
+// difference. A missing field is a difference: ElevenLabs' defaults keep
+// everything. Prints only plain values and counts, never other parts of the answer.
+function privacyDifferences(agent) {
+  const live = (agent && agent.platform_settings) || {};
+  const show = (v) => {
+    if (v === undefined) return 'missing';
+    return v === null || typeof v === 'boolean' || typeof v === 'number' ? String(v) : `unexpected ${typeof v}`;
+  };
+  const diffs = [];
+  for (const [field, want] of Object.entries(TRIAL_AGENT_PRIVACY.privacy)) {
+    const got = live.privacy ? live.privacy[field] : undefined;
+    if (got !== want) diffs.push(`platform_settings.privacy.${field}: live ${show(got)}, expected ${want}`);
+  }
+  const map = live.data_collection;
+  const isMap = map && typeof map === 'object' && !Array.isArray(map);
+  if (!isMap || Object.keys(map).length) {
+    diffs.push(`platform_settings.data_collection: live ${isMap ? `${Object.keys(map).length} field(s)` : show(map)}, expected empty`);
+  }
+  // ElevenLabs calls analysis_items "the source of truth for the agent's
+  // analysis" (agents/update reference), so an item still attached there collects
+  // data whatever the map says. null = no attached items.
+  const items = live.analysis_items && live.analysis_items.data_collection;
+  if (items && !(Array.isArray(items) && items.length === 0)) {
+    diffs.push(`platform_settings.analysis_items.data_collection: live ${Array.isArray(items) ? `${items.length} item(s)` : show(items)}, expected empty`);
+  }
+  return diffs;
+}
+
+async function verifyPrivacy() {
+  const diffs = privacyDifferences(await readAgent());
+  if (diffs.length) throw new Error(`the live agent's privacy settings differ from the code:\n  ${diffs.join('\n  ')}`);
+  console.log(`Privacy settings of the live agent match the code: ${JSON.stringify(TRIAL_AGENT_PRIVACY)}`);
+}
+
+if (!apply && !check) {
   // Dry run is a payload preview, so it deliberately needs no credentials and
   // makes no network call — the whole point is being able to read what an apply
   // WOULD write to a live shared production agent.
@@ -82,7 +132,7 @@ if (!apply) {
   console.log('\n--- agent PATCH body (tool ids resolved at apply time) ---');
   const previewURL = llmURL || '<TRIAL_VOICE_LLM_URL>';
   const previewHeaders = llmHeaders(relaySecret && '<TRIAL_VOICE_RELAY_SECRET>');
-  console.log(JSON.stringify(buildAgentConfig(TOOL_SPECS.map((s) => `<id:${s.name}>`), { productName, llmURL: previewURL, llmHeaders: previewHeaders, maxDurationSeconds, silenceEndCallSeconds: SILENCE_END_CALL_SECONDS, requireSignedURL: true }), null, 2));
+  console.log(JSON.stringify(buildAgentConfig(TOOL_SPECS.map((s) => `<id:${s.name}>`), { productName, llmURL: previewURL, llmHeaders: previewHeaders, maxDurationSeconds, silenceEndCallSeconds: SILENCE_END_CALL_SECONDS, requireSignedURL: true, trialPrivacy: true }), null, 2));
   console.log('\nDry run — nothing was sent. Re-run with --apply to push this.');
   process.exit(0);
 }
@@ -95,6 +145,15 @@ if (!agentId) {
 if (!apiKey) {
   console.error('TRIAL_ELEVENLABS_API_KEY is not set. Refusing.');
   process.exit(1);
+}
+if (check) {
+  try {
+    await verifyPrivacy();
+    process.exit(0);
+  } catch (err) {
+    console.error(`FAILED: ${err.message}`);
+    process.exit(1);
+  }
 }
 if (!llmURL) {
   console.error('TRIAL_VOICE_LLM_URL is not set (https://<base-domain>/api/voice-llm). Without it the '
@@ -112,7 +171,7 @@ try {
   // Preflight: confirm the agent exists under THIS key before mutating any
   // tool. A 404/401 here means the id or the key is wrong, and stopping now
   // leaves the account's tools untouched.
-  const agent = await fetchAgent(apiKey, agentId);
+  const agent = await readAgent();
   // A workspace can share an agent read-only. Catching that here matters
   // because the PATCH is the LAST step: without it a viewer key would rewrite
   // every tool in the account and only then discover it cannot save the agent.
@@ -129,7 +188,7 @@ try {
     console.error(`Resolved only ${toolIds.length}/${TOOL_SPECS.length} tool ids — refusing to wire a partial agent.`);
     process.exit(1);
   }
-  const config = buildAgentConfig(toolIds, { productName, llmURL, llmHeaders: llmHeaders(relaySecret), maxDurationSeconds, silenceEndCallSeconds: SILENCE_END_CALL_SECONDS, requireSignedURL: true });
+  const config = buildAgentConfig(toolIds, { productName, llmURL, llmHeaders: llmHeaders(relaySecret), maxDurationSeconds, silenceEndCallSeconds: SILENCE_END_CALL_SECONDS, requireSignedURL: true, trialPrivacy: true });
   try {
     await patchAgent(apiKey, agentId, config);
   } catch (err) {
@@ -141,6 +200,9 @@ try {
     throw err;
   }
   console.log(`\nAgent ${agentId} updated: ${toolIds.length} tools, TOOLSET_VERSION ${TOOLSET_VERSION}.`);
+  // ElevenLabs does not document what a PATCH does to fields it leaves out, or
+  // whether an empty data_collection clears an existing one: read it back.
+  await verifyPrivacy();
 } catch (err) {
   // A 404 here means TRIAL_ELEVENLABS_AGENT_ID does not exist under this key —
   // loud, not a silent create. err.message carries ElevenLabs' status + body;
