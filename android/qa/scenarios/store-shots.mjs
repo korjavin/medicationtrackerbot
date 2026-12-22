@@ -2,10 +2,10 @@
 // loop over the "demo" store-* scenes (tests/visual/demo-vault.json) on a 1080×1920 screen at 09:41
 // with a demo-mode status bar, then the checked-in feature graphic beside them in play/. Device
 // settings are put back at the end. Not in `all`.
-import { execFileSync } from 'node:child_process';
-import { readFileSync, copyFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateSync, deflateSync } from 'node:zlib';
 import localVisual from './local-visual.mjs';
 
 export const retry = false; // local-visual retries per scene
@@ -13,6 +13,53 @@ export const retry = false; // local-visual retries per scene
 const here = dirname(fileURLToPath(import.meta.url));
 const SIZE = '1080x1920';
 const DEMO = 'am broadcast -a com.android.systemui.demo -e command';
+
+const crc32 = (buf) => {
+  let c = ~0;
+  for (const byte of buf) {
+    c ^= byte;
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+};
+
+/** Play refuses alpha and screencap writes it: an 8-bit RGBA PNG (all opaque) re-encoded as RGB. */
+export function dropAlpha(png) {
+  if (png[24] !== 8 || png[25] !== 6 || png[28] !== 0) throw new Error(`not an 8-bit RGBA PNG: ${png[24]}/${png[25]}/${png[28]}`);
+  const w = png.readUInt32BE(16);
+  const h = png.readUInt32BE(20);
+  const idat = [];
+  for (let at = 8; at < png.length; at += png.readUInt32BE(at) + 12) {
+    if (png.toString('latin1', at + 4, at + 8) === 'IDAT') idat.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+  }
+  const raw = inflateSync(Buffer.concat(idat));
+  const row = w * 4;
+  const px = Buffer.alloc(row * h);
+  for (let y = 0; y < h; y++) {
+    const filter = raw[y * (row + 1)];
+    for (let x = 0; x < row; x++) {
+      const i = y * row + x;
+      const a = x < 4 ? 0 : px[i - 4]; // left, up, up-left
+      const b = y ? px[i - row] : 0;
+      const c = x < 4 || !y ? 0 : px[i - row - 4];
+      const [pa, pb, pc] = [Math.abs(b - c), Math.abs(a - c), Math.abs(a + b - 2 * c)];
+      const paeth = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      px[i] = raw[y * (row + 1) + 1 + x] + [0, a, b, (a + b) >> 1, paeth][filter];
+    }
+  }
+  const out = Buffer.alloc((w * 3 + 1) * h); // filter 0 on every row
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) px.copy(out, y * (w * 3 + 1) + 1 + x * 3, y * row + x * 4, y * row + x * 4 + 3);
+  }
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const word = (n) => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b; };
+    return Buffer.concat([word(data.length), body, word(crc32(body))]);
+  };
+  const ihdr = Buffer.from(png.subarray(16, 29));
+  ihdr[9] = 2; // colour type RGB
+  return Buffer.concat([png.subarray(0, 8), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(out)), chunk('IEND', Buffer.alloc(0))]);
+}
 
 export default async function storeShots(ctx) {
   const { shell, pkg, sleep, device } = ctx;
@@ -83,8 +130,8 @@ export default async function storeShots(ctx) {
       if (names.length !== 8) throw new Error(`want 8 store scenes, got ${names}`);
       for (const name of names) {
         const file = join(dir, `${name}.png`);
-        execFileSync('convert', [file, '-alpha', 'off', `PNG24:${file}`]); // Play refuses alpha; screencap writes it
-        const png = readFileSync(file); // IHDR: width, height at 16, 20; colour type at 25 (2 = RGB)
+        const png = dropAlpha(readFileSync(file));
+        writeFileSync(file, png); // IHDR: width, height at 16, 20; colour type at 25 (2 = RGB)
         const got = `${png.readUInt32BE(16)}x${png.readUInt32BE(20)} type ${png[25]}`;
         if (got !== `${SIZE} type 2`) throw new Error(`${name} is ${got}`);
       }
