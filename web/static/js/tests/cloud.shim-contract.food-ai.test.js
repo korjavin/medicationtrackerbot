@@ -833,8 +833,8 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
         });
     });
 
-    // med-xso6.17 — the review step needs a parse that saves nothing. The
-    // shim route (MCP + apiCall) and the domain both carry it.
+    // med-xso6.17 — the review step needs a parse that saves nothing. Only the
+    // domain carries it; the assistants' route refuses it (med-w6gx.52).
     describe('parse-only (dry run) mode', () => {
         const UNSURE = [
             { name: 'Curry', weight_grams: 300, carbs_100g: 10, protein_100g: 6, fat_100g: 7, uncertain: true },
@@ -845,12 +845,37 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
             return (await window.apiCall('/api/food/log?days=1')).flatMap((g) => g.logs);
         }
 
-        it('POST /api/food/log/from-description with dry_run: true returns parsed items and writes nothing', async () => {
+        it('POST /api/food/log/from-description refuses dry_run: nothing sent to the AI, nothing saved (med-w6gx.52)', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            const { window } = env;
+            await setOpenAIKey(window);
+            const fetchSpy = vi.fn().mockResolvedValue(chatCompletionResponse(UNSURE));
+            vi.stubGlobal('fetch', fetchSpy);
+
+            // 'true' as a string too: an assistant's guess must not become a saved meal.
+            for (const dry_run of [true, 'true']) {
+                const body = { description: 'curry with naan', dry_run };
+                // apiCall logs a refusal and answers null.
+                expect(await window.apiCall('/api/food/log/from-description', 'POST', body)).toBeNull();
+                expect(console.error).toHaveBeenLastCalledWith(expect.objectContaining({ status: 400, message: 'dry_run is not supported' }));
+                for (const input of [{ body }, { params: body }]) {
+                    await expect(window.CloudMCPDispatcher.handle('mcp_call', { op: 'food.log.from_description', mode: 'write', intent: 'estimate a meal', ...input }))
+                        .rejects.toMatchObject({ code: -32602, message: 'dry_run is not supported' });
+                }
+            }
+            expect(fetchSpy).not.toHaveBeenCalled();
+            expect(await logsToday(window)).toHaveLength(0);
+
+            await window.apiCall('/api/food/log/from-description', 'POST', { description: 'curry with naan', dry_run: false });
+            expect(await logsToday(window)).toHaveLength(2);
+        });
+
+        it('domain: a description dry run returns parsed items and writes nothing', async () => {
             const { window } = env;
             await setOpenAIKey(window);
             vi.stubGlobal('fetch', vi.fn().mockResolvedValue(chatCompletionResponse(UNSURE)));
 
-            const res = await window.apiCall('/api/food/log/from-description', 'POST', { description: 'curry with naan', dry_run: true });
+            const res = await window.CloudFoodAI.parseMealFromDescription('curry with naan', { dryRun: true });
 
             expect(res.status).toBe('parsed');
             expect(res.items).toHaveLength(2);
@@ -871,7 +896,7 @@ describe('cloud shim contract — food AI flows (features/food/{add-sheet,photo,
                 { name: 'Mystery', weight_grams: 100, carbs_100g: 80, protein_100g: 30, fat_100g: 10, uncertain: false },
             ])));
 
-            const res = await window.apiCall('/api/food/log/from-description', 'POST', { description: 'curry, naan, mystery', dry_run: true });
+            const res = await window.CloudFoodAI.parseMealFromDescription('curry, naan, mystery', { dryRun: true });
 
             expect(res.items.map((it) => it.warnings)).toEqual([undefined, undefined, ['impossible']]);
         });

@@ -3051,10 +3051,11 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         expect(await refused.count('bp')).toBe(1);
         let parses = 0;
         const parse = { get items() { parses += 1; return parses > 1 ? [] : [EGGS]; } }; // the AI reads nothing the second time
-        for (const [again, more] of [[meal(), { parse }], [meal({ dry_run: true }), {}]]) {
+        // The route refuses a dry run before the AI is asked (bd med-w6gx.52).
+        for (const [again, more, sent] of [[meal(), { parse }, 2], [meal({ dry_run: true }), {}, 1]]) {
             const t = setup([turn(meal()), turn(again), say()], { verbosity, ...more });
             await t.send();
-            expect(t.sent.parse).toBe(2);
+            expect(t.sent.parse).toBe(sent);
             expectReply(t.editReply, UNSURE_TEXT);
             expect(await t.count('foodlog')).toBe(1);
         }
