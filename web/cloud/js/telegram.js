@@ -93,27 +93,36 @@ export async function getStatus({ polling = false } = {}) {
 // app context yet; the app's own boot uploads after it. A failed upload gets
 // one more try here; after that the next return to the app uploads
 // (cloud-boot.js).
-function refillReminderText(retry = true) {
-  const ctx = window.MedTrackerCloud?.ctx;
-  if (!ctx) return;
+function refillReminderText(ctx, retry = true) {
   import('./reminders.js')
-    .then(({ limitReturnUploads, recomputeAndPush }) => {
-      limitReturnUploads(true);
-      return recomputeAndPush(ctx);
+    .then(async ({ limitReturnUploads, recomputeAndPush }) => {
+      limitReturnUploads(false); // until this upload is accepted
+      await recomputeAndPush(ctx);
+      if (linkSeen.get(ctx)) limitReturnUploads(true);
     })
     .catch((e) => {
       console.error('[telegram] reminder upload after linking failed', e);
-      if (retry) setTimeout(() => refillReminderText(false), POLL_MS);
+      if (retry) setTimeout(() => refillReminderText(ctx, false), POLL_MS);
     });
 }
 
-// No bot linked, as far as this page knows: the person may press Start in
-// Telegram with this page closed, so every return to the app uploads until a
-// link is seen (reminders.js recomputeOnReturn).
-function noteNotLinked() {
-  if (!window.MedTrackerCloud?.ctx) return;
+// Whether this page last saw a chat linked, kept across Settings visits. Only
+// a change counts: opening Settings without a bot is none. After an unlink
+// Start may be pressed with Settings closed, so every return to the app
+// uploads until a link is seen (reminders.js recomputeOnReturn).
+const linkSeen = new WeakMap(); // app ctx -> boolean
+function noteLink(linked) {
+  const ctx = window.MedTrackerCloud?.ctx;
+  if (!ctx) return;
+  const before = linkSeen.get(ctx);
+  linkSeen.set(ctx, linked);
+  if (before === undefined || before === linked) return;
+  if (linked) {
+    refillReminderText(ctx);
+    return;
+  }
   import('./reminders.js')
-    .then(({ limitReturnUploads }) => limitReturnUploads(false))
+    .then(({ limitReturnUploads }) => { if (!linkSeen.get(ctx)) limitReturnUploads(false); })
     .catch((e) => console.error('[telegram] could not lift the upload limit', e));
 }
 
@@ -145,7 +154,7 @@ export async function mountTelegram(container, opts = {}) {
   // Settings reads this stamp for its Telegram row (integrations.js).
   const stamp = (state) => {
     container.dataset.tgState = state;
-    if (state === 'none' || state === 'pending' || state === 'bot_created') noteNotLinked();
+    if (state !== 'disabled' && state !== 'error') noteLink(state === 'linked'); // those two say nothing about the link
   };
   let timer = null;
 
@@ -398,8 +407,6 @@ export async function mountTelegram(container, opts = {}) {
   function renderLinked(status) {
     if (renderBlocked()) { stopPolling(); return; }
     stopPolling();
-    const { tgState } = container.dataset;
-    if (tgState && tgState !== 'linked') refillReminderText();
     stamp('linked');
     container.innerHTML = `
       <section class="${C.step}">

@@ -570,15 +570,26 @@ export function recomputeOnArrival(ctx, info, opts = {}) {
 // recomputeOnReturn is a web page coming back to the front (cloud-boot.js; the
 // app shells recompute on every return). The relay's rows may have lost their
 // Telegram text to an unlink (med-w6gx.58), and the relay's neutral message
-// sends the person here; it also repairs a failed upload. Skipped when this
-// page uploaded in the last RETURN_UPLOAD_MS and nothing was written since.
+// sends the person here; it also repairs a failed upload. Only with Telegram as
+// a channel: a PUT drops a due web push row the relay has not sent yet, so a
+// push-only account must get no extra one. Skipped when this page uploaded in
+// the last RETURN_UPLOAD_MS and nothing was written since; returns during one
+// upload share it.
 const RETURN_UPLOAD_MS = 10 * 60_000;
 let lastUpload = null; // { key, at, written } of this page's last accepted PUT
 let returnLimit = true;
-export async function recomputeOnReturn(ctx, opts = {}) {
+let returnUpload = null; // the return upload in flight
+export function recomputeOnReturn(ctx, opts = {}) {
+  if (returnUpload) return returnUpload;
   const fresh = returnLimit && lastUpload && lastUpload.key === ((ctx && ctx.accountId) || ctx)
     && Date.now() - lastUpload.at < RETURN_UPLOAD_MS && lastUpload.written === writtenToken();
-  if (!fresh) await recomputeAndPush(ctx, opts);
+  if (fresh) return Promise.resolve();
+  const run = (async () => {
+    const { delivery } = await remindersDomain(ctx, opts).getDeliveryPref();
+    if (delivery === 'telegram' || delivery === 'both') await recomputeAndPush(ctx, opts);
+  })().finally(() => { if (returnUpload === run) returnUpload = null; });
+  returnUpload = run;
+  return run;
 }
 
 // The write journal's position: moves on every record write, here or in
@@ -589,10 +600,11 @@ function writtenToken() {
 
 // The Telegram page (telegram.js) reports each link change it sees. An unlink
 // blanks the server's rows and an upload without a bot stores blank ones, all
-// without a write here, so the limit is off until a link is seen again.
+// without a write here, so the limit is off until the upload after a new link.
 export function limitReturnUploads(linked) {
   returnLimit = linked;
   lastUpload = null;
+  returnUpload = null; // one in flight may have been stored before the change
 }
 
 // postRefire is the one request shape both re-fire controls make: a med slot

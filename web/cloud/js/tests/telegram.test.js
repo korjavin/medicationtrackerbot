@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 
 import { mountTelegram } from '../telegram.js';
-import { recomputeOnReturn } from '../reminders.js';
+import { limitReturnUploads, recomputeOnReturn } from '../reminders.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 import { createApiRouter } from '../apishim.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
@@ -432,32 +432,76 @@ describe('telegram.js onboarding module', () => {
   // The unlink blanks the server's rows without a write here, so the return
   // upload's 10-minute limit must not swallow the repair, also when Start is
   // pressed with this page closed. Real recomputeOnReturn and pushSchedule.
-  it('upload, unlink, relink: a return within 10 minutes uploads again', async () => {
-    const ctx = { accountId: 'acct-limit' };
+  function returnUploads(accountId, state) {
+    const ctx = { accountId };
     dom.window.MedTrackerCloud = { ctx };
     const records = createInMemoryRecordsPort({
       reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery: 'telegram', verbosity: 'detailed' }],
     });
-    let puts = 0;
+    const seen = { puts: 0 };
     global.fetch = fetchStub({
-      '/api/telegram/status': { ok: true, json: async () => ({ enabled: true, state: 'linked', bot_username: 'mt_abc_bot' }) },
+      '/api/telegram/status': () => (typeof state() === 'number'
+        ? { ok: false, status: state(), json: async () => ({}) }
+        : { ok: true, json: async () => ({ enabled: true, state: state(), bot_username: 'mt_abc_bot' }) }),
       'DELETE /api/telegram': { ok: true, json: async () => ({}) },
-      'PUT /api/push/schedule': () => { puts += 1; return { ok: true, status: 204 }; },
+      'PUT /api/push/schedule': () => { seen.puts += 1; return { ok: true, status: 204 }; },
     });
-    const back = () => recomputeOnReturn(ctx, { records, timeZone: 'UTC' });
+    return { seen, back: () => recomputeOnReturn(ctx, { records, timeZone: 'UTC' }) };
+  }
+
+  it('opening Settings without a bot keeps the 10-minute limit', async () => {
+    limitReturnUploads(true); // module state, as a fresh page has it
+    const { seen, back } = returnUploads('acct-no-bot', () => 'none');
+    await back();
+    for (let visit = 0; visit < 2; visit += 1) {
+      delete app.dataset.tgState; // Settings builds a new container per visit
+      await mountTelegram(app, {});
+      expect(app.dataset.tgState).toBe('none');
+      await new Promise((r) => setTimeout(r, 20)); // a wrong lift comes after an import
+      await back();
+    }
+    expect(seen.puts).toBe(1);
+  });
+
+  it('a link change between two Settings visits lifts the limit, a 5xx does not', async () => {
+    limitReturnUploads(true);
+    recomputeAndPush.mockClear();
+    let state = 'linked';
+    const { seen, back } = returnUploads('acct-elsewhere', () => state);
+    const visit = async () => { delete app.dataset.tgState; await mountTelegram(app, {}); };
+    await visit();
+    await back();
+    state = 503;
+    await visit();
+    await new Promise((r) => setTimeout(r, 20));
+    await back();
+    expect(seen.puts).toBe(1);
+
+    state = 'none'; // unlinked on another device
+    await visit();
+    await vi.waitFor(async () => { await back(); expect(seen.puts).toBe(2); });
+    expect(recomputeAndPush).not.toHaveBeenCalled();
+    state = 'linked';
+    await visit();
+    await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalledTimes(1));
+  });
+
+  it('upload, unlink, relink: a return within 10 minutes uploads again', async () => {
+    limitReturnUploads(true);
+    const { seen, back } = returnUploads('acct-limit', () => 'linked');
     await back();
     await back();
-    expect(puts).toBe(1); // the limit
+    expect(seen.puts).toBe(1); // the limit
 
     await mountTelegram(app, {});
     app.querySelector('#tg-unlink').dispatchEvent(new dom.window.Event('click'));
     await answerDialog(dom.window.document, true);
     await vi.waitFor(() => expect(app.dataset.tgState).toBe('none'));
-    await vi.waitFor(async () => { await back(); expect(puts).toBe(2); }); // unlinked: blank rows
+    await vi.waitFor(async () => { await back(); expect(seen.puts).toBe(2); }); // unlinked: blank rows
     app.replaceChildren();
     app.remove(); // left Settings; the bot is linked again in Telegram, unseen
     await back();
-    expect(puts).toBe(3);
+    expect(seen.puts).toBe(3);
   });
 
   // A page waiting for Start, driven poll by poll: each entry of polls is one

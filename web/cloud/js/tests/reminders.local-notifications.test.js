@@ -71,6 +71,30 @@ describe('recomputeAndPush hands the horizon to LocalNotifications in the iOS ap
     vi.restoreAllMocks();
   });
 
+  // A PUT drops a due web push row the relay has not sent yet: push-only web
+  // pages get no extra one.
+  it('recomputeOnReturn uploads for telegram and both, never for webpush', async () => {
+    for (const [delivery, puts] of [['webpush', 0], ['telegram', 1], ['both', 1]]) {
+      pushSchedule.mockClear();
+      await recomputeOnReturn({ accountId: `acct-return-${delivery}` }, { records: fakeRecords(seed(delivery)), timeZone: 'UTC' });
+      expect(pushSchedule, delivery).toHaveBeenCalledTimes(puts);
+    }
+  });
+
+  it('recomputeOnReturn: returns during one slow upload share it', async () => {
+    const web = { accountId: 'acct-return-burst' };
+    const back = () => recomputeOnReturn(web, { records: fakeRecords(seed('telegram')), timeZone: 'UTC' });
+    let done;
+    pushSchedule.mockReturnValueOnce(new Promise((resolve) => { done = resolve; }));
+    const burst = [back(), back(), back()];
+    await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+    burst.push(back());
+    done();
+    await Promise.all(burst);
+    await back();
+    expect(pushSchedule).toHaveBeenCalledTimes(1);
+  });
+
   // med-w6gx.58: a web page back in front uploads, except within 10 minutes of
   // its last accepted upload with nothing written since.
   it('recomputeOnReturn: once per 10 minutes, a write or a failed upload lifts the limit', async () => {
