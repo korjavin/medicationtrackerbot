@@ -2,7 +2,7 @@
 // and choice dialogs are driven by XCUITest, not this observer.
 (() => {
   if (location.pathname !== '/') return;
-  const state = { phase: 'boot', nameEgress: 0, rxnav: 0, uninspected: 0 };
+  const state = { phase: 'boot', document: crypto.randomUUID(), nameEgress: 0, rxnav: 0, uninspected: 0 };
   const rawFetch = window.fetch.bind(window);
   window.fetch = (...args) => {
     const url = String(args[0]?.url || args[0]);

@@ -55,6 +55,12 @@ enum QA {
     /// can't tell (never a reason to tap). Use it only where a second tap is
     /// harmless. `timeout` counts from the last tap, for a page that can't be read.
     ///
+    /// Idle is a fact about one document: a page replaced after the tap starts
+    /// idle whatever the tap did. So a retap also needs the document the first
+    /// tap was made in, by the id the part's probe publishes; changed or
+    /// unreadable = no retap. The local page (`opened`) has no probe: see
+    /// `tapOffer`.
+    ///
     /// "After load" is the call's time since the newest GET / in the fake
     /// server's receipts (the service worker's own refresh counts too; negative
     /// = the page loaded during the tap). Without one, "(page ready)": since
@@ -65,6 +71,7 @@ enum QA {
                             file: StaticString = #filePath, line: UInt = #line, landed: () -> Bool?) {
         let button = webButton(app, label)
         var taps: [String] = []
+        let document = opened == nil ? pageDocument(app) : nil
         for k in 1...3 {
             let at = Date()
             button.tap()
@@ -86,10 +93,12 @@ enum QA {
                     return
                 }
                 let waited = Date().timeIntervalSince(tapped)
-                if state == false, waited >= 10, button.exists {
+                if state == false, waited >= 10, button.exists,
+                   opened != nil || (document != nil && pageDocument(app) == document) {
                     idle = true
                 } else if waited >= timeout {
-                    XCTFail("\"\(label)\": the page neither reacted nor could be tapped again; taps: \(taps.joined(separator: "; "))", file: file, line: line)
+                    let page = opened == nil ? "; document \(document ?? "unread") before the tap, \(pageDocument(app) ?? "unread") now" : ""
+                    XCTFail("\"\(label)\": the page neither reacted nor could be tapped again\(page); taps: \(taps.joined(separator: "; "))", file: file, line: line)
                     return
                 } else {
                     Thread.sleep(forTimeInterval: 0.5)
@@ -107,15 +116,34 @@ enum QA {
     /// and the caller's wait for the claim page fails. The error is read last:
     /// the page restores the label and shows the error in one go. It can't be
     /// older than the tap: each offer builds its own error line, hidden until
-    /// a tap fails.
+    /// a tap fails. A stash written since `opened` is a landed tap as well,
+    /// even if the local page came back with a new offer: moveToCloud always
+    /// writes it before it leaves the page.
     /// `opened`: just before `app.open(link)`, which reloads the local page.
     static func tapOffer(_ app: XCUIApplication, _ offer: XCUIElement, ready: Date, opened: Date,
                          file: StaticString = #filePath, line: UInt = #line) {
         let idle = offer.label
         let button = webButton(app, idle)
         tapRecorded(app, idle, timeout: 30, ready: ready, opened: opened, file: file, line: line) {
-            !button.exists || claimButton(app).exists || offerError(app).exists
+            !button.exists || claimButton(app).exists || offerError(app).exists || stashed(since: opened)
         }
+    }
+
+    /// Whether the shell wrote the move's stash (Move.swift) at or after `date`.
+    private static func stashed(since date: Date) -> Bool {
+        guard let file = appContainer()?.appendingPathComponent("Library/Application Support/move/vault.json"),
+              let written = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date else { return false }
+        return written >= date
+    }
+
+    /// The id of the page's document, from the state a QA probe publishes
+    /// (move, held-refresh, reminder); nil when there is none to read.
+    private static func pageDocument(_ app: XCUIApplication) -> String? {
+        let mark = "\"document\":\""
+        let node = app.webViews.buttons.matching(NSPredicate(format: "label CONTAINS %@", mark)).firstMatch
+        guard node.exists else { return nil }
+        let parts = node.label.components(separatedBy: mark)
+        return parts.count > 1 ? parts[1].components(separatedBy: "\"")[0] : nil
     }
 
     /// The offer's error line, by invite.js leaver's three texts.
