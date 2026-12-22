@@ -802,6 +802,12 @@ describe('computeReminderRepeats — device repeat rows', () => {
                 expect(fires(next, 'callback', 'w:1:20260708')).toEqual(['17:45']);
             });
 
+            it('a snooze of many days still comes back when its day is over a week ago', () => {
+                const s = [snoozed(DAY + 10 * 24 * H + 20 * H)];
+                expect(horizon(s)).toEqual(['20:00']);
+                expect(horizon(s, DAY + 10 * 24 * H)).toEqual(['20:00']);
+            });
+
             // A Telegram Snooze tapped before the app stored the day writes 'notified'.
             it("a 'notified' session comes back at its snooze end only", () => {
                 const s = [snoozed(DAY + 19 * H + 5 * M, { status: 'notified' })];

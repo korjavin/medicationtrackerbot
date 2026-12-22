@@ -823,10 +823,14 @@ export function computeReminderHorizon({
       entries.push(entry);
     };
 
+    // The walk reaches back to the oldest session whose snooze is still ahead,
+    // however long ago its day was (the dose window above does the same).
+    const oldestMs = workoutSessions.reduce((min, s) => (!s.deleted && muteMs(s.snoozed_until) > now
+      ? Math.min(min, Date.parse(s.scheduled_date) || min) : min), now);
+    const backDays = oldestMs < now ? Math.ceil((now - oldestMs) / 86400000) + 1 : 0;
     const { groupOccurrences, adhoc } = workoutScheduleOccurrences({
       workoutGroups, workoutVariants, workoutRotations, workoutSessions, timeZone, now,
-      // A week back too: only a snooze end can still be ahead for a past day.
-      fromDay: -7, days: FORECAST_DAYS + 7,
+      fromDay: -backDays, days: FORECAST_DAYS + backDays,
     });
     // Recurring groups: every matching-weekday occurrence within the horizon,
     // fired at scheduledInstant - notification_advance_minutes. Schedule-
