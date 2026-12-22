@@ -43,7 +43,9 @@ const (
 
 // plainEmail has no character that HTML, markdown or a mailto: URL treats
 // specially, so such an address needs no escaping in any of them.
-var plainEmail = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
+// The domain labels are goldmark's emailDomainRegexp (util/util.go): an address
+// it would not autolink must not pass.
+var plainEmail = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$`)
 
 // renderSupportPages renders both pages by path, or none without a contact:
 // they must not go public with no way to reach us.

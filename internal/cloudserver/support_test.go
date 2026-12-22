@@ -31,7 +31,7 @@ func TestRouter_SupportPages(t *testing.T) {
 		{"/delete-account", "MyHealthBot — Delete your account or data",
 			"Can't sign in? Write to " + link + " and include your account's web address. Deletion can't be undone, so we first check that the account is yours."},
 	}
-	for _, contact := range []string{email, "", "not-an-email"} {
+	for _, contact := range []string{email, "", "not-an-email", "help@example.invalid-"} {
 		t.Setenv("SUPPORT_CONTACT", contact)
 		// No fallback to the other addresses of the instance.
 		t.Setenv("PRIVACY_CONTACT", "privacy@example.invalid")
@@ -93,6 +93,9 @@ func TestSupportContact_OnlyPlainAddressAndNeverLogged(t *testing.T) {
 		"not-an-email", "Help <help@example.invalid>", `help"onx=1@example.invalid`,
 		"help@example.invalid?bcc=other@example.invalid", "help@example.invalid> [x](https://example.invalid)",
 		"a&b@example.invalid", "help@example.invalid\n",
+		// goldmark does not autolink these domains
+		"help@example.-invalid", "help@example.invalid-", "help@-example.invalid", "help@example-.invalid",
+		"help@" + strings.Repeat("a", 64) + ".example.invalid",
 	} {
 		t.Setenv("SUPPORT_CONTACT", bad)
 		if got := supportContact(); got != "" {
