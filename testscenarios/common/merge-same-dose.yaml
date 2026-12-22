@@ -25,7 +25,8 @@ invariants:
 #   - in two time zones the same dose can be two planned times; an undo of one does not undo the other
 #     (med-kr5t)
 #   - a dose taken on the phone is lost when the account undid or snoozed it and archived the medicine
-#     (med-x1o9); a time zone plan dose only where the account got it from an import
+#     (med-x1o9); a time zone plan dose only where the account got it from an import, and
+#     then also when the account holds the dose again under its own id
 #   - a time zone plan dose that an older app version already merged in twice stays twice, and a later Merge can add another planned row
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds.test.js  # "a dose both sides hold keeps the later answer"
