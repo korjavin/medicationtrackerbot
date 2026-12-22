@@ -1931,7 +1931,8 @@ Play Console → Grow users → Store presence → Main store listing. English o
   `Private log for meds, blood pressure, weight, workouts, sleep and food`
 - **Category:** Medical.
 - **Contact details:** a public email `<public support email>`; website
-  `https://<base>/support` (the iOS support URL).
+  `https://<base>/support` (the iOS support URL; 404 until the server has
+  `SUPPORT_CONTACT`, [environment.md](environment.md)).
 - **Full description** (max 4000; it ends with the medical disclaimer, as on iOS):
 
 ```text
@@ -2009,7 +2010,7 @@ Overview answers:
   Backup & import → Erase data on this device, which also deletes the
   anonymous trial record (`local-trial`). **Delete account URL:**
   `https://<base>/delete-account` ([delete-account.md](delete-account.md): the
-  account and the on-device erase).
+  account and the on-device erase; 404 until the server has `SUPPORT_CONTACT`).
 
 Data types (every type not listed: not collected, not shared):
 

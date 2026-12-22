@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/korjavin/medicationtrackerbot/docs"
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
@@ -44,18 +45,25 @@ const (
 // specially, so such an address needs no escaping in any of them.
 var plainEmail = regexp.MustCompile(`^[A-Za-z0-9._+-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$`)
 
-// contactLine is a line that only makes sense with an address: support.md's
-// "By email" and delete-account.md's "Can't sign in?" (each on one line for
-// this). The policy starts a line with the placeholder, so it keeps its sentence.
-var contactLine = regexp.MustCompile(`(?m)^.+<\{\{CONTACT\}\}>.*\n`)
+// renderSupportPages renders both pages by path, or none without a contact:
+// they must not go public with no way to reach us.
+func renderSupportPages(host, contact, name, operator string) map[string][]byte {
+	if contact == "" {
+		return nil
+	}
+	return map[string][]byte{
+		supportPath:       renderPublicPage(docs.Support, host, contact, name, operator),
+		deleteAccountPath: renderPublicPage(docs.DeleteAccount, host, contact, name, operator),
+	}
+}
 
-// supportContact is SUPPORT_CONTACT, the address both pages show. Empty = no
-// address: /support names only the in-app feedback. Anything but a plain address counts
-// as empty; the warning never carries the value.
+// supportContact is SUPPORT_CONTACT, the address both pages show; empty = the
+// pages are off. Anything but a plain address counts as empty; the warning
+// never carries the value.
 func supportContact() string {
 	c := os.Getenv("SUPPORT_CONTACT")
 	if c != "" && !plainEmail.MatchString(c) {
-		slog.Warn("cloudserver: SUPPORT_CONTACT is not a plain email address, ignored")
+		slog.Warn("cloudserver: SUPPORT_CONTACT is not a plain email address, /support and /delete-account stay off")
 		return ""
 	}
 	return c
@@ -77,11 +85,9 @@ func privacyEnv(k, def string) string {
 // The first line, "# <title>", is also the HTML title.
 func renderPublicPage(md []byte, host, contact, name, operator string) []byte {
 	// One pass, so no value is re-expanded. A contact without "@" is not an
-	// autolink (goldmark would drop <...> as raw HTML): use the feedback-form text,
-	// or drop the whole line where contactLine matches.
+	// autolink (goldmark would drop <...> as raw HTML): use the feedback-form text.
 	pairs := []string{"{{CONTACT}}", contact}
 	if !strings.Contains(contact, "@") {
-		md = contactLine.ReplaceAll(md, nil)
 		pairs = []string{"<{{CONTACT}}>", "the in-app feedback form", "{{CONTACT}}", ""}
 	}
 	pairs = append(pairs, "{{NAME}}", name, "{{OPERATOR}}", operator, "{{HOST}}", host)

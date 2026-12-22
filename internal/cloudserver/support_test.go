@@ -21,7 +21,8 @@ func getPage(h http.Handler, host, path string) *httptest.ResponseRecorder {
 }
 
 // bd med-w6gx.38: /support and /delete-account are the base host's, under its
-// unchanged strict CSP, and never an account subdomain's.
+// unchanged strict CSP, and never an account subdomain's. Without a usable
+// SUPPORT_CONTACT they are the base host's ordinary 404.
 func TestRouter_SupportPages(t *testing.T) {
 	const email = "help@example.invalid"
 	const link = `<a href="mailto:` + email + `">` + email + `</a>`
@@ -30,7 +31,7 @@ func TestRouter_SupportPages(t *testing.T) {
 		{"/delete-account", "MyHealthBot — Delete your account or data",
 			"Can't sign in? Write to " + link + " and include your account's web address. Deletion can't be undone, so we first check that the account is yours."},
 	}
-	for _, contact := range []string{email, ""} {
+	for _, contact := range []string{email, "", "not-an-email"} {
 		t.Setenv("SUPPORT_CONTACT", contact)
 		// No fallback to the other addresses of the instance.
 		t.Setenv("PRIVACY_CONTACT", "privacy@example.invalid")
@@ -44,8 +45,21 @@ func TestRouter_SupportPages(t *testing.T) {
 		// router_test.go): neither real tree has a support or delete-account file.
 		h := New("app.example.com", store, testFS(), testAppFS(), testDomainFS(), nil, "", false, false)
 		for _, p := range pages {
+			for _, host := range []string{"acme.app.example.com", "nobody.app.example.com"} {
+				rec := getPage(h, host, p.path)
+				if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), p.title) {
+					t.Errorf("%s%s: status %d, want 404 without the page", host, p.path, rec.Code)
+				}
+			}
 			rec := getPage(h, "app.example.com", p.path)
 			body := rec.Body.String()
+			if contact != email {
+				ordinary := getPage(h, "app.example.com", "/no-such-page")
+				if rec.Code != http.StatusNotFound || body != ordinary.Body.String() {
+					t.Errorf("%s: contact %q: status %d, body %q, want the ordinary 404", p.path, contact, rec.Code, body)
+				}
+				continue
+			}
 			if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
 				t.Fatalf("%s: status %d, type %q", p.path, rec.Code, rec.Header().Get("Content-Type"))
 			}
@@ -54,7 +68,7 @@ func TestRouter_SupportPages(t *testing.T) {
 			}
 			for _, want := range []string{
 				"<title>" + p.title + "</title>", "<h1>" + p.title + "</h1>",
-				`href="https://app.example.com/privacy"`,
+				`href="https://app.example.com/privacy"`, p.contact,
 			} {
 				if !strings.Contains(body, want) {
 					t.Errorf("%s: missing %q", p.path, want)
@@ -65,24 +79,8 @@ func TestRouter_SupportPages(t *testing.T) {
 					t.Errorf("%s: must not contain %q", p.path, bad)
 				}
 			}
-			if got := strings.Contains(body, p.contact); got != (contact != "") {
-				t.Errorf("%s: contact %q: contact text shown = %v", p.path, contact, got)
-			}
-			if contact == "" {
-				for _, bad := range []string{"mailto:", "By email", "Can't sign in?", "the account is yours", "the in-app feedback form"} {
-					if strings.Contains(body, bad) {
-						t.Errorf("%s: unset contact must leave no %q", p.path, bad)
-					}
-				}
-			}
 			if p.path == "/support" && !strings.Contains(body, "<strong>Settings → Send feedback</strong>") {
-				t.Error("/support must always name the in-app feedback")
-			}
-			for _, host := range []string{"acme.app.example.com", "nobody.app.example.com"} {
-				rec := getPage(h, host, p.path)
-				if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), p.title) {
-					t.Errorf("%s%s: status %d, want 404 without the page", host, p.path, rec.Code)
-				}
+				t.Error("/support must name the in-app feedback")
 			}
 		}
 	}
