@@ -164,14 +164,8 @@ func TestDeleteDue_SignInAndDueDate(t *testing.T) {
 			addPasskey(t, r, "k2", "a1", zero)
 			signIn(t, r, "k1", after)
 		}, signedIn: "yes"},
-		{name: "claimed, no passkey left", setup: func(t *testing.T, r *cloudstore.Repo) {
-			if err := r.SetRecoveryMaterial(t.Context(), "a1", cloudstore.Envelope{Nonce: []byte("n"), CT: []byte("c")}, []byte("v")); err != nil {
-				t.Fatal(err)
-			}
-			if err := r.DeleteCredentialWithEnvelope(t.Context(), "a1", []byte("k1")); err != nil {
-				t.Fatal(err)
-			}
-		}, signedIn: "unclear (no passkey is left"},
+		// "no" only because a removal cancels: TestDeleteRequest_RemovedPasskey.
+		{name: "claimed, no passkey left", setup: func(t *testing.T, r *cloudstore.Repo) { removeLastPasskey(t, r, "k1") }, signedIn: "no", due: true},
 		{name: "invite never claimed", unclaimed: true, signedIn: "no", due: true},
 		{name: "clock behind the request", now: before, signedIn: "unclear (this server's clock is behind the request date)"},
 		{name: "zero request date", requested: zero, signedIn: "unclear (the request date is not a real date)"},
@@ -212,6 +206,77 @@ func TestDeleteDue_SignInAndDueDate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func removePasskey(t *testing.T, r *cloudstore.Repo, id string) {
+	t.Helper()
+	if err := r.DeleteCredentialWithEnvelope(t.Context(), "a1", []byte(id)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// removeLastPasskey sets up recovery first: without it the last one can't go.
+func removeLastPasskey(t *testing.T, r *cloudstore.Repo, id string) {
+	t.Helper()
+	if err := r.SetRecoveryMaterial(t.Context(), "a1", cloudstore.Envelope{Nonce: []byte("n"), CT: []byte("c")}, []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	removePasskey(t, r, id)
+}
+
+// Removing a passkey takes its sign-in dates along, so removing one that signed
+// in since the request cancels the request. Nothing else about a removal does.
+func TestDeleteRequest_RemovedPasskey(t *testing.T) {
+	before, after := delRequested.Add(-time.Second), delRequested.Add(time.Second)
+	for _, tc := range []struct {
+		name      string
+		created   time.Time
+		signedIn  time.Time // zero = never
+		cancelled bool
+	}{
+		{"signed in after", delCreated, after, true},
+		{"signed in the same second", delCreated, delRequested, true},
+		{"created after", after, time.Time{}, true},
+		{"last used before", delCreated, before, false},
+		{"never used", delCreated, time.Time{}, false},
+		{"zero dates", time.Unix(0, 0), time.Unix(0, 0), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGraphStore(t)
+			mkAccount(t, r, "a1", "acme", true, delCreated, "")
+			mkAccount(t, r, "a2", "other", true, delCreated, "")
+			addPasskey(t, r, "kB", "a1", delCreated)
+			for _, sub := range []string{"acme", "other"} {
+				if _, err := r.SetDeleteRequest(t.Context(), sub, delRequested); err != nil {
+					t.Fatal(err)
+				}
+			}
+			addPasskey(t, r, "kA", "a1", tc.created)
+			if !tc.signedIn.IsZero() {
+				signIn(t, r, "kA", tc.signedIn)
+			}
+			removePasskey(t, r, "kA")
+			out := deleteDue(t, r, delDue)
+			if got := !strings.Contains(out, "acme"); got != tc.cancelled {
+				t.Errorf("cancelled = %v, want %v:\n%s", got, tc.cancelled, out)
+			}
+			mustHave(t, out, "other")
+		})
+	}
+
+	t.Run("a refused removal keeps the date", func(t *testing.T) {
+		r := newGraphStore(t)
+		mkAccount(t, r, "a1", "acme", true, delCreated, "")
+		addPasskey(t, r, "kA", "a1", delCreated)
+		if _, err := r.SetDeleteRequest(t.Context(), "acme", delRequested); err != nil {
+			t.Fatal(err)
+		}
+		signIn(t, r, "kA", after)
+		if err := r.DeleteCredentialWithEnvelope(t.Context(), "a1", []byte("kA")); !errors.Is(err, cloudstore.ErrLastCredential) {
+			t.Fatalf("err = %v, want ErrLastCredential", err)
+		}
+		mustHave(t, deleteDue(t, r, delDue), "acme", "yes")
+	})
 }
 
 func TestInspect_DeleteRequestLine(t *testing.T) {
@@ -318,8 +383,9 @@ func TestDeleteRequest_TelegramWarning(t *testing.T) {
 		t.Fatalf("code %d, %d messages, want one\n%s", code, len(calls), out)
 	}
 	mustHave(t, out, "warning sent")
-	want := "Someone asked us to delete your Acme Health account. If it wasn't you, sign in to the app before " +
-		delDue.Format("2 January 2006") + " (UTC) and the request is cancelled. If it was you, do nothing: the account and its data are deleted on or after that date."
+	want := "Someone asked us to delete your Acme Health account. If it was you, do nothing: the account and its data are deleted on or after " +
+		delDue.Format("2 January 2006") + " (UTC).\n\nIf it wasn't you, sign in with your passkey before that date and the request is cancelled. Opening the app where you're already signed in doesn't count. " +
+		"To be sure, open Settings → Devices & connectors → Add a device in the app and tap \"Unlock with passkey\". When a code appears, you're done: go back without using it, and never send it to anyone. No device is added."
 	if got := calls[0]; got.path != "/bot"+token+"/sendMessage" || got.body["chat_id"] != float64(chat) || got.body["text"] != want {
 		t.Errorf("sent %+v\nwant text %q", got, want)
 	}
@@ -339,8 +405,10 @@ func TestDeleteRequest_TelegramWarning(t *testing.T) {
 	}
 }
 
-// The server never sets, clears or reads the date: the column is named only in
-// the store file, and that file's functions are called only from the CLI.
+// The column is named only in the store file. That file's functions are called
+// only from the CLI, except the one that cancels when a passkey is removed; and
+// no other code removes a passkey (repo.go's account delete builds its statement
+// from a table list, and the date goes with the account).
 func TestDeleteRequest_OnlyTheCLITouchesTheDate(t *testing.T) {
 	const storeFile = "internal/cloudstore/delete_request.go"
 	allowed := map[string][]string{
@@ -349,6 +417,19 @@ func TestDeleteRequest_OnlyTheCLITouchesTheDate(t *testing.T) {
 		"ClearDeleteRequest":       {storeFile, "cmd/cloud/delete_request.go"},
 		"DeleteRequests(":          {storeFile, "cmd/cloud/delete_request.go"},
 		"DeleteRequestBySubdomain": {storeFile, "cmd/cloud/delete_request.go", "cmd/cloud/admin.go"},
+
+		"DeleteAccountUnlessRequested":    {storeFile, "cmd/cloud/admin.go"},
+		"cancelDeleteRequestSignedInWith": {storeFile, "internal/cloudstore/repo.go"},
+		"DELETE FROM credentials":         {"internal/cloudstore/repo.go"},
+	}
+	repoSrc, err := os.ReadFile(filepath.Join("..", "..", "internal", "cloudstore", "repo.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"cancelDeleteRequestSignedInWith(", "DELETE FROM credentials"} {
+		if n := strings.Count(string(repoSrc), name); n != 1 {
+			t.Errorf("repo.go has %q %d times, want once: every passkey removal must cancel first", name, n)
+		}
 	}
 	root := filepath.Join("..", "..")
 	seen := map[string]bool{}
@@ -388,6 +469,80 @@ func TestDeleteRequest_OnlyTheCLITouchesTheDate(t *testing.T) {
 		if !seen[name] {
 			t.Errorf("%s not found: renamed? update this test", name)
 		}
+	}
+}
+
+// readerFunc is the operator's terminal: Read runs while the prompt is open.
+type readerFunc func(p []byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestDelete_HoldsToTheOpenRequest(t *testing.T) {
+	after := delRequested.Add(time.Hour)
+	const wayOut = "To delete anyway: cloud admin delete-request --cancel acme, then cloud admin delete acme"
+	for _, tc := range []struct {
+		name      string
+		noRequest bool
+		now       time.Time
+		before    func(t *testing.T, r *cloudstore.Repo)
+		prompt    func(t *testing.T, r *cloudstore.Repo) // while the prompt is open
+		refused   []string                               // nil: deleted
+	}{
+		{name: "due", now: delDue},
+		{name: "no request", noRequest: true, now: delRequested},
+		{name: "not due", now: delDue.Add(-time.Second), refused: []string{"it is not due yet", wayOut}},
+		{name: "signed in since", now: delDue, before: func(t *testing.T, r *cloudstore.Repo) { signIn(t, r, "k1", after) },
+			refused: []string{"signed in since: yes", "someone signed in since the request", wayOut}},
+		{name: "unclear", now: delDue, before: func(t *testing.T, r *cloudstore.Repo) { signIn(t, r, "k1", time.Unix(0, 0)) },
+			refused: []string{"it is unclear whether someone signed in since the request: a passkey has no valid last sign-in date", wayOut}},
+		{name: "sign-in during the prompt", now: delDue, prompt: func(t *testing.T, r *cloudstore.Repo) { signIn(t, r, "k1", delDue) },
+			refused: []string{"signed in since: no", "someone signed in since the request", wayOut}},
+		{name: "sign-in and device removal during the prompt", now: delDue, prompt: func(t *testing.T, r *cloudstore.Repo) {
+			signIn(t, r, "k1", delDue)
+			removeLastPasskey(t, r, "k1")
+		}, refused: []string{"was cancelled while you confirmed"}},
+		{name: "request during the prompt", noRequest: true, now: delRequested, prompt: func(t *testing.T, r *cloudstore.Repo) {
+			if _, err := r.SetDeleteRequest(t.Context(), "acme", delRequested); err != nil {
+				t.Fatal(err)
+			}
+		}, refused: []string{"it is not due yet", wayOut}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newGraphStore(t)
+			mkAccount(t, r, "a1", "acme", true, delCreated, "")
+			addPasskey(t, r, "k1", "a1", delCreated)
+			if !tc.noRequest {
+				if _, err := r.SetDeleteRequest(t.Context(), "acme", delRequested); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.before != nil {
+				tc.before(t, r)
+			}
+			prompted := false
+			stdin := readerFunc(func(p []byte) (int, error) {
+				prompted = true
+				if tc.prompt != nil {
+					tc.prompt(t, r)
+				}
+				return copy(p, "acme\n"), nil
+			})
+			code, out := captureOutput(t, func() int { return adminDelete(context.Background(), r, "acme", stdin, tc.now) })
+			mustHave(t, out, tc.refused...)
+			if tc.noRequest == strings.HasPrefix(out, "delete requested ") {
+				t.Errorf("request line above the prompt: want %v\n%s", !tc.noRequest, out)
+			}
+			_, err := r.AccountBySubdomain(t.Context(), "acme")
+			if tc.refused == nil {
+				if code != 0 || !errors.Is(err, sql.ErrNoRows) {
+					t.Errorf("code %d, account lookup %v, want it deleted\n%s", code, err, out)
+				}
+				return
+			}
+			if code != 1 || err != nil || prompted != (tc.prompt != nil) {
+				t.Errorf("code %d, account lookup %v, prompted %v\n%s", code, err, prompted, out)
+			}
+		})
 	}
 }
 

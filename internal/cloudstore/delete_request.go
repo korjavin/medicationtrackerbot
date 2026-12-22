@@ -3,15 +3,17 @@ package cloudstore
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	storedb "github.com/korjavin/medicationtrackerbot/internal/store/db"
 )
 
 // Deletion on request for someone who cannot sign in (bd med-w6gx.46,
-// docs/cloud-operations-security.md §4). Every function here is the operator
-// CLI's: the server neither writes nor reads the date
-// (TestDeleteRequest_OnlyTheCLITouchesTheDate, cmd/cloud).
+// docs/cloud-operations-security.md §4). The functions here are the operator
+// CLI's; the server touches the date in one place only, when a passkey is
+// removed (cancelDeleteRequestSignedInWith). Enforced by
+// TestDeleteRequest_OnlyTheCLITouchesTheDate (cmd/cloud).
 
 // DeleteRequestDays is how long an account is kept after someone asked us to
 // delete it. The CLI, the Telegram warning and the /delete-account page take
@@ -50,7 +52,7 @@ type DeleteRequest struct {
 
 // evaluate fills in everything that follows from the dates. A deletion cannot
 // be undone, so every doubt ends in "yes" or "unclear", never in Due.
-func (d *DeleteRequest) evaluate(accountCreated time.Time, claimed bool, creds []Credential, now time.Time) {
+func (d *DeleteRequest) evaluate(accountCreated time.Time, creds []Credential, now time.Time) {
 	d.DueAt = DeleteRequestDue(d.RequestedAt)
 	d.SignedIn = SignedInUnclear
 	switch {
@@ -83,10 +85,9 @@ func (d *DeleteRequest) evaluate(accountCreated time.Time, claimed bool, creds [
 			return
 		}
 	}
-	if claimed && len(creds) == 0 {
-		d.Unclear = "no passkey is left on the account, and its sign-in dates went with it"
-		return
-	}
+	// No passkey left is a "no" as well: removing one that signed in since the
+	// request cancels it (cancelDeleteRequestSignedInWith), and a recovery would
+	// have created a new one.
 	d.SignedIn = SignedInNo
 	d.Due = !now.Before(d.DueAt)
 }
@@ -108,6 +109,22 @@ func (r *Repo) ClearDeleteRequest(ctx context.Context, subdomain string) (bool, 
 		subdomain)
 }
 
+// cancelDeleteRequestSignedInWith clears accountID's request date if the passkey
+// about to be removed was created or last used at or after it: the row is the
+// only proof of that sign-in, and the account would become due without it. Call
+// it in the removing transaction, before the DELETE. A NULL on either side
+// compares as false, so nothing else is cleared.
+func cancelDeleteRequestSignedInWith(ctx context.Context, tx storedb.TX, accountID string, credentialID []byte) error {
+	_, err := tx.ExecContext(ctx,
+		`UPDATE accounts SET delete_requested_unix = NULL
+		  WHERE id = ? AND EXISTS (SELECT 1 FROM credentials c
+		    WHERE c.id = ? AND c.account_id = accounts.id
+		      AND (c.created_at_unix >= accounts.delete_requested_unix
+		        OR c.last_asserted_at_unix >= accounts.delete_requested_unix))`,
+		accountID, credentialID)
+	return err
+}
+
 func (r *Repo) updateDeleteRequest(ctx context.Context, subdomain, query string, args ...any) (bool, error) {
 	result, err := r.db.ExecContext(ctx, query, args...)
 	if err != nil {
@@ -125,13 +142,16 @@ func (r *Repo) updateDeleteRequest(ctx context.Context, subdomain, query string,
 
 // DeleteRequests returns every open request, oldest first, as of now.
 func (r *Repo) DeleteRequests(ctx context.Context, now time.Time) ([]DeleteRequest, error) {
+	return deleteRequests(ctx, r.db, now)
+}
+
+func deleteRequests(ctx context.Context, q storedb.TX, now time.Time) ([]DeleteRequest, error) {
 	type row struct {
 		req     DeleteRequest
 		created time.Time
-		claimed bool
 	}
-	rows, err := r.db.QueryContext(ctx,
-		`SELECT id, subdomain, created_at_unix, claim_token_hash IS NULL, delete_requested_unix
+	rows, err := q.QueryContext(ctx,
+		`SELECT id, subdomain, created_at_unix, delete_requested_unix
 		   FROM accounts WHERE delete_requested_unix IS NOT NULL ORDER BY delete_requested_unix, subdomain`)
 	if err != nil {
 		return nil, err
@@ -143,7 +163,7 @@ func (r *Repo) DeleteRequests(ctx context.Context, now time.Time) ([]DeleteReque
 			f                  row
 			created, requested int64
 		)
-		if err := rows.Scan(&f.req.AccountID, &f.req.Subdomain, &created, &f.claimed, &requested); err != nil {
+		if err := rows.Scan(&f.req.AccountID, &f.req.Subdomain, &created, &requested); err != nil {
 			return nil, err
 		}
 		f.created, f.req.RequestedAt = storedb.UnixToTime(created), storedb.UnixToTime(requested)
@@ -155,11 +175,11 @@ func (r *Repo) DeleteRequests(ctx context.Context, now time.Time) ([]DeleteReque
 
 	var out []DeleteRequest
 	for _, f := range found {
-		creds, err := r.CredentialsByAccount(ctx, f.req.AccountID)
+		creds, err := credentialsByAccount(ctx, q, f.req.AccountID)
 		if err != nil {
 			return nil, err
 		}
-		f.req.evaluate(f.created, f.claimed, creds, now)
+		f.req.evaluate(f.created, creds, now)
 		out = append(out, f.req)
 	}
 	return out, nil
@@ -168,8 +188,43 @@ func (r *Repo) DeleteRequests(ctx context.Context, now time.Time) ([]DeleteReque
 // DeleteRequestBySubdomain returns the account's open request, or
 // sql.ErrNoRows when none is set.
 func (r *Repo) DeleteRequestBySubdomain(ctx context.Context, subdomain string, now time.Time) (*DeleteRequest, error) {
+	return deleteRequestBySubdomain(ctx, r.db, subdomain, now)
+}
+
+// ErrDeleteRequestNotDue: the account has an open request that does not allow a
+// deletion (now), or lost the one the operator was shown.
+var ErrDeleteRequestNotDue = errors.New("the delete request is not due")
+
+// DeleteAccountUnlessRequested is DeleteAccount for the operator's delete
+// command: it refuses with ErrDeleteRequestNotDue while an open request is not
+// Due. shown says whether the operator confirmed with an open request on
+// screen; if that is gone by now, a sign-in or a cancel came in between. The
+// check and the delete share one transaction (BEGIN IMMEDIATE, see
+// storedb.Open), so no sign-in can land between them.
+func (r *Repo) DeleteAccountUnlessRequested(ctx context.Context, subdomain string, shown bool, now time.Time) error {
+	return r.db.WithTx(ctx, func(tx storedb.TX) error {
+		var accountID string
+		if err := tx.QueryRowContext(ctx, `SELECT id FROM accounts WHERE subdomain = ?`, subdomain).Scan(&accountID); err != nil {
+			return err
+		}
+		req, err := deleteRequestBySubdomain(ctx, tx, subdomain, now)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			if shown {
+				return ErrDeleteRequestNotDue
+			}
+		case err != nil:
+			return err
+		case !req.Due:
+			return ErrDeleteRequestNotDue
+		}
+		return deleteAccountTx(ctx, tx, accountID)
+	})
+}
+
+func deleteRequestBySubdomain(ctx context.Context, q storedb.TX, subdomain string, now time.Time) (*DeleteRequest, error) {
 	// ponytail: scans the few open requests; a WHERE clause if there are ever many.
-	reqs, err := r.DeleteRequests(ctx, now)
+	reqs, err := deleteRequests(ctx, q, now)
 	if err != nil {
 		return nil, err
 	}

@@ -27,7 +27,9 @@ func writtenDate(t time.Time) string {
 // deleteWarning is the one message the account's linked Telegram chat gets. It
 // never says who asked or how.
 func deleteWarning(productName string, due time.Time) string {
-	return fmt.Sprintf("Someone asked us to delete your %s account. If it wasn't you, sign in to the app before %s and the request is cancelled. If it was you, do nothing: the account and its data are deleted on or after that date.",
+	return fmt.Sprintf(`Someone asked us to delete your %s account. If it was you, do nothing: the account and its data are deleted on or after %s.
+
+If it wasn't you, sign in with your passkey before that date and the request is cancelled. Opening the app where you're already signed in doesn't count. To be sure, open Settings → Devices & connectors → Add a device in the app and tap "Unlock with passkey". When a code appears, you're done: go back without using it, and never send it to anyone. No device is added.`,
 		productName, writtenDate(due))
 }
 
@@ -42,6 +44,23 @@ func signedInText(r *cloudstore.DeleteRequest) string {
 func deleteRequestLine(r *cloudstore.DeleteRequest) string {
 	return fmt.Sprintf("delete requested %s, due %s, signed in since: %s",
 		r.RequestedAt.Format(time.RFC3339), r.DueAt.Format(time.RFC3339), signedInText(r))
+}
+
+// printDeleteRefused says why `delete` stops at the open request, and the way
+// out. nil: the request the operator confirmed on is no longer there.
+func printDeleteRefused(subdomain string, r *cloudstore.DeleteRequest) {
+	if r == nil {
+		fmt.Fprintf(os.Stderr, "refused, nothing deleted: the delete request for %s was cancelled while you confirmed. Check with: cloud admin inspect %s\n", subdomain, subdomain)
+		return
+	}
+	reason := "it is not due yet"
+	switch r.SignedIn {
+	case cloudstore.SignedInYes:
+		reason = "someone signed in since the request"
+	case cloudstore.SignedInUnclear:
+		reason = "it is unclear whether someone signed in since the request: " + r.Unclear
+	}
+	fmt.Fprintf(os.Stderr, "refused, nothing deleted: %s. To delete anyway: cloud admin delete-request --cancel %s, then cloud admin delete %s\n", reason, subdomain, subdomain)
 }
 
 func adminDeleteRequest(ctx context.Context, store *cloudstore.Repo, cfg config, args []string, now time.Time) int {

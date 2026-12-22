@@ -240,6 +240,8 @@ feedback.
    the recovery code or from another device). A sync, an open tab, a Telegram tap
    or a sent reminder does not count. A session is not extended, so an owner who
    keeps using the app online has to sign in again well within the window.
+   Removing a device that signed in after the request date cancels the request
+   too, because the proof of that sign-in goes with the device.
 3. After 180 days with no sign-in, the operator deletes the account. After a
    sign-in, the operator cancels the request and writes to nobody.
 4. Someone who has the Emergency Kit recovers the account and deletes it in the
@@ -253,7 +255,9 @@ feedback.
    also when it says "no such subdomain".
 3. Send the fixed reply below, whatever the command printed. Never add whether
    the account exists, was warned or was signed in to.
-4. Delete the mail and the reply. Keep no note: the account holds the date.
+4. Delete the request wherever it arrived: the mail and the reply, the pulled
+   feedback file, the message in the developer's Telegram chat. Keep no note: the
+   account holds the date.
 
 If the command says someone signed in since an earlier request, that request is
 over. Run `delete-request --cancel <subdomain>`, then `delete-request` again for
@@ -281,7 +285,27 @@ Run `cloud admin delete-due` right before you act; it lists every open request.
 |---|---|
 | `signed in since: yes` | `cloud admin delete-request --cancel <subdomain>`, any day |
 | `due today: yes` | `cloud admin delete <subdomain>` |
-| `signed in since: unclear (…)` | Do not delete. The tool names the missing fact, for example a clock behind the request date, or no passkey left on the account. Settle it first |
+| `signed in since: unclear (…)` | Never delete. Look at the fact it names (below), then fix it or cancel the request |
+
+While a request is open, `cloud admin delete` prints it above the confirmation and
+refuses unless it is due with no sign-in since. It checks again after you confirm,
+so a sign-in during the prompt still saves the account. To delete anyway, for
+example when the owner asks for it while signed in, run
+`delete-request --cancel <subdomain>` first.
+
+A request is `unclear` in these cases:
+
+- **The server's clock is behind the request date.** Set the clock right and run
+  `delete-due` again.
+- **The request date is not a real date, or is before the account was created.**
+  Cancel the request and start it again.
+- **A passkey has no valid creation or sign-in date.** Nobody can say when it was
+  last used. Cancel the request, or wait for a sign-in with a good date.
+
+An account with no passkey left shows `no`, because removing a device that signed
+in after the request cancels the request at that moment. That holds only while the
+server runs a build with this rule. After a rollback to a build without it, treat
+an account with no passkey (`inspect` lists no devices) as `unclear`.
 
 **Known limits**
 
@@ -290,11 +314,9 @@ Run `cloud admin delete-due` right before you act; it lists every open request.
 - Anyone who knows an address can start the window. Only a sign-in stops it.
 - An owner whose session has expired and who keeps using the app offline, without
   signing in, does not cancel the request.
-- A sign-in date is stored with its passkey. If the owner signs in with one
-  device, removes that device from another one, and then does not sign in again,
-  the tool cannot see the sign-in.
 - After `cloud.db` is restored from a backup, sign-ins made since that copy are
-  missing. Cancel every open request and start it again.
+  missing. Cancel every open request and start it again. The due dates
+  then lie later than the requester was told; do not move them back.
 
 ### Time-boxed rows: invite requests
 

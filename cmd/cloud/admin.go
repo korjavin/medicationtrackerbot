@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"text/tabwriter"
 	"time"
@@ -68,7 +69,7 @@ func runAdmin(cfg config, args []string) int {
 			fmt.Fprintln(os.Stderr, "usage: cloud admin delete <subdomain>")
 			return 1
 		}
-		return adminDelete(ctx, store, args[1])
+		return adminDelete(ctx, store, args[1], os.Stdin, time.Now().UTC())
 	case "delete-request":
 		return adminDeleteRequest(ctx, store, cfg, args[1:], time.Now().UTC())
 	case "delete-due":
@@ -359,7 +360,7 @@ func adminRevoke(ctx context.Context, store *cloudstore.Repo, subdomain string) 
 	return 0
 }
 
-func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string) int {
+func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string, stdin io.Reader, now time.Time) int {
 	if _, err := store.AccountBySubdomain(ctx, subdomain); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			fmt.Fprintf(os.Stderr, "no such subdomain: %s\n", subdomain)
@@ -369,8 +370,21 @@ func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string) 
 		return 1
 	}
 
+	req, err := store.DeleteRequestBySubdomain(ctx, subdomain, now)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		fmt.Fprintf(os.Stderr, "delete failed: %v\n", err)
+		return 1
+	}
+	if req != nil {
+		fmt.Println(deleteRequestLine(req))
+		if !req.Due {
+			printDeleteRefused(subdomain, req)
+			return 1
+		}
+	}
+
 	fmt.Printf("This permanently deletes account %q and all its data. Type the subdomain to confirm: ", subdomain)
-	reader := bufio.NewReader(os.Stdin)
+	reader := bufio.NewReader(stdin)
 	confirmation, _ := reader.ReadString('\n')
 	confirmation = trimNewline(confirmation)
 	if confirmation != subdomain {
@@ -378,7 +392,14 @@ func adminDelete(ctx context.Context, store *cloudstore.Repo, subdomain string) 
 		return 1
 	}
 
-	if err := store.DeleteAccount(ctx, subdomain); err != nil {
+	err = store.DeleteAccountUnlessRequested(ctx, subdomain, req != nil, now)
+	if errors.Is(err, cloudstore.ErrDeleteRequestNotDue) {
+		// Something changed while the prompt was open; nil if the request is gone.
+		req, _ = store.DeleteRequestBySubdomain(ctx, subdomain, now)
+		printDeleteRefused(subdomain, req)
+		return 1
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "delete failed: %v\n", err)
 		return 1
 	}

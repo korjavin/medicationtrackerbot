@@ -8,7 +8,7 @@ backup** if you use the app without an account.
 
 ## With an account
 
-You do not need the app for this: a browser works too.
+You can do this in the app or in a browser. If the browser can't find your passkey, use the app: a passkey made in the Android app may not work in a browser.
 
 1. Open the app, or open your account's web address in a browser, and unlock it
    with your passkey.
@@ -17,7 +17,7 @@ You do not need the app for this: a browser works too.
 3. Tap **Delete account**, type DELETE and confirm.
 4. Confirm with your passkey.
 
-Can't sign in? Write to <{{CONTACT}}> and include your account's web address. We delete the account after {{DELETE_DAYS}} days. Signing in to the account in that time cancels the request.
+Can't sign in? Write to <{{CONTACT}}> and include your account's web address. We delete the account after {{DELETE_DAYS}} days. Signing in to the account with a passkey in that time cancels the request; opening the app where it is already signed in doesn't.
 
 ### What is deleted
 
