@@ -43,6 +43,7 @@ const CUT_AFTER_SLOT_DAY = [{ recordId: 'ledgercut', clientTs: 0, deleted: false
 // The assistant's fixed replies, word for word (bd med-w6gx.55).
 const DONE_TEXT = '✅ Done.';
 const SAVED_LINE = '✅ Updated in the app.'; // detailed only (bd med-w6gx.57)
+const ALREADY_TEXT = 'Already recorded. Nothing was changed. If you meant another dose, log it in the app.'; // bd med-w6gx.60
 const NOTED_TEXT = 'Noted. No health record was changed.';
 const NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
@@ -2617,6 +2618,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         tool_calls: requests.map((r, i) => ({ id: `c${i}`, function: { name: 'mcp_call', arguments: typeof r === 'string' ? r : JSON.stringify(r) } })),
     });
     const say = (content = `All logged, ${SECRET}!`) => ({ content });
+    const reads = (n) => Array.from({ length: n }, () => turn({ operation_id: 'medications.list' }));
 
     beforeEach(() => {
         vi.stubGlobal('document', { querySelector: (q) => (q === 'meta[name="medtracker-trial-ai"]' ? { content: '1' } : null) });
@@ -2867,8 +2869,114 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         }
     });
 
+    // bd med-w6gx.60 — a dose that is there already, as the message says.
+    const marked = (status) => {
+        const { intake } = seed();
+        Object.assign(intake[0], { status, taken_at: status === 'TAKEN' ? SLOT_ISO : null });
+        return { intake };
+    };
+    const skip = (...occ_ids) => write('medications.doses.act', { occ_ids, action: 'skip' });
+    const confirm = (...intake_ids) => write('medications.confirm_schedule', { intake_ids });
+    const stockA = async (t) => (await t.records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count;
+
     it.each(both.flatMap((v) => [
-        [v, 'the model says try again', [turn(take(DOSE_A)), say('Try again!')], UNSURE_TEXT],
+        [v, 'doses.act', take(DOSE_A)],
+        [v, 'confirm_schedule by id', confirm(DOSE_A)],
+        [v, 'confirm_schedule by time', write('medications.confirm_schedule', { scheduled_at: SLOT_ISO, medication_ids: ['med-a'] })],
+    ]))('a dose confirmed by button, then reported again, is already recorded (%s): %s', async (verbosity, _name, call) => {
+        const t = setup([turn(call), say('Try again!')], { verbosity });
+        await t.applier()(medsNamed(confirmEvent, ['med-a']), 8);
+        t.editReply.mockClear();
+        const before = structuredClone(await t.records.list('intake'));
+        await t.send();
+        expectReply(t.editReply, verbosity === 'generic' ? ALREADY_TEXT : `Try again!\n\n${ALREADY_TEXT}`);
+        expect(await t.records.list('intake')).toEqual(before);
+        expect(before.filter((r) => r.status === 'TAKEN')).toHaveLength(1);
+        expect(await stockA(t)).toBe(29);
+    });
+
+    it('a skipped dose reported as skipped is already recorded; a long answer is cut, the line never; an empty one is the line alone', async () => {
+        const generic = setup([turn(skip(DOSE_A)), say()], { seedMore: marked('SKIPPED') });
+        await generic.send();
+        expectReply(generic.editReply, ALREADY_TEXT);
+        const long = setup([turn(skip(DOSE_A)), say('💊'.repeat(900))], { verbosity: 'detailed', seedMore: marked('SKIPPED') });
+        await long.send();
+        const [[, text]] = long.editReply.mock.calls;
+        expect([...text]).toHaveLength(900);
+        expect(text.endsWith(`💊…\n\n${ALREADY_TEXT}`)).toBe(true);
+        const empty = setup([turn(skip(DOSE_A)), say('')], { verbosity: 'detailed', seedMore: marked('SKIPPED') });
+        await empty.send();
+        expectReply(empty.editReply, ALREADY_TEXT);
+        expect(await empty.dose(DOSE_A)).toBe('SKIPPED');
+    });
+
+    // The record says the opposite of the message: never "already recorded".
+    it.each(both.flatMap((v) => [
+        [v, 'took it, recorded as skipped', 'SKIPPED', [turn(take(DOSE_A))]],
+        [v, 'took it, recorded as skipped, confirm_schedule', 'SKIPPED', [turn(confirm(DOSE_A))]],
+        [v, 'took it, recorded as skipped, then the model asks for skipped', 'SKIPPED', [turn(take(DOSE_A)), turn(skip(DOSE_A))]],
+        [v, 'skipped it, recorded as taken', 'TAKEN', [turn(skip(DOSE_A))]],
+        [v, 'skipped it, recorded as taken, medications.skip', 'TAKEN', [turn(write('medications.skip', { intake_id: DOSE_A }))]],
+        [v, 'skipped it, recorded as taken, then the model asks for taken', 'TAKEN', [turn(skip(DOSE_A)), turn(take(DOSE_A))]],
+    ]))('a dose recorded the other way round is never "already recorded" (%s): %s', async (verbosity, _name, status, script) => {
+        const t = setup([...script, say('Already there!')], { verbosity, seedMore: marked(status) });
+        await t.send();
+        expectReply(t.editReply, verbosity === 'generic' ? NOTHING_SAVED_TEXT : UNSURE_TEXT);
+        expect(await t.dose(DOSE_A)).toBe(status);
+        expect(await stockA(t)).toBe(30);
+    });
+
+    it('took it, recorded as skipped: a change that is really saved is Done', async () => {
+        const undo = write('medications.doses.act', { occ_ids: [DOSE_A], action: 'undo' });
+        const t = setup([turn(take(DOSE_A)), turn(undo), turn(take(DOSE_A)), say()], { seedMore: marked('SKIPPED') });
+        await t.send();
+        expectReply(t.editReply, DONE_TEXT);
+        expect(await t.dose(DOSE_A)).toBe('TAKEN');
+    });
+
+    const WORKOUT = { workoutsession: [{ recordId: 's-42', clientTs: 1, deleted: false, id: 42, group_id: -1, variant_id: 0, scheduled_date: SLOT_ISO, status: 'in_progress', snoozed_until: null, snooze_count: 0 }] };
+    const finish = write('workouts.sessions.status', { status: 'completed' }, { params: { id: 42 } });
+    const help = (args) => ({ content: null, tool_calls: [{ id: 'h', function: { name: 'mcp_help', arguments: JSON.stringify(args) } }] });
+    it.each(both.flatMap((v) => [
+        [v, 'two doses, one already taken, in one call', [turn(take(DOSE_A, DOSE_B))], marked('TAKEN')],
+        [v, 'two doses, one already taken, in two calls', [turn(take(DOSE_A)), turn(take(DOSE_B))], marked('TAKEN')],
+        [v, 'the same dose twice', [turn(take(DOSE_A)), turn(take(DOSE_A))]],
+        [v, 'the same dose with act, then confirm_schedule', [turn(take(DOSE_A)), turn(confirm(DOSE_A))]],
+        [v, 'the same workout status twice', [turn(finish), turn(finish)], WORKOUT],
+        [v, 'help, schema, list, act and two more reads', [help({}), help({ operation_id: 'medications.doses.act' }), ...reads(1), turn(take(DOSE_A)), ...reads(2)]],
+    ]))('everything is in the app, so it is saved, not uncertain (%s): %s', async (verbosity, _name, script, seedMore) => {
+        const t = setup([...script, say('Noted')], { verbosity, seedMore });
+        await t.send();
+        expectReply(t.editReply, verbosity === 'generic' ? DONE_TEXT : `Noted\n\n${SAVED_LINE}`);
+        if (seedMore !== WORKOUT) expect(await t.dose(DOSE_A)).toBe('TAKEN');
+        if (seedMore && seedMore.intake) expect(await t.dose(DOSE_B)).toBe('TAKEN');
+    });
+
+    it.each(both)('a second identical entry that is lost stays uncertain (%s)', async (verbosity) => {
+        const refused = setup([turn(bp()), turn(bp()), say()], { verbosity });
+        const put = refused.records.put;
+        let puts = 0;
+        refused.records.put = async (type, r) => {
+            if (type === 'bp') { puts += 1; if (puts > 1) throw new Error('quota'); }
+            return put(type, r);
+        };
+        await refused.send();
+        expect(puts).toBe(2);
+        expectReply(refused.editReply, UNSURE_TEXT);
+        expect(await refused.count('bp')).toBe(1);
+        let parses = 0;
+        const parse = { get items() { parses += 1; return parses > 1 ? [] : [EGGS]; } }; // the AI reads nothing the second time
+        for (const [again, more] of [[meal(), { parse }], [meal({ dry_run: true }), {}]]) {
+            const t = setup([turn(meal()), turn(again), say()], { verbosity, ...more });
+            await t.send();
+            expect(t.sent.parse).toBe(2);
+            expectReply(t.editReply, UNSURE_TEXT);
+            expect(await t.count('foodlog')).toBe(1);
+        }
+    });
+
+    it.each(both.flatMap((v) => [
+        [v, 'the rounds run out', [turn(take(DOSE_A)), ...reads(7), say('Try again!')], UNSURE_TEXT],
         [v, 'another dose is refused', [turn(take(DOSE_A), take('intake-med-a-1')), say()], UNSURE_TEXT],
         [v, 'the same call names an unknown dose', [turn(take(DOSE_A, 'intake-med-a-1')), say('Try again!')], UNSURE_TEXT],
         [v, 'the same confirm names an unknown dose', [turn(write('medications.confirm_schedule', { intake_ids: [DOSE_A, 'intake-med-a-1'] })), say('Try again!')], UNSURE_TEXT],
@@ -2908,7 +3016,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     });
 
     it.each(both)('a run that used up its rounds cannot promise it saved everything (%s)', async (verbosity) => {
-        const t = setup([turn(take(DOSE_A)), ...Array.from({ length: 4 }, () => turn({ operation_id: 'medications.list' })), say()], { verbosity });
+        const t = setup([turn(take(DOSE_A)), ...reads(7), say()], { verbosity });
         await t.send();
         expectReply(t.editReply, UNSURE_TEXT);
     });

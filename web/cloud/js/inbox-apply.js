@@ -587,6 +587,8 @@ function replyTrialConsent(reply, err, { wrote = false } = {}) {
 const TG_DONE_TEXT = '✅ Done.';
 // Under detailed the app adds this line to the model's answer (bd med-w6gx.57).
 const TG_SAVED_LINE = '✅ Updated in the app.';
+// Every dose the run acted on was already recorded as asked (bd med-w6gx.60).
+const TG_ALREADY_TEXT = 'Already recorded. Nothing was changed. If you meant another dose, log it in the app.';
 const TG_NOTED_TEXT = 'Noted. No health record was changed.';
 const TG_NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const TG_PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
@@ -615,9 +617,15 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
 //   saved  — it resolved, stored something and reported no failed item
 //   failed — it threw, or resolved with `failed` items (doses/act and a meal
 //            parse report a refused dose or food that way instead of throwing)
-//   unsure — it resolved but stored nothing (a dry run, a dose already taken)
-//            or fewer rows than it was asked for, its arguments were unreadable,
-//            or it guessed an operation without saying that it is a write
+//   already — it asked to take or skip doses that all were in that state (never
+//            concluded from a read: that cannot tell which dose was meant)
+//   unsure — it resolved but stored nothing (a dry run) or fewer rows than it
+//            was asked for, its arguments were unreadable, or it guessed an
+//            operation without saying that it is a write
+// `conflict` marks a failed call whose refused doses are all recorded already,
+// as something else (skipped when it said taken, or the reverse; the single
+// medications.skip has one refusal for taken, skipped and unknown doses, so it
+// gets the same text, which sends the person to the app).
 function noteTGEvent(event) {
   const run = currentTGRun;
   if (!run) return;
@@ -631,28 +639,40 @@ function noteTGEvent(event) {
   const guessed = !OP_RISK.has(op) && request.mode !== 'write';
   if (OP_RISK.get(op) === 'read' || (op && guessed && READ_WORDS.has(lastWord(op)))) return;
   const result = (response && response.result) || {};
+  const input = { ...request.params, ...request.body };
+  const named = Math.max(0, ...[input.occ_ids, input.intake_ids, input.medication_ids, input.updates].map((l) => (l ? l.length : 0)));
+  const takeOrSkip = op === 'medications.confirm_schedule'
+    || (op === 'medications.doses.act' && ['take', 'skip'].includes(input.action));
+  const already = takeOrSkip && result.unchanged > 0;
+  const conflict = (takeOrSkip && result.failed > 0 && (result.failures || []).every((f) => f.reason === 'not_pending'))
+    || (op === 'medications.skip' && !!error && error.code === 'not_pending');
   let outcome = 'saved';
   if (!op || guessed) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
-  else if (!stored || result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
-  const input = { ...request.params, ...request.body };
+  else if (!stored) outcome = already ? 'already' : 'unsure';
+  else if (result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
   // A medication call that resolved with fewer failed doses than it named: the
   // others are in the app, taken now or before, whether or not this call wrote.
-  const doses = Math.max(1, ...[input.occ_ids, input.intake_ids, input.medication_ids, input.updates].map((l) => (l ? l.length : 0)));
-  const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < doses;
-  run.calls.push({ round, op, outcome, args: canonicalArgs([request.path_params, input]), inApp });
+  const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < Math.max(1, named);
+  // Resolved and found nothing to store, not because it was a dry run.
+  const idle = outcome === 'unsure' && !stored && !input.dry_run;
+  run.calls.push({ round, op, outcome, conflict, idle, args: canonicalArgs([request.path_params, input]), inApp });
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
 // and were not made good. Only the same operation with the same arguments,
 // saved in a later round, makes a call good; any difference could be another
-// request. Identical calls of one round need as many saves.
+// request. Identical calls of one round need as many saves. A repeat, in a later
+// round, of a call that had saved is fine when it found nothing left to store
+// (the same workout status twice); one that failed may be a second entry, lost.
+const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 function unsavedCalls(calls) {
   return calls.filter((c) => {
-    if (c.outcome === 'saved') return false;
+    if (inPlace(c)) return false;
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
-    return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
-      < same.filter((o) => o.outcome !== 'saved' && o.round === c.round).length;
+    if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
+    return same.filter((o) => inPlace(o) && o.round > c.round).length
+      < same.filter((o) => !inPlace(o) && o.round === c.round).length;
   });
 }
 
@@ -666,8 +686,13 @@ const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 // call failed, or something may be in the app already, where the model's "try
 // again" would log it twice. A meal dry run keeps the model's answer: that is
 // how "how many calories in 2 eggs?" is answered.
-function savedVerdict(run) {
+function savedVerdict(run, verbosity) {
   const open = unsavedCalls(run.calls);
+  // Taken against skipped, and no write was started: certainly nothing new. The
+  // fixed text speaks of private notifications, so detailed gets the other one.
+  if (!run.wroteFlag && open.length && open.every((c) => c.conflict)) {
+    return { fixed: true, text: verbosity === 'generic' ? TG_NOTHING_SAVED_TEXT : TG_UNSURE_TEXT };
+  }
   if (open.some((c) => c.outcome === 'failed')) {
     return { fixed: true, text: mayBeSaved(run) ? TG_UNSURE_TEXT : TG_NOT_SAVED_TEXT };
   }
@@ -675,6 +700,9 @@ function savedVerdict(run) {
     // Out of rounds: the model may have had more to save.
     const unsure = open.length > 0 || run.exhausted;
     return { fixed: unsure, text: unsure ? TG_UNSURE_TEXT : TG_DONE_TEXT };
+  }
+  if (!run.wroteFlag && !open.length && !run.exhausted && run.calls.some((c) => c.outcome === 'already')) {
+    return { fixed: false, text: TG_ALREADY_TEXT };
   }
   const unsure = mayBeSaved(run);
   return { fixed: unsure, text: unsure || open.some((c) => OP_RISK.has(c.op)) ? TG_UNSURE_TEXT : '' };
@@ -1030,7 +1058,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     currentTGRun = null;
   }
 
-  const verdict = savedVerdict(run);
+  const verdict = savedVerdict(run, verbosity);
   // Generic verbosity means no health value may cross Telegram (the same rule
   // reminders and command confirmations honour). A free-text answer can contain
   // readings the user asked to keep off chat, and we cannot reliably tell, so
@@ -1045,11 +1073,12 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   }
 
   const text = verdict.fixed ? '' : (answer || '').trim();
-  if (verdict.text === TG_DONE_TEXT) {
-    // The app, not the model, says that it was saved: the answer is cut first,
-    // the line never.
-    const tail = `\n\n${TG_SAVED_LINE}`;
-    await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES - [...tail].length) + tail : TG_SAVED_LINE);
+  // The app, not the model, says that it was saved or already there: the answer
+  // is cut first, the line never.
+  const line = { [TG_DONE_TEXT]: TG_SAVED_LINE, [TG_ALREADY_TEXT]: TG_ALREADY_TEXT }[verdict.text];
+  if (line) {
+    const tail = `\n\n${line}`;
+    await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES - [...tail].length) + tail : line);
     return;
   }
   await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES) : (verdict.text || TG_NOT_SAVED_TEXT));
