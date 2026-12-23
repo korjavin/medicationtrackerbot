@@ -547,6 +547,10 @@ async function swipes(ctx, r) {
       const s = await settled();
       // Where the strip stood at the finger-down, and for how long it hadn't moved.
       const { pos, still } = await page.evaluate(() => { const g = window.__swipeTrace.at(-1); return { pos: g.at[0][1], still: g.still }; });
+      // A tap on a standing exercise can meet a weight or reps cell. Its dialog would take every later touch
+      // here and in the next check (run 51340091086).
+      const dialog = s.prompt && await page.evaluate(() => { const m = document.querySelector('.mt-confirm-modal'); const t = m.textContent.trim().slice(0, 60); m.querySelector('.mt-confirm-modal__cancel').click(); return t; });
+      if (dialog) await sleep(500);
       const changed = s.done.flatMap((d, i) => (d === was[i] ? [] : [i]));
       const byOne = changed.every((i) => Math.abs((s.done[i] && s.done[i].split(' | ').length) - (was[i] && was[i].split(' | ').length)) === 1);
       // Known limit, live since #1854: a tap less than 100 ms after the page stopped on the exercise still
@@ -554,8 +558,9 @@ async function swipes(ctx, r) {
       // own after med-5rpf: such a tap changes no set. Until then it is counted here and doesn't fail.
       const standing = Math.abs(pos - Math.round(pos)) < 0.005;
       const justStopped = standing && still < 100;
-      taps.push({ what, pos, still, justStopped, changed, box: s.box, current: s.current, ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
+      taps.push({ what, pos, still, justStopped, changed, box: s.box, current: s.current, ...(dialog && { dialog }), ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
       if (changed.length > (standing ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by a tap with the strip at ${pos}, still for ${still} ms:${JSON.stringify({ was, now: s.done })}`);
+      if (dialog && !standing) throw new Error(`a tap with the strip at ${pos} opened a dialog: ${dialog}`);
       if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
     };
     // A short drag let go at a standstill, so the page slides back, then a finger on the third done
