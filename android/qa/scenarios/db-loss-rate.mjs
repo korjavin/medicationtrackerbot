@@ -160,7 +160,10 @@ export default async function dbLossRate(ctx) {
       last[name] ||= { row }; // a loss found next is still recorded, against this row
       lab.record({ k, name, row, error: String(e?.stack || e).slice(0, 600) });
       log('TRY ERROR', k, name, row, e?.stack || e);
-      await lab.stop(); await lab.gone();
+      // The device connection can drop for a moment (run 51408709870 ended on it): wait, don't give up.
+      for (let i = 0; ; i++) {
+        try { await lab.stop(); await lab.gone(); break; } catch (x) { if (i > 20) throw x; await sleep(5000); }
+      }
     }
   }
   // The last stop of each subject still needs its start, and the one after that.
