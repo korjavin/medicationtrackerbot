@@ -69,6 +69,9 @@ if [ "${QA:-}" = 1 ]; then
     # Android's debug-only soft authenticator, which the Debug shell injects
     # into account pages on -wgQASoftAuthn (Shell.swift, bd med-sz4k.6.1).
     cp "$repo/android/app/src/debug/assets/qa-softauthn.js" "$out/cloud/qa/softauthn.js"
+    if [ "${QA_IDB_PROBE:-}" = 1 ]; then # evidence branch, med-4kmt.4
+        cat "$repo/ios/qa/idb-probe.js" >> "$out/cloud/qa/driver.js"
+    fi
     if [ "${QA_DEGRADED_PROBE:-}" = 1 ]; then
         cat "$repo/ios/qa/degraded-probe.js" >> "$out/cloud/qa/softauthn.js"
     elif [ "${QA_UPDATE_PROBE:-}" = 1 ]; then

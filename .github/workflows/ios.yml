@@ -86,7 +86,9 @@ env:
      "reminders-denied": ["FlowQARemindersDeniedTests"],
      "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"],
-     "swipe": ["FlowQAWorkoutSwipeTests"]}
+     "swipe": ["FlowQAWorkoutSwipeTests"],
+     "idb-control": ["FlowQAIDBLossTests/testControl", "FlowQAIDBLossTests/testTracking", "FlowQAIDBLossTests/testTrialRounds", "FlowQAIDBLossTests/testZBeforeUpdate"],
+     "idb-rounds": ["FlowQAIDBLossTests/testCountedRounds"]}
   # Fixed green references in seconds: core/data/update from 42923864088
   # (restore from attempt 2), degraded from 42921440898, and backup chain,
   # account/rest from 42915152895 attempt 1, testMedsFocusWholeSlot from
@@ -658,7 +660,7 @@ jobs:
     runs-on: xcode-27
     # Green parts have run up to 29m39 on a slow runner (bd med-5yr8, Archie
     # 19273): a 30 min cap would cancel a part that was going to pass.
-    timeout-minutes: 40
+    timeout-minutes: 330
     env:
       # The Settings page as shipped (bd med-w6gx.40); the other parts need the Debug-only QA hooks.
       QA_CONFIGURATION: ${{ matrix.part == 'ios-settings' && 'Release' || 'Debug' }}
@@ -667,6 +669,7 @@ jobs:
 
       - name: Bundle the web app with the QA driver
         env:
+          QA_IDB_PROBE: ${{ startsWith(matrix.part, 'idb-') && '1' || '0' }}
           QA_UPDATE_PROBE: ${{ matrix.part == 'update' && '1' || '0' }}
           QA_DEGRADED_PROBE: ${{ matrix.part == 'degraded' && '1' || '0' }}
           QA_EU_PROBE: ${{ matrix.part == 'eu' && '1' || '0' }}
@@ -759,12 +762,30 @@ jobs:
           # consumers in separate parts. FlowQAPullDeleteTests claims its own
           # (QA_PULL_DELETE_CLAIM_URL); the move part's QA_MOVE_FAIL_CLAIM_URL is
           # one-shot too (TEST_RUNNER_ → the runner's env).
+          # Evidence branch (med-4kmt.4): the test writes its log and shots here.
+          export TEST_RUNNER_WG_IDB_DIR="$GITHUB_WORKSPACE/shots"
+          rt="$(xcrun simctl list runtimes -j | jq -r '.runtimes[] | select(.platform == "iOS" and .isAvailable) | [.version, .buildversion, .runtimeRoot] | @tsv')"
+          { sw_vers; echo "$rt"; while IFS=$'\t' read -r _ _ root; do
+              plutil -extract CFBundleVersion raw "$root/System/Library/Frameworks/WebKit.framework/Info.plist"; done <<< "$rt"; } > "$TEST_RUNNER_WG_IDB_DIR/versions.txt" 2>&1 || true
+          cat "$TEST_RUNNER_WG_IDB_DIR/versions.txt"
           TEST_RUNNER_WG_QA_CLAIM_URL="$QA_CLAIM_URL" TEST_RUNNER_WG_QA_OFFLINE_CLAIM_URL="$QA_OFFLINE_CLAIM_URL" TEST_RUNNER_WG_QA_PULL_DELETE_CLAIM_URL="$QA_PULL_DELETE_CLAIM_URL" TEST_RUNNER_WG_QA_MOVE_FAIL_CLAIM_URL="$QA_MOVE_FAIL_CLAIM_URL" TEST_RUNNER_WG_QA_UPDATE_CLAIM_URL="$QA_UPDATE_CLAIM_URL" xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
             "${sel[@]}" -destination "platform=iOS Simulator,id=$udid" -configuration "$QA_CONFIGURATION" \
             -derivedDataPath build/sim -resultBundlePath build/qa.xcresult < /dev/null \
             | grep --line-buffered -E ' error: |Added attachment|Test Case|Executed|\*\* TEST'
           status="${PIPESTATUS[0]}"
           kill "$sampler" 2>/dev/null || true
+          if [ "$PART" = idb-control ]; then
+            # An update: the same app with a higher build number, installed over.
+            app=build/sim/Build/Products/Debug-iphonesimulator/MedTracker.app
+            plutil -replace CFBundleVersion -string 99999 "$app/Info.plist"
+            codesign --force --sign - --preserve-metadata=entitlements,identifier "$app"
+            xcrun simctl install "$udid" "$app"
+            xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
+              -only-testing:MedTrackerUITests/FlowQAIDBLossTests/testZZAfterUpdate -destination "platform=iOS Simulator,id=$udid" -configuration "$QA_CONFIGURATION" \
+              -derivedDataPath build/sim -resultBundlePath build/qa-update.xcresult < /dev/null \
+              | grep --line-buffered -E ' error: |Test Case|Executed|\*\* TEST'
+            [ "${PIPESTATUS[0]}" = 0 ] || status=1
+          fi
           exit "$status"
 
       - name: Export screenshots and summary

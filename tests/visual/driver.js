@@ -26,7 +26,7 @@
     const scene = new URLSearchParams(window.location.search).get('qa');
     const qa = { scene, done: null, probe, memo: {} };
     window.__wgQA = qa;
-    if (!scene) return;
+    if (!scene || scene.startsWith('idb-')) return; // idb-*: ios/qa/idb-probe.js (evidence branch, med-4kmt.4)
     // &clock=real (the iOS shell's -wgQACapture, add-device-from-link) keeps the
     // real clock: the page judges the slot's receivedAt (shell time) against
     // Date.now(), and a join's 10 minutes would never hold at 23:00.
