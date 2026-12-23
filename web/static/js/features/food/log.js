@@ -409,6 +409,7 @@ function bindFoodDayStrip() {
     // Chromium gives a finger just above the tab bar to the nearest tab, yet moves
     // the strip under it: what counts is where the finger is.
     const on = (e) => {
+        if (!strip.clientWidth) return false; // Food isn't open
         const { clientX, clientY } = e.changedTouches[0];
         return strip.contains(e.target) || strip.contains(document.elementFromPoint?.(clientX, clientY));
     };
