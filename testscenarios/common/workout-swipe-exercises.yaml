@@ -24,12 +24,12 @@ invariants:
   - No swipe ticks, removes or changes a set, starts the rest timer or asks anything
   - The next exercise starts at its top
   - The note is still there, on the exercise it was typed on
-  - Next and Prev work while the keyboard is open. On Android a swipe may do nothing then (known limit, med-mtpw); on iPhone it works
+  - A swipe, Next and Prev all change the exercise while the keyboard is open, also with the exercise scrolled to its very end
   - The tap right after a swipe ticks that set, and that exercise stays on screen
   - A tap while the page is still moving, or in the first 0.1 s after it stops, does nothing and does not come back later; after that a tap is a tap, so one on a done set un-ticks it. After a swipe that fell short and sprang back this can hit the exercise you meant to leave (known limit); a second tap there brings that set back (workout-untick-keeps-row)
   - On a page that hasn't moved sideways the first tap works at once, also right after scrolling down; Next and Prev always work at once
   - Back minimises the workout and does not also change the exercise
-source: [med-gvp5, med-5rpf, med-iyim]
+source: [med-gvp5, med-5rpf, med-iyim, med-mtpw]
 covered_by:
   web: 'web/static/js/tests/workout.session-detail.test.js#the exercise strip (med-gvp5)'
   android: android/qa/scenarios/workout-swipe.mjs#workoutSwipe  # emulator, gesture navigation, WebView 113 and 124
