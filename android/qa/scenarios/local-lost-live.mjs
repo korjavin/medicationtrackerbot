@@ -15,6 +15,10 @@ const PIN = '1234';
 
 /** In the page: report every change of what a person sees, until the document goes. */
 const watch = () => {
+  window.__qaReadFiller = () => {
+    const f = indexedDB.open('qa-filler');
+    f.onsuccess = () => { f.result.transaction('s').objectStore('s').getAll(); };
+  };
   const shown = (el) => el.checkVisibility?.() ?? el.offsetParent !== null;
   const texts = (sel) => [...document.querySelectorAll(sel)].filter(shown).map((e) => e.textContent.trim().replace(/\s+/g, ' ').slice(0, 90));
   let last = '';
@@ -96,10 +100,19 @@ export default async function localLostLive(ctx) {
       await sleep(1200);
     }
   };
-  // The app's own read of every record, as for a backup. The sections alone can live on what LevelDB
-  // still has in memory (run 51433361604), and then nothing has met the damage yet.
+  // The app's own read of every record, as for a backup. Even that can live on what LevelDB still has in
+  // memory (run 51436006383, 1 of 3), and then nothing has met the damage: the filler is read as well then.
   const readAll = () => page.evaluate(() => { window.CloudVault.exportAll().catch(() => {}); }).catch(() => {});
-  /** Log pressed `readFirst` ms after such a read began; null: no read. */
+  const readFiller = () => page.evaluate(() => { window.__qaReadFiller(); }).catch(() => {});
+  const readUntilMet = async (row) => {
+    await readAll();
+    await sleep(3000);
+    if (row.metAt !== null || !row.damaged) return;
+    row.metBy = 'the test\'s read';
+    await readFiller();
+    await sleep(3000);
+  };
+  /** Log pressed `readFirst` ms after both reads began; null: no read. */
   const save = (readFirst) => page.evaluate((ms) => {
     window.showBPRecordModal();
     const set = (id, v) => { document.getElementById(id).value = v; };
@@ -107,12 +120,13 @@ export default async function localLostLive(ctx) {
     const press = () => document.getElementById('bp-modal-save-btn').click();
     if (ms === null) return press();
     window.CloudVault.exportAll().catch(() => {});
+    window.__qaReadFiller();
     setTimeout(press, ms);
   }, readFirst);
   const actions = {
-    'goes through the sections': async () => { await sections(); await readAll(); await sleep(3000); },
-    'saves a reading by hand': async () => { await save(null); await sleep(3000); await readAll(); await sleep(3000); },
-    'saves while a read meets the damage': async (i) => { await save([0, 10, 50][i]); await sleep(5000); },
+    'goes through the sections': async (row) => { await sections(); await readUntilMet(row); },
+    'saves a reading by hand': async (row) => { await save(null); await sleep(3000); await readUntilMet(row); },
+    'saves while a read meets the damage': async (row) => { await save([0, 10, 50][row.i]); await sleep(5000); },
   };
 
   const usual = new Set(); // empty states the undamaged store shows too
@@ -130,7 +144,7 @@ export default async function localLostLive(ctx) {
     await sleep(500);
     if (damaged) await damage();
     const before = Date.now();
-    await actions[name](i);
+    await actions[name](row);
     r.tries.push(row);
     row.outcome = damaged ? await page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout: 45_000 }).then((h) => h.jsonValue(), () => 'no loss screen') : await phone.outcome(page);
     row.afterMs = Date.now() - before;
@@ -158,8 +172,11 @@ export default async function localLostLive(ctx) {
       if (name.startsWith('saves')) expect(row.shownSaved && row.entryStored, `the undamaged save was not seen: ${JSON.stringify(row).slice(0, 800)}`);
     });
   }
+  // One part's fault does not hide the next part's result.
+  const failed = [];
+  const part = (name, fn) => ctx.step(name, fn).catch((e) => { ctx.log('PART FAILED', name, e?.stack || e); failed.push(name); });
   for (const name of Object.keys(actions)) {
-    await ctx.step(`damaged under the open app, ${name}: the loss screen, no empty section, nothing shown as saved once it was met`, async () => {
+    await part(`damaged under the open app, ${name}: the loss screen, no empty section, nothing shown as saved once it was met`, async () => {
       const faults = [];
       for (let i = 0; i < TRIES; i++) {
         const row = await attempt(name, true, i);
@@ -195,11 +212,11 @@ export default async function localLostLive(ctx) {
     });
     const behind = {
       'the page reloads': () => page.reload({ waitUntil: 'load' }),
-      'the page reads by itself': () => page.evaluate(() => { window.CloudVault.exportAll().catch(() => {}); }),
+      'the page reads by itself': async () => { await page.evaluate(watch); await readAll(); await readFiller(); },
     };
     r.lock = [];
     for (const [name, act] of Object.entries(behind)) {
-      await ctx.step(`damaged behind the app lock, ${name}: nothing changes until the unlock, then the loss screen`, async () => {
+      await part(`damaged behind the app lock, ${name}: nothing changes until the unlock, then the loss screen`, async () => {
         page = await fresh(page);
         const rows = await phone.rows();
         await shell('input keyevent KEYCODE_HOME');
@@ -218,7 +235,14 @@ export default async function localLostLive(ctx) {
         r.lock.push(row);
         await ctx.shot(`locked-${r.lock.length}`); // black: FLAG_SECURE
         await credential();
-        row.outcome = await page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout: 45_000 }).then((h) => h.jsonValue(), (e) => `no loss screen: ${String(e).split('\n')[0]}`);
+        const held = (timeout) => page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout }).then((h) => h.jsonValue(), (e) => `no loss screen: ${String(e).split('\n')[0]}`);
+        row.outcome = await held(20_000);
+        if (!phone.isLost(row.outcome)) { // the app may be up on what it had in memory: make a read meet the damage
+          row.metBy = 'the test\'s read';
+          await page.evaluate(watch);
+          await readFiller();
+          row.outcome = await held(45_000);
+        }
         row.stored = (await phone.stored(page)).length;
         row.stateAfter = await phone.onDisk();
         row.rowsAfter = (await phone.rows()) === rows;
@@ -228,6 +252,7 @@ export default async function localLostLive(ctx) {
         expect(phone.isLost(row.outcome) && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, `after the unlock: ${JSON.stringify(row)}`);
       });
     }
+    expect(!failed.length, `failed: ${failed.join('; ')}`);
     r.ok = true;
   } finally {
     if (pinSet) {
