@@ -18,8 +18,9 @@ invariants:
   - A later Send feedback opens empty
   - Where Settings has no Send feedback row, the reviews have no "Report this answer"
   - The feedback box and the scan sheet's reps and weight fields look like the app's other inputs, focused too; reps has no spinner
+  - On the scan review each weight field shows kg or lb at its right end, filled or empty
 covered_by:
   web: web/cloud/js/tests/feedback-ui.test.js  # link and review: web/static/js/tests/food.ai-mode.test.js, features.workout-scan.test.js
   android: manual  # partial: web/static/js/tests/cloud.local-mode.test.js (review to the sealed message over a fake shell); the real photo and shell post are not covered
   ios: manual  # partial: as android
-source: [med-w6gx.44, med-d4th]
+source: [med-w6gx.44, med-d4th, med-xvo5]

@@ -6758,6 +6758,24 @@ body:has(.wg-callbar--dock) .wg-toasts {
     font: inherit;
 }
 
+/* The row's lead is its one clock (ER3): Chromium adds a second, black
+   picker button. The input's click, or with a mouse on a filled time the row's
+   clock, opens the picker (med-euwj). */
+.wg-meds-editor__time::-webkit-calendar-picker-indicator {
+    display: none;
+}
+
+.wg-meds-editor__clock {
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+}
+
+.wg-meds-editor__clock:focus-visible {
+    outline: 0;
+    box-shadow: var(--wg-focus);
+}
+
 /* NotifyPermission.renderNote's slot takes no gap while it holds no note. */
 .wg-notify-slot:empty {
     display: none;
@@ -7445,25 +7463,24 @@ body:has(.wg-callbar--dock) .wg-toasts {
     margin-bottom: var(--space-xs);
 }
 
+/* A grid, not flex: the reps input and the weight's .wg-affix wrapper must
+   stay the same width, and flex would add the input's padding to its share. */
 .wg-scan-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr);
     align-items: center;
     gap: var(--space-sm);
     margin-bottom: var(--space-xs);
 }
 
 .wg-scan-row__label {
-    flex: 0 0 52px;
     font-family: var(--wg-font-mono);
     font-size: var(--font-size-sm);
     color: var(--wg-fg-3);
 }
 
-/* The inputs are kit .wg-input; this only shares the row between the two and
-   drops the reps spinner. */
+/* The inputs are kit .wg-input; this only drops the reps spinner. */
 .wg-scan-row > input {
-    flex: 1 1 0;
-    min-width: 0;
     -moz-appearance: textfield;
     appearance: textfield;
 }

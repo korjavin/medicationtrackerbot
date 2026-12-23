@@ -1064,7 +1064,7 @@ the same way.
   `AndroidDevice.screenshot()`, which is `adb` `screencap` underneath.
 - **`store-shots`** (on its own; bd med-nt9p.76): the Play listing graphics.
   `gh workflow run android-qa.yml --ref <branch> -f scenario=store-shots -f api_level=36`
-  (API 34's old WebView draws Today's Fuel tile without its bar; the run fails on it) →
+  (the run fails if Today's Fuel bar does not span its tile, bd med-imo8) →
   artifact `android-qa-store-shots`, folder `play/`: the eight
   [`store-*` scenes](ios-visual-testing.md#store-screenshots) at 1080×1920 and
   `feature-graphic.png` (checked in with its source,
@@ -1078,7 +1078,7 @@ production, so the job runs its own:
 
 ```
 cmd/cloud :8080 (CLOUD_BASE_DOMAIN=qa.test, throwaway SESSION_SECRET + DB, one `admin invite` per run)
-  ← android/qa/tlsfront :443 (sudo; fresh CA + leaf for qa.test, *.qa.test and the invite host)
+  ← android/qa/tlsfront 127.0.0.1:443 (sudo; fresh CA + leaf for qa.test, *.qa.test and the invite host)
   ← emulator: WebView flag --host-resolver-rules="MAP *.qa.test 10.0.2.2" (/data/local/tmp/webview-command-line)
               + the CA in the user store (/data/misc/user/0/cacerts-added/<subject_hash_old>.0, via adb root)
 ```

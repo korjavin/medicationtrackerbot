@@ -172,6 +172,15 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(window.document.getElementById('food-add-primary-btn').textContent).toBe('Add 200 g · 130 kcal');
     });
 
+    it('the seeded Food log shows no incomplete-day chip: it pushes the last row down, so food-last-row-menu has no room below (med-jo9z)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        expect(await load('food-log')).toMatchObject({ ok: true, failed: [] });
+        await window.loadFoodIncompleteNudge();
+        const nudge = window.document.getElementById('food-incomplete-nudge');
+        expect(nudge.classList.contains('hidden'), nudge.textContent.trim()).toBe(true);
+    });
+
     it('audits an empty vault without seeding it', async () => {
         const { window } = env;
         const empty = await load('backup-audit');

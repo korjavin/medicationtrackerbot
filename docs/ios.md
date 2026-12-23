@@ -8,9 +8,13 @@ GitHub-hosted macOS runner via [`.github/workflows/ios.yml`](../.github/workflow
   the runner generates the `.xcodeproj` from it. Nothing generated is committed.
 - **Triggers:** PRs/pushes touching `ios/**`, `ios.yml`, or the web app the
   build bundles for local mode (`web/static/**`, `web/cloud/**`,
-  `web/domain/**`) run an unsigned simulator build only. `workflow_dispatch`
-  (any branch) also archives, signs and uploads to TestFlight. Go-only changes
-  never start it (macOS minutes cost ~10x Linux).
+  `web/domain/**`) start the workflow; its `build` job is an unsigned simulator
+  build. On a PR, `build` runs only when the PR changes `ios/**`, `ios.yml` or
+  `tests/visual/**`: the small Linux job `gate` decides, and builds when it
+  cannot tell. A web-only PR starts no Mac, and its web code gets the iOS build
+  on the push to master; the `ios-visual` / `ios-qa` labels still work on it.
+  `workflow_dispatch` (any branch) also archives, signs and uploads to
+  TestFlight. Go-only changes never start it (macOS minutes cost ~10x Linux).
 - `deploy.yml` ignores `ios/**` and `ios.yml`, so an iOS-only merge does not
   redeploy production.
 - Build number = the workflow run number, so every upload is unique.

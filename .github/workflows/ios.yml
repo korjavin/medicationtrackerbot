@@ -3,6 +3,9 @@ name: iOS
 # macOS minutes cost ~10x Linux and mobile CI was removed once for spend
 # (med-2ue): this runs ONLY on ios/, this file, or the web app the build
 # bundles for local mode (bd med-o7zq.4), or by hand. See docs/ios.md.
+# On a PR the Mac `build` runs only when the PR changes ios/, this file or
+# tests/visual/ (the `gate` job, bd med-bxwp); web-only PRs start no Mac.
+# Pushes to master and dispatches never ask the gate.
 # deploy.yml ignores ios/** and this file, so iOS-only merges never redeploy.
 # The `visual` job (Simulator screenshots, bd med-y5xx.3) is opt-in on top:
 # PR label `ios-visual`, or a dispatch with visual=true. So is the `qa` job
@@ -27,6 +30,8 @@ on:
     branches: [master]
     # labeled: adding `ios-visual` / `ios-qa` starts the visual / qa job (build skips that event).
     types: [opened, synchronize, reopened, labeled]
+    # Keep web/** here: this filter also applies to labeled events, so without
+    # it the labels would do nothing on a web-only PR. `gate` skips the build.
     paths:
       - 'ios/**'
       - '.github/workflows/ios.yml'
@@ -157,10 +162,32 @@ jobs:
           path: evidence/
           retention-days: 3
 
+  # Does this PR need the Mac build (bd med-bxwp)? Only an explicit "no iOS
+  # change" answers false; a git error answers true.
+  gate:
+    if: github.event_name == 'pull_request' && github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      # The PR's merge commit and its parents: HEAD^1 is the base it merges into.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          build=true
+          if git diff --quiet HEAD^1 HEAD -- ios tests/visual .github/workflows/ios.yml; then build=false; fi
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: gate
     # Simulator flags AND modifier-only dispatches must never reach TestFlight.
     # A default dispatch still intentionally runs the distribution build.
-    if: github.event.action != 'labeled' && !inputs.visual && !inputs.qa && !inputs.health_diagnostic && !inputs.health_sign && !inputs.visual_scenes && !inputs.qa_parts
+    # !cancelled() lets it run after a skipped gate (push, dispatch) or a failed
+    # one; both leave the output empty, which is not 'false', so it builds.
+    if: github.event.action != 'labeled' && !inputs.visual && !inputs.qa && !inputs.health_diagnostic && !inputs.health_sign && !inputs.visual_scenes && !inputs.qa_parts && !cancelled() && needs.gate.outputs.build != 'false'
     # Job-level, so a visual run never cancels a build or a TestFlight dispatch.
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
@@ -382,8 +409,9 @@ jobs:
 
   # Visual QA on the Simulator (bd med-y5xx.3, docs/design/ios-visual-testing.md):
   # every scene of tests/visual/scenes.json on a 390pt and a 440pt iPhone, as
-  # the `ios-visual` artifact. Full runs report scene/probe failures as warnings;
-  # explicit visual_scenes runs instead fail on any XCTest error.
+  # the `ios-visual` artifact. Full runs report scene/probe failures as warnings
+  # and fail only on a device with no screenshots, or none of its web scenes;
+  # explicit visual_scenes runs also fail on any XCTest error.
   # One device per job (bd med-y5xx.12): booting both in one job is serial,
   # and overlapping boots starved the scenes; `visual-merge` joins them.
   visual:
@@ -513,15 +541,26 @@ jobs:
           SCENES: ${{ inputs.visual_scenes || steps.scenes.outputs.list }}
         run: |
           scenes="$(tr ',' ' ' <<< "$SCENES")"
-          broken=""
+          broken="" no_web=""
           {
             echo "## iOS visual QA (${{ matrix.width }}pt, part ${{ matrix.shard }}/${{ matrix.shards }})"
             echo
-            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence-only; explicit \`visual_scenes\` runs fail on XCTest errors."
+            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence: they fail only on a device with no screenshots, or none of its web scenes; explicit \`visual_scenes\` runs also fail on XCTest errors."
             while IFS='=' read -r dev udid; do
               d="shots/$dev"
               n="$(find "$d" -name '*.png' 2>/dev/null | wc -l | tr -d ' ')"
-              [ "$n" -gt 0 ] || broken="$broken $dev"
+              # The native scenes need no web page: their PNGs alone don't show
+              # that the app came up (bd med-zuef, run 51120139416).
+              web=0 web_shot=0
+              for s in $scenes; do
+                if [[ "$s" != native-* ]]; then
+                  web=$((web + 1))
+                  if [ -f "$d/$s.png" ]; then web_shot=$((web_shot + 1)); fi
+                fi
+              done
+              if [ "$n" -eq 0 ]; then broken="$broken $dev"
+              elif [ "$web" -gt 0 ] && [ "$web_shot" -eq 0 ]; then no_web="$no_web $dev"
+              fi
               echo
               echo "### $dev ($n PNGs)"
               echo
@@ -540,9 +579,11 @@ jobs:
               done
             done < "$RUNNER_TEMP/devices"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$no_web" ]; then echo "::error::no web scene screenshots from:$no_web"; fi
           if [ ! -s "$RUNNER_TEMP/devices" ] || [ -n "$broken" ]; then
             echo "::error::no screenshots from:${broken:- any device}"; exit 1
           fi
+          [ -z "$no_web" ]
 
       - uses: actions/upload-artifact@v4
         if: always() && steps.scenes.outputs.run == 'true'

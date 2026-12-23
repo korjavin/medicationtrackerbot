@@ -5,7 +5,24 @@ import { describe, expect, it } from 'vitest';
 const workflow = readFileSync(new URL('../../../../.github/workflows/ios.yml', import.meta.url), 'utf8');
 const build = workflow.split('\n  build:\n')[1];
 const condition = build.match(/^    if: (.+)$/m)[1];
-const selectsBuild = new Function('github', 'inputs', `return (${condition});`);
+const evaluate = new Function('github', 'inputs', 'needs', 'cancelled', `return (${condition});`);
+// gateBuild: the gate job's output; '' when that job was skipped or failed.
+const selectsBuild = (github, inputs, gateBuild = '', cancelled = false) =>
+    evaluate(github, inputs, { gate: { outputs: { build: gateBuild } } }, () => cancelled);
+
+describe('iOS PR build gate (bd med-bxwp)', () => {
+    const pr = { event_name: 'pull_request', event: { action: 'synchronize' } };
+
+    it('skips the Mac build only when the gate says no iOS change', () => {
+        expect(selectsBuild(pr, {}, 'false')).toBe(false);
+        expect(selectsBuild(pr, {}, 'true')).toBe(true);
+        expect(selectsBuild(pr, {}, '')).toBe(true);
+    });
+
+    it('does not build in a cancelled run', () => {
+        expect(selectsBuild(pr, {}, 'true', true)).toBe(false);
+    });
+});
 
 describe('iOS distribution dispatch safety', () => {
     it.each(['push', 'pull_request', 'workflow_dispatch'])('preserves the ordinary %s build with default inputs', (eventName) => {
