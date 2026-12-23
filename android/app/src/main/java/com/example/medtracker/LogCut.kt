@@ -14,7 +14,7 @@ import java.time.Instant
 
 /**
  * The cut (bd med-4kmt.13, docs/android.md → The cut of the database log). A stop can leave half a
- * record at the end of the local origin's LevelDB log. WebView below [FIXED] writes on behind it, and
+ * record at the end of the local origin's LevelDB log. WebView below [Tables.FIXED] writes on behind it, and
  * the start after that finds a damaged log and deletes the whole database: the person's only copy.
  * So before the engine opens the file, the shell takes the unfinished end off, which the engine's own
  * reader would drop anyway. In every other case the file is not changed.
@@ -24,8 +24,20 @@ import java.time.Instant
  * even to look: closing it from our process drops the engine's own lock.
  */
 internal object LogCut {
-    /** The first WebView that no longer writes behind a half record. */
-    private val FIXED = longArrayOf(160, 0, 8195, 60)
+    /** Whatever takes memory to set up: loaded by its first use, inside the try, not with [LogCut] at the call site. */
+    private object Tables {
+        /** The first WebView that no longer writes behind a half record. */
+        val FIXED = longArrayOf(160, 0, 8195, 60)
+        val VERSION = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)")
+        val LOG = Regex("[0-9]+\\.log")
+        val MANIFEST_NAME = Regex("MANIFEST-[0-9]+")
+        val CRC = IntArray(256) { i ->
+            var c = i
+            repeat(8) { c = if (c and 1 != 0) (c ushr 1) xor 0x82f63b78.toInt() else c ushr 1 }
+            c
+        }
+    }
+
     /** The local origin's database, as named in data_extraction_rules.xml; never an account's. */
     const val DIR = "app_webview/Default/IndexedDB/https_${LocalOrigin.HOST}_0.indexeddb.leveldb"
     /** The same cut for the MANIFEST that CURRENT names: off until acceptance 10 of the bead shows the loss. */
@@ -35,8 +47,9 @@ internal object LogCut {
 
     /** App.onCreate. Before the first unlock the folder can't be read and no WebView can open: left to [beforeWebView]. */
     fun atStart(app: Application) {
-        val locked = runCatching { !app.getSystemService(UserManager::class.java).isUserUnlocked }.getOrDefault(false)
-        if (!locked) beforeWebView(app)
+        // Can't tell counts as locked: a try on an unreadable folder would use up the one cut.
+        val unlocked = try { app.getSystemService(UserManager::class.java).isUserUnlocked } catch (_: Throwable) { false }
+        if (unlocked) beforeWebView(app)
     }
 
     /**
@@ -67,9 +80,10 @@ internal object LogCut {
 
     /** A version that can't be read needs it: a wrong skip costs the database. */
     fun needed(version: String?): Boolean {
-        val v = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)").find(version ?: "")
+        val v = Tables.VERSION.find(version ?: "")
             ?.groupValues?.drop(1)?.map { it.toLongOrNull() ?: return true } ?: return true
-        for (i in FIXED.indices) if (v[i] != FIXED[i]) return v[i] < FIXED[i]
+        val fixed = Tables.FIXED
+        for (i in fixed.indices) if (v[i] != fixed[i]) return v[i] < fixed[i]
         return false
     }
 
@@ -79,19 +93,16 @@ internal object LogCut {
         if (!dir.isDirectory) return "no-folder"
         val names = dir.list() ?: return "error list"
         // By number, never by time: a restored backup has any times. Only this one is written on.
-        val newest = names.filter { LOG.matches(it) }
+        val newest = names.filter { Tables.LOG.matches(it) }
             .mapNotNull { n -> n.removeSuffix(".log").toULongOrNull()?.let { it to n } }
             .maxByOrNull { it.first }?.second
         val log = if (newest == null) "no-log" else guarded { cut(File(dir, newest)) }
         if (!manifest) return log
         return "$log manifest " + guarded {
             val name = File(dir, "CURRENT").readText().trimEnd('\n')
-            if (MANIFEST_NAME.matches(name)) cut(File(dir, name)) else "no-name"
+            if (Tables.MANIFEST_NAME.matches(name)) cut(File(dir, name)) else "no-name"
         }
     }
-
-    private val LOG = Regex("[0-9]+\\.log")
-    private val MANIFEST_NAME = Regex("MANIFEST-[0-9]+")
 
     private fun guarded(f: () -> String) = try { f() } catch (e: Throwable) { "error ${e.javaClass.simpleName}" }
 
@@ -99,12 +110,14 @@ internal object LogCut {
     private fun cut(file: File): String {
         val s = FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch -> scan { ch.read(it) } }
         if (s.end != End.UNFINISHED) return "${s.end.kind} size=${s.size}"
+        val said = "cut bytes=${s.size - s.good} size=${s.size}"
         FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { ch ->
             if (ch.size() != s.size) return "changed size=${s.size}"
             ch.truncate(s.good)
-            ch.force(true)
+            // The file is shorter from here on, so the line must not say "error", which means left alone.
+            try { ch.force(true) } catch (e: Throwable) { return "$said unsynced ${e.javaClass.simpleName}" }
         }
-        return "cut bytes=${s.size - s.good} size=${s.size}"
+        return said
     }
 
     enum class End(val kind: String) { CLEAN("clean"), UNFINISHED("unfinished"), BAD("bad") }
@@ -156,15 +169,9 @@ internal object LogCut {
         }
     }
 
-    private val TABLE = IntArray(256) { i ->
-        var c = i
-        repeat(8) { c = if (c and 1 != 0) (c ushr 1) xor 0x82f63b78.toInt() else c ushr 1 }
-        c
-    }
-
     /** java.util.zip.CRC32C needs Android 14. */
     private fun crc32c(b: ByteArray, from: Int, to: Int): Int {
-        val table = TABLE
+        val table = Tables.CRC
         var c = -1
         for (i in from until to) c = table[(c xor b[i].toInt()) and 255] xor (c ushr 8)
         return c.inv()

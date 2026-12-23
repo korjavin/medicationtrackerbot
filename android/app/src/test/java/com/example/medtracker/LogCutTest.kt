@@ -273,6 +273,9 @@ class LogCutTest {
         }.toList()
         assertEquals("$made", 3, made.size)
         for ((file, line, above) in made) assertTrue("$file: $line", above.startsWith("LogCut.beforeWebView("))
+        // This static call starts the engine too.
+        val main = File("src/main/java/com/example/medtracker/MainActivity.kt").readText()
+        assertTrue(Regex("LogCut\\.beforeWebView\\(this\\)[^\\n]*\\n\\s+WebView\\.setWebContentsDebuggingEnabled").containsMatchIn(main))
         val app = File("src/main/java/com/example/medtracker/Push.kt").readText()
         assertTrue(Regex("super\\.onCreate\\(\\)\\s+LogCut\\.atStart\\(this\\)").containsMatchIn(app))
     }

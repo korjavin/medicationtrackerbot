@@ -1596,6 +1596,7 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup
 |---|---|
 | Emulator API 34 (run `39245263862`) | PASS, cloud backup and D2D: set = `_manifest` + the local origin's leveldb only (~24 KB); restored dir = that dir + empty standard dirs; local marker back |
 | Owner phone (D2D or Google One restore) | not run — the owner decided to skip it (2026-12) |
+
 ## The cut of the database log (bd med-4kmt.13)
 
 IndexedDB in the WebView is a LevelDB folder, and its newest `.log` file takes
@@ -1635,7 +1636,7 @@ opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracke
 - **It can't stop a start:** everything is caught, out-of-memory included, and
   the cut is not tried again in that process.
 - **Diagnostics:** one line per process, `shell log cut <kind> …ms=<n>`: `cut
-  bytes=<n>`, `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
+  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`.
   No path, no content.
 

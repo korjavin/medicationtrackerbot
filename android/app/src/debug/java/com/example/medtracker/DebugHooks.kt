@@ -75,5 +75,5 @@ internal object DebugHooks {
         }
     }
 
-    fun qa() =BuildConfig.DEBUG && BuildConfig.BASE_DOMAIN == QA_BASE
+    fun qa() = BuildConfig.DEBUG && BuildConfig.BASE_DOMAIN == QA_BASE
 }
