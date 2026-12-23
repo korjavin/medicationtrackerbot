@@ -2508,6 +2508,10 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const bound = await resolveEquipmentLoads(exercise,
       { locationId: isLocationStamped(session) ? session.location_id : undefined });
     const { patch } = progressionPatch(exercise, sets, reps, weight, perSet, await effectiveGoal(exercise), bound.loads);
+    // A workout never lowers the plan's number of sets, running or finished
+    // (med-puzn): a partial save would drop the sets still to do. More sets
+    // raise it; an unset plan (0 / null) takes the first count.
+    if (patch.target_sets < exercise.target_sets) patch.target_sets = exercise.target_sets;
     await records.put(WORKOUT_RECORD_TYPES.EXERCISE, {
       ...exercise,
       ...patch,
