@@ -159,6 +159,46 @@ export async function makeLab(ctx) {
       const oct = (old ^ 0xff).toString(8).padStart(3, '0');
       await shell(`printf '\\${oct}' | dd of=${path} bs=1 seek=${off} count=1 conv=notrunc`);
     },
+    /** Push LevelDB past its 4 MB buffer, so that table files (.ldb) exist: run on a started app page. */
+    fillApp: (page) => page.evaluate(async () => {
+      const db = await new Promise((res, rej) => {
+        const q = indexedDB.open('dbl-filler', 1);
+        q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+      });
+      for (let i = 0; i < 160; i++) {
+        const part = Array.from(crypto.getRandomValues(new Uint8Array(60000)), (x) => String.fromCharCode(33 + (x % 90))).join('');
+        await new Promise((res, rej) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(part, i); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+      }
+      db.close();
+    }),
+    async path(s, re) {
+      const name = lab.newest(await lab.files(s), re);
+      if (!name) throw new Error(`no file ${re}`);
+      return `${s.dir}/${name}`;
+    },
+    size: async (p) => Number(await shell(`stat -c %s ${p}`)),
+    /** Ways to damage a store, name → fn(subject). The table ones need fillApp / bare.fill first. */
+    damage: {
+      'byte flipped in the log': async (s) => { const p = await lab.path(s, /\.log$/); await lab.flip(p, Math.floor((await lab.size(p)) / 2)); },
+      'byte flipped in the last log record': async (s) => {
+        const { log: l } = await lab.inspect(s);
+        await lab.flip(`${s.dir}/${l.name}`, l.last.off + 7 + Math.floor(l.last.len / 2));
+      },
+      'last log record cut in half': async (s) => { // what a kill in the middle of a write would leave
+        const { log: l } = await lab.inspect(s);
+        await shell(`truncate -s ${l.last.off + 7 + Math.floor(l.last.len / 2)} ${s.dir}/${l.name}`);
+      },
+      'log cut to half': async (s) => { const p = await lab.path(s, /\.log$/); await shell(`truncate -s ${Math.floor((await lab.size(p)) / 2)} ${p}`); },
+      'byte flipped at a table start': async (s) => lab.flip(await lab.path(s, /\.ldb$/), 200),
+      'byte flipped in a table middle': async (s) => { const p = await lab.path(s, /\.ldb$/); await lab.flip(p, Math.floor((await lab.size(p)) / 2)); },
+      'table cut to half': async (s) => { const p = await lab.path(s, /\.ldb$/); await shell(`truncate -s ${Math.floor((await lab.size(p)) / 2)} ${p}`); },
+      'first half of every table zeroed': async (s) => {
+        for (const f of (await lab.files(s)).filter((x) => /\.ldb$/.test(x.name))) await shell(`dd if=/dev/zero of=${s.dir}/${f.name} bs=4096 count=${Math.floor(f.size / 8192)} conv=notrunc`);
+      },
+      'CURRENT missing': (s) => shell(`rm ${s.dir}/CURRENT`),
+      'MANIFEST missing': async (s) => shell(`rm ${await lab.path(s, /^MANIFEST/)}`),
+      'directory missing': (s) => shell(`rm -rf ${s.dir}`),
+    },
     /** The phone's own reminder list, alarms, and what else outlives the database. */
     async outside() {
       const xml = await shell(`cat /data/user_de/0/${pkg}/shared_prefs/reminders.xml 2>/dev/null || true`);

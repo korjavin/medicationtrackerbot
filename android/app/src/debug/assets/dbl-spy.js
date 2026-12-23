@@ -9,7 +9,11 @@
     const say = (ev, more) => console.log(`dbl open ${JSON.stringify({ n, db: args[0], ev, ...more, by })}`);
     const req = open.apply(this, args);
     req.addEventListener('upgradeneeded', (e) => say('upgrade', { old: e.oldVersion, dataLoss: e.dataLoss, dataLossMessage: e.dataLossMessage }));
-    req.addEventListener('success', () => say('success'));
+    req.addEventListener('success', () => {
+      say('success');
+      req.result.addEventListener('close', () => say('close'));
+      req.result.addEventListener('versionchange', (e) => say('versionchange', { to: e.newVersion }));
+    });
     req.addEventListener('error', () => say('error', { error: String(req.error) }));
     return req;
   };

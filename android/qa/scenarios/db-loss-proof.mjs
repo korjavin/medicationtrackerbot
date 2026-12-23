@@ -21,17 +21,7 @@ export default async function dbLossProof(ctx) {
     base.app = await lab.seedApp();
     await lab.keep(app, 'logs');
     let page = await lab.start(app);
-    await page.evaluate(async () => {
-      const db = await new Promise((res, rej) => {
-        const q = indexedDB.open('dbl-filler', 1);
-        q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
-      });
-      for (let i = 0; i < 160; i++) {
-        const part = Array.from(crypto.getRandomValues(new Uint8Array(60000)), (x) => String.fromCharCode(33 + (x % 90))).join('');
-        await new Promise((res, rej) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(part, i); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
-      }
-      db.close();
-    });
+    await lab.fillApp(page);
     await sleep(3000);
     await lab.stop(); await lab.gone();
     await lab.keep(app, 'tables');
@@ -48,28 +38,11 @@ export default async function dbLossProof(ctx) {
     log('healthy', JSON.stringify(r.healthy));
   });
 
-  const path = async (s, re) => {
-    const name = lab.newest(await lab.files(s), re);
-    if (!name) throw new Error(`no file ${re}`);
-    return `${s.dir}/${name}`;
-  };
-  const size = async (p) => Number(await shell(`stat -c %s ${p}`));
-  const cutLast = async (s) => {
-    const { log: l } = await lab.inspect(s);
-    await shell(`truncate -s ${l.last.off + 7 + Math.floor(l.last.len / 2)} ${s.dir}/${l.name}`);
-  };
-  const LOG = /\.log$/;
-  const LDB = /\.ldb$/;
   const cases = [
     ['untouched', 'logs', async () => {}],
-    ['byte flipped in the log', 'logs', async (s) => { const p = await path(s, LOG); await lab.flip(p, Math.floor((await size(p)) / 2)); }],
-    ['log cut to half', 'logs', async (s) => { const p = await path(s, LOG); await shell(`truncate -s ${Math.floor((await size(p)) / 2)} ${p}`); }],
-    ['byte flipped at a table start', 'tables', async (s) => lab.flip(await path(s, LDB), 200)],
-    ['byte flipped in a table middle', 'tables', async (s) => { const p = await path(s, LDB); await lab.flip(p, Math.floor((await size(p)) / 2)); }],
-    ['table cut to half', 'tables', async (s) => { const p = await path(s, LDB); await shell(`truncate -s ${Math.floor((await size(p)) / 2)} ${p}`); }],
-    ['CURRENT missing', 'logs', async (s) => shell(`rm ${s.dir}/CURRENT`)],
-    ['MANIFEST missing', 'logs', async (s) => shell(`rm ${await path(s, /^MANIFEST/)}`)],
-    ['directory missing', 'logs', async (s) => shell(`rm -rf ${s.dir}`)],
+    ...['byte flipped in the log', 'log cut to half'].map((k) => [k, 'logs', lab.damage[k]]),
+    ...['byte flipped at a table start', 'byte flipped in a table middle', 'table cut to half'].map((k) => [k, 'tables', lab.damage[k]]),
+    ...['CURRENT missing', 'MANIFEST missing', 'directory missing'].map((k) => [k, 'logs', lab.damage[k]]),
   ];
   const look = async (s, name) => {
     const t = await lab.now();
@@ -122,7 +95,7 @@ export default async function dbLossProof(ctx) {
         await shell(`echo '${flags}${lowEnd ? ' --enable-low-end-device-mode' : ''}' > /data/local/tmp/webview-command-line`);
         await lab.putBack(s, 'logs');
         const rec = { subject: s.name, name: `half record at the end, then a start that writes${lowEnd ? ' (log reuse off)' : ''}` };
-        await cutLast(s);
+        await lab.damage['last log record cut in half'](s);
         rec.disk = await lab.inspect(s);
         const t = await lab.now();
         const { page, one } = await look(s);
@@ -142,8 +115,7 @@ export default async function dbLossProof(ctx) {
   // Does the report survive a killed start? The flipped log again, the process shot from its own log line.
   await guard('prepare interrupted', async () => {
     await lab.putBack(app, 'logs');
-    const p = await path(app, LOG);
-    await lab.flip(p, Math.floor((await size(p)) / 2));
+    await lab.damage['byte flipped in the log'](app);
     await lab.keep(app, 'flipped');
   });
   const points = {
