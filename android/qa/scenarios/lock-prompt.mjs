@@ -11,7 +11,6 @@ const RETURNS = 30;
 const TIMES = 3;
 const PIN = '1234';
 const HOLD = 4000; // the prompt must still be up after this long
-const WEB = { clazz: 'android.webkit.WebView' };
 const expect = (cond, what) => { if (!cond) throw new Error(what); };
 
 export default async function lockPrompt(ctx) {
@@ -22,6 +21,16 @@ export default async function lockPrompt(ctx) {
   /** Prompts Android has shown so far; a refused one is not among them. */
   const asks = async () => Number(await shell('logcat -d -s AuthController:D | grep -c showAuthenticationDialog'));
   const promptWindow = async () => /Window\{[^}]*BiometricPrompt/.test(await shell('dumpsys window windows'));
+  /** The page is in the app's window, from its own view tree: UiAutomator can miss a WebView that was just put back. */
+  const pageIn = async () => {
+    const dump = await shell(`dumpsys activity ${main}`);
+    expect(/View Hierarchy/.test(dump), `no view tree from the app: ${dump.slice(0, 200)}`);
+    return /^\s*android\.webkit\.WebView\{/m.test(dump);
+  };
+  const opened = async (ms) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(500)) if (await pageIn()) return true;
+    return false;
+  };
 
   /** The prompt opens by itself within 8 s, once since `before`, is still up HOLD later, and no page shows behind it. */
   const held = async (before) => {
@@ -30,12 +39,12 @@ export default async function lockPrompt(ctx) {
     expect(await promptWindow() && await has(CREDENTIAL_FIELD, 1500), 'the prompt closed by itself');
     const n = (await asks()) - before;
     expect(n === 1, `asked ${n} times`);
-    expect(!(await has(WEB, 300)), 'the page is in the window behind the prompt');
+    expect(!(await pageIn()), 'the page is in the window behind the prompt');
   };
   const type = async () => {
     await device.fill(CREDENTIAL_FIELD, PIN);
     await shell('input keyevent KEYCODE_ENTER');
-    expect(await has(WEB, 10_000), 'the right PIN did not open the app');
+    expect(await opened(10_000), 'the right PIN did not open the app');
   };
   /** Open and unlocked, whatever state the last try left. */
   const recover = async () => {
@@ -43,7 +52,7 @@ export default async function lockPrompt(ctx) {
     await shell(`am start -W -n ${main}`);
     for (let i = 0; i < 4; i++) {
       if (await has(CREDENTIAL_FIELD, 3000)) await type().catch(() => {});
-      if (await has(WEB, 1500)) return;
+      if (await pageIn()) return;
       await device.tap({ text: 'Unlock' }, { timeout: 3000 }).catch(() => {});
     }
     throw new Error('the app stays locked');
@@ -58,7 +67,7 @@ export default async function lockPrompt(ctx) {
     icon: async () => {
       await shell('input swipe 540 1900 540 500 300');
       await sleep(1500);
-      await device.tap({ text: 'Med Tracker', pkg: /launcher/ });
+      await device.tap({ text: 'Med Tracker', pkg: /.*launcher.*/ }); // the pattern must match the whole name
     },
     command: () => shell(`am start -W -n ${main}`),
   };
@@ -133,7 +142,7 @@ export default async function lockPrompt(ctx) {
 
     await ctx.step('at Home the page is already out of the window; the first moments of a return show the lock screen', async () => {
       await home();
-      r.pageAtHome = /WebView/.test(await shell(`dumpsys activity ${main}`));
+      r.pageAtHome = await pageIn();
       const starting = shell(`am start -n ${main}`);
       for (let i = 0; i < 4; i++) writeFileSync(join(ctx.out, 'screenshots', `lock-prompt-moment-${i}.png`), await device.screenshot());
       await starting;
@@ -153,7 +162,7 @@ export default async function lockPrompt(ctx) {
       await shell('cmd statusbar collapse');
       await sleep(HOLD);
       expect((await asks()) === n + 1, 'a cancel was followed by another prompt');
-      expect(!(await has(WEB, 300)), 'the page shows after a cancel');
+      expect(!(await pageIn()), 'the page shows after a cancel');
       await device.tap({ text: 'Unlock' });
       await held(n + 1);
     });
@@ -216,7 +225,7 @@ export default async function lockPrompt(ctx) {
         await turn(1);
         await turn(0);
         expect((await asks()) === n + 1, 'a rotation asked again');
-        expect(!(await has(WEB, 300)), 'the page shows after a rotation');
+        expect(!(await pageIn()), 'the page shows after a rotation');
       } finally {
         await shell('settings put system user_rotation 0');
         await shell('wm set-ignore-orientation-request false');
