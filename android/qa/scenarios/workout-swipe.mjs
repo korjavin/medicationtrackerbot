@@ -6,8 +6,8 @@ import { join } from 'node:path';
 
 export const retry = false;
 const PILOT = false; // rehearse the after-hang steps on starts that did not hang
-const PER_KIND = 12; // valid starts of each kind in this run, fixed before it begins: 4 runs, 48 a row
-const KINDS = ['session devtools', 'bare devtools', 'session adb slow', 'session kernel quick'];
+const PER_KIND = 25; // valid starts of each kind in this run, fixed before it begins: 4 runs, 100 a row
+const KINDS = ['session devtools', 'bare devtools'];
 const SWIPES = 40;
 const UNTIL_MS = 165 * 60_000;
 
@@ -232,7 +232,7 @@ export default async function hang(ctx) {
     writeFileSync(`${name}-stacks.txt`, stacks);
     // Is it only a sequence the tool never ended? End it, then cancel it, then let go of DevTools' touches.
     h.steps = [];
-    const step = async (what, fn) => { const s = { what }; h.steps.push(s); try { s.result = await fn(); s.tap = await tapSeen(); s.at = await look(); } catch (e) { s.error = String(e?.message || e).slice(0, 160); } };
+    const step = async (what, fn) => { const s = { what }; h.steps.push(s); try { s.result = await fn(); s.tap = await tapSeen(); s.frames = await frames(); s.at = await look(); } catch (e) { s.error = String(e?.message || e).slice(0, 160); } };
     if (t.kind.endsWith('devtools')) {
       await step('touchEnd', async () => send('touchEnd', 0, await clock(), 5000));
       await step('touchCancel', async () => send('touchCancel', 0, await clock(), 5000));
