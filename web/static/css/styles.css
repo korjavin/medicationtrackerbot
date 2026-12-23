@@ -6606,6 +6606,15 @@ body:has(.wg-callbar--dock) .wg-toasts {
     scrollbar-width: none;
 }
 
+/* The last row's menu hangs further below the list than that room. */
+.wg-food-days:has(.wg-swipe--menu) {
+    margin-bottom: calc(-2 * var(--wg-tabbar-h));
+}
+
+.wg-food-days:has(.wg-swipe--menu) .wg-food-days__box {
+    padding-bottom: calc(2 * var(--wg-tabbar-h));
+}
+
 .wg-food-days::-webkit-scrollbar {
     display: none;
 }
