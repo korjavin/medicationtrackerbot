@@ -531,18 +531,24 @@ describe('Workout session takeover (med-xso6.21)', () => {
         expect(window.WorkoutSessionsState.logs[0].sets_completed).toBe(1);
     });
 
-    it('a second tap on the tick brings the set back as it was: weight, reps, type and effort', async () => {
+    it('an un-ticked set keeps weight, reps, type and effort in the first pending row; ticking that row adds it back last', async () => {
         const { window, document } = env;
-        await openSession(window, [logFixture({ sets: [
-            { set_index: 0, weight_kg: 40, reps: 12, set_type: 'warmup' },
-            { set_index: 1, weight_kg: 62.5, reps: 7, set_type: 'drop', rpe: 9 },
-        ] })]);
-        const sets = () => JSON.parse(JSON.stringify(window.WorkoutSessionsState.logs[0].sets));
-        const before = sets();
-        setRows(document)[1].querySelector('.wg-set__done').click();
-        expect(sets()).toEqual(before.slice(0, 1));
-        setRows(document)[1].querySelector('.wg-set__done').click();
-        expect(sets()).toEqual(before);
+        const [warmup, drop, normal] = [
+            { weight_kg: 40, reps: 12, set_type: 'warmup' },
+            { weight_kg: 62.5, reps: 7, set_type: 'drop', rpe: 9 },
+            { weight_kg: 65, reps: 5, set_type: 'normal' },
+        ];
+        await openSession(window, [logFixture({ sets: [warmup, drop, normal].map((s, i) => ({ set_index: i, ...s })) })]);
+        const sets = () => window.WorkoutSessionsState.logs[0].sets.map(({ set_index: _i, ...s }) => ({ ...s }));
+        const tick = (row) => setRows(document)[row].querySelector('.wg-set__done').click();
+        tick(2); // the last done set: its row stays where it was
+        tick(2);
+        expect(sets()).toEqual([warmup, drop, normal]);
+        tick(1); // one before the last: the later set moves up into its place
+        expect(sets()).toEqual([warmup, normal]);
+        expect(setRows(document)[1].classList.contains('wg-set--done')).toBe(true);
+        tick(2);
+        expect(sets()).toEqual([warmup, normal, drop]);
     });
 
     describe('delete a set (kit WA7/WA7b, med-okwf.6)', () => {

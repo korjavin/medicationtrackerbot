@@ -398,11 +398,16 @@ async function swipes(ctx, r) {
       for (let i = 1; i <= 8; i++) { await touch('touchMove', width / 2, mid - i * 11); await sleep(8); }
       await touch('touchEnd');
       const s = await settled();
-      const pos = await page.evaluate(() => window.__swipeTrace.at(-1).at[0][1]); // where the strip was at the second finger-down
-      tries.push({ pause, pos, landed: s.box });
+      const at = await page.evaluate(() => window.__swipeTrace.at(-1).at); // from the second finger-down on
+      const pos = at[0][1];
+      // The engine left it: still for 90 ms or more between two exercises, then on one in a single step.
+      const stood = at.findIndex(([ms, p], i) => at[i + 1] && Math.abs(p - Math.round(p)) > 0.02 && at[i + 1][0] - ms >= 90 && Number.isInteger(at[i + 1][1]));
+      tries.push({ pause, pos, stoodAt: stood < 0 ? null : at[stood][1], landed: s.box });
       expectAt(s, s.box === 1 ? 1 : 2, `+${pause} ms, from ${pos}`);
     }
     if (tries.every((t) => Number.isInteger(t.pos))) throw new Error(`no scroll began while the strip moved: ${JSON.stringify(tries)}`);
+    const needed = !(await page.evaluate(() => 'onscrollend' in window)); // later engines finish their own snap
+    if (needed && tries.every((t) => t.stoodAt === null)) throw new Error(`the strip never stood between two exercises, so its recovery wasn't tried: ${JSON.stringify(tries)}`);
     return { tries };
   });
 
