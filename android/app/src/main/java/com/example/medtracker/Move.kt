@@ -1,6 +1,7 @@
 package com.example.medtracker
 
 import java.io.File
+import java.io.FileOutputStream
 
 /**
  * The local → cloud move's stash (bd med-nt9p.32.17): the vault v1 JSON the local origin exported
@@ -19,18 +20,7 @@ class Move(private val dir: File) {
     val exists get() = file.isFile
 
     /** One stash at a time: a new one replaces the old, via a temp file + rename. */
-    fun stash(vault: Any?) {
-        if (vault !is String || vault.isEmpty()) throw Failure("invalid vault")
-        val bytes = vault.toByteArray()
-        if (bytes.size > MAX_BYTES) throw Failure("too large")
-        dir.mkdirs()
-        val tmp = File(dir, "vault.json.tmp")
-        tmp.writeBytes(bytes)
-        if (!tmp.renameTo(file)) {
-            tmp.delete()
-            throw Failure("write failed")
-        }
-    }
+    fun stash(vault: Any?) = write(file, bytes(vault))
 
     /** The stash, or null when there is none; the page clears it once imported. */
     fun take(): String? = if (exists) file.readText() else null
@@ -41,5 +31,32 @@ class Move(private val dir: File) {
 
     companion object {
         const val MAX_BYTES = 64 * 1024 * 1024
+        const val TOO_LARGE = "too large"
+
+        /** The vault text as the bytes to store, or a [Failure]. */
+        fun bytes(vault: Any?): ByteArray {
+            if (vault !is String || vault.isEmpty()) throw Failure("invalid vault")
+            return vault.toByteArray().also { if (it.size > MAX_BYTES) throw Failure(TOO_LARGE) }
+        }
+
+        /**
+         * [bytes] into [file] through a temp file beside it, on disk before the rename; [ready] runs
+         * between the two. Any failure deletes the temp file and leaves [file] as it was.
+         */
+        fun write(file: File, bytes: ByteArray, rename: (File, File) -> Boolean = File::renameTo, ready: (File) -> Unit = {}) {
+            file.parentFile!!.mkdirs()
+            val tmp = File(file.path + ".tmp")
+            try {
+                FileOutputStream(tmp).use {
+                    it.write(bytes)
+                    it.fd.sync()
+                }
+                ready(tmp)
+                if (!rename(tmp, file)) throw Failure("write failed")
+            } catch (e: Throwable) {
+                tmp.delete()
+                throw e
+            }
+        }
     }
 }

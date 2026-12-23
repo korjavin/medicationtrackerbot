@@ -21,6 +21,8 @@ object LocalOrigin {
         "setEgressHosts", "local.reset", "local.leave",
         // none | has-data | lost, kept outside the WebView (bd med-4kmt.5, LocalState.kt).
         "local.state",
+        // The second copy of the local records (bd med-4kmt.8, Copy.kt).
+        "copy.put", "copy.info", "copy.take",
         // The anonymous trial (bd med-nt9p.32.8.4, Attest.kt): an account page never reaches it.
         "attest.status", "attest.enroll", "attest.setPass", "attest.assert",
         // The optional app lock's Settings row (bd med-nt9p.32.9, LocalLock.kt).

@@ -943,9 +943,10 @@ class MainActivity : Activity() {
     private fun onBridge(data: String?, origin: Uri, isMainFrame: Boolean, reply: (String) -> Unit) {
         val msg = runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
         val id = msg.opt("id")
+        fun text(result: Any?, error: String?) =
+            JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString()
         fun answer(result: Any?, error: String? = null) {
-            if (id == null) return
-            reply(JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString())
+            if (id != null) reply(text(result, error))
         }
         if (!LocalOrigin.bridgeCaller(isMainFrame, origin.scheme, origin.host, vaultHost)) {
             answer(null, "forbidden")
@@ -1020,7 +1021,8 @@ class MainActivity : Activity() {
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
-                // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
+                // First (bd med-4kmt.5), with the second copy of the records (bd med-4kmt.8). A failed write
+                // or a copy left on disk still clears the rest, but never answers success.
                 val reset = LocalState.set(this, LocalState.NONE)
                 prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
                 move.clear()
@@ -1033,6 +1035,17 @@ class MainActivity : Activity() {
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
             "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }
+            // The second copy of the local records (bd med-4kmt.8): off the main thread, answered on it in order.
+            "copy.put", "copy.info", "copy.take" -> Copy(applicationContext).handle(op, msg.optJSONObject("args")) { r, e ->
+                // Built here, on the worker: a taken vault can be 64 MB (and too big for the heap).
+                val out = runCatching { text(r, e) }.getOrElse { text(null, "read failed") }
+                runOnUiThread {
+                    // Left local mode meanwhile: drop it. Locked meanwhile: no records behind the lock, but a
+                    // put accepted before it is answered with what it did.
+                    if (!local || id == null) return@runOnUiThread
+                    runCatching { reply(if (concealed && op != "copy.put") text(null, "locked") else out) } // the WebView may be gone
+                }
+            }
             // "Join and erase", account side (bd med-r1j2.8, cloud-boot.js finishJoinErase): the joined
             // account booted unlocked. Only for the host local.leave {erase} remembered, within the code's
             // 10 minutes: wipe the local origin's website data plus local.reset's native share. Reminders

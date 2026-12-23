@@ -100,7 +100,7 @@ class LocalStateTest {
         }
     }
 
-    private val alarms get() =shadowOf(c.getSystemService(AlarmManager::class.java))
+    private val alarms get() = shadowOf(c.getSystemService(AlarmManager::class.java))
     private fun rows() = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", null)
     /** One reminder in an hour, its alarm then dropped as am force-stop does. */
     private fun reminderWithoutAlarm(): Long {

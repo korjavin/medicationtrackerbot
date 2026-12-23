@@ -87,7 +87,7 @@ class LocalOriginTest {
         assertFalse(LocalOrigin.bridgeCaller(true, "http", acct, acct))
         assertFalse(LocalOrigin.bridgeCaller(true, "https", null, null))
         assertFalse(LocalOrigin.bridgeCaller(true, "https", "other.example.org", acct))
-        for (op in listOf("setEgressHosts", "local.reset", "local.leave", "local.state", "attest.status", "attest.enroll", "attest.setPass", "attest.assert", "lock.status", "lock.set", "move.stash", "leave.take", "leave.clear", "base.post")) {
+        for (op in listOf("setEgressHosts", "local.reset", "local.leave", "local.state", "copy.put", "copy.info", "copy.take", "attest.status", "attest.enroll", "attest.setPass", "attest.assert", "lock.status", "lock.set", "move.stash", "leave.take", "leave.clear", "base.post")) {
             assertFalse(op, LocalOrigin.opAllowed(op, local = false))
             assertTrue(op, LocalOrigin.opAllowed(op, local = true))
         }
@@ -127,6 +127,8 @@ class LocalOriginTest {
         assertFalse(account.contains("move.stash"))
         // bd med-4kmt.5: the page's probe finds it in local mode; an account page neither sees nor reaches it.
         assertTrue(local.contains("local.state") && !account.contains("local.state"))
+        // bd med-4kmt.8: the same for the second copy of the records.
+        assertTrue(local.containsAll(listOf("copy.put", "copy.info", "copy.take")) && account.none { it.startsWith("copy.") })
         assertTrue(account.contains("leave.stash"))
         assertFalse(account.contains("leave.take") || account.contains("leave.clear"))
         assertTrue(local.containsAll(listOf("ping", "shell.ops", "local.leave", "lock.set", "attest.assert", "move.stash")))
