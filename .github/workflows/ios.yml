@@ -411,7 +411,8 @@ jobs:
   # Visual QA on the Simulator (bd med-y5xx.3, docs/design/ios-visual-testing.md):
   # every scene of tests/visual/scenes.json on a 390pt and a 440pt iPhone, as
   # the `ios-visual` artifact. Full runs report scene/probe failures as warnings
-  # and fail only on a device with no screenshots, or none of its web scenes;
+  # and fail only on a device with no screenshots, none of its web scenes, or
+  # none from some scene to the end of its list (stopped early, bd med-tu1f);
   # explicit visual_scenes runs also fail on any XCTest error.
   # One device per job (bd med-y5xx.12): booting both in one job is serial,
   # and overlapping boots starved the scenes; `visual-merge` joins them.
@@ -547,19 +548,24 @@ jobs:
         env:
           SCENES: ${{ inputs.visual_scenes || steps.scenes.outputs.list }}
         run: |
-          scenes="$(tr ',' ' ' <<< "$SCENES")"
-          broken="" no_web=""
+          # In catalog order, as VisualQATests runs them: visual_scenes can come in any.
+          scenes="$(jq -r --arg s "$SCENES" '($s | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $want | .scenes[].name | select(IN($want[]))' tests/visual/scenes.json)"
+          broken="" no_web="" early=""
           {
             echo "## iOS visual QA (${{ matrix.width }}pt, part ${{ matrix.shard }}/${{ matrix.shards }})"
             echo
-            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence: they fail only on a device with no screenshots, or none of its web scenes; explicit \`visual_scenes\` runs also fail on XCTest errors."
+            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence: they fail only on a device with no screenshots, none of its web scenes, or none from some scene to the end of its list (stopped early); explicit \`visual_scenes\` runs also fail on XCTest errors."
             while IFS='=' read -r dev udid; do
               d="shots/$dev"
               n="$(find "$d" -name '*.png' 2>/dev/null | wc -l | tr -d ' ')"
               # The native scenes need no web page: their PNGs alone don't show
               # that the app came up (bd med-zuef, run 51120139416).
-              web=0 web_shot=0
+              # Every scene that ran left a picture, in this order: the ones after
+              # the last picture (`cut`) never ran (bd med-tu1f).
+              web=0 web_shot=0 missing="" cut="" not_ok=""
               for s in $scenes; do
+                if [ -f "$d/$s.png" ]; then cut=""; else missing="$missing $s" cut="$cut $s"; fi
+                if [ -f "$d/$s.png" ] && [[ "$s" != native-* ]] && ! jq -e '.ok' "$d/$s.json" >/dev/null 2>&1; then not_ok="$not_ok $s"; fi
                 if [[ "$s" != native-* ]]; then
                   web=$((web + 1))
                   if [ -f "$d/$s.png" ]; then web_shot=$((web_shot + 1)); fi
@@ -568,8 +574,16 @@ jobs:
               if [ "$n" -eq 0 ]; then broken="$broken $dev"
               elif [ "$web" -gt 0 ] && [ "$web_shot" -eq 0 ]; then no_web="$no_web $dev"
               fi
+              if [ -n "$cut" ]; then
+                early=1
+                echo "::error title=ios-visual $dev::stopped before its planned scenes were done, never shot:$cut" >&2
+              fi
               echo
               echo "### $dev ($n PNGs)"
+              echo
+              echo "- Stopped early, never shot:${cut:- none}"
+              echo "- Without a picture:${missing:- none}"
+              echo "- Picture with a probe report missing or not ok:${not_ok:- none}"
               echo
               echo "| scene | png | probes |"
               echo "|---|---|---|"
@@ -590,7 +604,7 @@ jobs:
           if [ ! -s "$RUNNER_TEMP/devices" ] || [ -n "$broken" ]; then
             echo "::error::no screenshots from:${broken:- any device}"; exit 1
           fi
-          [ -z "$no_web" ]
+          [ -z "$no_web$early" ]
 
       - uses: actions/upload-artifact@v4
         if: always() && steps.scenes.outputs.run == 'true'
