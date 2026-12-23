@@ -6628,6 +6628,25 @@ body:has(.wg-callbar--dock) .wg-toasts {
     scrollbar-width: none;
 }
 
+/* On today a drag to the left has nowhere to go. Chromium 141 ends it with the
+   direction of a slide that leaving Food cut off, and goes a day back: such a drag
+   is no scroll at all. (iOS doesn't know pan-left and skips the line.) */
+.wg-food-days:has(> .hidden:last-child) {
+    touch-action: pan-left pan-y pinch-zoom;
+}
+
+/* Down to the tab bar also on a short day: a swipe counts there too. */
+#food-view.active:has(> #food-log-tab.active),
+#food-log-tab.active {
+    display: flex;
+    flex-direction: column;
+}
+
+#food-log-tab.active,
+.wg-food-days {
+    flex: 1 0 auto;
+}
+
 /* The last row's menu hangs further below the list than that room. */
 .wg-food-days:has(.wg-swipe--menu) {
     margin-bottom: calc(-2 * var(--wg-tabbar-h));

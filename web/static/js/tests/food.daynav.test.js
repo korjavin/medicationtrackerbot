@@ -323,8 +323,8 @@ describe('Food day navigator (kit F1)', () => {
         };
         const touch = (target, type, touches = [], x = 0, y = 0) => {
             const e = new env.window.Event(type, { bubbles: true });
-            const finger = { clientX: x, clientY: y };
-            Object.defineProperty(e, 'touches', { value: touches.map(() => finger) });
+            const finger = { identifier: 0, clientX: x, clientY: y };
+            Object.defineProperty(e, 'touches', { value: touches.map((t) => ({ ...finger, ...t })) });
             Object.defineProperty(e, 'changedTouches', { value: [finger] });
             target.dispatchEvent(e);
         };
@@ -458,6 +458,70 @@ describe('Food day navigator (kit F1)', () => {
             await rest();
             await rest();
             expect([filter.value, strip.scrollLeft]).toEqual([ago(day), W]);
+        });
+
+        it('a second finger resting on the app bar does not hold the strip', async () => {
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}]);
+            moveTo(0.4);
+            touch(card, 'touchend', [{ identifier: 1 }]); // the other finger is still down, and its lift is never heard here
+            moveTo(0);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+            await middle();
+        });
+
+        it('a finger on the strip counts also when the engine names the nearest tab as its target', async () => {
+            const tab = env.document.getElementById('food-date-prev-btn');
+            env.document.elementFromPoint = () => strip.children[1];
+            touch(tab, 'touchstart', [{}]);
+            moveTo(0);
+            touch(tab, 'touchend');
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+            await middle();
+        });
+
+        it('of two fingers on the strip the last one holds it', async () => {
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}]);
+            const second = new env.window.Event('touchstart', { bubbles: true });
+            Object.defineProperty(second, 'touches', { value: [{ identifier: 0 }, { identifier: 1, clientX: 0, clientY: 0 }] });
+            Object.defineProperty(second, 'changedTouches', { value: [{ identifier: 1, clientX: 0, clientY: 0 }] });
+            card.dispatchEvent(second);
+            moveTo(0);
+            touch(card, 'touchend', [{ identifier: 1 }]);
+            await rest();
+            expect(filter.value).toBe(ago(1));
+            const last = new env.window.Event('touchend', { bubbles: true });
+            Object.defineProperty(last, 'touches', { value: [] });
+            Object.defineProperty(last, 'changedTouches', { value: [{ identifier: 1, clientX: 0, clientY: 0 }] });
+            card.dispatchEvent(last);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+        });
+
+        it('left between two days by an engine that does not snap, it goes to the nearest', async () => {
+            env.window.onscrollend = null; // an engine that has the event
+            swipe(0.4);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)), { timeout: 3000 });
+            await middle();
+            swipe(0.6);
+            await rest();
+            expect(strip.scrollLeft).toBe(0.6 * W); // its own late snap still gets its time
+            await vi.waitFor(() => expect(strip.scrollLeft).toBe(W), { timeout: 3000 });
+            expect(filter.value).toBe(ago(2));
+        });
+
+        it('open past midnight: back on the page, the new day has its box', async () => {
+            await show(0);
+            const next = strip.lastElementChild;
+            expect(next.classList.contains('hidden')).toBe(true);
+            const real = env.window.Date;
+            env.window.Date = class extends real {
+                constructor(...a) { super(...(a.length ? a : [real.now() + 86400000])); }
+                static now() { return real.now() + 86400000; }
+            };
+            env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            env.window.Date = real;
+            expect([next.classList.contains('hidden'), byId('food-date-next-btn').disabled]).toEqual([false, false]);
         });
 
         it('sent back on today towards tomorrow: today stays', async () => {

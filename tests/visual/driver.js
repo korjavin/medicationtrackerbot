@@ -579,17 +579,18 @@
         } else if (step.swipeFood) {
             // Fifteen days of food for the day swipe (bd med-v7g8): 100 + N kcal a
             // row N days ago, 25 rows in five meals yesterday (taller than a
-            // phone), 3 on the others. "timer": as in swipeSession.
+            // phone), 3 on the others; one row 16 days ago, none the days beside it.
+            // "timer": as in swipeSession.
             // "entries": also foodGate.
             if (step.swipeFood.endsWith('timer')) hideScrollend();
             window.localStorage.setItem('wg.notifyPermission.asked', '1');
-            for (let n = 0; n < 15; n++) {
+            for (const n of [...Array(15).keys(), 16]) {
                 const at = new Date();
                 at.setDate(at.getDate() - n);
                 at.setHours(0, 5, 0, 0);
                 const have = await window.apiCall(`/api/food/log?date=${localDate(at)}`, 'GET') || [];
                 for (const log of have.flatMap((g) => g.logs || [])) await window.apiCall(`/api/food/log/${log.id}`, 'DELETE');
-                for (let k = 1; k <= (n === 1 ? 25 : 3); k++) {
+                for (let k = 1; k <= ({ 1: 25, 16: 1 }[n] || 3); k++) {
                     if (n) at.setHours(7 + 3 * Math.floor((k - 1) / 5));
                     await window.apiCall('/api/food/log', 'POST', {
                         name: 'Swipe food', weight: 100, calories: 100 + n, carbs: 10, protein: 5, fat: 2, eaten_at: at.toISOString(),
@@ -1903,7 +1904,7 @@
             bp: all('#bp-list .wg-bp-reading-row').map((r) => ({ id: r.dataset.readingId, text: text(r) })),
             weight: all('#weight-list .wg-weight-history-row').map((r) => ({ id: r.dataset.weightId, text: text(r) })),
             session: sessionState(),
-            foodDay: qa.memo.food ? { ...foodDayState(), head: foodSpot('.wg-section__head'), row: foodSpot('.wg-food-item-row'), more: foodSpot('.wg-swipe__more') } : null,
+            foodDay: qa.memo.food ? { ...foodDayState(), head: foodSpot('.wg-section__head'), row: foodSpot('.wg-food-item-row'), more: foodSpot('.wg-swipe__more'), bar: screenRect(firstVisible('.wg-tabbar')) } : null,
             memo: { ...qa.memo, food: undefined }, // in foodDay
             targets,
         };

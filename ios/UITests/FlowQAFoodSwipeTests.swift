@@ -4,8 +4,9 @@ import XCTest
 /// is android/qa/scenarios/food-swipe.mjs). The strip is a native scroll-snap
 /// scroller that jumps back to its middle box after every step, so only a device
 /// shows whether the page lands on the right day and stays there. Scene
-/// flow-food-swipe: fifteen days of food, yesterday taller than the screen; days
-/// are counted back from today, flow.foodDay (driver.js) is what the user sees.
+/// flow-food-swipe: fifteen days of food, yesterday taller than the screen, one
+/// entry 16 days ago and none on the days beside it; days are counted back from
+/// today, flow.foodDay (driver.js) is what the user sees.
 /// Once with the engine's scrollend and once with it hidden from the page.
 @MainActor
 final class FlowQAFoodSwipeTests: XCTestCase {
@@ -125,6 +126,16 @@ final class FlowQAFoodSwipeTests: XCTestCase {
             day(1, "j. swipe, then scroll down")
         }
 
+        // s. A day with one entry, an empty day: a swipe just above the tab bar.
+        go(16)
+        for (way, n) in [(Way.back, 17), (.back, 18), (.on, 17), (.on, 16), (.on, 15)] {
+            let s = settled()
+            guard let bar = rect(s?["bar"]) else { XCTFail("s. no tab bar on screen"); break }
+            if way == .back { shot("s-day-\(n - 1)") }
+            swipe(way, .default, y: bar.minY - 10)
+            day(n, "s. \(s?["rows"] ?? "?") rows, just above the tab bar")
+        }
+
         // k. The page frozen 150, 300 and 850 ms during the slide.
         go(3)
         for _ in 0..<3 {
@@ -190,7 +201,7 @@ final class FlowQAFoodSwipeTests: XCTestCase {
     private func day(_ want: Int, orStays: Int? = nil, _ what: String) -> [String: Any]? {
         let s = settled()
         let n = orStays != nil && s?["date"] as? Int == orStays ? orStays! : want
-        let ok = s?["shown"] as? Bool == true && s?["date"] as? Int == n && s?["list"] as? Int == n
+        let ok = s?["shown"] as? Bool == true && s?["date"] as? Int == n && s?["list"] as? Int == (n < 15 || n == 16 ? n : nil)
             && s?["pos"] as? Double == 1 && s?["boxes"] as? Int == (n > 0 ? 3 : 2) && trace(s)["logs"] as? String == logs
         let row: [String: Any] = ["what": what, "want": n, "data": s?["date"] ?? "", "shown": s?["list"] ?? "", "pos": s?["pos"] ?? "", "logs": trace(s)["logs"] ?? "", "ok": ok]
         table.append(row)
@@ -215,7 +226,7 @@ final class FlowQAFoodSwipeTests: XCTestCase {
     private func go(_ n: Int) {
         if settled()?["pos"] as? Double != 1 { leaveFood(); openFood() }
         if (settled()?["top"] as? Int ?? 0) > 0 { vertical(0.3, 0.8); vertical(0.3, 0.8) }
-        for _ in 0..<12 {
+        for _ in 0..<18 {
             guard let at = settled()?["date"] as? Int else { break }
             if at == n { return }
             guard let arrow = QA.target(QA.flow(app), at < n ? "prev" : "next") else { break }

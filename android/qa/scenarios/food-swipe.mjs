@@ -1,7 +1,7 @@
 // Changing the Food log's day with a real finger (bd med-v7g8): the strip is a native scroll-snap
 // scroller that jumps back to its middle box after every step, so only a device shows whether the page
 // lands on the right day and stays there. Local mode, scene flow-food-swipe (tests/visual/driver.js
-// swipeFood): fifteen days of food, yesterday taller than the screen. Days are counted back from today.
+// swipeFood): fifteen days of food, yesterday taller than the screen, one entry 16 days ago and none beside it. Days are counted back from today.
 // Every check runs even when one fails; the scenario fails at the end. results.foodSwipe.table: after
 // every single swipe the day in the data, the day of the rows on the page and where the strip stands
 // (1 = the day shown). Any other day, or a page between two boxes, is a failure. No food log may change.
@@ -69,6 +69,7 @@ async function swipes(ctx, r) {
   const HEAD = '#food-list .wg-section__head';
   const ROW = '#food-list .wg-food-item-row';
   // At rest on day \`n\`: the data, the rows and the strip agree.
+  const listed = (d) => (d < 15 || d === 16 ? d : null); // an empty day has no rows
   const expectDay = async (n, what, extra = {}) => {
     const s = await settled();
     const row = { check: r.now, what, want: n, data: s.date, shown: s.list, pos: s.pos, ...extra };
@@ -82,7 +83,7 @@ async function swipes(ctx, r) {
     }
     if (!Number.isInteger(s.pos)) { await sleep(2500); const l = await state(); row.later = [l.date, l.pos]; } // still a miss
     r.table.push(row);
-    const ok = s.tab === 'food' && s.date === n && s.list === n && s.pos === 1 && s.boxes === (n > 0 ? 3 : 2);
+    const ok = s.tab === 'food' && s.date === n && s.list === listed(n) && s.pos === 1 && s.boxes === (n > 0 ? 3 : 2);
     // Noted, not thrown: the check goes on, so one run shows how often it lands wrong.
     if (!ok) misses.push(`${what}: expected day ${n}, got ${JSON.stringify({ ...s, ...extra })}, last touches ${JSON.stringify(await trace(2))}`);
     return s;
@@ -107,7 +108,7 @@ async function swipes(ctx, r) {
       window.scrollTo(0, 0);
     }, n);
     s = await settled();
-    if (s.date !== n || s.list !== n || s.pos !== 1) throw new Error(`could not stand on day ${n}: ${JSON.stringify(s)}`);
+    if (s.date !== n || s.list !== listed(n) || s.pos !== 1) throw new Error(`could not stand on day ${n}: ${JSON.stringify(s)}`);
     return s;
   };
   let stored = await logs();
@@ -443,6 +444,57 @@ async function swipes(ctx, r) {
     }
     if (during() < 6) throw new Error(`only ${during()} freezes began during the slide: ${JSON.stringify(tries)}`);
     return { during: during(), tries };
+  });
+
+  // The blank room under a short list belongs to the strip, down to the tab bar.
+  await check('s. a day with one entry and an empty day: a swipe just above the tab bar changes the day', async () => {
+    const seen = [];
+    for (const [n, way, how] of [16, 17].flatMap((d) => [back, on].flatMap((w) => ['adb', 'flick'].map((h) => [d, w, h])))) {
+      const s = await go(n);
+      const y = await page.evaluate(() => document.querySelector('.wg-tabbar').getBoundingClientRect().top - 10);
+      if (how === 'adb') await ctx.stableShot(`s-day-${n}`);
+      await (how === 'adb' ? shell(swipeCmd(...way, 250, y)) : flick(way, 90, y));
+      await expectDay(n + (way === back ? 1 : -1), `${s.rows} rows, ${how} ${way === back ? 'back' : 'on'}`, { y });
+      seen.push([n, s.rows, how, y]);
+    }
+    return { seen };
+  });
+
+  await check('t. Food left during the slide, opened again: a short drag to the left on today changes nothing', async () => {
+    const left = [];
+    for (const pause of [0, 50, 100, 150, 200, 300]) {
+      await go(0);
+      await flick(back, 90, card);
+      if (pause) await sleep(pause);
+      left.push([pause, await page.evaluate(() => { const at = window.__wgQA.foodDay().pos; window.switchTab('today'); return at; })]);
+      await sleep(250);
+      await page.evaluate(() => { window.switchTab('food'); });
+      const s = await settled();
+      await expectDay(s.date === 1 ? 1 : 0, `opened again, +${pause} ms`);
+      if (s.date === 1) continue; // the day had stepped before Food was left
+      await flick([width * 0.7, width * 0.45], 250, card);
+      await expectDay(0, `short drag to the left, +${pause} ms`);
+    }
+    return { left };
+  });
+
+  await check('u. a second finger on the app bar or the tab bar during a drag: at rest on a day', async () => {
+    const landed = [];
+    const send = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+    for (const other of [{ x: width / 2, y: 28, id: 1 }, { x: width - 8, y: height - 20, id: 1 }]) {
+      for (const joins of [4, 8]) {
+        await go(3);
+        const finger = (i) => ({ x: width * (0.2 + (0.6 * i) / 16), y: card, id: 0 });
+        await send('touchStart', [finger(0)]);
+        for (let i = 1; i <= 16; i++) await send(i === joins ? 'touchStart' : 'touchMove', i < joins ? [finger(i)] : [finger(i), other]);
+        await send('touchEnd', []);
+        await sleep(1500);
+        const s = await settled();
+        await expectDay(s.date === 4 ? 4 : 3, `second finger at y ${Math.round(other.y)}, move ${joins}`);
+        landed.push(s.date);
+      }
+    }
+    return { landed };
   });
 
   // Food has no pull to refresh of its own (app-refresh.js canRefresh): the pull must do nothing.
