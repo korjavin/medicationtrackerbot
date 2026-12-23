@@ -1080,10 +1080,12 @@ the same way.
   with the keyboard open the WebView may not take the swipe (med-mtpw). Stops
   itself after 25 minutes and logs who hung. Run it on WebView 113 and 124
   (`api_level=35`). Twin of the iOS `swipe` part.
-- **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app within
-  the 0.8 s autosave wait (Home, screen off), kill it, reopen: the set must be
-  done, ten rounds each; then coming straight back without a kill.
-  `results.workoutHide.rounds` holds each round's times from the tick.
+- **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
+  once (Home, screen off), kill it when the page is hidden, reopen: the set must
+  be done, 10-20 rounds each; then coming straight back without a kill.
+  `results.workoutHide.rounds` holds each round's times from the tick; only the
+  `early` ones (hidden before the 0.8 s autosave timer) tell the save on hide
+  from the timer, and API 35 rarely gives one.
 
 ### Local cloud on the runner (bd med-nt9p.24)
 

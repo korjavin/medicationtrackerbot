@@ -1,9 +1,11 @@
-// Tick a set, leave the app inside the 0.8 s autosave wait, kill it, reopen: is the set done
-// (bd med-zn77)? Ten rounds with Home and ten with the screen going off. Then coming back without a
-// kill, and what a note still being typed does. Local mode; the session is flow-workout-swipe's.
+// Tick a set, leave the app at once, kill it as soon as the page is hidden, reopen: is the set done
+// (bd med-zn77)? Rounds with Home and with the screen going off. Then coming back without a kill,
+// and what a note still being typed does. Local mode; the session is flow-workout-swipe's.
 // results.workoutHide: every round with its times in ms from the tick (hidden, the write into
-// IndexedDB and its commit, the kill), read from the page's own events. A round whose tap never
-// reached the page (`noTick`), or that left too late, proves nothing: named, not counted.
+// IndexedDB and its commit, the kill), read from the page's own events. Android tells the page late:
+// ~0.65-0.85 s after the tick on API 34, 1.2-1.6 s on API 35. Only an `early` round, hidden before
+// the 0.8 s autosave timer, tells the save on hide from the timer. A round that never saw the tick
+// (`noTick`) or the hide proves nothing: named, not counted.
 export const retry = false; // a lost set is the finding
 const ROUNDS = 10;
 const WAIT_MS = 800; // sessions.js scheduleAutosave
@@ -100,19 +102,21 @@ export default async function workoutHide(ctx) {
   };
 
   for (const [name, leave] of [['home', HOME], ['screen off', SCREEN_OFF]]) {
-    let counted = 0;
-    for (let i = 0; counted < ROUNDS && i < ROUNDS * 2; i++) {
+    let early = 0;
+    for (let i = 0; early < ROUNDS && i < ROUNDS * 2; i++) {
       await open();
       await prepare();
       const spot = await at(TICK);
-      // One shell line, so nothing waits for this machine: the kill runs on its own clock.
-      const out = await shell(`(sleep 0.65; date +%s%N; ${stop}) & input tap ${spot}; ${leave}; wait`);
+      // One shell line, so nothing waits for this machine: the page's own `hidden` line in logcat kills it.
+      const kill = `timeout 6 logcat -T 1 -s chromium:I | while read -r l; do case "$l" in *zn77*hidden*) date +%s%N; ${stop}; break;; esac; done`;
+      const out = await shell(`(${kill}) & sleep 0.5; input tap ${spot}; ${leave}; wait`);
       await sleep(500);
       const round = { name, ...times(Number(out.match(/\d{19}/)?.[0]) / 1e6) };
-      round.counted = round.hidden !== null && round.hidden < WAIT_MS && round.killed > round.hidden;
+      round.counted = round.hidden !== null && round.killed > round.hidden;
+      round.early = round.counted && round.hidden < WAIT_MS && !(round.put < round.hidden && round.put !== null);
       if (when('tick') === undefined) round.noTick = true;
       if (!(await open())) {
-        r.rounds.push({ ...round, counted: false, storeLost: true });
+        r.rounds.push({ ...round, counted: false, early: false, storeLost: true });
         continue;
       }
       round.sets = (await stored()).sets;
@@ -121,7 +125,7 @@ export default async function workoutHide(ctx) {
       round.kept = round.sets === 4 && round.doneRows === 4;
       r.rounds.push(round);
       ctx.log('round', JSON.stringify(round));
-      if (round.counted) counted++;
+      if (round.early) early++;
     }
   }
 
@@ -159,7 +163,8 @@ export default async function workoutHide(ctx) {
   await ctx.step('tick, leave, killed: the set is done', async () => {
     const counted = r.rounds.filter((x) => x.counted);
     const lost = counted.filter((x) => !x.kept);
-    r.verdict = { counted: counted.length, lost: lost.length, notCounted: r.rounds.length - counted.length };
+    const early = counted.filter((x) => x.early);
+    r.verdict = { counted: counted.length, lost: lost.length, early: early.length, earlyLost: early.filter((x) => !x.kept).length, notCounted: r.rounds.length - counted.length };
     if (counted.length < 2 * ROUNDS || lost.length) throw new Error(JSON.stringify(r.verdict));
   });
   await ctx.step('straight back: one write per tick, no error', async () => {
