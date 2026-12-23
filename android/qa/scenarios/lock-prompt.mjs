@@ -177,7 +177,8 @@ export default async function lockPrompt(ctx) {
       });
     }
 
-    await ctx.step('at Home the page is already out of the window; the first moments of a return show the lock screen', async () => {
+    // The pictures are for a person to look at: no page in them; the prompt itself comes out black.
+    await ctx.step('at Home the page is already out of the window; pictures of the first moments of a return', async () => {
       await home();
       r.pageAtHome = await pageIn();
       const starting = shell(`am start -n ${main}`);
