@@ -1072,8 +1072,8 @@ the same way.
   uploaded to Play.
 - **`workout-swipe`** (on its own; bd med-gvp5): real swipes between a workout
   session's exercises, with gesture navigation on: slow, quick, two in a row,
-  over a set's tick, from both screen edges, and Next / Prev with the keyboard
-  open. `results.workoutSwipe.sets` holds all done sets before and after every
+  over a set's tick, from both screen edges, taps while the page still moves,
+  and Next / Prev with the keyboard open. `results.workoutSwipe.sets` holds all done sets before and after every
   check, with every click a tick got; `rightEdge` measures how far from the
   right edge a left swipe still becomes Back. Known limits: that edge, and
   with the keyboard open the WebView may not take the swipe (med-mtpw). Stops

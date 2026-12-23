@@ -430,20 +430,27 @@ async function swipes(ctx, r) {
       if (changed.length > (standing ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by a tap with the strip at ${pos}: ${JSON.stringify({ was, now: s.done })}`);
       if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
     };
-    // A short flick beside the third done tick that comes back, then a still finger there: the tick
-    // slides under it.
-    for (const dist of [30, 45, 60]) {
-      for (const pause of [0, 15, 30, 60]) {
+    // A short drag let go at a standstill, so the page slides back, then a finger on the third done
+    // tick where it is at that moment (in a fling the engine drops the tap itself). Again until three
+    // such taps met it (`ignored`, driver.js).
+    const met = async () => (await state()).strip.ignored.length;
+    const first = await met();
+    for (let round = 0; round < 4 && (await met()) - first < 3; round++) {
+      for (const [dist, pause] of [[30, 0], [45, 15], [60, 30], [30, 60], [45, 0], [60, 15]]) {
         await go(1);
         await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), DONE3);
         await sleep(300);
         const t = await centre(DONE3);
-        const x = t.x - 31; // left of the 44 px tick
-        await flick(x, x - dist, 60, t.y);
+        await touch('touchStart', t.x - 40, t.y);
+        for (let i = 1; i <= 4; i++) { await touch('touchMove', t.x - 40 - (dist * i) / 4, t.y); await sleep(16); }
+        await sleep(80);
+        await touch('touchEnd');
         if (pause) await sleep(pause);
-        await tapAt(`moving, ${dist} px, +${pause} ms`, x, t.y);
+        const at = await page.evaluate((s) => { const b = document.querySelector(s)?.getBoundingClientRect(); return b && { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }, DONE3);
+        if (at && at.x > 0) await tapAt(`moving, ${dist} px, +${pause} ms`, at.x, at.y);
       }
     }
+    const onMovingTick = (await met()) - first;
     // A whole swipe, then a tap where the next exercise's third tick will be.
     await go(1);
     await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'nearest' }), DONE3);
@@ -456,8 +463,8 @@ async function swipes(ctx, r) {
     }
     const moving = taps.filter((t) => Math.abs(t.pos - Math.round(t.pos)) >= 0.005).length;
     r.tapsWhileMoving = { taps, moving };
-    if (!moving) throw new Error('no tap met a moving strip');
-    return { taps: taps.length, whileMoving: moving, setsChangedByRealTaps: taps.filter((t) => t.changed.length).length };
+    if (!onMovingTick) throw new Error('no tap met a tick on a moving exercise');
+    return { taps: taps.length, whileMoving: moving, onMovingTick, setsChangedByRealTaps: taps.filter((t) => t.changed.length).length };
   }, 'any');
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
