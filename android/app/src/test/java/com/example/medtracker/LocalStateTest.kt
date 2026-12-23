@@ -3,6 +3,7 @@ package com.example.medtracker
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
+import android.net.Uri
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -11,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -121,6 +123,36 @@ class LocalStateTest {
         assertEquals("lost", call(set("lost")) { throw IllegalStateException("x") })
         assertEquals("lost", call(arm = { throw SecurityException("x") }))
         assertEquals(listOf("IllegalStateException", "SecurityException"), diags.map { it.substringAfterLast(' ') })
+    }
+
+    /** The page's own message through MainActivity.onBridge, the app lock on or off. The activity is not
+     *  created (no WebView here): the gate reads only its prefs and `local`. */
+    private fun bridge(locked: Boolean, args: JSONObject?): JSONObject {
+        c.getSharedPreferences("shell", Context.MODE_PRIVATE).edit().putBoolean(LocalLock.KEY, locked).commit()
+        val a = Robolectric.buildActivity(MainActivity::class.java).get()
+        MainActivity::class.java.getDeclaredField("local").apply { isAccessible = true }.setBoolean(a, true)
+        val replies = mutableListOf<String>()
+        val reply = { s: String -> replies += s; Unit }
+        MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
+            .invoke(a, JSONObject().put("op", "local.state").put("id", 1).put("args", args).toString(), Uri.parse(LocalOrigin.HOME), true, reply)
+        return JSONObject(replies.single())
+    }
+
+    /** med-4kmt.2 waits on exactly this answer: "locked" is not "this shell has no such op". */
+    @Test
+    fun behindTheAppLockGetAndSetAnswerLockedAndNothingChanges() {
+        reminderWithoutAlarm()
+        LocalState.set(c, LocalState.LOST)
+        for (args in listOf(null, set("none"), set("has-data"), set("lost"), set("gone"))) {
+            val r = bridge(locked = true, args)
+            assertEquals("$args", "locked", r.getString("error"))
+            assertFalse("$args", r.has("result"))
+            assertEquals("$args", "lost", LocalState.get(c))
+        }
+        assertNull("no re-arm from behind the lock", alarms.peekNextScheduledAlarm())
+        // The same message with the lock off is answered.
+        assertEquals("lost", bridge(locked = false, null).getJSONObject("result").getString("state"))
+        assertEquals("none", bridge(locked = false, set("none")).getJSONObject("result").getString("state"))
     }
 
     /** local.reset (Start new) runs none + Notifications.clear on the ops' own thread: no later arm finds a row. */
