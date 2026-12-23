@@ -384,6 +384,7 @@ function bindFoodDayStrip() {
         } else if (swiped) {
             swiped = false;
             missed = null;
+            strip.classList.remove('wg-food-days--cut');
             tries = 3;
             // Never under an open sheet (Add or a row tapped while the strip still slid): the day stays.
             if (window.ModalManager.hasClosable()) { place(middle); return; }
@@ -442,6 +443,7 @@ function bindFoodDayStrip() {
     new ResizeObserver(() => {
         if (strip.clientWidth === width) return; // a list of another height
         width = strip.clientWidth;
+        if (!width && swiped) strip.classList.add('wg-food-days--cut'); // left during the slide; until the day steps
         swiped = false;
         from = null;
         missed = null;

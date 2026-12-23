@@ -1975,11 +1975,15 @@
             const groups = await window.apiCall(`/api/food/log?date=${localDate(new Date())}&days=15`, 'GET') || [];
             return groups.flatMap((g) => g.logs || []).map((l) => [l.id, l.name, l.weight, l.calories, l.eaten_at].join(' ')).sort().join('\n');
         };
-        const sum = async () => {
-            const s = await qa.foodLogs();
+        qa.foodSum = (s) => {
             let h = 0;
             for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0;
-            t.logs = `${s ? s.split('\n').length : 0} logs, ${h}`;
+            return `${s ? s.split('\n').length : 0} logs, ${h}`;
+        };
+        const sum = async () => {
+            const was = t.logs;
+            t.logs = qa.foodSum(await qa.foodLogs());
+            if (was && was !== t.logs) qa.again?.();
         };
         await sum();
         window.setInterval(sum, 1000);
@@ -2039,6 +2043,10 @@
     // edit or a delete must be of that day, an added entry at the day and time its
     // sheet shows. Every third Add picks a time by hand. The title: a first tap
     // slows every food read by 700 ms, a second one tells the page it is offline.
+    // `busy`: the entry being finished; the finger must not come again meanwhile.
+    // `nav`: when Save was pressed, the page went back or a tab opened (ms); an own
+    // back() the app got its answer to is "answered", any other one "popstate".
+    // `logs`: what is stored by the entries counted in `n`, to compare with t.logs.
     async function foodGate(t) {
         const sleep = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
         const el = (id) => document.getElementById(id);
@@ -2057,7 +2065,17 @@
         const when = (line) => { const d = new Date(line.split(' ').at(-1)); return [back(d), d.getHours() * 60 + d.getMinutes()]; };
         const shut = (id) => el(id).classList.contains('hidden');
         const menu = () => document.querySelector('#food-list .wg-menu:not([hidden]) .wg-menu__item--danger');
-        const g = t.gate = { n: 0, bad: [], last: null };
+        const g = t.gate = { n: 0, bad: [], last: null, busy: null, nav: [] };
+        const note = (what) => { g.nav = [...g.nav.slice(-29), [Math.round(window.performance.now()), what]]; };
+        const goBack = window.History.prototype.back;
+        window.History.prototype.back = function back() { note('back()'); return goBack.call(this); };
+        window.addEventListener('popstate', () => note('popstate'), true);
+        const stop = window.Event.prototype.stopImmediatePropagation;
+        window.Event.prototype.stopImmediatePropagation = function stopNow() {
+            if (this.type === 'popstate') note('answered');
+            return stop.call(this);
+        };
+        new window.MutationObserver(() => note(`tab ${window.AppStore.get('currentTab')}`)).observe(el('food-view'), { attributes: true, attributeFilter: ['class'] });
         let slow = 0;
         const real = window.apiCall;
         window.apiCall = async (url, method = 'GET', ...rest) => {
@@ -2083,6 +2101,7 @@
         }, { capture: true, passive: true });
 
         let stored = await lines();
+        g.logs = qa.foodSum(stored.join('\n'));
         let adds = 0;
         const finish = async (op) => {
             const under = readDay(el('food-date-text').textContent);
@@ -2111,6 +2130,7 @@
                 if (op === 'add') for (const [f, v] of [['weight', 100], ['carbs', 10], ['protein', 10], ['fat', 1]]) put(`food-${f}`, v);
                 e.sheet = el('food-datetime-label').textContent;
                 if (readDay(el('food-date-text').textContent) !== (op === 'add' ? under : down.day)) bad('the day changed under the open sheet');
+                note(`save ${e.id}`);
                 el('food-modal-save-btn').click();
             }
             const same = stored.join('\n');
@@ -2137,6 +2157,7 @@
             }
             if (e.why) g.bad.push({ ...e, gone, added });
             stored = now;
+            g.logs = qa.foodSum(stored.join('\n'));
             g.last = e;
             g.n += 1;
         };
@@ -2144,7 +2165,12 @@
             for (;;) {
                 await sleep(200);
                 const op = !shut('food-add-sheet') ? 'add' : !shut('food-modal') ? 'edit' : menu() ? 'delete' : null;
-                if (op) await finish(op);
+                if (!op) continue;
+                g.busy = op;
+                qa.again?.(); // nothing else on the page may change: the report would stay old
+                await finish(op);
+                g.busy = null;
+                qa.again?.();
             }
         })();
     }
@@ -2384,6 +2410,7 @@
             clearTimeout(timer);
             timer = setTimeout(() => publish(report(def)), 150);
         };
+        qa.again = again;
         if (window.visualViewport) {
             window.visualViewport.addEventListener('resize', again);
             window.visualViewport.addEventListener('scroll', again);

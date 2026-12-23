@@ -6629,9 +6629,10 @@ body:has(.wg-callbar--dock) .wg-toasts {
 }
 
 /* On today a drag to the left has nowhere to go. Chromium 141 ends it with the
-   direction of a slide that leaving Food cut off, and goes a day back: such a drag
-   is no scroll at all. (iOS doesn't know pan-left and skips the line.) */
-.wg-food-days:has(> .hidden:last-child) {
+   direction of a slide that leaving Food cut off, and goes a day back: after such a
+   cut, and only then, it is no scroll at all (a tap right after it can get lost).
+   iOS doesn't know pan-left and skips the line. */
+.wg-food-days--cut:has(> .hidden:last-child) {
     touch-action: pan-left pan-y pinch-zoom;
 }
 

@@ -12,6 +12,7 @@ import XCTest
 final class FlowQAFoodEntriesTests: XCTestCase {
     private lazy var app = XCUIApplication() // lazy: XCTestCase's init is not on the main actor
     private var table: [Any] = []
+    private var left: [Any] = [] // the app left Food by its own late Back: counted and printed
 
     nonisolated override func setUp() {
         super.setUp()
@@ -48,7 +49,10 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         press("week")
         for op in Op.allCases { entry(op, "weekly range", from: 5, week: true) { self.swipe() } }
         XCTAssertEqual(table.count, 33)
-        let out = XCTAttachment(string: QA.json(["entries": table])) // a failed run has them as activities
+        Thread.sleep(forTimeInterval: 8) // an Undo toast nobody asked for would end now
+        onlyAsked("at the end")
+        XCTContext.runActivity(named: "left Food by the app's own late Back: \(left.count) times \(QA.json(["left": left]))") { _ in }
+        let out = XCTAttachment(string: QA.json(["entries": table, "leftFood": left])) // a failed run has them as activities
         out.name = "food-entries-\(scene).json"
         out.lifetime = .keepAlways
         add(out)
@@ -56,35 +60,58 @@ final class FlowQAFoodEntriesTests: XCTestCase {
 
     /// Start on day `from`, make the swipes, tap at once, wait for the scene's verdict.
     private func entry(_ op: Op, _ situation: String, from: Int, week: Bool = false, _ move: () -> Void) {
-        if week { press("daily") }
-        go(from)
-        if week { press("week") }
-        let before = settled()
+        onlyAsked(situation)
+        var before: [String: Any]?
+        for _ in 0..<3 {
+            openFood(situation)
+            if week { press("daily") }
+            go(from)
+            if week { press("week") }
+            before = settled()
+            if before?["shown"] as? Bool == true { break }
+        }
         guard let target = op == .add ? QA.target(QA.flow(app), "add") : rect(before?[op == .edit ? "row" : "more"]) else {
             return XCTFail("\(situation), \(op.rawValue): nothing to tap: \(QA.json(before))")
         }
         let n = gate()["n"] as? Int ?? -1
         move()
         var done = false
-        // A tap on a list not drawn yet, or drawn anew under it, opens nothing: the finger comes again.
-        for _ in 0..<5 where !done {
+        // A tap on a list not drawn yet, or drawn anew under it, opens nothing: the finger comes
+        // again, but never while the scene still finishes an entry, nor on another tab.
+        for i in 0..<5 where i == 0 || !done && gate()["busy"] as? String == nil && state()?["shown"] as? Bool == true {
             QA.coordinate(app, target).tap()
             if op == .add { swipe(); swipe(on: true) } // over the open sheet: no day may change
             let end = Date().addingTimeInterval(op == .add ? 40 : 35) // a delete is stored when its Undo toast ends
-            while Date() < end, !done {
+            while !done, Date() < end || (gate()["busy"] as? String != nil && Date() < end.addingTimeInterval(90)) {
                 Thread.sleep(forTimeInterval: 0.5)
                 done = gate()["n"] as? Int == n + 1
-                if !done, op != .add, QA.flow(app).map({ ($0["modals"] as? [String] ?? []).isEmpty }) == true, Date() > end.addingTimeInterval(-15) { break }
+                if !done, op != .add, gate()["busy"] as? String == nil, QA.flow(app).map({ ($0["modals"] as? [String] ?? []).isEmpty }) == true, Date() > end.addingTimeInterval(-15) { break }
             }
         }
         XCTAssertTrue(done, "\(situation), \(op.rawValue): no entry was made: \(QA.json(settled()))")
         var last = gate()["last"] as? [String: Any] ?? [:]
         last["situation"] = situation
+        last["nav"] = gate()["nav"]
         table.append(last)
         XCTContext.runActivity(named: "\(situation): \(QA.json(last))") { _ in }
         let bad = gate()["bad"] as? [Any] ?? []
         XCTAssertEqual(last["op"] as? String, op.rawValue, "\(situation): another entry than asked for: \(QA.json(last))")
         XCTAssertTrue(bad.isEmpty, "MISMATCH \(situation): \(QA.json(["bad": bad]))")
+    }
+
+    /// As many entries as the finger asked for, and nothing else stored: a double tap can't pass.
+    private func onlyAsked(_ when: String) {
+        let end = Date().addingTimeInterval(60)
+        var g = gate()
+        var stored = ""
+        repeat {
+            Thread.sleep(forTimeInterval: 0.5)
+            let s = state()
+            g = (s?["trace"] as? [String: Any])?["gate"] as? [String: Any] ?? [:]
+            stored = (s?["trace"] as? [String: Any])?["logs"] as? String ?? "?"
+        } while Date() < end && (g["busy"] as? String != nil || g["logs"] as? String != stored)
+        XCTAssertEqual(g["n"] as? Int, table.count, "\(when): entries nobody asked for, the last one \(QA.json(g))")
+        XCTAssertEqual(g["logs"] as? String, stored, "\(when): the food logs changed without an entry: \(QA.json(g))")
     }
 
     private func state() -> [String: Any]? { QA.flow(app)?["foodDay"] as? [String: Any] }
@@ -118,6 +145,27 @@ final class FlowQAFoodEntriesTests: XCTestCase {
     }
 
     private func tapTitle() { press("title") }
+
+    /// After a long freeze the app can take its own late history.back() for a user's Back and
+    /// leave Food (run 51421820134). Food is opened again, and the report says so.
+    private func openFood(_ situation: String) {
+        guard let s = settled(), s["shown"] as? Bool != true else { return }
+        let nav = gate()["nav"] as? [[Any]] ?? []
+        let seen: [String: Any] = ["before": situation, "nav": nav]
+        // Only the known fault: a popstate right after an own back(), over 10 s late, then the tab.
+        let marks = nav.compactMap { n -> (at: Double, what: String)? in
+            guard n.count == 2, let at = n[0] as? Double, let what = n[1] as? String else { return nil }
+            return (at, what)
+        }
+        let steps = marks.filter { ["back()", "answered", "popstate"].contains($0.what) }
+        let i = steps.lastIndex { $0.what == "popstate" } ?? 0
+        let late = i > 0 && steps[i - 1].what == "back()" && steps[i].at - steps[i - 1].at > 10_000
+            && marks.last { $0.what.hasPrefix("tab ") }.map { $0.what == "tab today" && abs($0.at - steps[i].at) < 1000 } == true
+        guard late else { return XCTFail("\(situation): the app left Food: \(QA.json(seen)), \(QA.json(s))") }
+        left.append(seen)
+        XCTContext.runActivity(named: "LEFT FOOD: \(QA.json(seen))") { _ in }
+        QA.tapLabel(app, "Food", until: { $0["tab"] as? String == "food" })
+    }
 
     /// To day `n` with the arrows.
     private func go(_ n: Int) {

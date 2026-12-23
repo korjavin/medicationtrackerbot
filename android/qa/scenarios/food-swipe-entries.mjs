@@ -156,6 +156,7 @@ export default async function foodSwipeEntries(ctx) {
       const stored = await logs();
       const target = await middle({ edit: '#food-list .wg-food-item-row .wg-row__title', delete: '#food-list .wg-swipe__more', add: '#add-food-inline-btn' }[op]);
       if (!target) throw new Error(`nothing to tap for ${op}`);
+      if (await menu()) row.menuBefore = true; // left open by the entry before (run 51438762718): named; the tap closes it
       if (mode === 'offline') { await shell('svc wifi disable'); await shell('svc data disable'); await sleep(2500); row.online = await page.evaluate(() => navigator.onLine); }
       if (mode === 'slow') await page.evaluate(() => { window.__gate.slow = 700; });
       await page.evaluate(() => { window.__gate.downs = []; window.__gate.ops = []; });
@@ -164,7 +165,7 @@ export default async function foodSwipeEntries(ctx) {
       const opened = () => page.evaluate(() => window.__gate.ops.at(-1));
       // The list drawn a second time (stored rows first, then the fresh ones) takes an open menu with it.
       // On the sliding page a tap meant for a row's menu can hit the row: what opened is what is judged.
-      const ready = async () => ({ 'food-add-sheet': 'add', 'food-modal': 'edit' })[await open()] || ((await menu()) && 'delete');
+      const ready = async () => ({ 'food-add-sheet': 'add', 'food-modal': 'edit' })[await open()] || (op !== 'add' && (await menu()) && (await sleep(300), await menu()) && 'delete');
       row.taps = 1;
       while ((await until(ready, 900)) !== 'add' && (await sleep(500), !(row.op = await ready()))) {
         if (++row.taps > 8) throw new Error(`${situation}: eight taps opened nothing: ${JSON.stringify([target, await page.evaluate(() => [window.__gate.downs, window.__gate.ops.length])])}`);
