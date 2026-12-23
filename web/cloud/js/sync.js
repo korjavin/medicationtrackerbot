@@ -2498,6 +2498,8 @@ export function onLocalStoreGone(fn) {
   localGoneHook = fn;
   localStoreGone = false;
 }
+// The same refusal, asked for by local-state.js itself.
+export function refuseLocalStore() { localStoreGone = true; }
 function localStoreDropped() {
   if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook() === true;
 }

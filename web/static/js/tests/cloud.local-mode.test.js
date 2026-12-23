@@ -3542,9 +3542,10 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
     // when nothing is stored; { set } stores before it answers; anything else in
     // set is an error and stores nothing; local.reset sets none in the same step.
     function newShell() {
-        const s = { state: undefined, ops: ['shell.ops', 'local.state', 'local.reset'], calls: [], on: {} };
+        const s = { state: undefined, locked: false, ops: ['shell.ops', 'local.state', 'local.reset'], calls: [], on: {} };
         s.call = vi.fn(async (op, args) => {
             s.calls.push(args?.set ? `${op}:${args.set}` : op);
+            if (s.locked) throw new Error('locked'); // before any op is looked at (MainActivity.kt onBridge, Shell.swift)
             if (s.on[op]) {
                 const answer = await s.on[op](args);
                 if (answer !== undefined) return answer;
@@ -3605,13 +3606,14 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         const { window } = env;
         window.fetch = globalThis.fetch;
         vi.stubGlobal('window', window);
+        let listed = null; // native/index.js has(): one answer per page, a refusal is an empty list
         const schedule = vi.fn(async (items) => { shell.calls.push('notifications.schedule'); return items.length; });
         const notifications = {
             isSupported: () => true,
             schedule,
             permission: vi.fn(async () => 'granted'),
             onAction: (fn) => window.document.addEventListener('wg:notification-action', () => fn()),
-            __native: { platform: 'android', call: shell.call, has: async (op) => (await shell.call('shell.ops')).includes(op) },
+            __native: { platform: 'android', call: shell.call, has: async (op) => (await (listed ??= shell.call('shell.ops').catch(() => []))).includes(op) },
         };
         window.LocalNotifications = notifications;
         vi.stubGlobal('LocalNotifications', notifications);
@@ -3621,7 +3623,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 const mod = await MODULES[spec]();
                 if (spec !== '/js/local-policy.js') return mod;
                 const win = {
-                    LocalNotifications: notifications, location: { reload },
+                    LocalNotifications: notifications, location: { reload }, document: window.document,
                     sessionStorage: { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); } },
                 };
                 return { ...mod, checkStore: async () => { const v = await mod.checkStore({ win }); resolve(v); return v; } };
@@ -4037,16 +4039,212 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         });
     });
 
+    // Every op is refused while the app lock holds; the page runs on behind it,
+    // out of the window, so hidden. The unlock puts it back (MainActivity.kt applyLock).
+    describe('the app lock holds', () => {
+        const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+        const put = (weight) => localRecordsPort().put('weight', { recordId: `w-${weight}`, clientTs: Date.now(), deleted: false, weight })
+            .then(() => 'saved', (e) => e.name);
+        const setVisible = (visible) => {
+            const doc = env.window.document;
+            Object.defineProperty(doc, 'visibilityState', { configurable: true, value: visible ? 'visible' : 'hidden' });
+            doc.dispatchEvent(new env.window.Event('visibilitychange'));
+        };
+
+        async function expectWaiting() {
+            expect(verdict).toBe('locked');
+            for (const visible of [false, true, false]) setVisible(visible);
+            await expectHeld('locked'); // no write, no list, no app
+            expect(reload).not.toHaveBeenCalled();
+        }
+        async function unlock() {
+            shell.locked = false;
+            setVisible(true);
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+        }
+
+        it('the database is deleted behind the lock: no row and no reminder list until the unlock, then lost', async () => {
+            await withRecords();
+            shell.locked = true;
+            shell.calls.length = 0;
+            await deleteDb();
+            expect(await put(81)).toBe('LocalStoreGoneError');
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(shell.state).toBe('has-data');
+            expect(shell.calls).not.toContain('notifications.schedule');
+            await boot();
+            await expectWaiting();
+            await unlock();
+            expect(shell.state).toBe('has-data');
+            await boot();
+            await expectHeld('lost');
+            expect(shell.state).toBe('lost');
+        });
+
+        it('the connection closes behind the lock with the rows intact: a normal start after the unlock, state unchanged', async () => {
+            await withRecords();
+            shell.locked = true;
+            forceCloseDatabase(await (await import('../../../cloud/js/localdb.js')).cachedDb());
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            await boot();
+            await expectWaiting();
+            await unlock();
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('has-data');
+            expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toHaveLength(1);
+        });
+
+        it('no reload while it stays locked, one after an unlock no event told of', async () => {
+            await withRecords();
+            shell.locked = true;
+            await boot();
+            await wait(10500); // two tries of the slow timer
+            expect(reload).not.toHaveBeenCalled();
+            expect(shell.calls.filter((c) => c === 'shell.ops').length).toBeLessThanOrEqual(3);
+            shell.locked = false;
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 6000 });
+            await wait(5500);
+            setVisible(true);
+            await wait(50);
+            expect(reload).toHaveBeenCalledTimes(1);
+        }, 30000);
+
+        it('an unlock over a running app never reloads it', async () => {
+            await withRecords();
+            shell.locked = true;
+            setVisible(false);
+            await wait(50);
+            shell.locked = false;
+            setVisible(true);
+            await wait(5500);
+            expect(reload).not.toHaveBeenCalled();
+        }, 15000);
+
+        it('a shell without the op (iPhone): waits for the unlock, then starts as before', async () => {
+            shell.ops = ['shell.ops', 'local.reset'];
+            await boot();
+            await addWeight();
+            shell.locked = true;
+            await boot();
+            await expectWaiting();
+            await unlock();
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBeUndefined();
+            expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toHaveLength(1);
+        });
+
+        it('an erase that meets the lock erases nothing', async () => {
+            await withRecords();
+            const { window } = env;
+            shell.locked = true;
+            await expect(window.CloudVault.eraseDevice({ win: {
+                localStorage: window.localStorage, sessionStorage: window.sessionStorage,
+                LocalNotifications: window.LocalNotifications, location: { replace: vi.fn() },
+            } })).rejects.toThrow('locked');
+            shell.locked = false;
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('has-data');
+            expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toHaveLength(1);
+        });
+    });
+
+    // The start gave up after 3 s and runs the app; the answer comes then.
+    describe('the shell answers the state too late for the start', () => {
+        async function bootLate(state, { lose = true } = {}) {
+            await withRecords();
+            if (lose) await loseDatabase();
+            shell.state = state;
+            let answer;
+            const slow = new Promise((resolve) => { answer = resolve; });
+            let first = true;
+            shell.on['local.state'] = () => { if (!first) return undefined; first = false; return slow; };
+            await boot();
+            expect(verdict).toBe('start');
+            return () => answer(undefined); // undefined: the fake answers with its state
+        }
+
+        it.each(['lost', 'has-data'])('%s over a store that was empty at the start: stops, reloads, is held', async (state) => {
+            const answer = await bootLate(state);
+            answer();
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            await expect(localRecordsPort().put('weight', { recordId: 'late', clientTs: 1, weight: 1 })).rejects.toThrow('not saved');
+            expect(shell.state).toBe('lost');
+            await boot();
+            await expectHeld('lost');
+        }, 15000);
+
+        it('has-data over records: goes on', async () => {
+            const answer = await bootLate('has-data', { lose: false });
+            answer();
+            await new Promise((done) => { setTimeout(done, 100); });
+            expect(reload).not.toHaveBeenCalled();
+            expect(shell.state).toBe('has-data');
+        }, 15000);
+
+        it('a new install whose first entry was saved meanwhile: goes on', async () => {
+            await boot();
+            let answer;
+            let first = true;
+            shell.on['local.state'] = () => {
+                if (!first) return undefined;
+                first = false;
+                return new Promise((resolve) => { answer = resolve; });
+            };
+            await loseDatabase();
+            await boot();
+            await addWeight();
+            await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+            answer(undefined);
+            await new Promise((done) => { setTimeout(done, 100); });
+            expect(reload).not.toHaveBeenCalled();
+        }, 15000);
+
+        it('a shell this slow at every start: the next one waits longer and is held', async () => {
+            const answer = await bootLate('lost');
+            answer();
+            await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+            shell.on['local.state'] = () => new Promise((resolve) => { setTimeout(() => resolve(undefined), 3500); });
+            await boot();
+            await expectHeld('lost');
+        }, 20000);
+    });
+
+    it('the leave stash survives a pickup whose import failed because the store went away; any other failure clears it', async () => {
+        const { pickupLeaveStash } = await policy();
+        const pickup = async (fail) => {
+            await withRecords();
+            shell.calls.length = 0;
+            shell.on['leave.take'] = () => ({ vault: '{}' });
+            const { window } = env;
+            await pickupLeaveStash({ win: {
+                LocalNotifications: window.LocalNotifications, nativeHas: async () => true, sessionStorage: window.sessionStorage,
+                safeAlert: vi.fn(async () => {}),
+                SettingsImportExport: { restoreVault: async () => { await fail(); return { imported: false }; } },
+            } });
+            return shell.calls.filter((c) => c === 'leave.clear');
+        };
+        expect(await pickup(async () => {})).toEqual(['leave.clear']);
+        expect(await pickup(async () => {
+            forceCloseDatabase(await (await import('../../../cloud/js/localdb.js')).cachedDb());
+        })).toEqual([]);
+    });
+
     // The shim is installed after the start check, so later than before the
     // check existed: whatever wakes the page until then must not ask the server.
     it.each([true, false])('a slow shell: nothing asks /api before the shim is there (op listed: %s)', async (listed) => {
         if (!listed) shell.ops = ['shell.ops', 'local.reset'];
         let answer;
         const slow = new Promise((resolve) => { answer = resolve; });
-        shell.on['shell.ops'] = () => slow;
+        shell.on['shell.ops'] = shell.on['local.state'] = () => slow;
         const booting = boot();
-        await vi.waitFor(() => expect(shell.calls).toContain('shell.ops'));
+        await vi.waitFor(() => expect(shell.calls).toContain('local.state'));
         const { window } = env;
+        let auth;
+        const { checkAuth } = window;
+        window.checkAuth = () => { auth = checkAuth(); return auth; };
         window.eval(readFileSync(fileURLToPath(new URL('../features/bootstrap.js', import.meta.url)), 'utf8'));
         const asked = () => globalThis.fetch.mock.calls.map(([u]) => String(u?.url ?? u)).filter((u) => u.includes('/api/'));
         for (const type of ['visibilitychange', 'wg:notification-action', 'resume']) window.document.dispatchEvent(new window.Event(type));
@@ -4057,6 +4255,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         answer();
         await booting;
         expect(verdict).toBe('start');
+        await auth;
         expect(asked()).toEqual([]);
     });
 
@@ -4129,8 +4328,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
     describe('a shell that does not answer: the app starts as before', () => {
         it.each([
             ['has no such op', () => { shell.ops = ['shell.ops', 'local.reset']; }],
-            ['rejects shell.ops', () => { shell.on['shell.ops'] = () => { throw new Error('unsupported'); }; }],
-            ['rejects the op', () => { shell.on['local.state'] = () => { throw new Error('locked'); }; }],
+            ['rejects both', () => { shell.on['shell.ops'] = shell.on['local.state'] = () => { throw new Error('unsupported'); }; }],
+            ['rejects the op', () => { shell.on['local.state'] = () => { throw new Error('write failed'); }; }],
             ['answers something else', () => { shell.on['local.state'] = () => ({ state: 'gone' }); }],
         ])('%s', async (_, prepare) => {
             await withRecords();

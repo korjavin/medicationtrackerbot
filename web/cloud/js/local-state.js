@@ -8,19 +8,25 @@
 // its own wipes (local.reset, local.erase).
 //
 // Where the shell has no such op (the web, iOS, an older shell), or does not
-// answer it at the start, nothing here blocks the app.
-import { probeLocalRecords, onLocalCommit, onLocalStoreGone } from './sync.js';
+// answer it at the start, nothing here blocks the app. "locked" is neither:
+// while the app lock holds, both shells refuse every op with it, before they
+// look at the op (MainActivity.kt onBridge, Shell.swift), and a page that
+// reloads itself then loads behind the lock (rule S11).
+import { probeLocalRecords, onLocalCommit, onLocalStoreGone, refuseLocalStore } from './sync.js';
 import { dropCachedDb } from './localdb.js';
 import { USER_CONTENT_TYPES, hasUserContent } from '../../domain/vault.js';
 
 const OP = 'local.state';
 const STATES = new Set(['none', 'has-data', 'lost']);
+const LOCKED = 'locked';
 // How long a start waits for the shell, op probe included. Past it the state is
 // unknown and the app starts as if the op did not exist.
 export const STATE_ANSWER_MS = 3_000;
 // How long a start waits for the store, both tries together. Only with a state
 // from the shell; past it the store counts as one that cannot be opened.
 export const STORE_ANSWER_MS = 15_000;
+// Behind the lock: how often the wait asks without the page becoming visible.
+const LOCK_RETRY_MS = 5_000;
 // A store that keeps closing under the page: after this many reloads for it
 // within the window, the next start says it cannot be opened instead of
 // running into the same again. sessionStorage: a fresh app open starts at zero.
@@ -29,11 +35,13 @@ export const MAX_RELOADS = 3;
 export const RELOADS_WINDOW_MS = 60_000;
 
 // module-state: one page = one origin = one shell; checkLocalStore resets it.
+let page = null; // the window
 let shell = null; // the bridge, once it listed the op
 let known = null; // the last state the shell returned, null = unknown
 let marked = false; // this page session's one has-data call was made (S3)
 let erasing = false; // the page's own erase runs: its wipe is not a loss
-let gone = null; // set when the database went away: () => reload into the start check
+let gone = null; // set when nothing may run on: () => reload into the start check
+let emptyAtStart = false; // the app started without a state, over a store with no row
 
 // A promise's value, or null once `ms` passed or it rejected.
 function within(promise, ms) {
@@ -44,16 +52,24 @@ function within(promise, ms) {
   ]).finally(() => clearTimeout(timer));
 }
 
+const isLocked = (e) => String(e?.message ?? e) === LOCKED;
+
+// The state the shell answers, LOCKED, or null when it refused or said
+// something else. Never rejects.
 async function ask(native, args) {
-  const reply = args ? await native.call(OP, args) : await native.call(OP);
-  return STATES.has(reply?.state) ? reply.state : null;
+  try {
+    const reply = args ? await native.call(OP, args) : await native.call(OP);
+    return STATES.has(reply?.state) ? reply.state : null;
+  } catch (e) {
+    return isLocked(e) ? LOCKED : null;
+  }
 }
 
-// Resolves whether the shell confirmed it.
+// Resolves to what the shell answered: `state` when it is stored.
 async function setState(state) {
   const stored = await within(ask(shell, { set: state }), STATE_ANSWER_MS);
-  known = stored;
-  return stored === state;
+  known = STATES.has(stored) ? stored : null;
+  return stored;
 }
 
 // Opening fails once on a half-cut table file and works the second time, so
@@ -70,17 +86,17 @@ function readStore(types) {
   return within(twice(), STORE_ANSWER_MS);
 }
 
-function recentReloads(win) {
+function recentReloads() {
   try {
-    const at = JSON.parse(win.sessionStorage.getItem(RELOADS_KEY)) || [];
+    const at = JSON.parse(page.sessionStorage.getItem(RELOADS_KEY)) || [];
     return at.filter((t) => Math.abs(Date.now() - t) < RELOADS_WINDOW_MS);
   } catch {
     return []; // storage blocked
   }
 }
 
-function writeReloads(win, at) {
-  try { win.sessionStorage.setItem(RELOADS_KEY, JSON.stringify(at)); } catch { /* storage blocked */ }
+function writeReloads(at) {
+  try { page.sessionStorage.setItem(RELOADS_KEY, JSON.stringify(at)); } catch { /* storage blocked */ }
 }
 
 // The start check, before anything may write to the store. Never throws.
@@ -88,25 +104,36 @@ function writeReloads(win, at) {
 //   'lost'        the database held data and is gone: nothing may run
 //   'unreadable'  the store cannot be opened, the records may still be there:
 //                 nothing may run, nothing is deleted, the state stays
+//   'locked'      the app lock holds: nothing may run; the page reloads itself
+//                 after the unlock
 export async function checkLocalStore(native, win) {
+  page = win;
   shell = null;
   known = null;
   marked = false;
   erasing = false;
   gone = null;
+  emptyAtStart = false;
   onLocalCommit(null);
   onLocalStoreGone(null);
   if (typeof native?.has !== 'function') return 'start';
-  const state = await within((async () => {
-    if ((await native.has(OP)) !== true) return null;
-    shell = native;
-    onLocalCommit(noteWrite);
-    return ask(native);
-  })(), STATE_ANSWER_MS);
-  known = state;
+  // After a reload of our own a slow shell gets more time, so that a late
+  // answer (learn) does not end in the same reload again.
+  const asked = ask(native).then((state) => ({ state }));
+  const reply = await within(asked, recentReloads().length ? STORE_ANSWER_MS : STATE_ANSWER_MS);
+  const state = reply?.state;
+  if (state === LOCKED) {
+    reloadAfterUnlock(native, win);
+    return 'locked';
+  }
+  // Asked only now: has() takes a "locked" refusal for an empty op list, and
+  // keeps that for the life of the page.
+  if (state) shell = native;
+  else if (reply && await within(native.has(OP), STATE_ANSWER_MS) !== true) return 'start';
+  known = state ?? null;
   if (state === 'lost') return 'lost';
+  const store = await readStore(state === 'none' ? USER_CONTENT_TYPES : []);
   if (state) {
-    const store = await readStore(state === 'none' ? USER_CONTENT_TYPES : []);
     if (!store) return 'unreadable';
     if (state === 'has-data' && !store.any) {
       // Held even if the shell cannot store it: the store stays empty, so the
@@ -121,14 +148,59 @@ export async function checkLocalStore(native, win) {
       marked = true;
       setState('has-data');
     }
+  } else {
+    emptyAtStart = store?.any === false;
   }
-  if (!shell) return 'start';
-  if (recentReloads(win).length >= MAX_RELOADS) {
-    writeReloads(win, []); // its Try again is a real try
+  if (recentReloads().length >= MAX_RELOADS) {
+    writeReloads([]); // its Try again is a real try
     return 'unreadable';
   }
-  onLocalStoreGone(() => storeGone(win));
+  if (reply) watch(native);
+  else {
+    native.has(OP).then((listed) => { if (listed === true) watch(native); }).catch(() => {});
+    asked.then((late) => learn(native, late.state));
+  }
   return 'start';
+}
+
+function watch(native) {
+  shell = native;
+  onLocalCommit(noteWrite);
+  onLocalStoreGone(storeGone);
+}
+
+// A reload, not a start in this page: every has() answer in it is wrong by now.
+// It comes once, at the first answer that is not "locked", asked when the page
+// becomes visible (the unlock puts it back into the window) and every 5 s.
+// Not asked with local.state: answering `lost` makes the shell arm its
+// reminders again.
+function reloadAfterUnlock(native, win) {
+  let asking = false;
+  const tryNow = async () => {
+    if (asking) return;
+    asking = true;
+    const open = await within(native.call('shell.ops').then(() => true, (e) => !isLocked(e)), STATE_ANSWER_MS);
+    asking = false;
+    if (!open) return;
+    clearInterval(timer);
+    win.document?.removeEventListener('visibilitychange', onVisible);
+    win.location.reload();
+  };
+  const onVisible = () => { if (win.document.visibilityState === 'visible') tryNow(); };
+  const timer = setInterval(tryNow, LOCK_RETRY_MS);
+  win.document?.addEventListener('visibilitychange', onVisible);
+}
+
+// Nothing in this page runs on: `before`, then the reload into the start check.
+function leave(before) {
+  gone = async () => {
+    await before();
+    // An erase begun meanwhile ends in its own reload, after local.reset.
+    if (erasing) return;
+    writeReloads([...recentReloads(), Date.now()]);
+    page.location.reload();
+  };
+  gone();
 }
 
 // The database went away under the open page. Returns, synchronously, whether
@@ -136,20 +208,26 @@ export async function checkLocalStore(native, win) {
 // erase. Then the rows of the reopened store are counted, because the browser
 // also closes a connection that lost nothing: only an empty store under
 // has-data is a loss, and it is stored before the reload. Every case reloads
-// into the start check.
-function storeGone(win) {
+// into the start check, which also finds what a locked shell did not store.
+function storeGone() {
   if (erasing) return false;
-  gone = async () => {
+  leave(async () => {
     const store = await readStore([]);
-    if (erasing) return;
-    if (store && !store.any && await within(ask(shell), STATE_ANSWER_MS) === 'has-data' && !erasing) await setState('lost');
-    // An erase begun meanwhile ends in its own reload, after local.reset.
-    if (erasing) return;
-    writeReloads(win, [...recentReloads(win), Date.now()]);
-    win.location.reload();
-  };
-  gone();
+    if (erasing || !store || store.any) return;
+    if (await within(ask(shell), STATE_ANSWER_MS) === 'has-data' && !erasing) await setState('lost');
+  });
   return true;
+}
+
+// The state, answered after the start check had let the app go without it: the
+// start check's rules, late. The app stops and reloads into the held page.
+function learn(native, state) {
+  if (known || erasing || gone) return;
+  const lost = state === 'lost' || (state === 'has-data' && emptyAtStart);
+  if (!lost) return;
+  shell = native;
+  refuseLocalStore();
+  leave(async () => { if (state !== 'lost') await setState('lost'); });
 }
 
 // sync.js calls this after each committed local write. The first one with user
@@ -161,6 +239,7 @@ function noteWrite(record) {
   (async () => {
     const state = known ?? await within(ask(shell), STATE_ANSWER_MS);
     if (state === 'none' && !erasing && !gone) await setState('has-data');
+    else learn(shell, state);
   })();
 }
 
@@ -170,20 +249,26 @@ function noteWrite(record) {
 export async function recomputeState() {
   if (!shell) return true;
   const store = await readStore(USER_CONTENT_TYPES);
-  return !!store?.any && setState(store.content ? 'has-data' : 'none');
+  const state = store?.content ? 'has-data' : 'none';
+  return !!store?.any && await setState(state) === state;
 }
 
 // An erase says none BEFORE it clears the store: killed in between, the next
 // start must not call a deliberate erase a loss. Killed before the clear, the
 // next start sees the records and says has-data again. It also marks the wipe
 // as the page's own, so nothing reloads before the shell's reset. The returned
-// function takes that back when the clear failed.
+// function takes that back when the clear failed. Throws behind the app lock:
+// has-data would stay over the cleared store, and local.reset would fail too.
 export async function beginErase() {
   erasing = true;
-  if (shell) await setState('none');
-  return () => {
+  const undo = () => {
     erasing = false;
     marked = false;
     if (gone) gone(); // the store went away before the erase: its reload is still due
   };
+  if (shell && await setState('none') === LOCKED) {
+    undo();
+    throw new Error('The app is locked. Unlock it and try again.');
+  }
+  return undo;
 }

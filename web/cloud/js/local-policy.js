@@ -679,6 +679,9 @@ export async function pickupLeaveStash({ win, justPicked = false }) {
     await withinMs(native.call('leave.clear', { back: true }).catch(() => null), LEAVE_PROBE_MS);
     return;
   }
+  // The database went away under the import (local-state.js): the page reloads,
+  // and the next start picks the same stash up again.
+  try { await LOCAL_VAULT.hasUserContent(); } catch { return; }
   // ponytail: one-shot pickup; the account copy is the retry. restoreVault's
   // busy answer lands here too, so a pickup racing a manual restore is
   // dropped — add a busy flag to restoreVault if that ever matters.
@@ -919,7 +922,7 @@ export const LOCAL_VAULT = {
 };
 
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
-// else in local-boot.js: 'start' | 'lost' | 'unreadable'.
+// else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked'.
 export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
 
 // The two ways out of 'lost', each the person's own choice on that screen. Both
