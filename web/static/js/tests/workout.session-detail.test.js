@@ -1392,6 +1392,83 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(strip().scrollLeft).toBe(1.6 * W);
         });
 
+        // A tick at the end of a long card takes the ± away: spare room below keeps
+        // the rows still. It belongs to that card, so it goes when the box is left,
+        // reopened or gets another exercise.
+        describe('the spare room after a tick at the scroll end (med-2npr)', () => {
+            const ROOM = 'wg-session-strip__box--room';
+            const roomy = () => boxes().map((b, i) => (b.classList.contains(ROOM) ? i : -1)).filter((i) => i >= 0);
+            const frame = () => new Promise((r) => env.window.requestAnimationFrame(r));
+            const tickLast = () => {
+                const box = strip().querySelector('.wg-session-strip__box:not([inert])');
+                // jsdom has no layout: the ± row is 44 px, the room 400, the rest scrolls 200.
+                let top = 0;
+                const max = () => 200 + (box.querySelector('.wg-set__adjust') ? 44 : 0) + (box.classList.contains(ROOM) ? 400 : 0);
+                Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => (top = Math.min(top, max())), set: (v) => { top = v; } });
+                box.scrollTop = 244;
+                const card = box.firstChild;
+                Array.from(box.querySelectorAll('.wg-set:not(.wg-set--done) .wg-set__done')).at(-1).click();
+                expect(box.firstChild).not.toBe(card);
+                return box;
+            };
+            const openRoomy = async () => {
+                await openSession(env.window, three());
+                foot('next').click();
+                env.window.addLocalSet(1);
+                const box = tickLast();
+                await frame();
+                expect([roomy(), box.scrollTop]).toEqual([[1], 244]);
+                return box;
+            };
+
+            it('stays while its exercise does: a re-render, a drag that springs back', async () => {
+                const box = await openRoomy();
+                env.window._rerenderSessionLogs();
+                dragTo(1.3);
+                expect(roomy()).toEqual([1]);
+                swipeTo(1);
+                expect([roomy(), box.scrollTop]).toEqual([[1], 244]);
+            });
+
+            it('goes with Next, also in the frame of the tick, and with a swipe', async () => {
+                await openRoomy();
+                foot('next').click();
+                foot('prev').click();
+                expect(roomy()).toEqual([]);
+
+                tickLastAgain();
+                foot('next').click(); // before the frame that would add it
+                await frame();
+                expect(roomy()).toEqual([]);
+
+                foot('prev').click();
+                tickLastAgain();
+                await frame();
+                expect(roomy()).toEqual([1]);
+                swipeTo(0);
+                expect(roomy()).toEqual([]);
+            });
+            const tickLastAgain = () => { env.window.addLocalSet(1); tickLast(); };
+
+            it('goes with closing and reopening the workout', async () => {
+                await openRoomy();
+                await env.window.closeWorkoutSessionModal();
+                await env.window.showWorkoutSessionModal(77);
+                expect(env.window.WorkoutSessionsState.ui.current).toBe(1);
+                expect(roomy()).toEqual([]);
+            });
+
+            it('is not passed on when its exercise is removed', async () => {
+                const { window } = env;
+                await openRoomy();
+                window.safeConfirm = vi.fn(async (_msg, done) => done(true));
+                strip().querySelector('[aria-label="Remove exercise"]').click();
+                await vi.waitFor(() => expect(window.WorkoutSessionsState.logs).toHaveLength(2));
+                expect(view().at).toBe(1);
+                expect(roomy()).toEqual([]);
+            });
+        });
+
         // Mirrors Chromium 113 on a busy page (bd med-gvp5, android/qa check k): its
         // compositor moves the strip on, the page hears of it only with its next
         // frame, and a position the page sets before that is added to the movement.
