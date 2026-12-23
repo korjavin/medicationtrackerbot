@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -51,7 +51,7 @@ import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-import { checkLocalStore, recomputeState, beginErase, STORE_ANSWER_MS } from './local-state.js';
+import { checkLocalStore, recomputeState, beginErase, holdReads, STORE_ANSWER_MS } from './local-state.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
@@ -74,7 +74,7 @@ function shellNative(win) {
 // The device the copy names, off the capability (native/local-notifications.js:
 // 'iPhone' or 'phone'); the fallback is the iOS copy, so fixtures without
 // `copy` read as before.
-function deviceName(win = globalThis) {
+export function deviceName(win = globalThis) {
   return win?.LocalNotifications?.copy?.device || 'iPhone';
 }
 
@@ -761,7 +761,8 @@ export const LOCAL_VAULT = {
   // mode 'merge' (bd med-o7zq.38) keeps every record here and adds the file's
   // absent ones (vault.js mergeRecords: the receiver's row stands, except a dose
   // the file answered later).
-  async importAll(json, { win = globalThis.window, mode } = {}) {
+  // afterLoss: restoreLost's, sync.js replaceAllRecords.
+  async importAll(json, { win = globalThis.window, mode, afterLoss = false } = {}) {
     const vault = typeof json === 'string' ? JSON.parse(json) : json;
     const guessed = new Set();
     const records = vaultToRecords(vault, { now: Date.now(), guessed });
@@ -775,13 +776,12 @@ export const LOCAL_VAULT = {
         records: mode === 'merge'
           ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
-      })));
+      }), { afterLoss }));
     } catch (e) {
       resumeHealthImport();
       throw e;
     }
-    // Resolved to restoreLost below; elsewhere the next start makes up for it.
-    const stateKept = await recomputeState();
+    await recomputeState(); // refused: the next start makes up for it
     // Every cached read predates the replace; evicted before the caller's
     // reload, as the cloud importAll does (bd med-sjsa). No tab refresh: the
     // caller reloads (bd med-1qds).
@@ -798,7 +798,6 @@ export const LOCAL_VAULT = {
     // A read cached while the conversion ran is from the unconverted store:
     // evict again, converted or deferred (bd med-1qds).
     await evictTags(allRecordTags(), win);
-    return { stateKept };
   },
   // The move to an account (bd med-nt9p.32.16; since med-ta2n.5 only the P3
   // sheets call it — "Turn on sync" and "Your invite is here" → Sign in —
@@ -892,22 +891,34 @@ export const LOCAL_VAULT = {
   // (local.reset {dropAttest: true}) — after a failed delete or an
   // install_unknown (erased silently, Archie's ruling) they stay, so the pass
   // to a bucket that may still be live is never thrown away.
+  // Before even that the phone confirms the erase (beginErase, bd med-4kmt.2):
+  // one it refuses must not have cost the trial budget. While the question is
+  // open nothing is begun: a database lost meanwhile is a loss.
   // Resolves { erased, installRecord } with installRecord 'deleted' |
   // 'unknown' | 'none' (no shell key, nothing sent) | 'failed'.
   async eraseDevice({ win = globalThis.window } = {}) {
-    const installRecord = await eraseInstallRecord(win);
-    if (installRecord === 'failed') {
-      const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
-        title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
-      });
-      if (!anyway) return { erased: false, installRecord };
-    }
     await stopHealthImport();
-    const eraseFailed = await beginErase();
+    let installRecord;
+    let keepEverything = () => {};
     try {
+      keepEverything = await beginErase();
+      installRecord = await eraseInstallRecord(win);
+      if (installRecord === 'failed') {
+        keepEverything();
+        const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
+          title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
+        });
+        if (!anyway) {
+          resumeHealthImport();
+          return { erased: false, installRecord };
+        }
+        keepEverything = () => {};
+        keepEverything = await beginErase();
+      }
       await clearLocalVault(); // holds the dose writers off itself
     } catch (e) {
-      eraseFailed();
+      keepEverything();
+      resumeHealthImport();
       throw e;
     }
     try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
@@ -922,17 +933,24 @@ export const LOCAL_VAULT = {
 };
 
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
-// else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked'.
+// else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked'. Its
+// screen is local-lost.js.
 export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
+export { holdReads };
 
 // The two ways out of 'lost', each the person's own choice on that screen. Both
 // reload when done and reject, the state still lost, when they could not.
 //
 // Restore: the backup file's vault JSON, already decrypted. A file that cannot
-// be read rejects before anything is written.
+// be read rejects before anything is written. Once its records are in, nothing
+// is an error any more: the next start sees the replace's own mark and runs,
+// even when the shell could not store the state (rule S12).
 export async function restoreLost(json, { win = globalThis.window } = {}) {
-  const { stateKept } = await LOCAL_VAULT.importAll(json, { win });
-  if (!stateKept) throw new Error('The restore did not finish. Try again.');
+  try {
+    await LOCAL_VAULT.importAll(json, { win, afterLoss: true });
+  } catch (e) {
+    if (!(await probeLocalRecords([]).catch(() => null))?.restored) throw e;
+  }
   win.location.reload();
 }
 

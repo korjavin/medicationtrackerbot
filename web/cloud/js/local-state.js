@@ -12,7 +12,23 @@
 // while the app lock holds, both shells refuse every op with it, before they
 // look at the op (MainActivity.kt onBridge, Shell.swift), and a page that
 // reloads itself then loads behind the lock (rule S11).
-import { probeLocalRecords, onLocalCommit, onLocalStoreGone, refuseLocalStore } from './sync.js';
+//
+// Every answer to the start's question, and what follows. "In time" is within
+// STATE_ANSWER_MS; later the app already runs. "Held" = nothing of it runs.
+//
+//   answer    in time                             late
+//   none      starts; content → has-data          runs on (the next start sets it)
+//   has-data  no row → sets lost, held;           no row at the start → refuses,
+//             else starts                         sets lost, reloads → held;
+//                                                 else runs on
+//   lost      held; a finished restore's          refuses, reloads → held
+//             mark (S12) → starts
+//   locked    held, reloads after the unlock      refuses, reloads after the unlock
+//   error     starts, state unknown               runs on
+//   nothing   -                                   runs on
+//
+// An unknown state is asked for again at the first content write (noteWrite).
+import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, refuseLocalStore } from './sync.js';
 import { dropCachedDb } from './localdb.js';
 import { USER_CONTENT_TYPES, hasUserContent } from '../../domain/vault.js';
 
@@ -131,10 +147,19 @@ export async function checkLocalStore(native, win) {
   if (state) shell = native;
   else if (reply && await within(native.has(OP), STATE_ANSWER_MS) !== true) return 'start';
   known = state ?? null;
-  if (state === 'lost') return 'lost';
-  const store = await readStore(state === 'none' ? USER_CONTENT_TYPES : []);
-  if (state) {
+  const store = await readStore(state === 'none' || state === 'lost' ? USER_CONTENT_TYPES : []);
+  if (state === 'lost') {
+    // S12: the loss screen's restore finished, only the state did not follow (a
+    // full phone, a kill in between). The app runs, whether the shell stores it
+    // now or not; the mark stays until it did. A replace always leaves rows.
+    if (!store?.restored || !store.any) return 'lost';
+    const now = store.content ? 'has-data' : 'none';
+    if (await setState(now) === now) clearRestoredMark().catch(() => {});
+    known = now;
+  } else if (state) {
     if (!store) return 'unreadable';
+    // Before any state is set: next to a later `lost` it would be a lie.
+    if (store.restored) await within(clearRestoredMark(), STATE_ANSWER_MS);
     if (state === 'has-data' && !store.any) {
       // Held even if the shell cannot store it: the store stays empty, so the
       // next start finds the same and tries again.
@@ -173,15 +198,13 @@ function watch(native) {
 // It comes once, at the first answer that is not "locked", asked when the page
 // becomes visible (the unlock puts it back into the window) and every 5 s.
 // Not asked with local.state: answering `lost` makes the shell arm its
-// reminders again.
+// reminders again. No answer has a time limit: a slow one still ends the wait.
 function reloadAfterUnlock(native, win) {
-  let asking = false;
+  let done = false;
   const tryNow = async () => {
-    if (asking) return;
-    asking = true;
-    const open = await within(native.call('shell.ops').then(() => true, (e) => !isLocked(e)), STATE_ANSWER_MS);
-    asking = false;
-    if (!open) return;
+    const open = await native.call('shell.ops').then(() => true, (e) => !isLocked(e));
+    if (!open || done) return;
+    done = true;
     clearInterval(timer);
     win.document?.removeEventListener('visibilitychange', onVisible);
     win.location.reload();
@@ -220,9 +243,15 @@ function storeGone() {
 }
 
 // The state, answered after the start check had let the app go without it: the
-// start check's rules, late. The app stops and reloads into the held page.
+// table's last column. The app stops and reloads into the held page.
 function learn(native, state) {
   if (known || erasing || gone) return;
+  if (state === LOCKED) {
+    gone = () => {}; // the wait below reloads
+    refuseLocalStore();
+    reloadAfterUnlock(native, page);
+    return;
+  }
   const lost = state === 'lost' || (state === 'has-data' && emptyAtStart);
   if (!lost) return;
   shell = native;
@@ -238,26 +267,59 @@ function noteWrite(record) {
   marked = true;
   (async () => {
     const state = known ?? await within(ask(shell), STATE_ANSWER_MS);
-    if (state === 'none' && !erasing && !gone) await setState('has-data');
-    else learn(shell, state);
+    if (state === LOCKED) marked = false; // the app runs behind its lock: asked again at the next write
+    else if (state === 'none' && !erasing && !gone) {
+      emptyAtStart = false; // from here a has-data is this page's own
+      await setState('has-data');
+    } else learn(shell, state);
   })();
 }
 
-// After every replace of the whole store: the state is what the store holds
-// now. Resolves false when that is not known or the shell did not confirm it.
-// A replace always leaves rows, so an empty store is one that went away since.
+// After every replace of the whole store, and after an erase that did not
+// happen: the state is what the store holds now. Resolves false when that is
+// not known or the shell did not confirm it. A replace always leaves rows, so
+// an empty store is one that went away since. The app is open, so a failed read
+// is not tried on a reopened store: that one takes the next write.
 export async function recomputeState() {
+  emptyAtStart = false; // from here a has-data is this page's own
   if (!shell) return true;
-  const store = await readStore(USER_CONTENT_TYPES);
-  const state = store?.content ? 'has-data' : 'none';
-  return !!store?.any && await setState(state) === state;
+  const store = await within(probeLocalRecords(USER_CONTENT_TYPES, { pageOpen: true }), STORE_ANSWER_MS);
+  if (!store?.any || erasing || gone) return false;
+  const state = store.content ? 'has-data' : 'none';
+  return await setState(state) === state;
+}
+
+// How long a failed read waits for the connection's `close`, which comes 7 to
+// 12 ms after it when the read found damage (bd med-4kmt.1, WebView 124).
+const CLOSE_AFTER_ERROR_MS = 1_000;
+
+// The API router, with one difference: once the store is gone, a GET does not
+// answer any more. core/api.js turns a failed one into null, which the sections
+// paint as "no entries" until the reload is there.
+export function holdReads(call) {
+  return new Proxy(call, {
+    async apply(target, self, args) {
+      const read = (args[1] ?? 'GET') === 'GET';
+      let answer;
+      try {
+        answer = await Reflect.apply(target, self, args);
+      } catch (e) {
+        // null: a failed read in withTx/withStore, whose tx.error is not set yet.
+        const byStore = !e || e.name === 'UnknownError' || e.name === 'AbortError';
+        if (read && shell && !gone && byStore) await new Promise((done) => { setTimeout(done, CLOSE_AFTER_ERROR_MS); });
+        if (!read || !gone) throw e;
+      }
+      return read && gone ? new Promise(() => {}) : answer;
+    },
+  });
 }
 
 // An erase says none BEFORE it clears the store: killed in between, the next
 // start must not call a deliberate erase a loss. Killed before the clear, the
 // next start sees the records and says has-data again. It also marks the wipe
 // as the page's own, so nothing reloads before the shell's reset. The returned
-// function takes that back when the clear failed. Throws, and nothing may be
+// function takes that back, the state included, when the clear failed or the
+// person kept everything. Throws, and nothing may be
 // cleared, unless the shell confirmed none (a full phone cannot store it, a
 // locked one refuses): has-data over the cleared store would be a loss, and
 // local.reset would fail the same way.
@@ -267,6 +329,7 @@ export async function beginErase() {
     erasing = false;
     marked = false;
     if (gone) gone(); // the store went away before the erase: its reload is still due
+    else recomputeState(); // not awaited: a delete still waiting for another tab holds the read up
   };
   // The second question: none was stored already, and only the write failed.
   if (shell && await setState('none') !== 'none' && await within(ask(shell), STATE_ANSWER_MS) !== 'none') {

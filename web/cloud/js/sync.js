@@ -518,7 +518,9 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // moved on since the caller captured it (bd med-7jgk).
 // `armImport` (cloud import only, bd med-yrq1): set forceSnapshotPending in the
 // replace's own tx, whatever cleared it since markForceSnapshotPending.
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false } = {}) {
+// `afterLoss` (local mode's loss screen only): leave the mark that this restore
+// is complete, in the replace's own tx (RESTORED_KEY, probeLocalRecords).
+export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -660,6 +662,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
         if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
         if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
+        if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
       });
     })).catch((err) => { throw thrown || err; });
     return held.ok;
@@ -2447,14 +2450,27 @@ export function onLocalCommit(fn) {
   localCommitHook = fn;
 }
 
-// Does the store hold any row at all (tombstones count), and any live row of
-// `types`? Read-only, and stops at the first hit: it runs at every start.
-// It alone still reads once the store is gone (below).
-export function probeLocalRecords(types) {
+// Set by the loss screen's restore, in the transaction that wrote its records
+// (rule S12): a store that carries it holds that whole file, whatever the
+// shell's state still says. Not a record, so never exported. A lost database
+// takes it along.
+const RESTORED_KEY = 'restoredAfterLoss';
+export function clearRestoredMark() {
+  return withStore('sync_meta', 'readwrite', (store) => { store.delete(RESTORED_KEY); });
+}
+
+// Does the store hold any row at all (tombstones count), any live row of
+// `types`, and the mark above? Read-only, and stops at the first hit: it runs
+// at every start. It alone still reads once the store is gone (below).
+// pageOpen: the app runs, so a closed connection is reported like any other
+// read's, and the store is not reopened behind its back.
+export function probeLocalRecords(types, { pageOpen = false } = {}) {
   return withDb((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction('records', 'readonly');
+    const tx = db.transaction(['records', 'sync_meta'], 'readonly');
     const store = tx.objectStore('records');
-    const found = { any: false, content: false };
+    const found = { any: false, content: false, restored: false };
+    const mark = tx.objectStore('sync_meta').get(RESTORED_KEY);
+    mark.onsuccess = () => { found.restored = mark.result === true; };
     const left = [...types];
     const nextType = () => {
       if (!left.length) return;
@@ -2474,7 +2490,7 @@ export function probeLocalRecords(types) {
     tx.oncomplete = () => resolve(found);
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
-  }), { probe: true });
+  }), { probe: !pageOpen });
 }
 
 // The database went away under an open local-mode page (local-state.js, rule

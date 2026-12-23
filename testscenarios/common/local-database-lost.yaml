@@ -14,6 +14,11 @@ invariants:
   - The app never opens as a new install over the loss, at any of the starts
   - Until the person chooses, nothing is written to the phone's records and the phone's reminders are not replaced
   - A file that cannot be read changes nothing; a good one brings every record back and the next start is a normal one
+  - The screen says the records are gone and offers Restore from a backup file and Start new; the phone's Back leaves the app or closes a sheet, never more
+  - A wrong passphrase and a file that is not a backup each say so on the screen; closing the passphrase sheet returns to it
+  - After a restore on a phone too full to store the state, or killed right after it, the app opens with the restored records
+  - A database that cannot be opened shows its own text with Try again only; a failed try is visible
+  - At large system text the middle scrolls and the buttons stay at the bottom
   - Start new gives a first run and drops the reminders; later starts report no loss
   - A new install, every entry deleted by hand, an erase from Settings (killed halfway too) or a stay on an account is never reported as a loss
   - A database that cannot be opened is never called lost and never deleted

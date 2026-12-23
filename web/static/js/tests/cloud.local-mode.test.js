@@ -1165,6 +1165,24 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         expect(offDevice()).toEqual([]);
     });
 
+    it('an erase that fails leaves Apple Health importing', async () => {
+        const { window, document } = env;
+        await vi.waitFor(() => expect(JSON.parse(window.localStorage.getItem('wg.health.last'))?.total).toBe(1));
+        const real = indexedDB.deleteDatabase;
+        indexedDB.deleteDatabase = () => { const req = {}; queueMicrotask(() => req.onblocked()); return req; };
+        try {
+            await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('Close other open tabs');
+        } finally {
+            indexedDB.deleteDatabase = real;
+        }
+        const calls = window.Health.query.mock.calls.length;
+        await vi.waitFor(() => {
+            document.dispatchEvent(new window.Event('visibilitychange'));
+            expect(window.Health.query.mock.calls.length).toBeGreaterThan(calls);
+        });
+        expect(offDevice()).toEqual([]);
+    });
+
     // W5 (bd med-ta2n.5): the Settings Move row and the Backup page's Move
     // section are gone — the move runs from P3. Slot ① is the "Sync & backup"
     // card, its chip off GET /api/protection/status.

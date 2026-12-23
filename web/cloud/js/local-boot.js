@@ -56,7 +56,10 @@ window.MedTrackerCloudReady = (async function boot() {
         // below runs and MedTrackerCloudReady never resolves, so the app behind
         // it neither reads nor writes: a read materializes rows too.
         const store = await policy.checkStore({ win: window });
-        if (store !== 'start') return new Promise(() => {});
+        if (store !== 'start') {
+            (await import('/js/local-lost.js')).showHeldScreen(store, { win: window });
+            return new Promise(() => {});
+        }
         // The shell sends the CSP before the page can read its own settings, so
         // it keeps a mirror of the BYOK hosts and a change applies on the next
         // document load: this document's CSP is stale, so reload — at boot and
@@ -72,7 +75,7 @@ window.MedTrackerCloudReady = (async function boot() {
             }
             return res.hosts;
         };
-        const shimCall = installApiShim(LOCAL_CTX, {
+        const shimCall = policy.holdReads(installApiShim(LOCAL_CTX, {
             documentPolicy: localDocumentPolicy,
             recordsPort: localRecordsPort,
             effects: policy.LOCAL_EFFECTS,
@@ -82,7 +85,8 @@ window.MedTrackerCloudReady = (async function boot() {
             registerEgress,
             registerEgressTimeoutMs: 0, // native.call cannot revoke a pending registration/reload
             win: window,
-        });
+        }));
+        window.offlineAwareApiCall = shimCall;
         window.CloudVault = policy.LOCAL_VAULT;
         // The account → local move (bd med-o7zq.36.4): after domReady, as
         // restoreVault is importexport.js's; before the reminders and the
