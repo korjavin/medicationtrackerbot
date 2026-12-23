@@ -14,7 +14,7 @@ const CASES = {
   'saves until refused, then stopped | today': { burst: true }, 'saves until refused, then stopped | cut': { burst: true, cut: true },
 };
 const names = Object.keys(CASES);
-const PLAN = { main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4) } };
+const PLAN = { pilot: { tries: 1, cases: names }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 

@@ -10,12 +10,13 @@ import { readdirSync } from 'node:fs';
 import { makeLab } from '../db-loss-lib.mjs';
 import { growLog, parseLog, repairSize } from '../leveldb-log.mjs';
 export const retry = false;
-const TRIES = { untouched: 25, exact: 10, forced: 10, kills: 200, time: 15 };
+const PLAN = { untouched: 25, exact: 10, forced: 10, kills: 200, time: 15 };
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const MB = 1 << 20;
 const median = (x) => [...x].sort((a, b) => a - b)[x.length >> 1];
 
-export default async function dbLossProduct(ctx) {
+export default (ctx) => run(ctx, PLAN);
+export async function run(ctx, TRIES) {
   const { shell, sleep, log, pkg } = ctx;
   const lab = await makeLab(ctx);
   const { app } = lab.subjects;

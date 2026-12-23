@@ -10,12 +10,13 @@
 // save, Chromium's quota or the disk, shows in the error's name, the free room then and the log's end (16 a, c).
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
-const TRIES = 12;
+const PLAN = 12;
 const ARMS = [['same run', 200], ['same run', 1024], ['same run', 5120], ['ordinary close', 200], ['restarted, today', 200], ['restarted, cut', 200]];
 const FREED_KB = 512;
 const FILL = '/data/local/tmp/dbl-full';
 
-export default async function dbLossRefused(ctx) {
+export default (ctx) => run(ctx, PLAN);
+export async function run(ctx, TRIES) {
   const { shell, sleep, log, pkg } = ctx;
   const lab = await makeLab(ctx);
   const { app } = lab.subjects;
