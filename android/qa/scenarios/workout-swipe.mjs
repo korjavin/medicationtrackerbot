@@ -174,10 +174,10 @@ async function swipes(ctx, r) {
   await check('adb flicks: at rest on a whole exercise, no done set changes (which one is recorded)', async () => {
     const landed = { single: [], double: [], fromWeight: [] };
     const toolTaps = (r.toolTaps = []);
-    const flicks = async (way, n) => {
+    const flicks = async (way, n, y = mid) => {
       const was = await state();
       const first = await page.evaluate(() => window.__swipeTrace.length);
-      const queue = await shell(`${`${swipeCmd(...way, 90)}; `.repeat(n)}dumpsys input | grep -m 1 -A 14 RecentQueue`);
+      const queue = await shell(`${`${swipeCmd(...way, 90, y)}; `.repeat(n)}dumpsys input | grep -m 1 -A 14 RecentQueue`);
       const s = await settled();
       const touches = await page.evaluate((i) => window.__swipeTrace.slice(i), first);
       const seen = () => JSON.stringify({ touches, queue });
@@ -206,11 +206,24 @@ async function swipes(ctx, r) {
     // 60 flicks that start on a weight cell, the one whose tap opens a dialog.
     for (let i = 0; i < 30; i++) {
       await go(1);
-      const on = await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest('[data-field]')?.dataset.field, [right[0], mid]);
+      const { y } = await centre(`${LIVE} .wg-set:nth-child(3 of .wg-set) [data-field="weight_kg"]`);
+      const on = await page.evaluate((at) => document.elementFromPoint(...at)?.closest('[data-field]')?.dataset.field, [right[0], y]);
       if (on !== 'weight_kg') throw new Error(`the flick would start on ${on}, not on a weight cell`);
-      landed.fromWeight.push(await flicks(right, 2));
+      landed.fromWeight.push(await flicks(right, 2, y));
     }
     if (Object.values(landed).flat().includes(null)) throw new Error(`left between two exercises: ${JSON.stringify(landed)}`);
+    // The control for a tool's tap: a left flick's down and up with no move between them, and with one.
+    const control = (r.toolTapControl = {});
+    for (const moved of [false, true]) {
+      await go(0);
+      const at = (type, x) => `input motionevent ${type} ${X(x)} ${Y(mid)}`;
+      await shell([at('DOWN', left[0]), ...(moved ? [at('MOVE', left[1])] : []), at('UP', left[1])].join('; '));
+      const s = await settled();
+      const dialog = await page.evaluate(() => document.querySelector('.mt-confirm-modal')?.textContent.trim().slice(0, 60) || null);
+      control[moved ? 'oneMove' : 'noMove'] = { box: s.box, dialog, touch: (await trace(1))[0] };
+      if (dialog) { await page.evaluate(() => document.querySelector('.mt-confirm-modal__cancel').click()); await sleep(500); }
+      if (moved && dialog) throw new Error(`a touch that moved opened a dialog: ${JSON.stringify(control)}`);
+    }
     return { ...landed, toolTaps: toolTaps.length };
   });
 
