@@ -10,6 +10,13 @@
     requestAnimationFrame(watch);
   };
   requestAnimationFrame(watch);
+  // Why a write was given up: the engine's own name and message. Listens only.
+  const begin = IDBDatabase.prototype.transaction;
+  IDBDatabase.prototype.transaction = function (...a) {
+    const tx = begin.apply(this, a);
+    if (a[1] === 'readwrite') tx.addEventListener('abort', () => console.log(`dbl abort ${this.name}: ${tx.error?.name}: ${tx.error?.message}`));
+    return tx;
+  };
   const open = IDBFactory.prototype.open;
   let seq = 0;
   const drop = IDBFactory.prototype.deleteDatabase;

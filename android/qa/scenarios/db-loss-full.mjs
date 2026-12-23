@@ -1,8 +1,9 @@
 // med-4kmt.13, throwaway: a really full disk, today's app against the same with the shell's cut (by script).
 // One try: the store put back, the disk filled to the level, a start, a save, two starts; then room again and one
 // more start. `half`: the store already ends in half a record. `burst`: the app's own saves until the disk refuses
-// one. `sameRun` (limit C5): after the refusal room is freed, the page reloaded and one more save made, all in one
-// run of the app. Between tries the store, the shell's memory and the filler are put back. Tries fixed here.
+// one. (Going on in the same run after that, limit C5: db-loss-refused.) Between tries the store, the shell's memory
+// and the filler are put back. Tries fixed here. `product`: a build with LogCut.kt; the arm without a cut is the same
+// APK with the cut made to fail at once, and a cut has run only when its own line says so.
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
 const LEVELS = [200, 3584, 5120]; // KB free
@@ -11,7 +12,6 @@ const CASES = {
   'one save | today': {}, 'one save | cut': { cut: true },
   'half record | today': { half: true }, 'half record | cut': { half: true, cut: true },
   'saves until refused, then stopped | today': { burst: true }, 'saves until refused, then stopped | cut': { burst: true, cut: true },
-  'C5: refused, room freed, same run goes on | today': { burst: true, sameRun: true }, 'C5: refused, room freed, same run goes on | cut': { burst: true, sameRun: true, cut: true },
 };
 const names = Object.keys(CASES);
 const PLAN = { main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4) } };
@@ -19,7 +19,7 @@ const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
 export default (ctx) => run(ctx, 'main');
-export async function run(ctx, part) {
+export async function run(ctx, part, product = false) {
   const { shell, sleep, log, pkg } = ctx;
   const t0 = Date.now();
   const lab = await makeLab(ctx);
@@ -87,7 +87,7 @@ export async function run(ctx, part) {
 
   // The free room by three clocks: df, what StatFs reads (statvfs, as the app's own user), and the page.
   // stat -f: %a = blocks for apps (StatFs.getAvailableBytes, File.getUsableSpace), %f = all free ones.
-  if (part === 'main') for (const level of [...LEVELS, 20 * 1024, ROOM]) for (let i = 0; i < 2; i++) {
+  if (part === 'main' && !product) for (const level of [...LEVELS, 20 * 1024, ROOM]) for (let i = 0; i < 2; i++) {
     try {
       await empty(); await lab.place(app, 'whole'); await fill(level);
       const one = await go();
@@ -107,8 +107,14 @@ export async function run(ctx, part) {
     const done = [];
     try {
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
+      if (product) { await lab.clearLines(); await lab.useCut(c.cut ? 'cut' : 'throw'); }
       row.freeBefore = await fill(level);
-      const open = async () => { if (c.cut) row.cuts.push(await lab.cut(app)); return go(); };
+      const open = async () => {
+        if (c.cut && !product) row.cuts.push(await lab.cut(app));
+        const o = await go();
+        if (product) o.line = (await lab.cutLines()).at(-1)?.line; // on a full disk the line itself may not be kept
+        return o;
+      };
       const saveOne = async () => {
         const id = ++n; const t = await lab.now();
         await lab.saveByHand(app, await page(), id);
@@ -128,13 +134,6 @@ export async function run(ctx, part) {
           row.burst = { end: end.slice(0, 260) || 'none refused in 60 s', saves: 0, free: await free(), disk: await look() };
           const ok = (await lab.logs(t)).saved; row.burst.saves = ok.length; done.push(...ok);
           if (end) s.refused++;
-          if (c.sameRun) {
-            row.freed = await fill(ROOM);
-            const t2 = await lab.now();
-            await (await page()).evaluate(() => location.reload()).catch(() => {});
-            row.reload = await outcome(t2);
-            if (row.reload.shown === 'today') row.save = await saveOne();
-          }
         } else { row.save = await saveOne(); if (row.save === 'refused') s.refused++; }
       }
       await halt();
@@ -144,7 +143,7 @@ export async function run(ctx, part) {
       await empty();
       const end = await read(await open(), base); await halt();
       row.starts.push(end);
-      row.lost = [...row.starts, ...(row.reload ? [row.reload] : [])].some((x) => x.loss) || end.shown === 'lost' || end.missing > 0;
+      row.lost = row.starts.some((x) => x.loss) || end.shown === 'lost' || end.missing > 0;
       // Every save the app had shown as done must be there at the end.
       row.done = done.length; row.doneMissing = end.ns ? done.filter((x) => !end.ns.includes(x)).length : null;
       for (const x of row.starts) if (x.ns) x.ns = x.ns.length;
@@ -154,7 +153,8 @@ export async function run(ctx, part) {
       if (row.disk.log === 'half') s.halfAfterSaves++;
       if (row.disk.log === 'damaged') s.damagedAfterSaves++;
       if (!row.lost && row.doneMissing) s.doneMissing++;
-      if (row.cuts.some((x) => x.log?.cut)) s.cut++;
+      if (row.cuts.some((x) => x.log?.cut) || row.starts.some((x) => /^cut /.test(x.line || ''))) s.cut++;
+      if (product && row.starts.some((x) => x.line && x.line.startsWith('error') === Boolean(c.cut))) s.wrongArm = (s.wrongArm || 0) + 1;
       if (row.cuts.some((x) => !x.log?.ok)) s.cutWrong++;
       lab.record(row);
       log('FULL', JSON.stringify(row));
