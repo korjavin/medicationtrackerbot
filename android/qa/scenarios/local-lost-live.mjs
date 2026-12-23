@@ -87,11 +87,21 @@ export default async function localLostLive(ctx) {
   const files = () => shell(`cd ${phone.leveldb} && md5sum *.ldb *.log MANIFEST* CURRENT`);
   let vault;
   let locked = false;
+  /** Android's PIN field; the app's own Unlock button first when no prompt came with the return (run 51444391292). */
+  const prompt = async () => {
+    for (let i = 1; ; i++) {
+      try { return await ctx.waitFor(CREDENTIAL_FIELD, 5000); } catch (e) { if (i === 4) throw e; }
+      if (await device.wait({ text: 'Unlock' }, { timeout: 1500 }).then(() => true, () => false)) {
+        ctx.log('locked without a prompt: Unlock pressed');
+        await device.tap({ text: 'Unlock' }).catch(() => {}); // the prompt may have come meanwhile
+      }
+    }
+  };
   /** The PIN, again when a system dialog covered the field, or when Android had cancelled the prompt under
    * it (run 51437957692: the right PIN, and the app keeps its Unlock button). */
   const credential = async () => {
     for (let i = 1; ; i++) {
-      await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+      await prompt();
       const typed = await device.fill(CREDENTIAL_FIELD, PIN).then(() => true, (e) => { if (i === 3) throw e; return false; });
       if (!typed) continue;
       await shell('input keyevent KEYCODE_ENTER');
@@ -104,6 +114,10 @@ export default async function localLostLive(ctx) {
   };
   /** The undamaged store back in place and the app open on it. */
   const fresh = async (page) => {
+    if (page && locked && (await call(page, 'local.state')).error === 'locked') { // a failed part left it so
+      await credential();
+      await sleep(3000); // the page reloads itself
+    }
     if (page) await phone.state(page, { set: 'has-data' }); // the loss screen's page still has the bridge
     await phone.stop();
     await sleep(1000);
@@ -270,7 +284,7 @@ export default async function localLostLive(ctx) {
       await shell('input keyevent KEYCODE_HOME');
       await sleep(3000);
       await phone.start();
-      await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+      await prompt();
       const op = await call(page, 'local.state');
       expect(op.error === 'locked', `the lock does not hold: ${JSON.stringify(op)}`);
       return rows;
