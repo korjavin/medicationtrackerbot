@@ -12,23 +12,33 @@ const SCREEN_OFF = 'input keyevent KEYCODE_SLEEP';
 
 export default async function workoutHide(ctx) {
   const { shell, sleep, pkg } = ctx;
-  const r = (ctx.results.workoutHide = { rounds: [], back: [] });
+  const r = (ctx.results.workoutHide = { rounds: [], back: [], storeLost: [] });
   const stop = `am force-stop ${pkg}`;
   let events = [];
 
   let page = await ctx.step('launch: a running session', () => ctx.launchLocal('flow-workout-swipe'));
   r.engine = await page.evaluate(() => navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0]);
-  const { sessionId, logId } = await page.evaluate(() => ({ sessionId: window.WorkoutSessionsState.data.id, logId: window.WorkoutSessionsState.logs[0].id }));
+  const session = () => page.evaluate(() => [window.WorkoutSessionsState.data.id, window.WorkoutSessionsState.logs[0].id]);
+  let [sessionId, logId] = await session();
 
   const stored = () => page.evaluate(async ([sid, id]) => {
     const log = (await window.apiCall(`/api/workout/sessions/details?id=${sid}`)).logs.find((l) => l.id === id);
     return { sets: log.sets.length, notes: log.notes || '' };
   }, [sessionId, logId]);
-  // A cold start without the scene: the real clock, the store as the last round left it.
+  // A cold start without the scene: the real clock, the store as the last round left it. True when
+  // it is still there: the WebView deletes a store it finds corrupt after a kill (run 51378982168,
+  // "checksum mismatch" in logcat). Then seeds a new one and says so.
   const open = async () => {
     await shell('input keyevent KEYCODE_WAKEUP');
     await shell('wm dismiss-keyguard');
     page = await ctx.launchLocal(undefined, { extra: false });
+    if (await page.evaluate(() => window.CloudVault.hasUserContent())) return true;
+    r.storeLost.push(new Date().toISOString());
+    ctx.log('STORE LOST: the app opened empty');
+    page = await ctx.launchLocal('flow-workout-swipe');
+    [sessionId, logId] = await session();
+    page = await ctx.launchLocal(undefined, { extra: false });
+    return false;
   };
   const show = () => page.evaluate(async (sid) => {
     await window.showWorkoutSessionModal(sid);
@@ -96,12 +106,15 @@ export default async function workoutHide(ctx) {
       await prepare();
       const spot = await at(TICK);
       // One shell line, so nothing waits for this machine: the kill runs on its own clock.
-      const out = await shell(`(sleep 0.75; date +%s%N; ${stop}) & input tap ${spot}; ${leave}; wait`);
+      const out = await shell(`(sleep 0.65; date +%s%N; ${stop}) & input tap ${spot}; ${leave}; wait`);
       await sleep(500);
       const round = { name, ...times(Number(out.match(/\d{19}/)?.[0]) / 1e6) };
       round.counted = round.hidden !== null && round.hidden < WAIT_MS && round.killed > round.hidden;
       if (when('tick') === undefined) round.noTick = true;
-      await open();
+      if (!(await open())) {
+        r.rounds.push({ ...round, counted: false, storeLost: true });
+        continue;
+      }
       round.sets = (await stored()).sets;
       await show();
       round.doneRows = await doneRows();
@@ -152,5 +165,8 @@ export default async function workoutHide(ctx) {
   await ctx.step('straight back: one write per tick, no error', async () => {
     const bad = r.back.filter((b) => !b.ok);
     if (bad.length) throw new Error(JSON.stringify(bad));
+  });
+  await ctx.step('every start found the store the last one left', async () => {
+    if (r.storeLost.length) throw new Error(`the app opened empty ${r.storeLost.length} times`);
   });
 }
