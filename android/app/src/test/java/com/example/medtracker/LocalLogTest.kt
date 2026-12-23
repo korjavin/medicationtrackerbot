@@ -1,5 +1,7 @@
 package com.example.medtracker
 
+import android.app.AlarmManager
+import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
 import android.os.Looper
@@ -17,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlarmManager
 import java.io.File
 import java.util.concurrent.CountDownLatch
 
@@ -141,7 +144,9 @@ class LocalLogTest {
         val a = activity()
         val out = mutableListOf<JSONObject>()
         for (op in listOf("log.read", "log.info")) send(a, op, null, out)
-        lock(true)
+        val lock = (MainActivity::class.java.getDeclaredField("lock\$delegate").apply { isAccessible = true }.get(a) as Lazy<*>).value as LocalLock
+        lock.confirmed(true)
+        lock.background()
         drain()
         assertEquals(listOf("locked", "locked"), out.map { it.getString("error") })
     }
@@ -205,14 +210,33 @@ class LocalLogTest {
 
     @Test
     fun everyEraseLeavesNoFile() {
-        for ((name, erase) in erasers) {
+        // Over none too: that state is not written again, the log still goes.
+        for (state in listOf(LocalState.HAS_DATA, LocalState.NONE)) for ((name, erase) in erasers) {
             start()
             File(dir, "active.tmp").writeText("left by a stop")
-            LocalState.set(c, LocalState.HAS_DATA)
+            LocalState.set(c, state)
             assertTrue(name, erase(::drain))
             assertFalse(name, dir.exists())
-            assertEquals(name, if (name == "log.erase") "has-data" else "none", LocalState.get(c))
+            assertEquals(name, if (name == "log.erase") state else "none", LocalState.get(c))
         }
+    }
+
+    /** S9a: what a kill finds between the steps. The log goes first; the state, and so the wipe, only after it. */
+    @Test
+    fun aKillRightAfterTheLogIsGoneLeavesTheStateAndTheStore() {
+        start()
+        LocalState.set(c, LocalState.HAS_DATA)
+        var done = false
+        LocalWipe.run(c) { done = true }
+        assertTrue("other loads of the origin wait", LocalWipe.gate.busy)
+        LocalLog.worker.submit(Runnable {}).get() // the main thread has not gone on yet
+        assertFalse(dir.exists())
+        assertEquals(LocalState.HAS_DATA, LocalState.get(c))
+        assertFalse(done)
+        drain()
+        assertEquals("stored before the wipe page can have run", LocalState.NONE, LocalState.get(c))
+        assertFalse(done)
+        LocalWipe.gate.end()
     }
 
     @Test
@@ -220,12 +244,52 @@ class LocalLogTest {
         for ((name, erase) in erasers) {
             start()
             assertTrue(File(dir, "stuck/x").mkdirs()) // File.delete() refuses it, root or not
+            LocalState.set(c, LocalState.HAS_DATA)
             assertFalse(name, erase(::drain))
-            dir.deleteRecursively()
+            assertEquals("$name: the state is as before", LocalState.HAS_DATA, LocalState.get(c))
+            assertEquals("$name: the log is as before", listOf("body of a"), bodies())
+            File(dir, "stuck").deleteRecursively()
+            assertTrue("$name: the next try", erase(::drain))
+            assertFalse(name, dir.exists())
         }
         File(dir, "stuck/x").mkdirs()
         assertEquals("erase failed", error("log.erase"))
         assertEquals("erase failed", error("local.reset"))
+    }
+
+    /** S9: the log goes first. Not deleted: nothing of the reset happens; the next try does all of it. */
+    @Test
+    fun aResetThatCannotDeleteTheLogResetsNothing() {
+        start()
+        LocalState.set(c, LocalState.LOST)
+        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(JSONObject().put("fireAtUnix", System.currentTimeMillis() / 1000 + 3600).put("body", "b")))
+        val shell = c.getSharedPreferences("shell", Context.MODE_PRIVATE)
+        shell.edit().putString(LocalOrigin.HOSTS_KEY, "ai.example.org").putString(Invite.URL_KEY, "https://me.example.org/#claim=x").putLong(Invite.AT_KEY, 1).commit()
+        val trial = c.getSharedPreferences("wg_trial", Context.MODE_PRIVATE)
+        trial.edit().putString("alias", "k1").commit()
+        val stashes = listOf("move", "leave").map { File(c.noBackupFilesDir, it) }
+        for (s in stashes) Move(s).stash("{}")
+        val alarms = shadowOf(c.getSystemService(AlarmManager::class.java))
+        val reminders = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        fun everything() = listOf(
+            LocalState.get(c), alarms.scheduledAlarms.size, reminders.getString("rows", null), shell.getString(LocalOrigin.HOSTS_KEY, null),
+            shell.getString(Invite.URL_KEY, null), trial.getString("alias", null), stashes.map { Move(it).take() },
+        )
+        val stuck = File(dir, "stuck/x").apply { mkdirs() }
+        val before = everything()
+        assertEquals(1, before[1])
+        val args = JSONObject().put("dropAttest", true)
+        repeat(2) {
+            assertEquals("erase failed", error("local.reset", args))
+            assertEquals(before, everything())
+        }
+        stuck.parentFile!!.deleteRecursively()
+        assertEquals(true, ask("local.reset", args).get("result"))
+        assertFalse(dir.exists())
+        assertEquals(listOf("none", 0, null, null, null, null), everything().dropLast(1).map { if (it == "") null else it })
+        assertEquals(listOf(null, null), stashes.map { Move(it).take() })
     }
 
     /** Appends asked before an erase or a new generation, still waiting when it arrives, and some after it. */

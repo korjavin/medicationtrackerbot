@@ -210,10 +210,10 @@ class LogFile(
         return gen to scan(s.end, bodies = true).second.map { it.body!! }
     }
 
-    /** True only when nothing is left, also after a power loss. */
+    /** True only when nothing is left, also after a power loss. The log itself goes last: false mostly leaves it whole. */
     fun erase(): Boolean {
         known = null
-        dir.listFiles()?.forEach { it.delete() }
+        dir.listFiles()?.sortedBy { it == file }?.all { it.delete() }
         // Only an empty directory can be deleted, so this is also the check that no file is left.
         if (dir.exists() && !dir.delete()) return false
         dir.parentFile!!.let { if (it.exists()) sync(it) }

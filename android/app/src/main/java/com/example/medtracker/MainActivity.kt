@@ -1025,19 +1025,26 @@ class MainActivity : Activity() {
             "local.reset" -> {
                 // Never a page that believes its log was kept: that comes with shell half 2 (med-4kmt.14.2).
                 if (msg.optJSONObject("args")?.opt("keepLog") == true) return answer(null, "unsupported: keepLog")
-                // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
-                val reset = LocalState.set(this, LocalState.NONE)
-                prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
-                move.clear()
-                leave.clear()
-                setInvite(null) // A4: no claim token left behind after Erase
-                Notifications.clear(this)
-                // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
-                if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                // The log too (bd med-4kmt.14.1); the answer waits until it is gone.
+                // The log before anything else (bd med-4kmt.14.1, S9): left over an emptied store it would
+                // count as a loss and bring the erased records back. Not deleted: nothing is reset.
                 LocalLog.erase(this, LocalOrigin.HOST) { gone ->
-                    if (!gone) diag("shell local reset log erase failed")
-                    runCatching { if (reset && gone) answer(true) else answer(null, if (gone) "write failed" else "erase failed") }
+                    if (!gone) {
+                        diag("shell local reset log erase failed")
+                        runCatching { answer(null, "erase failed") }
+                        return@erase
+                    }
+                    // Before the rest (bd med-4kmt.5). A failed write still clears it, but never answers success.
+                    val reset = LocalState.set(this, LocalState.NONE)
+                    // An account opened meanwhile (enterAccount) has cleared its share; what is there now is the account's.
+                    if (!local) return@erase
+                    prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
+                    move.clear()
+                    leave.clear()
+                    setInvite(null) // A4: no claim token left behind after Erase
+                    Notifications.clear(this)
+                    // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
+                    if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
+                    runCatching { if (reset) answer(true) else answer(null, "write failed") }
                 }
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.

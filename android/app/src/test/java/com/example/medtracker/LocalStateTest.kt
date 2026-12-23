@@ -4,6 +4,7 @@ import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -36,6 +37,11 @@ class LocalStateTest {
         return replies.single()
     }
     private fun set(v: Any?) = JSONObject().put("set", v ?: JSONObject.NULL)
+    /** The wipe deletes the log on another thread first (bd med-4kmt.14.1). */
+    private fun afterTheLog() {
+        LocalLog.worker.submit(Runnable {}).get()
+        shadowOf(Looper.getMainLooper()).idle()
+    }
     private fun onDisk() = File(dir, "${LocalState.FILE}.xml").takeIf { it.exists() }?.readText().orEmpty()
 
     @Test
@@ -78,6 +84,7 @@ class LocalStateTest {
             // The wipe does not start without its none: no gate taken, nothing deleted.
             var wiped: Boolean? = null
             LocalWipe.run(c) { wiped = it }
+            afterTheLog()
             assertEquals(false, wiped)
             assertFalse(LocalWipe.gate.busy)
         } finally {
@@ -95,6 +102,7 @@ class LocalStateTest {
             assertEquals("error: write failed", call(set("lost")))
             assertEquals("the failed write left nothing behind", "none", call(set("none")))
             LocalWipe.run(c) {}
+            afterTheLog()
             assertTrue("the wipe did not start", LocalWipe.gate.busy)
         } finally {
             LocalWipe.gate.end()

@@ -188,7 +188,7 @@ class LogFileTest {
     @Test
     fun killedTwoHundredTimes() {
         val classes = listOf(LogFile::class.java, LogWriter::class.java, Unit::class.java)
-            .map { File(it.protectionDomain.codeSource.location.toURI()).path }.distinct().joinToString(File.pathSeparator)
+            .map { File(it.protectionDomain!!.codeSource.location.toURI()).path }.distinct().joinToString(File.pathSeparator)
         val java = File(System.getProperty("java.home"), "bin/java").path
         val random = Random(1)
         var next = 0

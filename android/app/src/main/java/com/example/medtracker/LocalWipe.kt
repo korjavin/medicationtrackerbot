@@ -19,8 +19,8 @@ import java.io.ByteArrayInputStream
  * a sweep still pending after [done] could delete what a local page writes next), and androidx.webkit's
  * site deletion needs a newer WebView than the shell's minimum.
  * Main thread only. [done] gets true on success, false on a script error or the 10 s timeout, when
- * a wipe is already in flight, or when [LocalState] could not be set to none or [LocalLog] not be
- * deleted first (nothing wiped).
+ * a wipe is already in flight, or when [LocalLog] could not be deleted or then [LocalState] not be
+ * set to none first (nothing wiped).
  * Until [done] has run, [gate] holds every local-origin load, so nothing written after a switch to
  * local mode is deleted.
  */
@@ -62,14 +62,15 @@ object LocalWipe {
 </script>"""
 
     fun run(context: Context, done: (Boolean) -> Unit) {
-        // Before anything is deleted (bd med-4kmt.5): a kill mid-wipe must not leave has-data over an
-        // emptied origin (the loss screen after a deliberate erase). If the wipe then fails, the next
-        // local page finds its records and sets has-data again.
-        if (gate.busy || !LocalState.set(context, LocalState.NONE)) return done(false)
-        gate.start()
-        // The records' other home on this phone (bd med-4kmt.14.1): not deleted, nothing is wiped.
+        if (!gate.start()) return done(false)
+        // The app's own log first (bd med-4kmt.14.1, S9a): left over an emptied origin it would bring the
+        // erased records back. Not deleted: nothing changes.
         LocalLog.erase(context, LocalOrigin.HOST) { gone ->
-            if (gone) wipe(context, done) else try { done(false) } finally { gate.end() }
+            // The state before the origin (bd med-4kmt.5): a kill mid-wipe must not leave has-data over an
+            // emptied origin (the loss screen after a deliberate erase). If the wipe then fails, the next
+            // local page finds its records and sets has-data again.
+            if (gone && LocalState.set(context, LocalState.NONE)) wipe(context, done)
+            else try { done(false) } finally { gate.end() }
         }
     }
 
