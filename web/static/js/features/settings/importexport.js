@@ -401,27 +401,43 @@
             return;
         }
 
-        // Unwrap to the vault JSON string. Four shapes, sniffed by magic bytes so
-        // a renamed file still works: .json, .json.gz, .json.age, .json.gz.age
-        // (the two non-gz forms are pre-compression backups).
         let json;
         try {
-            if (window.BackupCrypto.isAgeFile(bytes)) {
-                const passphrase = await askImportPassphrase();
-                if (!passphrase) { importInFlight = false; return; }
-                bytes = await window.BackupCrypto.decryptBackup(bytes, passphrase);
-            }
-            json = window.BackupCrypto.isGzipFile(bytes)
-                ? await window.BackupCrypto.gunzipToString(bytes)
-                : await window.BackupCrypto.bytesToString(bytes);
+            json = await unwrapBackup(bytes);
         } catch (e) {
             importInFlight = false;
             console.error('Import decrypt failed:', e);
             safeToast('Could not read backup — wrong passphrase?', 'error');
             return;
         }
+        if (json === null) { importInFlight = false; return; }
 
         await runRestore(json);
+    }
+
+    // Unwrap to the vault JSON string. Four shapes, sniffed by magic bytes so
+    // a renamed file still works: .json, .json.gz, .json.age, .json.gz.age
+    // (the two non-gz forms are pre-compression backups). An encrypted one asks
+    // its passphrase in the sheet: null when that is closed. `busy` is awaited
+    // before the slow part.
+    async function unwrapBackup(bytes, busy) {
+        let plain = bytes;
+        const age = window.BackupCrypto.isAgeFile(bytes);
+        const passphrase = age ? await askImportPassphrase() : '';
+        if (age && !passphrase) return null;
+        if (busy) await busy();
+        if (age) plain = await window.BackupCrypto.decryptBackup(bytes, passphrase);
+        return window.BackupCrypto.isGzipFile(plain)
+            ? window.BackupCrypto.gunzipToString(plain)
+            : window.BackupCrypto.bytesToString(plain);
+    }
+
+    // The same for a picked File, for the lost-records screen, which runs
+    // without this page (web/cloud/js/local-lost.js). Rejects with code
+    // 'too_large' over the size limit.
+    async function readBackupFile(file, busy) {
+        if (file.size > MAX_BACKUP_BYTES) throw Object.assign(new Error('Backup too large'), { code: 'too_large' });
+        return unwrapBackup(await readFileBytes(file), busy);
     }
 
     // The one restore pipeline (bd med-nt9p.32.18): the Restore button above
@@ -694,6 +710,7 @@
         openExport: openExportSheet,
         import: doImport,
         restoreVault,
+        readBackupFile,
         resetSync: doResetSync,
         refreshUnopenableNote
     };

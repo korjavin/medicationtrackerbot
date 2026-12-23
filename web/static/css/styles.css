@@ -474,6 +474,8 @@ html, body {
     --wg-workouts-session-meta-size: 11px;
     --wg-workouts-session-set-row-min-h: 28px;
     --wg-workouts-session-set-row-gap: 8px;
+    --wg-workouts-session-plates-min-h: 52px; /* the 36px plate glyph + the strip's padding */
+    --wg-workouts-session-strip-room: 400px; /* the ± row and three weight notes gone one after another */
     --wg-workouts-session-set-row-size: 13px;
     --wg-plates-label-size: 7px;
     --wg-workouts-session-action-gap: 8px;
@@ -4421,13 +4423,29 @@ body:has(.wg-callbar--dock) .wg-toasts {
 /* Plate-loading chip (med-v75c.2): which plates to load for the card's
    working weight. The svg geometry (x/y/width/height) arrives as attributes;
    all paint resolves here via tokens — never fill/stroke attributes. */
-.wg-workouts-session-exercise__plates,
-.wg-workouts-session-exercise__equip-none {
-    display: flex;
-    align-items: center;
+.wg-workouts-session-exercise__equip > .wg-plates {
+    grid-area: 1 / 1;
+    box-sizing: border-box;
+    min-height: var(--wg-workouts-session-plates-min-h);
     gap: var(--space-sm);
-    margin-top: var(--space-xs);
     flex-wrap: wrap;
+}
+
+/* The strip and, unseen in the same cell, its other sets' strips: a tick that
+   moves it to another weight must not move the rows below (med-2npr). */
+.wg-workouts-session-exercise__equip {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: var(--space-xs);
+}
+
+.wg-workouts-session-exercise__equip-sizer {
+    visibility: hidden;
+}
+
+/* PR and "Try N kg" come and go with a tick: their line keeps its height. */
+.wg-workouts-session-exercise .wg-ex__meta {
+    min-height: var(--wg-workouts-session-set-row-min-h);
 }
 
 /* The plates line under the strip's source line (med-j6pn, kit W4). */
@@ -4566,6 +4584,12 @@ body:has(.wg-callbar--dock) .wg-toasts {
     overscroll-behavior-x: contain;
     scroll-snap-type: x mandatory;
     scrollbar-width: none;
+    /* A strip that starts inside a screen pixel lets a box the page scrolled to
+       its very end (Notes, as the keyboard opens) stand one screen pixel past
+       what a finger can scroll to. Chromium then spends the next sideways swipe
+       on pulling the box back, and the exercise stays (med-mtpw). This makes the
+       engine measure the strip from its own top edge. */
+    will-change: transform;
 }
 
 .wg-session-strip::-webkit-scrollbar {
@@ -4578,6 +4602,11 @@ body:has(.wg-callbar--dock) .wg-toasts {
     box-sizing: border-box;
     scroll-snap-align: start;
     scroll-snap-stop: always;
+}
+
+/* A tick took height below the tapped row of a card scrolled to its end. */
+.wg-session .wg-session-strip__box--room {
+    padding-bottom: var(--wg-workouts-session-strip-room);
 }
 
 .wg-session-prog {
@@ -5237,8 +5266,7 @@ body:has(.wg-callbar--dock) .wg-toasts {
     gap: var(--wg-workouts-modal-section-gap);
 }
 
-.wg-workouts-log-set-modal__body > .wg-section[hidden],
-.wg-workouts-session-exercise__mono[hidden] {
+.wg-workouts-log-set-modal__body > .wg-section[hidden] {
     display: none;
 }
 

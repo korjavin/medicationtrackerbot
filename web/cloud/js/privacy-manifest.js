@@ -116,7 +116,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'always-on',
     activationNote: 'the tag is what lets a reading device bind the AAD without a schema change',
     byo: 'n/a',
-    evidence: ['web/cloud/js/sync.js:54', 'web/cloud/js/sync.js:59', 'web/cloud/js/sync.js:1193'],
+    evidence: ['web/cloud/js/sync.js:54', 'web/cloud/js/sync.js:59', 'web/cloud/js/sync.js:1202'],
     code: { go: [], hosts: [] },
     docSignal: 'Record types + record ids (sync tags)',
     userCopy: {
@@ -921,7 +921,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'on-device',
     activationNote: 'you chose "Only on this device"; there is no account and no sync',
     byo: 'n/a',
-    evidence: ['web/cloud/js/local-boot.js:1', 'web/cloud/js/sync.js:1524', 'ios/App/LocalOrigin.swift:125', 'android/app/src/main/AndroidManifest.xml:35', 'android/app/src/main/res/xml/data_extraction_rules.xml:10'],
+    evidence: ['web/cloud/js/local-boot.js:1', 'web/cloud/js/sync.js:1533', 'ios/App/LocalOrigin.swift:125', 'android/app/src/main/AndroidManifest.xml:35', 'android/app/src/main/res/xml/data_extraction_rules.xml:10'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
@@ -969,7 +969,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in-consent',
     activationNote: 'you turn on the trial in Settings → AI & integrations and accept the trial consent; off by default, and off means no request to our server at all',
     byo: 'Add your own AI key and requests go phone-direct to your provider, never through the operator',
-    evidence: ['web/cloud/js/local-policy.js:295', 'web/cloud/js/local-trial.js:99', 'web/cloud/js/local-trial.js:115', 'ios/App/Attest.swift:90', 'ios/App/Attest.swift:75', 'android/app/src/main/java/com/example/medtracker/Attest.kt:158', 'internal/cloudserver/attest.go:773', 'internal/cloudserver/attest.go:598', 'internal/appattest/devicecheck.go:65', 'internal/cloudserver/attest.go:646', 'internal/cloudserver/attest.go:950', 'internal/playintegrity/playintegrity.go:308', 'internal/cloudserver/attest.go:393', 'web/cloud/js/local-policy.js:841', 'web/cloud/js/local-trial.js:217'],
+    evidence: ['web/cloud/js/local-policy.js:295', 'web/cloud/js/local-trial.js:99', 'web/cloud/js/local-trial.js:115', 'ios/App/Attest.swift:90', 'ios/App/Attest.swift:75', 'android/app/src/main/java/com/example/medtracker/Attest.kt:158', 'internal/cloudserver/attest.go:773', 'internal/cloudserver/attest.go:598', 'internal/appattest/devicecheck.go:65', 'internal/cloudserver/attest.go:646', 'internal/cloudserver/attest.go:950', 'internal/playintegrity/playintegrity.go:308', 'internal/cloudserver/attest.go:393', 'web/cloud/js/local-policy.js:846', 'web/cloud/js/local-trial.js:217'],
     code: { go: ['internal/cloudserver/attest.go'], hosts: ['api.devicecheck.apple.com', 'playintegrity.googleapis.com', 'oauth2.googleapis.com'] },
     docSignal: null,
     userCopy: {
@@ -1048,7 +1048,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'user-initiated',
     activationNote: 'when you tap Send in the feedback sheet (Settings → Send feedback, or "Report this answer" on an AI meal review or workout sheet scan); the first send on an install without a key enrolls one — the app check only; it does not use or spend the free trial',
     byo: 'n/a',
-    evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:486', 'web/cloud/js/local-policy.js:516', 'web/cloud/js/local-boot.js:85', 'internal/cloudserver/attest.go:331'],
+    evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:486', 'web/cloud/js/local-policy.js:516', 'web/cloud/js/local-boot.js:105', 'internal/cloudserver/attest.go:331'],
     code: { go: ['internal/cloudserver/attest.go'], hosts: [] },
     docSignal: null,
     userCopy: {

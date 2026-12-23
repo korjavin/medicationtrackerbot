@@ -519,8 +519,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * (Re)arms the one alarm at the next unposted row — in the past after a
          * reboot, so missed rows post at once. Returns how many rows are still
          * to come; 0 without both grants (nothing armed without notifications; [Rearm] retries).
+         * Also [LocalState]'s: a lost answer arms what a force-stop dropped (bd med-4kmt.5).
          */
-        private fun arm(c: Context): Int {
+        internal fun arm(c: Context): Int {
             val pi = PendingIntent.getBroadcast(c, 0, Intent(c, Fire::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             alarms(c).cancel(pi)
