@@ -645,6 +645,18 @@ Without an account the phone holds the only copy, and a WebView that finds its I
 
 Any new code that empties or replaces the local store must keep the state in step, in an order where a kill between the two steps never leaves `has-data` over an empty store. A script that deletes the databases itself (`android/qa`) calls `ctx.forgetLocalState` first.
 
+### Local mode — the second copy (bd med-4kmt.9)
+
+Where the shell lists the op `copy.put` (Android, bd med-4kmt.8), the records also live in up to two files the shell keeps outside the WebView's database; they never leave the phone. `web/cloud/js/local-copy.js` hands the shell the whole vault, in the move stash's format (`recordsToVault` with secrets) without the indentation and without a backup mark:
+
+- **When:** at every page start with the state `has-data`, after the start check let the app go and the boot writers are started, because a damaged database still shows every record at the next start and none at the one after. After every `has-data` the page set and the shell confirmed: the first start after the update, the first entry on a new phone, an erase that was called off (its `none` deleted the copies). And when the page is hidden, if a local write was committed since the last put the shell confirmed. No schedule. Nothing waits for it: not the start, a save or an erase.
+- **Load id:** one random id per page load goes with every put of it. The shell moves the latest copy to the older one once per id, so within one page load the older copy stays what the page load before left, also when an answer is lost.
+- **Size:** `copy.info` names the cap (`max`), asked once per page load. A longer text is never sent; the shell is told `{ tooLarge: true }` instead. No answer: no copies in that page load.
+- **Never from a doubtful store.** After the read and right before the put, with nothing awaited in between: the state is `has-data`, no erase runs, the store has not gone away, the read did not fail or take longer than 15 s, and it holds live user content. Else no put.
+- **One put at a time;** one asked for meanwhile runs after it, with a fresh read. A refusal (`locked`, `no data`, `write failed`, `too large`) or no answer within 60 s shows nothing, and the next start writes again.
+- **Which writes count:** every row a `localRecordsPort` write committed, derived ones included (`onLocalCommit`). Not counted: `replaceAllRecords` (an import; its page reloads, and that start copies).
+- **Limits:** with the app lock on, the put on leaving is refused, so the copy is the one from the last start. A partly lost store that still has entries is copied like a good one, and one that is poor across two page loads replaces both copies (the page's own reloads count). Entries made after the last trip to the background are missing if the database is lost without one normal start in between. A backup file without entries, restored on the loss screen, sets `none`, which deletes both copies. After an erase that was called off there is no copy until the next put is confirmed.
+
 ## Push relay & reminder lifecycle
 
 The server is a **blind alarm clock**. It cannot compute "when is the next dose" — the client pre-computes and uploads the schedule:

@@ -1,0 +1,27 @@
+id: local-second-copy
+title: Without an account, the app keeps a second copy of the records on the phone by itself
+platforms: [web, android]
+preconditions:
+  - The app without an account, with records in it
+steps:
+  - Open the app
+  - Add an entry and leave the app; open it and leave it again without adding anything
+  - Add an entry and leave at once, while the app is still starting
+  - Turn the app lock on, add an entry and leave the app; return and unlock, then close and open the app
+  - Start the erase offline and choose Cancel when it asks whether to erase anyway
+  - Erase the data on this phone and leave the app while it erases
+invariants:
+  - Every start writes one copy with every record, and the app is usable before it is written
+  - Leaving after an entry was saved writes a copy with that entry; leaving without one writes none
+  - An entry saved while a copy is being written is in the next one
+  - A copy that is refused or fails shows nothing, and the next start writes it
+  - No copy is written from an empty, lost, locked or unreadable database, nor during or after an erase
+  - The first start after the update and the first entry on a new phone write a copy; so does an erase that was called off
+  - However many copies one page load writes, the older one stays what the page load before left
+  - Records longer than the phone's limit are never handed over, and the app works as usual
+  - A copy can be imported into an empty app and brings every record back
+  - A copy does not count as a backup; the backup reminder still comes
+covered_by:
+  web: 'web/static/js/tests/cloud.local-second-copy.test.js#local-only mode second copy (med-4kmt.9)'  # the shell's copy.put is a fake (contract med-4kmt.8)
+  android: manual  # the web test covers the page's half; that the files are there after a start and gone after an erase is checked on the device
+source: [med-4kmt.8, med-4kmt.9]

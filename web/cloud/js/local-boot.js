@@ -98,6 +98,7 @@ window.MedTrackerCloudReady = (async function boot() {
         const records = localRecordsPort();
         policy.keepLocalRemindersFresh({ ctx: LOCAL_CTX, records, win: window });
         policy.startLocalHealthImport({ ctx: LOCAL_CTX, records, win: window });
+        policy.keepSecondCopy({ win: window }); // not awaited (local-copy.js)
         policy.mountLocalLockRow({ win: window })
             .catch((e) => console.error('[local] app lock row failed', e));
         // Settings → Send feedback (bd med-ta2n.20), where the shell has App

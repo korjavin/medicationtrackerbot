@@ -640,7 +640,7 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
                 LOCAL_EFFECTS: {}, LOCAL_PROTECTION: {}, LOCAL_FOOD_DB: null, LOCAL_VAULT: {},
                 checkStore: async () => 'start', holdReads: (call) => call,
                 registerLocalEgress: async () => ({ changed: false, hosts: [] }),
-                showLeaveToastOnce() {}, pickupLeaveStash: async () => {}, keepLocalRemindersFresh() {}, startLocalHealthImport() {},
+                showLeaveToastOnce() {}, pickupLeaveStash: async () => {}, keepLocalRemindersFresh() {}, startLocalHealthImport() {}, keepSecondCopy() {},
                 mountLocalLockRow: async () => {}, mountLocalFeedback: async () => {}, startLifecycleDiag() {},
             },
         };

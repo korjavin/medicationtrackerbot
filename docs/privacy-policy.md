@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-22. This policy covers the {{NAME}} web app at
+Effective 2026-12-23. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -201,6 +201,14 @@ backup (iCloud or a computer on iPhone; Google's encrypted backup and
 device-to-device transfer on Android) may include them under Apple's or
 Google's rules.
 
+On Android, the app also keeps up to two automatic copies of your records in
+its own storage on the phone, in case its database gets damaged. The app does
+not send these copies anywhere, and they are left out of the phone's backup.
+Something you delete can stay in a copy until the app has been closed and
+started again, sometimes twice. If your records are very large, no copy is made.
+The copies do not help if you lose the phone or delete the app, so save a backup
+file regularly.
+
 In this mode three things can leave the phone, each your choice:
 
 - **Your own provider keys** (AI, food database): requests go directly from
@@ -220,7 +228,8 @@ In this mode three things can leave the phone, each your choice:
 
 **Settings → Sync & backup → Erase data on this iPhone** (on Android: **Erase
 data on this phone**) deletes everything this mode stored on the phone except the anonymous trial pass, which the app
-keeps (on Android it is part of the phone's backup, as above). If the app holds
+keeps (on Android it is part of the phone's backup, as above). This includes the
+automatic copies. If the app holds
 the key to an anonymous install record on the operator's server, it first asks
 the server to delete that record and its trial budget (an Android phone restored
 from this phone's backup shares that record, so its remaining trial goes too).
@@ -367,6 +376,7 @@ create accounts for them.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
+- 2026-12-23: section 4: without an account, the Android app keeps up to two automatic copies of your records on the phone.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

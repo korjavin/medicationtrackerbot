@@ -937,6 +937,7 @@ export const LOCAL_VAULT = {
 // 'leaving'. Its screen is local-lost.js.
 export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
 export { holdReads };
+export { keepSecondCopy } from './local-copy.js';
 
 // The two ways out of 'lost', each the person's own choice on that screen. Both
 // reload when done and reject, the state still lost, when they could not.

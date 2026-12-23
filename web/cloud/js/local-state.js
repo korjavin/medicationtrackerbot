@@ -59,9 +59,17 @@ let marked = false; // this page session's one has-data call was made (S3)
 let erasing = false; // the page's own erase runs: its wipe is not a loss
 let gone = null; // set when nothing may run on: () => reload into the start check
 let emptyAtStart = false; // the app started without a state, over a store with no row
+let commits = 0; // local writes committed since the start check
+let hasDataHook = null; // called after each has-data this page set and the shell confirmed
+
+// For the second copy of the records (local-copy.js, bd med-4kmt.9). mayCopy:
+// false whenever the store may be empty, lost, going away or being erased.
+export const onHasData = (fn) => { hasDataHook = fn; };
+export const commitCount = () => commits;
+export const mayCopy = () => known === 'has-data' && !erasing && !gone;
 
 // A promise's value, or null once `ms` passed or it rejected.
-function within(promise, ms) {
+export function within(promise, ms) {
   let timer;
   return Promise.race([
     promise.catch(() => null),
@@ -86,6 +94,7 @@ async function ask(native, args) {
 async function setState(state) {
   const stored = await within(ask(shell, { set: state }), STATE_ANSWER_MS);
   known = STATES.has(stored) ? stored : null;
+  if (known === 'has-data' && hasDataHook) hasDataHook();
   return stored;
 }
 
@@ -133,6 +142,8 @@ export async function checkLocalStore(native, win) {
   erasing = false;
   gone = null;
   emptyAtStart = false;
+  commits = 0;
+  hasDataHook = null;
   onLocalCommit(null);
   onLocalStoreGone(null);
   if (typeof native?.has !== 'function') return 'start';
@@ -271,6 +282,7 @@ function learn(native, state) {
 // content says has-data, once per page session. A state the start check could
 // not read is read first: only the person's choice takes it out of lost.
 function noteWrite(record) {
+  commits += 1;
   if (marked || erasing || gone || known === 'has-data' || !hasUserContent([record])) return;
   marked = true;
   (async () => {
