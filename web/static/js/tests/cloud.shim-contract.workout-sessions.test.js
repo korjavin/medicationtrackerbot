@@ -3255,8 +3255,28 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
         expect([rows(0), rows(1)]).toEqual([[0, 3], [0, 3]]);
     });
 
-    // The tick itself is still lost (bd med-zn77); its row stays to tick again.
-    it('all 3 ticked but the page dies inside the 800 ms autosave wait: the third row is open again', async () => {
+    // bd med-zn77: the page is hidden (phone locked, app switched) or left inside
+    // the 800 ms autosave wait. The waiting save goes out at once.
+    it.each(['visibilitychange', 'pagehide'])('all 3 ticked, %s inside the 800 ms autosave wait, then the page dies: the third set is done', async (event) => {
+        const { variant, session } = await startWorkout();
+        await open(session);
+        await tap(0, 0);
+        await tap(0, 1);
+        await tap(0, 2, { save: false });
+        if (event === 'pagehide') {
+            env.window.dispatchEvent(new env.window.Event('pagehide'));
+        } else {
+            Object.defineProperty(env.document, 'hidden', { configurable: true, value: true });
+            env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+        }
+        await reload(); // waits for no timer
+        await open(session);
+        expect(rows(0)).toEqual([3, 0]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    // A crash tells the page nothing, so the tick is lost; its row stays to tick again.
+    it('all 3 ticked but the page dies unannounced inside the 800 ms autosave wait: the third row is open again', async () => {
         const { variant, session } = await startWorkout();
         await open(session);
         await tap(0, 0);
