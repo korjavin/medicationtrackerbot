@@ -33,12 +33,13 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         XCTAssertEqual(sets.count, 3, "the session did not open: \(QA.json(start))")
         shot("open")
 
-        // a. Slow swipe, one forward and one back.
-        swipe(0.8, 0.3, .slow)
-        expect(1, sets, "a. slow swipe forward")
+        // a. Slow swipe, one forward and one back. No momentum: past the middle goes on.
+        swipe(0.85, 0.2, .slow)
+        let forward = expect(1, sets, "a. slow swipe forward")
         shot("a-forward")
-        swipe(0.25, 0.75, .slow)
-        expect(0, sets, "a. slow swipe back")
+        swipe(0.2, 0.85, .slow)
+        let back = expect(0, sets, "a. slow swipe back")
+        note("a. slow swipe", [forward?["box"] ?? "", back?["box"] ?? ""])
 
         // b. Quick flick: exactly one exercise each.
         var landed: [Int] = []
@@ -90,6 +91,22 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
                 expect(1, sets, "g. onto the \(target)")
             }
         }
+
+        // A note typed, then swiped away with the keyboard open, stays on its exercise.
+        go(2)
+        let field = app.webViews.textFields.matching(NSPredicate(format: "placeholderValue CONTAINS[c] 'note' OR label CONTAINS[c] 'note'")).firstMatch
+        field.tap()
+        QA.dismissKeyboardTip(app)
+        field.typeText("swipenote")
+        let keyboard = app.keyboards.firstMatch.exists
+        shot("notes-typed")
+        drag(0.25, 0.8, .fast, y: 0.2)
+        let left = expect(1, sets, "notes. swipe with the keyboard open")
+        shot("notes-next")
+        go(2)
+        let kept = field.value as? String
+        note("notes", ["keyboard": keyboard, "box": left?["box"] ?? "", "kept": kept ?? ""])
+        XCTAssertEqual(kept, "swipenote", "notes. the typed note was lost")
 
         // At rest assistive tech meets one exercise.
         go(1)
@@ -195,10 +212,10 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
 
     private func strip() -> CGRect { QA.target(QA.flow(app), "strip") ?? app.webViews.firstMatch.frame }
 
-    private func drag(_ from: CGFloat, _ to: CGFloat, _ speed: XCUIGestureVelocity) {
+    private func drag(_ from: CGFloat, _ to: CGFloat, _ speed: XCUIGestureVelocity, y: CGFloat = 0.5) {
         let r = strip()
-        QA.coordinate(app, r, at: CGPoint(x: from, y: 0.5))
-            .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, r, at: CGPoint(x: to, y: 0.5)), withVelocity: speed, thenHoldForDuration: 0)
+        QA.coordinate(app, r, at: CGPoint(x: from, y: y))
+            .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, r, at: CGPoint(x: to, y: y)), withVelocity: speed, thenHoldForDuration: 0)
     }
 
     private func swipe(_ from: CGFloat, _ to: CGFloat, _ speed: XCUIGestureVelocity) {

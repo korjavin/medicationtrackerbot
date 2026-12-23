@@ -314,6 +314,51 @@ export default async function workoutSwipe(ctx) {
     return { ok: r.notes.length };
   });
 
+  // Diagnosis: what stops the swipe while the keyboard is open, the page or the WebView. Each row
+  // changes one thing, through the CSSOM, and puts it back.
+  await check('keyboard probe (recorded)', async () => {
+    r.keyboardProbe = [];
+    const BOX = '.wg-session-strip__box:not([inert])';
+    for (const [how, sel, prop, value, way, vertical] of [
+      ['as it is, back', null, '', '', right],
+      ['as it is, forward', null, '', '', left],
+      ['as it is, vertical in the card', null, '', '', right, true],
+      ['body touch-action auto', 'body', 'touch-action', 'auto', right],
+      ['strip touch-action pan-x pan-y', '.wg-session-strip', 'touch-action', 'pan-x pan-y', right],
+      ['card does not scroll vertically', BOX, 'overflow-y', 'hidden', right],
+      ['strip without snap', '.wg-session-strip', 'scroll-snap-type', 'none', right],
+      ['bare scroller on the body', 'body', 'control', '', left],
+      ['bare scroller in the session', '#workout-session-modal', 'control', '', left],
+    ]) {
+      await go(2);
+      await ctx.tapElement(page, `${LIVE} .wg-workouts-session-exercise__field--notes input`);
+      await sleep(3000);
+      const y = await page.evaluate(([s, p, v]) => {
+        if (p === 'control') {
+          const c = document.createElement('div');
+          c.id = 'qa-control';
+          c.style.cssText = 'position:fixed;top:0;left:0;right:0;height:50vh;z-index:99999;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;background:gray';
+          for (let i = 0; i < 4; i++) { const b = document.createElement('div'); b.style.cssText = 'flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always'; c.append(b); }
+          document.querySelector(s).append(c);
+        } else if (s) document.querySelector(s).style.setProperty(p, v, 'important');
+        const b = document.querySelector('.wg-session-strip').getBoundingClientRect();
+        return b.top + b.height / 3;
+      }, [sel, prop, value]);
+      const at = () => page.evaluate((b) => { const s = document.querySelector('#qa-control') || document.querySelector('.wg-session-strip'); return { x: +(s.scrollLeft / s.clientWidth).toFixed(2), top: Math.round(document.querySelector(b)?.scrollTop ?? -1), focus: document.activeElement?.tagName, inner: innerHeight }; }, BOX);
+      const from = await at();
+      const ime = await ctx.imeShown();
+      if (vertical) await shell(swipeCmd(width / 2, width / 2, 400, y * 0.7, y * 1.4)); // the card stands at its end: pull it down
+      else await flick(...way, 200, y);
+      await sleep(2500);
+      const to = await at();
+      r.keyboardProbe.push({ how, ime, from, to, moved: vertical ? from.top !== to.top : from.x !== to.x, max: Math.max(...(await trace(1))[0].at.map((p) => Math.abs(p[1] - from.x))) });
+      await page.evaluate(([s, p]) => { if (p === 'control') document.querySelector('#qa-control').remove(); else if (s) document.querySelector(s)?.style.removeProperty(p); }, [sel, prop]);
+      if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
+      await sleep(800);
+    }
+    return { rows: r.keyboardProbe.length };
+  });
+
   await check('accessibility tree at rest: one exercise', async () => {
     await go(1);
     // The engine's own tree: uiautomator waits for an idle screen, and the session's clock ticks.
