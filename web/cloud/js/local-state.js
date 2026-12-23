@@ -79,7 +79,7 @@ export function within(promise, ms) {
   ]).finally(() => clearTimeout(timer));
 }
 
-const isLocked = (e) => String(e?.message ?? e) === LOCKED;
+export const isLocked = (e) => String(e?.message ?? e) === LOCKED;
 
 // The state the shell answers, LOCKED, or null when it refused or said
 // something else. Never rejects.

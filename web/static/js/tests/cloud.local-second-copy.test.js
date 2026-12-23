@@ -16,7 +16,8 @@ import { localRecordsPort,onLocalStoreGone, readAllLocalRecords } from '../../..
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { cachedDb } from '../../../cloud/js/localdb.js';
-import { STORE_ANSWER_MS } from '../../../cloud/js/local-state.js';
+import { STATE_ANSWER_MS, STORE_ANSWER_MS } from '../../../cloud/js/local-state.js';
+import { recordsToVault } from '../../../domain/vault.js';
 import { copyTooLarge, PUT_ANSWER_MS } from '../../../cloud/js/local-copy.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
@@ -29,7 +30,7 @@ const MODULES = {
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': policy,
-    '/js/local-lost.js': async () => ({ showHeldScreen() {} }),
+    '/js/local-lost.js': () => import('../../../cloud/js/local-lost.js'),
 };
 const wait = (ms = 60) => new Promise((done) => { setTimeout(done, ms); });
 
@@ -98,6 +99,10 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
             if (op === 'shell.ops') return s.ops;
             if (op === 'setEgressHosts') return { changed: false };
             if (op === 'copy.info') return { latest: s.latest && { at: s.latest.at }, older: s.older && { at: s.older.at }, tooLarge: s.tooLarge, max: s.max };
+            if (op === 'copy.take') {
+                if (!['latest', 'older'].includes(args?.which)) throw new Error('invalid which');
+                return s[args.which] && { vault: s[args.which].vault };
+            }
             const setState = (state) => {
                 if (state === 'none') { s.latest = null; s.older = null; s.tooLarge = false; }
                 s.state = state;
@@ -160,7 +165,12 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
         verdict = await new Promise((resolve) => {
             const load = async (spec) => {
                 const mod = await MODULES[spec]();
-                if (spec !== '/js/local-policy.js') return mod;
+                if (spec === '/js/local-lost.js') {
+                    const { WGIcons, safeConfirm, SettingsImportExport, localStorage, sessionStorage, document, history } = window;
+                    const win = { LocalNotifications: notifications, WGIcons, safeConfirm, SettingsImportExport, localStorage, sessionStorage, document, history, location: { reload, replace: reload } };
+                    return { showHeldScreen: (kind) => mod.showHeldScreen(kind, { win }) };
+                }
+                if (spec !=='/js/local-policy.js') return mod;
                 const win = { LocalNotifications: notifications, location: { reload }, document: window.document, sessionStorage: { getItem: () => null, setItem() {} } };
                 return { ...mod, checkStore: async () => { const v = await mod.checkStore({ win }); resolve(v); return v; } };
             };
@@ -641,5 +651,311 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
         await boot();
         await putsReach(1);
         expect(weightsIn(shell.puts[0])).toEqual([80, 81]);
+    });
+
+    // Frames DL7-DL11 of screens-records-lost.html.
+    describe('the loss screen offers the copies (med-4kmt.10)', () => {
+        const at = (daysAgo, h, m) => { const d = new Date(); d.setDate(d.getDate() - daysAgo); return d.setHours(h, m, 0, 0); };
+        const row = (weight) => ({ recordId: `w-${weight}`, recordType: 'weight', clientTs: 1, deleted: false, weight, measured_at: '2026-12-20T08:00:00Z' });
+        const vaultOf = (...weights) => JSON.stringify(recordsToVault(weights.map(row), { now: 1, includeSecrets: true }));
+        const latest = (vault = vaultOf(80, 81, 82)) => { shell.latest = { at: at(0, 8, 12), vault }; };
+        const older = (vault = vaultOf(80, 81)) => { shell.older = { at: at(1, 7, 55), vault }; };
+
+        const screen = () => env.window.document.querySelector('.wg-held');
+        const text = () => screen().textContent;
+        const alert = () => screen().querySelector('[role=alert]')?.textContent;
+        const buttons = () => [...screen().querySelectorAll('.wg-shell__foot button')].map((b) => b.textContent);
+        const press = (label) => [...env.window.document.querySelectorAll('.wg-held button, .mt-confirm-modal button')].findLast((b) => b.textContent.startsWith(label)).click();
+        const choices = () => [...screen().querySelectorAll('.wg-choice')].map((b) => [b.textContent, b.getAttribute('aria-pressed'), b.disabled]);
+        const facts = () => [...screen().querySelectorAll('.wg-facts li')].map((li) => li.textContent);
+        const focused = () => env.window.document.activeElement.textContent;
+        const rows = async () => (await readAllLocalRecords()).filter((r) => r.recordType === 'weight').map((r) => r.weight).sort();
+        const takes = () => shell.calls.filter((c) => c === 'copy.take').length;
+        // The state says has-data over an empty store: lost.
+        async function lose() {
+            shell.state = 'has-data';
+            await boot();
+            expect(verdict).toBe('lost');
+            await vi.waitFor(() => expect(screen()).not.toBeNull());
+        }
+        const see = (what) => vi.waitFor(() => expect(text()).toContain(what));
+        const DL1 = ['Restore from a backup file', 'Start new'];
+        const DL7 = ['Restore this copy', ...DL1];
+        const PHONE = 'That didn’t work. Try again. If it keeps failing, restart the phone or free up some space on it.';
+        const NONE_LEFT = 'The automatic copy can’t be read. Restore from a backup file if you have one.';
+        const NO_COPY = 'We can’t bring the records back. They were only on this phone, and we have no copy.';
+        const isDL1 = () => {
+            expect(screen().querySelector('h1').textContent).toBe('Your records on this phone are gone');
+            expect(buttons()).toEqual(DL1);
+            expect(screen().querySelector('.wg-btn--primary').textContent).toBe(DL1[0]);
+            expect(facts()[1]).toContain(NO_COPY);
+            expect(screen().querySelector('.wg-choices, .wg-row')).toBeNull();
+        };
+
+        it('DL7: records, a copy, a loss: the copy is the first choice, brings every record back, and the next start is a normal one', async () => {
+            await copied();
+            await put(81);
+            hide();
+            await putsReach(2);
+            await wait();
+            shell.older = null;
+            closePage();
+            await deleteDb();
+            await lose();
+            expect(screen().querySelector('h1').textContent).toBe('Your records are gone, but there’s a copy');
+            await vi.waitFor(() => expect(screen().querySelector('.wg-row').textContent).toMatch(/^Automatic copytoday, \d\d:\d\d · 2 records$/));
+            expect(buttons()).toEqual(DL7);
+            expect(screen().querySelector('.wg-btn--primary').textContent).toBe('Restore this copy');
+            expect(facts()[0]).toBe('What can be missingAnything you added or changed after the copy was made.');
+            expect(text()).not.toContain('we have no copy');
+            expect(await rows()).toEqual([]);
+            press('Restore this copy');
+            expect(buttons()).toEqual(['Restoring…']);
+            expect(screen().querySelector('.wg-shell__foot button').disabled).toBe(true);
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(shell.state).toBe('has-data');
+            expect(shell.latest).not.toBeNull(); // the page touches no copy
+            await boot();
+            expect(verdict).toBe('start');
+            expect(await rows()).toEqual([80, 81]);
+        });
+
+        it('DL8: both dates before either copy is read, the latest chosen; the older one can be chosen and is the one restored', async () => {
+            latest();
+            older();
+            const release = holdOp('copy.take');
+            await lose();
+            expect(choices()).toEqual([['Latest copytoday, 08:12', 'true', false], ['Older copyyesterday, 07:55', 'false', false]]);
+            release();
+            await see('07:55 · 2 records');
+            await see('08:12 · 3 records');
+            press('Older copy');
+            expect(choices().map((c) => c[1])).toEqual(['false', 'true']);
+            press('Restore this copy');
+            expect(choices().every((c) => c[2])).toBe(true);
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(await rows()).toEqual([80, 81]);
+        });
+
+        it('chosen and pressed before the copies are read: that one is restored', async () => {
+            latest();
+            older();
+            const release = holdOp('copy.take');
+            await lose();
+            press('Older copy');
+            press('Restore this copy');
+            await wait();
+            expect(buttons()).toEqual(['Restoring…']);
+            release();
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(await rows()).toEqual([80, 81]);
+        });
+
+        it('one record, thousands of records and an old copy: words, comma and date', async () => {
+            latest(vaultOf(80));
+            shell.older = { at: at(400, 7, 55), vault: vaultOf(...Array.from({ length: 1284 }, (_, i) => i + 1)) };
+            await lose();
+            await see('· 1 record');
+            await see(' · 1,284 records');
+            const day = new Date(shell.older.at);
+            expect(choices()[1][0]).toBe(`Older copy${day.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })}, 07:55 · 1,284 records`);
+        });
+
+        it('only the older copy is there: DL7 with it', async () => {
+            older();
+            await lose();
+            await vi.waitFor(() => expect(screen().querySelector('.wg-row').textContent).toBe('Automatic copyyesterday, 07:55 · 2 records'));
+            press('Restore this copy');
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(await rows()).toEqual([80, 81]);
+        });
+
+        describe('DL9: a copy cannot be read', () => {
+            it.each([
+                ['no JSON', () => ({ vault: '{"format":' })],
+                ['another format', () => ({ vault: '{"format":"other"}' })],
+                ['null', () => null],
+                ['an error', () => { throw new Error('read failed'); }],
+            ])('%s: the older one is chosen, nothing written, it restores', async (_, answer) => {
+                latest();
+                older();
+                shell.on['copy.take'] = ({ which }) => (which === 'latest' ? answer() : undefined);
+                await lose();
+                await see('· 2 records');
+                expect(alert()).toBe('That copy can’t be read. Try the older copy.');
+                expect(choices()).toEqual([['Latest copytoday, 08:12 · can’t be read', 'false', true], ['Older copyyesterday, 07:55 · 2 records', 'true', false]]);
+                expect(buttons()).toEqual(DL7);
+                expect(await rows()).toEqual([]);
+                expect(shell.state).toBe('lost');
+                press('Restore this copy');
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+                expect(await rows()).toEqual([80, 81]);
+            });
+
+            it('the older one, not chosen: its row says so, no message', async () => {
+                latest();
+                older('broken');
+                await lose();
+                await see('07:55 · can’t be read');
+                expect(alert()).toBeUndefined();
+                expect(choices().map((c) => [c[1], c[2]])).toEqual([['true', false], ['false', true]]);
+            });
+
+            it('it breaks between its count and the restore: says so, the other one is chosen', async () => {
+                latest();
+                older();
+                await lose();
+                await see('· 2 records');
+                shell.latest.vault = 'broken';
+                press('Restore this copy');
+                await vi.waitFor(() => expect(alert()).toBe('That copy can’t be read. Try the older copy.'));
+                expect(focused()).toBe('Restore this copy');
+                expect(choices().map((c) => [c[1], c[2]])).toEqual([['false', true], ['true', false]]);
+                expect(await rows()).toEqual([]);
+            });
+
+            it.each([['the only one', false], ['both', true]])('%s: DL1 with the note; the file choice and Start new work', async (_, two) => {
+                latest('broken');
+                if (two) older('broken');
+                await lose();
+                await vi.waitFor(() => expect(alert()).toBe(NONE_LEFT));
+                isDL1();
+                expect(focused()).toBe('Your records on this phone are gone');
+                press('Start new');
+                expect(env.window.document.querySelector('.mt-confirm-modal').textContent).toContain('Start with an empty app?');
+                press('Cancel');
+                await vi.waitFor(() => expect(env.window.document.querySelector('.mt-confirm-modal')).toBeNull());
+                const input = screen().querySelector('input[type=file]');
+                Object.defineProperty(input, 'files', { configurable: true, value: [new env.window.File([vaultOf(70)], 'backup.json')] });
+                input.dispatchEvent(new env.window.Event('change'));
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+                expect(await rows()).toEqual([70]);
+            });
+        });
+
+        it('the phone cannot write: the copy stays usable, says so, nothing written, the next try works', async () => {
+            latest();
+            older();
+            await lose();
+            await see('· 2 records');
+            vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear')
+                .mockImplementationOnce(() => { throw new DOMException('Quota exceeded', 'QuotaExceededError'); });
+            press('Restore this copy');
+            await vi.waitFor(() => expect(alert()).toBe(PHONE));
+            expect(focused()).toBe('Restore this copy');
+            expect(choices().map((c) => [c[1], c[2]])).toEqual([['true', false], ['false', false]]);
+            expect(await rows()).toEqual([]);
+            expect([shell.state, reload.mock.calls.length]).toEqual(['lost', 0]);
+            press('Restore this copy');
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(await rows()).toEqual([80, 81, 82]);
+        });
+
+        it.each(['locked', 'no answer'])('copy.take is %s: that says nothing about the copy, it stays usable', async (why) => {
+            latest();
+            shortLimit(PUT_ANSWER_MS);
+            shell.on['copy.take'] = () => { if (why === 'locked') throw new Error('locked'); return new Promise(() => {}); };
+            await lose();
+            await wait(150);
+            expect(alert()).toBeUndefined();
+            press('Restore this copy');
+            await vi.waitFor(() => expect(alert()).toBe(PHONE));
+            expect(buttons()).toEqual(DL7);
+            delete shell.on['copy.take'];
+            press('Restore this copy');
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect(await rows()).toEqual([80, 81, 82]);
+        });
+
+        it('a backup file that cannot be used: its message, and the copy still restores', async () => {
+            latest();
+            await lose();
+            const input = screen().querySelector('input[type=file]');
+            Object.defineProperty(input, 'files', { configurable: true, value: [new env.window.File(['hello'], 'backup.json')] });
+            input.dispatchEvent(new env.window.Event('change'));
+            await vi.waitFor(() => expect(alert()).toBe('This file can’t be used. Choose a Med Tracker backup file, up to 64 MB.'));
+            expect(buttons()).toEqual(DL7);
+            press('Restore this copy');
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+        });
+
+        it('DL10: too large for a copy: DL1 with the reason; with a copy from before, DL7 with the reason', async () => {
+            shell.tooLarge = true;
+            await lose();
+            expect(buttons()).toEqual(DL1);
+            expect(facts()[1]).toBe('If you have no backup fileWe can’t bring the records back. They were only on this phone, and too large for the automatic copy.');
+            latest();
+            await boot();
+            await vi.waitFor(() => expect(buttons()).toEqual(DL7));
+            expect(facts()[0]).toBe('What can be missingAnything you added or changed after the copy was made. Your records became too large for newer copies.');
+        });
+
+        it.each([
+            ['Delete the copies and start new?', 'Both automatic copies are deleted.', true],
+            ['Delete the copy and start new?', 'The automatic copy is deleted.', false],
+        ])('DL11: %s Focus on Cancel; Cancel keeps all; Starting… while it waits; then no copy is left', async (title, line, two) => {
+            latest();
+            if (two) older();
+            await lose();
+            await see(two ? '· 2 records' : '· 3 records');
+            press('Start new');
+            const dialog = () => env.window.document.querySelector('.mt-confirm-modal');
+            expect(dialog().textContent).toContain(title);
+            expect(dialog().textContent).toContain(`${line} Without a backup file, your records can’t come back.`);
+            expect(dialog().textContent).toContain('The reminders already set stop now');
+            expect(focused()).toBe('Cancel');
+            press('Cancel');
+            await vi.waitFor(() => expect(dialog()).toBeNull());
+            expect(shell.calls).not.toContain('local.reset');
+            expect(shell.latest).not.toBeNull();
+            const release = holdOp('local.reset');
+            press('Start new');
+            press('Delete and start new');
+            await vi.waitFor(() => expect(buttons()).toEqual(['Restore this copy', 'Restore from a backup file', 'Starting…']));
+            expect([...screen().querySelectorAll('button')].every((b) => b.disabled)).toBe(true);
+            release();
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            expect([shell.state, shell.latest, shell.older]).toEqual(['none', null, null]);
+        });
+
+        it('Start new fails: the note, everything enabled again, the copies still there', async () => {
+            latest();
+            older();
+            await lose();
+            shell.on['local.reset'] = () => { throw new Error('write failed'); };
+            press('Start new');
+            press('Delete and start new');
+            await vi.waitFor(() => expect(alert()).toBe(PHONE));
+            expect(buttons()).toEqual(DL7);
+            expect([...screen().querySelectorAll('button')].some((b) => b.disabled)).toBe(false);
+        });
+
+        it.each(['no op', 'locked', 'an error', 'no answer', 'no copy'])('%s: exactly DL1, and no copy is asked for', async (why) => {
+            if (why !== 'no copy') latest();
+            if (why === 'no op') shell.ops = ['shell.ops', 'local.state', 'local.reset'];
+            shortLimit(STATE_ANSWER_MS);
+            shell.on['copy.info'] = () => {
+                if (why === 'no answer') return new Promise(() => {});
+                if (why === 'locked' || why === 'an error') throw new Error(why);
+                return undefined;
+            };
+            await lose();
+            isDL1();
+            expect(alert()).toBeUndefined();
+            await wait();
+            expect(takes()).toBe(0);
+            if (why === 'no op') expect(shell.calls).not.toContain('copy.info');
+        });
+
+        it('the store cannot be opened: no word of a copy, none asked for', async () => {
+            latest();
+            shell.state = 'has-data';
+            vi.spyOn(indexedDB, 'open').mockImplementation(() => { throw new DOMException('Internal error', 'UnknownError'); });
+            await boot();
+            expect(verdict).toBe('unreadable');
+            await vi.waitFor(() => expect(buttons()).toEqual(['Try again']));
+            expect(text()).not.toContain('copy');
+            expect(shell.calls).not.toContain('copy.info');
+        });
     });
 });

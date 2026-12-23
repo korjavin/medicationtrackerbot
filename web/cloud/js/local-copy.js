@@ -11,10 +11,11 @@
 //     behind the app lock, "locked". load = one id per page load: the first put
 //     it writes for a new id keeps the former copy as the older one.
 //   copy.put { tooLarge: true }: the page measured the text and did not send it.
+//   copy.take { which } → { vault } or null: no such file.
 // It deletes the copies when the state becomes none. A shell without copy.put:
 // nothing here runs.
 import { readAllLocalRecords } from './sync.js';
-import { within, mayCopy, commitCount, onHasData, STORE_ANSWER_MS } from './local-state.js';
+import { within, mayCopy, commitCount, onHasData, isLocked, STATE_ANSWER_MS, STORE_ANSWER_MS } from './local-state.js';
 import { recordsToVault, hasUserContent } from '../../domain/vault.js';
 
 const OP = 'copy.put';
@@ -89,4 +90,25 @@ export async function keepSecondCopy({ win }) {
   // erase that was called off: the shell deleted the copies when it began.
   onHasData(put);
   if (mayCopy()) put();
+}
+
+// For the loss screen (local-lost.js, bd med-4kmt.10): the copies on the phone,
+// newest first, and whether the records outgrew them. No op, no answer in time,
+// a refusal: none, as on a phone without copies. Never rejects.
+export async function listCopies({ win }) {
+  const native = win.LocalNotifications?.__native;
+  const ask = async () => (await native.has('copy.info') && await native.has('copy.take') ? native.call('copy.info') : null);
+  const info = typeof native?.has === 'function' ? await within(ask(), STATE_ANSWER_MS) : null;
+  const copies = ['latest', 'older']
+    .filter((which) => typeof info?.[which]?.at === 'number')
+    .map((which) => ({ which, at: info[which].at }));
+  return { copies, tooLarge: info?.tooLarge === true };
+}
+
+// A copy's text; null when the shell cannot read it; undefined when it said
+// nothing about it (the app lock, no answer in time). Never rejects.
+export async function takeCopy(which, { win }) {
+  const taken = win.LocalNotifications.__native.call('copy.take', { which })
+    .then((reply) => ({ text: reply?.vault ?? null }), (e) => ({ text: isLocked(e) ? undefined : null }));
+  return (await within(taken, PUT_ANSWER_MS))?.text;
 }
