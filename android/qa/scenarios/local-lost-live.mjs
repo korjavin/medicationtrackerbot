@@ -84,11 +84,20 @@ export default async function localLostLive(ctx) {
   const files = () => shell(`cd ${phone.leveldb} && md5sum *.ldb *.log MANIFEST* CURRENT`);
   let vault;
   let locked = false;
+  /** The PIN, again when a system dialog covered the field, or when Android had cancelled the prompt under
+   * it (run 51437957692: the right PIN, and the app keeps its Unlock button). */
   const credential = async () => {
-    await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
-    await device.fill(CREDENTIAL_FIELD, PIN);
-    await shell('input keyevent KEYCODE_ENTER');
-    await sleep(1500);
+    for (let i = 1; ; i++) {
+      await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+      const typed = await device.fill(CREDENTIAL_FIELD, PIN).then(() => true, (e) => { if (i === 3) throw e; return false; });
+      if (!typed) continue;
+      await shell('input keyevent KEYCODE_ENTER');
+      await sleep(1500);
+      if (!(await device.wait({ text: 'Unlock' }, { timeout: 1500 }).then(() => true, () => false))) return;
+      expect(i < 3, 'the app stays locked after the right PIN');
+      ctx.log('still locked after the PIN: Unlock pressed again');
+      await device.tap({ text: 'Unlock' });
+    }
   };
   /** The undamaged store back in place and the app open on it. */
   const fresh = async (page) => {
