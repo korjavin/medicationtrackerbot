@@ -95,6 +95,33 @@ window.MedTrackerCloudReady = (async function boot() {
         // Attest; best-effort, like cloud-boot.js's.
         policy.mountLocalFeedback({ win: window })
             .catch((e) => console.error('[local] feedback launcher failed', e));
+        // THROWAWAY (bd med-4kmt.8 step 0): what med-4kmt.9 W2/W3/W9 will do at a start. Never merged.
+        const qaCopy = window.localStorage.getItem('qa-copy');
+        if (qaCopy) (async () => {
+            const q = (window.__qaCopy = { from: performance.now() });
+            try {
+                if (qaCopy === 'put') {
+                    const [{ readAllLocalRecords }, { recordsToVault }] = await Promise.all([import('/js/sync.js'), import('/domain/vault.js')]);
+                    const native = window.LocalNotifications.__native;
+                    const info = await native.call('copy.info');
+                    let t = performance.now();
+                    const rows = await readAllLocalRecords();
+                    q.records = rows.length;
+                    q.readMs = Math.round(performance.now() - t);
+                    t = performance.now();
+                    const vault = JSON.stringify(recordsToVault(rows, { now: Date.now(), includeSecrets: true }));
+                    q.exportMs = Math.round(performance.now() - t);
+                    q.chars = vault.length;
+                    if (vault.length > info.max) throw new Error('over max');
+                    t = performance.now();
+                    const put = native.call('copy.put', { vault, load: crypto.randomUUID() });
+                    q.sendMs = Math.round(performance.now() - t);
+                    q.at = (await put).at;
+                    q.putMs = Math.round(performance.now() - t);
+                }
+            } catch (e) { q.error = String(e && e.message); }
+            q.done = true;
+        })();
         const realApiCallDirect = window.apiCallDirect;
         window.apiCallDirect = (endpoint, method, body, opts) => (
             endpoint.startsWith('/api/')

@@ -17,8 +17,39 @@ import androidx.webkit.WebViewFeature
 internal object DebugHooks {
     private const val QA_BASE = "qa.test"
 
+    /**
+     * THROWAWAY (bd med-4kmt.8 step 0): how long the main thread keeps a posted ping waiting, and the
+     * Java heap's peak. Logs "gap ms=" for each wait over 100 ms (also one still running) and "heap mb=" at a new peak.
+     */
+    private var probing = false
+    private fun probe() {
+        if (probing) return
+        probing = true
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val rt = Runtime.getRuntime()
+        android.util.Log.i("wgprobe", "max heap mb=${rt.maxMemory() shr 20}")
+        Thread {
+            var peak = 0L
+            while (true) {
+                val sent = android.os.SystemClock.elapsedRealtime()
+                val back = java.util.concurrent.CountDownLatch(1)
+                main.post { back.countDown() }
+                while (!back.await(10, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                    val used = (rt.totalMemory() - rt.freeMemory()) shr 20
+                    if (used > peak + 3) { peak = used; android.util.Log.i("wgprobe", "heap mb=$peak") }
+                }
+                val gap = android.os.SystemClock.elapsedRealtime() - sent
+                if (gap > 100) android.util.Log.i("wgprobe", "gap ms=$gap")
+                val used = (rt.totalMemory() - rt.freeMemory()) shr 20
+                if (used > peak + 3) { peak = used; android.util.Log.i("wgprobe", "heap mb=$peak") }
+                Thread.sleep(10)
+            }
+        }.apply { isDaemon = true }.start()
+    }
+
     fun onWebView(activity: Activity, w: WebView, rules: Set<String>, diag: (String) -> Unit) {
         if (!BuildConfig.DEBUG || BuildConfig.BASE_DOMAIN != QA_BASE) return
+        probe()
         if (activity.intent?.getBooleanExtra("qaSoftAuthn", false) != true) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         runCatching {

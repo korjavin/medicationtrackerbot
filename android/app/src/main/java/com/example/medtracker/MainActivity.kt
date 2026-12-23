@@ -941,7 +941,9 @@ class MainActivity : Activity() {
     }
 
     private fun onBridge(data: String?, origin: Uri, isMainFrame: Boolean, reply: (String) -> Unit) {
-        val msg = runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
+        val t0 = android.os.SystemClock.elapsedRealtime() // THROWAWAY (bd med-4kmt.8 step 0)
+        val msg = runCatching { JSONObject(data ?: "") }.onFailure { android.util.Log.i("wgprobe", "parse failed ${it.javaClass.simpleName} chars=${data?.length}") }.getOrNull() ?: return
+        if ((data?.length ?: 0) > 1_000_000) android.util.Log.i("wgprobe", "parse ms=${android.os.SystemClock.elapsedRealtime() - t0} chars=${data?.length}")
         val id = msg.opt("id")
         fun text(result: Any?, error: String?) =
             JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString()
