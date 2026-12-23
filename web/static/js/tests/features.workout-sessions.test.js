@@ -2199,8 +2199,55 @@ describe('features/workout/sessions.js — split-file integration', () => {
       env.window.updateLocalSet(0, 1, 'reps', '10'); // a new edit is refused once again
       await env.window.closeWorkoutSessionModal();
       expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(600);
       await env.window.closeWorkoutSessionModal();
       expect(updates).toHaveLength(4);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a refused Close says so once; the second tap of a double tap does not close, even when the save fails at once', async () => {
+      env.window.safeToast = vi.fn();
+      await failOnHide();
+      await env.window.closeWorkoutSessionModal();
+      await vi.advanceTimersByTimeAsync(150);
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      expect(updates).toHaveLength(2);
+      expect(env.window.safeToast.mock.calls).toEqual([["This change couldn't be saved. Close again to leave without it.", 'error']]);
+      await vi.advanceTimersByTimeAsync(400);
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    const statusPuts = () => env.window.apiCall.mock.calls.filter((c) => c[0].startsWith('/api/workout/sessions/status')).map((c) => c[2].status);
+
+    it('a Finish that failed leaves the workout in progress at the next hide; Finish again completes it', async () => {
+      env.window.safeForm = vi.fn(async () => true);
+      answer = async () => null;
+      await env.window.finishWorkoutSession();
+      expect(updates).toHaveLength(1);
+      answer = async () => ({ ok: true });
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(2); // the log is saved, the status is not touched
+      expect(statusPuts()).toEqual([]);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      await env.window.finishWorkoutSession();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statusPuts()).toEqual(['completed']);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a status picked in the overview whose save failed on hide is saved at Close', async () => {
+      const api = env.window.apiCall;
+      let down = true;
+      env.window.apiCall = vi.fn((...a) => (down && a[0].startsWith('/api/workout/sessions/status') ? null : api(...a)));
+      env.window.setWorkoutSessionStatus('skipped');
+      await setHidden(true);
+      await setHidden(false);
+      down = false;
+      await env.window.closeWorkoutSessionModal();
+      expect(statusPuts()).toEqual(['skipped', 'skipped']);
       expect(env.window.WorkoutSessionsState.data).toBeNull();
     });
   });
