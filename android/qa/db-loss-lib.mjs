@@ -50,12 +50,12 @@ export async function makeLab(ctx) {
       return false;
     },
     /** Cold start without the harness's own relaunch, which would be an uncounted stop. */
-    async start(s) {
+    async start(s, extras = '') {
       if (await lab.alive()) throw new Error('start: the last process is still there');
       await sleep(1200); // the dead process's devtools socket
       await shell('input keyevent KEYCODE_WAKEUP');
       await shell('wm dismiss-keyguard');
-      await shell(`am start -W -n ${pkg}/${s.activity}`);
+      await shell(`am start -W -n ${pkg}/${s.activity} ${extras}`);
       let page;
       for (let i = 0; i < 3 && !page; i++) page = await ctx.attachPage();
       if (!page) throw new Error('no page');

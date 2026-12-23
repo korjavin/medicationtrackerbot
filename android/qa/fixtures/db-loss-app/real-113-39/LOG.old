@@ -1,0 +1,6 @@
+2026/12/23-18:51:31.462 40b1 Reusing MANIFEST /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb/MANIFEST-000001
+2026/12/23-18:51:31.462 40b1 Recovering log #3
+2026/12/23-18:51:31.932 40b1 Reusing old log /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb/000003.log 
+2026/12/23-18:51:32.709 408d Level-0 table #5: started
+2026/12/23-18:51:32.766 408d Level-0 table #5: 929018 bytes OK
+2026/12/23-18:51:32.769 408d Delete type=0 #3
