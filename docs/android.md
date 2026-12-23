@@ -1229,7 +1229,8 @@ it answered, the value read from disk and after a new start; a reminder with
 med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
 124): the lost-database screen of med-4kmt.2 on a real database
 (`android/qa/local-state-lib.mjs` holds the shared parts).
-- `local-lost`: controls (a new install, starts over records: no screen); a
+- `local-lost`: controls (a new install, only settings changed, every entry
+  deleted by hand, starts over records: no screen); a
   reminder set, `am force-stop`, the database directory deleted, opened: the
   screen, the reminder rings with the stored rows unchanged; how long the empty
   app shows before the screen (`results.localLost.emptyMs`, frames in
@@ -1239,7 +1240,9 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   tries), and at set times around that moment (10 tries).
 - `local-lost-live`: table files overwritten under the running app, open and
   behind the app lock; also with the lock's refusal reaching the page only
-  after 3.5 s (an init script of the test holds it back).
+  after 3.5 s (an init script of the test holds it back). Where the PIN prompt
+  is missing after a return from Home (med-5yht) it presses Unlock; each press
+  is a warning on the run's page and in `results.localLostLive.unlockPressed`.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's

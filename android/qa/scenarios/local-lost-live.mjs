@@ -87,12 +87,21 @@ export default async function localLostLive(ctx) {
   const files = () => shell(`cd ${phone.leveldb} && md5sum *.ldb *.log MANIFEST* CURRENT`);
   let vault;
   let locked = false;
-  /** Android's PIN field; the app's own Unlock button first when no prompt came with the return (run 51444391292). */
+  // med-5yht, a fault of the app: after a return from Home the PIN prompt is missing (run 51444391292) or
+  // Android closes it again (51445468874), and the person has to press Unlock. Not this scenario's subject,
+  // so it presses Unlock and goes on, but every press is counted and shown as a warning on the run's page.
+  // Once med-5yht is fixed, a press must fail the run.
+  r.unlockPressed = [];
+  const unlockPressed = (why) => {
+    r.unlockPressed.push({ at: new Date().toISOString(), why });
+    console.log(`\n::warning title=med-5yht::local-lost-live had to press Unlock (${r.unlockPressed.length}): ${why}`);
+  };
+  /** Android's PIN field, through the app's own Unlock button when no prompt came. */
   const prompt = async () => {
     for (let i = 1; ; i++) {
       try { return await ctx.waitFor(CREDENTIAL_FIELD, 5000); } catch (e) { if (i === 4) throw e; }
       if (await device.wait({ text: 'Unlock' }, { timeout: 1500 }).then(() => true, () => false)) {
-        ctx.log('locked without a prompt: Unlock pressed');
+        unlockPressed('locked without a prompt');
         await device.tap({ text: 'Unlock' }).catch(() => {}); // the prompt may have come meanwhile
       }
     }
@@ -108,7 +117,7 @@ export default async function localLostLive(ctx) {
       await sleep(1500);
       if (!(await device.wait({ text: 'Unlock' }, { timeout: 1500 }).then(() => true, () => false))) return;
       expect(i < 3, 'the app stays locked after the right PIN');
-      ctx.log('still locked after the PIN: Unlock pressed again');
+      unlockPressed('still locked after the right PIN');
       await device.tap({ text: 'Unlock' });
     }
   };
