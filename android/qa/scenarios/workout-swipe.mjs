@@ -7,7 +7,7 @@ import { join } from 'node:path';
 export const retry = false;
 const PILOT = false; // rehearse the after-hang steps on starts that did not hang
 const PER_KIND = 1; // valid starts of each kind in this run, fixed before it begins
-const KINDS = ['session devtools', 'load devtools', 'copy devtools', 'fill devtools'];
+const KINDS = ['session devtools', 'load devtools', 'look devtools', 'behaviour devtools', 'both devtools'];
 const SWIPES = 40;
 const UNTIL_MS = 165 * 60_000;
 
@@ -55,25 +55,59 @@ function installLoad() {
   const wake = () => { const idle = !until; until = performance.now() + 600; if (idle) requestAnimationFrame(work); };
   for (const type of ['touchstart', 'touchmove', 'scroll']) window.addEventListener(type, wake, on);
 }
-// fill: what our strip does with its boxes (sessions.js _fillSessionBoxesInReach, _emptyOtherSessionBoxes): the
-// neighbours are built while it moves, the others emptied and inert once it stood 100 ms. Plain rows, no styles of ours.
-function installFill() {
-  const strip = document.getElementById('strip');
+// behaviour: what our strip's script does (sessions.js _bindSessionStrip, _fillSessionBoxesInReach,
+// _emptyOtherSessionBoxes): the neighbours are built while it moves, the others emptied and inert once it stood
+// 100 ms, and after the finger lifts a strip left between two boxes is moved to the nearest (nudge).
+// Plain rows without `cards`; with them, our own cards' markup.
+function installBehaviour(cards) {
+  const strip = document.querySelector('#strip, .wg-session-strip');
   const boxes = Array.from(strip.children);
-  const fill = (box, i) => box.replaceChildren(...Array.from({ length: 60 }, (_, n) => { const d = document.createElement('div'); d.textContent = `box ${i} row ${n}`; return d; }));
-  const settle = () => {
-    const at = boxes.findIndex((b) => Math.abs(strip.scrollLeft - b.offsetLeft) <= 1);
-    if (at >= 0) boxes.forEach((b, i) => { b.toggleAttribute('inert', i !== at); if (i !== at) b.replaceChildren(); else fill(b, i); });
-  };
+  let current = 0;
   let quiet = 0;
-  strip.addEventListener('scroll', () => {
-    boxes.forEach((b, i) => { if (!b.firstChild && Math.abs(b.offsetLeft - strip.scrollLeft) < strip.clientWidth * 1.5) fill(b, i); });
+  let nudges = 0;
+  window.__nudged = 0;
+  const stands = (i) => Math.abs(strip.scrollLeft - boxes[i].offsetLeft) <= 1;
+  const fill = (i) => {
+    const t = document.createElement('template');
+    t.innerHTML = cards ? cards[i] || '' : Array.from({ length: 60 }, (_, n) => `<div>box ${i} row ${n}</div>`).join('');
+    boxes[i].replaceChildren(t.content);
+  };
+  const emptyOthers = () => boxes.forEach((b, i) => { b.toggleAttribute('inert', i !== current); if (i !== current) b.replaceChildren(); });
+  const settled = () => {
+    const at = boxes.findIndex((_, i) => stands(i));
+    if (at < 0) return false;
+    if (at !== current) { current = at; fill(at); }
+    emptyOthers();
+    return true;
+  };
+  const nudge = (at) => {
+    if (!nudges) return;
+    if (strip.scrollLeft !== at) { wait(); return; }
+    if (settled()) { nudges = 0; return; }
+    nudges -= 1;
+    window.__nudged++;
+    strip.scrollLeft = boxes[Math.round(at / strip.clientWidth)].offsetLeft;
+    wait();
+  };
+  const settle = () => {
     clearTimeout(quiet);
-    quiet = setTimeout(settle, 100);
+    if (settled()) nudges = 0;
+    else if (nudges) { const at = strip.scrollLeft; requestAnimationFrame(() => requestAnimationFrame(() => nudge(at))); }
+  };
+  const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, 100); };
+  strip.addEventListener('scroll', () => {
+    if (!stands(current)) boxes.forEach((b, i) => { if (!b.firstChild && Math.abs(b.offsetLeft - strip.scrollLeft) < strip.clientWidth * 1.5) fill(i); });
+    wait();
   }, { passive: true });
-  settle();
+  const lifted = (e) => { if (e.touches.length || 'onscrollend' in window) return; nudges = 3; wait(); };
+  strip.addEventListener('touchstart', (e) => {
+    nudges = 0;
+    ['touchend', 'touchcancel'].forEach((n) => e.target.addEventListener(n, lifted, { passive: true }));
+  }, { passive: true });
+  fill(0);
+  emptyOthers();
 }
-// copy: our page's markup and style sheets, both exercises filled, none of our scripts.
+// look: our page's markup and style sheets, both exercises filled, none of our scripts.
 async function takeCopy() {
   const wait = (ms) => new Promise((y) => setTimeout(y, ms));
   const html = () => document.querySelector('.wg-session-strip__box:not([inert])').innerHTML;
@@ -84,7 +118,8 @@ async function takeCopy() {
   document.querySelector('.wg-workouts-session-actions__prev').click();
   await wait(1000);
   const attrs = (el) => Array.from(el.attributes, (a) => [a.name, a.value]);
-  return { cards, root: attrs(document.documentElement), bodyAttrs: attrs(document.body), body: document.body.innerHTML, sheets: Array.from(document.styleSheets, (s) => s.href).filter(Boolean) };
+  const strip = document.querySelector('.wg-session-strip');
+  return { cards, size: [strip.clientWidth, strip.clientHeight, document.querySelectorAll('*').length], root: attrs(document.documentElement), bodyAttrs: attrs(document.body), body: document.body.innerHTML, sheets: Array.from(document.styleSheets, (s) => s.href).filter(Boolean) };
 }
 async function showCopy(c) {
   document.head.querySelectorAll('link').forEach((l) => l.remove());
@@ -94,8 +129,11 @@ async function showCopy(c) {
   document.body.innerHTML = c.body;
   const strip = document.querySelector('.wg-session-strip');
   c.cards.forEach((h, i) => { strip.children[i].innerHTML = h; strip.children[i].removeAttribute('inert'); });
+  // The page's rules drop style attributes that come as text; set through the DOM they count, as in the app.
+  document.querySelectorAll('[style]').forEach((el) => { el.style.cssText = el.getAttribute('style'); });
+  [[document.documentElement, c.root], [document.body, c.bodyAttrs]].forEach(([el, attrs]) => { el.style.cssText = attrs.find(([n]) => n === 'style')?.[1] || ''; });
   strip.scrollLeft = 0;
-  return { width: strip.clientWidth, height: strip.clientHeight, nodes: document.querySelectorAll('*').length, sheets: document.styleSheets.length };
+  return { was: c.size, width: strip.clientWidth, height: strip.clientHeight, nodes: document.querySelectorAll('*').length, sheets: document.styleSheets.length };
 }
 
 // Both pages: probe taps must do nothing, and one way to read where the strip stands.
@@ -150,11 +188,11 @@ export default async function hang(ctx) {
       await shell('am force-stop com.google.android.apps.nexuslauncher');
     }
     if (bare) {
-      const copy = t.kind.startsWith('copy') && await page.evaluate(takeCopy);
+      const copy = /^(look|both)/.test(t.kind) && await page.evaluate(takeCopy);
       await page.goto(`${ctx.LOCAL_ORIGIN}/gu60-bare.html`);
       if (copy) t.copy = await page.evaluate(showCopy, copy);
       if (t.kind.startsWith('load')) await page.evaluate(installLoad);
-      if (t.kind.startsWith('fill')) await page.evaluate(installFill);
+      if (/^(behaviour|both)/.test(t.kind)) await page.evaluate(installBehaviour, copy ? copy.cards : null);
       await page.evaluate(installTrace);
       await sleep(1000);
       t.ours = await page.evaluate(() => [typeof window.WorkoutSessionsState, document.scripts.length]);
@@ -246,6 +284,7 @@ export default async function hang(ctx) {
       if (seen && !silent) { (t.missed ||= []).push([i, now]); continue; } // touches still work: no hang
       await onHang(i, silent, now, seen);
     }
+    t.nudged = await page.evaluate(() => window.__nudged);
     if (!t.hang) t.adbTapSeenAtEnd = await tapSeen(); // the control: the same tap on a page that did not hang
     if (PILOT && !t.hang) { await onHang(-1, null, await look(), null); t.rehearsal = t.hang; t.hang = null; }
 
