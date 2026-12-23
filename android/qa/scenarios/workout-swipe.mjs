@@ -241,11 +241,12 @@ async function swipes(ctx, r) {
     } finally { clearTimeout(timer); }
   };
   // A timestamp is taken as the device's wall clock, and the emulator's is not this machine's: 0.85 s
-  // apart in run 51349160715. So the page's clock, read ten times, the quickest answer counts.
+  // apart in run 51349160715. So the page's clock, read ten times, the quickest answer counts. Not its
+  // Date.now(): the scene pins that to 23:00 (driver.js pinClock).
   let ahead = { took: Infinity };
   for (let i = 0; i < 10; i++) {
     const asked = Date.now();
-    const there = await page.evaluate(() => Date.now());
+    const there = await page.evaluate(() => performance.timeOrigin + performance.now());
     const took = Date.now() - asked;
     if (took < ahead.took) ahead = { took, ms: there - asked - took / 2 };
   }
