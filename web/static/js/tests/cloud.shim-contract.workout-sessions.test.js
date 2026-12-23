@@ -3295,4 +3295,95 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
         const plan = (await env.window.apiCall(`/api/workout/exercises?variant_id=${variant.id}`)).find((e) => e.id === bench.id);
         expect(plan.target_weight_kg).toBe(50);
     });
+
+    it('a fourth set flagged as a likely typo raises the plan only once it is confirmed', async () => {
+        const { variant, session } = await startWorkout();
+        await finishedWeek(session);
+        await finishedWeek(await startNext());
+        await finishedWeek(await startNext());
+        await open(await startNext());
+        addSet(0);
+        for (const r of [0, 1, 2]) await tap(0, r);
+        // Typed before the tick: the fourth set is never saved unflagged.
+        env.window._setSessionSetField(0, 3, 'weight_kg', '255');
+        await tap(0, 3);
+        expect(rows(0)).toEqual([4, 0]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+        env.window._confirmSessionSet(0, 3); // "It's right"
+        expect(await env.window.flushPendingAutosave()).toBe(true);
+        expect(await planSets(variant)).toEqual([4, 3]);
+    });
+
+    describe('a plan lowered in the editor while the workout has more sets done', () => {
+        const topPrimary = (label) => [...env.document.querySelectorAll('.wg-page button')]
+            .filter((b) => b.textContent.trim() === label).pop();
+        // Edit plan → Bench → "Fewer sets" → Done → Save.
+        async function lowerBench(target) {
+            const w = env.window;
+            const { plans } = await w.apiCall('/api/workout/plans');
+            await w.openWorkoutPlanPage(plans[0].id);
+            const row = await vi.waitFor(() => {
+                const r = [...env.document.querySelectorAll('#workout-group-flat-exercises-list .wg-workout-exercise-row')]
+                    .find((x) => x.textContent.includes('Bench'));
+                expect(r).toBeTruthy();
+                return r;
+            });
+            row.click();
+            await vi.waitFor(() => expect(w.WorkoutEdit.exerciseTarget?.snapshot).toBeTruthy());
+            const input = env.document.getElementById('workout-exercise-sets');
+            for (let n = 0; n < 20 && Number(input.value) > target; n++) env.document.querySelector('[aria-label="Fewer sets"]').click();
+            expect(Number(input.value)).toBe(target);
+            topPrimary('Done').click();
+            await vi.waitFor(() => expect(w.WorkoutEdit.exerciseTarget).toBeNull());
+            topPrimary('Save').click();
+            await vi.waitFor(() => expect(w.WorkoutEdit.planDraft).toBeNull());
+        }
+        async function doneThenLoweredTo3(done) {
+            const { variant, session } = await startWorkout();
+            await open(session);
+            while (rows(0)[1] < done) addSet(0);
+            for (let r = 0; r < done; r++) await tap(0, r);
+            expect(await planSets(variant)).toEqual([done, 3]);
+            await env.window.closeWorkoutSessionModal();
+            await lowerBench(3);
+            expect(await planSets(variant)).toEqual([3, 3]);
+            await open(session);
+            return variant;
+        }
+        async function nextWorkoutKeeps3(variant) {
+            expect(await nextSessionRows(variant)).toEqual({ plan: [3, 3], bench: [0, 3], squat: [0, 3] });
+            for (let r = 0; r < 3; r++) await tap(0, r);
+            await finish();
+            expect(await planSets(variant)).toEqual([3, 3]);
+        }
+
+        it('Finish leaves it lowered, and so does the next workout', async () => {
+            const variant = await doneThenLoweredTo3(4);
+            await finish();
+            expect(await planSets(variant)).toEqual([3, 3]);
+            await nextWorkoutKeeps3(variant);
+        });
+
+        it('a tick on another exercise leaves it lowered', async () => {
+            const variant = await doneThenLoweredTo3(4);
+            await tap(1, 0);
+            expect(await planSets(variant)).toEqual([3, 3]);
+            await finish();
+            await nextWorkoutKeeps3(variant);
+        });
+
+        it('a fifth set is a real change: the plan goes up to 5', async () => {
+            const variant = await doneThenLoweredTo3(4);
+            addSet(0);
+            await tap(0, 4);
+            expect(await planSets(variant)).toEqual([5, 3]);
+        });
+
+        it('un-ticking down to a count still above it leaves it lowered', async () => {
+            const variant = await doneThenLoweredTo3(5);
+            await tap(0, 4);
+            expect(rows(0)[0]).toBe(4);
+            expect(await planSets(variant)).toEqual([3, 3]);
+        });
+    });
 });
