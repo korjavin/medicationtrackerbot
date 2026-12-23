@@ -563,11 +563,7 @@
             // what a person would see while the strip moves. "timer": the page
             // of an engine without scrollend, before the session opens: no
             // event, and 'onscrollend' in window (what the app asks) is false.
-            if (step.swipeSession === 'timer') {
-                window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
-                for (let o = window; o; o = Object.getPrototypeOf(o)) delete o.onscrollend;
-                if ('onscrollend' in window) throw new Error('swipeSession: onscrollend is still there');
-            }
+            if (step.swipeSession === 'timer') hideScrollend();
             // As coreLocalSetup: the notification ask opened over the session (run 51304215365).
             window.localStorage.setItem('wg.notifyPermission.asked', '1');
             const s = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;
@@ -580,6 +576,28 @@
             await window.showWorkoutSessionModal(s.id);
             [0, 1, 2].forEach((i) => window.addLocalSet(i));
             traceStrip();
+        } else if (step.swipeFood) {
+            // Fifteen days of food for the day swipe (bd med-v7g8): 100 + N kcal a
+            // row N days ago, 25 rows in five meals yesterday (taller than a
+            // phone), 3 on the others. "timer": as in swipeSession.
+            if (step.swipeFood === 'timer') hideScrollend();
+            window.localStorage.setItem('wg.notifyPermission.asked', '1');
+            for (let n = 0; n < 15; n++) {
+                const at = new Date();
+                at.setDate(at.getDate() - n);
+                at.setHours(0, 5, 0, 0);
+                const have = await window.apiCall(`/api/food/log?date=${localDate(at)}`, 'GET') || [];
+                for (const log of have.flatMap((g) => g.logs || [])) await window.apiCall(`/api/food/log/${log.id}`, 'DELETE');
+                for (let k = 1; k <= (n === 1 ? 25 : 3); k++) {
+                    if (n) at.setHours(7 + 3 * Math.floor((k - 1) / 5));
+                    await window.apiCall('/api/food/log', 'POST', {
+                        name: 'Swipe food', weight: 100, calories: 100 + n, carbs: 10, protein: 5, fat: 2, eaten_at: at.toISOString(),
+                    });
+                }
+            }
+            await window.DataStore.invalidateTags(['food']);
+            await window.loadFoodLogs();
+            await traceFood();
         } else if (step.exerciseIdentity) {
             // Kit EI1–EI6 (bd med-l5yr.4): library rows with other names and
             // history-only names, then the Edit sheet on `edit`. Seeded once
@@ -1879,9 +1897,85 @@
             bp: all('#bp-list .wg-bp-reading-row').map((r) => ({ id: r.dataset.readingId, text: text(r) })),
             weight: all('#weight-list .wg-weight-history-row').map((r) => ({ id: r.dataset.weightId, text: text(r) })),
             session: sessionState(),
+            foodDay: foodDayState(),
             memo: qa.memo,
             targets,
         };
+    }
+
+    // The page of an engine without scrollend: no event, and 'onscrollend' in
+    // window is false.
+    function hideScrollend() {
+        window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
+        for (let o = window; o; o = Object.getPrototypeOf(o)) delete o.onscrollend;
+        if ('onscrollend' in window) throw new Error('onscrollend is still there');
+    }
+
+    // The Food log's day strip as the user sees it (bd med-v7g8). Days are counted
+    // back from today: `date` is the day in the data (the date filter), `list` the day
+    // of the rows on the page (null: none, 'mixed': of two days), `pos` where the
+    // strip stands in widths (1 = the day shown).
+    qa.foodDay = foodDayState;
+    function foodDayState() {
+        const strip = document.getElementById('food-days');
+        if (!strip || !qa.memo.food) return null;
+        const back = (ymd) => Math.round((new Date(`${localDate(new Date())}T00:00:00`) - new Date(`${ymd}T00:00:00`)) / 86400000);
+        const days = new Set(Array.from(document.querySelectorAll('#food-list .wg-food-item-row .wg-row__value')).map((r) => parseInt(r.textContent, 10) - 100));
+        return {
+            shown: visible(strip),
+            date: back(document.getElementById('food-date-filter').value),
+            nav: document.getElementById('food-date-text').textContent,
+            list: days.size === 1 ? [...days][0] : days.size ? 'mixed' : null,
+            rows: document.querySelectorAll('#food-list .wg-food-item-row').length,
+            pos: strip.clientWidth ? +(strip.scrollLeft / strip.clientWidth).toFixed(3) : null,
+            boxes: Array.from(strip.children).filter((b) => b.offsetWidth).length,
+            neighbours: [strip.firstElementChild.textContent, strip.lastElementChild.textContent],
+            top: Math.round(window.scrollY),
+            actions: document.querySelectorAll('#food-list .wg-swipe--open').length,
+            sheet: !!firstVisible('mt-modal, .wg-sheet, .mt-confirm-modal'),
+            trace: qa.memo.food,
+        };
+    }
+
+    // `logs`: every stored food log of the 15 days, read again each second.
+    // `changes`: each day change, with how long the middle box then stood in view
+    // with the rows of the day before (`old`) and with none (`empty`), in ms;
+    // `swiped`: the strip stood on a neighbour, so it was not an arrow.
+    async function traceFood() {
+        const strip = document.getElementById('food-days');
+        const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null };
+        qa.foodLogs = async () => {
+            const groups = await window.apiCall(`/api/food/log?date=${localDate(new Date())}&days=15`, 'GET') || [];
+            return groups.flatMap((g) => g.logs || []).map((l) => [l.id, l.name, l.weight, l.calories, l.eaten_at].join(' ')).sort().join('\n');
+        };
+        const sum = async () => {
+            const s = await qa.foodLogs();
+            let h = 0;
+            for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0;
+            t.logs = `${s ? s.split('\n').length : 0} logs, ${h}`;
+        };
+        await sum();
+        window.setInterval(sum, 1000);
+        traceTouches(() => strip, () => {});
+        let date = foodDayState().date;
+        let last = window.performance.now();
+        let was = null; // what the frame before left on screen: 'old', 'empty' or null
+        const frame = () => {
+            const now = window.performance.now();
+            const s = foodDayState();
+            if (was) t.changes.at(-1)[was] += Math.round(now - last);
+            if (s.date !== date) {
+                t.changes = [...t.changes.slice(-39), { from: date, to: s.date, old: 0, empty: 0, swiped: s.pos !== 1 }];
+                date = s.date;
+            }
+            was = null;
+            if (t.changes.length && s.pos !== null && Math.abs(s.pos - 1) < 0.5 && s.list !== s.date) was = s.list === null ? 'empty' : 'old';
+            last = now;
+            const g = window.__swipeTrace.at(-1);
+            if (g) t.gesture = { ...g, at: g.at.filter((_, i) => i === g.at.length - 1 || i % Math.ceil(g.at.length / 40) === 0) };
+            window.requestAnimationFrame(frame);
+        };
+        window.requestAnimationFrame(frame);
     }
 
     // The open workout session as the user sees it (bd med-gvp5). `box` is the

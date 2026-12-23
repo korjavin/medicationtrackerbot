@@ -6592,6 +6592,47 @@ body:has(.wg-callbar--dock) .wg-toasts {
     margin: 0;
 }
 
+/* Food's day strip (med-v7g8): one box per day, snapped by the engine. It runs
+   to the screen's edges, and the room below the list keeps the last row's open
+   menu inside the scroller; both are taken back by the negative margins. */
+.wg-food-days {
+    position: relative; /* the boxes' offsetLeft counts from here */
+    display: flex;
+    margin: 0 calc(-1 * var(--space-lg)) calc(-1 * var(--wg-tabbar-h));
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+}
+
+.wg-food-days::-webkit-scrollbar {
+    display: none;
+}
+
+/* A touch gesture: no wheel or arrow key moves the strip. */
+@media not all and (any-pointer: coarse) {
+    .wg-food-days {
+        overflow-x: hidden;
+    }
+}
+
+.wg-food-days__box {
+    flex: 0 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0 var(--space-lg) var(--wg-tabbar-h);
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+}
+
+.wg-food-days__date {
+    padding-top: var(--space-lg);
+    text-align: center;
+    font: 500 var(--wg-fs-md)/1 var(--wg-font-mono);
+    color: var(--wg-fg-2);
+}
+
 /* Meal list (kit F1): .wg-section per meal over a .wg-list of .wg-row. */
 .wg-food-meals {
     display: flex;
