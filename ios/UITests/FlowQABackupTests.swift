@@ -39,8 +39,10 @@ final class FlowQABackupTests: XCTestCase {
         let plain = app.webViews.buttons["Export without encryption"]
         XCTAssertTrue(QA.tapUntil(exportBtn, shows: plain), "the passphrase sheet never showed")
         // The sheet focuses the passphrase field: the run's first keyboard
-        // can open under the slide-to-type tip.
+        // can open under the slide-to-type tip, and its Done bar can lie over
+        // the export button and take every tap (run 51196051678).
         QA.dismissKeyboardTip(app)
+        QA.hideKeyboard(app)
         tapUntilGone(plain)
         let confirm = app.webViews.buttons["Confirm"]
         let confirmed = confirm.waitForExistence(timeout: 10)
@@ -133,6 +135,7 @@ final class FlowQABackupTests: XCTestCase {
         let plain = app.webViews.buttons["Export without encryption"]
         XCTAssertTrue(QA.tapUntil(export, shows: plain))
         QA.dismissKeyboardTip(app)
+        QA.hideKeyboard(app) // its Done bar can lie over the export button
         tapUntilGone(plain)
         let confirm = app.webViews.buttons["Confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
@@ -377,7 +380,9 @@ final class FlowQABackupTests: XCTestCase {
         XCTAssertTrue(QA.tabBarShows(app, timeout: 30), "no tab bar")
         // aria-pressed makes the segment a toggle button, not a button.
         let schedule = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label IN {'Schedule', 'My meds'}")).firstMatch
-        XCTAssertTrue(QA.tapUntil(app.webViews.buttons["Meds"].firstMatch, shows: schedule), "no Meds → My meds sub-tab")
+        // "Meds 3" while doses are due, as in QA.tabBarShows.
+        let meds = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Meds'")).firstMatch
+        XCTAssertTrue(QA.tapUntil(meds, shows: schedule), "no Meds → My meds sub-tab")
         schedule.tap()
     }
 
