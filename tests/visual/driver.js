@@ -2126,8 +2126,9 @@
                 if (gone.length || added.length !== 1) bad('not exactly one entry added');
                 else if (`${e.stored}` !== `${says}`) bad('not at the day and time the sheet shows');
             } else {
-                const rows = stored.filter((l) => l.includes(` ${down.row[0]} `) && Math.round(+l.split(' ').at(-2)) === down.row[1]);
-                if (!rows.length || rows.some((l) => when(l)[0] !== down.day)) bad('the row under the finger is of another day than the date on screen');
+                // No row: a slow list was drawn between the finger's down and up; the stored day decides.
+                const rows = stored.filter((l) => down.row && l.includes(` ${down.row[0]} `) && Math.round(+l.split(' ').at(-2)) === down.row[1]);
+                if (down.row && !rows.length || rows.some((l) => when(l)[0] !== down.day)) bad('the row under the finger is of another day than the date on screen');
                 e.stored = gone[0] && when(gone[0]);
                 if (gone.length !== 1 || added.length !== (op === 'edit' ? 1 : 0)) bad('not exactly one entry changed');
                 else if (e.stored[0] !== down.day) bad('of another day than the one on screen');

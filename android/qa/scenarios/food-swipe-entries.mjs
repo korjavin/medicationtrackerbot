@@ -185,11 +185,12 @@ export default async function foodSwipeEntries(ctx) {
 
   const changeEntry = async (op, id, row, stored) => {
     const { screen: down } = row;
-    // The row under the finger, by its text, must be one of the day on screen.
+    // The row under the finger, by its text, must be one of the day on screen. None there: a slow list
+    // was drawn between the finger's down and up (run 51384910809); the stored day below still decides.
     const same = stored.filter((l) => { const p = l.split(' '); return Math.round(+p.at(-2)) === down.row?.kcal && l.includes(` ${down.row.name} `); });
     const days = new Set(await Promise.all(same.map(async (l) => (await when(l)).day)));
-    row.rowDay = [...days];
-    if (days.size !== 1 || !days.has(down.day)) await mismatch('the row under the finger is of another day than the date on screen', row);
+    row.rowDay = down.row ? [...days] : 'drawn under the finger';
+    if (down.row && (days.size !== 1 || !days.has(down.day))) await mismatch('the row under the finger is of another day than the date on screen', row);
     if (op === 'edit') {
       if (!(await until(open, 3000))) throw new Error('no edit sheet');
       const end = await settled();
