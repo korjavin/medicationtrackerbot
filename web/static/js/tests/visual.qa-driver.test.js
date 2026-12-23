@@ -728,6 +728,18 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         takeTop = window.innerHeight + 10; // below the viewport
         report = await republish();
         expect(report.failed).toContain('inView');
+
+        // med-z3vh: in view, but a sheet lies over it (jsdom has no elementFromPoint).
+        takeTop = 500;
+        const sheet = window.document.createElement('div');
+        sheet.id = 'some-sheet';
+        let hit = take.parentElement; // the card's own container (Take and Skip) is not a cover
+        window.document.elementFromPoint = () => hit;
+        expect((await republish()).failed).not.toContain('inView');
+        hit = sheet;
+        report = await republish();
+        expect(report.failed).toContain('inView');
+        expect(report.probes.inView[0]).toMatchObject({ ok: false, coveredBy: 'div#some-sheet' });
     });
 
     it('imports the store demo set through Settings → Backup: a full month, no missed dose, both reminder meds due next', async () => {
