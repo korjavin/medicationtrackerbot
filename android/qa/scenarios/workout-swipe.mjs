@@ -331,6 +331,11 @@ export default async function workoutSwipe(ctx) {
       ['strip touch-action pan-x pan-y', '.wg-session-strip', 'touch-action', 'pan-x pan-y', right],
       ['card does not scroll vertically', BOX, 'overflow-y', 'hidden', right],
       ['strip without snap', '.wg-session-strip', 'scroll-snap-type', 'none', right],
+      ['strip snap proximity', '.wg-session-strip', 'scroll-snap-type', 'x proximity', right],
+      ['boxes snap-stop normal', '.wg-session-strip__box', 'scroll-snap-stop', 'normal', right],
+      ['boxes overflow-x auto', '.wg-session-strip__box', 'overflow-x', 'auto', right],
+      ['strip overscroll-behavior auto', '.wg-session-strip', 'overscroll-behavior-x', 'auto', right],
+      ['card scrolled to its top', BOX, 'top', '', right],
       ['bare scroller on the body', 'body', 'control', '', left],
       ['bare scroller in the session', '#workout-session-modal', 'control', '', left],
     ]) {
@@ -344,7 +349,8 @@ export default async function workoutSwipe(ctx) {
           c.style.cssText = 'position:fixed;top:0;left:0;right:0;height:50vh;z-index:99999;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;background:gray';
           for (let i = 0; i < 4; i++) { const b = document.createElement('div'); b.style.cssText = 'flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always'; c.append(b); }
           document.querySelector(s).append(c);
-        } else if (s) document.querySelector(s).style.setProperty(p, v, 'important');
+        } else if (p === 'top') document.querySelector(s).scrollTop = 0;
+        else if (s) document.querySelectorAll(s).forEach((e) => e.style.setProperty(p, v, 'important'));
         const b = document.querySelector('.wg-session-strip').getBoundingClientRect();
         return b.top + b.height / 3;
       }, [sel, prop, value]);
@@ -356,7 +362,7 @@ export default async function workoutSwipe(ctx) {
       await sleep(2500);
       const to = await at();
       r.keyboardProbe.push({ how, ime, from, to, moved: vertical ? from.top !== to.top : from.x !== to.x, max: Math.max(...(await trace(1))[0].at.map((p) => Math.abs(p[1] - from.x))) });
-      await page.evaluate(([s, p]) => { if (p === 'control') document.querySelector('#qa-control').remove(); else if (s) document.querySelector(s)?.style.removeProperty(p); }, [sel, prop]);
+      await page.evaluate(([s, p, b]) => { if (p === 'control') document.querySelector('#qa-control').remove(); else if (s) document.querySelectorAll(s === b ? '.wg-session-strip__box' : s).forEach((e) => e.style.removeProperty(p)); }, [sel, prop, BOX]);
       if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
       await sleep(800);
     }
