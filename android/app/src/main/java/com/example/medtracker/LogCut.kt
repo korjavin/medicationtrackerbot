@@ -1,0 +1,180 @@
+package com.example.medtracker
+
+import android.app.Application
+import android.content.Context
+import android.os.SystemClock
+import android.os.UserManager
+import android.webkit.WebView
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.channels.FileChannel
+import java.nio.file.StandardOpenOption
+import java.time.Instant
+
+/**
+ * The cut (bd med-4kmt.13, docs/android.md → The cut of the database log). A stop can leave half a
+ * record at the end of the local origin's LevelDB log. WebView below [FIXED] writes on behind it, and
+ * the start after that finds a damaged log and deletes the whole database: the person's only copy.
+ * So before the engine opens the file, the shell takes the unfinished end off, which the engine's own
+ * reader would drop anyway. In every other case the file is not changed.
+ *
+ * Once per process and finished before its first WebView: an ordering, never a timer. Nothing else in
+ * that folder is ever written, renamed or deleted, and the engine's LOCK file is never opened, not
+ * even to look: closing it from our process drops the engine's own lock.
+ */
+internal object LogCut {
+    /** The first WebView that no longer writes behind a half record. */
+    private val FIXED = longArrayOf(160, 0, 8195, 60)
+    /** The local origin's database, as named in data_extraction_rules.xml; never an account's. */
+    const val DIR = "app_webview/Default/IndexedDB/https_${LocalOrigin.HOST}_0.indexeddb.leveldb"
+    /** The same cut for the MANIFEST that CURRENT names: off until acceptance 10 of the bead shows the loss. */
+    private const val MANIFEST = false
+
+    private var done = false
+
+    /** App.onCreate. Before the first unlock the folder can't be read and no WebView can open: left to [beforeWebView]. */
+    fun atStart(app: Application) {
+        val locked = runCatching { !app.getSystemService(UserManager::class.java).isUserUnlocked }.getOrDefault(false)
+        if (!locked) beforeWebView(app)
+    }
+
+    /**
+     * Right before every WebView(...): App.onCreate does not run while Android backs the app up.
+     * The lock makes a second caller wait for the first; the mark is set first, so that no failure
+     * can bring the cut back once a WebView has the file open.
+     */
+    @Synchronized
+    fun beforeWebView(c: Context) {
+        if (done) return
+        done = true
+        // Every start runs this, so nothing in it may stop one: Throwable, out-of-memory included.
+        try {
+            val t0 = SystemClock.elapsedRealtime()
+            val line = try {
+                if (!needed(webViewVersion())) "not-needed" else cutIn(File(c.dataDir, DIR)) { DebugHooks.logCut(c) }
+            } catch (e: Throwable) {
+                "error ${e.javaClass.simpleName}"
+            }
+            diag(c, "shell log cut $line ms=${SystemClock.elapsedRealtime() - t0}")
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** From the package, which does not start the engine. */
+    private fun webViewVersion(): String? =
+        try { WebView.getCurrentWebViewPackage()?.versionName } catch (_: Throwable) { null }
+
+    /** A version that can't be read needs it: a wrong skip costs the database. */
+    fun needed(version: String?): Boolean {
+        val v = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)").find(version ?: "")
+            ?.groupValues?.drop(1)?.map { it.toLongOrNull() ?: return true } ?: return true
+        for (i in FIXED.indices) if (v[i] != FIXED[i]) return v[i] < FIXED[i]
+        return false
+    }
+
+    /** The kind (never a path or content) for the diagnostics line. [hook] is acceptance 11's forced failure. */
+    fun cutIn(dir: File, manifest: Boolean = MANIFEST, hook: () -> Unit = {}): String {
+        hook()
+        if (!dir.isDirectory) return "no-folder"
+        val names = dir.list() ?: return "error list"
+        // By number, never by time: a restored backup has any times. Only this one is written on.
+        val newest = names.filter { LOG.matches(it) }
+            .mapNotNull { n -> n.removeSuffix(".log").toULongOrNull()?.let { it to n } }
+            .maxByOrNull { it.first }?.second
+        val log = if (newest == null) "no-log" else guarded { cut(File(dir, newest)) }
+        if (!manifest) return log
+        return "$log manifest " + guarded {
+            val name = File(dir, "CURRENT").readText().trimEnd('\n')
+            if (MANIFEST_NAME.matches(name)) cut(File(dir, name)) else "no-name"
+        }
+    }
+
+    private val LOG = Regex("[0-9]+\\.log")
+    private val MANIFEST_NAME = Regex("MANIFEST-[0-9]+")
+
+    private fun guarded(f: () -> String) = try { f() } catch (e: Throwable) { "error ${e.javaClass.simpleName}" }
+
+    /** One shortening plus a sync, or nothing. Never CREATE: a file that vanished stays away. */
+    private fun cut(file: File): String {
+        val s = FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch -> scan { ch.read(it) } }
+        if (s.end != End.UNFINISHED) return "${s.end.kind} size=${s.size}"
+        FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { ch ->
+            if (ch.size() != s.size) return "changed size=${s.size}"
+            ch.truncate(s.good)
+            ch.force(true)
+        }
+        return "cut bytes=${s.size - s.good} size=${s.size}"
+    }
+
+    enum class End(val kind: String) { CLEAN("clean"), UNFINISHED("unfinished"), BAD("bad") }
+
+    /** [good]: where the last complete record ends. [size]: the bytes read, for [End.BAD] only up to that block. */
+    class Scan(val end: End, val good: Long, val size: Long)
+
+    private const val BLOCK = 32768
+    private const val HEADER = 7
+
+    /**
+     * android/qa/leveldb-log.mjs (parseLog) block by block; that script's answer is right by
+     * definition, and LogCutTest holds this one to it. A log is 32 KB blocks of pieces: masked CRC32C
+     * (4), length (2), type (1: full, 2: first, 3: middle, 4: last), payload; under 7 bytes at a
+     * block's end are padding. [read] fills the buffer as a channel does, -1 at the end.
+     */
+    fun scan(read: (ByteBuffer) -> Int): Scan {
+        val b = ByteArray(BLOCK)
+        val buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+        var start = 0L
+        var good = 0L
+        var inRecord = false
+        while (true) {
+            buf.clear()
+            while (buf.hasRemaining()) if (read(buf) < 0) break
+            val n = buf.position()
+            val size = start + n
+            var off = 0
+            while (off < n && BLOCK - off >= HEADER) {
+                if (n - off < HEADER) return Scan(End.UNFINISHED, good, size)
+                val len = (b[off + 4].toInt() and 255) or ((b[off + 5].toInt() and 255) shl 8)
+                val type = b[off + 6].toInt() and 255
+                if (type == 0 && len == 0) { // a zeroed rest of the block
+                    if (inRecord) return Scan(End.BAD, good, size)
+                    break
+                }
+                val end = off + HEADER + len
+                if (type !in 1..4 || end > BLOCK) return Scan(End.BAD, good, size)
+                if (end > n) return Scan(End.UNFINISHED, good, size)
+                if (mask(crc32c(b, off + 6, end)) != buf.getInt(off)) return Scan(End.BAD, good, size)
+                // A first or full piece inside a record, or a middle or last one outside.
+                if ((type <= 2) == inRecord) return Scan(End.BAD, good, size)
+                inRecord = type == 2 || type == 3
+                off = end
+                if (!inRecord) good = start + end
+            }
+            start = size
+            if (n < BLOCK) return Scan(if (inRecord) End.UNFINISHED else End.CLEAN, good, size)
+        }
+    }
+
+    private val TABLE = IntArray(256) { i ->
+        var c = i
+        repeat(8) { c = if (c and 1 != 0) (c ushr 1) xor 0x82f63b78.toInt() else c ushr 1 }
+        c
+    }
+
+    /** java.util.zip.CRC32C needs Android 14. */
+    private fun crc32c(b: ByteArray, from: Int, to: Int): Int {
+        val table = TABLE
+        var c = -1
+        for (i in from until to) c = table[(c xor b[i].toInt()) and 255] xor (c ushr 8)
+        return c.inv()
+    }
+
+    private fun mask(c: Int) = ((c ushr 15) or (c shl 17)) + 0xa282ead8.toInt()
+
+    /** Into the log Copy diagnostics gives (MainActivity.diag's file and key). */
+    private fun diag(c: Context, line: String) {
+        val p = c.getSharedPreferences("diag", Context.MODE_PRIVATE)
+        p.edit().putString("log", Diag.append(p.getString("log", "") ?: "", line, BuildConfig.BASE_DOMAIN, Instant.now().toString())).apply()
+    }
+}

@@ -1245,6 +1245,14 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
 
+**`log-cut`** (bd med-4kmt.13; dispatch alone, on API 34 = WebView 113 and API
+35 = WebView 124): [the cut of the database log](#the-cut-of-the-database-log-bd-med-4kmt13).
+A broadcast to the boot receiver starts the process, and so the cut, without a
+WebView: with a clean end no byte in the folder changes; half a piece added by
+hand is gone and nothing else is; a save and two more starts keep every record;
+a forced throw and a forced out-of-memory do not stop the start;
+`results.logCut.ms` is the cut's time over a log of 4 and of 32 MB.
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
@@ -1588,6 +1596,54 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup
 |---|---|
 | Emulator API 34 (run `39245263862`) | PASS, cloud backup and D2D: set = `_manifest` + the local origin's leveldb only (~24 KB); restored dir = that dir + empty standard dirs; local marker back |
 | Owner phone (D2D or Google One restore) | not run — the owner decided to skip it (2026-12) |
+## The cut of the database log (bd med-4kmt.13)
+
+IndexedDB in the WebView is a LevelDB folder, and its newest `.log` file takes
+every save first. A stop can cut the last record in half. WebView below
+160.0.8195.60 then writes on **behind** that half record; the start after that
+finds a damaged log and **deletes the whole database**, in local mode the
+person's only copy. So the shell takes the unfinished end off before the engine
+opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracker/LogCut.kt)).
+
+- **When:** once per process and finished before its first WebView: in
+  `App.onCreate`, and again on the line before every `WebView(...)`, because
+  while Android backs the app up `App.onCreate` does not run. An ordering, never
+  a timer; a second caller waits for the first. Also before
+  `WebView.setWebContentsDebuggingEnabled`, which starts the engine. A process
+  started before the phone's first unlock can't read the folder and makes no
+  WebView; it leaves the cut to the first WebView. **A new `WebView(...)` in the
+  app needs `LogCut.beforeWebView` on the line above it** (`LogCutTest` checks).
+- **Which WebView:** the installed package's version, all four numbers. From
+  160.0.8195.60 on no file is opened. A version that can't be read runs the cut.
+- **What:** in the local origin's folder (the one the
+  [backup rules](#local-mode-backup-bd-med-nt9p325) name) the `.log` with the
+  highest number, never the latest time. It is read from its first byte, one
+  32 KB block in memory at a time, every piece's check number included. Only
+  when nothing before the end is bad **and** the file ends inside a record, it
+  is shortened to the end of the last complete record and synced. What goes is
+  what the engine's own reader drops at that place.
+- **Never touched:** a log with a clean end, with zeros at its end or with
+  anything bad in it; every other file in the folder; an account's folder; Local
+  Storage. Nothing is written, renamed or copied. The engine's `LOCK` file is
+  never opened, not even to look: closing it from our process drops the engine's
+  own lock. The same cut for the MANIFEST file is built but switched off
+  (`LogCut.MANIFEST`).
+- **The rule** is [`android/qa/leveldb-log.mjs`](../android/qa/leveldb-log.mjs);
+  the Kotlin copy must answer the same for every file in
+  `android/app/src/test/resources/leveldb-log/` (written by
+  `leveldb-log-cases.mjs`). Change the script first, never the copy alone.
+- **It can't stop a start:** everything is caught, out-of-memory included, and
+  the cut is not tried again in that process.
+- **Diagnostics:** one line per process, `shell log cut <kind> …ms=<n>`: `cut
+  bytes=<n>`, `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
+  new enough), `changed` (the file grew while it was read) or `error <class>`.
+  No path, no content.
+
+Not covered: a log that already has saves behind the half record, damage
+elsewhere in the files, and a full disk when the app goes on in the same process
+(those end on the loss screen, or with part of the records). QA scenario
+[`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
 ## Local mode: the bundled app (bd med-nt9p.32.2)
 
 The Android half of local mode (epic `med-nt9p.32`, the twin of

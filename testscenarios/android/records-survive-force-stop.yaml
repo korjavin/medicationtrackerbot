@@ -1,0 +1,18 @@
+id: records-survive-force-stop
+title: A force-stop during a save does not cost the records of an app without an account
+platforms: [android]
+preconditions:
+  - The app without an account, with records in it
+  - Android System WebView older than 160.0.8195.60 (Android Settings → Apps → Android System WebView)
+steps:
+  - Add an entry and force-stop the app at once (Android Settings → Apps → Med Tracker → Force stop)
+  - Open the app, add another entry, close it and open it again, twice
+  - Do the same with the phone's storage almost full
+invariants:
+  - Every entry the app had shown as saved is there at each start; only the save the stop cut short may be missing
+  - The app opens as usual, not as a new install and not with "Your records on this phone are gone"
+  - The app starts as fast as before, also with years of records
+  - Copy diagnostics has one "shell log cut" line per start, without any record in it
+covered_by:
+  android: manual  # partial: android/qa/scenarios/log-cut.mjs (emulator, WebView 113 and 124) makes the unfinished end by hand and opens the app three times over it, forces an error in the cut and measures its time; android/app/src/test/java/com/example/medtracker/LogCutTest.kt holds the rule to real logs; by hand: a real stop on a real phone, full storage
+source: [med-4kmt.1, med-4kmt.13]

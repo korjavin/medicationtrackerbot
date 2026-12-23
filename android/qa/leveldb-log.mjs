@@ -1,4 +1,4 @@
-// med-4kmt.1, throwaway: read a LevelDB log or MANIFEST the way db/log_reader.cc does.
+// The rule behind the cut (bd med-4kmt.13; LogCut.kt is its Kotlin copy): read a LevelDB log or MANIFEST the way db/log_reader.cc does.
 // tail 'unfinished' = a half record at the end, which the reader takes for a normal end of file;
 // bad = what it reports as corruption, which makes Chromium delete the whole database.
 const TABLE = Array.from({ length: 256 }, (_, i) => {
