@@ -3,17 +3,27 @@
 //   usual    a log that ends in a half record, two full starts
 //   bad      the same, but two starts cut short early first
 //   healthy  a healthy store, two starts cut short early, then two full starts
-// An early stop comes at a moment spread evenly over the first 6 s (`spread`), or 0-250 ms after the page
-// reaches the write (`aimed`): the second says how bad the worst moment is, only the first how often.
+//   loop     a healthy store, five starts cut short at the same moment each, then two full starts
+// The moment of an early stop is counted from `am start` and never from the write: an even grid over the
+// first SPAN seconds, the same times for both arms (Archie, Zulip 108353).
 import { readdirSync } from 'node:fs';
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname; // real half records of the app
 const PLAN = {
   // [case, source, how the early stops fall, tries per arm]
-  cases: [['usual', 'hand', null, 20], ['usual', 'real', null, 20], ['bad', 'hand', 'spread', 30], ['bad', 'real', 'spread', 30], ['bad', 'hand', 'aimed', 10]],
-  healthy: [['healthy', 'whole', 'spread', 200], ['healthy', 'whole', 'aimed', 30]],
-  pilot: [['usual', 'hand', null, 1], ['usual', 'real', null, 4], ['bad', 'hand', 'spread', 1], ['bad', 'real', 'spread', 1], ['bad', 'hand', 'aimed', 1], ['healthy', 'whole', 'spread', 5], ['healthy', 'whole', 'aimed', 5]],
+  cases: [['usual', 'hand', null, 20], ['usual', 'real', null, 20], ['bad', 'hand', 'spread', 35], ['bad', 'real', 'spread', 35]],
+  healthy: [['healthy', 'whole', 'spread', 200]],
+  loop: [['loop', 'whole', 'same', 48]],
+  pilot: [['usual', 'hand', null, 1], ['usual', 'real', null, 4], ['bad', 'hand', 'spread', 2], ['bad', 'real', 'spread', 1], ['healthy', 'whole', 'spread', 10], ['loop', 'whole', 'same', 2]],
+};
+const SPAN = 6;
+const SAME = [1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]; // s, the loop's fixed times: six tries each
+/** The early stops of try i of n, in seconds. */
+const times = (how, i, n) => {
+  if (!how) return [];
+  if (how === 'same') return Array(5).fill(SAME[i % SAME.length]);
+  return [i, (i * 7 + 3) % n].map((x) => ((x + 0.5) / n) * SPAN);
 };
 const MAX_MS = 185 * 60_000;
 
@@ -53,16 +63,11 @@ export async function run(ctx, part) {
     return { disk: all.some((x) => x.bad) ? 'damaged' : all.some((x) => x.tail === 'unfinished') ? 'half' : 'fine', log: d.log && `${d.log.name}:${d.log.size}`, files: d.files };
   };
   const had = (l, name) => l.files.split(' ').some((x) => x.startsWith(`${name}:`));
-  const early = async (arm, how) => {
+  const early = async (arm, at) => {
     const before = await look();
     const t = await lab.now();
-    // `logcat -T 1` begins with the last old line: make sure that is not the one the stop waits for.
-    await shell('log -t chromium dbl next');
     await sleep(800);
-    const at = how === 'aimed' ? Math.random() * 0.25 : Math.random() * 6;
-    const stop = `sleep ${at.toFixed(3)}; cmd activity force-stop ${pkg}`;
-    const go = `am start -n ${pkg}/${app.activity} ${extra(arm)} > /dev/null`;
-    await shell(how === 'aimed' ? `(${lab.onLine('*"dbl scratch open"*', stop, 15)}) & sleep 0.4; ${go}; wait` : `${go}; ${stop}`);
+    await shell(`am start -n ${pkg}/${app.activity} ${extra(arm)} > /dev/null; sleep ${at.toFixed(3)}; cmd activity force-stop ${pkg}`);
     if (await lab.alive()) await lab.stop();
     await lab.gone();
     const said = await shell(`logcat -d -v epoch -T ${t} | grep -oE 'dbl scratch (open|delete|gone)' | sort -u | tr '\\n' ' '`).catch(() => '');
@@ -98,7 +103,7 @@ export async function run(ctx, part) {
     if (f.loss) throw new Error(`${slot}: lost at its first start`);
   }
 
-  const plan = PLAN[part].flatMap(([kind, source, how, n]) => Array.from({ length: n }, (_, i) => ['with', 'without'].map((arm) => ({ kind, source, how, arm, i }))).flat());
+  const plan = PLAN[part].flatMap(([kind, source, how, n]) => Array.from({ length: n }, (_, i) => ['with', 'without'].map((arm) => ({ kind, source, how, arm, i, stops: times(how, i, n) }))).flat());
   // Mixed, but both arms of a try stay together: a slow quarter of an hour on the emulator hits both.
   const pairs = [];
   for (let i = 0; i < plan.length; i += 2) pairs.push(plan.slice(i, i + 2));
@@ -108,12 +113,12 @@ export async function run(ctx, part) {
     k++;
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     const key = `${one.kind} | ${one.source} | ${one.how || 'no early stop'} | ${one.arm}`;
-    const s = (r.sum[key] ||= { tries: 0, lost: 0, short: 0, halfAfter1: 0, damagedAfter2: 0, writeRan: 0, errors: 0 });
+    const s = (r.sum[key] ||= { tries: 0, lost: 0, short: 0, halfAfter1: 0, writeRan: 0, fullyRead: 0, errors: 0 });
     const slot = one.source === 'real' ? reals[one.i % reals.length] : one.source;
     try {
       await place(slot);
       const row = { k, ...one, slot, early: [], full: [] };
-      if (one.how) for (let j = 0; j < 2; j++) row.early.push(await early(one.arm, one.how));
+      for (const at of one.stops) row.early.push(await early(one.arm, at));
       // A healthy store that is still fine after both stops: read it on every 10th try only.
       const needed = one.kind !== 'healthy' || row.early.some((x) => x.disk !== 'fine') || one.i % 10 === 0;
       if (needed) for (let j = 0; j < 2 && !row.full.some((x) => x.loss); j++) { const f = await full(one.arm, base[slot]); delete f.ids; row.full.push(f); }
@@ -123,8 +128,9 @@ export async function run(ctx, part) {
       if (row.lost) s.lost++;
       if (row.short) s.short++;
       if (row.early[0]?.disk === 'half') s.halfAfter1++;
-      if (row.early[1]?.disk === 'damaged') s.damagedAfter2++;
-      if (row.full.length && row.full.every((x) => x.oldLogGone)) s.writeRan++;
+      if (row.early.at(-1)?.disk === 'damaged') s.damagedAfterLast = (s.damagedAfterLast || 0) + 1;
+      for (const x of row.early) { const c = (s.stopsBy ||= {}); const k2 = `${x.before} -> ${x.disk}, write ${x.reached}`; c[k2] = (c[k2] || 0) + 1; }
+      if (row.full.length) { s.fullyRead++; if (row.full.every((x) => x.oldLogGone)) s.writeRan++; }
       lab.record(row);
       log('EARLY', JSON.stringify(row));
     } catch (e) {

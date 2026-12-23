@@ -1,11 +1,10 @@
 // med-4kmt.13, throwaway: how big are the files Android backs up after a start, with the write and without,
-// and what does the backup do above its limit? First a short pilot of db-loss-early on the same build.
+// and what does the backup do above its limit?
 // Tries fixed here. The backup is Android's local test transport, not Google's cloud.
 import { makeLab } from '../db-loss-lib.mjs';
-import { run } from './db-loss-early.mjs';
 export const retry = false;
-const SIZES = [5, 10, 15]; // MB
-const TRIES = 5; // per size and arm
+const SIZES = [5, 10, 12, 15]; // MB
+const TRIES = 3; // per size and arm, three starts each
 const ROUNDS = 3; // backups per case
 const MB = 1024 * 1024;
 
@@ -130,7 +129,5 @@ export default async function dbLossSize(ctx) {
     lab.record({ kind: 'limit', ...row });
     log('LIMIT', JSON.stringify(row));
   });
-  await shell(`pm clear ${pkg}`);
-  await run(ctx, 'pilot');
   function as(cmd) { return lab.as(cmd); }
 }
