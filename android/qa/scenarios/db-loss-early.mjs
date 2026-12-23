@@ -14,12 +14,18 @@ const PLAN = {
   // [case, source, how the early stops fall, tries per arm]
   cases: [['usual', 'hand', null, 20], ['usual', 'real', null, 20], ['bad', 'hand', 'spread', 35], ['bad', 'real', 'spread', 35]],
   healthy: [['healthy', 'whole', 'spread', 200]],
-  five: [['five', 'whole', 'spread', 100]],
-  pilot: [['usual', 'hand', null, 1], ['usual', 'real', null, 4], ['bad', 'hand', 'spread', 2], ['bad', 'real', 'spread', 1], ['healthy', 'whole', 'spread', 10], ['five', 'whole', 'spread', 2]],
+  five: [['five', 'whole', 'spread', 50], ['five', 'whole', 'aimed', 50]],
+  aimed: [['healthy', 'whole', 'aimed', 200]],
+  badaimed: [['bad', 'hand', 'aimed', 35], ['bad', 'real', 'aimed', 35]],
+  pilot:[['usual', 'hand', null, 1], ['usual', 'real', null, 4], ['bad', 'hand', 'spread', 2], ['bad', 'real', 'spread', 1], ['healthy', 'whole', 'spread', 10], ['five', 'whole', 'spread', 2]],
 };
 const SPAN = 6;
-/** One try's early stops, in seconds after `am start`. */
-const times = (kind, how) => (how ? Array.from({ length: kind === 'five' ? 5 : 2 }, () => Math.random() * SPAN) : []);
+// `aimed` (Archie, Zulip 108374): the same draw, but from the short span in which the write runs on this very
+// emulator, measured first. Both arms get it; it says how bad the worst moment is, never how often.
+const MARGIN = 0.1;
+const CALIBRATE = 12;
+/** One try's early stops, in seconds after `am start` came back. */
+const times = (kind, [from, to]) => Array.from({ length: kind === 'five' ? 5 : 2 }, () => from + Math.random() * (to - from));
 const MAX_MS = 185 * 60_000;
 
 export default (ctx) => run(ctx, 'cases');
@@ -65,9 +71,17 @@ export async function run(ctx, part) {
     await shell(`am start -n ${pkg}/${app.activity} ${extra(arm)} > /dev/null; sleep ${at.toFixed(3)}; cmd activity force-stop ${pkg}`);
     if (await lab.alive()) await lab.stop();
     await lab.gone();
-    const said = await shell(`logcat -d -v epoch -T ${t} | grep -oE 'dbl scratch (open|delete|gone)' | sort -u | tr '\\n' ' '`).catch(() => '');
+    // Times in ms after Android's own "START" line, all from the device's clock.
+    const lines = (await shell(`logcat -d -v epoch -T ${t}`)).split('\n');
+    const when = (re) => Number(lines.find((l) => re.test(l))?.trim().split(/\s+/)[0]) || null;
+    const t0 = when(new RegExp(`START u0 .*${pkg}/`));
+    const ms = (re) => { const x = when(re); return x && t0 ? Math.round((x - t0) * 1000) : null; };
+    const open = ms(/dbl scratch open/); const gone = ms(/dbl scratch gone/);
+    const killed = ms(new RegExp(`Force stopping ${pkg}|Killing \\d+:${pkg}`));
     const after = await look();
-    return { at: Math.round(at * 1000), reached: said.includes('gone') ? 'done' : said.includes('open') ? 'begun' : 'not reached', before: before.disk, disk: after.disk, oldLogGone: !had(after, before.log.split(':')[0]) };
+    const oldLogGone = !had(after, before.log.split(':')[0]);
+    // `during`: the write had begun and the old log is still there. In the control: the same moment, no write.
+    return { at: Math.round(at * 1000), open, gone, killed, reached: gone ? 'done' : open ? 'begun' : 'not reached', before: before.disk, disk: after.disk, oldLogGone, during: arm === 'with' && !!open && !oldLogGone };
   };
   const full = async (arm, base) => {
     const before = await look();
@@ -98,7 +112,19 @@ export async function run(ctx, part) {
     if (f.loss) throw new Error(`${slot}: lost at its first start`);
   }
 
-  const plan = PLAN[part].flatMap(([kind, source, how, n]) => Array.from({ length: n }, (_, i) => { const stops = times(kind, how); return ['with', 'without'].map((arm) => ({ kind, source, how, arm, i, stops })); }).flat());
+  const span = { spread: [0, SPAN] };
+  if (PLAN[part].some((x) => x[2] === 'aimed')) {
+    const c = [];
+    for (let i = 0; i < CALIBRATE; i++) { await place('whole'); c.push(await early('with', 5)); }
+    log('CALIBRATE', JSON.stringify(c));
+    const ok = c.filter((x) => x.open && x.gone && x.killed).slice(2); // the first two are slower
+    if (ok.length < 6) throw new Error('the span of the write cannot be measured');
+    const lag = ok.map((x) => x.killed - x.at).sort((a, b) => a - b)[ok.length >> 1];
+    span.aimed = [Math.max(0, (Math.min(...ok.map((x) => x.open)) - lag) / 1000 - MARGIN), (Math.max(...ok.map((x) => x.gone)) - lag) / 1000 + MARGIN];
+    r.span = { ...span, lag };
+    log('SPAN', JSON.stringify(r.span));
+  }
+  const plan = PLAN[part].flatMap(([kind, source, how, n]) => Array.from({ length: n }, (_, i) => { const stops = how ? times(kind, span[how]) : []; return ['with', 'without'].map((arm) => ({ kind, source, how, arm, i, stops })); }).flat());
   // Mixed, but both arms of a try stay together: a slow quarter of an hour on the emulator hits both.
   const pairs = [];
   for (let i = 0; i < plan.length; i += 2) pairs.push(plan.slice(i, i + 2));
@@ -124,6 +150,7 @@ export async function run(ctx, part) {
       if (row.short) s.short++;
       if (row.early[0]?.disk === 'half') s.halfAfter1++;
       if (row.early.at(-1)?.disk === 'damaged') s.damagedAfterLast = (s.damagedAfterLast || 0) + 1;
+      if (row.early.some((x) => x.during)) s.triesHit = (s.triesHit || 0) + 1;
       for (const x of row.early) { const c = (s.stopsBy ||= {}); const k2 = `${x.before} -> ${x.disk}, write ${x.reached}`; c[k2] = (c[k2] || 0) + 1; }
       if (row.full.length) { s.fullyRead++; if (row.full.every((x) => x.oldLogGone)) s.writeRan++; }
       lab.record(row);
