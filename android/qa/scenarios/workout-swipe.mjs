@@ -124,10 +124,15 @@ export default async function workoutSwipe(ctx) {
       const c = document.createElement('div');
       c.id = 'qa-control';
       c.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;background:gray';
-      c.innerHTML = '<div style="flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always"></div>'.repeat(4);
+      for (let i = 0; i < 4; i++) { // through the CSSOM: the page's CSP drops style attributes in markup
+        const b = document.createElement('div');
+        b.style.cssText = 'flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always';
+        c.append(b);
+      }
       document.body.append(c);
     });
     const at = (n) => page.evaluate((k) => { const c = document.querySelector('#qa-control'); if (k !== null) c.scrollLeft = k * c.clientWidth; return c.scrollLeft / c.clientWidth; }, n);
+    if (await at(1) !== 1) throw new Error('the control scroller does not scroll');
     for (let i = 0; i < 5; i++) {
       await at(1);
       await sleep(500);
@@ -193,6 +198,27 @@ export default async function workoutSwipe(ctx) {
       landed.push({ box: s.box, current: s.current, gapMs: s.strip.touches.at(-1), trace: await trace(2) });
     }
     if (landed.some((l) => l.box !== 2 || l.current !== 2)) throw new Error(JSON.stringify(landed));
+    return { landed };
+  });
+
+  // The same flicks sent to the engine with exact timestamps: `input swipe` stretches on a slow
+  // emulator, and a finger that stops before it lifts is not a flick.
+  await check('b2/c2. flicks with exact timing: one each, two in a row go two', async () => {
+    const cdp = await page.context().newCDPSession(page);
+    const flick = async (t0) => {
+      const point = (i) => [{ x: left[0] + ((left[1] - left[0]) * i) / 6, y: mid }];
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0), timestamp: t0 });
+      for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(i), timestamp: t0 + i * 0.015 });
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: t0 + 0.095 });
+    };
+    r.exact = [];
+    for (const n of [1, 1, 1, 1, 1, 2, 2, 2, 2, 2]) {
+      await go(0);
+      for (let i = 0; i < n; i++) { await flick(Date.now() / 1000); if (i + 1 < n) await sleep(200); }
+      r.exact.push({ flicks: n, box: (await settled()).box, trace: await trace(n) });
+    }
+    const landed = r.exact.map((e) => `${e.flicks}>${e.box}`);
+    if (r.exact.some((e) => e.box !== e.flicks)) throw new Error(`flicks>landed ${landed}`);
     return { landed };
   });
 
