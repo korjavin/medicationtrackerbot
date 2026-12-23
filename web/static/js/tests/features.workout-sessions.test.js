@@ -2065,6 +2065,195 @@ describe('features/workout/sessions.js — split-file integration', () => {
     expect(status.textContent).toBe('');
   });
 
+  describe('the page is hidden while an edit waits for its autosave (med-zn77)', () => {
+    let updates;
+    let answer; // what logs/update answers
+
+    beforeEach(() => {
+      const { window, document } = env;
+      installApiCache(window);
+      window.loadWorkoutHistoryTab = vi.fn();
+      window.WorkoutSessionsState.data = { id: 42, status: 'in_progress' };
+      window.WorkoutSessionsState.originalStatus = 'in_progress';
+      window.WorkoutSessionsState.logs = [
+        { id: 7, exercise_id: 1, exercise_name: 'Bench', sets_completed: 2, reps_completed: 8, weight_kg: 60, notes: '' }
+      ];
+      window.renderWorkoutSessionLogs(document.getElementById('workout-session-logs'));
+      updates = [];
+      answer = async () => ({ ok: true });
+      window.apiCall = vi.fn(async (endpoint, method, payload) => {
+        if (!endpoint.startsWith('/api/workout/sessions/logs/update')) return [];
+        updates.push(payload);
+        return answer();
+      });
+      vi.useFakeTimers();
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    const setHidden = async (hidden) => {
+      Object.defineProperty(env.document, 'hidden', { configurable: true, value: hidden });
+      env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+      if (hidden) env.window.dispatchEvent(new env.window.Event('pagehide')); // leaving a page fires both
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it('saves at once and only once; coming back sends nothing and shows no error', async () => {
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      expect(updates.map((u) => u.sets[0].weight_kg)).toEqual([65]);
+      await setHidden(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(updates).toHaveLength(1);
+      expect(env.document.getElementById('workout-session-autosave-status').textContent).toBe('');
+    });
+
+    it('coming back to a waiting edit leaves it to its timer', async () => {
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(false);
+      expect(updates).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(updates).toHaveLength(1);
+    });
+
+    it('nothing waiting, or no workout open: no request', async () => {
+      await setHidden(true);
+      env.window.WorkoutSessionsState.data = null;
+      await setHidden(true);
+      expect(env.window.apiCall).not.toHaveBeenCalled();
+    });
+
+    it('a second edit waiting behind a running save is saved after it, never beside it', async () => {
+      const first = deferred();
+      answer = () => (updates.length === 1 ? first.promise : Promise.resolve({ ok: true }));
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await vi.advanceTimersByTimeAsync(800);
+      env.window.updateLocalSet(0, 1, 'reps', '10');
+      await setHidden(true);
+      expect(updates).toHaveLength(1);
+      first.resolve({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates.map((u) => [u.sets[0].weight_kg, u.sets[1].reps])).toEqual([[65, 8], [65, 10]]);
+    });
+
+    it('a failed save keeps the edit for the next one', async () => {
+      answer = async () => null;
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      expect(env.window.WorkoutSessionsState.logs[0]).toMatchObject({ _dirty: true, _setsDirty: true });
+      expect(env.document.getElementById('workout-session-autosave-status').classList.contains('is-error')).toBe(true);
+      answer = async () => ({ ok: true });
+      await setHidden(false);
+      env.window.updateLocalSet(0, 1, 'reps', '10');
+      await setHidden(true);
+      expect(updates).toHaveLength(2);
+      expect([updates[1].sets[0].weight_kg, updates[1].sets[1].reps]).toEqual([65, 10]);
+    });
+
+    // The save on hide failed and used up the timer; the user is back, the edit still unsaved.
+    const failOnHide = async () => {
+      answer = async () => null;
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(1);
+    };
+
+    it('after a failed save on hide, Close saves the edit first', async () => {
+      await failOnHide();
+      answer = async () => ({ ok: true });
+      await env.window.closeWorkoutSessionModal();
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65]);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('after a failed save on hide, Add exercise saves the edit first', async () => {
+      await failOnHide();
+      answer = async () => ({ ok: true });
+      env.window.showWorkoutSessionModal = vi.fn();
+      await env.window.saveNewSessionExercise({ id: 99, name: 'Squat', default_reps_min: 5 });
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65]);
+      const paths = env.window.apiCall.mock.calls.map((c) => c[0]);
+      expect(paths.lastIndexOf('/api/workout/sessions/logs/update')).toBeLessThan(paths.indexOf('/api/workout/sessions/logs/create'));
+    });
+
+    it('a second failure at Close: one try, still open; the next hide tries once, the next Close saves', async () => {
+      await failOnHide();
+      await env.window.closeWorkoutSessionModal();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(updates).toHaveLength(2);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      expect(env.window.WorkoutSessionsState.logs[0]).toMatchObject({ _dirty: true, _setsDirty: true });
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(3);
+      answer = async () => ({ ok: true });
+      await env.window.closeWorkoutSessionModal();
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65, 65, 65]);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a save that can never succeed does not lock the user in: the second Close goes through', async () => {
+      await failOnHide();
+      // A double tap is one Close.
+      await Promise.all([env.window.closeWorkoutSessionModal(), env.window.closeWorkoutSessionModal()]);
+      expect(updates).toHaveLength(2);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      env.window.updateLocalSet(0, 1, 'reps', '10'); // a new edit is refused once again
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(600);
+      await env.window.closeWorkoutSessionModal();
+      expect(updates).toHaveLength(4);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a refused Close says so once; the second tap of a double tap does not close, even when the save fails at once', async () => {
+      env.window.safeToast = vi.fn();
+      await failOnHide();
+      await env.window.closeWorkoutSessionModal();
+      await vi.advanceTimersByTimeAsync(150);
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      expect(updates).toHaveLength(2);
+      expect(env.window.safeToast.mock.calls).toEqual([["This change couldn't be saved. Close again to leave without it.", 'error']]);
+      await vi.advanceTimersByTimeAsync(400);
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    const statusPuts = () => env.window.apiCall.mock.calls.filter((c) => c[0].startsWith('/api/workout/sessions/status')).map((c) => c[2].status);
+
+    it('a Finish that failed leaves the workout in progress at the next hide; Finish again completes it', async () => {
+      env.window.safeForm = vi.fn(async () => true);
+      answer = async () => null;
+      await env.window.finishWorkoutSession();
+      expect(updates).toHaveLength(1);
+      answer = async () => ({ ok: true });
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(2); // the log is saved, the status is not touched
+      expect(statusPuts()).toEqual([]);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      await env.window.finishWorkoutSession();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statusPuts()).toEqual(['completed']);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a status picked in the overview whose save failed on hide is saved at Close', async () => {
+      const api = env.window.apiCall;
+      let down = true;
+      env.window.apiCall = vi.fn((...a) => (down && a[0].startsWith('/api/workout/sessions/status') ? null : api(...a)));
+      env.window.setWorkoutSessionStatus('skipped');
+      await setHidden(true);
+      await setHidden(false);
+      down = false;
+      await env.window.closeWorkoutSessionModal();
+      expect(statusPuts()).toEqual(['skipped', 'skipped']);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+  });
+
   // ===========================================================================
   // Save button removed, Cancel relabelled Close, close flushes pending edit
   // (med-eas.71, Task 3). The Close label later became an icon-only button:
