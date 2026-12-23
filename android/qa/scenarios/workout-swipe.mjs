@@ -8,10 +8,10 @@
 import { execFile } from 'node:child_process';
 
 export const retry = false; // a flaky landing is the finding
-const LIMIT_MS = 15 * 60_000; // a full run takes under 12 min; run 51220109027 hung until the job's 60
+const LIMIT_MS = 25 * 60_000; // a full run took under 12 min before checks j and k grew; run 51220109027 hung until the job's 60
 
 export default async function workoutSwipe(ctx) {
-  const r = (ctx.results.workoutSwipe = { checks: {}, sets: {} });
+  const r = (ctx.results.workoutSwipe = { checks: {}, sets: {}, resets: [] });
   let timer;
   const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('time limit')), LIMIT_MS); });
   try {
@@ -79,8 +79,9 @@ async function swipes(ctx, r) {
     if (!(await ctx.inForeground())) throw new Error('the app is not in the foreground');
     await page.evaluate(async ([id, want]) => {
       if (!window.__wgQA.session()?.open) await window.showWorkoutSessionModal(id);
-      for (let i = 0; i < 5 && window.__wgQA.session().current !== want; i++) {
-        const dir = window.__wgQA.session().current < want ? 'next' : 'prev';
+      // Also when the exercise is current but not on screen: a failed check must not fail the next.
+      for (let i = 0; i < 6 && (window.__wgQA.session().current !== want || window.__wgQA.session().box === null); i++) {
+        const dir = window.__wgQA.session().current < want || want === 0 ? 'next' : 'prev';
         document.querySelector(`.wg-workouts-session-actions__${dir}`).click();
       }
     }, [sessionId, n]);
@@ -88,18 +89,30 @@ async function swipes(ctx, r) {
     if (s.current !== n || s.box !== n) throw new Error(`could not stand on exercise ${n}: ${JSON.stringify(s)}`);
     return s;
   };
-  const { sets, done } = await state();
+  const { done } = await state();
+  let sets; // the done sets' counts when the running check began
+  // Whatever the check before left behind: the keyboard, the app in the background, a page that stands
+  // between two exercises. Recorded, so a page that needed it shows.
+  const reset = async () => {
+    if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
+    if (!(await ctx.inForeground())) await shell(`am start -W -n ${ctx.pkg}/com.example.medtracker.MainActivity`);
+    const s = await settled();
+    if (s?.open && s.box === null) r.resets.push({ before: r.now, current: s.current });
+    await go(0);
+  };
   // `ticked`: the exercise whose tick the check taps once; everywhere else no done set may change.
   // 'any': the check compares every tap itself.
   const check = async (name, fn, ticked = null) => {
     r.now = name;
     ctx.log('check', name);
-    const from = await state();
     const problems = [];
     let seen = {};
+    try { await reset(); } catch (e) { problems.push(`before the check: ${String(e?.message || e).split('\n')[0]}`); }
+    const from = await state();
+    sets = from.sets;
     try {
       await ctx.step(name, async () => {
-        try { seen = await fn(); } catch (e) { problems.push(String(e?.message || e).split('\n')[0]); }
+        try { if (!problems.length) seen = await fn(); } catch (e) { problems.push(String(e?.message || e).split('\n')[0]); }
         const to = await state();
         const emptyFrames = to.strip.blank - from.strip.blank;
         if (emptyFrames) problems.push(`${emptyFrames} frames showed an empty exercise`);
@@ -123,39 +136,7 @@ async function swipes(ctx, r) {
   };
   await ctx.stableShot('open');
 
-  // What each touch was for the page: its real length, and where the strip stood from the touch on.
-  await page.evaluate(() => {
-    const all = (window.__swipeTrace = []);
-    let moved = 0; // when the strip last moved; `still`: how long before the finger-down
-    addEventListener('scroll', (e) => { if (e.target.classList?.contains('wg-session-strip')) moved = performance.now(); }, { passive: true, capture: true });
-    addEventListener('touchstart', (e) => {
-      const g = { ms: null, moves: 0, dx: 0, on: e.target.className, at: [], still: Math.round(performance.now() - moved) };
-      const x = e.touches[0].clientX;
-      const t = e.timeStamp;
-      all.push(g);
-      const on = { passive: true, capture: true };
-      const move = (m) => { g.moves++; g.dx = Math.round(m.changedTouches[0].clientX - x); };
-      const end = (m) => {
-        g.ms = Math.round(m.timeStamp - t);
-        g.end = m.type;
-        removeEventListener('touchmove', move, on);
-        removeEventListener('touchend', end, on);
-        removeEventListener('touchcancel', end, on);
-      };
-      addEventListener('touchmove', move, on);
-      addEventListener('touchend', end, on);
-      addEventListener('touchcancel', end, on);
-      const from = performance.now();
-      const sample = () => {
-        const s = document.querySelector('.wg-session-strip');
-        const now = Math.round(performance.now() - from);
-        const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
-        if (g.at.at(-1)?.[1] !== pos) g.at.push([now, pos]);
-        if (now < 2500 && all.at(-1) === g) requestAnimationFrame(sample);
-      };
-      sample();
-    }, { passive: true, capture: true });
-  });
+  // What each touch was for the page (driver.js traceTouches).
   const trace = (n) => page.evaluate((c) => window.__swipeTrace.slice(-c), n);
 
   await check('a. slow swipe: one forward, one back', async () => {
@@ -303,24 +284,26 @@ async function swipes(ctx, r) {
   // these buttons are the way on.
   await check('keyboard open: Next and Prev work and keep the note', async () => {
     const seen = { resized: [] };
+    const [, one, two] = (await state()).notes;
     seen.resized.push(await typeNote(1, 'nextnote'));
     await ctx.stableShot('keyboard-next');
     await ctx.tapElement(page, '.wg-workouts-session-actions__next');
     let s = await settled();
     expectAt(s, 2, 'Next');
-    note(s, 1, 'nextnote', 'Next');
+    note(s, 1, `${one}nextnote`, 'Next');
     seen.resized.push(await typeNote(2, 'prevnote'));
     await ctx.tapElement(page, '.wg-workouts-session-actions__prev');
     s = await settled();
     expectAt(s, 1, 'Prev');
-    note(s, 2, 'prevnote', 'Prev');
-    note(s, 1, 'nextnote', 'after Prev');
+    note(s, 2, `${two}prevnote`, 'Prev');
+    note(s, 1, `${one}nextnote`, 'after Prev');
     if (seen.resized.includes(false)) throw new Error('the page did not make room for the keyboard');
     await ctx.stableShot('keyboard-prev');
     return { ...seen, notes: s.notes };
   });
 
   await check('keyboard hidden, Notes focused: a swipe keeps the note', async () => {
+    const was = (await state()).notes[2];
     await typeNote(2, 'a');
     await shell('input keyevent KEYCODE_BACK');
     await sleep(1500);
@@ -328,21 +311,21 @@ async function swipes(ctx, r) {
     await flick(...right, 200, mid * 0.7);
     const s = await settled();
     expectAt(s, 1, 'the swipe');
-    note(s, 2, 'prevnotea', 'the swipe');
+    note(s, 2, `${was}a`, 'the swipe');
     return { focus, notes: s.notes };
   });
 
   // Where it lands is the known limit, recorded; that the note survives is not.
   await check('keyboard open: a swipe loses no note (landing recorded)', async () => {
+    const was = (await state()).notes[2];
     await typeNote(2, 'b');
     await flick(...right, 200, mid * 0.5);
     const at = (await settled()).box;
     await go(1); // Prev, or already there
     const s = await settled();
-    note(s, 2, 'prevnoteab', 'after the swipe');
+    note(s, 2, `${was}b`, 'after the swipe');
     return { landed: at, notes: s.notes };
   });
-  if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
 
   await check('accessibility tree at rest: one exercise', async () => {
     await go(1);
@@ -387,28 +370,71 @@ async function swipes(ctx, r) {
     return { rightEdge };
   });
 
-  // WebView 113 drops the snap animation when a vertical scroll starts during it.
+  // How far past the exercise it came to rest on the strip went after the last finger-down.
+  const past = (at, box) => +Math.max(0, ...at.map(([, p]) => p - box)).toFixed(2);
+
+  // WebView 113 drops the snap animation when a vertical scroll starts during it. The scroll's events
+  // are sent without waiting for the page's answer to the lift: that took longer than the slide on
+  // WebView 124 (run 51266432602). Again until three scrolls met a moving strip.
   await check('j. scrolling down right after a swipe: at rest on a whole exercise', async () => {
     const tries = [];
-    for (const pause of [0, 60, 120, 200, 300]) {
-      await go(1);
-      await flick(...left, 90);
-      if (pause) await sleep(pause);
-      await touch('touchStart', width / 2, mid);
-      for (let i = 1; i <= 8; i++) { await touch('touchMove', width / 2, mid - i * 11); await sleep(8); }
-      await touch('touchEnd');
-      const s = await settled();
-      const at = await page.evaluate(() => window.__swipeTrace.at(-1).at); // from the second finger-down on
-      const pos = at[0][1];
-      // The engine left it: still for 90 ms or more between two exercises, then on one in a single step.
-      const stood = at.findIndex(([ms, p], i) => at[i + 1] && Math.abs(p - Math.round(p)) > 0.02 && at[i + 1][0] - ms >= 90 && Number.isInteger(at[i + 1][1]));
-      tries.push({ pause, pos, stoodAt: stood < 0 ? null : at[stood][1], landed: s.box });
-      expectAt(s, s.box === 1 ? 1 : 2, `+${pause} ms, from ${pos}`);
-    }
-    if (tries.every((t) => Number.isInteger(t.pos))) throw new Error(`no scroll began while the strip moved: ${JSON.stringify(tries)}`);
     const needed = !(await page.evaluate(() => 'onscrollend' in window)); // later engines finish their own snap
-    if (needed && tries.every((t) => t.stoodAt === null)) throw new Error(`the strip never stood between two exercises, so its recovery wasn't tried: ${JSON.stringify(tries)}`);
+    const proven = () => tries.filter((t) => !Number.isInteger(t.pos)).length >= 3 && (!needed || tries.some((t) => t.stoodAt !== null));
+    for (let round = 0; round < 3 && !proven(); round++) {
+      for (const [how, pause] of [['flick', 0], ['let go', 0], ['flick', 60], ['let go', 30], ['flick', 120], ['let go', 60], ['flick', 200], ['let go', 120], ['flick', 300]]) {
+        await go(1);
+        const n = how === 'flick' ? 6 : 10;
+        const dist = width * (how === 'flick' ? 0.5 : 0.6);
+        await touch('touchStart', width * 0.85, mid);
+        for (let i = 1; i <= n; i++) await touch('touchMove', width * 0.85 - (dist * i) / n, mid);
+        if (how === 'let go') await sleep(120); // at a standstill past the middle: the engine slides the rest
+        const sent = [touch('touchEnd')];
+        if (pause) await sleep(pause);
+        sent.push(touch('touchStart', width / 2, mid));
+        for (let i = 1; i <= 8; i++) { sent.push(touch('touchMove', width / 2, mid - i * 11)); await sleep(8); }
+        sent.push(touch('touchEnd'));
+        await Promise.all(sent);
+        const s = await settled();
+        const at = await page.evaluate(() => window.__swipeTrace.at(-1).at); // from the second finger-down on
+        const pos = at[0][1];
+        // The engine left it: still for 90 ms or more between two exercises, then on one in a single step.
+        const stood = at.findIndex(([ms, p], i) => at[i + 1] && Math.abs(p - Math.round(p)) > 0.02 && at[i + 1][0] - ms >= 90 && Number.isInteger(at[i + 1][1]));
+        tries.push({ how, pause, pos, stoodAt: stood < 0 ? null : at[stood][1], landed: s.box, past: past(at, s.box) });
+        expectAt(s, s.box === 1 ? 1 : 2, `${how} +${pause} ms, from ${pos}`);
+        if (s.box === 2 && tries.at(-1).past > 0.03) throw new Error(`the page went past the exercise: ${JSON.stringify(at)}`);
+      }
+    }
+    if (!proven()) throw new Error(`too few scrolls began while the strip moved, or it never stood between two exercises: ${JSON.stringify(tries)}`);
     return { tries };
+  });
+
+  // A phone busy for longer than the app's quiet time while the engine slides the page: the app must
+  // not add a correction to the engine's own movement (run 51266410316: 1.53 went to 2.47 and stayed).
+  await check('k. the page freezes during the slide: at rest on the next exercise, never past it', async () => {
+    const tries = [];
+    for (const ms of [150, 300, 850]) {
+      for (const delay of [0, 40, 80, 120, 180, 250]) {
+        await go(1);
+        await page.evaluate(([len, wait]) => {
+          const s = document.querySelector('.wg-session-strip');
+          window.__froze = null;
+          s.addEventListener('touchend', () => setTimeout(() => requestAnimationFrame(() => {
+            window.__froze = +(s.scrollLeft / s.clientWidth).toFixed(2);
+            const end = performance.now() + len;
+            while (performance.now() < end) { /* the page is busy */ }
+          }), wait), { once: true });
+        }, [ms, delay]);
+        await flick(...left, 90);
+        const s = await settled();
+        const { at, froze } = await page.evaluate(() => ({ at: window.__swipeTrace.at(-1).at, froze: window.__froze }));
+        tries.push({ ms, delay, froze, landed: s.box, past: past(at, 2) });
+        expectAt(s, 2, `frozen ${ms} ms at ${froze}`);
+        if (tries.at(-1).past > 0.03) throw new Error(`the page went past the exercise: ${JSON.stringify(at)}`);
+      }
+    }
+    const during = tries.filter((t) => t.froze > 1.02 && t.froze < 1.98).length;
+    if (during < 6) throw new Error(`only ${during} freezes began during the slide: ${JSON.stringify(tries)}`);
+    return { during, tries };
   });
 
   // It logs a set.

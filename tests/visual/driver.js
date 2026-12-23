@@ -560,8 +560,14 @@
             // A running session of three exercises for the swipe checks (bd
             // med-gvp5): 3, 11 (taller than a phone) and 2 done sets, each
             // with one pending row, opened on the first. qa.memo.strip records
-            // what a person would see while the strip moves. "timer": hide
-            // scrollend from the page, as on engines that don't have it.
+            // what a person would see while the strip moves. "timer": the page
+            // of an engine without scrollend, before the session opens: no
+            // event, and 'onscrollend' in window (what the app asks) is false.
+            if (step.swipeSession === 'timer') {
+                window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
+                for (let o = window; o; o = Object.getPrototypeOf(o)) delete o.onscrollend;
+                if ('onscrollend' in window) throw new Error('swipeSession: onscrollend is still there');
+            }
             const s = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;
             for (const [i, [name, sets]] of [['Swipe one', 3], ['Swipe two', 11], ['Swipe three', 2]].entries()) {
                 await window.apiCall('/api/workout/sessions/logs/create', 'POST', {
@@ -571,7 +577,6 @@
             }
             await window.showWorkoutSessionModal(s.id);
             [0, 1, 2].forEach((i) => window.addLocalSet(i));
-            if (step.swipeSession === 'timer') window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
             traceStrip();
         } else if (step.exerciseIdentity) {
             // Kit EI1–EI6 (bd med-l5yr.4): library rows with other names and
@@ -1915,9 +1920,24 @@
     // A tap on the session's title holds the strip 10 px off its exercise for
     // 12 s: XCUITest can't touch within a real movement (about 2 s between
     // touches), so this is how a real tap meets a strip that isn't standing.
+    // Without scrollend the first tap leaves it 0.3 of a width off instead, with
+    // no snap until it stands again: where Chromium 113 stops when it drops its
+    // own snap. Only the app can bring it back from there.
+    // `settled`: ms from the last scroll event to each change of the exercise
+    // by a swipe: without scrollend never less than the app's quiet time.
+    // `clicks`: the pointerId each click carried. `gesture`: the last touch, traceTouches.
     function traceStrip() {
-        const t = qa.memo.strip = { frames: 0, blank: 0, path: [], touches: [], off: [], ticks: [], ignored: [] };
+        const t = qa.memo.strip = { scrollend: 'onscrollend' in window, frames: 0, blank: 0, path: [], touches: [], off: [], ticks: [], ignored: [], settled: [], clicks: [] };
         const live = () => document.querySelector('#workout-session-logs > .wg-session-strip');
+        const touch = traceTouches(live);
+        let titleTaps = 0;
+        let parked = false;
+        let current = 0;
+        let clicked = false; // since the last finger-down: then the change was a button's
+        document.addEventListener('click', (e) => {
+            clicked = true;
+            t.clicks = [...t.clicks.slice(-5), `${e.pointerType || 'no type'} ${e.pointerId === undefined ? 'no pointerId' : e.pointerId}`];
+        }, { capture: true });
         let down = 0;
         let ticked = null;
         document.addEventListener('click', (e) => {
@@ -1933,6 +1953,7 @@
             const now = Math.round(window.performance.now());
             t.touches = [...t.touches.slice(-5), now - down];
             down = now;
+            clicked = false;
             const s = live();
             const k = (sessionState() || {}).current;
             t.off = [...t.off.slice(-5), s && s.children[k] ? Math.round(s.scrollLeft - s.children[k].offsetLeft) : null];
@@ -1942,6 +1963,11 @@
             const at = s.children[sessionState().current].offsetLeft;
             const end = window.performance.now() + 12000;
             s.style.scrollSnapType = 'none';
+            if (!t.scrollend && !titleTaps++) {
+                s.scrollLeft = at + Math.round(s.clientWidth * 0.3);
+                parked = true;
+                return;
+            }
             const hold = () => {
                 if (window.performance.now() > end) { s.style.scrollSnapType = ''; return; }
                 s.scrollLeft = at + 10 + (Math.round(window.performance.now() / 100) % 2); // keeps the scroll events coming
@@ -1951,7 +1977,16 @@
         });
         const frame = () => {
             if (qa.memo.strip !== t) return;
-            const strip = document.querySelector('#workout-session-logs > .wg-session-strip');
+            const strip = live();
+            const ui = window.WorkoutSessionsState.ui || {};
+            const now = ui.addStep ? 'next' : ui.current;
+            if (now !== undefined && now !== current) {
+                current = now;
+                if (!clicked) t.settled = [...t.settled.slice(-11), Math.round(window.performance.now() - touch.moved)];
+            }
+            if (parked && sessionState().box !== null) { parked = false; strip.style.scrollSnapType = ''; }
+            const g = window.__swipeTrace.at(-1);
+            if (g) t.gesture = { ...g, at: g.at.filter((_, i) => i === g.at.length - 1 || i % Math.ceil(g.at.length / 40) === 0) };
             if (strip && strip.clientWidth) {
                 const view = strip.getBoundingClientRect();
                 const seen = Array.from(strip.children).map((b, i) => ({ b, i, r: b.getBoundingClientRect() }))
@@ -1966,6 +2001,45 @@
             window.requestAnimationFrame(frame);
         };
         window.requestAnimationFrame(frame);
+    }
+
+    // window.__swipeTrace: what each touch was for the page. `ms`: its real length;
+    // `at`: [ms since the finger-down, where the strip stood in widths], per frame
+    // until 2.5 s after the lift; `still`: how long the strip hadn't moved before
+    // the finger-down; `end` and `pointer`: touchend or touchcancel, pointerup or
+    // pointercancel. Returns when the strip last moved.
+    function traceTouches(live) {
+        const all = (window.__swipeTrace = []);
+        const seen = { moved: 0 };
+        const on = { passive: true, capture: true };
+        window.addEventListener('scroll', (e) => { if (e.target === live()) seen.moved = window.performance.now(); }, on);
+        for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { if (all.length) all.at(-1).pointer = type; }, on);
+        window.addEventListener('touchstart', (e) => {
+            const from = window.performance.now();
+            const g = { ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still: Math.round(from - seen.moved), end: null, pointer: null };
+            const x = e.touches[0].clientX;
+            all.push(g);
+            const move = (m) => { g.moves++; g.dx = Math.round(m.changedTouches[0].clientX - x); };
+            const end = (m) => {
+                g.ms = Math.round(m.timeStamp - e.timeStamp);
+                g.end = m.type;
+                window.removeEventListener('touchmove', move, on);
+                window.removeEventListener('touchend', end, on);
+                window.removeEventListener('touchcancel', end, on);
+            };
+            window.addEventListener('touchmove', move, on);
+            window.addEventListener('touchend', end, on);
+            window.addEventListener('touchcancel', end, on);
+            const sample = () => {
+                const s = live();
+                const now = Math.round(window.performance.now() - from);
+                const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
+                if (!g.at.length || g.at.at(-1)[1] !== pos) g.at.push([now, pos]);
+                if (all.at(-1) === g && (g.ms === null || now < g.ms + 2500)) window.requestAnimationFrame(sample);
+            };
+            sample();
+        }, on);
+        return seen;
     }
 
     // An element's rect in points of the web view's visible area (as paintRect).

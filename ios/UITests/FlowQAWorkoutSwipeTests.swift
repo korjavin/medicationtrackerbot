@@ -25,6 +25,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
 
     /// Every check runs even when one fails: this is the evidence table.
     private func run(_ scene: String) {
+        let timer = scene.hasSuffix("timer")
         continueAfterFailure = true
         app.launchArguments = ["-wgLocalMode", "YES", "-wgAccountHost", "", "-wgLocalLockOn", "NO", "-wgLocalLock", "NO", "-wgQAScene", scene]
         app.launch()
@@ -37,25 +38,46 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         done = start?["done"] as? [String] ?? []
         XCTAssertEqual(done.count, 3, "no done sets to compare")
         sameSets("open")
+        note("iOS", ProcessInfo.processInfo.operatingSystemVersionString)
+        XCTAssertEqual((start?["strip"] as? [String: Any])?["scrollend"] as? Bool, !timer, "the page has the wrong kind of engine for \(scene)")
 
         // a. Slow swipe, one forward and one back. No momentum: past the middle goes on.
         swipe(0.85, 0.2, .slow)
         let forward = expect(1, sets, "a. slow swipe forward")
+        smooth(forward, "a. slow swipe forward")
+        note("a. how a swipe's touch ended", ends(forward))
         shot("a-forward")
         swipe(0.2, 0.85, .slow)
         let back = expect(0, sets, "a. slow swipe back")
+        smooth(back, "a. slow swipe back")
         note("a. slow swipe", [forward?["box"] ?? "", back?["box"] ?? ""])
         sameSets("a")
+
+        // a2. Held half way for 2 s: the page stays under the finger until it lifts.
+        go(1)
+        let area = self.strip()
+        QA.coordinate(app, area, at: CGPoint(x: 0.85, y: 0.5))
+            .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, area, at: CGPoint(x: 0.45, y: 0.5)), withVelocity: .default, thenHoldForDuration: 2)
+        let released = settled()
+        let hold = gesture(released)
+        let lift = hold["ms"] as? Double ?? 0
+        let under = path(hold).filter { $0.t < lift - 1500 }.last?.x ?? -1
+        note("a2. held half way", ["heldAt": under, "touch": hold])
+        XCTAssertTrue(under > 1.1 && under < 1.9, "a2. the page was not between two exercises: \(QA.json(hold))")
+        XCTAssertTrue(path(hold).filter { $0.t >= lift - 1500 && $0.t < lift - 20 }.allSatisfy { abs($0.x - under) <= 0.03 }, "a2. the page moved under a resting finger: \(QA.json(hold))")
+        XCTAssertTrue(released?["box"] is Int, "a2. not on a whole exercise after the lift: \(QA.json(released))")
+        sameSets("a2")
 
         // b. Quick flick: exactly one exercise each.
         var landed: [Int] = []
         for _ in 0..<3 {
-            go(1)
-            swipe(0.8, 0.3, .fast)
-            landed.append(box())
-            go(1)
-            swipe(0.25, 0.75, .fast)
-            landed.append(box())
+            for (from, to) in [(0.8, 0.3), (0.25, 0.75)] as [(CGFloat, CGFloat)] {
+                go(1)
+                swipe(from, to, .fast)
+                let s = settled()
+                landed.append(s?["box"] as? Int ?? -1)
+                smooth(s, "b. quick flick \(landed.count)")
+            }
         }
         note("b. quick flicks", landed)
         XCTAssertEqual(landed, [2, 0, 2, 0, 2, 0], "b. quick flicks from exercise 1")
@@ -150,6 +172,37 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         }
         sameSets("d")
 
+        // j. A swipe, then a scroll down as soon as XCUITest can (gapMs).
+        var downs: [[String: Any]] = []
+        for _ in 0..<3 {
+            go(1)
+            drag(0.8, 0.3, .fast)
+            vertical()
+            let s = settled()
+            downs.append(["box": s?["box"] ?? "none", "gapMs": touches(s).last ?? -1])
+            XCTAssertEqual(s?["box"] as? Int, 2, "j. scrolled down after a swipe: \(QA.json(s))")
+        }
+        note("j. swipe, then scroll down", downs)
+        sameSets("j")
+
+        // k. The app's own way back where no scrollend comes: the page left
+        // between two exercises with no snap (driver.js, the first tap on the
+        // title) stays there, and goes to the nearest once a scroll down has
+        // lifted. XCUITest's touches are too far apart to stop a real slide.
+        if timer {
+            go(1)
+            if let title = QA.target(QA.flow(app), "title") { QA.coordinate(app, title).tap() } else { XCTFail("k. no title on screen") }
+            Thread.sleep(forTimeInterval: 1.5)
+            let parked = QA.flow(app)?["session"] as? [String: Any]
+            XCTAssertFalse(parked?["box"] is Int, "k. the page did not stay between two exercises: \(QA.json(parked))")
+            vertical()
+            let s = expect(1, sets, "k. between two exercises, then a scroll down")
+            let g = gesture(s)
+            note("k. the app brings the page back", g)
+            XCTAssertEqual(path(g).first?.x ?? 0, 1.3, accuracy: 0.03, "k. the scroll did not begin between two exercises: \(QA.json(g))")
+            sameSets("k")
+        }
+
         // h. A tap on the tick right after a swipe works. It logs a set.
         go(2)
         let tick = QA.target(QA.flow(app), "tick")
@@ -186,6 +239,12 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         XCTAssertEqual(held?["box"] as? Int, held?["current"] as? Int, "i. screen and state disagree")
 
         let strip = settled()?["strip"] as? [String: Any]
+        // Without scrollend every swipe settles by the app's quiet time (100 ms).
+        let quiet = strip?["settled"] as? [Int] ?? []
+        note("ms from the last movement to the exercise change", quiet)
+        XCTAssertFalse(quiet.isEmpty, "no swipe changed the exercise")
+        if timer { XCTAssertTrue(quiet.allSatisfy { $0 >= 95 }, "a swipe settled without the quiet time: \(quiet)") }
+        note("what the clicks carried", strip?["clicks"] ?? "")
         note("frames while moving / with an empty exercise in view", [strip?["frames"] ?? "", strip?["blank"] ?? ""])
         XCTAssertEqual(strip?["blank"] as? Int, 0, "an empty exercise was in view")
         note("done sets after every check", compared)
@@ -227,6 +286,38 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         return s
     }
 
+    private func gesture(_ s: [String: Any]?) -> [String: Any] {
+        (s?["strip"] as? [String: Any])?["gesture"] as? [String: Any] ?? [:]
+    }
+
+    /// Where the strip stood, in widths, by ms since the finger-down.
+    private func path(_ g: [String: Any]) -> [(t: Double, x: Double)] {
+        (g["at"] as? [[Any]] ?? []).compactMap { p in
+            guard p.count == 2, let t = p[0] as? Double, let x = p[1] as? Double else { return nil }
+            return (t, x)
+        }
+    }
+
+    private func ends(_ s: [String: Any]?) -> [String: Any] {
+        let g = gesture(s)
+        return ["touch": g["end"] ?? "", "pointer": g["pointer"] ?? "", "ms": g["ms"] ?? "", "moves": g["moves"] ?? ""]
+    }
+
+    /// From the lift on the page goes one way to the exercise it lands on: not
+    /// past it, not back, no leap of half a page between two frames.
+    private func smooth(_ s: [String: Any]?, _ what: String) {
+        let g = gesture(s)
+        let lift = g["ms"] as? Double ?? 0
+        let after = path(g).filter { $0.t >= lift }
+        guard let first = after.first, let box = s?["box"] as? Int else { return XCTFail("\(what): no positions after the lift: \(QA.json(g))") }
+        let way = Double(box) >= first.x ? 1.0 : -1.0
+        for (a, b) in zip(after, after.dropFirst()) {
+            XCTAssertGreaterThan((b.x - a.x) * way, -0.05, "\(what): sprang back: \(QA.json(g))")
+            XCTAssertFalse(abs(b.x - a.x) > 0.5 && b.t - a.t < 40, "\(what): leapt: \(QA.json(g))")
+        }
+        XCTAssertFalse(after.contains { ($0.x - Double(box)) * way > 0.05 }, "\(what): went past the exercise: \(QA.json(g))")
+    }
+
     private func box() -> Int { settled()?["box"] as? Int ?? -1 }
 
     private func touches(_ s: [String: Any]?) -> [Int] {
@@ -245,11 +336,14 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         return s
     }
 
-    /// To exercise `n` with the footer's own buttons.
+    /// To exercise `n` with the footer's own buttons, also when it is current
+    /// but not on screen: a failed check must not fail the next one.
     private func go(_ n: Int) {
-        for _ in 0..<6 {
-            guard let at = settled()?["current"] as? Int, at != n else { return }
-            QA.control(app, at < n ? "Next" : "Prev").tap()
+        for _ in 0..<8 {
+            let s = settled()
+            guard let at = s?["current"] as? Int else { break }
+            if at == n, s?["box"] is Int { return }
+            QA.control(app, at < n || n == 0 ? "Next" : "Prev").tap()
         }
         XCTFail("could not reach exercise \(n)")
     }

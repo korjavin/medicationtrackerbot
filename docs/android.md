@@ -1073,12 +1073,12 @@ the same way.
 - **`workout-swipe`** (on its own; bd med-gvp5): real swipes between a workout
   session's exercises, with gesture navigation on: slow, quick, two in a row,
   over a set's tick, from both screen edges, taps while the page still moves,
-  a scroll down right after a swipe,
+  a scroll down right after a swipe, swipes while the page is frozen for 150-850 ms,
   and Next / Prev with the keyboard open. `results.workoutSwipe.sets` holds all done sets before and after every
   check, with every click a tick got; `rightEdge` measures how far from the
   right edge a left swipe still becomes Back. Known limits: that edge, and
   with the keyboard open the WebView may not take the swipe (med-mtpw). Stops
-  itself after 15 minutes and logs who hung. Run it on WebView 113 and 124
+  itself after 25 minutes and logs who hung. Run it on WebView 113 and 124
   (`api_level=35`). Twin of the iOS `swipe` part.
 
 ### Local cloud on the runner (bd med-nt9p.24)

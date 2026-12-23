@@ -451,19 +451,37 @@ function _renderSessionStrip(container) {
 
 function _bindSessionStrip(strip) {
     let quiet = null;
-    let lifted = false; // the last finger left the screen and the strip hasn't settled since
+    let nudges = 0; // corrections left since the last finger lifted; 0 while one is down
+    // Chromium 113 drops its snap animation when a vertical scroll starts during
+    // it and leaves the strip between two boxes: go to the nearest. Only once two
+    // fresh frames show it standing: on a busy page the quiet timer can fire
+    // before the engine's own movement is known here, and both would add up.
+    const nudge = (at) => {
+        if (!nudges) return;
+        if (strip.scrollLeft !== at) { wait(); return; }
+        if (_settleSessionStrip(strip)) { nudges = 0; return; }
+        nudges -= 1;
+        strip.scrollLeft = strip.children[Math.round(at / strip.clientWidth)].offsetLeft;
+        wait();
+    };
     const settle = () => {
         clearTimeout(quiet);
-        const free = lifted && !('onscrollend' in window);
-        lifted = false;
-        _settleSessionStrip(strip, free);
+        if (_settleSessionStrip(strip)) nudges = 0;
+        else if (nudges) {
+            const at = strip.scrollLeft;
+            requestAnimationFrame(() => requestAnimationFrame(() => nudge(at)));
+        }
     };
     const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, SESSION_STRIP_QUIET_MS); };
     strip.addEventListener('scroll', () => { _fillSessionBoxesInReach(strip); wait(); }, { passive: true });
     strip.addEventListener('scrollend', settle);
     // Pointer events end when the browser takes the scroll; touchend is the finger's own.
-    strip.addEventListener('touchstart', () => { lifted = false; }, { passive: true });
-    strip.addEventListener('touchend', (e) => { lifted = e.touches.length === 0; if (lifted) wait(); }, { passive: true });
+    strip.addEventListener('touchstart', () => { nudges = 0; }, { passive: true });
+    strip.addEventListener('touchend', (e) => {
+        if (e.touches.length || 'onscrollend' in window) return; // later engines finish their own snap
+        nudges = 3;
+        wait();
+    }, { passive: true });
     _bindSessionTaps(strip);
 }
 
@@ -508,21 +526,16 @@ function _fillSessionBoxesInReach(strip) {
         .forEach((i) => _fillSessionBox(strip, i));
 }
 
-// `free`: no finger is down and the strip is quiet. Chromium 113 drops its snap
-// animation when a vertical scroll starts during it and leaves the strip between
-// two boxes: go to the nearest.
-function _settleSessionStrip(strip, free) {
+// False: the strip is between two boxes, moving or under a resting finger.
+function _settleSessionStrip(strip) {
     const st = window.WorkoutSessionsState;
     // Hidden (minimised) boxes all measure 0; a session being closed keeps its exercise.
-    if (!strip.isConnected || !strip.clientWidth || !st.data || st.closing) return;
-    let k = Array.from(strip.children).findIndex((_, i) => _stripStandsOn(strip, i));
-    if (k < 0) {
-        if (!free) return; // a finger resting between two boxes
-        k = Math.round(strip.scrollLeft / strip.clientWidth);
-        strip.scrollLeft = strip.children[k].offsetLeft;
-    }
+    if (!strip.isConnected || !strip.clientWidth || !st.data || st.closing) return true;
+    const k = Array.from(strip.children).findIndex((_, i) => _stripStandsOn(strip, i));
+    if (k < 0) return false;
     if (k === _sessionBox()) _emptyOtherSessionBoxes(strip, k);
     else _goToSessionBox(k);
+    return true;
 }
 
 // The one way Prev, Next and a settled swipe change the exercise.

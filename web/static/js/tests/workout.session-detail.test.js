@@ -1267,6 +1267,78 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(strip().scrollLeft).toBe(1.6 * W);
         });
 
+        // Mirrors Chromium 113 on a busy page (bd med-gvp5, android/qa check k): its
+        // compositor moves the strip on, the page hears of it only with its next
+        // frame, and a position the page sets before that is added to the movement.
+        describe('on a busy page without scrollend', () => {
+            const lift = () => strip().dispatchEvent(Object.assign(new env.window.Event('touchend', { bubbles: true }), { touches: [] }));
+            const press = () => strip().dispatchEvent(Object.assign(new env.window.Event('touchstart', { bubbles: true }), { touches: [{}] }));
+            beforeEach(async () => {
+                await openSession(env.window, three());
+                vi.useFakeTimers();
+                delete env.window.onscrollend;
+                press();
+            });
+
+            it('it leaves the engine\'s own snap alone until the strip really stands', async () => {
+                dragTo(0.6);
+                lift();
+                // The page was busy: its quiet timer runs before the frame that tells where the strip is.
+                await vi.advanceTimersByTimeAsync(101);
+                expect(strip().scrollLeft).toBe(0.6 * W);
+                dragTo(0.9);
+                await vi.advanceTimersByTimeAsync(101);
+                expect(strip().scrollLeft).toBe(0.9 * W);
+                dragTo(1);
+                await vi.advanceTimersByTimeAsync(5000);
+                expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            });
+
+            it('thrown off again it corrects again, but not for ever', async () => {
+                const s = strip();
+                let sets = 0;
+                let off = 1; // how often the strip ends up elsewhere than where the page puts it
+                let left = 0.6 * W;
+                Object.defineProperty(s, 'scrollLeft', { configurable: true, get: () => left, set(v) { sets++; left = off-- > 0 ? v + 0.4 * W : v; } });
+                lift();
+                await vi.advanceTimersByTimeAsync(5000);
+                expect([sets, view().at, live()]).toEqual([2, 1, [1]]);
+
+                press();
+                [sets, off, left] = [0, Infinity, 1.6 * W];
+                lift();
+                await vi.advanceTimersByTimeAsync(60_000);
+                expect(sets).toBe(3);
+                delete s.scrollLeft;
+            });
+
+            it('a new finger, a minimised session and a rebuilt strip end it', async () => {
+                const { window, document } = env;
+                const stuck = async (then) => {
+                    dragTo(0.6);
+                    lift();
+                    await vi.advanceTimersByTimeAsync(101); // waiting for its two frames
+                    await then();
+                    await vi.advanceTimersByTimeAsync(5000);
+                };
+                await stuck(press);
+                expect(strip().scrollLeft).toBe(0.6 * W);
+
+                const old = strip();
+                await stuck(() => window.toggleWorkoutSessionOverview(true));
+                expect(old.scrollLeft).toBe(0.6 * W);
+                window.toggleWorkoutSessionOverview(false);
+                expect(view().at).toBe(0);
+
+                const modal = document.getElementById('workout-session-modal');
+                await stuck(() => modal.classList.add('hidden'));
+                modal.classList.remove('hidden');
+                strip().dispatchEvent(new window.Event('scroll'));
+                await vi.advanceTimersByTimeAsync(5000);
+                expect(strip().scrollLeft).toBe(0.6 * W);
+            });
+        });
+
         // A finger's tap: pointerdown, then a click with detail 1 (UI Events);
         // a keyboard's or assistive tech's click has no pointer and detail 0.
         // `between`: what the strip does while the finger is down. Which

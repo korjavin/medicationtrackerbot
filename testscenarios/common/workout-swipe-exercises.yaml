@@ -11,12 +11,15 @@ steps:
   - Type in Notes and, with the keyboard still open, tap Next, then Prev
   - Tap a tick right after a swipe
   - Swipe, then at once scroll down the list
+  - Swipe while the phone is busy and stutters
+  - Drag half way to the next exercise, hold the finger still for two seconds, then lift it
   - Tap a done set's tick while the page is still moving
   - On the second exercise, use the phone's Back gesture
 invariants:
   - A swipe goes one exercise on; after the last one comes "What's next?"
   - Two quick swipes in a row go one or two exercises on, never more; a second one begun before the first page is halfway across may go only one (known limit)
-  - It always stops on a whole exercise, never between two or on an empty one
+  - It always stops on a whole exercise, never between two or on an empty one, and doesn't slide past it first
+  - The page stays under a resting finger until it lifts
   - No swipe ticks, removes or changes a set, starts the rest timer or asks anything
   - The next exercise starts at its top
   - The note is still there, on the exercise it was typed on
