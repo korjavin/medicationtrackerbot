@@ -73,12 +73,31 @@ class LocalStateTest {
         try {
             assertEquals("error: write failed", call(set("lost")))
             assertEquals("has-data", call())
+            assertEquals("an erase over records", "error: write failed", call(set("none")))
+            assertEquals("has-data", call())
             // The wipe does not start without its none: no gate taken, nothing deleted.
             var wiped: Boolean? = null
             LocalWipe.run(c) { wiped = it }
             assertEquals(false, wiped)
             assertFalse(LocalWipe.gate.busy)
         } finally {
+            dir.delete()
+        }
+    }
+
+    /** The state is none already: a full disk refuses neither local.reset nor Join and erase. */
+    @Test
+    fun theStateItAlreadyHasNeedsNoWrite() {
+        dir.deleteRecursively()
+        assertTrue(dir.createNewFile()) // every write fails, as above
+        try {
+            assertEquals("none", call(set("none")))
+            assertEquals("error: write failed", call(set("lost")))
+            assertEquals("the failed write left nothing behind", "none", call(set("none")))
+            LocalWipe.run(c) {}
+            assertTrue("the wipe did not start", LocalWipe.gate.busy)
+        } finally {
+            LocalWipe.gate.end()
             dir.delete()
         }
     }

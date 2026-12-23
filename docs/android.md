@@ -1224,12 +1224,26 @@ reminder rings.
 `local.state` op on a fresh install; 30 times set, `am force-stop` as soon as
 it answered, the value read from disk and after a new start; a reminder with
 `lost` stored and the app force-stopped (its alarm asserted gone), not opened
-(measured only); a saved reading, the database directory deleted while the app
-is stopped, then opened: the state becomes `lost`, the alarm is back and rings
-with the stored rows unchanged, and a restore brings the reading back;
-`local.reset` after `lost`. The database part needs a bundle with
-`/js/local-state.js` (med-4kmt.2), else `results.localState.opened` says it did
-not run.
+(measured only); `local.reset` after `lost`.
+
+**`local-lost`**, **`local-lost-restore`**, **`local-lost-live`** (bd
+med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
+124): the lost-database screen of med-4kmt.2 on a real database
+(`android/qa/local-state-lib.mjs` holds the shared parts).
+- `local-lost`: controls (a new install, only settings changed, every entry
+  deleted by hand, starts over records: no screen); a
+  reminder set, `am force-stop`, the database directory deleted, opened: the
+  screen, the reminder rings with the stored rows unchanged; how long the empty
+  app shows before the screen (`results.localLost.emptyMs`, frames in
+  `frames/`); Restore through the button and Android's picker, every record
+  compared; Start new, cancelled and confirmed.
+- `local-lost-restore`: the app force-stopped as soon as Restore finished (10
+  tries), and at set times around that moment (10 tries).
+- `local-lost-live`: table files overwritten under the running app, open and
+  behind the app lock; also with the lock's refusal reaching the page only
+  after 3.5 s (an init script of the test holds it back). Where the PIN prompt
+  is missing after a return from Home (med-5yht) it presses Unlock; each press
+  is a warning on the run's page and in `results.localLostLive.unlockPressed`.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -1695,7 +1709,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   |---|---|
   | `setEgressHosts {hosts}` | `LocalOrigin.validHosts` (≤ 8 bare DNS names, whole list or `invalid hosts`), stored under `wgLocalEgressHosts`; replies `{changed}` — the page reloads itself when true and the next document's CSP `connect-src` lists the hosts |
   | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
-  | `local.state {set?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state}` with `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. Emulator proof: `local-state`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
+  | `local.state {set?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state}` with `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
   | `local.leave {url?}` | without `url`: replies `true`, stays in local mode and reloads home with `?invite=1` (F1; nothing else changes, the move stash stays; bd med-ta2n.12). With `url` (bd med-ta2n.12.1): `AccountUrl.parse` or `invalid url` (nothing changes; a `null`/empty/non-string `url` too), else `true` and `enterAccount` — the account opens on that URL, the move stash is **kept** for it, the leave stash and the invite slot go. With `erase: true` too ("Join and erase", bd med-r1j2.8) **and a `/claim` path** (the add-device hand-off `https://<sub>.<base>/claim#<slot>.<TK>`; `Invite.armsErase`, bd med-r1j2.14, as iOS): the same open, nothing erased yet; the move stash is dropped (no merge) and the shell remembers the erase for that URL's host only (`wgJoinEraseHost` + `wgJoinEraseAt`) for 10 minutes, the add-device code's life — see `local.erase`. `erase: true` on any other URL (an invite) is a plain leave: nothing armed, the move stash kept |
   | `move.stash {vault}` | the local → cloud move (bd med-nt9p.32.17, [`Move.kt`](../android/app/src/main/java/com/example/medtracker/Move.kt)): writes the vault v1 JSON string to `no_backup/move/vault.json` (temp file + rename, one stash at a time, replaces the old one); `invalid vault` when missing, empty or not a string, `too large` above 64 MB (UTF-8 bytes); replies `true` |
   | `leave.take` | local pickup (bd med-o7zq.36.3): replies `{vault}` or `null`; does not delete (same as `move.take`) |
