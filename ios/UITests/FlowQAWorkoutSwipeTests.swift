@@ -203,7 +203,10 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
             sameSets("k")
         }
 
-        // h. A tap on the tick right after a swipe works. It logs a set.
+        // h. A tap on the tick right after a swipe works. It logs a set. Leave the
+        // exercise first: check j scrolled it, and a swipe opens it at its top, so
+        // a tick measured now would be 39 pt off (run 51297056019).
+        go(1)
         go(2)
         let tick = QA.target(QA.flow(app), "tick")
         XCTAssertNotNil(tick, "h. no pending set on exercise 2")

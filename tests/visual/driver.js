@@ -1929,7 +1929,7 @@
     function traceStrip() {
         const t = qa.memo.strip = { scrollend: 'onscrollend' in window, frames: 0, blank: 0, path: [], touches: [], off: [], ticks: [], ignored: [], settled: [], clicks: [] };
         const live = () => document.querySelector('#workout-session-logs > .wg-session-strip');
-        const touch = traceTouches(live);
+        const touch = traceTouches(live, () => changed());
         let titleTaps = 0;
         let parked = false;
         let current = 0;
@@ -1975,15 +1975,19 @@
             };
             hold();
         });
+        // Also asked before each scroll event counts: one that follows the change in
+        // the same frame is not the movement the change waited for.
+        const changed = () => {
+            const ui = window.WorkoutSessionsState.ui || {};
+            const now = ui.addStep ? 'next' : ui.current;
+            if (now === undefined || now === current) return;
+            current = now;
+            if (!clicked) t.settled = [...t.settled.slice(-11), Math.round(window.performance.now() - touch.moved)];
+        };
         const frame = () => {
             if (qa.memo.strip !== t) return;
             const strip = live();
-            const ui = window.WorkoutSessionsState.ui || {};
-            const now = ui.addStep ? 'next' : ui.current;
-            if (now !== undefined && now !== current) {
-                current = now;
-                if (!clicked) t.settled = [...t.settled.slice(-11), Math.round(window.performance.now() - touch.moved)];
-            }
+            changed();
             if (parked && sessionState().box !== null) { parked = false; strip.style.scrollSnapType = ''; }
             const g = window.__swipeTrace.at(-1);
             if (g) t.gesture = { ...g, at: g.at.filter((_, i) => i === g.at.length - 1 || i % Math.ceil(g.at.length / 40) === 0) };
@@ -2007,12 +2011,12 @@
     // `at`: [ms since the finger-down, where the strip stood in widths], per frame
     // until 2.5 s after the lift; `still`: how long the strip hadn't moved before
     // the finger-down; `end` and `pointer`: touchend or touchcancel, pointerup or
-    // pointercancel. Returns when the strip last moved.
-    function traceTouches(live) {
+    // pointercancel. Returns when the strip last moved; `before` runs ahead of each move.
+    function traceTouches(live, before) {
         const all = (window.__swipeTrace = []);
         const seen = { moved: 0 };
         const on = { passive: true, capture: true };
-        window.addEventListener('scroll', (e) => { if (e.target === live()) seen.moved = window.performance.now(); }, on);
+        window.addEventListener('scroll', (e) => { if (e.target === live()) { before(); seen.moved = window.performance.now(); } }, on);
         for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { if (all.length) all.at(-1).pointer = type; }, on);
         window.addEventListener('touchstart', (e) => {
             const from = window.performance.now();
