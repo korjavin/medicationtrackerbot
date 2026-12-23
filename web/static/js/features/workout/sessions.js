@@ -46,8 +46,10 @@
 // modal close so a change made right before closing isn't dropped.
 let _autosaveTimer = null; // module-state: single pending debounce timer for the open session modal
 let _autosaveInFlight = null; // module-state: serializes overlapping autosaves for the open session modal
+let _closeRefused = false; // module-state: a failed save already kept the session open once since the last edit
 
 function scheduleAutosave() {
+    _closeRefused = false;
     if (_autosaveTimer) clearTimeout(_autosaveTimer);
     _autosaveTimer = setTimeout(() => {
         _autosaveTimer = null;
@@ -91,7 +93,10 @@ function runAutosave() {
 // close path uses this so an offline/5xx flush keeps the modal open with the
 // inline error instead of tearing it down and dropping the unsaved edit.
 async function flushPendingAutosave() {
-    const hadPending = !!_autosaveTimer;
+    // A log still dirty with no timer is an edit whose save failed: try it again.
+    // Not while a save is in flight: that one covers it, or fails and says so.
+    const hadPending = !!_autosaveTimer
+        || (!_autosaveInFlight && (window.WorkoutSessionsState.logs || []).some((l) => l._dirty));
     if (_autosaveTimer) { clearTimeout(_autosaveTimer); _autosaveTimer = null; }
     if (hadPending) {
         try { return await runAutosave(); } catch (_) { return false; /* inline error already surfaced */ }
@@ -102,6 +107,7 @@ async function flushPendingAutosave() {
 }
 
 function cancelAutosave() {
+    _closeRefused = false;
     if (_autosaveTimer) { clearTimeout(_autosaveTimer); _autosaveTimer = null; }
     // Drop any prior session's in-flight/settled save promise so it can't leak
     // into the next modal's close (flushPendingAutosave would otherwise await a
@@ -3037,8 +3043,13 @@ async function closeWorkoutSessionModal() {
     const st = window.WorkoutSessionsState;
     st.closing = true;
     let flushed = false;
+    // Refused only once per edit: a save that can never succeed (the log was deleted
+    // on another device) must not lock the user in; the next Close tries, then goes.
+    // Read before the save: a double tap is one Close.
+    const refused = _closeRefused;
     try { flushed = await flushPendingAutosave(); } finally { st.closing = false; }
-    if (!flushed) {
+    if (!flushed && !(refused && _closeRefused)) {
+        _closeRefused = true;
         const strip = _sessionStrip();
         if (strip) _settleSessionStrip(strip);
         return;

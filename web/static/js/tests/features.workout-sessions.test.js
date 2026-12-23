@@ -2192,7 +2192,9 @@ describe('features/workout/sessions.js — split-file integration', () => {
 
     it('a save that can never succeed does not lock the user in: the second Close goes through', async () => {
       await failOnHide();
-      await env.window.closeWorkoutSessionModal();
+      // A double tap is one Close.
+      await Promise.all([env.window.closeWorkoutSessionModal(), env.window.closeWorkoutSessionModal()]);
+      expect(updates).toHaveLength(2);
       expect(env.window.WorkoutSessionsState.data).not.toBeNull();
       env.window.updateLocalSet(0, 1, 'reps', '10'); // a new edit is refused once again
       await env.window.closeWorkoutSessionModal();
