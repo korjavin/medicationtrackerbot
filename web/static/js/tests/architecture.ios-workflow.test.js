@@ -1,4 +1,7 @@
-import { readFileSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 // Exercise the checked-in Actions expression, rather than a separate policy copy.
@@ -40,6 +43,68 @@ describe('iOS distribution dispatch safety', () => {
             health_sign: Boolean(mask & 8), visual_scenes: mask & 16 ? 'health-kit-import' : '', qa_parts: mask & 32 ? 'core' : '',
         };
         expect(selectsBuild({ event_name: 'workflow_dispatch', event: {} }, inputs)).toBe(mask === 0);
+    });
+});
+
+describe('iOS visual shard summary (bd med-tu1f)', () => {
+    // The checked-in Summary step itself, run by bash on a made-up shots/ folder.
+    const step = workflow.split('\n  visual:\n')[1].split('\n      - name: Summary\n')[1];
+    const script = step.match(/ {8}run: \|\n((?: {10}.*\n|\n)+)/)[1]
+        .replace(/^ {10}/gm, '').replace(/\$\{\{.*?\}\}/g, 'x');
+    const scenes = ['native-lock', 'today', 'food-log', 'meds'];
+
+    // shots: scene → its probe report, or null for a picture without one.
+    const summarize = (shots) => {
+        const dir = mkdtempSync(join(tmpdir(), 'visual-summary-'));
+        try {
+            const out = join(dir, 'shots', 'iPhone-16e');
+            mkdirSync(out, { recursive: true });
+            writeFileSync(join(dir, 'devices'), 'iPhone-16e=UDID\n');
+            for (const [name, report] of Object.entries(shots)) {
+                writeFileSync(join(out, `${name}.png`), '');
+                if (report) writeFileSync(join(out, `${name}.json`), JSON.stringify(report));
+            }
+            const summary = join(dir, 'summary.md');
+            const run = spawnSync('bash', ['-e', '-c', script], {
+                cwd: dir, encoding: 'utf8',
+                env: { ...process.env, SCENES: scenes.join(','), RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary },
+            });
+            return { status: run.status, log: run.stdout + run.stderr, summary: readFileSync(summary, 'utf8') };
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    };
+    const ok = { ok: true };
+
+    it('is red and names the missing scenes when the shard was cut short', () => {
+        const { status, log, summary } = summarize({ 'native-lock': null, today: ok });
+        expect(status).toBe(1);
+        expect(log).toMatch(/::error title=ios-visual iPhone-16e::.*never shot: food-log meds\n/);
+        expect(summary).toContain('- Stopped early, never shot: food-log meds\n');
+        expect(summary).toContain('- Without a picture: food-log meds\n');
+    });
+
+    it('is red when only the last scene never ran', () => {
+        const { status, log } = summarize({ 'native-lock': null, today: ok, 'food-log': ok });
+        expect(status).toBe(1);
+        expect(log).toContain('never shot: meds\n');
+    });
+
+    it('is green on a complete shard and names its ok:false scenes', () => {
+        const { status, log, summary } = summarize({
+            'native-lock': null, today: ok, 'food-log': { ok: false, error: 'timeout: ready #x' }, meds: ok,
+        });
+        expect(status).toBe(0);
+        expect(log).not.toContain('::error');
+        expect(summary).toContain('- Without a picture: none\n');
+        expect(summary).toContain('- Probe report not ok: food-log\n');
+    });
+
+    it('only warns about one missing scene in a run that reached the end', () => {
+        const { status, log, summary } = summarize({ 'native-lock': null, today: ok, meds: ok });
+        expect(status).toBe(0);
+        expect(log).toContain('::warning title=ios-visual iPhone-16e/food-log::no screenshot');
+        expect(summary).toContain('- Stopped early, never shot: none\n- Without a picture: food-log\n');
     });
 });
 

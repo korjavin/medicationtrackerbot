@@ -152,7 +152,9 @@ final class VisualQATests: XCTestCase {
     private func run(_ scene: Scene) {
         if scene.name == "health-kit-import" {
             do { try HealthDiagnosticTests.run(seed: true, in: self) }
-            catch { XCTFail("HealthKit seeding failed: \(error)"); return }
+            // No return: every scene that ran leaves a picture; the visual job reads
+            // a list with no last picture as stopped early (bd med-tu1f).
+            catch { XCTFail("HealthKit seeding failed: \(error)") }
         }
         let app = XCUIApplication()
         // Launch arguments land in NSArgumentDomain, over the persisted choice:
