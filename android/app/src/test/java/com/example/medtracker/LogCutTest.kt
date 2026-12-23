@@ -13,6 +13,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -254,6 +255,22 @@ class LogCutTest {
         LogCut.beforeWebView(object : ContextWrapper(c) {
             override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = throw OutOfMemoryError()
         })
+    }
+
+    /**
+     * A size that differs between the read and the cut: left alone. This kernel file does so every time: it
+     * reads as two bytes ("0\n", an unfinished header) and says its size is 0. Not covered here: a failing sync.
+     */
+    @Test
+    fun aLogWhoseSizeChangedSinceTheReadIsLeftAlone() {
+        val odd = File("/proc/self/oom_score_adj")
+        assumeTrue(odd.canWrite())
+        val was = odd.readText()
+        java.nio.file.Files.createSymbolicLink(File(dir, "000007.log").toPath(), odd.toPath())
+        LogCut.beforeWebView(c)
+        val line = lines().single()
+        assertTrue(line, Regex("shell log cut changed size=${was.length} ms=\\d+$").containsMatchIn(line))
+        assertEquals(was, odd.readText())
     }
 
     /** The folder is the one the backup rules name: a changed path must not turn the cut off. */
