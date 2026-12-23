@@ -1020,6 +1020,8 @@ class MainActivity : Activity() {
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
+                // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
+                val reset = LocalState.set(this, LocalState.NONE)
                 prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
                 move.clear()
                 leave.clear()
@@ -1027,8 +1029,10 @@ class MainActivity : Activity() {
                 Notifications.clear(this)
                 // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
                 if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                answer(true)
+                if (reset) answer(true) else answer(null, "write failed")
             }
+            // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
+            "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }
             // "Join and erase", account side (bd med-r1j2.8, cloud-boot.js finishJoinErase): the joined
             // account booted unlocked. Only for the host local.leave {erase} remembered, within the code's
             // 10 minutes: wipe the local origin's website data plus local.reset's native share. Reminders

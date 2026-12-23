@@ -618,7 +618,9 @@ describe('features/workout/sessions.js — split-file integration', () => {
       expect(window.WorkoutSessionsState.ui.current).toBe(2);
       expect(document.querySelector('#workout-session-logs .wg-ex__name').textContent).toBe('Face pull');
       // Nothing logged yet: no "0 × 0 · bodyweight" target line (Iris).
-      expect(document.querySelector('#workout-session-logs .wg-workouts-session-exercise__mono').hidden).toBe(true);
+      // The line stays, empty: the first tick must not push the rows down (med-2npr).
+      const target = document.querySelector('#workout-session-logs .wg-workouts-session-exercise__mono');
+      expect([target.textContent, target.hidden]).toEqual(['', false]);
 
       // Then the plan's rows get logged (higher log ids than the add, and the
       // details read sorts by id) and the session reopens: still plan, then add.
@@ -2063,6 +2065,195 @@ describe('features/workout/sessions.js — split-file integration', () => {
     expect(status.textContent).toBe('');
   });
 
+  describe('the page is hidden while an edit waits for its autosave (med-zn77)', () => {
+    let updates;
+    let answer; // what logs/update answers
+
+    beforeEach(() => {
+      const { window, document } = env;
+      installApiCache(window);
+      window.loadWorkoutHistoryTab = vi.fn();
+      window.WorkoutSessionsState.data = { id: 42, status: 'in_progress' };
+      window.WorkoutSessionsState.originalStatus = 'in_progress';
+      window.WorkoutSessionsState.logs = [
+        { id: 7, exercise_id: 1, exercise_name: 'Bench', sets_completed: 2, reps_completed: 8, weight_kg: 60, notes: '' }
+      ];
+      window.renderWorkoutSessionLogs(document.getElementById('workout-session-logs'));
+      updates = [];
+      answer = async () => ({ ok: true });
+      window.apiCall = vi.fn(async (endpoint, method, payload) => {
+        if (!endpoint.startsWith('/api/workout/sessions/logs/update')) return [];
+        updates.push(payload);
+        return answer();
+      });
+      vi.useFakeTimers();
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    const setHidden = async (hidden) => {
+      Object.defineProperty(env.document, 'hidden', { configurable: true, value: hidden });
+      env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+      if (hidden) env.window.dispatchEvent(new env.window.Event('pagehide')); // leaving a page fires both
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it('saves at once and only once; coming back sends nothing and shows no error', async () => {
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      expect(updates.map((u) => u.sets[0].weight_kg)).toEqual([65]);
+      await setHidden(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(updates).toHaveLength(1);
+      expect(env.document.getElementById('workout-session-autosave-status').textContent).toBe('');
+    });
+
+    it('coming back to a waiting edit leaves it to its timer', async () => {
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(false);
+      expect(updates).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(updates).toHaveLength(1);
+    });
+
+    it('nothing waiting, or no workout open: no request', async () => {
+      await setHidden(true);
+      env.window.WorkoutSessionsState.data = null;
+      await setHidden(true);
+      expect(env.window.apiCall).not.toHaveBeenCalled();
+    });
+
+    it('a second edit waiting behind a running save is saved after it, never beside it', async () => {
+      const first = deferred();
+      answer = () => (updates.length === 1 ? first.promise : Promise.resolve({ ok: true }));
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await vi.advanceTimersByTimeAsync(800);
+      env.window.updateLocalSet(0, 1, 'reps', '10');
+      await setHidden(true);
+      expect(updates).toHaveLength(1);
+      first.resolve({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates.map((u) => [u.sets[0].weight_kg, u.sets[1].reps])).toEqual([[65, 8], [65, 10]]);
+    });
+
+    it('a failed save keeps the edit for the next one', async () => {
+      answer = async () => null;
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      expect(env.window.WorkoutSessionsState.logs[0]).toMatchObject({ _dirty: true, _setsDirty: true });
+      expect(env.document.getElementById('workout-session-autosave-status').classList.contains('is-error')).toBe(true);
+      answer = async () => ({ ok: true });
+      await setHidden(false);
+      env.window.updateLocalSet(0, 1, 'reps', '10');
+      await setHidden(true);
+      expect(updates).toHaveLength(2);
+      expect([updates[1].sets[0].weight_kg, updates[1].sets[1].reps]).toEqual([65, 10]);
+    });
+
+    // The save on hide failed and used up the timer; the user is back, the edit still unsaved.
+    const failOnHide = async () => {
+      answer = async () => null;
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(1);
+    };
+
+    it('after a failed save on hide, Close saves the edit first', async () => {
+      await failOnHide();
+      answer = async () => ({ ok: true });
+      await env.window.closeWorkoutSessionModal();
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65]);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('after a failed save on hide, Add exercise saves the edit first', async () => {
+      await failOnHide();
+      answer = async () => ({ ok: true });
+      env.window.showWorkoutSessionModal = vi.fn();
+      await env.window.saveNewSessionExercise({ id: 99, name: 'Squat', default_reps_min: 5 });
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65]);
+      const paths = env.window.apiCall.mock.calls.map((c) => c[0]);
+      expect(paths.lastIndexOf('/api/workout/sessions/logs/update')).toBeLessThan(paths.indexOf('/api/workout/sessions/logs/create'));
+    });
+
+    it('a second failure at Close: one try, still open; the next hide tries once, the next Close saves', async () => {
+      await failOnHide();
+      await env.window.closeWorkoutSessionModal();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(updates).toHaveLength(2);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      expect(env.window.WorkoutSessionsState.logs[0]).toMatchObject({ _dirty: true, _setsDirty: true });
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(3);
+      answer = async () => ({ ok: true });
+      await env.window.closeWorkoutSessionModal();
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65, 65, 65]);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a save that can never succeed does not lock the user in: the second Close goes through', async () => {
+      await failOnHide();
+      // A double tap is one Close.
+      await Promise.all([env.window.closeWorkoutSessionModal(), env.window.closeWorkoutSessionModal()]);
+      expect(updates).toHaveLength(2);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      env.window.updateLocalSet(0, 1, 'reps', '10'); // a new edit is refused once again
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      await vi.advanceTimersByTimeAsync(600);
+      await env.window.closeWorkoutSessionModal();
+      expect(updates).toHaveLength(4);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a refused Close says so once; the second tap of a double tap does not close, even when the save fails at once', async () => {
+      env.window.safeToast = vi.fn();
+      await failOnHide();
+      await env.window.closeWorkoutSessionModal();
+      await vi.advanceTimersByTimeAsync(150);
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      expect(updates).toHaveLength(2);
+      expect(env.window.safeToast.mock.calls).toEqual([["This change couldn't be saved. Close again to leave without it.", 'error']]);
+      await vi.advanceTimersByTimeAsync(400);
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    const statusPuts = () => env.window.apiCall.mock.calls.filter((c) => c[0].startsWith('/api/workout/sessions/status')).map((c) => c[2].status);
+
+    it('a Finish that failed leaves the workout in progress at the next hide; Finish again completes it', async () => {
+      env.window.safeForm = vi.fn(async () => true);
+      answer = async () => null;
+      await env.window.finishWorkoutSession();
+      expect(updates).toHaveLength(1);
+      answer = async () => ({ ok: true });
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(2); // the log is saved, the status is not touched
+      expect(statusPuts()).toEqual([]);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      await env.window.finishWorkoutSession();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(statusPuts()).toEqual(['completed']);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a status picked in the overview whose save failed on hide is saved at Close', async () => {
+      const api = env.window.apiCall;
+      let down = true;
+      env.window.apiCall = vi.fn((...a) => (down && a[0].startsWith('/api/workout/sessions/status') ? null : api(...a)));
+      env.window.setWorkoutSessionStatus('skipped');
+      await setHidden(true);
+      await setHidden(false);
+      down = false;
+      await env.window.closeWorkoutSessionModal();
+      expect(statusPuts()).toEqual(['skipped', 'skipped']);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+  });
+
   // ===========================================================================
   // Save button removed, Cancel relabelled Close, close flushes pending edit
   // (med-eas.71, Task 3). The Close label later became an icon-only button:
@@ -2251,7 +2442,152 @@ describe('features/workout/sessions.js — split-file integration', () => {
     expect(log.sets[1].weight_kg).toBe(500);
   });
 
-  it('one-tap RPE chips rate the just-ticked set and the active pending set (med-5wgd)', async () => {
+  describe('the RPE strip keeps the rows still (med-2npr, kit SE1–SE5)', () => {
+    const $ = (sel) => env.document.getElementById('workout-session-logs').querySelector(sel);
+    const row = (r) => $(`.wg-set[data-row="${r}"]`);
+    const tick = (r) => row(r).querySelector('.wg-set__done').click();
+    const effort = (n) => $(`.wg-effort [aria-label$=", RPE ${n}"]`);
+    const rated = () => $('.wg-effort__label b').textContent;
+    const highlighted = () => $('.wg-set__adjust')?.closest('.wg-set').dataset.row ?? null;
+    const log = () => env.window.WorkoutSessionsState.logs[0];
+    const small = (r, field) => row(r).querySelector(`[data-field="${field}"] small`)?.textContent ?? null;
+    // Per row: x done, · open, then its RPE.
+    const sets = () => log()._rows.map((r) => (log().sets.includes(r) ? 'x' : '·') + (r.rpe ?? '')).join(' ');
+    afterEach(() => env.window.flushPendingAutosave()); // no save outlives its page
+    const done = (...rpes) => rpes.map((rpe, i) => ({ set_index: i, weight_kg: 40, reps: 5, set_type: 'normal', ...(rpe ? { rpe } : {}) }));
+
+    function open(over = {}, uiOver = {}) {
+      const { window, document } = env;
+      installApiCache(window);
+      window.loadWorkoutHistoryTab = vi.fn();
+      window.WorkoutSessionsState.ui = null;
+      window.WorkoutSessionsState.data = { id: 42, status: 'in_progress' };
+      window.WorkoutSessionsState.originalStatus = 'in_progress';
+      window.WorkoutSessionsState.logs = [
+        { id: 5, exercise_id: 1, exercise_name: 'Bench', sets: [], _setsInit: true, sets_completed: 0, reps_completed: 5, weight_kg: 40, notes: '', _targetSets: 4, _target: { reps: 5, weight_kg: 40 }, ...over },
+      ];
+      window.renderWorkoutSessionLogs(document.getElementById('workout-session-logs'));
+      Object.assign(window.WorkoutSessionsState.ui, uiOver);
+      window.renderWorkoutSessionLogs(document.getElementById('workout-session-logs'));
+    }
+
+    // jsdom has no geometry: the tick button's place is what stands above it,
+    // every block that takes height, in order. The pixels are measured by the
+    // workout-tick-moves-no-row flow (tests/visual/playwright/flows.mjs).
+    const BLOCKS = '.wg-ex__meta, .wg-workouts-session-exercise__mono, .wg-plates, .wg-effort, .wg-sethead, .wg-set, .wg-set__adjust, .wg-set__rpe-picks, .wg-set__more, .wg-note';
+    function place(r) {
+      const btn = row(r).querySelector('.wg-set__done');
+      return Array.from(btn.closest('.wg-ex').querySelectorAll(BLOCKS))
+        .filter((el) => !el.hidden && (el.compareDocumentPosition(btn) & 4))
+        .map((el) => el.classList[0] === 'wg-workouts-session-exercise__mono' ? 'mono' : el.classList[0]).join(' ');
+    }
+
+    it.each([
+      ['the first set', {}, {}, 0],
+      ['a middle set', { sets: done(null) }, {}, 1],
+      ['the last set', { sets: done(null, null, null) }, {}, 3],
+      ['set 3 while set 1 is open and highlighted', {}, {}, 2],
+      ['set 2 while set 3 is highlighted', {}, { active: { li: 0, row: 2 } }, 1],
+      ['the highlighted last set while set 1 is open', {}, { active: { li: 0, row: 3 } }, 3],
+      ['the first set of an added exercise', { _targetSets: 0, _target: undefined, source: 'library', status: '' }, {}, 0],
+      ['set 2 with the panel of set 1 open', { sets: done(null) }, { more: { li: 0, row: 0 } }, 1],
+      ['a set rated 8', { sets: done(null, 8) }, {}, 1],
+    ])('tick, un-tick and a second tap leave the button in its place: %s', (_name, over, uiOver, r) => {
+      open(over, uiOver);
+      const at = place(r);
+      const before = sets();
+      const rpes = () => sets().replace(/[x·]/g, '');
+      for (let i = 0; i < 4; i++) { // tick, un-tick, tick, un-tick (or the other way round)
+        tick(r);
+        expect(place(r)).toBe(at);
+        expect(rpes()).toBe(before.replace(/[x·]/g, ''));
+        if (i % 2) expect(sets()).toBe(before);
+      }
+    });
+
+    it('names the set it rates: highlighted, last tapped, last done after a reload, and after a delete', async () => {
+      open();
+      expect(rated()).toBe('Set 1');
+      expect($('.wg-effort').getAttribute('aria-label')).toBe('RPE for set 1');
+      row(1).querySelector('[data-field="reps"]').click(); // highlights set 2
+      expect(rated()).toBe('Set 2');
+      tick(2);
+      expect(rated()).toBe('Set 3');
+      tick(0);
+      expect(rated()).toBe('Set 1');
+      tick(2); // un-tick
+      expect(rated()).toBe('Set 3');
+
+      open({ sets: done(null, null) }); // a reload
+      expect(rated()).toBe('Set 2');
+
+      env.window.safeConfirm = vi.fn(async (_msg, ok) => ok(true));
+      env.window.apiCall = vi.fn(async () => ({ ok: true }));
+      tick(2);
+      expect(rated()).toBe('Set 3');
+      row(2).querySelector('.wg-set__idx').click();
+      $('.wg-set__delete').click();
+      await vi.waitFor(() => expect(rated()).toBe('Set 2')); // the last done one
+      open();
+      tick(1);
+      tick(1);
+      expect(rated()).toBe('Set 2');
+      row(1).querySelector('.wg-set__idx').click();
+      $('.wg-set__delete').click();
+      await vi.waitFor(() => expect(rated()).toBe('Set 1')); // none done: the highlighted one
+    });
+
+    it('the ± go from a ticked set to the next open one below, never up; a panel stays open', () => {
+      open();
+      tick(0);
+      expect(highlighted()).toBe('1');
+      tick(2); // below the highlighted one
+      expect(highlighted()).toBe('1');
+      row(3).querySelector('[data-field="reps"]').click();
+      row(0).querySelector('.wg-set__idx').click();
+      tick(3);
+      expect(highlighted()).toBeNull(); // set 2 is open, but above
+      expect(row(0).querySelectorAll('.wg-set__more').length).toBe(2);
+      expect(rated()).toBe('Set 4');
+      row(1).querySelector('[data-field="reps"]').click();
+      expect(highlighted()).toBe('1');
+    });
+
+    it('a rated set shows its RPE in the reps cell in every state; an unrated one keeps "last N"', () => {
+      open({ sets: done(8) }, { last: { Bench: [{ weight_kg: 35, reps: 6 }] } });
+      expect(small(0, 'reps')).toBe('RPE 8');
+      tick(0);
+      expect(highlighted()).toBe('0');
+      expect([small(0, 'weight_kg'), small(0, 'reps')]).toEqual(['last 35', 'RPE 8']);
+      row(2).querySelector('[data-field="reps"]').click();
+      expect(small(0, 'reps')).toBe('RPE 8');
+      expect(small(2, 'reps')).toBe('last 6');
+    });
+
+    it('Apply or a second tap on the chip closes an open "Try N kg" card, a tick does not', async () => {
+      const chip = () => $('.wg-workouts-session-exercise__suggest-chip');
+      const card = () => $('.wg-workouts-session-exercise__suggest');
+      const settle = () => new Promise((r) => setTimeout(r, 0));
+      env.window.apiCall = vi.fn(async (e) => (String(e).includes('suggest-target') ? { target_weight_kg: 42.5 } : []));
+      open({ sets: done(null, null, null) });
+      await settle();
+      chip().click();
+      await settle();
+      tick(3); // nothing left to apply it to
+      await settle();
+      expect(card().querySelector('.wg-workouts-session-exercise__suggest-apply').disabled).toBe(true);
+      tick(3);
+      await settle();
+      expect(card().querySelector('.wg-workouts-session-exercise__suggest-apply').disabled).toBe(false);
+      tick(3);
+      await settle();
+      chip().click();
+      await settle();
+      expect([chip(), card()]).toEqual([null, null]);
+    });
+  });
+
+  it('one tap on the RPE strip rates the set last ticked, or the highlighted one (med-5wgd, med-2npr)', async () => {
     const { window, document } = env;
     installApiCache(window);
     window.loadWorkoutHistoryTab = vi.fn();
@@ -2264,23 +2600,25 @@ describe('features/workout/sessions.js — split-file integration', () => {
     window.renderWorkoutSessionLogs(container);
     const log = window.WorkoutSessionsState.logs[0];
     const row = (r) => container.querySelector(`.wg-set[data-row="${r}"]`);
-    const chip = (r, n) => row(r).querySelector(`.wg-set__rpe-picks [aria-label="RPE ${n}"]`);
+    const chip = (r, n) => container.querySelector(`.wg-effort [aria-label="Set ${r + 1}, RPE ${n}"]`);
     const repsSmall = (r) => row(r).querySelector('[data-field="reps"] small');
 
-    // The unrated latest done row and the active pending row both carry chips 6–10.
-    expect(row(0).querySelectorAll('.wg-set__rpe-picks .wg-pick').length).toBe(5);
-    expect(row(1).querySelector('.wg-set__rpe-picks')).not.toBeNull();
-    expect(row(2).querySelector('.wg-set__rpe-picks')).toBeNull();
+    // One strip with buttons 6–10 above the table, for the last done set; none in the rows.
+    expect(container.querySelectorAll('.wg-effort .wg-pick').length).toBe(5);
+    expect(container.querySelector('.wg-effort').nextElementSibling.className).toBe('wg-sethead');
+    expect(container.querySelector('.wg-set [aria-label*="RPE 8"]')).toBeNull();
     expect(repsSmall(0)).toBeNull();
 
-    // Rate the ticked set: one tap; chips vanish and the row shows "RPE 8".
+    // Rate it: one tap; the button stays, pressed, and the row shows "RPE 8".
     chip(0, 8).click();
     expect(log.sets[0].rpe).toBe(8);
     expect(log._setsDirty).toBe(true);
-    expect(row(0).querySelector('.wg-set__rpe-picks')).toBeNull();
+    expect(chip(0, 8).getAttribute('aria-pressed')).toBe('true');
     expect(repsSmall(0).textContent).toBe('RPE 8');
 
-    // Rate the active pending row before ticking; tapping the pressed chip clears it.
+    // The next set, ticked and un-ticked: tapping the pressed button clears the rating.
+    row(1).querySelector('.wg-set__done').click();
+    row(1).querySelector('.wg-set__done').click();
     chip(1, 9).click();
     expect(chip(1, 9).getAttribute('aria-pressed')).toBe('true');
     chip(1, 9).click();
@@ -2289,10 +2627,7 @@ describe('features/workout/sessions.js — split-file integration', () => {
     chip(1, 9).click();
     row(1).querySelector('.wg-set__done').click();
     expect(log.sets[1].rpe).toBe(9);
-    // Rated on tick: no chip row on it, the next set is now the active one.
-    expect(row(1).querySelector('.wg-set__rpe-picks')).toBeNull();
     expect(repsSmall(1).textContent).toBe('RPE 9');
-    expect(row(2).querySelector('.wg-set__rpe-picks')).not.toBeNull();
     expect(container.textContent).not.toMatch(/RPE (null|—)/);
 
     let updatePayload = null;
@@ -2711,7 +3046,7 @@ describe('features/workout/sessions.js — plate-loading chip (med-v75c.2)', () 
     const chip = card.querySelector('.wg-workouts-session-exercise__plates');
     expect(chip).not.toBeNull();
     // Mounted directly after the mono row.
-    expect(card.querySelector('.wg-workouts-session-exercise__mono').nextElementSibling).toBe(chip);
+    expect(card.querySelector('.wg-workouts-session-exercise__mono').nextElementSibling).toBe(chip.parentElement);
 
     const svg = chip.querySelector('svg.wg-plates__glyph');
     expect(svg).not.toBeNull();
@@ -2729,6 +3064,35 @@ describe('features/workout/sessions.js — plate-loading chip (med-v75c.2)', () 
     // (The swap button's kit icon is a separate svg, outside the glyph.)
     expect(svg.outerHTML).not.toMatch(/fill=|stroke=|style=/);
     expect(chip.outerHTML).not.toMatch(/style=/);
+  });
+
+  it('the strip has room for every weight of the exercise and only grows while it is open (med-2npr)', async () => {
+    const { window, document } = env;
+    // Two done sets, one open at the target 73 (its text has a delta).
+    const sets = [72, 8].map((weight_kg, i) => ({ set_index: i, weight_kg, reps: 5, set_type: 'normal' }));
+    await openChipSession(window, { logs: [chipLog({ sets, sets_completed: 2 })], rows: [{ ...ROWS[0], target_weight_kg: 73 }] });
+    const box = () => firstCard(document).querySelector('.wg-workouts-session-exercise__equip');
+    // The lines laid out in the strip's one cell, sorted: which one shows does not matter for its height.
+    const lines = () => Array.from(box().children, (el) => el.querySelector('.wg-plates__line').textContent).sort();
+    const tick = (r) => document.querySelector(`#workout-session-logs .wg-set[data-row="${r}"] .wg-set__done`).click();
+    const room = lines();
+    expect(room).toHaveLength(3);
+    expect(room).toContain('8 + 15 · 10 · 5 · 2 / side72 kg (-1 kg)');
+    // One shows; the others are out of the accessibility tree.
+    expect(Array.from(box().children, (el) => el.getAttribute('aria-hidden'))).toEqual([null, 'true', 'true']);
+    for (const r of [2, 2, 1, 0, 0, 1]) { tick(r); expect(lines()).toEqual(room); }
+    // The only 73 edited away: its room stays. A new weight adds its own.
+    const last = window.WorkoutSessionsState.logs[0]._rows.length - 1;
+    window._setSessionSetField(0, last, 'weight_kg', '18');
+    const grown = lines();
+    expect(grown).toHaveLength(4);
+    expect(grown).toEqual(expect.arrayContaining(room));
+    // Opened again, it starts anew.
+    window.WorkoutSessionsState.logs.push({ id: 2, exercise_id: 102, exercise_name: 'Row', sets: [], _setsInit: true, _targetSets: 1 });
+    window.WorkoutSessionsState.logs[0]._target.weight_kg = 18;
+    window._showSessionExercise(1);
+    window._showSessionExercise(0);
+    expect(lines()).toHaveLength(3);
   });
 
   it('an unreachable 73 shows the 72 loading plus a "-1 kg" delta', async () => {
