@@ -105,7 +105,12 @@ export default async function localSmoke(ctx) {
       await shell('input keyevent KEYCODE_BACK');
       await sleep(1500);
       if (!(await ctx.inForeground())) throw new Error(`app left on Back #${n} with the sheet open`);
-      if (!(await sheetOpen())) { r.backPressesToCloseSheet = n; return; }
+      if (!(await sheetOpen())) {
+        r.backPressesToCloseSheet = n;
+        // bd med-a4ib: a keyboard that has been up and is gone must read as hidden.
+        if (await ctx.imeShown()) throw new Error('sheet closed, imeShown() still says the keyboard is up');
+        return;
+      }
     }
     throw new Error('sheet still open after 2 Backs');
   });
