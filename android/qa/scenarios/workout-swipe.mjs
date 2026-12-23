@@ -88,7 +88,8 @@ export default async function workoutSwipe(ctx) {
     const all = (window.__swipeTrace = []);
     const scroller = () => document.querySelector('#qa-control') || document.querySelector('.wg-session-strip');
     addEventListener('touchstart', (e) => {
-      const g = { ms: null, moves: 0, dx: 0, at: [] };
+      const g = { ms: null, moves: 0, dx: 0, frames: 0, longestFrame: 0, at: [] };
+      let last = null;
       const x = e.touches[0].clientX;
       const t = e.timeStamp;
       all.push(g);
@@ -109,6 +110,9 @@ export default async function workoutSwipe(ctx) {
         const s = scroller();
         const now = Math.round(performance.now() - t);
         const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
+        g.frames++;
+        if (last !== null) g.longestFrame = Math.max(g.longestFrame, now - last);
+        last = now;
         if (g.at.at(-1)?.[1] !== pos) g.at.push([now, pos]);
         if (now < 1500 && all.at(-1) === g) requestAnimationFrame(sample);
       };
@@ -178,13 +182,43 @@ export default async function workoutSwipe(ctx) {
     return { held: { filled: held.filled, live: held.live, box: held.box }, landed: after.box };
   });
 
+  // `input swipe` waits for the app to take each event, so on this emulator a busy page stretches a
+  // 90 ms flick to 200 ms and it lifts at a standstill: two in a row fail on the bare control scroller
+  // too. A finger does not wait. So these are recorded only, and the checks below send the engine the
+  // same touches with the timestamps a finger would have.
+  await check('adb flicks on the strip (recorded, compare with control)', async () => {
+    const seen = { single: [], double: [] };
+    for (let i = 0; i < 5; i++) {
+      await go(1);
+      await shell(swipeCmd(...left, 90));
+      seen.single.push({ box: (await settled()).box, trace: await trace(1) });
+      await go(0);
+      await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
+      seen.double.push({ box: (await settled()).box, trace: await trace(2) });
+    }
+    return seen;
+  });
+
+  const cdp = await page.context().newCDPSession(page);
+  const touch = (type, x, y, timestamp) => cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  const flick = async (x0, x1, ms, y = mid) => {
+    const n = Math.max(6, Math.round(ms / 16));
+    const t0 = Date.now() / 1000;
+    await touch('touchStart', x0, y, t0);
+    for (let i = 1; i <= n; i++) {
+      if (ms > 100) await sleep(ms / n);
+      await touch('touchMove', x0 + ((x1 - x0) * i) / n, y, t0 + (i * ms) / n / 1000);
+    }
+    await touch('touchEnd', x1, y, t0 + (ms + 5) / 1000);
+  };
+
   await check('b. quick flick ×10: exactly one exercise each', async () => {
     const landed = [];
     r.flicks = [];
     for (let i = 0; i < 5; i++) {
       for (const way of [left, right]) {
         await go(1);
-        await shell(swipeCmd(...way, 90));
+        await flick(...way, 90);
         landed.push((await settled()).box);
         r.flicks.push({ box: landed.at(-1), trace: await trace(1) });
       }
@@ -193,37 +227,19 @@ export default async function workoutSwipe(ctx) {
     return { landed };
   });
 
-  await check('c. two flicks in a row ×5: two forward', async () => {
+  await check('c. two flicks in a row: two forward', async () => {
     const landed = [];
-    for (let i = 0; i < 5; i++) {
+    for (const pause of [50, 50, 200, 200, 400, 400, 700, 700]) {
       await go(0);
-      await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
+      await flick(...left, 90);
+      await sleep(pause);
+      await flick(...left, 90);
       const s = await settled();
       landed.push({ box: s.box, current: s.current, gapMs: s.strip.touches.at(-1), trace: await trace(2) });
     }
-    if (landed.some((l) => l.box !== 2 || l.current !== 2)) throw new Error(JSON.stringify(landed));
-    return { landed };
-  });
-
-  // The same flicks sent to the engine with exact timestamps: `input swipe` stretches on a slow
-  // emulator, and a finger that stops before it lifts is not a flick.
-  await check('b2/c2. flicks with exact timing: one each, two in a row go two', async () => {
-    const cdp = await page.context().newCDPSession(page);
-    const flick = async (t0) => {
-      const point = (i) => [{ x: left[0] + ((left[1] - left[0]) * i) / 6, y: mid }];
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: point(0), timestamp: t0 });
-      for (let i = 1; i <= 6; i++) await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: point(i), timestamp: t0 + i * 0.015 });
-      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [], timestamp: t0 + 0.095 });
-    };
-    r.exact = [];
-    for (const n of [1, 1, 1, 1, 1, 2, 2, 2, 2, 2]) {
-      await go(0);
-      for (let i = 0; i < n; i++) { await flick(Date.now() / 1000); if (i + 1 < n) await sleep(200); }
-      r.exact.push({ flicks: n, box: (await settled()).box, trace: await trace(n) });
-    }
-    const landed = r.exact.map((e) => `${e.flicks}>${e.box}`);
-    if (r.exact.some((e) => e.box !== e.flicks)) throw new Error(`flicks>landed ${landed}`);
-    return { landed };
+    r.twoFlicks = landed;
+    if (landed.some((l) => l.box !== 2 || l.current !== 2)) throw new Error(`landed on ${landed.map((l) => `${l.box} after ${l.gapMs} ms`)}`);
+    return { landed: landed.map((l) => [l.gapMs, l.box]) };
   });
 
   await check('f. scrolled down in the tall exercise: the next one starts at its top', async () => {
@@ -232,7 +248,7 @@ export default async function workoutSwipe(ctx) {
     const down = await settled();
     if (down.box !== 1 || down.top < 100) throw new Error(`no vertical scroll: ${JSON.stringify({ ...down, strip: undefined })}`);
     await ctx.stableShot('f-scrolled');
-    await shell(swipeCmd(...left, 200));
+    await flick(...left, 200);
     const s = await settled();
     expectAt(s, 2, sets, 'after the scroll');
     if (s.top !== 0) throw new Error(`the next exercise starts at ${s.top}`);
@@ -247,12 +263,12 @@ export default async function workoutSwipe(ctx) {
       for (const ms of [90, 400]) {
         await go(0);
         const t = await centre(sel);
-        await shell(swipeCmd(t.x, t.x - width * 0.6, ms, t.y)); // starts on the tick
+        await flick(t.x, t.x - width * 0.6, ms, t.y); // starts on the tick
         const a = await settled();
         expectAt(a, 1, sets, `${from}, ${ms} ms, from the tick`);
         await go(2);
         const u = await centre(sel);
-        await shell(swipeCmd(u.x - width * 0.6, u.x, ms, u.y)); // over the cells, ends on the tick
+        await flick(u.x - width * 0.6, u.x, ms, u.y); // over the cells, ends on the tick
         const b = await settled();
         expectAt(b, 1, sets, `${from}, ${ms} ms, onto the tick`);
         landed.push([from, ms, a.box, b.box]);
@@ -268,7 +284,7 @@ export default async function workoutSwipe(ctx) {
     await shell('input text swipenote');
     await sleep(1000);
     const view = await page.evaluate(() => { const b = document.querySelector('.wg-session-strip').getBoundingClientRect(); return b.top + b.height / 3; });
-    await shell(swipeCmd(...right, 200, view));
+    await flick(...right, 200, view);
     const s = await settled();
     const notes = await page.evaluate(() => window.WorkoutSessionsState.logs.map((l) => l.notes || ''));
     await ctx.stableShot('notes-next');
@@ -280,7 +296,6 @@ export default async function workoutSwipe(ctx) {
   await check('accessibility tree at rest: one exercise', async () => {
     await go(1);
     // The engine's own tree: uiautomator waits for an idle screen, and the session's clock ticks.
-    const cdp = await page.context().newCDPSession(page);
     const { nodes } = await cdp.send('Accessibility.getFullAXTree');
     const names = ['Swipe one', 'Swipe two', 'Swipe three'].filter((n) => nodes.some((x) => !x.ignored && x.name?.value === n));
     if (String(names) !== 'Swipe two') throw new Error(`exposed: ${JSON.stringify(names)}`);
@@ -327,11 +342,20 @@ export default async function workoutSwipe(ctx) {
     const t = await centre(PENDING);
     await go(1);
     const before = (await state()).sets;
-    await shell(`${swipeCmd(...left, 90)}; sleep 0.7; input tap ${X(t.x)} ${Y(t.y)}`);
+    await flick(...left, 90);
+    await page.waitForFunction(() => { const s = document.querySelector('.wg-session-strip'); return Math.abs(s.scrollLeft - s.children[2].offsetLeft) <= 1; }, null, { timeout: 10_000 });
+    // Known limit: without scrollend the card takes no tap for 100 ms after it stops (the strip's
+    // quiet time). 150 ms is still faster than a finger reacts to seeing it stop.
+    await sleep(150);
+    const now = Date.now() / 1000;
+    await touch('touchStart', t.x, t.y, now);
+    await touch('touchEnd', t.x, t.y, now + 0.05);
     const s = await settled();
     await ctx.stableShot('h-ticked');
-    if (s.box !== 2 || s.sets[2] !== before[2] + 1 || !s.rest) throw new Error(JSON.stringify({ ...s, strip: undefined }));
-    return { sets: s.sets, rest: s.rest, tapAfterMs: s.strip.touches.at(-1) };
+    const [swipe] = await trace(2);
+    const seen = { sets: s.sets, rest: s.rest, stoodAtMs: swipe.at.at(-1)[0], tapAtMs: s.strip.touches.at(-1) };
+    if (s.box !== 2 || s.sets[2] !== before[2] + 1 || !s.rest) throw new Error(JSON.stringify({ ...seen, box: s.box }));
+    return seen;
   });
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
