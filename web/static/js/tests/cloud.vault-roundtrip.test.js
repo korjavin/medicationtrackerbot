@@ -632,7 +632,7 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     expect(records.find((r) => r.recordType === 'miband').id).toBe(mb.source_start_ms);
 
     // Incomplete-day flags (med-0sgs) land on the id food.js writes to.
-    expect(idsByType('fooddaystatus')).toEqual(['fooddaystatus:2026-07-06', 'fooddaystatus:2026-07-07']);
+    expect(idsByType('fooddaystatus')).toEqual(['fooddaystatus:2026-07-05', 'fooddaystatus:2026-07-06', 'fooddaystatus:2026-07-07']);
     expect(records.filter((r) => r.recordType === 'fooddaystatus').every((r) => r.incomplete === true)).toBe(true);
 
     // Singletons land on their fixed recordIds (so the live domain modules read them).
