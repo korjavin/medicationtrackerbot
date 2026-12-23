@@ -11,7 +11,8 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, onLocalStoreGone, readAllLocalRecords } from '../../../cloud/js/sync.js';
+import { installApiCache } from './helpers/cloud-shim-harness.js';
+import { localRecordsPort,onLocalStoreGone, readAllLocalRecords } from '../../../cloud/js/sync.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { cachedDb } from '../../../cloud/js/localdb.js';
@@ -78,9 +79,9 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
                     noData();
                     if (s.on[op]) await s.on[op](args);
                     noData(); // again right before the rename
-                    if (/^[\w-]{8,64}$/.test(args.load) && args.load !== s.promotedFor && s.latest) {
-                        s.promotedFor = args.load;
-                        s.older = s.latest;
+                    if (/^[\w-]{8,64}$/.test(args.load) && args.load !== s.promotedFor) {
+                        s.promotedFor = args.load; // also with nothing to promote
+                        if (s.latest) s.older = s.latest;
                     }
                     s.latest = { vault: args.vault, at: Date.now() };
                     s.tooLarge = false;
@@ -199,10 +200,11 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
         localStorage: env.window.localStorage, sessionStorage: env.window.sessionStorage,
         LocalNotifications: env.window.LocalNotifications, location: { replace() {} }, ...more,
     });
-    // The page's two time limits run out after 30 ms.
-    function shortLimits() {
+    // One of the page's two time limits runs out after 30 ms. Only the one a test
+    // is about: a real read can take longer than that on a busy machine.
+    function shortLimit(limit) {
         const real = globalThis.setTimeout;
-        vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, ms === STORE_ANSWER_MS || ms === PUT_ANSWER_MS ? 30 : ms, ...rest));
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, ms === limit ? 30 : ms, ...rest));
     }
 
     // The export's read (the only getAll over the whole records store) delivers
@@ -251,6 +253,21 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
             await putsReach(1); // and is open itself
             expect((await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight).sort()).toEqual([80, 81]);
             expect(weightsIn(shell.puts[0])).toEqual([80, 81]);
+            const { window } = env;
+            const cache = installApiCache(window);
+            window.MedTrackerDB.ApiCache.getWithMeta = async (k) => (cache.has(k) ? { data: cache.get(k), timestamp: Date.now() } : null);
+            window.eval(read('../features/today.js')); // the harness leaves it out
+            window.featureSettings = { medication: false, bp: false, weight: false, food: true, workout: false, health: false, gamification: false };
+            window.featureSettingsLoaded = true;
+            const now = new Date();
+            const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((n) => String(n).padStart(2, '0')).join('-');
+            await window.apiCall('/api/food/log', 'POST', { // saved while the put is open
+                eaten_at: `${day}T00:01:00`, weight: 100, carbs: 20, protein: 5, fat: 2, calories: 130, name: 'Toast', barcode: '', per_100g: false,
+            });
+            window.AppStore.set('currentTab', 'today');
+            await window.loadToday();
+            await vi.waitFor(() => expect(window.document.querySelector('#today-content [data-section="fuel"] .wg-stat__value')?.textContent).toBe('130'));
+            expect(shell.running).toBe(1); // still not answered
             answer();
             await putsStay(1);
         });
@@ -398,9 +415,10 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
         });
 
         // The guards again, each made false only after the export was read.
-        async function readThen(change, options) {
+        async function readThen(change, { fail, limit } = {}) {
             await copied();
-            const { reading, release } = holdExport(options);
+            if (limit) shortLimit(limit);
+            const { reading, release } = holdExport({ fail });
             await put(81);
             hide();
             await reading;
@@ -439,12 +457,12 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
         });
 
         it('guard d: the read fails', async () => {
-            await readThen(() => {}, { fail: true });
+            // The wait: a real failed read rejects with its transaction, not before it.
+            await readThen(() => wait(), { fail: true });
         });
 
         it('guard d: the read takes longer than the store may; its late rows are not put', async () => {
-            shortLimits();
-            await readThen(() => wait());
+            await readThen(() => wait(), { limit: STORE_ANSWER_MS });
         });
 
         it('the store was wiped under the open page', async () => {
@@ -531,6 +549,22 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
             expect(kept()).toEqual([[80, 81, 82], [80, 81, 82]]);
         });
 
+        it('killed between the two renames (older there, no latest): two puts of the next page leave the older one', async () => {
+            await copied();
+            shell.older = shell.latest;
+            shell.latest = null;
+            await put(81);
+            await boot();
+            await putsReach(1);
+            await put(82);
+            await wait();
+            hide();
+            await putsReach(2);
+            await wait();
+            expect(new Set(shell.loads).size).toBe(1);
+            expect(kept()).toEqual([[80], [80, 81, 82]]);
+        });
+
         it('a copy is written but its answer is lost: the next one has the same id and pushes no good copy out', async () => {
             await copied();
             await put(81);
@@ -539,7 +573,7 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
             await wait();
             closePage();
             shell.loseAnswer = true;
-            shortLimits();
+            shortLimit(PUT_ANSWER_MS);
             await boot(); // its first put promotes [80, 81]; the page never hears of it
             await putsReach(1);
             await put(82);
@@ -583,7 +617,7 @@ describe('local-only mode second copy (med-4kmt.9)', () => {
     it.each(['locked', 'no data', 'write failed', 'too large', 'no answer'])('refused with "%s": nothing on screen, the app works, the next leaving and the next start put', async (why) => {
         await copied();
         const [load] = shell.loads;
-        shortLimits();
+        shortLimit(PUT_ANSWER_MS);
         shell.on['copy.put'] = () => { if (why === 'no answer') return new Promise(() => {}); throw new Error(why); };
         await put(81);
         const { window } = env;

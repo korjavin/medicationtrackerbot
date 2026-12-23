@@ -228,8 +228,8 @@ In this mode three things can leave the phone, each your choice:
 
 **Settings → Sync & backup → Erase data on this iPhone** (on Android: **Erase
 data on this phone**) deletes everything this mode stored on the phone except the anonymous trial pass, which the app
-keeps (on Android it is part of the phone's backup, as above). This includes the
-automatic copies. If the app holds
+keeps (on Android it is part of the phone's backup, as above). The automatic
+copies are deleted as well. If the app holds
 the key to an anonymous install record on the operator's server, it first asks
 the server to delete that record and its trial budget (an Android phone restored
 from this phone's backup shares that record, so its remaining trial goes too).
