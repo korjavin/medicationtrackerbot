@@ -1888,7 +1888,7 @@
             room: box < 0 ? null : boxes[box].scrollHeight - boxes[box].clientHeight,
             filled: idx((b) => b.firstChild), live: idx((b) => !b.hasAttribute('inert')),
             sets: st.logs.map((l) => (l.sets || []).length),
-            done: st.logs.map((l) => JSON.stringify((l.sets || []).map((s) => Object.entries(s).sort().map((e) => e.join('=')).join(' ')))), // every field, in order
+            done: st.logs.map((l) => (l.sets || []).map((s) => Object.entries(s).sort().map((e) => e.join('=')).join(' ')).join(' | ')), // every field; an added set only appends
             notes: st.logs.map((l) => l.notes || ''),
             rest: visible(document.getElementById('workout-session-rest')),
             prompt: !!firstVisible('.mt-confirm-modal'),
