@@ -6,12 +6,12 @@ const TABLE = Array.from({ length: 256 }, (_, i) => {
   for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0x82f63b78 : c >>> 1;
   return c >>> 0;
 });
-const crc32c = (b, from, to) => {
+export const crc32c = (b, from, to) => {
   let c = 0xffffffff;
   for (let i = from; i < to; i++) c = TABLE[(c ^ b[i]) & 255] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 };
-const mask = (c) => ((((c >>> 15) | (c << 17)) >>> 0) + 0xa282ead8) >>> 0;
+export const mask = (c) => ((((c >>> 15) | (c << 17)) >>> 0) + 0xa282ead8) >>> 0;
 const BLOCK = 32768;
 
 export function parseLog(b) {
@@ -24,7 +24,13 @@ export function parseLog(b) {
     if (b.length - off < 7) { r.tail = 'unfinished'; r.why = `header cut at ${off}`; return r; }
     const len = b.readUInt16LE(off + 4);
     const type = b[off + 6];
-    if (type === 0 && len === 0) { off += left; continue; }
+    // K4a (med-4kmt.13): a zero piece inside a record and a type other than 1 to 4 are damage, never ours to cut.
+    // Zeros behind a complete record are passed over to the block's end, as the engine's reader does.
+    if (type === 0 && len === 0) {
+      if (inRecord) { r.bad = { off, why: 'zeros inside a record' }; return r; }
+      off += left; continue;
+    }
+    if (type < 1 || type > 4) { r.bad = { off, why: `unknown type ${type}` }; return r; }
     const end = off + 7 + len;
     if (end > off - (off % BLOCK) + BLOCK) { r.bad = { off, why: 'bad record length' }; return r; }
     if (end > b.length) { r.tail = 'unfinished'; r.why = `payload cut: record at ${off} wants ${len}, has ${b.length - off - 7}`; return r; }
@@ -69,6 +75,12 @@ if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   assert.equal(repairSize(two.subarray(0, 19)), 12); // the header there, the payload not: every real case so far
   assert.equal(repairSize(Buffer.concat([rec('hello'), rec('a', 2)])), 12); // a first part alone goes too
   assert.equal(repairSize(Buffer.concat([two.subarray(0, 21), rec('more'), rec('more')])), null); // too late: not ours
+  assert.equal(repairSize(Buffer.concat([two, Buffer.alloc(100)])), null); // zeros at the end
+  assert.equal(parseLog(Buffer.concat([two, Buffer.alloc(100)])).tail, 'clean');
+  // K4a, shapes A, B1 and B2: bad, whatever stands behind them.
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b', 5), rec('c').subarray(0, 4)])).bad.why, 'unknown type 5');
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(100)])).bad.why, 'zeros inside a record');
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(BLOCK - 8), rec('b', 4), rec('c').subarray(0, 4)])).bad.why, 'zeros inside a record');
   // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).
   const { readFileSync } = await import('node:fs');
   for (const f of process.argv.slice(2)) {
