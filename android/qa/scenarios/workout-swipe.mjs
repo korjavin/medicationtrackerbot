@@ -183,7 +183,18 @@ async function swipes(ctx, r) {
   });
 
   const cdp = await page.context().newCDPSession(page);
-  const touch = (type, x, y, timestamp) => cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
+  // The browser may never answer a touch (run 51287816662 waited 20 min in check c while the page still
+  // answered). Then say where the page stands: at rest is the tool's fault, between two exercises the app's.
+  const touch = async (type, x, y, timestamp) => {
+    let timer;
+    const silent = new Promise((_, no) => { timer = setTimeout(async () => {
+      const at = await Promise.race([Promise.all([state(), trace(2)]).then(([s, t]) => JSON.stringify([{ ...s, strip: undefined }, t])), sleep(5000).then(() => 'the page is silent too')]);
+      no(new Error(`no answer to ${type} in 30 s, the page: ${at}`));
+    }, 30_000); });
+    try {
+      return await Promise.race([cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] }), silent]);
+    } finally { clearTimeout(timer); }
+  };
   const flick = async (x0, x1, ms, y = mid) => {
     const n = Math.max(6, Math.round(ms / 16));
     const t0 = Date.now() / 1000;
