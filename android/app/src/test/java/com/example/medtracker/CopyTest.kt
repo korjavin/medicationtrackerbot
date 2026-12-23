@@ -158,9 +158,13 @@ class CopyTest {
             assertEquals(null, at("latest"))
             assertEquals("null", take("latest"))
             assertEquals("good", take("older"))
-            assertEquals(kind, ok(), put("next", when (kind) { "a new id" -> newLoad(); "the same id" -> load; else -> null }))
-            assertEquals(kind, "next", take("latest"))
-            assertEquals(kind, "good", take("older"))
+            val id = when (kind) { "a new id" -> newLoad(); "the same id" -> load; else -> null }
+            // Twice: the first has nothing to promote, and must still count as that load's promotion.
+            for (text in listOf("next", "next 2")) {
+                assertEquals(kind, ok(), put(text, id))
+                assertEquals(kind, text, take("latest"))
+                assertEquals(kind, "good", take("older"))
+            }
             assertEquals(kind, listOf("latest", "older"), files())
         }
     }
@@ -181,9 +185,13 @@ class CopyTest {
         }
         rename = File::renameTo
         written = { throw java.io.IOException("ENOSPC") }
-        assertEquals("error: write failed", put("c", newLoad()))
+        val load = newLoad()
+        assertEquals("error: write failed", put("c", load))
         assertEquals(before, call("info"))
         assertEquals(listOf("latest", "older"), files())
+        written = {}
+        put("d", load)
+        assertEquals("a put that never got to its renames did not use up the promotion", "b", take("older"))
     }
 
     @Test
