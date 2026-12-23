@@ -168,6 +168,11 @@ const ctx = {
     await start();
     return ctx.localPage((page) => ctx.waitLocalReady(page, scene), start);
   },
+  /**
+   * Before a scenario deletes the local origin's databases itself: the shell remembers that they
+   * held records and the next start would report them lost (bd med-4kmt.2). A shell without the op ignores it.
+   */
+  forgetLocalState: (page) => page.evaluate(() => window.LocalNotifications.__native.call('local.state', { set: 'none' }).catch(() => null)),
   /** The local app is up: #wg-qa-ready attached (scene; the first one seeds + reloads) or the bottom nav visible. */
   async waitLocalReady(page, scene) {
     if (scene) await page.locator('#wg-qa-ready').waitFor({ state: 'attached', timeout: 90_000 });

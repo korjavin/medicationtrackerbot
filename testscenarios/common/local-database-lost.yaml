@@ -1,0 +1,36 @@
+id: local-database-lost
+title: The phone lost the app's records without an account; the app says so and starts nothing over them
+platforms: [web, android]
+preconditions:
+  - The app without an account, with records in it and a backup file saved outside the app
+  - The app is closed and its database on the phone was deleted (WebView does that to a damaged one)
+steps:
+  - Open the app; close and open it three more times
+  - Restore from the backup file
+  - Lose the database again and choose Start new instead
+  - Add records, then lose the database while the app is open and save an entry right after
+  - Turn the app lock on, put the app in the background, lose the database there, then return and unlock
+invariants:
+  - The app never opens as a new install over the loss, at any of the starts
+  - Until the person chooses, nothing is written to the phone's records and the phone's reminders are not replaced
+  - A file that cannot be read changes nothing; a good one brings every record back and the next start is a normal one
+  - The screen says the records are gone and offers Restore from a backup file and Start new; the phone's Back leaves the app or closes a sheet, never more
+  - A wrong passphrase and a file that is not a backup each say so on the screen; closing the passphrase sheet returns to it
+  - After a restore on a phone too full to store the state, or killed right after it, the app opens with the restored records
+  - A database that cannot be opened shows its own text with Try again only; a failed try is visible
+  - A loss the phone reported too late, with the app already running over the empty store, is shown at the next start unless the person added an entry meanwhile
+  - A notification or link tapped while the screen is up opens nothing behind it
+  - At large system text the middle scrolls and the buttons stay at the bottom
+  - Start new gives a first run and drops the reminders; later starts report no loss
+  - A new install, every entry deleted by hand, an erase from Settings (killed halfway too) or a stay on an account is never reported as a loss
+  - A database that cannot be opened is never called lost and never deleted
+  - A loss while the app is open is reported too, after the app reloads by itself; the entry saved after it does not hide it
+  - A database connection that closes with the records intact reloads the app and is never reported as a loss
+  - On a phone too full to store it, Erase from Settings erases nothing and says so
+  - Erase from Settings is not cut short by such a reload; the reminders are dropped
+  - Behind the app lock nothing is written and the reminders are not replaced; after the unlock the loss is reported, or with the records intact the app opens as usual
+  - The app does not reload itself over a person who unlocks an app with nothing wrong
+covered_by:
+  web: 'web/static/js/tests/cloud.local-database-lost.test.js#local-only mode lost database (med-4kmt.2)'  # the shell's local.state op is a fake (contract med-4kmt.5)
+  android: manual  # android/qa local-state runs the loss, the reminder that still rings and the restore on the emulator; the screen and the rest by hand
+source: [med-4kmt.2, med-4kmt.5]

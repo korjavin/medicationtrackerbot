@@ -34,6 +34,7 @@ export default async function localSmoke(ctx) {
     // under the listener: a same-origin document with no app (the QA bundle's scenes.json shown as
     // text; a 404 has no body and becomes Chromium's error page) wipes the origin's storage, then
     // /?qa=today boots on it, seeds, reloads and runs the scene — all observed.
+    await ctx.forgetLocalState(p);
     await p.goto(`${LOCAL_ORIGIN}/qa/scenes.json`, { waitUntil: 'load', timeout: 30_000 });
     r.wiped = await p.evaluate(async () => {
       localStorage.clear();

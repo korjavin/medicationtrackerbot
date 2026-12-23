@@ -233,16 +233,22 @@ async function getKData(ctx) {
 
 // Run fn against the shared cached connection. If the handle was closed out from
 // under us (versionchange, external close), db.transaction() throws
-// InvalidStateError — drop the cache, reopen once, and retry.
-async function withDb(fn) {
+// InvalidStateError — drop the cache, reopen once, and retry. Local mode refuses
+// the retry too (localStoreDropped, at the end): the reopened store may be empty.
+async function withDb(fn, { probe = false } = {}) {
+  const use = (db) => {
+    if (localStoreGone && !probe) throw new LocalStoreGoneError();
+    return fn(db);
+  };
   let db = await cachedDb();
   try {
-    return await fn(db);
+    return await use(db);
   } catch (err) {
     if (err && err.name === 'InvalidStateError') {
+      if (!probe) localStoreDropped();
       dropCachedDb();
       db = await cachedDb();
-      return await fn(db);
+      return await use(db);
     }
     throw err;
   }
@@ -512,7 +518,9 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // moved on since the caller captured it (bd med-7jgk).
 // `armImport` (cloud import only, bd med-yrq1): set forceSnapshotPending in the
 // replace's own tx, whatever cleared it since markForceSnapshotPending.
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false } = {}) {
+// `afterLoss` (local mode's loss screen only): leave the mark that this restore
+// is complete, in the replace's own tx (RESTORED_KEY, probeLocalRecords).
+export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -654,6 +662,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
         if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
         if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
+        if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
       });
     })).catch((err) => { throw thrown || err; });
     return held.ok;
@@ -2406,7 +2415,10 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
   // Named modes, so `ifMatchTs` and `update` can never be passed in each other's slot.
   const write = async (recordType, record, { ifAbsent = false, ifMatchTs, update = null } = {}) => {
     const { stamped, wrote } = await stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, skewMs: 0, pending: false });
-    if (wrote) notifyRecordsChanged([recordType], origin);
+    if (wrote) {
+      notifyRecordsChanged([recordType], origin);
+      if (localCommitHook) localCommitHook(stamped);
+    }
     return stamped;
   };
   return {
@@ -2428,6 +2440,99 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
 export function readAllLocalRecords() {
   return readAllRecords();
 }
+
+// Local mode's start check (local-state.js, bd med-4kmt.2). One callback per
+// page, called with every row a localRecordsPort write put, AFTER its commit
+// (onLocalWrite above fires before it, and not for derived writes). It must be
+// synchronous and must not throw.
+let localCommitHook = null;
+export function onLocalCommit(fn) {
+  localCommitHook = fn;
+}
+
+// Set by the loss screen's restore, in the transaction that wrote its records
+// (rule S12): a store that carries it holds that whole file, whatever the
+// shell's state still says. Not a record, so never exported. A lost database
+// takes it along.
+const RESTORED_KEY = 'restoredAfterLoss';
+export function clearRestoredMark() {
+  return withStore('sync_meta', 'readwrite', (store) => { store.delete(RESTORED_KEY); });
+}
+
+// What the store holds, read-only, each stopping at the first hit: it runs at
+// every start. It alone still reads once the store is gone (below).
+//   any       a row at all
+//   kept      the data this store once had was not wiped: a row of `types`,
+//             tombstones included (an entry is never removed, only marked), or
+//             rows next to a replace's importGen (its file may hold no entry).
+//             Every start writes rows of its own, the ledger cut, so `any`
+//             alone is also true over a store that lost everything.
+//   content   a live row of `types`; not looked for when `live` is false
+//   restored  the mark above
+// pageOpen: the app runs, so a closed connection is reported like any other
+// read's, and the store is not reopened behind its back.
+export function probeLocalRecords(types, { live = true, pageOpen = false } = {}) {
+  return withDb((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(['records', 'sync_meta'], 'readonly');
+    const store = tx.objectStore('records');
+    const found = { any: false, kept: false, content: false, restored: false };
+    const mark = tx.objectStore('sync_meta').get(RESTORED_KEY);
+    mark.onsuccess = () => { found.restored = mark.result === true; };
+    const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
+    const left = [...types];
+    const nextType = () => {
+      if (!left.length) return;
+      const req = store.index('recordType').openCursor(left.shift());
+      req.onsuccess = () => {
+        const row = req.result;
+        if (!row) { nextType(); return; }
+        found.kept = true;
+        if (!live) return;
+        if (row.value.deleted) row.continue();
+        else found.content = true;
+      };
+    };
+    const first = store.openKeyCursor();
+    first.onsuccess = () => {
+      found.any = !!first.result;
+      if (found.any) nextType();
+    };
+    tx.oncomplete = () => {
+      if (found.any && gen.result !== undefined) found.kept = true;
+      resolve(found);
+    };
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  }), { probe: !pageOpen });
+}
+
+// The database went away under an open local-mode page (local-state.js, rule
+// S10): deleted, or its connection closed by the browser. `fn` is asked
+// synchronously, once; when it answers true, every read and write through this
+// module is refused from that moment, for the rest of the page: a write would
+// land in the new, empty store and hide the loss, a read would hand the phone
+// an empty reminder list. Never set on an account page.
+// A write can meet the closed handle (InvalidStateError in withDb) before the
+// browser's close event arrives, and reopening would make that event an
+// orphan's (localdb.js dropCache), so both report here.
+let localGoneHook = null;
+let localStoreGone = false;
+export class LocalStoreGoneError extends Error {
+  constructor() {
+    super('The app lost its connection to your records and is reloading. This was not saved.');
+    this.name = 'LocalStoreGoneError';
+  }
+}
+export function onLocalStoreGone(fn) {
+  localGoneHook = fn;
+  localStoreGone = false;
+}
+// The same refusal, asked for by local-state.js itself.
+export function refuseLocalStore() { localStoreGone = true; }
+function localStoreDropped() {
+  if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook() === true;
+}
+onCachedDbDropped(({ wiped } = {}) => { if (wiped) localStoreDropped(); });
 
 // --- NK (push notification key) provisioning (Task 6, docs/cloud-crypto.md
 // "The push key (NK)") -------------------------------------------------
