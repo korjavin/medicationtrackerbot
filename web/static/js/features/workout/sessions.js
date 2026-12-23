@@ -384,6 +384,9 @@ function renderWorkoutSessionLogs(logsContainer) {
 // and once the strip stands on a box the settle goes there like Prev / Next.
 // The gesture itself is the engine's: nothing here detects a swipe.
 const SESSION_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
+// Spare room below a card, added by _rerenderAfterTick. It belongs to that card:
+// gone when the box is left, gets another exercise or is opened again.
+const SESSION_ROOM_CLASS = 'wg-session-strip__box--room';
 
 function _sessionStrip() {
     return document.querySelector('#workout-session-logs > .wg-session-strip');
@@ -409,7 +412,9 @@ function _fillSessionBox(strip, k) {
 function _emptyOtherSessionBoxes(strip, keep) {
     Array.from(strip.children).forEach((box, i) => {
         box.toggleAttribute('inert', i !== keep);
-        if (i !== keep) box.replaceChildren();
+        if (i === keep) return;
+        box.replaceChildren();
+        box.classList.remove(SESSION_ROOM_CLASS);
     });
 }
 
@@ -446,7 +451,10 @@ function _renderSessionStrip(container) {
     // re-read the suggestions and blink.
     if (!(moved && !resized && at === count - 1 && box.firstChild)) _fillSessionBox(strip, at);
     if (!moved) return;
-    if (resized) box.scrollTop = 0; // another exercise may now sit in this box
+    if (resized) { // another exercise may now sit in this box
+        box.classList.remove(SESSION_ROOM_CLASS);
+        box.scrollTop = 0;
+    }
     _placeSessionStrip(strip);
     if (drawn) strip._left = strip.scrollLeft;
 }
@@ -2346,9 +2354,10 @@ function _rerenderAfterTick() {
     _rerenderSessionLogs();
     if (!top) return;
     requestAnimationFrame(() => {
-        box.classList.remove('wg-session-strip__box--room');
+        if (strip.children[_sessionBox()] !== box) return; // left within the frame
+        box.classList.remove(SESSION_ROOM_CLASS);
         if (box.scrollTop >= top) return;
-        box.classList.add('wg-session-strip__box--room');
+        box.classList.add(SESSION_ROOM_CLASS);
         box.scrollTop = top;
     });
 }
@@ -2875,9 +2884,10 @@ async function showWorkoutSessionModal(sessionId) {
         renderWorkoutSessionLogs(logsContainer);
         _renderRest();
 
+        const strip = _sessionStrip();
+        if (strip) strip.children[_sessionBox()].classList.remove(SESSION_ROOM_CLASS);
         window.ModalManager.workoutSession.open();
         // Rendered while the page was still hidden, where a strip has no position.
-        const strip = _sessionStrip();
         if (strip) {
             _placeSessionStrip(strip);
             strip._left = strip.scrollLeft;

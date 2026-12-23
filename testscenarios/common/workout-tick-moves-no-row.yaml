@@ -22,6 +22,7 @@ invariants:
   - The buttons for weight and reps go from a ticked set to the next open one below it, never to one above
   - The panel behind a set number stays open when another set is ticked
   - The plates strip keeps its height while the exercise is open; all plates stay readable
+  - Blank space left below a long exercise after a tick at its end is gone after Next and back, after closing and reopening, and is not there on the next exercise when this one is removed
 covered_by:
   web: tests/visual/playwright/flows.mjs#workout-tick-moves-no-row  # the place on screen, the second tap and every set's RPE at 390 and 440 px; which set the strip rates, the weight and reps buttons and the panel: web/static/js/tests/features.workout-sessions.test.js#the RPE strip keeps the rows still
   android: manual

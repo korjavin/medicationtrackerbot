@@ -1411,11 +1411,11 @@ describe('Workout session takeover (med-xso6.21)', () => {
                 expect(box.firstChild).not.toBe(card);
                 return box;
             };
+            const tickLastAgain = () => { env.window.addLocalSet(1); return tickLast(); };
             const openRoomy = async () => {
                 await openSession(env.window, three());
                 foot('next').click();
-                env.window.addLocalSet(1);
-                const box = tickLast();
+                const box = tickLastAgain();
                 await frame();
                 expect([roomy(), box.scrollTop]).toEqual([[1], 244]);
                 return box;
@@ -1448,7 +1448,6 @@ describe('Workout session takeover (med-xso6.21)', () => {
                 swipeTo(0);
                 expect(roomy()).toEqual([]);
             });
-            const tickLastAgain = () => { env.window.addLocalSet(1); tickLast(); };
 
             it('goes with closing and reopening the workout', async () => {
                 await openRoomy();
