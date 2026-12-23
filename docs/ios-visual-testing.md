@@ -44,6 +44,7 @@ gh run download <run> -n ios-visual-web-compare -D /tmp/claude-vw/<run>-webcmp
 ## What is inside
 
 - `ios-visual`: `shots/<device>/<scene>.png` plus `<scene>.json` (probe report) for `iPhone 16e` (390pt) and `iPhone 17 Pro Max` (440pt); `shots/compare/summary.md`, `summary.json` and `diff/<device>/<scene>.png` against master's latest dispatched run.
+- `visual-failure-<width>-<shard>` (7 days, only when a scene failed there): XCTest's screen recording of the run and the full `xcodebuild` log with every step's time, for a failure the last picture does not explain (a lost tap, text that never arrived).
 - `ios-visual-web`: the same scenes from Playwright WebKit (390 and 440pt), Chromium desktop and Pixel 7, and the cloud tier. `ios-visual-web-compare`: the diff against master's `ios-visual-web`.
 - `visual-web-cloud`: the cloud tier's shots.
 - `visual-web-flows`: `summary.md` of the asserting flows in `tests/visual/playwright/flows.mjs`. One device: offline-cold-open, app-update-banner, boot-degraded-reload (real service worker, two stamped builds), firstrun-expired-session (an account of its own). Two devices on one account: eu-register-check, pull-to-refresh. They run in their own `flows` job, which every PR touching `web/`, the cloud server or store, `cmd/cloud`, the Go module or `tests/visual` triggers. Unlike the shots, a failed flow fails the job; `<flow>-failed.png` (and `-failed-b.png` for the second device) is the page at the failure. Run locally: `node tests/visual/playwright/flows.mjs <outDir>` (go on PATH).
@@ -61,8 +62,8 @@ gh run download <run> -n ios-visual-web-compare -D /tmp/claude-vw/<run>-webcmp
 | `canvasOverflow` | a `canvas`/chart `svg` over 64px wider than its parent | an intentionally scrollable chart strip |
 | `focusUnderKeyboard`, `bottomNavCovered` | focused field behind the keyboard / tab bar below the viewport | `bottomNavCovered` is meaningless in scenes where the keyboard is up |
 | `readyLost` (`failed` has `ready`) | a ready selector vanished before the shot: the app switched away | race with a late redraw; re-run once before filing |
-| `inView` | a scene's target is outside the viewport or below the tab bar; fails the scene like `readyLost` | a scene step scrolled the target past the floor; inspect the PNG and steps |
-| `paint` | rect the XCUITest waits on to be non-blank | a blank-frame failure means boot starvation or a crash, not a layout bug |
+| `inView` | a scene's target is outside the viewport, below the tab bar, or has something over its centre (`coveredBy`, e.g. a sheet the app opened); fails the scene like `readyLost` | a scene step scrolled the target past the floor; inspect the PNG and steps |
+| `paint` | rect of the last `ready` element, which the XCUITest waits on to be non-blank | a blank-frame failure means boot starvation or a crash, not a layout bug; look at the PNG first: a last `ready` element that is one flat colour by design (an empty field) fails too, so end `ready` with something that has content |
 
 `keyboardShown` is inferred from viewport shrink against the pre-focus height, including WKWebView shrinking both viewport heights. It is informational; inspect the screenshot for the actual software keyboard. `focusContext` records the target, active modal and coordinate data. Only a visible editable field in the top modal can be classified as keyboard-occluded; a focused field outside the viewport without keyboard evidence instead fails `focusOutsideViewport`. A keyboard scene captured without a keyboard (for example `ConnectHardwareKeyboard` enabled) remains unverified.
 

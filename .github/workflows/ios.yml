@@ -515,7 +515,7 @@ jobs:
             xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
               -only-testing:MedTrackerUITests/VisualQATests -destination "platform=iOS Simulator,id=$udid" \
               -derivedDataPath build/sim -resultBundlePath "build/$dev.xcresult" < /dev/null \
-              | grep -E ' error: |Added attachment|Test Case|Executed|\*\* TEST'
+              | tee "$RUNNER_TEMP/$dev-xcodebuild.log" | grep -E ' error: |Added attachment|Test Case|Executed|\*\* TEST'
             test_status=${PIPESTATUS[0]}
             [ "$test_status" -eq 0 ] || echo "::warning::$dev: some scenes failed (see the errors above)"
             out="$GITHUB_WORKSPACE/shots/$dev"
@@ -531,6 +531,12 @@ jobs:
                   name="$(echo "$name" | sed -E 's/_[0-9]+_[0-9A-Fa-f-]{36}(\.[a-z]+)$/\1/')"
                   case "$name" in *.png|*.json) cp "$raw/$file" "$out/$name" ;; esac
                 done
+            fi
+            # A failed scene's how and when (bd med-z3vh): XCTest's own recording
+            # of the run (kept only when a scene failed) and every step's time.
+            if [ "$test_status" -ne 0 ]; then
+              mkdir -p "$RUNNER_TEMP/failure"
+              cp "$RUNNER_TEMP/$dev-xcodebuild.log" "$raw"/*.mp4 "$RUNNER_TEMP/failure/" || true
             fi
             ls -l "$out"
             echo "::endgroup::"
@@ -594,6 +600,15 @@ jobs:
           path: shots/
           retention-days: 1
           if-no-files-found: warn
+
+      # Not named ios-visual-*: visual-merge would keep the recording for 90 days.
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scenes.outputs.run == 'true'
+        with:
+          name: visual-failure-${{ matrix.width }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/failure/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Flow QA on the Simulator (bd med-w6gx.23, docs/ios.md "Flow QA
   # (Simulator)"): the MedTrackerUITests flows, local mode, one 390pt device

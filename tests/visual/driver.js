@@ -1692,6 +1692,8 @@
         // inView: each selector's first visible match sits wholly between the
         // visible top and the viewport bottom, or the top of a bottom tab bar
         // (a desktop side rail is not a floor): reachable without scrolling.
+        // Nothing may lie over its centre either: a sheet the app opened on its
+        // own hides the target while every ready selector still matches (bd med-z3vh).
         if (def.inView && def.inView.length) {
             const { viewportTop, viewportBottom } = probes.focusContext;
             const bar = firstVisible('.wg-tabbar');
@@ -1700,8 +1702,10 @@
             probes.inView = def.inView.map((selector) => {
                 const el = firstVisible(selector);
                 const r = el && el.getBoundingClientRect();
-                return { selector, top: r ? r.top : null, bottom: r ? r.bottom : null, floor,
-                    ok: !!r && r.top >= viewportTop - 0.5 && r.bottom <= floor + 0.5 };
+                const hit = r && document.elementFromPoint ? document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) : null; // jsdom has none
+                const coveredBy = hit && !el.contains(hit) && !hit.contains(el) ? hit.tagName.toLowerCase() + (hit.id ? `#${hit.id}` : '') + (hit.classList[0] ? `.${hit.classList[0]}` : '') : undefined;
+                return { selector, top: r ? r.top : null, bottom: r ? r.bottom : null, floor, coveredBy,
+                    ok: !!r && !coveredBy && r.top >= viewportTop - 0.5 && r.bottom <= floor + 0.5 };
             });
             if (probes.inView.some((v) => !v.ok)) failed.push('inView');
         }
