@@ -257,8 +257,10 @@ export async function recomputeState() {
 // start must not call a deliberate erase a loss. Killed before the clear, the
 // next start sees the records and says has-data again. It also marks the wipe
 // as the page's own, so nothing reloads before the shell's reset. The returned
-// function takes that back when the clear failed. Throws behind the app lock:
-// has-data would stay over the cleared store, and local.reset would fail too.
+// function takes that back when the clear failed. Throws, and nothing may be
+// cleared, unless the shell confirmed none (a full phone cannot store it, a
+// locked one refuses): has-data over the cleared store would be a loss, and
+// local.reset would fail the same way.
 export async function beginErase() {
   erasing = true;
   const undo = () => {
@@ -266,9 +268,10 @@ export async function beginErase() {
     marked = false;
     if (gone) gone(); // the store went away before the erase: its reload is still due
   };
-  if (shell && await setState('none') === LOCKED) {
+  // The second question: none was stored already, and only the write failed.
+  if (shell && await setState('none') !== 'none' && await within(ask(shell), STATE_ANSWER_MS) !== 'none') {
     undo();
-    throw new Error('The app is locked. Unlock it and try again.');
+    throw new Error('nothing was erased, because the phone did not confirm it.'); // settings.js wraps it
   }
   return undo;
 }
