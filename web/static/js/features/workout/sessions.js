@@ -467,17 +467,21 @@ function _bindSessionStrip(strip) {
 // Keyboard and assistive-tech clicks have no pointer (detail 0) and pass.
 function _bindSessionTaps(strip) {
     const stands = () => _stripStandsOn(strip, _sessionBox());
-    const offBox = new Map(); // pointers that went down while the strip moved: id -> type
+    const offBox = new Map(); // pointers that went down while the strip moved: id -> { type, up }
+    const forget = (gone) => offBox.forEach((p, id) => { if (gone(p)) offBox.delete(id); });
     strip.addEventListener('pointerdown', (e) => {
         // The first of its type down: the earlier ones of that type are gone.
-        if (e.isPrimary) offBox.forEach((type, id) => { if (type === e.pointerType) offBox.delete(id); });
-        if (!stands()) offBox.set(e.pointerId, e.pointerType);
+        if (e.isPrimary) forget((p) => p.type === e.pointerType);
+        if (!stands()) offBox.set(e.pointerId, { type: e.pointerType, up: false });
     }, { capture: true, passive: true });
+    strip.addEventListener('pointerup', (e) => { if (offBox.has(e.pointerId)) offBox.get(e.pointerId).up = true; }, { capture: true, passive: true });
     strip.addEventListener('pointercancel', (e) => { offBox.delete(e.pointerId); }, { capture: true, passive: true });
     strip.addEventListener('click', (e) => {
+        if (e.detail === 0) return;
         // Older WebKit's click doesn't say which pointer made it: then any counts.
         const began = e.pointerId === undefined ? offBox.size > 0 : offBox.has(e.pointerId);
-        if (e.detail === 0 || (!began && stands())) return;
+        forget((p) => p.up);
+        if (!began && stands()) return;
         e.preventDefault();
         e.stopPropagation();
     }, true);

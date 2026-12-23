@@ -1218,6 +1218,7 @@ describe('Workout session takeover (med-xso6.21)', () => {
             const at = () => strip().querySelector(`.wg-session-strip__box:not([inert]) ${sel}`);
             at().dispatchEvent(finger('pointerdown', id, type));
             between();
+            at().dispatchEvent(finger('pointerup', id, type));
             const click = new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
             at().dispatchEvent(plain ? click : Object.assign(click, { pointerId: id }));
         };
@@ -1252,9 +1253,15 @@ describe('Workout session takeover (med-xso6.21)', () => {
 
             const done = () => window.WorkoutSessionsState.logs[1].sets.length;
             const had = done();
-            tap(DONE, undefined, { id: 9, type: 'mouse' }); // an ignored touch doesn't block the mouse
-            expect(done()).toBe(had - 1);
-            setRows(document)[had - 1].querySelector('.wg-set__done').click();
+            for (const plain of [false, true]) { // an ignored touch doesn't block the mouse
+                dragTo(1.1);
+                tap(DONE, () => dragTo(1), { plain });
+                expect(done()).toBe(had);
+                tap(DONE, undefined, { plain, id: 9, type: 'mouse' });
+                expect(done()).toBe(had - 1);
+                setRows(document)[had - 1].querySelector('.wg-set__done').click();
+                expect(done()).toBe(had);
+            }
             tap(DONE, undefined, { plain: true });
             expect(done()).toBe(had - 1);
             // A swipe's own touch ends in pointercancel, not in a click.
