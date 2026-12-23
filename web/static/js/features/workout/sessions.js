@@ -109,6 +109,12 @@ function cancelAutosave() {
     _autosaveInFlight = null;
 }
 
+// Locking the phone, switching apps or leaving the page starts the waiting save
+// at once (med-zn77): a frozen page's timer never fires, and the app may be
+// killed before it is seen again. Not awaited; a no-op when nothing waits.
+document.addEventListener('visibilitychange', () => { if (document.hidden) flushPendingAutosave(); });
+window.addEventListener('pagehide', () => { flushPendingAutosave(); });
+
 // setAutosaveStatus drives the inline modal status element (added in Task 4).
 // No-op when the element isn't mounted so autosave works regardless.
 function setAutosaveStatus(state, message) {

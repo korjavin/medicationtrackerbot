@@ -1,0 +1,156 @@
+// Tick a set, leave the app inside the 0.8 s autosave wait, kill it, reopen: is the set done
+// (bd med-zn77)? Ten rounds with Home and ten with the screen going off. Then coming back without a
+// kill, and what a note still being typed does. Local mode; the session is flow-workout-swipe's.
+// results.workoutHide: every round with its times in ms from the tick (hidden, the write into
+// IndexedDB and its commit, the kill), read from the page's own events. A round whose tap never
+// reached the page (`noTick`), or that left too late, proves nothing: named, not counted.
+export const retry = false; // a lost set is the finding
+const ROUNDS = 10;
+const WAIT_MS = 800; // sessions.js scheduleAutosave
+const HOME = 'input keyevent KEYCODE_HOME';
+const SCREEN_OFF = 'input keyevent KEYCODE_SLEEP';
+
+export default async function workoutHide(ctx) {
+  const { shell, sleep, pkg } = ctx;
+  const r = (ctx.results.workoutHide = { rounds: [], back: [] });
+  const stop = `am force-stop ${pkg}`;
+  let events = [];
+
+  let page = await ctx.step('launch: a running session', () => ctx.launchLocal('flow-workout-swipe'));
+  r.engine = await page.evaluate(() => navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0]);
+  const { sessionId, logId } = await page.evaluate(() => ({ sessionId: window.WorkoutSessionsState.data.id, logId: window.WorkoutSessionsState.logs[0].id }));
+
+  const stored = () => page.evaluate(async ([sid, id]) => {
+    const log = (await window.apiCall(`/api/workout/sessions/details?id=${sid}`)).logs.find((l) => l.id === id);
+    return { sets: log.sets.length, notes: log.notes || '' };
+  }, [sessionId, logId]);
+  // A cold start without the scene: the real clock, the store as the last round left it.
+  const open = async () => {
+    await shell('input keyevent KEYCODE_WAKEUP');
+    await shell('wm dismiss-keyguard');
+    page = await ctx.launchLocal(undefined, { extra: false });
+  };
+  const show = () => page.evaluate(async (sid) => {
+    await window.showWorkoutSessionModal(sid);
+    window._showSessionExercise(0);
+  }, sessionId);
+  const doneRows = () => page.evaluate(() => document.querySelectorAll('#exercise-log-0 .wg-set--done').length);
+  // Three done sets and an open one, the page's events recorded. Returns where to tap `sel`, in device pixels.
+  const prepare = async () => {
+    await page.evaluate(async ([id]) => {
+      await window.apiCall('/api/workout/sessions/logs/update', 'POST', {
+        id, notes: '', sets_completed: 3, reps_completed: 8, weight_kg: 20,
+        sets: [0, 1, 2].map((set_index) => ({ set_index, weight_kg: 20, reps: 8, set_type: 'normal' })),
+      });
+      const say = (what, more) => console.log(`zn77 ${JSON.stringify({ what, at: performance.timeOrigin + performance.now(), ...more })}`);
+      document.addEventListener('click', (e) => { if (e.target.closest('.wg-set__done')) say('tick'); }, true);
+      document.addEventListener('visibilitychange', () => say(document.hidden ? 'hidden' : 'visible'), true);
+      window.addEventListener('pagehide', () => say('pagehide'), true);
+      window.addEventListener('blur', () => say('blur'), true);
+      document.addEventListener('change', (e) => { if (e.target.closest('.wg-workouts-session-exercise__field--notes')) say('noteChange'); }, true);
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (row, ...rest) {
+        if (row?.recordType === 'exerciselog') {
+          const what = { log: row.id === id ? 'mine' : 'other', sets: row.sets?.length, notes: row.notes };
+          say('put', what);
+          this.transaction.addEventListener('complete', () => say('stored', what));
+        }
+        return put.call(this, row, ...rest);
+      };
+      new MutationObserver(() => {
+        const s = document.getElementById('workout-session-autosave-status');
+        if (s.classList.contains('is-error')) say('error', { text: s.textContent });
+      }).observe(document.getElementById('workout-session-autosave-status'), { attributes: true });
+    }, [logId]);
+    events = [];
+    page.on('console', (m) => { if (m.text().startsWith('zn77 ')) events.push(JSON.parse(m.text().slice(5))); });
+    await show();
+    await page.evaluate(() => window.addLocalSet(0));
+    await sleep(1500); // the strip and the opening animation at rest
+  };
+  const at = async (sel) => {
+    const p = await page.evaluate((s) => {
+      const el = document.querySelector(s);
+      el.scrollIntoView({ block: 'center' });
+      const b = el.getBoundingClientRect();
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2, w: innerWidth };
+    }, sel);
+    const { bounds } = await ctx.device.info({ clazz: 'android.webkit.WebView' });
+    const k = bounds.width / p.w;
+    await sleep(500);
+    return `${Math.round(bounds.x + p.x * k)} ${Math.round(bounds.y + p.y * k)}`;
+  };
+  const TICK = '#exercise-log-0 .wg-set:not(.wg-set--done) .wg-set__done';
+  const when = (what, log) => events.find((e) => e.what === what && (!log || e.log === log))?.at;
+  // Each event's ms after the tick.
+  const times = (killedAt) => {
+    const t = when('tick');
+    const ms = (v) => (v === undefined || t === undefined ? null : Math.round(v - t));
+    return { hidden: ms(when('hidden')), put: ms(when('put', 'mine')), stored: ms(when('stored', 'mine')), killed: ms(killedAt) };
+  };
+
+  for (const [name, leave] of [['home', HOME], ['screen off', SCREEN_OFF]]) {
+    let counted = 0;
+    for (let i = 0; counted < ROUNDS && i < ROUNDS * 2; i++) {
+      await open();
+      await prepare();
+      const spot = await at(TICK);
+      // One shell line, so nothing waits for this machine: the kill runs on its own clock.
+      const out = await shell(`(sleep 0.75; date +%s%N; ${stop}) & input tap ${spot}; ${leave}; wait`);
+      await sleep(500);
+      const round = { name, ...times(Number(out.match(/\d{19}/)?.[0]) / 1e6) };
+      round.counted = round.hidden !== null && round.hidden < WAIT_MS && round.killed > round.hidden;
+      if (when('tick') === undefined) round.noTick = true;
+      await open();
+      round.sets = (await stored()).sets;
+      await show();
+      round.doneRows = await doneRows();
+      round.kept = round.sets === 4 && round.doneRows === 4;
+      r.rounds.push(round);
+      ctx.log('round', JSON.stringify(round));
+      if (round.counted) counted++;
+    }
+  }
+
+  // Straight back, at once and after 3 s: one write per tick, no error, both sets there.
+  for (const pause of [0, 0, 0, 3, 3, 3]) {
+    await open();
+    await prepare();
+    const spot = await at(TICK);
+    await shell(`input tap ${spot}; ${HOME}; sleep ${pause}; am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
+    await sleep(3000);
+    const first = { ...times(), sets: (await stored()).sets, writes: events.filter((e) => e.what === 'put' && e.log === 'mine').length };
+    await page.evaluate(() => window.addLocalSet(0));
+    await shell(`input tap ${await at(TICK)}`);
+    await sleep(3000);
+    const back = { pause, first, sets: (await stored()).sets, doneRows: await doneRows(), writes: events.filter((e) => e.what === 'put' && e.log === 'mine').length, errors: events.filter((e) => e.what === 'error') };
+    back.ok = first.sets === 4 && first.writes === 1 && back.sets === 5 && back.doneRows === 5 && back.writes === 2 && !back.errors.length;
+    r.back.push(back);
+    ctx.log('back', JSON.stringify(back));
+  }
+
+  // Recorded only: a note whose field still has the focus when the app leaves.
+  await open();
+  await prepare();
+  await shell(`input tap ${await at('#exercise-log-0 .wg-workouts-session-exercise__field--notes input')}`);
+  await sleep(2000);
+  await shell(`input text zn77note; ${HOME}`);
+  await sleep(3000);
+  const typed = await page.evaluate(() => document.querySelector('#exercise-log-0 .wg-workouts-session-exercise__field--notes input').value);
+  await shell(stop);
+  r.note = { typed, events: events.map((e) => e.what) };
+  await open();
+  r.note.storedAfterKill = (await stored()).notes;
+  ctx.log('note', JSON.stringify(r.note));
+
+  await ctx.step('tick, leave, killed: the set is done', async () => {
+    const counted = r.rounds.filter((x) => x.counted);
+    const lost = counted.filter((x) => !x.kept);
+    r.verdict = { counted: counted.length, lost: lost.length, notCounted: r.rounds.length - counted.length };
+    if (counted.length < 2 * ROUNDS || lost.length) throw new Error(JSON.stringify(r.verdict));
+  });
+  await ctx.step('straight back: one write per tick, no error', async () => {
+    const bad = r.back.filter((b) => !b.ok);
+    if (bad.length) throw new Error(JSON.stringify(bad));
+  });
+}

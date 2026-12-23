@@ -2063,6 +2063,91 @@ describe('features/workout/sessions.js — split-file integration', () => {
     expect(status.textContent).toBe('');
   });
 
+  describe('the page is hidden while an edit waits for its autosave (med-zn77)', () => {
+    let updates;
+    let answer; // what logs/update answers
+
+    beforeEach(() => {
+      const { window, document } = env;
+      installApiCache(window);
+      window.loadWorkoutHistoryTab = vi.fn();
+      window.WorkoutSessionsState.data = { id: 42, status: 'in_progress' };
+      window.WorkoutSessionsState.originalStatus = 'in_progress';
+      window.WorkoutSessionsState.logs = [
+        { id: 7, exercise_id: 1, exercise_name: 'Bench', sets_completed: 2, reps_completed: 8, weight_kg: 60, notes: '' }
+      ];
+      window.renderWorkoutSessionLogs(document.getElementById('workout-session-logs'));
+      updates = [];
+      answer = async () => ({ ok: true });
+      window.apiCall = vi.fn(async (endpoint, method, payload) => {
+        if (!endpoint.startsWith('/api/workout/sessions/logs/update')) return [];
+        updates.push(payload);
+        return answer();
+      });
+      vi.useFakeTimers();
+    });
+    afterEach(() => { vi.useRealTimers(); });
+
+    const setHidden = async (hidden) => {
+      Object.defineProperty(env.document, 'hidden', { configurable: true, value: hidden });
+      env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+      if (hidden) env.window.dispatchEvent(new env.window.Event('pagehide')); // leaving a page fires both
+      await vi.advanceTimersByTimeAsync(0);
+    };
+
+    it('saves at once and only once; coming back sends nothing and shows no error', async () => {
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      expect(updates.map((u) => u.sets[0].weight_kg)).toEqual([65]);
+      await setHidden(false);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(updates).toHaveLength(1);
+      expect(env.document.getElementById('workout-session-autosave-status').textContent).toBe('');
+    });
+
+    it('coming back to a waiting edit leaves it to its timer', async () => {
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(false);
+      expect(updates).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(updates).toHaveLength(1);
+    });
+
+    it('nothing waiting, or no workout open: no request', async () => {
+      await setHidden(true);
+      env.window.WorkoutSessionsState.data = null;
+      await setHidden(true);
+      expect(env.window.apiCall).not.toHaveBeenCalled();
+    });
+
+    it('a second edit waiting behind a running save is saved after it, never beside it', async () => {
+      const first = deferred();
+      answer = () => (updates.length === 1 ? first.promise : Promise.resolve({ ok: true }));
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await vi.advanceTimersByTimeAsync(800);
+      env.window.updateLocalSet(0, 1, 'reps', '10');
+      await setHidden(true);
+      expect(updates).toHaveLength(1);
+      first.resolve({ ok: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(updates.map((u) => [u.sets[0].weight_kg, u.sets[1].reps])).toEqual([[65, 8], [65, 10]]);
+    });
+
+    it('a failed save keeps the edit for the next one', async () => {
+      answer = async () => null;
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      expect(env.window.WorkoutSessionsState.logs[0]).toMatchObject({ _dirty: true, _setsDirty: true });
+      expect(env.document.getElementById('workout-session-autosave-status').classList.contains('is-error')).toBe(true);
+      answer = async () => ({ ok: true });
+      await setHidden(false);
+      env.window.updateLocalSet(0, 1, 'reps', '10');
+      await setHidden(true);
+      expect(updates).toHaveLength(2);
+      expect([updates[1].sets[0].weight_kg, updates[1].sets[1].reps]).toEqual([65, 10]);
+    });
+  });
+
   // ===========================================================================
   // Save button removed, Cancel relabelled Close, close flushes pending edit
   // (med-eas.71, Task 3). The Close label later became an icon-only button:
