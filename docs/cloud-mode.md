@@ -645,6 +645,14 @@ Without an account the phone holds the only copy, and a WebView that finds its I
 
 Any new code that empties or replaces the local store must keep the state in step, in an order where a kill between the two steps never leaves `has-data` over an empty store. A script that deletes the databases itself (`android/qa`) calls `ctx.forgetLocalState` first.
 
+### Android — the throwaway write (bd med-4kmt.13)
+
+Chromium before 160.0.8195.60 goes on writing behind a log record that a forced stop cut in half, and deletes the origin's databases one start later. So on Android each load of the app page (either mode) and of the account's ceremony pages starts `web/cloud/js/scratch-write.js`: 5 MB into the database `wg-scratch`, then `deleteDatabase`. That fills the engine's 4 MB buffer, and it drops the old log. Nothing waits for it, a failure is one line in the diagnostic log, and it opens no other database. The version comes from the user agent; a shortened `160.0.0.0` counts as affected.
+
+- Nothing may take `wg-scratch` for the app's data. Both erases delete it by name (`clearLocalVault`).
+- **Not covered:** a stop before the write is done, any other cause of a loss, and an engine whose buffer works differently. A stop in the middle of the write can itself leave a half record; the next load that completes the write heals it.
+- **Cost, desktop Chromium 113 and 141:** the engine rewrites its tables after it, so a 10.7 MB store takes 21.3 MB on disk until the next start.
+
 ## Push relay & reminder lifecycle
 
 The server is a **blind alarm clock**. It cannot compute "when is the next dose" — the client pre-computes and uploads the schedule:

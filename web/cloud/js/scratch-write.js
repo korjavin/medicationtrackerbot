@@ -8,7 +8,8 @@
 //
 // It never touches a database of the app. Fixed name and keys: a load killed
 // halfway leaves at most one of these, and the next load overwrites and deletes
-// it. A stop before the write is done is not covered.
+// it. A stop before the write is done is not covered, and one in the middle of
+// it can itself leave a half record: the next load that gets through heals it.
 const FIXED_IN = '160.0.8195.60';
 const WRITE_MB = 5;
 
