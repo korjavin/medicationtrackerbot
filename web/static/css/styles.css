@@ -4543,6 +4543,43 @@ body:has(.wg-callbar--dock) .wg-toasts {
     padding: 0;
 }
 
+/* The exercise strip (med-gvp5): one box per exercise, snapped by the engine.
+   Each box is its own .wg-content (vertical scroller and side padding), so the
+   page's outer one neither scrolls nor pads while the strip is up. */
+.wg-session .wg-content:has(.wg-session-strip) {
+    padding: 0;
+    overflow: hidden;
+}
+
+.wg-session .wg-workouts-session-logs:has(.wg-session-strip) {
+    flex: 1;
+    min-height: 0;
+}
+
+.wg-session-strip {
+    position: relative; /* the boxes' offsetLeft counts from here */
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+}
+
+.wg-session-strip::-webkit-scrollbar {
+    display: none;
+}
+
+.wg-session .wg-session-strip__box {
+    flex: 0 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+}
+
 .wg-session-prog {
     width: 100%;
     margin: 0;

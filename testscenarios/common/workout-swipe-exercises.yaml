@@ -1,0 +1,34 @@
+id: workout-swipe-exercises
+title: Swiping to another exercise never ticks a set and loses no note
+platforms: [web, android, ios]
+preconditions:
+  - A running workout with at least three exercises, one of them taller than the screen
+steps:
+  - Swipe left slowly, then quickly, then twice in a row without a pause
+  - Swipe left and right with the finger starting on a set's tick, and ending on one
+  - Scroll down in the long exercise, then swipe to the next one
+  - Type in Notes, hide the keyboard, swipe to the next exercise and back
+  - Type in Notes and, with the keyboard still open, tap Next, then Prev
+  - Tap a tick right after a swipe
+  - Swipe, then at once scroll down the list
+  - Swipe while the phone is busy and stutters
+  - Drag half way to the next exercise, hold the finger still for two seconds, then lift it
+  - Tap a done set's tick while the page is still moving
+  - On the second exercise, use the phone's Back gesture
+invariants:
+  - A swipe goes one exercise on; after the last one comes "What's next?"
+  - Two quick swipes in a row go one or two exercises on, never more; a second one begun before the first page is halfway across may go only one (known limit)
+  - It always stops on a whole exercise, never between two or on an empty one, and doesn't slide past it first
+  - The page stays under a resting finger until it lifts
+  - No swipe ticks, removes or changes a set, starts the rest timer or asks anything
+  - The next exercise starts at its top
+  - The note is still there, on the exercise it was typed on
+  - Next and Prev work while the keyboard is open. On Android a swipe may do nothing then (known limit, med-mtpw); on iPhone it works
+  - The tap right after a swipe ticks that set, and that exercise stays on screen
+  - A tap while the page is still moving does nothing; once it stands still a tap is a tap, so one on a done set un-ticks it; its weight, reps, type and effort wait in the first row still to do. After a swipe that fell short and sprang back this can hit the exercise you meant to leave (known limit)
+  - Back minimises the workout and does not also change the exercise
+source: [med-gvp5]
+covered_by:
+  web: 'web/static/js/tests/workout.session-detail.test.js#the exercise strip (med-gvp5)'
+  android: android/qa/scenarios/workout-swipe.mjs#workoutSwipe  # emulator, gesture navigation, WebView 113 and 124
+  ios: ios/UITests/FlowQAWorkoutSwipeTests.swift#testSwipeExercises  # simulator; the two swipes in a row are about 2 s apart there
