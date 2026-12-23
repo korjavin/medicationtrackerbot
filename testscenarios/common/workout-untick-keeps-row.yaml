@@ -1,0 +1,22 @@
+id: workout-untick-keeps-row
+title: Un-ticking a set by mistake and tapping it again brings back that very set
+platforms: [web, android, ios]
+preconditions:
+  - A running workout with an exercise of 3 done sets, each with another weight, and an RPE on the second
+steps:
+  - Tap the tick of the second set, wait until it is saved, then tap the same place again
+  - Do the same with two quick taps
+  - Un-tick the second set, minimise the workout, open it again and tap the second set's tick
+  - Un-tick the second set, add an exercise, go back and tap the second set's tick
+  - In an exercise with open sets, tick the last one first
+invariants:
+  - The un-ticked set stays in its row with its weight, reps, type and RPE; the sets above and below stay done and don't move
+  - The second tap brings back exactly that set; no other set changes
+  - The workout saved in between has the other sets, in their order
+  - A set ticked before the ones above it stays in its row
+  - Known limit - after the app is closed fully, or on another device, the un-ticked values are gone; the done sets come first and an ordinary open row with the usual suggestion follows them
+covered_by:
+  web: 'web/static/js/tests/workout.session-detail.test.js#an un-ticked set keeps its row and its values (med-5rpf)'
+  android: manual
+  ios: manual
+source: [med-5rpf]

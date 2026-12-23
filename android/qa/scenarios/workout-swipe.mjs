@@ -165,11 +165,13 @@ async function swipes(ctx, r) {
   });
 
   // `input swipe` waits for the app to take each event, so on this emulator a busy page stretches a
-  // 90 ms flick to 200 ms and it lifts at a standstill. A finger does not wait, so where these land is
-  // recorded only, and the checks below send the engine the same touches with a finger's timestamps.
-  // Kept for the done sets: a done set was lost twice before a tap on a moving card was ignored, once
+  // 90 ms flick to 200 ms and it lifts at a standstill. A finger does not wait, so which exercise these
+  // land on is recorded only, and the checks below send the engine the same touches with a finger's
+  // timestamps. But each must land on one: `null` is a page left between two, which the next go() would
+  // free with a button before anyone saw it (run 51296613034: 8 of 10 null, and the check passed).
+  // Kept for the done sets too: a done set was lost twice before a tap on a moving card was ignored, once
   // while the script flicked like this (run 51197818583) and once in check h (run 51200750827).
-  await check('adb flicks: no done set changes (landing recorded)', async () => {
+  await check('adb flicks: at rest on a whole exercise, no done set changes (which one is recorded)', async () => {
     const landed = { single: [], double: [] };
     for (let i = 0; i < 5; i++) {
       await go(1);
@@ -179,6 +181,7 @@ async function swipes(ctx, r) {
       await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
       landed.double.push((await settled()).box);
     }
+    if ([...landed.single, ...landed.double].includes(null)) throw new Error(`left between two exercises: ${JSON.stringify(landed)}`);
     return landed;
   });
 
@@ -192,7 +195,7 @@ async function swipes(ctx, r) {
       no(new Error(`no answer to ${type} in 30 s, the page: ${at}`));
     }, 30_000); });
     try {
-      return await Promise.race([cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] }), silent]);
+      return await Promise.race([cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y }] }), silent]);
     } finally { clearTimeout(timer); }
   };
   const flick = async (x0, x1, ms, y = mid) => {
@@ -386,7 +389,8 @@ async function swipes(ctx, r) {
 
   // WebView 113 drops the snap animation when a vertical scroll starts during it. The scroll's events
   // are sent without waiting for the page's answer to the lift: that took longer than the slide on
-  // WebView 124 (run 51266432602). Again until three scrolls met a moving strip.
+  // WebView 124 (run 51266432602). Again until three scrolls met a moving strip. Every other scroll
+  // ends in touchcancel, as when the system takes the touch (bd med-5rpf).
   await check('j. scrolling down right after a swipe: at rest on a whole exercise', async () => {
     const tries = [];
     const needed = !(await page.evaluate(() => 'onscrollend' in window)); // later engines finish their own snap
@@ -403,14 +407,14 @@ async function swipes(ctx, r) {
         if (pause) await sleep(pause);
         sent.push(touch('touchStart', width / 2, mid));
         for (let i = 1; i <= 8; i++) { sent.push(touch('touchMove', width / 2, mid - i * 11)); await sleep(8); }
-        sent.push(touch('touchEnd'));
+        sent.push(touch(tries.length % 2 ? 'touchCancel' : 'touchEnd'));
         await Promise.all(sent);
         const s = await settled();
-        const at = await page.evaluate(() => window.__swipeTrace.at(-1).at); // from the second finger-down on
+        const { at, end } = await page.evaluate(() => window.__swipeTrace.at(-1)); // from the second finger-down on
         const pos = at[0][1];
         // The engine left it: still for 90 ms or more between two exercises, then on one in a single step.
         const stood = at.findIndex(([ms, p], i) => at[i + 1] && Math.abs(p - Math.round(p)) > 0.02 && at[i + 1][0] - ms >= 90 && Number.isInteger(at[i + 1][1]));
-        tries.push({ how, pause, pos, stoodAt: stood < 0 ? null : at[stood][1], landed: s.box, past: past(at, s.box) });
+        tries.push({ how, pause, end, pos, stoodAt: stood < 0 ? null : at[stood][1], landed: s.box, past: past(at, s.box) });
         expectAt(s, s.box === 1 ? 1 : 2, `${how} +${pause} ms, from ${pos}`);
         if (s.box === 2 && tries.at(-1).past > 0.03) throw new Error(`the page went past the exercise: ${JSON.stringify(at)}`);
       }
