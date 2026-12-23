@@ -2283,8 +2283,8 @@ describe('features/workout/sessions.js — split-file integration', () => {
     }
 
     // jsdom has no geometry: the tick button's place is what stands above it,
-    // every block that takes height, in order (the heights reserved in CSS are
-    // measured in a browser, see the PR).
+    // every block that takes height, in order. The pixels are measured by the
+    // workout-tick-moves-no-row flow (tests/visual/playwright/flows.mjs).
     const BLOCKS = '.wg-ex__meta, .wg-workouts-session-exercise__mono, .wg-plates, .wg-effort, .wg-sethead, .wg-set, .wg-set__adjust, .wg-set__rpe-picks, .wg-set__more, .wg-note';
     function place(r) {
       const btn = row(r).querySelector('.wg-set__done');

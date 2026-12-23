@@ -23,7 +23,7 @@ invariants:
   - The panel behind a set number stays open when another set is ticked
   - The plates strip keeps its height while the exercise is open; all plates stay readable
 covered_by:
-  web: 'web/static/js/tests/features.workout-sessions.test.js#the RPE strip keeps the rows still (med-2npr, kit SE1–SE5)'
+  web: tests/visual/playwright/flows.mjs#workout-tick-moves-no-row  # the place on screen, the second tap and every set's RPE at 390 and 440 px; which set the strip rates, the weight and reps buttons and the panel: web/static/js/tests/features.workout-sessions.test.js#the RPE strip keeps the rows still
   android: manual
   ios: manual
 source: [med-2npr]
