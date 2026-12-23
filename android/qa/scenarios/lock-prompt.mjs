@@ -16,7 +16,7 @@ const expect = (cond, what) => { if (!cond) throw new Error(what); };
 export default async function lockPrompt(ctx) {
   const { shell, pkg, device, sleep } = ctx;
   const main = `${pkg}/com.example.medtracker.MainActivity`;
-  const r = (ctx.results.lockPrompt = { api: await shell('getprop ro.build.version.sdk'), count: {}, failed: [] });
+  const r = (ctx.results.lockPrompt = { api: await shell('getprop ro.build.version.sdk'), count: {}, failed: [], killed: [] });
   const has = (sel, timeout) => device.wait(sel, { timeout }).then(() => true, () => false);
   /** Prompts Android has shown so far; a refused one is not among them. */
   const asks = async () => Number(await shell('logcat -d -s AuthController:D | grep -c showAuthenticationDialog'));
@@ -27,6 +27,8 @@ export default async function lockPrompt(ctx) {
     expect(/View Hierarchy/.test(dump), `no view tree from the app: ${dump.slice(0, 200)}`);
     return /^\s*android\.webkit\.WebView\{/m.test(dump);
   };
+  const inFront = async () => (await shell('dumpsys activity activities')).split('\n')
+    .some((l) => /topResumedActivity=/.test(l) && l.includes(`${pkg}/`));
   const opened = async (ms) => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(500)) if (await pageIn()) return true;
     return false;
@@ -46,13 +48,22 @@ export default async function lockPrompt(ctx) {
     await shell('input keyevent KEYCODE_ENTER');
     expect(await opened(10_000), 'the right PIN did not open the app');
   };
+  const keyguardUp = async () => /^\s*(mIs|m)?showing=true/im.test(await shell('dumpsys window policy'));
+  const passKeyguard = async () => {
+    await shell('wm dismiss-keyguard');
+    await sleep(1500);
+    await shell(`input text ${PIN}`);
+    await shell('input keyevent KEYCODE_ENTER');
+  };
   /** Open and unlocked, whatever state the last try left. */
   const recover = async () => {
     await shell('input keyevent KEYCODE_WAKEUP');
+    await sleep(1000);
+    if (await keyguardUp()) await passKeyguard();
     await shell(`am start -W -n ${main}`);
     for (let i = 0; i < 4; i++) {
       if (await has(CREDENTIAL_FIELD, 3000)) await type().catch(() => {});
-      if (await pageIn()) return;
+      if (await inFront() && await pageIn()) return;
       await device.tap({ text: 'Unlock' }, { timeout: 3000 }).catch(() => {});
     }
     throw new Error('the app stays locked');
@@ -62,25 +73,51 @@ export default async function lockPrompt(ctx) {
     for (let i = 0; i < 3 && await promptWindow(); i++) { await shell('input keyevent KEYCODE_BACK'); await sleep(1500); }
     expect(!(await promptWindow()) && await has({ text: 'Unlock' }, 5000), 'Back did not cancel the prompt');
   };
-  const home = async () => { await shell('input keyevent KEYCODE_HOME'); await sleep(3000); };
+  const home = async () => {
+    await shell('input keyevent KEYCODE_HOME');
+    await sleep(3000);
+    expect(!(await inFront()), 'Home did not leave the app');
+  };
+  /** Starts by a tap on the app's icon: only the launcher passes the icon's bounds. */
+  const iconStarts = async () => Number(await shell("logcat -d -s ActivityTaskManager:I | grep 'START u0' | grep MainActivity | grep -c bnds="));
   const back = {
     icon: async () => {
+      const n = await iconStarts();
       await shell('input swipe 540 1900 540 500 300');
       await sleep(1500);
       await device.tap({ text: 'Med Tracker', pkg: /.*launcher.*/ }); // the pattern must match the whole name
+      await sleep(500);
+      expect((await iconStarts()) === n + 1, 'the tap on the icon did not start the app');
     },
     command: () => shell(`am start -W -n ${main}`),
   };
-  /** `times` tries of `fn(i)`, each from the open, unlocked app; a failed one is counted and the next goes on. */
+  /** Times Android killed the app as not responding: this emulator's software GPU can need 6 s for one page frame. */
+  const kills = async () => Number(await shell(`logcat -d -s ActivityManager:I | grep 'Killing [0-9]*:${pkg}/' | grep -c 'after error'`));
+  /**
+   * `times` tries of `fn(i)`, each from the open, unlocked app; a failed one is counted and the next goes on.
+   * A try in which Android killed the app is no return: it is listed in `killed` and made again, at most 5 in all.
+   */
   const tries = (name, times, fn) => ctx.step(`${name}: ${times} of ${times}`, async () => {
     let ok = 0;
     for (let i = 0; i < times; i++) {
+      const before = await kills();
+      const voided = async (error) => {
+        if ((await kills()) === before || r.killed.length >= 5) return false;
+        r.killed.push({ name, i, error, at: await shell('date +%T') });
+        ctx.log('LOCK-PROMPT', name, i, 'made again, Android killed the app as not responding:', error);
+        i--;
+        await recover();
+        return true;
+      };
       try {
+        expect(await inFront() && await pageIn(), 'the app was not open in front before the try');
         await fn(i);
         await type();
+        if (await voided('passed')) continue;
         ok++;
       } catch (e) {
         const error = String(e.message).split('\n')[0];
+        if (await voided(error)) continue;
         r.failed.push({ name, i, error, at: await shell('date +%T') });
         ctx.log('LOCK-PROMPT', name, i, error);
         if (r.failed.filter((f) => f.name === name).length === 1) await ctx.shot(`failed-${name.replace(/\W+/g, '-')}`);
@@ -96,10 +133,8 @@ export default async function lockPrompt(ctx) {
     await sleep(2500);
     await shell('input keyevent KEYCODE_WAKEUP');
     await sleep(1000);
-    await shell('wm dismiss-keyguard');
-    await sleep(1500);
-    await shell(`input text ${PIN}`);
-    await shell('input keyevent KEYCODE_ENTER');
+    expect(await keyguardUp(), 'the phone did not lock');
+    await passKeyguard();
   };
 
   await shell('logcat -G 16M');
@@ -197,14 +232,25 @@ export default async function lockPrompt(ctx) {
 
     await tries('screen off and on, phone not locked', TIMES, async () => {
       const n = await asks();
+      const asleep = async () => !/mWakefulness=Awake/.test(await shell('dumpsys power'));
+      const timeout = await shell('settings get system screen_off_timeout');
+      // Only a screen that times out leaves the phone unlocked; the power and sleep keys lock it at once.
       await shell('settings put secure lock_screen_lock_after_timeout 600000');
+      await shell('svc power stayon false');
+      await shell('settings put system screen_off_timeout 5000');
       try {
-        await shell('input keyevent KEYCODE_SLEEP');
+        for (let i = 0; i < 40 && !(await asleep()); i++) await sleep(1000);
+        expect(await asleep(), 'the screen did not time out');
         await sleep(2500);
+        await shell('settings put system screen_off_timeout 600000');
         await shell('input keyevent KEYCODE_WAKEUP');
-        await shell('wm dismiss-keyguard');
+        await sleep(500);
+        expect(!(await keyguardUp()), 'the phone locked');
         await held(n);
-      } finally { await shell('settings put secure lock_screen_lock_after_timeout 0'); }
+      } finally {
+        await shell(`settings put system screen_off_timeout ${timeout}`);
+        await shell('settings put secure lock_screen_lock_after_timeout 0');
+      }
     });
 
     await tries('rotation with the prompt open and after a cancel', TIMES, async () => {
