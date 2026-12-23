@@ -18,8 +18,8 @@ import java.io.ByteArrayInputStream
  * Nothing else: WebStorage.deleteOrigin leaves localStorage and can't be awaited (bd med-r1j2.12 —
  * a sweep still pending after [done] could delete what a local page writes next), and androidx.webkit's
  * site deletion needs a newer WebView than the shell's minimum.
- * Main thread only. [done] gets true on success, false on a script error or the 10 s timeout, or
- * when a wipe is already in flight. Until [done] has run, [gate] holds every local-origin load, so
+ * Main thread only. [done] gets true on success, false on a script error or the 10 s timeout, when
+ * a wipe is already in flight, or when [LocalState] could not be set to none first (nothing wiped). Until [done] has run, [gate] holds every local-origin load, so
  * nothing written after a switch to local mode is deleted.
  */
 object LocalWipe {
@@ -60,7 +60,11 @@ object LocalWipe {
 </script>"""
 
     fun run(context: Context, done: (Boolean) -> Unit) {
-        if (!gate.start()) return done(false)
+        // Before anything is deleted (bd med-4kmt.5): a kill mid-wipe must not leave has-data over an
+        // emptied origin (the loss screen after a deliberate erase). If the wipe then fails, the next
+        // local page finds its records and sets has-data again.
+        if (gate.busy || !LocalState.set(context, LocalState.NONE)) return done(false)
+        gate.start()
         val web = WebView(context)
         val main = Handler(Looper.getMainLooper())
         var finished = false
