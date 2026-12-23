@@ -355,6 +355,16 @@ final class VisualQATests: XCTestCase {
                 add(state)
             }
         }
+        // QA.dismissKeyboardTip with a mark at each branch.
+        func dismissTip() {
+            guard app.keyboards.firstMatch.waitForExistence(timeout: 3) else { mark("no-keyboard"); return }
+            let tip = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Speed up your typing'")).firstMatch
+            if tip.waitForExistence(timeout: 1) {
+                mark("tip-seen")
+                app.buttons["Continue"].firstMatch.tap()
+                mark("tip-continued")
+            }
+        }
         for step in steps {
             if let selector = step["tap"] as? String {
                 let id = selector.hasPrefix("#") ? String(selector.dropFirst()) : selector
@@ -365,12 +375,12 @@ final class VisualQATests: XCTestCase {
                 mark("before-tap")
                 el.tap()
                 mark("tapped")
-                QA.dismissKeyboardTip(app)
+                dismissTip()
                 mark("tip-handled")
             } else if let text = step["type"] as? String {
                 (field ?? app).typeText(text)
                 mark("typed")
-                QA.dismissKeyboardTip(app) // it can also come up mid-typing
+                dismissTip() // it can also come up mid-typing
                 mark("typed-tip-handled")
                 typed = true
                 // The field's AX value lags the keystrokes: poll before failing.
