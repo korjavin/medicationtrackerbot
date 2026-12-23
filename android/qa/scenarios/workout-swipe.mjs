@@ -347,8 +347,6 @@ async function swipes(ctx, r) {
   };
   const note = (s, n, want, what) => { if (s.notes[n] !== want) throw new Error(`${what}: the note is "${s.notes[n]}", typed "${want}"`); };
 
-  // Known limit (Miles 100209): with the keyboard open the engine may not take the swipe at all, so
-  // these buttons are the way on.
   await check('keyboard open: Next and Prev work and keep the note', async () => {
     const seen = { resized: [] };
     const [, one, two] = (await state()).notes;
@@ -382,16 +380,15 @@ async function swipes(ctx, r) {
     return { focus, notes: s.notes };
   });
 
-  // Where it lands is the known limit, recorded; that the note survives is not.
-  await check('keyboard open: a swipe loses no note (landing recorded)', async () => {
+  // The card stands where typing left it; check l puts it at its very end.
+  await check('keyboard open: a swipe right after typing changes the exercise and keeps the note', async () => {
     const was = (await state()).notes[2];
-    await typeNote(2, 'b');
+    if (!(await typeNote(2, 'b'))) throw new Error('the page did not make room for the keyboard');
     await flick(...right, 200, mid * 0.5);
-    const at = (await settled()).box;
-    await go(1); // Prev, or already there
     const s = await settled();
-    note(s, 2, `${was}b`, 'after the swipe');
-    return { landed: at, notes: s.notes };
+    expectAt(s, 1, 'the swipe');
+    note(s, 2, `${was}b`, 'the swipe');
+    return { notes: s.notes };
   });
 
   await check('accessibility tree at rest: one exercise', async () => {
@@ -583,6 +580,10 @@ async function swipes(ctx, r) {
       const { done: was, strip: before } = await state();
       await tap(x, y);
       const s = await settled();
+      // A tap on a standing exercise can meet a weight or reps cell. Its dialog would take every later touch
+      // here and in the next check (run 51340091086).
+      const dialog = s.prompt && await page.evaluate(() => { const m = document.querySelector('.mt-confirm-modal'); const t = m.textContent.trim().slice(0, 60); m.querySelector('.mt-confirm-modal__cancel').click(); return t; });
+      if (dialog) await sleep(500);
       const ignored = s.strip.ignored.length > before.ignored.length; // a click on a tick that the app stopped
       const onTick = ignored || s.strip.ticks.length > before.ticks.length;
       const g = (await trace(1))[0];
@@ -594,11 +595,12 @@ async function swipes(ctx, r) {
       const inTime = standing && still >= 100;
       const movedUnderIt = g.at.some(([ms, p]) => ms <= g.ms && p !== pos);
       const undecided = standing && late >= 1000;
-      taps.push({ what, pos, still, heard, late, undecided, standing, onTick, ignored, changed, box: s.box, current: s.current, ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
+      taps.push({ what, pos, still, heard, late, undecided, standing, onTick, ignored, changed, box: s.box, current: s.current, ...(dialog && { dialog }), ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
       const seen = `a tap with the strip at ${pos}, still for ${still} ms: ${JSON.stringify({ was, now: s.done, touch: g })}`;
       if (late < -1) throw new Error(`the finger-down was stamped ${-late} ms in the future, by another clock: ${seen}`);
       if (changed.length > (inTime || undecided ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by ${seen}`);
       if (inTime && !undecided && onTick && !movedUnderIt && !changed.length) throw new Error(`LOST: nothing changed by ${seen}`);
+      if (dialog && !standing) throw new Error(`a tap with the strip at ${pos} opened a dialog: ${dialog}`);
       if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
     };
     // Exercise 1 pulled `dist` aside by a finger beside its third tick and let go at a standstill: it
@@ -666,10 +668,58 @@ async function swipes(ctx, r) {
     return seen;
   }, 'any');
 
+  // bd med-mtpw: a card scrolled to its very end by the page could stand one screen pixel past what a
+  // finger can scroll to, and the next swipe only pulled it back. It depends on fractions of a pixel, so
+  // each round has one more pending row and with it another card height.
+  await check('l. keyboard open, the card at its very end: a swipe either way changes the exercise and keeps the note', async () => {
+    const tries = [];
+    await page.evaluate(() => document.querySelector('#workout-session-rest .wg-rest__skip')?.click()); // check i's taps started it
+    for (let round = 0; round < 3; round++) {
+      for (const [n, way, to] of [[2, right, 1], [1, left, 2], [1, right, 0]]) {
+        await go(n);
+        await page.evaluate((i) => window.addLocalSet(i), n);
+        const was = (await state()).notes[n];
+        if (!(await typeNote(n, 'k'))) throw new Error('the page did not make room for the keyboard');
+        const card = await page.evaluate((s) => { const e = document.querySelector(s); e.scrollTop = 1e6; return { top: e.scrollTop, room: e.scrollHeight - e.clientHeight }; }, LIVE);
+        await sleep(500);
+        if (!round) await ctx.shot(`l-${n}-to-${to}`);
+        await flick(...way, 200, mid * 0.5);
+        const s = await settled();
+        tries.push({ round, from: n, to, landed: s.box, ...card, noteKept: s.notes[n] === `${was}k` });
+        if (card.room < 50) throw new Error(`the card could not scroll: ${JSON.stringify(card)}`);
+      }
+    }
+    const bad = tries.filter((t) => t.landed !== t.to || !t.noteKept);
+    if (bad.length) throw new Error(`${bad.length} of ${tries.length}: ${JSON.stringify(bad)}`);
+    expectAt(await settled(), 0, 'after the last swipe');
+    return { tries };
+  });
+
   // Every finger-down of the run, the flicks' own timestamps included. 25 ms: what reading the clock may be off by.
   const early = await page.evaluate(() => window.__swipeTrace.map((g) => g.late).sort((a, b) => a - b));
   r.fingerDownLate = { touches: early.length, min: early[0], median: early[early.length >> 1], max: early.at(-1) };
   if (early[0] < -25) failed.push(`a touch was stamped by another clock: ${JSON.stringify(r.fingerDownLate)}`);
+
+  // The strip is a containing block and a stacking context (will-change, med-mtpw), so what a card opens
+  // must live outside it: a confirm dialog, the weight-check's dialog, the equipment sheet, a toast.
+  r.opened = {};
+  for (const [scene, sel] of [['workout-set-delete-confirm', '.mt-confirm-modal'], ['workout-weight-check-edit', '.mt-confirm-modal'], ['workout-equip-picker', '#workout-session-equip-sheet'], ['workout-equip-toast', '.wg-toast--ok']]) {
+    try {
+      await ctx.step(`opened from a card: ${scene}`, async () => {
+        const p = await ctx.launchLocal(scene);
+        await sleep(1500);
+        await ctx.stableShot(scene);
+        const seen = r.opened[scene] = await p.evaluate((s) => {
+          const e = document.querySelector(s);
+          if (!e) return { error: JSON.parse(document.getElementById('wg-qa-ready').getAttribute('aria-label')).error || 'not open' };
+          const b = e.getBoundingClientRect();
+          const [top, bottom] = [Math.max(b.top, 0), Math.min(b.bottom, innerHeight)];
+          return { card: !!document.querySelector('.wg-session-strip .wg-ex'), inStrip: !!e.closest('.wg-session-strip'), onTop: e.contains(document.elementFromPoint(b.left + b.width / 2, (top + bottom) / 2)), rect: [b.left, b.top, b.width, b.height].map(Math.round) };
+        }, sel);
+        if (!seen.card || seen.inStrip || !seen.onTop) throw new Error(JSON.stringify(seen));
+      });
+    } catch (e) { failed.push(`${scene}: ${String(e?.message || e).split('\n')[0]}`); }
+  }
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
   if (failed.length) throw new Error(failed.join(' | '));
