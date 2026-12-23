@@ -161,17 +161,17 @@ export async function makeLab(ctx) {
       await shell(`printf '\\${oct}' | dd of=${path} bs=1 seek=${off} count=1 conv=notrunc`);
     },
     /** Push LevelDB past its 4 MB buffer, so that table files (.ldb) exist: run on a started app page. */
-    fillApp: (page) => page.evaluate(async () => {
+    fillApp: (page, rows = 160) => page.evaluate(async (count) => {
       const db = await new Promise((res, rej) => {
         const q = indexedDB.open('dbl-filler', 1);
         q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
       });
-      for (let i = 0; i < 160; i++) {
+      for (let i = 0; i < count; i++) {
         const part = Array.from(crypto.getRandomValues(new Uint8Array(60000)), (x) => String.fromCharCode(33 + (x % 90))).join('');
         await new Promise((res, rej) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(part, i); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
       }
       db.close();
-    }),
+    }, rows),
     async path(s, re) {
       const name = lab.newest(await lab.files(s), re);
       if (!name) throw new Error(`no file ${re}`);
@@ -227,7 +227,7 @@ export async function makeLab(ctx) {
       });
       const part = 'x'.repeat(60000); // over 64 KB Chromium would put it into a blob file, past the log
       for (let i = 0; i < n; i++) {
-        await new Promise((res, rej) => { const tx = db.transaction('s', 'readwrite'); for (let k = 0; k < 18; k++) tx.objectStore('s').put(part, i * 18 + k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+        await new Promise((res, rej) => { const tx = db.transaction('s', 'readwrite'); for (let k = 0; k < 18; k++) tx.objectStore('s').put(part, i * 18 + k); tx.oncomplete = res; tx.onabort = () => rej(tx.error); });
       }
       const wrote = performance.now() - t0;
       db.close();
