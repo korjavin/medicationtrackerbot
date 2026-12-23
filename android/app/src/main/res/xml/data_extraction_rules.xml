@@ -14,6 +14,7 @@
         <include domain="sharedpref" path="wg_trial.xml" />
     </cloud-backup>
     <device-transfer>
+        <include domain="root" path="no_backup/log" />
         <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb" />
         <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.blob" />
         <include domain="sharedpref" path="wg_trial.xml" />
