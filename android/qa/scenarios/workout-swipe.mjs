@@ -17,6 +17,7 @@ export default async function workoutSwipe(ctx) {
   r.engine = await page.evaluate(() => ({ ua: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], scrollend: 'onscrollend' in window }));
   r.navigationMode = await shell('settings get secure navigation_mode'); // 2 = gestures
 
+  await ctx.waitFor({ clazz: 'android.webkit.WebView' }); // the launcher's ANR dialog would take every touch
   const { bounds } = await device.info({ clazz: 'android.webkit.WebView' });
   const width = await page.evaluate(() => innerWidth);
   const k = bounds.width / width; // device px per CSS px
