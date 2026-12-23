@@ -330,48 +330,18 @@ final class VisualQATests: XCTestCase {
         var field: XCUIElement?
         var typed = false
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        // TEMPORARY (bd med-z3vh): what the keyboard does around the first tap and type.
-        let started = Date()
-        var marks = 0
-        func mark(_ label: String) {
-            marks += 1
-            let keyboard = app.keyboards.firstMatch
-            let up = keyboard.exists
-            let tip = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Speed up your typing'")).firstMatch.exists
-            let line: [String: Any] = [
-                "label": label, "seconds": Date().timeIntervalSince(started), "keyboard": up,
-                "keyboardFrame": up ? "\(keyboard.frame)" : "", "tip": tip,
-                "field": field.map { "\($0.frame) value=\($0.value as? String ?? "")" } ?? "",
-                "report": readyReport(app) ?? "",
-            ]
-            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-            shot.name = "diag-\(marks)-\(label).png"
-            shot.lifetime = .keepAlways
-            add(shot)
-            if let data = try? JSONSerialization.data(withJSONObject: line, options: [.prettyPrinted, .sortedKeys]) {
-                let state = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
-                state.name = "diag-\(marks)-\(label).json"
-                state.lifetime = .keepAlways
-                add(state)
-            }
-        }
         for step in steps {
             if let selector = step["tap"] as? String {
                 let id = selector.hasPrefix("#") ? String(selector.dropFirst()) : selector
                 let placeholder = step["placeholder"] as? String ?? id
                 let el = QA.webElement(app, id: id, placeholder: placeholder)
                 guard el.waitForExistence(timeout: 10) else { return "no web element \(selector)" }
-                field = el
-                mark("before-tap")
                 el.tap()
-                mark("tapped")
+                field = el
                 QA.dismissKeyboardTip(app)
-                mark("tip-handled")
             } else if let text = step["type"] as? String {
                 (field ?? app).typeText(text)
-                mark("typed")
                 QA.dismissKeyboardTip(app) // it can also come up mid-typing
-                mark("typed-tip-handled")
                 typed = true
                 // The field's AX value lags the keystrokes: poll before failing.
                 // (An XCTNSPredicateExpectation on `value` never matched and
@@ -383,13 +353,7 @@ final class VisualQATests: XCTestCase {
                         if shown.contains(text) { break }
                         Thread.sleep(forTimeInterval: 0.3)
                     }
-                    if !shown.contains(text) {
-                        mark("lost")
-                        field.tap()
-                        Thread.sleep(forTimeInterval: 3)
-                        mark("lost-retap")
-                        return "typed \"\(text)\" but the field shows \"\(shown)\""
-                    }
+                    if !shown.contains(text) { return "typed \"\(text)\" but the field shows \"\(shown)\"" }
                 }
             } else if step["clear"] as? Bool == true {
                 guard let field else { return "clear without a tapped field" }
