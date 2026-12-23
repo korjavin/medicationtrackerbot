@@ -1,0 +1,3 @@
+body { margin: 0; background: white; }
+#strip { display: flex; height: 600px; overflow-x: auto; overflow-y: hidden; scroll-snap-type: x mandatory; }
+#strip > div { flex: 0 0 100%; scroll-snap-align: start; scroll-snap-stop: always; }

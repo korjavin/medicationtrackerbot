@@ -43,7 +43,7 @@ permissions:
 jobs:
   qa:
     runs-on: ubuntu-latest
-    timeout-minutes: 60 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
+    timeout-minutes: 130 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
     env:
       CLOUD_BASE_DOMAIN: qa.test # public placeholder, NOT the deployment's base
       QA_PKG: com.example.medtracker # ANDROID_PACKAGE stays unset → build.gradle.kts placeholder
