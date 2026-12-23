@@ -1937,6 +1937,20 @@
         };
     }
 
+    // Where the strip lies in screen pixels, and everything in it (itself included)
+    // with a vertical scroll range of its own (Andy, med-mtpw: a strip off the pixel
+    // grid with such a box at its end loses the next sideways swipe).
+    qa.foodGeometry = () => {
+        const strip = document.getElementById('food-days');
+        const r = strip.getBoundingClientRect();
+        const k = window.devicePixelRatio;
+        const own = [strip, ...strip.querySelectorAll('*')].filter((e) => e.scrollHeight > e.clientHeight && /auto|scroll|hidden/.test(window.getComputedStyle(e).overflowY) && e.clientHeight);
+        return {
+            dpr: k, top: +(r.top * k).toFixed(3), height: +(r.height * k).toFixed(3), page: [Math.round(window.scrollY), document.documentElement.scrollHeight - window.innerHeight],
+            vertical: own.map((e) => [e.id || String(e.className), e.scrollHeight - e.clientHeight, window.getComputedStyle(e).overflowY]),
+        };
+    };
+
     // For a native touch: the middle one of the elements a finger can reach.
     function foodSpot(sel) {
         const all = Array.from(document.querySelectorAll(`#food-list ${sel}`)).filter(visible).map((e) => screenRect(e))
@@ -2145,16 +2159,18 @@
         const seen = { moved: 0 };
         const on = { passive: true, capture: true };
         window.addEventListener('scroll', (e) => { if (e.target === live()) { before(); seen.moved = window.performance.now(); } }, on);
+        window.addEventListener('scrollend', (e) => { if (e.target === live() && all.length) all.at(-1).scrollendAt = Math.round(window.performance.now() - all.at(-1).t0); }, on);
         for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { if (all.length) all.at(-1).pointer = type; }, on);
         window.addEventListener('touchstart', (e) => {
             const from = window.performance.now();
-            const g = { ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still: Math.round(from - seen.moved), end: null, pointer: null };
+            const g = { t0: Math.round(from), ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still: Math.round(from - seen.moved), end: null, pointer: null };
             const x = e.touches[0].clientX;
             all.push(g);
             const move = (m) => { g.moves++; g.dx = Math.round(m.changedTouches[0].clientX - x); };
             const end = (m) => {
                 g.ms = Math.round(m.timeStamp - e.timeStamp);
                 g.end = m.type;
+                g.endAt = Math.round(window.performance.now() - from); // when the page got it
                 window.removeEventListener('touchmove', move, on);
                 window.removeEventListener('touchend', end, on);
                 window.removeEventListener('touchcancel', end, on);
@@ -2162,9 +2178,12 @@
             window.addEventListener('touchmove', move, on);
             window.addEventListener('touchend', end, on);
             window.addEventListener('touchcancel', end, on);
+            let last = 0;
             const sample = () => {
                 const s = live();
                 const now = Math.round(window.performance.now() - from);
+                g.gap = Math.max(g.gap || 0, now - last); // the longest time between two frames
+                last = now;
                 const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
                 if (!g.at.length || g.at.at(-1)[1] !== pos) g.at.push([now, pos]);
                 if (all.at(-1) === g && (g.ms === null || now < g.ms + 2500)) window.requestAnimationFrame(sample);

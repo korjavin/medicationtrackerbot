@@ -334,7 +334,9 @@ function bindFoodDayStrip() {
     const strip = document.getElementById('food-days');
     if (!strip) return;
     const middle = strip.children[1];
-    const fingers = new Set();
+    let touched = null; // what the finger went down on, until the last one lifts
+    // A list drawn anew takes that element off the page, and its lift never gets here.
+    const held = () => !!touched && touched.isConnected;
     let quiet = null;
     let swiped = false; // a finger moved the strip away from the middle: only then may the day step
     let tries = 3; // corrections left: the engine can override a position set while it still moves the page
@@ -346,7 +348,7 @@ function bindFoodDayStrip() {
     // it showed the old list for up to three frames.
     const drawn = new MutationObserver(() => {
         drawn.disconnect();
-        if (!fingers.size) place(middle);
+        if (!held()) place(middle);
     });
     // Two fresh frames must show it standing: on a busy page the quiet time can
     // pass before the engine's own movement is known here.
@@ -356,7 +358,7 @@ function bindFoodDayStrip() {
         requestAnimationFrame(() => requestAnimationFrame(() => rest(left)));
     };
     const rest = (left) => {
-        if (fingers.size || !strip.clientWidth) return; // the lift or the ResizeObserver goes on from here
+        if (held() || !strip.clientWidth) return; // the lift or the ResizeObserver goes on from here
         if (strip.scrollLeft !== left) { wait(); return; }
         const nearest = boxes().sort((a, b) => far(a) - far(b))[0];
         if (far(nearest) > 1) {
@@ -375,21 +377,18 @@ function bindFoodDayStrip() {
             wait(); // no list drawn by then: back to the middle all the same
         } else if (tries-- > 0) place(middle);
     };
-    // A touch ends on the element it began on, also once a re-render took that
-    // element off the page: listen there, not on the strip.
     const lift = (e) => {
-        for (const t of e.changedTouches) fingers.delete(t.identifier);
-        if (fingers.size) return;
+        if (e.touches.length) return;
+        touched = null;
         tries = 3;
         wait();
     };
     strip.addEventListener('touchstart', (e) => {
-        if (e.touches.length === e.changedTouches.length) fingers.clear();
-        for (const t of e.changedTouches) fingers.add(t.identifier);
+        touched = e.target;
         if (far(middle) <= 1) swiped = true;
-        e.target.addEventListener('touchend', lift, { passive: true });
-        e.target.addEventListener('touchcancel', lift, { passive: true });
     }, { passive: true });
+    strip.addEventListener('touchend', lift, { passive: true });
+    strip.addEventListener('touchcancel', lift, { passive: true });
     strip.addEventListener('scroll', wait, { passive: true });
     strip.addEventListener('scrollend', settle);
     // Shown (also again after Back), or turned: on the middle, before it paints.

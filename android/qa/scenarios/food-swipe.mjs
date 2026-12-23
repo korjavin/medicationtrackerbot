@@ -9,7 +9,7 @@ export const retry = false; // a flaky landing is the finding
 const LIMIT_MS = 30 * 60_000;
 
 export default async function foodSwipe(ctx) {
-  const r = (ctx.results.foodSwipe = { checks: {}, resets: [], table: [] });
+  const r = (ctx.results.foodSwipe = { checks: {}, resets: [], table: [], flicks: [] });
   let timer;
   const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`time limit in ${r.now}`)), LIMIT_MS); });
   try {
@@ -71,6 +71,15 @@ async function swipes(ctx, r) {
   const expectDay = async (n, what, extra = {}) => {
     const s = await settled();
     const row = { check: r.now, what, want: n, data: s.date, shown: s.list, pos: s.pos, ...extra };
+    // How the last touch went: where the strip stood still longest between two days, the longest gap
+    // between two frames, when the page got the lift and the end of the scroll (ms from finger-down).
+    const g = (await trace(1))[0];
+    if (g) {
+      let stood = [0, null];
+      g.at.forEach(([t, p], i) => { const d = (g.at[i + 1]?.[0] ?? t) - t; if (Math.abs(p - Math.round(p)) > 0.02 && d > stood[0]) stood = [d, p]; });
+      row.touch = { stood, gap: g.gap, endAt: g.endAt ?? null, scrollendAt: g.scrollendAt ?? null, end: g.end };
+    }
+    if (!Number.isInteger(s.pos)) { await sleep(2500); const l = await state(); row.later = [l.date, l.pos]; } // still a miss
     r.table.push(row);
     const ok = s.tab === 'food' && s.date === n && s.list === n && s.pos === 1 && s.boxes === (n > 0 ? 3 : 2);
     // Noted, not thrown: the check goes on, so one run shows how often it lands wrong.
@@ -132,6 +141,7 @@ async function swipes(ctx, r) {
   };
   // With a finger's own timestamps: `input swipe` waits for a busy page (workout-swipe.mjs).
   const flick = async ([x0, x1], ms, y) => {
+    r.flicks.push({ check: r.now?.[0], ...(await page.evaluate(() => window.__wgQA.foodGeometry())) });
     const n = Math.max(6, Math.round(ms / 16));
     const t0 = Date.now() / 1000;
     await touch('touchStart', x0, y, t0);
@@ -267,6 +277,28 @@ async function swipes(ctx, r) {
       const s = await expectDay(n, 'scrolled down', { scrolledTo: top });
       await ctx.stableShot(`f-after-${n}`);
       seen.push([top, s.top]);
+    }
+    return { seen };
+  });
+
+  // Andy, med-mtpw: a strip off the pixel grid lost the swipe when a vertical scroller stood at its end.
+  await check('q. the page scrolled to its very end: a swipe changes the day', async () => {
+    const seen = [];
+    for (let i = 0; i < 3; i++) {
+      await go(1);
+      let left = 1e9;
+      for (let n = 0; n < 12 && left > 1; n++) {
+        await shell(swipeCmd(width / 2, width / 2, 300, height * 0.8, height * 0.2));
+        await settled();
+        left = await page.evaluate(() => { const [at, max] = window.__wgQA.foodGeometry().page; return max - at; });
+      }
+      if (left > 1) throw new Error(`the page did not reach its end: ${left} px left`);
+      if (!i) await ctx.stableShot('q-end');
+      const y = await spot(HEAD);
+      if (!y) throw new Error('no meal head on screen at the end of the page');
+      await flick(back, 90, y);
+      const s = await expectDay(2, 'at the end of the page');
+      seen.push(s.date);
     }
     return { seen };
   });
