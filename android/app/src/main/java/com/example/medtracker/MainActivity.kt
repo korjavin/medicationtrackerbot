@@ -941,8 +941,10 @@ class MainActivity : Activity() {
     }
 
     private fun onBridge(data: String?, origin: Uri, isMainFrame: Boolean, reply: (String) -> Unit) {
-        val msg = runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
-        val id = msg.opt("id")
+        // copy.put carries the whole vault: only its id is read here, the rest is parsed on Copy's worker.
+        val putId = Copy.putId(data)
+        val msg = if (putId != null) JSONObject().put("op", "copy.put") else runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
+        val id = putId ?: msg.opt("id")
         fun text(result: Any?, error: String?) =
             JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString()
         fun answer(result: Any?, error: String? = null) {
@@ -1036,7 +1038,7 @@ class MainActivity : Activity() {
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
             "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }
             // The second copy of the local records (bd med-4kmt.8): off the main thread, answered on it in order.
-            "copy.put", "copy.info", "copy.take" -> Copy(applicationContext).handle(op, msg.optJSONObject("args")) { r, e ->
+            "copy.put", "copy.info", "copy.take" -> Copy(applicationContext).handle(op, { (if (putId != null) JSONObject(data!!) else msg).optJSONObject("args") }) { r, e ->
                 // Built here, on the worker: a taken vault can be 64 MB (and too big for the heap).
                 val out = runCatching { text(r, e) }.getOrElse { text(null, "read failed") }
                 runOnUiThread {

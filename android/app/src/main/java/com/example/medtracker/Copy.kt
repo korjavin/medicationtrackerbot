@@ -32,17 +32,18 @@ class Copy(
 
     /**
      * The bridge ops, called on the main thread. All work and [reply] run on [worker], in the order
-     * asked. A put counts only if the state is has-data when it arrives and no [clear] ran since.
+     * asked; [args] is read there too. A put counts only if the state is has-data when it arrives and no
+     * [clear] ran since.
      */
-    fun handle(op: String, args: JSONObject?, reply: (Any?, String?) -> Unit) {
+    fun handle(op: String, args: () -> JSONObject?, reply: (Any?, String?) -> Unit) {
         val asked = if (LocalState.get(c) == LocalState.HAS_DATA) clears else -1
         worker.execute {
             // Throwable: a vault too big for the heap is an OutOfMemoryError, which must not end the app.
             val r = runCatching {
                 when (op) {
-                    "copy.put" -> put(args, asked)
+                    "copy.put" -> put(args(), asked)
                     "copy.info" -> info()
-                    else -> take(args?.opt("which"))
+                    else -> take(args()?.opt("which"))
                 }
             }
             r.fold(
@@ -131,6 +132,15 @@ class Copy(
         const val MAX_CHARS = 64 * 1024 * 1024
         private const val TOO_LARGE = "tooLarge"
         private val LOAD = Regex("[A-Za-z0-9_-]{8,64}")
+        private val PUT_END = Regex(",\"id\":(\\d{1,15})\\}$")
+
+        /**
+         * The id of a copy.put message as the page writes it, {op, args, id} (native/index.js call), read
+         * without parsing the vault in between: that takes up to a second and must not hold the main
+         * thread. Null for any other message, which is parsed as usual, so another order only costs time.
+         */
+        fun putId(data: String?): Long? =
+            if (data?.startsWith("{\"op\":\"copy.put\",") == true) PUT_END.find(data.takeLast(32))?.groupValues?.get(1)?.toLong() else null
 
         // Process-wide: an activity recreated mid-put shares them with the old one.
         private val lock = Any()

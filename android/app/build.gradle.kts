@@ -118,6 +118,12 @@ val localSpikeAssets = tasks.register<LocalSpikeAssets>("localSpikeAssets") {
     source.set(rootProject.layout.projectDirectory.dir("../ios/LocalSpike"))
 }
 
+// BackupRulesTest reads the backup rules as files; undeclared, a change to them alone would leave the
+// tests "up to date" and not run them.
+tasks.withType<Test>().configureEach {
+    inputs.dir("src/main/res/xml").withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("resXml")
+}
+
 androidComponents {
     onVariants(selector().withBuildType("debug")) { variant ->
         variant.sources.assets?.addGeneratedSourceDirectory(localSpikeAssets, LocalSpikeAssets::out)

@@ -1775,7 +1775,8 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
     kill in between leaves the older copy and no latest, and the next put keeps
     that older one. `at` is the file's modification time.
   - *Threads*: puts, infos and takes run on one worker thread and answer in
-    order. The text is written outside the lock; the temp file is created, and
+    order, and a put's message is parsed there too (`Copy.putId`): only its id
+    is read on the main thread. The text is written outside the lock; the temp file is created, and
     renamed after a second look at the state, inside it.
   - *Deletion*: `LocalState.set(none)` is the only place, under that same lock:
     first the copies, any temp file and `tooLarge`, then the state. So
