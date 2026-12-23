@@ -46,10 +46,10 @@
 // modal close so a change made right before closing isn't dropped.
 let _autosaveTimer = null; // module-state: single pending debounce timer for the open session modal
 let _autosaveInFlight = null; // module-state: serializes overlapping autosaves for the open session modal
-let _closeRefused = false; // module-state: a failed save already kept the session open once since the last edit
+let _closeRefused = 0; // module-state: when a failed save kept the session open at Close, 0 = not since the last edit
 
 function scheduleAutosave() {
-    _closeRefused = false;
+    _closeRefused = 0;
     if (_autosaveTimer) clearTimeout(_autosaveTimer);
     _autosaveTimer = setTimeout(() => {
         _autosaveTimer = null;
@@ -93,10 +93,11 @@ function runAutosave() {
 // close path uses this so an offline/5xx flush keeps the modal open with the
 // inline error instead of tearing it down and dropping the unsaved edit.
 async function flushPendingAutosave() {
-    // A log still dirty with no timer is an edit whose save failed: try it again.
-    // Not while a save is in flight: that one covers it, or fails and says so.
+    // A log still dirty (or a status not stored) with no timer is an edit whose save
+    // failed: try it again. Not while a save is in flight: that one covers it, or fails and says so.
+    const st = window.WorkoutSessionsState;
     const hadPending = !!_autosaveTimer
-        || (!_autosaveInFlight && (window.WorkoutSessionsState.logs || []).some((l) => l._dirty));
+        || (!_autosaveInFlight && ((st.logs || []).some((l) => l._dirty) || (st.targetStatus && st.targetStatus !== st.originalStatus)));
     if (_autosaveTimer) { clearTimeout(_autosaveTimer); _autosaveTimer = null; }
     if (hadPending) {
         try { return await runAutosave(); } catch (_) { return false; /* inline error already surfaced */ }
@@ -107,7 +108,7 @@ async function flushPendingAutosave() {
 }
 
 function cancelAutosave() {
-    _closeRefused = false;
+    _closeRefused = 0;
     if (_autosaveTimer) { clearTimeout(_autosaveTimer); _autosaveTimer = null; }
     // Drop any prior session's in-flight/settled save promise so it can't leak
     // into the next modal's close (flushPendingAutosave would otherwise await a
@@ -2947,11 +2948,18 @@ async function finishWorkoutSession() {
     });
     if (!ok || !window.WorkoutSessionsState.data || window.WorkoutSessionsState.data !== st.data) return;
     _clearRest();
+    const before = st.targetStatus;
     st.targetStatus = 'completed';
     // Serialize through the same in-flight chain as autosave so a debounce timer
     // that fires during this network round-trip queues after Finish instead of
     // running a second, overlapping save.
-    await runSerializedSave();
+    await _serializeSave(async () => {
+        const saved = await saveWorkoutSessionDetails();
+        // Failed before the status was stored: a later autosave must not finish
+        // the workout by itself.
+        if (!saved && st.originalStatus !== 'completed') st.targetStatus = before;
+        return saved;
+    });
 }
 
 // The Finish dialog body: which sets are still unlogged (they are dropped —
@@ -3041,15 +3049,22 @@ async function closeWorkoutSessionModal() {
     // st.closing: the left-edge Back also drags the strip (the iOS shell lets
     // both see the touch); it must not change the exercise on its way out.
     const st = window.WorkoutSessionsState;
-    st.closing = true;
     let flushed = false;
     // Refused only once per edit: a save that can never succeed (the log was deleted
     // on another device) must not lock the user in; the next Close tries, then goes.
-    // Read before the save: a double tap is one Close.
+    // A double tap is one Close: `refused` is read before the save, and a tap within
+    // 500 ms of the refusal does nothing.
     const refused = _closeRefused;
-    try { flushed = await flushPendingAutosave(); } finally { st.closing = false; }
-    if (!flushed && !(refused && _closeRefused)) {
-        _closeRefused = true;
+    const again = refused && performance.now() - refused < 500;
+    if (!again) {
+        st.closing = true;
+        try { flushed = await flushPendingAutosave(); } finally { st.closing = false; }
+    }
+    if (!flushed && (again || !(refused && _closeRefused))) {
+        if (!_closeRefused) {
+            _closeRefused = performance.now();
+            safeToast("This change couldn't be saved. Close again to leave without it.", 'error');
+        }
         const strip = _sessionStrip();
         if (strip) _settleSessionStrip(strip);
         return;
