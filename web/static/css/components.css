@@ -169,7 +169,6 @@ button.wg-row{cursor:pointer}button.wg-row:hover{background:var(--wg-bg-card-hi)
 .wg-menu__item{display:flex;align-items:center;gap:10px;height:44px;padding:0 10px;border:0;border-radius:var(--wg-r-sm);background:transparent;color:var(--wg-fg-1);font:500 var(--wg-fs-md) var(--wg-font-ui);text-align:left;cursor:pointer}
 .wg-menu__item:hover{background:rgba(255,255,255,.06)}.wg-menu__item--danger{color:var(--wg-danger-fg)}
 .wg-menu__sep{height:1px;margin:4px 6px;background:var(--wg-line)}
-.wg-pan-y{touch-action:pan-y}
 .wg-swipe--host{position:relative;overflow:hidden;touch-action:pan-y}
 .wg-swipe--host>.wg-swipe__acts{z-index:1;transform:translateX(100%);transition:transform var(--wg-dur) var(--wg-ease)}
 .wg-swipe--host>:not(.wg-swipe__acts):not(.wg-menu){transition:transform var(--wg-dur) var(--wg-ease)}

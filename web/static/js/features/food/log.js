@@ -270,6 +270,17 @@ function formatFoodDayNavDate(dateStr) {
     return `${date.toLocaleDateString(undefined, { weekday: 'long' })} · ${full}`;
 }
 
+// The day `steps` away from `dateStr` ('' = today): a week per step in the
+// weekly range. '' when there is no such step: nothing goes past today.
+function foodDayAt(dateStr, steps) {
+    const date = dateStr ? new Date(`${dateStr}T00:00:00`) : new Date();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (steps > 0 && date.getTime() >= today.getTime()) return '';
+    date.setDate(date.getDate() + steps * (window.FoodLog.statsPeriod === 'week' ? 7 : 1));
+    return toISODateLocal(date);
+}
+
 function updateFoodDateNav() {
     const dateFilter = document.getElementById('food-date-filter');
     const chip = document.getElementById('food-date-chip');
@@ -287,76 +298,137 @@ function updateFoodDateNav() {
     }
     if (text) text.textContent = formatFoodDayNavDate(dateStr);
 
-    const date = new Date(`${dateStr}T00:00:00`);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    nextBtn.disabled = !foodDayAt(dateStr, 1);
+}
 
-    const isTodayOrFuture = date.getTime() >= today.getTime();
-    nextBtn.disabled = isTodayOrFuture;
+// The strip's neighbours: their dates, and no next box on today. Called with the
+// day's list drawn: after a swipe the strip stands on a neighbour until then, and
+// a new date there, or the box gone, would show for a frame.
+function updateFoodStrip(dateStr) {
+    const strip = document.getElementById('food-days');
+    if (!strip) return;
+    const next = foodDayAt(dateStr, 1);
+    strip.firstElementChild.textContent = formatFoodDayNavDate(foodDayAt(dateStr, -1));
+    strip.lastElementChild.textContent = next && formatFoodDayNavDate(next);
+    strip.lastElementChild.classList.toggle('hidden', !next);
 }
 
 function shiftFoodDate(deltaDays) {
     const dateFilter = document.getElementById('food-date-filter');
     if (!dateFilter) return;
 
-    const period = window.FoodLog.statsPeriod || 'day';
-    const multiplier = period === 'week' ? 7 : 1;
-
-    const baseDate = dateFilter.value ? new Date(`${dateFilter.value}T00:00:00`) : new Date();
-    // No stepping past today (the rule updateFoodDateNav uses for the next
-    // arrow): arrows and the day swipe share it.
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    if (deltaDays > 0 && baseDate.getTime() >= todayStart.getTime()) return;
-    baseDate.setDate(baseDate.getDate() + (deltaDays * multiplier));
-    dateFilter.value = toISODateLocal(baseDate);
-    loadFoodLogs();
+    const day = foodDayAt(dateFilter.value, deltaDays);
+    if (!day) return;
+    dateFilter.value = day;
+    const loaded = loadFoodLogs();
     updateFoodDateNav();
+    return loaded;
 }
 
-// Swipe left / right on the Log pane steps the day. Rows keep their own swipe
-// (WGRowActions), so a start inside .wg-swipe is ignored; "clearly horizontal"
-// is WGRowActions.swipeIntent, the rows' rule. Pointer events only: no touch
-// listeners, no preventDefault, so scroll and pull-to-refresh are untouched.
-const FOOD_SWIPE_EDGE_PX = 24; // iOS back swipe owns the left screen edge
-const FOOD_SWIPE_CLICK_MS = 400; // the click a touch swipe's release can still fire
-function bindFoodDaySwipe() {
-    const pane = document.getElementById('food-log-tab');
-    if (!pane) return;
-    let start = null;
-    let swallowUntil = 0;
-    pane.addEventListener('pointerdown', (e) => {
-        // A second finger (not primary) never replaces or clears the first.
-        if (e.isPrimary === false) return;
-        swallowUntil = 0;
-        start = null;
-        if (e.pointerType === 'mouse' || e.clientX < FOOD_SWIPE_EDGE_PX) return;
-        if (e.target.closest('.wg-swipe, .wg-seg--scroll, input, textarea, select')) return;
-        start = { id: e.pointerId, x: e.clientX, y: e.clientY };
-    });
-    pane.addEventListener('pointerup', (e) => {
-        if (!start || e.pointerId !== start.id) return;
-        const intent = window.WGRowActions.swipeIntent(e.clientX - start.x, e.clientY - start.y);
-        start = null;
-        if (!intent) return;
-        const filter = document.getElementById('food-date-filter');
-        const before = filter && filter.value;
-        shiftFoodDate(intent === 'open' ? 1 : -1);
-        // Only a swipe that changed the day swallows its click, and only
-        // for the moment it takes the browser to deliver it.
-        if (filter && filter.value !== before) swallowUntil = Date.now() + FOOD_SWIPE_CLICK_MS;
-    });
-    pane.addEventListener('pointercancel', (e) => {
-        if (start && e.pointerId === start.id) start = null;
-    });
-    pane.addEventListener('click', (e) => {
-        // detail 0 is a keyboard / assistive-tech activation, never the click a
-        // finger release produces (detail >= 1): leave those alone.
-        if (e.detail === 0 || Date.now() > swallowUntil) return;
-        swallowUntil = 0;
-        e.preventDefault();
-        e.stopPropagation();
-    }, true);
+// The day strip (med-v7g8): previous day, the day shown, next day, a native
+// scroll-snap scroller. The gesture is the engine's. The outer boxes hold a date
+// only. Once the strip rests on one, the day steps as with an arrow and the strip
+// jumps back to the middle box, which is never emptied.
+// Chromium sends a few swipes back (2 of 40 on the emulator, WebView 113 and 124):
+// too little of the finger's movement reached it. The lift's position is right
+// then too, so `missed` puts the strip on the neighbour the finger went for.
+const FOOD_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
+function bindFoodDayStrip() {
+    const strip = document.getElementById('food-days');
+    if (!strip) return;
+    const middle = strip.children[1];
+    let held = false; // a finger is down
+    let drawing = false; // the day has stepped, its list is not on the page yet
+    let quiet = null;
+    let swiped = false; // a finger moved the strip away from the middle: only then may the day step
+    let tries = 3; // corrections left: the engine can override a position set while it still moves the page
+    let from = null; // where a lone finger came down on the resting strip: x, y, the page's scroll, the day
+    let missed = null; // the neighbour that finger swiped to, by the rows' rule, until the strip rests
+    const day = document.getElementById('food-date-filter');
+    const boxes = () => Array.from(strip.children).filter((box) => box.offsetWidth);
+    const far = (box) => Math.abs(strip.scrollLeft - box.offsetLeft);
+    const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, FOOD_STRIP_QUIET_MS); };
+    const place = (box) => { strip.scrollLeft = box.offsetLeft; wait(); };
+    // Back to the middle in the frame that has the new day's list, never before:
+    // it would show the old day's rows, open to a tap, under the new date.
+    const back = () => {
+        drawn.disconnect();
+        if (!drawing) return;
+        drawing = false;
+        if (!held) place(middle);
+    };
+    const drawn = new MutationObserver(back);
+    // Two fresh frames must show it standing: on a busy page the quiet time can
+    // pass before the engine's own movement is known here.
+    const settle = () => {
+        clearTimeout(quiet);
+        const left = strip.scrollLeft;
+        requestAnimationFrame(() => requestAnimationFrame(() => rest(left)));
+    };
+    const rest = (left) => {
+        if (held || drawing || !strip.clientWidth) return; // the lift, back() or the ResizeObserver goes on from here
+        if (strip.scrollLeft !== left) { wait(); return; }
+        const nearest = boxes().sort((a, b) => far(a) - far(b))[0];
+        if (far(nearest) > 1) {
+            // Chromium 113 drops its snap when a vertical scroll starts during it. Later
+            // engines finish their own, and a correction would cancel one that starts late.
+            if (swiped && 'onscrollend' in window) return;
+            if (tries-- > 0) place(swiped ? nearest : middle);
+        } else if (nearest === middle) {
+            const go = missed;
+            missed = null;
+            tries = 3;
+            swiped = !!go && go.day === day.value && go.box.offsetWidth > 0 && !window.ModalManager.hasClosable();
+            if (swiped) place(go.box); // and from there as if the engine had gone on
+        } else if (swiped) {
+            swiped = false;
+            missed = null;
+            tries = 3;
+            // Never under an open sheet (Add or a row tapped while the strip still slid): the day stays.
+            if (window.ModalManager.hasClosable()) { place(middle); return; }
+            drawing = true;
+            drawn.observe(document.getElementById('food-list'), { childList: true });
+            // A load that ends without drawing must not leave the strip on a date.
+            Promise.resolve(shiftFoodDate(nearest === strip.firstElementChild ? -1 : 1)).then(back, back);
+        } else if (tries-- > 0) place(middle);
+    };
+    const lift = (e) => {
+        if (e.touches.length) return;
+        held = false;
+        tries = 3;
+        const { clientX, clientY } = e.changedTouches[0];
+        const way = from && e.type === 'touchend' && window.scrollY === from.top
+            && window.WGRowActions.swipeIntent(clientX - from.x, clientY - from.y);
+        if (way) missed = { box: way === 'open' ? strip.lastElementChild : strip.firstElementChild, day: from.day };
+        from = null;
+        wait();
+    };
+    strip.addEventListener('touchstart', (e) => {
+        held = true;
+        const { clientX, clientY } = e.touches[0];
+        // Not a food row (its own swipe), nor a touch while the one before is undecided.
+        from = far(middle) <= 1 && !missed && e.touches.length === 1 && !e.target.closest('.wg-swipe')
+            ? { x: clientX, y: clientY, top: window.scrollY, day: day.value } : null;
+        missed = null;
+        if (far(middle) <= 1) swiped = true;
+        // On the element itself: a list drawn anew takes it off the page, and its
+        // lift, still sent to it, would not bubble to the strip.
+        e.target.addEventListener('touchend', lift, { passive: true });
+        e.target.addEventListener('touchcancel', lift, { passive: true });
+    }, { passive: true });
+    strip.addEventListener('scroll', wait, { passive: true });
+    strip.addEventListener('scrollend', settle);
+    // Shown (also again after Back), or turned: on the middle, before it paints.
+    if (typeof ResizeObserver !== 'function') return; // jsdom
+    let width = 0;
+    new ResizeObserver(() => {
+        if (strip.clientWidth === width) return; // a list of another height
+        width = strip.clientWidth;
+        swiped = false;
+        missed = null;
+        tries = 3;
+        if (width) place(middle);
+    }).observe(strip);
 }
 
 // Add (app bar, Today, empty-day shortcuts) opens the Add sheet (kit F4,
@@ -763,6 +835,9 @@ async function loadFoodLogs() {
     // the same cache without invalidating it.
     const cacheKey = `food_${dateStr}_v2`;
     const cached = await window.DataStore.getCached(cacheKey);
+    // The day changed meanwhile: these rows must not stand under another date.
+    const left = () => dateFilter.value !== dateStr;
+    if (left()) return;
     if (cached) {
         _renderFoodData(cached.groups, cached.weekStats, window.FoodLog.macrosRange, dateStr);
         renderFoodDayStatus(cached.incomplete === true);
@@ -771,6 +846,7 @@ async function loadFoodLogs() {
     }
 
     updateFoodDateNav();
+    updateFoodStrip(dateFilter.value);
 
     const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const tzOffset = new Date(`${dateStr}T00:00:00`).getTimezoneOffset();
@@ -796,12 +872,13 @@ async function loadFoodLogs() {
         // The key already matches the `food_` family prefix registered at boot.
         const incomplete = await fetchFoodDayIncomplete(dateStr, !!(cached && cached.incomplete === true));
         await window.DataStore.setCachedWithTags(cacheKey, { groups: groups || [], weekStats: persistedWeekStats, incomplete }, ['food']);
+        if (left()) return;
 
         _renderFoodData(groups || [], persistedWeekStats, window.FoodLog.macrosRange, dateStr);
         renderFoodDayStatus(incomplete);
     } catch (e) {
         console.error(e);
-        if (!cached) {
+        if (!cached && !left()) {
             list.replaceChildren(createErrorState('Failed to load food logs.', () => loadFoodLogs()));
         }
     }

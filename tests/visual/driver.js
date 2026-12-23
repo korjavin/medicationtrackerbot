@@ -563,11 +563,7 @@
             // what a person would see while the strip moves. "timer": the page
             // of an engine without scrollend, before the session opens: no
             // event, and 'onscrollend' in window (what the app asks) is false.
-            if (step.swipeSession === 'timer') {
-                window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
-                for (let o = window; o; o = Object.getPrototypeOf(o)) delete o.onscrollend;
-                if ('onscrollend' in window) throw new Error('swipeSession: onscrollend is still there');
-            }
+            if (step.swipeSession === 'timer') hideScrollend();
             // As coreLocalSetup: the notification ask opened over the session (run 51304215365).
             window.localStorage.setItem('wg.notifyPermission.asked', '1');
             const s = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;
@@ -580,6 +576,30 @@
             await window.showWorkoutSessionModal(s.id);
             [0, 1, 2].forEach((i) => window.addLocalSet(i));
             traceStrip();
+        } else if (step.swipeFood) {
+            // Fifteen days of food for the day swipe (bd med-v7g8): 100 + N kcal a
+            // row N days ago, 25 rows in five meals yesterday (taller than a
+            // phone), 3 on the others. "timer": as in swipeSession.
+            // "entries": also foodGate.
+            if (step.swipeFood.endsWith('timer')) hideScrollend();
+            window.localStorage.setItem('wg.notifyPermission.asked', '1');
+            for (let n = 0; n < 15; n++) {
+                const at = new Date();
+                at.setDate(at.getDate() - n);
+                at.setHours(0, 5, 0, 0);
+                const have = await window.apiCall(`/api/food/log?date=${localDate(at)}`, 'GET') || [];
+                for (const log of have.flatMap((g) => g.logs || [])) await window.apiCall(`/api/food/log/${log.id}`, 'DELETE');
+                for (let k = 1; k <= (n === 1 ? 25 : 3); k++) {
+                    if (n) at.setHours(7 + 3 * Math.floor((k - 1) / 5));
+                    await window.apiCall('/api/food/log', 'POST', {
+                        name: 'Swipe food', weight: 100, calories: 100 + n, carbs: 10, protein: 5, fat: 2, eaten_at: at.toISOString(),
+                    });
+                }
+            }
+            await window.DataStore.invalidateTags(['food']);
+            await window.loadFoodLogs();
+            await traceFood();
+            if (step.swipeFood.startsWith('entries')) await foodGate(qa.memo.food);
         } else if (step.exerciseIdentity) {
             // Kit EI1–EI6 (bd med-l5yr.4): library rows with other names and
             // history-only names, then the Edit sheet on `edit`. Seeded once
@@ -1879,9 +1899,249 @@
             bp: all('#bp-list .wg-bp-reading-row').map((r) => ({ id: r.dataset.readingId, text: text(r) })),
             weight: all('#weight-list .wg-weight-history-row').map((r) => ({ id: r.dataset.weightId, text: text(r) })),
             session: sessionState(),
-            memo: qa.memo,
+            foodDay: qa.memo.food ? { ...foodDayState(), head: foodSpot('.wg-section__head'), row: foodSpot('.wg-food-item-row'), more: foodSpot('.wg-swipe__more') } : null,
+            memo: { ...qa.memo, food: undefined }, // in foodDay
             targets,
         };
+    }
+
+    // The page of an engine without scrollend: no event, and 'onscrollend' in
+    // window is false.
+    function hideScrollend() {
+        window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
+        for (let o = window; o; o = Object.getPrototypeOf(o)) delete o.onscrollend;
+        if ('onscrollend' in window) throw new Error('onscrollend is still there');
+    }
+
+    // The Food log's day strip as the user sees it (bd med-v7g8). Days are counted
+    // back from today: `date` is the day in the data (the date filter), `list` the day
+    // of the rows on the page (null: none, 'mixed': of two days), `pos` where the
+    // strip stands in widths (1 = the day shown).
+    qa.foodDay = foodDayState;
+    function foodDayState() {
+        const strip = document.getElementById('food-days');
+        if (!strip || !qa.memo.food) return null;
+        const back = (ymd) => Math.round((new Date(`${localDate(new Date())}T00:00:00`) - new Date(`${ymd}T00:00:00`)) / 86400000);
+        const days = new Set(Array.from(document.querySelectorAll('#food-list .wg-food-item-row .wg-row__value')).map((r) => parseInt(r.textContent, 10) - 100));
+        return {
+            shown: visible(strip),
+            date: back(document.getElementById('food-date-filter').value),
+            nav: document.getElementById('food-date-text').textContent,
+            list: days.size === 1 ? [...days][0] : days.size ? 'mixed' : null,
+            rows: document.querySelectorAll('#food-list .wg-food-item-row').length,
+            pos: strip.clientWidth ? +(strip.scrollLeft / strip.clientWidth).toFixed(3) : null,
+            boxes: Array.from(strip.children).filter((b) => b.offsetWidth).length,
+            neighbours: [strip.firstElementChild.textContent, strip.lastElementChild.textContent],
+            top: Math.round(window.scrollY),
+            actions: document.querySelectorAll('#food-list .wg-swipe--open').length,
+            sheet: !!firstVisible('mt-modal, .wg-sheet, .mt-confirm-modal'),
+            trace: qa.memo.food,
+        };
+    }
+
+    // Where the strip lies in screen pixels, and everything in it (itself included)
+    // with a vertical scroll range of its own (Andy, med-mtpw: a strip off the pixel
+    // grid with such a box at its end loses the next sideways swipe).
+    qa.foodGeometry = () => {
+        const strip = document.getElementById('food-days');
+        const r = strip.getBoundingClientRect();
+        const k = window.devicePixelRatio;
+        const own = [strip, ...strip.querySelectorAll('*')].filter((e) => e.scrollHeight > e.clientHeight && /auto|scroll|hidden/.test(window.getComputedStyle(e).overflowY) && e.clientHeight);
+        return {
+            dpr: k, top: +(r.top * k).toFixed(3), height: +(r.height * k).toFixed(3), page: [Math.round(window.scrollY), document.documentElement.scrollHeight - window.innerHeight],
+            vertical: own.map((e) => [e.id || String(e.className), e.scrollHeight - e.clientHeight, window.getComputedStyle(e).overflowY]),
+        };
+    };
+
+    // For a native touch: the middle one of the elements a finger can reach.
+    function foodSpot(sel) {
+        const all = Array.from(document.querySelectorAll(`#food-list ${sel}`)).filter(visible).map((e) => screenRect(e))
+            .filter((r) => r.y > 130 && r.y + r.h < window.innerHeight - 90);
+        return all[Math.floor(all.length / 2)] || null;
+    }
+
+    // `logs`: every stored food log of the 15 days, read again each second.
+    // `changes`: each day change, [from, to, ms the middle box then stood in view
+    // with the rows of the day before, ms with none].
+    async function traceFood() {
+        const strip = document.getElementById('food-days');
+        const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null };
+        qa.foodLogs = async () => {
+            const groups = await window.apiCall(`/api/food/log?date=${localDate(new Date())}&days=15`, 'GET') || [];
+            return groups.flatMap((g) => g.logs || []).map((l) => [l.id, l.name, l.weight, l.calories, l.eaten_at].join(' ')).sort().join('\n');
+        };
+        const sum = async () => {
+            const s = await qa.foodLogs();
+            let h = 0;
+            for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0;
+            t.logs = `${s ? s.split('\n').length : 0} logs, ${h}`;
+        };
+        await sum();
+        window.setInterval(sum, 1000);
+        traceTouches(() => strip, () => {});
+        // For XCUITest, which can't reach into the page: the first three taps on the
+        // title each freeze the page once, 150, 300 and 850 ms from the second scroll
+        // event after the next swipe's lift; the fourth tells the page it is offline.
+        const freezes = [150, 300, 850];
+        t.froze = [];
+        document.querySelector('#food-view .wg-appbar__title').addEventListener('click', () => {
+            const ms = freezes.shift();
+            if (!ms) {
+                Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => false });
+                window.dispatchEvent(new window.Event('offline'));
+                t.offline = true;
+                return;
+            }
+            strip.addEventListener('touchend', () => {
+                let seen = 0;
+                const moved = () => {
+                    if (++seen < 2) return;
+                    strip.removeEventListener('scroll', moved);
+                    window.requestAnimationFrame(() => {
+                        t.froze.push([ms, +(strip.scrollLeft / strip.clientWidth).toFixed(2)]);
+                        const end = window.performance.now() + ms;
+                        while (window.performance.now() < end) { /* the page is busy */ }
+                    });
+                };
+                strip.addEventListener('scroll', moved);
+            }, { once: true });
+        });
+        let date = foodDayState().date;
+        let last = window.performance.now();
+        let was = 0; // what the frame before left on screen: 2 old rows, 3 none, 0 the right ones
+        const frame = () => {
+            const now = window.performance.now();
+            const s = foodDayState();
+            if (was) t.changes.at(-1)[was] += Math.round(now - last);
+            if (s.date !== date) {
+                t.changes = [...t.changes.slice(-59), [date, s.date, 0, 0]];
+                date = s.date;
+            }
+            was = t.changes.length && s.pos !== null && Math.abs(s.pos - 1) < 0.5 && s.list !== s.date ? (s.list === null ? 3 : 2) : 0;
+            last = now;
+            const g = window.__swipeTrace.at(-1);
+            if (g) t.gesture = { ...g, at: g.at.filter((_, i) => i === g.at.length - 1 || i % Math.ceil(g.at.length / 40) === 0) };
+            window.requestAnimationFrame(frame);
+        };
+        window.requestAnimationFrame(frame);
+    }
+
+    // Entries right after a day swipe, for XCUITest (Android's twin reads the page
+    // itself: android/qa/scenarios/food-swipe-entries.mjs). The finger swipes and
+    // taps a row, its More or Add; what that opens is finished here through its own
+    // buttons, then all stored logs are compared with those before. `down` is what
+    // the finger came down on: the visible date (days back) and the row's text. An
+    // edit or a delete must be of that day, an added entry at the day and time its
+    // sheet shows. Every third Add picks a time by hand. The title: a first tap
+    // slows every food read by 700 ms, a second one tells the page it is offline.
+    async function foodGate(t) {
+        const sleep = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
+        const el = (id) => document.getElementById(id);
+        const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        const back = (d) => Math.round((midnight(new Date()) - midnight(d)) / 86400000);
+        const readDay = (text) => { // "dd.mm" on the page
+            const m = /(\d\d)\.(\d\d)/.exec(text);
+            for (let n = 0; m && n < 40; n++) {
+                const d = new Date();
+                d.setDate(d.getDate() - n);
+                if (d.getDate() === +m[1] && d.getMonth() + 1 === +m[2]) return n;
+            }
+            return null;
+        };
+        const lines = async () => (await qa.foodLogs()).split('\n');
+        const when = (line) => { const d = new Date(line.split(' ').at(-1)); return [back(d), d.getHours() * 60 + d.getMinutes()]; };
+        const shut = (id) => el(id).classList.contains('hidden');
+        const menu = () => document.querySelector('#food-list .wg-menu:not([hidden]) .wg-menu__item--danger');
+        const g = t.gate = { n: 0, bad: [], last: null };
+        let slow = 0;
+        const real = window.apiCall;
+        window.apiCall = async (url, method = 'GET', ...rest) => {
+            if (slow && method === 'GET' && url.startsWith('/api/food/')) await sleep(slow);
+            return real(url, method, ...rest);
+        };
+        document.querySelector('#food-view .wg-appbar__title').addEventListener('click', () => {
+            if (!slow && !t.offline) { slow = 700; return; }
+            slow = 0;
+            Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => false });
+            window.dispatchEvent(new window.Event('offline'));
+            t.offline = true;
+        });
+        let down = null;
+        window.addEventListener('touchstart', (e) => {
+            if (el('food-days').contains(e.target) || e.target.closest('#add-food-inline-btn')) {
+                const row = e.target.closest('.wg-food-item-row');
+                down = {
+                    day: readDay(el('food-date-text').textContent), pos: foodDayState().pos,
+                    row: row && [row.querySelector('.wg-row__title').textContent.trim(), parseInt(row.querySelector('.wg-row__value').textContent, 10)],
+                };
+            }
+        }, { capture: true, passive: true });
+
+        let stored = await lines();
+        let adds = 0;
+        const finish = async (op) => {
+            const under = readDay(el('food-date-text').textContent);
+            const e = { id: `${op[0].toUpperCase()}${g.n + 1}`, op, down };
+            const bad = (why) => { e.why = (e.why ? `${e.why}; ` : '') + why; };
+            if (op === 'delete') {
+                await sleep(300);
+                if (!menu()) return; // drawn anew, the menu went with it: the finger comes again
+                menu().click();
+            } else {
+                if (op === 'add') {
+                    if (++adds % 3 === 0) {
+                        const at = new Date();
+                        at.setDate(at.getDate() - 2);
+                        el('food-add-datetime').value = `${localDate(at)}T12:30`;
+                        el('food-add-datetime').dispatchEvent(new window.Event('change', { bubbles: true }));
+                    }
+                    const label = el('food-add-time-label').textContent;
+                    await sleep(6000); // the test swipes over the open sheet
+                    if (el('food-add-time-label').textContent.replace(/\d\d:\d\d/, '') !== label.replace(/\d\d:\d\d/, '')) bad('the sheet changed its day');
+                    el('food-add-manual-btn').click();
+                }
+                await sleep(1000);
+                const put = (id, v) => { el(id).value = v; el(id).dispatchEvent(new window.Event('input', { bubbles: true })); };
+                put('food-name', e.id);
+                if (op === 'add') for (const [f, v] of [['weight', 100], ['carbs', 10], ['protein', 10], ['fat', 1]]) put(`food-${f}`, v);
+                e.sheet = el('food-datetime-label').textContent;
+                if (readDay(el('food-date-text').textContent) !== (op === 'add' ? under : down.day)) bad('the day changed under the open sheet');
+                el('food-modal-save-btn').click();
+            }
+            const same = stored.join('\n');
+            let now = stored;
+            for (let i = 0; i < 30 && now.join('\n') === same; i++) { await sleep(500); now = await lines(); }
+            await sleep(700); // a second write would show here
+            now = await lines();
+            const gone = stored.filter((l) => !now.includes(l));
+            const added = now.filter((l) => !stored.includes(l));
+            if (op === 'add') {
+                const hm = /(\d\d):(\d\d)/.exec(e.sheet);
+                const says = [/Today/.test(e.sheet) ? 0 : /Yesterday/.test(e.sheet) ? 1 : readDay(e.sheet), hm && +hm[1] * 60 + +hm[2]];
+                e.stored = added[0] && when(added[0]);
+                if (gone.length || added.length !== 1) bad('not exactly one entry added');
+                else if (`${e.stored}` !== `${says}`) bad('not at the day and time the sheet shows');
+            } else {
+                // No row: a slow list was drawn between the finger's down and up; the stored day decides.
+                const rows = stored.filter((l) => down.row && l.includes(` ${down.row[0]} `) && Math.round(+l.split(' ').at(-2)) === down.row[1]);
+                if (down.row && !rows.length || rows.some((l) => when(l)[0] !== down.day)) bad('the row under the finger is of another day than the date on screen');
+                e.stored = gone[0] && when(gone[0]);
+                if (gone.length !== 1 || added.length !== (op === 'edit' ? 1 : 0)) bad('not exactly one entry changed');
+                else if (e.stored[0] !== down.day) bad('of another day than the one on screen');
+                else if (op === 'edit' && `${when(added[0])}` !== `${e.stored}`) bad('the edit moved the entry');
+            }
+            if (e.why) g.bad.push({ ...e, gone, added });
+            stored = now;
+            g.last = e;
+            g.n += 1;
+        };
+        (async () => {
+            for (;;) {
+                await sleep(200);
+                const op = !shut('food-add-sheet') ? 'add' : !shut('food-modal') ? 'edit' : menu() ? 'delete' : null;
+                if (op) await finish(op);
+            }
+        })();
     }
 
     // The open workout session as the user sees it (bd med-gvp5). `box` is the
@@ -2040,6 +2300,7 @@
                 log(m);
                 g.ms = Math.round(m.timeStamp - e.timeStamp);
                 g.end = m.type;
+                g.endAt = Math.round(window.performance.now() - from); // when the page got it
                 window.removeEventListener('touchmove', move, on);
                 window.removeEventListener('touchend', end, on);
                 window.removeEventListener('touchcancel', end, on);
@@ -2047,9 +2308,12 @@
             window.addEventListener('touchmove', move, on);
             window.addEventListener('touchend', end, on);
             window.addEventListener('touchcancel', end, on);
+            let last = 0;
             const sample = () => {
                 const s = live();
                 const now = Math.round(window.performance.now() - from);
+                g.gap = Math.max(g.gap || 0, now - last); // the longest time between two frames
+                last = now;
                 const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
                 if (!g.at.length || g.at.at(-1)[1] !== pos) g.at.push([now, pos]);
                 if (all.at(-1) === g && (g.ms === null || now < g.ms + 2500)) window.requestAnimationFrame(sample);

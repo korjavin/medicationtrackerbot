@@ -7,7 +7,7 @@ import { join } from 'node:path';
 export const retry = false;
 const PILOT = false; // rehearse the after-hang steps on starts that did not hang
 const PER_KIND = 1; // valid starts of each kind in this run, fixed before it begins
-const KINDS = ['session devtools', 'load devtools', 'look devtools', 'behaviour devtools', 'both devtools'];
+const KINDS = ['session devtools', 'load devtools', 'look devtools', 'behaviour devtools', 'both devtools', 'food devtools'];
 const SWIPES = 40;
 const UNTIL_MS = 165 * 60_000;
 
@@ -140,9 +140,12 @@ async function showCopy(c) {
 function installProbe() {
   window.addEventListener('click', (e) => { if (window.__block) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   window.__look = () => {
-    const s = document.querySelector('#strip, .wg-session-strip');
+    const food = window.__wgQA?.foodDay?.();
+    const s = food ? document.getElementById('food-days') : document.querySelector('#strip, .wg-session-strip');
     const at = s.scrollLeft / s.clientWidth;
-    const box = Math.abs(at - Math.round(at)) * s.clientWidth <= 1 ? Math.round(at) : null;
+    let box = Math.abs(at - Math.round(at)) * s.clientWidth <= 1 ? Math.round(at) : null;
+    // Food jumps back to its middle box after each step: the day shown is what changes, 4 days ago = 0, 3 = 1.
+    if (food) box = box === 1 && food.list === food.date ? (food.date >= 4 ? 0 : 1) : null;
     const g = window.__swipeTrace.at(-1);
     return { box, at: +at.toFixed(3), n: window.__swipeTrace.length, end: g ? g.end : 'none', ms: g?.ms, moves: g?.moves, path: g?.at.slice(-3) };
   };
@@ -180,14 +183,24 @@ export default async function hang(ctx) {
   r.missing = left;
 
   async function start(t) {
-    const bare = !t.kind.startsWith('session');
-    let page = await ctx.launchLocal('flow-workout-swipe');
+    const bare = !t.kind.startsWith('session'); // nothing is entered, nothing compared after a restart
+    const food = t.kind.startsWith('food'); // our second real page with such a strip (med-v7g8), its own scripts running
+    let page = await ctx.launchLocal(food ? 'flow-food-swipe' : 'flow-workout-swipe');
     await sleep(2500);
     if (!r.engine) {
       r.engine = await page.evaluate(() => navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0]);
       await shell('am force-stop com.google.android.apps.nexuslauncher');
     }
-    if (bare) {
+    if (food) {
+      await page.evaluate(() => {
+        const f = document.getElementById('food-date-filter');
+        const d = new Date();
+        d.setDate(d.getDate() - 3);
+        f.value = [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((x) => String(x).padStart(2, '0')).join('-');
+        f.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await sleep(1500);
+    } else if (bare) {
       const copy = /^(look|both)/.test(t.kind) && await page.evaluate(takeCopy);
       await page.goto(`${ctx.LOCAL_ORIGIN}/gu60-bare.html`);
       if (copy) t.copy = await page.evaluate(showCopy, copy);
@@ -201,7 +214,8 @@ export default async function hang(ctx) {
     const { bounds } = await device.info({ clazz: 'android.webkit.WebView' });
     const { width, height } = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
     const k = bounds.width / width;
-    const mid = Math.round(height / 2);
+    // Food: over the macros card, a swipe that starts on a food row opens its actions instead.
+    const mid = Math.round(food ? await page.evaluate(() => { const b = document.getElementById('food-macros-card').getBoundingClientRect(); return b.top + b.height * 0.55; }) : height / 2);
     const X = (css) => Math.round(bounds.x + css * k);
     const Y = (css) => Math.round(bounds.y + css * k);
     const look = () => page.evaluate(() => window.__look());
@@ -340,7 +354,7 @@ export default async function hang(ctx) {
       await step('DevTools session closed', async () => { await client.detach(); });
     }
     await step('30 s later', () => sleep(30_000));
-    await step('strip moved by script', () => page.evaluate(async () => { const s = document.querySelector('#strip, .wg-session-strip'); s.scrollLeft = 0; await new Promise((y) => setTimeout(y, 500)); return s.scrollLeft; }));
+    await step('strip moved by script', () => page.evaluate(async () => { const s = document.querySelector(window.__wgQA?.foodDay?.() ? '#food-days' : '#strip, .wg-session-strip'); s.scrollLeft = 0; await new Promise((y) => setTimeout(y, 500)); return s.scrollLeft; }));
     await step('left the app and came back', async () => { await shell('input keyevent KEYCODE_HOME'); await sleep(2000); await shell(`am start -W -n ${ctx.pkg}/com.example.medtracker.MainActivity`); await sleep(2000); });
   }
 }
