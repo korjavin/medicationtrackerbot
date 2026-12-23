@@ -1090,6 +1090,12 @@ the same way.
   today's edge and in the weekly range. All stored logs are compared before and
   after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
   WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
+- **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
+  once (Home, screen off), kill it when the page is hidden, reopen: the set must
+  be done, 10-20 rounds each; then coming straight back without a kill.
+  `results.workoutHide.rounds` holds each round's times from the tick; only the
+  `early` ones (hidden before the 0.8 s autosave timer) tell the save on hide
+  from the timer, and API 35 rarely gives one.
 
 ### Local cloud on the runner (bd med-nt9p.24)
 
