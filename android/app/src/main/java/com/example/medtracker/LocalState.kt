@@ -25,8 +25,12 @@ object LocalState {
     /** Absent (a fresh install, or an app updated from before this op) = [NONE]. */
     fun get(c: Context): String = prefs(c).getString(KEY, null)?.takeIf { it in STATES } ?: NONE
 
-    /** False when it did not reach the disk; then [get] keeps answering the old value. */
+    /**
+     * False when it did not reach the disk; then [get] keeps answering the old value. Nothing is written
+     * when it is the state already: a full disk must not refuse a reset or a wipe that changes nothing.
+     */
     fun set(c: Context, state: String): Boolean {
+        if (state == get(c)) return true
         val p = prefs(c)
         val old = p.getString(KEY, null)
         if (p.edit().putString(KEY, state).commit()) return true
