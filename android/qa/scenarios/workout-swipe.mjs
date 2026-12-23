@@ -3,23 +3,46 @@
 // system's Back gesture do to it, and that a swipe over a set row ticks nothing. Local mode, scene
 // flow-workout-swipe (tests/visual/driver.js swipeSession): three exercises, the second taller than
 // the screen, then "What's next?" (box 3). Every check runs even when one fails; the scenario fails
-// at the end. results.workoutSwipe: what each check saw, plus the engine (WebView 113 has no scrollend).
+// at the end. results.workoutSwipe: what each check saw, `sets` = all done sets before and after
+// every check, plus the engine (WebView 113 has no scrollend).
+import { execFile } from 'node:child_process';
+
 export const retry = false; // a flaky landing is the finding
+const LIMIT_MS = 15 * 60_000; // a full run takes under 12 min; run 51220109027 hung until the job's 60
 
 export default async function workoutSwipe(ctx) {
+  const r = (ctx.results.workoutSwipe = { checks: {}, sets: {} });
+  let timer;
+  const limit = new Promise((_, no) => { timer = setTimeout(() => no(new Error('time limit')), LIMIT_MS); });
+  try {
+    await Promise.race([swipes(ctx, r), limit]);
+  } catch (e) {
+    if (e.message !== 'time limit') throw e;
+    // Who hung: the page, Playwright's device channel, or the emulator itself?
+    const answers = (p) => Promise.race([p.then(() => 'answers', (x) => `error: ${x.message}`), ctx.sleep(10_000).then(() => 'silent')]);
+    const adb = new Promise((yes, no) => { execFile('adb', ['shell', 'dumpsys', 'activity', 'processes'], { timeout: 9000, maxBuffer: 1e8 }, (x) => (x ? no(x) : yes())); });
+    r.hung = { in: r.now, page: r.page ? await answers(r.page.evaluate(() => 1)) : 'not open', playwrightShell: await answers(ctx.shell('true')), adb: await answers(adb) };
+    delete r.page;
+    ctx.log('workoutSwipe HUNG', JSON.stringify(r, null, 2));
+    process.exit(1); // the runner's own screenshot could hang too; run.sh still saves logcat
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function swipes(ctx, r) {
   const { shell, sleep, device } = ctx;
-  const r = (ctx.results.workoutSwipe = { checks: {} });
   const failed = [];
 
   await shell('cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural');
   const page = await ctx.step('launch: a running session of three exercises', () => ctx.launchLocal('flow-workout-swipe'));
+  Object.defineProperty(r, 'page', { value: page, configurable: true }); // not enumerable: stays out of the summary
   await sleep(3000);
   r.engine = await page.evaluate(() => ({ ua: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], scrollend: 'onscrollend' in window }));
   r.navigationMode = await shell('settings get secure navigation_mode'); // 2 = gestures
 
-  // The emulator's launcher hangs, and its "isn't responding" dialog would take every touch: no new
-  // one, and stopping the launcher closes the one that is up (ctx.waitFor missed it, run 51215209953).
-  await shell('settings put global hide_error_dialogs 1');
+  // The emulator's launcher hangs, and its "isn't responding" dialog would take every touch. Stopping
+  // the launcher closes it; ctx.waitFor missed it (run 51215209953).
   await shell('am force-stop com.google.android.apps.nexuslauncher');
   await ctx.waitFor({ clazz: 'android.webkit.WebView' });
   const { bounds } = await device.info({ clazz: 'android.webkit.WebView' });
@@ -39,6 +62,7 @@ export default async function workoutSwipe(ctx) {
   }, sel);
   const LIVE = '.wg-session-strip__box:not([inert])';
   const PENDING = `${LIVE} .wg-set:not(.wg-set--done) .wg-set__done`;
+  const NOTES = `${LIVE} .wg-workouts-session-exercise__field--notes input`;
   const settled = async () => {
     let last = '';
     for (let i = 0; i < 40; i++) {
@@ -64,36 +88,45 @@ export default async function workoutSwipe(ctx) {
     if (s.current !== n || s.box !== n) throw new Error(`could not stand on exercise ${n}: ${JSON.stringify(s)}`);
     return s;
   };
-  const check = async (name, fn) => {
+  const { sets, done } = await state();
+  // `ticked`: the exercise whose tick the check taps once; everywhere else no done set may change.
+  const check = async (name, fn, ticked = null) => {
+    r.now = name;
+    ctx.log('check', name);
+    const from = await state();
+    const problems = [];
+    let seen = {};
     try {
       await ctx.step(name, async () => {
-        const blank = (await state())?.strip.blank ?? 0;
-        const seen = await fn();
-        r.checks[name] = { ...seen, emptyFrames: ((await state())?.strip.blank ?? 0) - blank };
-        if (r.checks[name].emptyFrames) throw new Error(`${r.checks[name].emptyFrames} frames showed an empty exercise`);
+        try { seen = await fn(); } catch (e) { problems.push(String(e?.message || e).split('\n')[0]); }
+        const to = await state();
+        const emptyFrames = to.strip.blank - from.strip.blank;
+        if (emptyFrames) problems.push(`${emptyFrames} frames showed an empty exercise`);
+        const ticks = to.strip.ticks.slice(from.strip.ticks.length);
+        const unchanged = to.done.every((d, i) => i === ticked || d === from.done[i]);
+        r.sets[name] = { before: from.done, after: to.done, ticks, asExpected: unchanged && ticks.length === (ticked === null ? 0 : 1) };
+        if (!r.sets[name].asExpected) problems.push(`DONE SETS: ${JSON.stringify(r.sets[name])}, last touches ${JSON.stringify(await trace(3))}`);
+        r.checks[name] = { ...seen, emptyFrames, ...(problems.length && { problems, state: to }) };
+        if (problems.length) throw new Error(problems.join('; '));
       });
     } catch (e) {
       failed.push(`${name}: ${String(e?.message || e).split('\n')[0]}`);
-      r.checks[name] = { ...r.checks[name], error: String(e?.message || e).split('\n')[0], state: await state().catch(() => null) };
       await ctx.shot(`failed-${failed.length}`);
     }
   };
   // At rest: that exercise, the only one with content and the only one not inert, nothing logged.
-  const expectAt = (s, n, sets, what) => {
+  const expectAt = (s, n, what) => {
     const ok = s.open && s.current === n && s.box === n && String(s.filled) === String([n]) && String(s.live) === String([n]);
     if (!ok) throw new Error(`${what}: expected exercise ${n} alone, got ${JSON.stringify({ ...s, strip: undefined })}`);
     if (String(s.sets) !== String(sets) || s.rest || s.prompt) throw new Error(`${what}: sets ${s.sets}, rest ${s.rest}, prompt ${s.prompt}`);
   };
-  const sets = (await state()).sets;
   await ctx.stableShot('open');
 
-  // What each touch was for the page: its real length, and where the scroller stood from the touch on.
+  // What each touch was for the page: its real length, and where the strip stood from the touch on.
   await page.evaluate(() => {
     const all = (window.__swipeTrace = []);
-    const scroller = () => document.querySelector('#qa-control') || document.querySelector('.wg-session-strip');
     addEventListener('touchstart', (e) => {
-      const g = { ms: null, moves: 0, dx: 0, frames: 0, longestFrame: 0, at: [] };
-      let last = null;
+      const g = { ms: null, moves: 0, dx: 0, on: e.target.className, at: [] };
       const x = e.touches[0].clientX;
       const t = e.timeStamp;
       all.push(g);
@@ -102,7 +135,6 @@ export default async function workoutSwipe(ctx) {
       const end = (m) => {
         g.ms = Math.round(m.timeStamp - t);
         g.end = m.type;
-        g.dx = Math.round(m.changedTouches[0].clientX - x);
         removeEventListener('touchmove', move, on);
         removeEventListener('touchend', end, on);
         removeEventListener('touchcancel', end, on);
@@ -110,64 +142,26 @@ export default async function workoutSwipe(ctx) {
       addEventListener('touchmove', move, on);
       addEventListener('touchend', end, on);
       addEventListener('touchcancel', end, on);
+      const from = performance.now();
       const sample = () => {
-        const s = scroller();
-        const now = Math.round(performance.now() - t);
+        const s = document.querySelector('.wg-session-strip');
+        const now = Math.round(performance.now() - from);
         const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
-        g.frames++;
-        if (last !== null) g.longestFrame = Math.max(g.longestFrame, now - last);
-        last = now;
         if (g.at.at(-1)?.[1] !== pos) g.at.push([now, pos]);
-        if (now < 1500 && all.at(-1) === g) requestAnimationFrame(sample);
+        if (now < 2500 && all.at(-1) === g) requestAnimationFrame(sample);
       };
       sample();
     }, { passive: true, capture: true });
   });
-  const trace = (n) => page.evaluate((k) => window.__swipeTrace.slice(-k), n);
-
-  // The same flicks on a bare scroll-snap scroller whose content never changes: what fails here is
-  // the injected input, what fails only on the strip is the strip.
-  await check('control: the same flicks on a bare snap scroller', async () => {
-    const seen = { single: [], double: [] };
-    await page.evaluate(() => {
-      const c = document.createElement('div');
-      c.id = 'qa-control';
-      c.style.cssText = 'position:fixed;inset:0;z-index:99999;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;background:gray';
-      for (let i = 0; i < 4; i++) { // through the CSSOM: the page's CSP drops style attributes in markup
-        const b = document.createElement('div');
-        b.style.cssText = 'flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always';
-        c.append(b);
-      }
-      document.body.append(c);
-    });
-    const at = (n) => page.evaluate((k) => { const c = document.querySelector('#qa-control'); if (k !== null) c.scrollLeft = k * c.clientWidth; return c.scrollLeft / c.clientWidth; }, n);
-    try {
-      if (Math.round(await at(1)) !== 1) throw new Error('the control scroller does not scroll');
-      for (let i = 0; i < 5; i++) {
-        await at(1);
-        await sleep(500);
-        await shell(swipeCmd(...left, 90));
-        await sleep(2500);
-        seen.single.push({ box: Math.round(await at(null)), trace: await trace(1) });
-        await at(0);
-        await sleep(500);
-        await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
-        await sleep(2500);
-        seen.double.push({ box: Math.round(await at(null)), trace: await trace(2) });
-      }
-    } finally {
-      await page.evaluate(() => document.querySelector('#qa-control').remove()); // it covers the app
-    }
-    return seen;
-  });
+  const trace = (n) => page.evaluate((c) => window.__swipeTrace.slice(-c), n);
 
   await check('a. slow swipe: one forward, one back', async () => {
     await go(0);
     await shell(swipeCmd(width * 0.85, width * 0.2, 1200)); // no momentum: past the middle goes on
-    expectAt(await settled(), 1, sets, 'forward');
+    expectAt(await settled(), 1, 'forward');
     await ctx.stableShot('a-forward');
     await shell(swipeCmd(width * 0.2, width * 0.85, 1200));
-    expectAt(await settled(), 0, sets, 'back');
+    expectAt(await settled(), 0, 'back');
     return { ok: true };
   });
 
@@ -182,25 +176,25 @@ export default async function workoutSwipe(ctx) {
     await shell(`input motionevent UP ${X(width * 0.4)} ${y}`);
     const after = await settled();
     if (String(held.filled) !== '0,1' || String(held.live) !== '0') throw new Error(`held: ${JSON.stringify({ ...held, strip: undefined })}`);
-    expectAt(after, after.box, sets, 'released');
+    expectAt(after, after.box, 'released');
     return { held: { filled: held.filled, live: held.live, box: held.box }, landed: after.box };
   });
 
   // `input swipe` waits for the app to take each event, so on this emulator a busy page stretches a
-  // 90 ms flick to 200 ms and it lifts at a standstill: two in a row fail on the bare control scroller
-  // too. A finger does not wait. So these are recorded only, and the checks below send the engine the
-  // same touches with the timestamps a finger would have.
-  await check('adb flicks on the strip (recorded, compare with control)', async () => {
-    const seen = { single: [], double: [] };
+  // 90 ms flick to 200 ms and it lifts at a standstill. A finger does not wait, so where these land is
+  // recorded only, and the checks below send the engine the same touches with a finger's timestamps.
+  // Kept for the done sets: a set was lost once while the script flicked like this (run 51197818583).
+  await check('adb flicks: no done set changes (landing recorded)', async () => {
+    const landed = { single: [], double: [] };
     for (let i = 0; i < 5; i++) {
       await go(1);
       await shell(swipeCmd(...left, 90));
-      seen.single.push({ box: (await settled()).box, trace: await trace(1) });
+      landed.single.push((await settled()).box);
       await go(0);
       await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
-      seen.double.push({ box: (await settled()).box, trace: await trace(2) });
+      landed.double.push((await settled()).box);
     }
-    return seen;
+    return landed;
   });
 
   const cdp = await page.context().newCDPSession(page);
@@ -218,32 +212,32 @@ export default async function workoutSwipe(ctx) {
 
   await check('b. quick flick ×10: exactly one exercise each', async () => {
     const landed = [];
-    r.flicks = [];
     for (let i = 0; i < 5; i++) {
       for (const way of [left, right]) {
         await go(1);
         await flick(...way, 90);
         landed.push((await settled()).box);
-        r.flicks.push({ box: landed.at(-1), trace: await trace(1) });
       }
     }
     if (String(landed) !== String([2, 0, 2, 0, 2, 0, 2, 0, 2, 0])) throw new Error(`landed on ${landed}`);
     return { landed };
   });
 
-  await check('c. two flicks in a row: two forward', async () => {
-    const landed = [];
+  // One or two: scroll-snap-stop never lets a flick pass an exercise, so a second one that starts
+  // before the first is halfway over only finishes it (Miles 100209).
+  await check('c. two flicks in a row: one or two forward, at rest on a whole exercise', async () => {
+    r.twoFlicks = [];
     for (const pause of [50, 50, 200, 200, 400, 400, 700, 700]) {
       await go(0);
       await flick(...left, 90);
       await sleep(pause);
       await flick(...left, 90);
       const s = await settled();
-      landed.push({ box: s.box, current: s.current, gapMs: s.strip.touches.at(-1), trace: await trace(2) });
+      r.twoFlicks.push({ box: s.box, current: s.current, gapMs: s.strip.touches.at(-1), trace: await trace(2) });
+      if (s.box !== 1 && s.box !== 2) throw new Error(`landed on ${s.box}`);
+      expectAt(s, s.box, 'after two flicks');
     }
-    r.twoFlicks = landed;
-    if (landed.some((l) => l.box !== 2 || l.current !== 2)) throw new Error(`landed on ${landed.map((l) => `${l.box} after ${l.gapMs} ms`)}`);
-    return { landed: landed.map((l) => [l.gapMs, l.box]) };
+    return { landed: r.twoFlicks.map((l) => [l.gapMs, l.box]) };
   });
 
   await check('f. scrolled down in the tall exercise: the next one starts at its top', async () => {
@@ -254,7 +248,7 @@ export default async function workoutSwipe(ctx) {
     await ctx.stableShot('f-scrolled');
     await flick(...left, 200);
     const s = await settled();
-    expectAt(s, 2, sets, 'after the scroll');
+    expectAt(s, 2, 'after the scroll');
     if (s.top !== 0) throw new Error(`the next exercise starts at ${s.top}`);
     await ctx.stableShot('f-next');
     return { scrolledTo: down.top, room: down.room, nextTop: s.top };
@@ -269,105 +263,76 @@ export default async function workoutSwipe(ctx) {
         const t = await centre(sel);
         await flick(t.x, t.x - width * 0.6, ms, t.y); // starts on the tick
         const a = await settled();
-        expectAt(a, 1, sets, `${from}, ${ms} ms, from the tick`);
+        expectAt(a, 1, `${from}, ${ms} ms, from the tick`);
         await go(2);
         const u = await centre(sel);
         await flick(u.x - width * 0.6, u.x, ms, u.y); // over the cells, ends on the tick
         const b = await settled();
-        expectAt(b, 1, sets, `${from}, ${ms} ms, onto the tick`);
+        expectAt(b, 1, `${from}, ${ms} ms, onto the tick`);
         landed.push([from, ms, a.box, b.box]);
       }
     }
     return { landed };
   });
 
-  await check('notes: typed, then swiped away, are kept', async () => {
-    r.notes = [];
-    let want = '';
-    for (const [how, typed, hideKeyboard, slow] of [
-      ['keyboard open, nothing typed', '', false, false],
-      ['keyboard open, typed', 'swipenote', false, false],
-      ['typed, keyboard hidden, field focused', 'b', true, false],
-      ['keyboard open, typed, slow adb drag', 'c', false, true],
-    ]) {
-      await go(2);
-      await ctx.tapElement(page, `${LIVE} .wg-workouts-session-exercise__field--notes input`);
-      await sleep(2500);
-      const ime = await ctx.imeShown();
-      if (typed) await shell(`input keyevent KEYCODE_MOVE_END; input text ${typed}`);
-      want += typed;
-      if (hideKeyboard) await shell('input keyevent KEYCODE_BACK');
-      await sleep(1500);
-      const before = await page.evaluate((x) => {
-        const b = document.querySelector('.wg-session-strip').getBoundingClientRect();
-        const y = b.top + b.height / 3;
-        const v = visualViewport;
-        const hit = document.elementFromPoint(x, y);
-        return { y, hit: `${hit?.tagName}.${hit?.className}`, focus: document.activeElement?.tagName, inner: innerHeight, visual: [v.width, v.height, v.offsetLeft, v.offsetTop, v.scale].map(Math.round) };
-      }, right[0]);
-      if (slow) await shell(swipeCmd(width * 0.2, width * 0.85, 1200, before.y));
-      else await flick(...right, 200, before.y);
-      const s = await settled();
-      const notes = await page.evaluate(() => window.WorkoutSessionsState.logs.map((l) => l.notes || ''));
-      r.notes.push({ how, ime, ...before, box: s?.box, current: s?.current, notes, ok: s?.box === 1 && s?.current === 1 && notes[2] === want, trace: await trace(1) });
-      await ctx.stableShot(`notes-${r.notes.length}`);
-      if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
-    }
-    const bad = r.notes.filter((n) => !n.ok);
-    if (bad.length) throw new Error(bad.map((n) => `${n.how}: box ${n.box}, notes ${n.notes}`).join('; '));
-    return { ok: r.notes.length };
+  // Types `text` at the end of exercise `n`'s Notes with a real tap; the keyboard stays open.
+  const typeNote = async (n, text) => {
+    await go(n);
+    await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), NOTES);
+    await sleep(500);
+    await ctx.tapElement(page, NOTES);
+    await sleep(2500);
+    await shell(`input keyevent KEYCODE_MOVE_END; input text ${text}`);
+    await sleep(1500);
+    if (!(await ctx.imeShown())) throw new Error(`exercise ${n}: the keyboard did not open`);
+    return (await page.evaluate(() => innerHeight)) < mid * 1.6; // the page made room for it
+  };
+  const note = (s, n, want, what) => { if (s.notes[n] !== want) throw new Error(`${what}: the note is "${s.notes[n]}", typed "${want}"`); };
+
+  // Known limit (Miles 100209): with the keyboard open the engine may not take the swipe at all, so
+  // these buttons are the way on.
+  await check('keyboard open: Next and Prev work and keep the note', async () => {
+    const seen = { resized: [] };
+    seen.resized.push(await typeNote(1, 'nextnote'));
+    await ctx.stableShot('keyboard-next');
+    await ctx.tapElement(page, '.wg-workouts-session-actions__next');
+    let s = await settled();
+    expectAt(s, 2, 'Next');
+    note(s, 1, 'nextnote', 'Next');
+    seen.resized.push(await typeNote(2, 'prevnote'));
+    await ctx.tapElement(page, '.wg-workouts-session-actions__prev');
+    s = await settled();
+    expectAt(s, 1, 'Prev');
+    note(s, 2, 'prevnote', 'Prev');
+    note(s, 1, 'nextnote', 'after Prev');
+    if (seen.resized.includes(false)) throw new Error('the page did not make room for the keyboard');
+    await ctx.stableShot('keyboard-prev');
+    return { ...seen, notes: s.notes };
   });
 
-  // Diagnosis: what stops the swipe while the keyboard is open, the page or the WebView. Each row
-  // changes one thing, through the CSSOM, and puts it back.
-  await check('keyboard probe (recorded)', async () => {
-    r.keyboardProbe = [];
-    const BOX = '.wg-session-strip__box:not([inert])';
-    for (const [how, sel, prop, value, way, vertical] of [
-      ['as it is, back', null, '', '', right],
-      ['as it is, forward', null, '', '', left],
-      ['as it is, vertical in the card', null, '', '', right, true],
-      ['body touch-action auto', 'body', 'touch-action', 'auto', right],
-      ['strip touch-action pan-x pan-y', '.wg-session-strip', 'touch-action', 'pan-x pan-y', right],
-      ['card does not scroll vertically', BOX, 'overflow-y', 'hidden', right],
-      ['strip without snap', '.wg-session-strip', 'scroll-snap-type', 'none', right],
-      ['strip snap proximity', '.wg-session-strip', 'scroll-snap-type', 'x proximity', right],
-      ['boxes snap-stop normal', '.wg-session-strip__box', 'scroll-snap-stop', 'normal', right],
-      ['boxes overflow-x auto', '.wg-session-strip__box', 'overflow-x', 'auto', right],
-      ['strip overscroll-behavior auto', '.wg-session-strip', 'overscroll-behavior-x', 'auto', right],
-      ['card scrolled to its top', BOX, 'top', '', right],
-      ['bare scroller on the body', 'body', 'control', '', left],
-      ['bare scroller in the session', '#workout-session-modal', 'control', '', left],
-    ]) {
-      await go(2);
-      await ctx.tapElement(page, `${LIVE} .wg-workouts-session-exercise__field--notes input`);
-      await sleep(3000);
-      const y = await page.evaluate(([s, p, v]) => {
-        if (p === 'control') {
-          const c = document.createElement('div');
-          c.id = 'qa-control';
-          c.style.cssText = 'position:fixed;top:0;left:0;right:0;height:50vh;z-index:99999;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;background:gray';
-          for (let i = 0; i < 4; i++) { const b = document.createElement('div'); b.style.cssText = 'flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always'; c.append(b); }
-          document.querySelector(s).append(c);
-        } else if (p === 'top') document.querySelector(s).scrollTop = 0;
-        else if (s) document.querySelectorAll(s).forEach((e) => e.style.setProperty(p, v, 'important'));
-        const b = document.querySelector('.wg-session-strip').getBoundingClientRect();
-        return b.top + b.height / 3;
-      }, [sel, prop, value]);
-      const at = () => page.evaluate((b) => { const s = document.querySelector('#qa-control') || document.querySelector('.wg-session-strip'); return { x: +(s.scrollLeft / s.clientWidth).toFixed(2), top: Math.round(document.querySelector(b)?.scrollTop ?? -1), focus: document.activeElement?.tagName, inner: innerHeight }; }, BOX);
-      const from = await at();
-      const ime = await ctx.imeShown();
-      if (vertical) await shell(swipeCmd(width / 2, width / 2, 400, y * 0.7, y * 1.4)); // the card stands at its end: pull it down
-      else await flick(...way, 200, y);
-      await sleep(2500);
-      const to = await at();
-      r.keyboardProbe.push({ how, ime, from, to, moved: vertical ? from.top !== to.top : from.x !== to.x, max: Math.max(...(await trace(1))[0].at.map((p) => Math.abs(p[1] - from.x))) });
-      await page.evaluate(([s, p, b]) => { if (p === 'control') document.querySelector('#qa-control').remove(); else if (s) document.querySelectorAll(s === b ? '.wg-session-strip__box' : s).forEach((e) => e.style.removeProperty(p)); }, [sel, prop, BOX]);
-      if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
-      await sleep(800);
-    }
-    return { rows: r.keyboardProbe.length };
+  await check('keyboard hidden, Notes focused: a swipe keeps the note', async () => {
+    await typeNote(2, 'a');
+    await shell('input keyevent KEYCODE_BACK');
+    await sleep(1500);
+    const focus = await page.evaluate(() => document.activeElement?.tagName);
+    await flick(...right, 200, mid * 0.7);
+    const s = await settled();
+    expectAt(s, 1, 'the swipe');
+    note(s, 2, 'prevnotea', 'the swipe');
+    return { focus, notes: s.notes };
   });
+
+  // Where it lands is the known limit, recorded; that the note survives is not.
+  await check('keyboard open: a swipe loses no note (landing recorded)', async () => {
+    await typeNote(2, 'b');
+    await flick(...right, 200, mid * 0.5);
+    const at = (await settled()).box;
+    await go(1); // Prev, or already there
+    const s = await settled();
+    note(s, 2, 'prevnoteab', 'after the swipe');
+    return { landed: at, notes: s.notes };
+  });
+  if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
 
   await check('accessibility tree at rest: one exercise', async () => {
     await go(1);
@@ -394,22 +359,22 @@ export default async function workoutSwipe(ctx) {
     await ctx.stableShot('e-left');
     const fromRight = await edge(width - 1, width * 0.5, 250);
     await ctx.stableShot('e-right');
-    r.back = { fromLeft, fromRight };
-    for (const [n, b] of Object.entries(r.back)) if (!b.minimised || b.stepped) throw new Error(`${n}: ${JSON.stringify(b)}`);
-    return r.back;
+    const back = { fromLeft, fromRight };
+    for (const [n, b] of Object.entries(back)) if (!b.minimised || b.stepped) throw new Error(`${n}: ${JSON.stringify(b)}`);
+    return back;
   });
 
   await check('e2. where a left swipe near the right edge becomes Back (measured)', async () => {
-    r.rightEdge = [];
+    const rightEdge = [];
     for (const ms of [90, 250]) {
       for (const dp of [4, 12, 20, 24, 28, 32, 40, 56]) {
         const s = await edge(width - dp, width * 0.35, ms);
-        r.rightEdge.push({ dp, ms, result: s.left ? 'left the app' : s.minimised ? 'back' : s.stepped ? 'next exercise' : 'nothing', both: !!(s.minimised && s.stepped) });
+        rightEdge.push({ dp, ms, result: s.left ? 'left the app' : s.minimised ? 'back' : s.stepped ? 'next exercise' : 'nothing', both: !!(s.minimised && s.stepped) });
       }
     }
-    const both = r.rightEdge.filter((e) => e.both);
+    const both = rightEdge.filter((e) => e.both);
     if (both.length) throw new Error(`Back and a step together: ${JSON.stringify(both)}`);
-    return { rightEdge: r.rightEdge };
+    return { rightEdge };
   });
 
   // Last: it logs a set.
@@ -417,7 +382,6 @@ export default async function workoutSwipe(ctx) {
     await go(2);
     const t = await centre(PENDING);
     await go(1);
-    const before = (await state()).sets;
     await flick(...left, 90);
     await page.waitForFunction(() => { const s = document.querySelector('.wg-session-strip'); return Math.abs(s.scrollLeft - s.children[2].offsetLeft) <= 1; }, null, { timeout: 10_000 });
     // Known limit: without scrollend the card takes no tap for 100 ms after it stops (the strip's
@@ -428,11 +392,15 @@ export default async function workoutSwipe(ctx) {
     await touch('touchEnd', t.x, t.y, now + 0.05);
     const s = await settled();
     await ctx.stableShot('h-ticked');
-    const [swipe] = await trace(2);
-    const seen = { sets: s.sets, rest: s.rest, stoodAtMs: swipe.at.at(-1)[0], tapAtMs: s.strip.touches.at(-1) };
-    if (s.box !== 2 || s.sets[2] !== before[2] + 1 || !s.rest) throw new Error(JSON.stringify({ ...seen, box: s.box }));
+    const seen = { sets: s.sets, rest: s.rest, tapAfterSwipeMs: s.strip.touches.at(-1) };
+    if (s.box !== 2 || s.sets[2] !== sets[2] + 1 || !s.rest) throw new Error(JSON.stringify({ ...seen, box: s.box }));
     return seen;
-  });
+  }, 2);
+
+  // The same comparison over the whole run: only h's one set is new.
+  const end = (await state()).done;
+  r.setsOverall = { before: done, after: end };
+  if (end[0] !== done[0] || end[1] !== done[1] || !end[2].startsWith(`${done[2]} `)) failed.push(`DONE SETS over the run: ${JSON.stringify(r.setsOverall)}`);
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
   if (failed.length) throw new Error(failed.join(' | '));

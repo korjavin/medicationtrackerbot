@@ -1888,6 +1888,8 @@
             room: box < 0 ? null : boxes[box].scrollHeight - boxes[box].clientHeight,
             filled: idx((b) => b.firstChild), live: idx((b) => !b.hasAttribute('inert')),
             sets: st.logs.map((l) => (l.sets || []).length),
+            done: st.logs.map((l) => (l.sets || []).map((s) => `${s.weight_kg}x${s.reps}`).join(' ')),
+            notes: st.logs.map((l) => l.notes || ''),
             rest: visible(document.getElementById('workout-session-rest')),
             prompt: !!firstVisible('.mt-confirm-modal'),
             strip: qa.memo.strip,
@@ -1897,9 +1899,17 @@
     // Per frame while the strip is off a box start: how many frames, and in
     // how many of them a box in view was empty. `path`: each box it stood on,
     // with the exercise shown there. `touches`: ms between finger-downs.
+    // `ticks`: every click a set's tick got, so a set that changed without a
+    // meant tap shows whether a touch pressed it.
     function traceStrip() {
-        const t = qa.memo.strip = { frames: 0, blank: 0, path: [], touches: [] };
+        const t = qa.memo.strip = { frames: 0, blank: 0, path: [], touches: [], ticks: [] };
         let down = 0;
+        document.addEventListener('click', (e) => {
+            const tick = e.target.closest && e.target.closest('.wg-session-strip .wg-set__done');
+            if (!tick) return;
+            const card = tick.closest('.wg-session-strip__box');
+            t.ticks.push(`exercise ${Array.from(card.parentNode.children).indexOf(card)}, set ${Array.from(card.querySelectorAll('.wg-set__done')).indexOf(tick)}, ${Math.round(window.performance.now()) - down} ms after finger-down`);
+        }, { capture: true });
         document.addEventListener('touchstart', () => {
             const now = Math.round(window.performance.now());
             t.touches = [...t.touches.slice(-5), now - down];

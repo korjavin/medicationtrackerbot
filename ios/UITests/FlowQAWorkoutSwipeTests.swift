@@ -11,6 +11,8 @@ import XCTest
 final class FlowQAWorkoutSwipeTests: XCTestCase {
     private lazy var app = XCUIApplication() // lazy: XCTestCase's init is not on the main actor
     private var seen: [String: Any] = [:]
+    private var done: [String] = []
+    private var compared: [String: Any] = [:]
 
     nonisolated override func setUp() {
         super.setUp()
@@ -32,6 +34,9 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         let sets = start?["sets"] as? [Int] ?? []
         XCTAssertEqual(sets.count, 3, "the session did not open: \(QA.json(start))")
         shot("open")
+        done = start?["done"] as? [String] ?? []
+        XCTAssertEqual(done.count, 3, "no done sets to compare")
+        sameSets("open")
 
         // a. Slow swipe, one forward and one back. No momentum: past the middle goes on.
         swipe(0.85, 0.2, .slow)
@@ -40,6 +45,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         swipe(0.2, 0.85, .slow)
         let back = expect(0, sets, "a. slow swipe back")
         note("a. slow swipe", [forward?["box"] ?? "", back?["box"] ?? ""])
+        sameSets("a")
 
         // b. Quick flick: exactly one exercise each.
         var landed: [Int] = []
@@ -53,19 +59,24 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         }
         note("b. quick flicks", landed)
         XCTAssertEqual(landed, [2, 0, 2, 0, 2, 0], "b. quick flicks from exercise 1")
+        sameSets("b")
 
-        // c. Two flicks in a row: two forward. The gap between the two
-        // finger-downs is the page's own measure (XCUITest idles between them).
+        // c. Two flicks in a row: one or two forward, at rest on a whole
+        // exercise (a second flick begun before the first is halfway only
+        // finishes it, Miles 100209). The gap between the two finger-downs is
+        // the page's own measure (XCUITest idles about 2 s between them).
         var pairs: [[String: Any]] = []
         for _ in 0..<3 {
             go(0)
             drag(0.8, 0.3, .fast)
             drag(0.8, 0.3, .fast)
-            let s = settled()
-            pairs.append(["box": s?["box"] as? Int ?? -1, "gapMs": touches(s).last ?? -1])
+            let at = box()
+            XCTAssertTrue(at == 1 || at == 2, "c. two flicks in a row landed on \(at)")
+            let s = expect(at, sets, "c. after two flicks")
+            pairs.append(["box": at, "gapMs": touches(s).last ?? -1])
         }
         note("c. two flicks", pairs)
-        XCTAssertEqual(pairs.map { $0["box"] as? Int }, [2, 2, 2], "c. two flicks in a row: \(QA.json(pairs))")
+        sameSets("c")
 
         // f. Scrolled down in the tall exercise, the next one starts at its top.
         go(1)
@@ -79,6 +90,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         XCTAssertEqual(next?["top"] as? Int, 0, "f. the next exercise does not start at its top")
         note("f. scroll", ["scrolledTo": down?["top"] ?? "", "nextTop": next?["top"] ?? ""])
         shot("f-next")
+        sameSets("f")
 
         // g. Across a set row, from the tick and onto it: nothing is ticked.
         for target in ["tick", "doneTick"] {
@@ -91,6 +103,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
                 expect(1, sets, "g. onto the \(target)")
             }
         }
+        sameSets("g")
 
         // A note typed, then swiped away with the keyboard open, stays on its exercise.
         go(2)
@@ -107,6 +120,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         let kept = field.value as? String
         note("notes", ["keyboard": keyboard, "box": left?["box"] ?? "", "kept": kept ?? ""])
         XCTAssertEqual(kept, "swipenote", "notes. the typed note was lost")
+        sameSets("notes")
 
         // At rest assistive tech meets one exercise.
         go(1)
@@ -115,6 +129,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         }
         note("accessibility tree at rest", names)
         XCTAssertEqual(names, ["Swipe two"], "the accessibility tree at rest")
+        sameSets("accessibility")
 
         // d. The shell's left-edge Back on the second exercise: it minimises
         // and does not also change the exercise. Its pan and the strip both
@@ -133,6 +148,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
             XCTAssertEqual(b["minimised"] as? Bool, true, "d. Back did not minimise: \(QA.json(backs))")
             XCTAssertEqual(b["exerciseAfter"] as? Int, 1, "d. Back also changed the exercise: \(QA.json(backs))")
         }
+        sameSets("d")
 
         // h. A tap on the tick right after a swipe works. Last: it logs a set.
         go(2)
@@ -148,10 +164,12 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         XCTAssertTrue(ticked, "h. the tap right after a swipe did not tick: \(QA.json(after?["session"]))")
         note("h. tap after a swipe, ms after the swipe's finger-down", touches(after?["session"] as? [String: Any]).last ?? -1)
         shot("h-ticked")
+        sameSets("h", ticked: 2)
 
         let strip = settled()?["strip"] as? [String: Any]
         note("frames while moving / with an empty exercise in view", [strip?["frames"] ?? "", strip?["blank"] ?? ""])
         XCTAssertEqual(strip?["blank"] as? Int, 0, "an empty exercise was in view")
+        note("done sets after every check", compared)
         let table = XCTAttachment(string: QA.json(seen))
         table.name = "swipe-\(scene).json"
         table.lifetime = .keepAlways
@@ -161,6 +179,18 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
     private func note(_ check: String, _ value: Any) {
         seen[check] = value
         XCTContext.runActivity(named: "\(check): \(QA.json(["saw": value]))") { _ in }
+    }
+
+    /// All done sets are the ones the session opened with, and no tick got a
+    /// click; `ticked`: the exercise whose tick the check tapped once.
+    private func sameSets(_ check: String, ticked: Int? = nil) {
+        let s = settled()
+        let now = s?["done"] as? [String] ?? []
+        let ticks = (s?["strip"] as? [String: Any])?["ticks"] as? [String] ?? ["not recorded"]
+        let same = now.count == done.count && now.indices.allSatisfy { $0 == ticked ? now[$0].hasPrefix(done[$0] + " ") : now[$0] == done[$0] }
+        let ok = same && ticks.count == (ticked == nil ? 0 : 1)
+        compared[check] = ["done": now, "ticks": ticks, "asExpected": ok]
+        XCTAssertTrue(ok, "\(check): DONE SETS were \(done), are \(now), clicks on ticks: \(ticks)")
     }
 
     /// The session once two reads in a row agree and it stands on a box.
