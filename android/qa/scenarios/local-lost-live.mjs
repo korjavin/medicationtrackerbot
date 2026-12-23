@@ -2,8 +2,8 @@
 // WebView meets such damage was measured in med-4kmt.1). Dispatch alone, on API 34 and 35. The damage:
 // the first half of every LevelDB table file overwritten with zeros under the running app.
 // 1. Open app, TRIES tries each: the person goes through the sections; or saves a reading by hand; or
-//    saves one while a read meets the damage. The loss screen appears, no section turned empty before
-//    it, no entry is shown as saved. The same without damage is the control.
+//    saves one while a read meets the damage. The loss screen appears once a read met it, no section
+//    turned empty before, no entry is shown as saved after. The same without damage is the control.
 // 2. App lock on, the app behind it: the page reloads, or its own read meets the damage. The state, the
 //    reminders and the store stay as they are until the unlock; then the loss screen.
 import { call, expect, makePhone } from '../local-state-lib.mjs';
@@ -23,6 +23,9 @@ const watch = () => {
       empty: texts('.wg-empty, [class*="empty-msg"]'), says: texts('.wg-toast--danger, .mt-confirm-modal') });
     if (now !== last) console.log(`qa-seen ${Date.now()} ${last = now}`);
   }, 30);
+  // When the WebView met the damage: it closes every connection then, this one too.
+  const q = indexedDB.open('medtracker-cloud');
+  q.onsuccess = () => { (window.__qaDb = q.result).onclose = () => console.log(`qa-closed ${Date.now()}`); };
 };
 
 export default async function localLostLive(ctx) {
@@ -93,43 +96,56 @@ export default async function localLostLive(ctx) {
       await sleep(1200);
     }
   };
-  const save = (alsoRead) => page.evaluate((read) => {
+  // The app's own read of every record, as for a backup. The sections alone can live on what LevelDB
+  // still has in memory (run 51433361604), and then nothing has met the damage yet.
+  const readAll = () => page.evaluate(() => { window.CloudVault.exportAll().catch(() => {}); }).catch(() => {});
+  /** Log pressed `readFirst` ms after such a read began; null: no read. */
+  const save = (readFirst) => page.evaluate((ms) => {
     window.showBPRecordModal();
     const set = (id, v) => { document.getElementById(id).value = v; };
     set('bp-systolic', '187'); set('bp-diastolic', '97'); set('bp-notes', 'QA after the damage');
-    if (read) window.CloudVault.exportAll().catch(() => {});
-    document.getElementById('bp-modal-save-btn').click();
-  }, alsoRead);
+    const press = () => document.getElementById('bp-modal-save-btn').click();
+    if (ms === null) return press();
+    window.CloudVault.exportAll().catch(() => {});
+    setTimeout(press, ms);
+  }, readFirst);
   const actions = {
-    'goes through the sections': sections,
-    'saves a reading by hand': async () => { await save(false); await sleep(5000); await sections(); },
-    'saves while a read meets the damage': async () => { await save(true); await sleep(5000); await sections(); },
+    'goes through the sections': async () => { await sections(); await readAll(); await sleep(3000); },
+    'saves a reading by hand': async () => { await save(null); await sleep(3000); await readAll(); await sleep(3000); },
+    'saves while a read meets the damage': async (i) => { await save([0, 10, 50][i]); await sleep(5000); },
   };
 
   const usual = new Set(); // empty states the undamaged store shows too
   const attempt = async (name, damaged, i) => {
     page = await fresh(page);
     const seen = [];
-    const listen = (m) => { const t = m.text(); if (t.startsWith('qa-seen ')) seen.push({ at: Number(t.split(' ')[1]), ...JSON.parse(t.slice(t.indexOf('{'))) }); };
+    const row = { action: name, damaged, i, metAt: null };
+    const listen = (m) => {
+      const t = m.text();
+      if (t.startsWith('qa-closed ')) row.metAt ??= Number(t.split(' ')[1]);
+      if (t.startsWith('qa-seen ')) seen.push({ at: Number(t.split(' ')[1]), ...JSON.parse(t.slice(t.indexOf('{'))) });
+    };
     page.on('console', listen);
     await page.evaluate(watch);
-    const before = Date.now();
+    await sleep(500);
     if (damaged) await damage();
-    await actions[name]();
-    const row = { action: name, damaged, i };
+    const before = Date.now();
+    await actions[name](i);
     r.tries.push(row);
     row.outcome = damaged ? await page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout: 45_000 }).then((h) => h.jsonValue(), () => 'no loss screen') : await phone.outcome(page);
     row.afterMs = Date.now() - before;
     page.off('console', listen);
     row.seen = seen;
     row.state = await phone.onDisk();
-    const stored = await phone.stored(page);
+    const stored = await phone.stored(page).catch((e) => { row.readError = String(e).split('\n')[0]; return []; });
     row.stored = stored.length;
     row.entryStored = stored.some((s) => s.includes('QA after the damage'));
     // The sheet opened and closed again without an error: that is what "saved" looks like.
     const opened = seen.findIndex((s) => s.sheet);
     const closed = opened < 0 ? -1 : seen.findIndex((s, n) => n > opened && !s.sheet);
     row.shownSaved = closed > 0 && !seen.slice(opened).some((s) => s.says.length);
+    // Saved before anything met the damage: nobody can know yet, and the loss screen follows. Afterwards it is a fault.
+    row.savedAfterMet = row.shownSaved && row.metAt !== null && seen[closed].at >= row.metAt;
     ctx.log('LIVE', JSON.stringify(row));
     return row;
   };
@@ -143,7 +159,7 @@ export default async function localLostLive(ctx) {
     });
   }
   for (const name of Object.keys(actions)) {
-    await ctx.step(`damaged under the open app, ${name}: the loss screen, no empty section, nothing shown as saved`, async () => {
+    await ctx.step(`damaged under the open app, ${name}: the loss screen, no empty section, nothing shown as saved once it was met`, async () => {
       const faults = [];
       for (let i = 0; i < TRIES; i++) {
         const row = await attempt(name, true, i);
@@ -153,7 +169,9 @@ export default async function localLostLive(ctx) {
         if (row.state !== 'lost') faults.push(`${i}: state ${row.state}`);
         if (row.stored) faults.push(`${i}: ${row.stored} rows in the new store`);
         if (row.turnedEmpty.length) faults.push(`${i}: turned empty: ${row.turnedEmpty.join(' | ')}`);
-        if (row.shownSaved) faults.push(`${i}: the entry was shown as saved`);
+        if (row.metAt === null) faults.push(`${i}: nothing met the damage (the test proves nothing)`);
+        if (row.savedAfterMet) faults.push(`${i}: the entry was shown as saved after the damage was met`);
+        if (row.readError) faults.push(`${i}: ${row.readError}`);
       }
       expect(!faults.length, faults.join('; ').slice(0, 900));
     });
