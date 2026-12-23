@@ -31,12 +31,6 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         XCTAssertTrue(QA.readyNode(app).waitForExistence(timeout: 120), "\(scene) did not become ready")
         XCTAssertEqual(QA.report(app)?["ok"] as? Bool, true, "\(scene): \(QA.json(QA.report(app)))")
         XCTAssertEqual((settled()?["trace"] as? [String: Any])?["scrollend"] as? Bool, !scene.hasSuffix("timer"), "the page has the wrong kind of engine for \(scene)")
-        addTeardownBlock { @MainActor [self] in
-            let out = XCTAttachment(string: QA.json(["entries": table]))
-            out.name = "food-entries-\(scene).json"
-            out.lifetime = .keepAlways
-            add(out)
-        }
 
         // Three entries each; the days differ, a day holds three rows.
         for op in Op.allCases { entry(op, "a swipe past today", from: 0) { self.swipe(on: true) } }
@@ -53,6 +47,10 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         press("week")
         for op in Op.allCases { entry(op, "weekly range", from: 5, week: true) { self.swipe() } }
         XCTAssertEqual(table.count, 30)
+        let out = XCTAttachment(string: QA.json(["entries": table])) // a failed run has them as activities
+        out.name = "food-entries-\(scene).json"
+        out.lifetime = .keepAlways
+        add(out)
     }
 
     /// Start on day `from`, make the swipes, tap at once, wait for the scene's verdict.
@@ -71,7 +69,7 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         for _ in 0..<5 where !done {
             QA.coordinate(app, target).tap()
             if op == .add { swipe(); swipe(on: true) } // over the open sheet: no day may change
-            let end = Date().addingTimeInterval(op == .add ? 40 : 25)
+            let end = Date().addingTimeInterval(op == .add ? 40 : 35) // a delete is stored when its Undo toast ends
             while Date() < end, !done {
                 Thread.sleep(forTimeInterval: 0.5)
                 done = gate()["n"] as? Int == n + 1
