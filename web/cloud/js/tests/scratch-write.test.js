@@ -3,7 +3,7 @@
 // where it runs, what it writes, and that it leaves nothing and throws nothing.
 // The boot entries that call it: the last block, over the real scripts.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { needsScratchWrite, scratchWrite, SCRATCH_DB } from '../scratch-write.js';
@@ -186,7 +186,7 @@ describe('an erase', () => {
 
 // app.js, cloud-boot.js and local-boot.js run on load, so their real text runs
 // here with import() caught. The rest of each boot has its own suites.
-describe('the page entries start it first, and wait for nothing', () => {
+describe('the page entries', () => {
   const run = (file, ua, scratch) => {
     const src = readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), 'utf8')
       .replace(/^import .*$/gm, '').replace(/\bimport\(/g, '__imp(');
@@ -209,7 +209,9 @@ describe('the page entries start it first, and wait for nothing', () => {
     return imports;
   };
 
-  describe.each(['local-boot.js', 'cloud-boot.js', 'app.js'])('%s', (file) => {
+  describe('local-boot.js starts it first, and waits for nothing', () => {
+    const file = 'local-boot.js';
+
     it('Android: the first import, with the page\'s user agent, and the boot goes on beside it', async () => {
       const write = vi.fn(() => new Promise(() => {}));
       const imports = run(file, AFFECTED, () => Promise.resolve({ scratchWrite: write }));
@@ -227,5 +229,20 @@ describe('the page entries start it first, and wait for nothing', () => {
       expect(run(file, IPHONE, () => Promise.reject(new Error('no')))).not.toContain('scratch-write.js');
       expect(run(file, DESKTOP, () => Promise.reject(new Error('no')))).not.toContain('scratch-write.js');
     });
+  });
+
+  // With an account the server has a copy, and a change there reaches everyone
+  // at the deploy (Miles, bd med-4kmt.13): the app page and /unlock, /claim,
+  // /recover never run it.
+  it.each(['cloud-boot.js', 'app.js'])('account page %s: never loaded, on an affected Android either', (file) => {
+    const imports = run(file, AFFECTED, () => Promise.reject(new Error('no')));
+    expect(imports).not.toHaveLength(0); // the script did run
+    expect(imports).not.toContain('scratch-write.js');
+  });
+
+  it('nothing but local-boot.js calls it, so no other account module does', () => {
+    const dir = fileURLToPath(new URL('../', import.meta.url));
+    const callers = readdirSync(dir).filter((f) => f.endsWith('.js') && /\bscratchWrite\b/.test(readFileSync(dir + f, 'utf8')));
+    expect(callers.sort()).toEqual(['local-boot.js', 'scratch-write.js']);
   });
 });

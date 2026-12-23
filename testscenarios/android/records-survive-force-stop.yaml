@@ -3,7 +3,7 @@ title: Records are still there after the phone stops the app by force, however o
 platforms: [android]  # iOS has another engine, and a desktop browser was not reported; neither runs the write
 preconditions:
   - Android System WebView older than 160.0.8195.60 (its version is in Copy diagnostics)
-  - The app with records in it; run once without an account and once with one
+  - The app without an account, with records in it (with an account the write never runs)
 steps:
   - Add an entry and force-stop the app right after, while it is saving
   - Open the app, wait until Today is there, add an entry; close and open it twice more
@@ -18,5 +18,5 @@ invariants:
   - After an erase no database of the app and no scratch database is left
   - On WebView 160.0.8195.60 or later the scratch database is never created
 covered_by:
-  android: manual  # real stops on WebView 113 and 124 (med-4kmt.13); web/cloud/js/tests/scratch-write.test.js covers the version gate, the size, the deletes, the failures and the three page entries over a fake IndexedDB
+  android: manual  # real stops on WebView 113 and 124 (med-4kmt.13); web/cloud/js/tests/scratch-write.test.js covers the version gate, the size, the deletes, the failures, local mode's page entry and that no account page has one, over a fake IndexedDB
 source: [med-4kmt.13, med-4kmt.1]

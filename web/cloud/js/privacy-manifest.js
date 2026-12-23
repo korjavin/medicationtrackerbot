@@ -798,7 +798,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'user-initiated',
     activationNote: 'when you turn on "Attach recent app error lines" and send feedback; starts off every time',
     byo: 'n/a',
-    evidence: ['web/cloud/js/cloud-boot.js:28', 'web/cloud/js/feedback-submit.js:59'],
+    evidence: ['web/cloud/js/cloud-boot.js:25', 'web/cloud/js/feedback-submit.js:59'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {

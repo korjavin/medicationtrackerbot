@@ -5,9 +5,6 @@
 
 import { mountExitBar } from './exitbar.js';
 
-// First, and awaited by nothing: scratch-write.js (bd med-4kmt.13).
-if (/Android/.test(navigator.userAgent)) import('./scratch-write.js').then((m) => m.scratchWrite(navigator.userAgent)).catch(() => {});
-
 // #claim=<token>[&kit=1]: kit=1 means sync was turned on from Settings, so the
 // ceremony ends on the Emergency Kit offer (bd med-ta2n.8). The web's "Turn on
 // sync" path appends it (bd med-ta2n.7); shells pass the fragment through untouched.
