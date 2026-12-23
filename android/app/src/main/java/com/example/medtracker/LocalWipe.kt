@@ -19,8 +19,9 @@ import java.io.ByteArrayInputStream
  * a sweep still pending after [done] could delete what a local page writes next), and androidx.webkit's
  * site deletion needs a newer WebView than the shell's minimum.
  * Main thread only. [done] gets true on success, false on a script error or the 10 s timeout, when
- * a wipe is already in flight, or when [LocalState] could not be set to none first (nothing wiped). Until [done] has run, [gate] holds every local-origin load, so
- * nothing written after a switch to local mode is deleted.
+ * a wipe is already in flight, or when [LocalState] could not be set to none first (nothing wiped).
+ * Until [done] has run, [gate] holds every local-origin load, so nothing written after a switch to
+ * local mode is deleted.
  */
 object LocalWipe {
     /** Process-wide: an activity recreated mid-wipe still waits for the old one's wipe. */

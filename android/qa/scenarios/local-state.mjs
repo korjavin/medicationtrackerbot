@@ -4,9 +4,11 @@
 //    the prefs file on disk and again through the op after a new start.
 // 3. A reminder and lost, then am force-stop: Android drops the alarm (asserted) and the rows stay.
 //    a. Not opened: does it ring? Measured only (results.localState.notOpened).
-//    b. Opened to a page that stays away from the reminder list: the get arms it again and it rings,
-//       the stored rows unchanged. Needs the start check of med-4kmt.2; a bundle whose local-boot.js
-//       does not ask local.state sends its own list at every start, so 3b is reported as not run.
+//    b. A real loss: a saved reading (the page says has-data), the database directory deleted, opened:
+//       the page says lost and holds, the shell arms the alarm again and it rings, the stored rows
+//       unchanged; a restore brings the reading back. Needs the start check of med-4kmt.2
+//       (/js/local-state.js); a bundle without it sends its own list at every start, so 3b is
+//       reported as not run.
 // 4. local.reset after lost: none, no alarm, no rows, and a later get brings nothing back.
 // The bridge calls run on a plain document of the local origin (/qa/scenes.json), so no app code
 // answers for the shell. Not in `all`: it starts with pm clear and takes ~15 min.
@@ -85,7 +87,7 @@ export default async function localState(ctx) {
 
   let page = await ctx.step('fresh install: listed in shell.ops, none; a bad value is refused', async () => {
     const p = await open();
-    r.pageAsks = await p.evaluate(async () => (await (await fetch('/js/local-boot.js')).text()).includes('local.state'));
+    r.pageAsks = await p.evaluate(async () => (await (await fetch('/js/local-state.js')).text()).includes('local.state'));
     const ops = await call(p, 'shell.ops');
     expect(ops.ok && ops.result.includes('local.state'), `shell.ops: ${JSON.stringify(ops)}`);
     expect((await state(p)) === 'none' && (await state(p, {})) === 'none', 'a fresh install is not none');
@@ -127,15 +129,43 @@ export default async function localState(ctx) {
   });
 
   if (r.pageAsks) {
-    await ctx.step('lost, am force-stop, opened: the alarm is back, it rings, the rows are unchanged', async () => {
+    let vault;
+    let count;
+    const appReady = async (p) => {
+      await p.waitForFunction(() => window.MedTrackerCloudReady, null, { timeout: 60_000 });
+      await p.evaluate(() => window.MedTrackerCloudReady);
+    };
+    await ctx.step('a saved reading: the page itself says has-data', async () => {
       page = await open(); // the row above is past due by now: posted here, late, as after a reboot
+      await state(page, { set: 'none' });
+      await stop();
+      page = await open(false);
+      await appReady(page);
+      await page.evaluate(() => window.apiCall('/api/bp', 'POST', {
+        measured_at: new Date(Date.now() - 86_400_000).toISOString(),
+        systolic: 121, diastolic: 81, pulse: 61, site: 'right_arm', position: 'seated', notes: 'QA local-state',
+      }));
+      for (let i = 0; i < 20 && (await onDisk()) !== 'has-data'; i++) await sleep(500);
+      expect((await onDisk()) === 'has-data', `after a saved reading: ${await onDisk()}`);
+      ({ vault, count } = await page.evaluate(async () => ({
+        vault: await window.CloudVault.exportAll({ includeSecrets: false }), count: await window.CloudVault.userContentCount(),
+      })));
+      expect(count > 0, 'the reading is not in the store');
+    });
+    await ctx.step('database deleted while stopped, opened: lost, the alarm is back, it rings, the rows are unchanged', async () => {
+      await page.goto(LOCAL_ORIGIN + PLAIN, { waitUntil: 'load', timeout: 30_000 });
       const at = await remind(page, 'QA opened to lost', 150);
-      await state(page, { set: 'lost' });
       const stored = await rows();
       await stopAndLoseAlarm(stored);
+      const idb = `/data/data/${pkg}/app_webview/Default/IndexedDB`;
+      const dirs = `${idb}/https_appassets.androidplatform.net_0.indexeddb.*`;
+      expect((await shell(`ls -d ${dirs}`)).includes('.leveldb'), 'no database directory to delete');
+      await shell(`rm -rf ${dirs}`);
+      expect((await onDisk()) === 'has-data', 'the state changed before the start');
       const from = await deviceNow();
-      page = await open(false); // the app's own start: its page asks the state and stays on the loss screen
+      page = await open(false); // the page finds the loss and holds. No op call from here: a get would arm by itself
       await sleep(5000);
+      expect((await onDisk()) === 'lost', `after the start: ${await onDisk()}`);
       const armed = await alarms();
       expect(armed.length === 1 && armed[0] === at, `not armed for ${at} after the start: ${JSON.stringify(armed)}`);
       r.armLines = (await shell(`logcat -d -T ${from}.000 -s Notifications:I; true`)).split('\n').filter((l) => / arm /.test(l));
@@ -149,6 +179,23 @@ export default async function localState(ctx) {
       expect(r.rangAfterDueSec >= -5, `rang early: ${r.rangAfterDueSec}`);
       expect((await rows()) === stored, `the stored rows changed: ${await rows()}`);
       r.opened = 'rings';
+    });
+    // ponytail: the page's restore function, not its button and the file picker; tap those once med-4kmt.2 has its screen.
+    await ctx.step('restore from the exported vault: the records are back, has-data', async () => {
+      await stop();
+      page = await open(false);
+      await sleep(3000);
+      expect((await onDisk()) === 'lost', 'lost did not hold over a second start');
+      // It reloads when done, which ends this evaluate; what counts is checked after the next start.
+      const failed = await page.evaluate(async (json) => (await import('/js/local-policy.js')).restoreLost(json).then(() => null, (e) => String(e)), vault).catch(() => null);
+      expect(!failed, `restore: ${failed}`);
+      for (let i = 0; i < 20 && (await onDisk()) !== 'has-data'; i++) await sleep(500);
+      await stop();
+      page = await open(false);
+      await appReady(page);
+      const back = await page.evaluate(() => window.CloudVault.userContentCount());
+      expect(back === count && (await onDisk()) === 'has-data', `${back} of ${count} records, ${await onDisk()}`);
+      r.restored = back;
     });
   } else {
     r.opened = 'NOT RUN: this bundle has no start check (med-4kmt.2)';

@@ -1216,11 +1216,13 @@ reminder rings.
 **`local-state`** (bd med-4kmt.5; dispatch alone, on API 34 and 35): the
 `local.state` op on a fresh install; 30 times set, `am force-stop` as soon as
 it answered, the value read from disk and after a new start; a reminder with
-`lost` stored and the app force-stopped (its alarm asserted gone): not opened
-(measured only), then opened, where the alarm must be back and ring with the
-stored rows unchanged; `local.reset` after `lost`. The opened part needs a
-bundle whose `local-boot.js` asks `local.state` (med-4kmt.2), else
-`results.localState.opened` says it did not run.
+`lost` stored and the app force-stopped (its alarm asserted gone), not opened
+(measured only); a saved reading, the database directory deleted while the app
+is stopped, then opened: the state becomes `lost`, the alarm is back and rings
+with the stored rows unchanged, and a restore brings the reading back;
+`local.reset` after `lost`. The database part needs a bundle with
+`/js/local-state.js` (med-4kmt.2), else `results.localState.opened` says it did
+not run.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
