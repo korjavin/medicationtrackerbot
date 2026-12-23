@@ -7,21 +7,32 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeLab } from '../db-loss-lib.mjs';
-import { parseLog } from '../leveldb-log.mjs';
+import { parseLog, repairSize } from '../leveldb-log.mjs';
 export const retry = false;
 const LEVELS = [200, 3584, 5120]; // KB free
 const ROOM = 100 * 1024; // KB, "there is room again"
-// [write at the first start, room freed before the save, write at the two starts after it]
+// first/later: does the write run at the first start and at the two after the save? room: 100 MB freed before the
+// save. half: the store already ends in half a record. burst: the app's own saves until the disk refuses one.
+// cut: before every start the shell's cut as in Archie's K3-K6 (newest .log only, only a clearly unfinished end).
+const W = 'with'; const N = 'without';
 const CASES = {
-  'write, no room freed, then skipped': ['with', false, 'without'],
-  'write, room freed, then running': ['with', true, 'with'],
-  'write, room freed, then skipped': ['with', true, 'without'],
-  'no write at all, no room freed': ['without', false, 'without'],
-  'no write at all, room freed': ['without', true, 'without'],
+  'write, no room freed, then skipped': { first: W, later: N },
+  'write, room freed, then running': { first: W, later: W, room: true },
+  'write, room freed, then skipped': { first: W, later: N, room: true },
+  'nothing, no room freed': { first: N, later: N },
+  'nothing, room freed': { first: N, later: N, room: true },
+  'cut, no room freed': { first: N, later: N, cut: true },
+  'half record: nothing': { first: N, later: N, half: true },
+  'half record: cut': { first: N, later: N, half: true, cut: true },
+  'half record: write': { first: W, later: W, half: true },
+  'saves until refused: nothing': { first: N, later: N, burst: true },
+  'saves until refused: cut': { first: N, later: N, burst: true, cut: true },
 };
+const names = Object.keys(CASES);
 const PLAN = {
-  first: { tries: 2, cases: Object.keys(CASES) },
-  main: { tries: 10, cases: Object.keys(CASES) },
+  first: { tries: 2, cases: names },
+  main: { tries: 10, cases: [names[0], names[1], names[3], names[5]] },
+  more: { tries: 10, cases: names.slice(6) },
 };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
@@ -106,25 +117,50 @@ export async function run(ctx, part) {
     base = Object.keys((await lab.state(app, p)).seed);
     await halt(); await lab.keep(app, 'whole');
     await lab.as(`rm -rf ${prefs}-kept; cp -r ${prefs} ${prefs}-kept`);
+    await lab.damage['last log record cut in half'](app); await lab.keep(app, 'hand');
     log('STORE', base.length, await free(), 'KB free');
   });
-  const place = async () => { await halt(); await empty(); await lab.putBack(app, 'whole'); await lab.as(`rm -rf ${prefs}; cp -r ${prefs}-kept ${prefs}`); };
+  /** The shell's cut, by script: what it did, and that every other byte of the folder stayed the same. */
+  const cut = async () => {
+    const name = lab.newest(await lab.files(app), /\.log$/);
+    const path = `${app.dir}/${name}`;
+    const bytes = () => execFileSync('adb', ['exec-out', `cat ${path}`], { maxBuffer: 1 << 28 });
+    const old = bytes(); const to = repairSize(old); const sums = await lab.sums(app);
+    if (to === null) return { cut: 0, untouched: sums === (await lab.sums(app)) };
+    const said = await shell(`truncate -s ${to} ${path} 2>&1; sync`);
+    const now = bytes();
+    const others = (x) => x.split('\n').filter((l) => !l.endsWith(name)).join('\n');
+    return { cut: old.length - to, ok: now.length === to && old.subarray(0, to).equals(now), othersSame: others(sums) === others(await lab.sums(app)), said };
+  };
+  const place = async (slot = 'whole') => { await halt(); await empty(); await lab.putBack(app, slot); await lab.as(`rm -rf ${prefs}; cp -r ${prefs}-kept ${prefs}`); };
 
   let n = 100;
   let pulled = 0;
   const { tries, cases } = PLAN[part];
   const roomy = await (async () => { await place(); await fill(ROOM); const one = await go('with'); one.estimate = await estimate(await page()); one.free = await free(); await halt(); return one; })();
   log('ROOMY', JSON.stringify(roomy)); // estimate() and the write with 100 MB free
+  // The free room by three clocks: df, what StatFs reads (statvfs, as the app's own user), and the page.
+  // toybox stat -f: %a = blocks for apps (StatFs.getAvailableBytes, File.getUsableSpace), %f = all free ones.
+  for (const level of [...LEVELS, 20 * 1024, ROOM]) for (let i = 0; i < 2; i++) {
+    try {
+      await place(); await fill(level);
+      const one = await go('without');
+      const [a, f, , size] = (await lab.as(`stat -f -c "%a %f %b %S" ${app.dir}`)).trim().split(/\s+/).map(Number);
+      log('ROOM', JSON.stringify({ level, dfKB: await free(), statfsAppKB: (a * size) / 1024, statfsAllKB: (f * size) / 1024, estimate: await estimate(await page()), shown: one.shown }));
+    } catch (e) { log('ROOM ERROR', level, e?.stack || e); await empty(); }
+  }
   for (let i = 0; i < tries; i++) for (const level of LEVELS) for (const name of cases) {
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
-    const [first, room, later] = CASES[name];
+    const { first, room, later, half, burst, cut: cuts } = CASES[name];
     const key = `${level} KB | ${name}`;
     const s = (r.sum[key] ||= { tries: 0, writeFailed: 0, half: 0, notOpened: 0, notOpenedAfterReload: 0, lost: 0, saveRefused: 0, errors: 0 });
     const row = { level, name, i };
     try {
-      await place();
+      await place(half ? 'hand' : 'whole');
       row.freeBefore = await fill(level);
-      row.start = await go(first);
+      row.cuts = [];
+      const open = async (arm) => { if (cuts) row.cuts.push(await cut()); return go(arm); };
+      row.start = await open(first);
       if (row.start.shown !== 'today' && !r.shot) { r.shot = true; await ctx.shot('not-opened').catch(() => {}); }
       row.freeAfter = await free();
       row.disk = await look();
@@ -135,8 +171,16 @@ export async function run(ctx, part) {
       let p = await page();
       row.estimate = await estimate(p); row.freeAtEstimate = await free();
       const t = await lab.now();
-      await p.evaluate(() => { sessionStorage.setItem('dblNoWrite', '1'); location.reload(); }).catch(() => {});
-      row.reload = await outcome(t);
+      if (burst) {
+        const from = (n += 100_000);
+        await lab.stream(app, p, from + 1).catch((e) => { row.burstError = String(e).slice(0, 160); });
+        let lines = '';
+        for (let j = 0; j < 60 && !/dbl error/.test(lines); j++) { await sleep(1000); lines = await shell(`logcat -d -v epoch -T ${t} | grep -E "dbl error" | head -2; true`); }
+        row.burstEnd = lines.trim().slice(0, 300) || 'no save was refused in 60 s';
+        row.acknowledged = (await lab.logs(t)).saved;
+        row.freeAfterBurst = await free();
+      } else await p.evaluate(() => { sessionStorage.setItem('dblNoWrite', '1'); location.reload(); }).catch(() => {});
+      row.reload = burst ? { shown: 'none', write: [] } : await outcome(t);
       row.diskReload = (await look()).end;
       if (room) row.freeRoom = await fill(ROOM);
       if (row.reload.shown === 'today') {
@@ -152,16 +196,26 @@ export async function run(ctx, part) {
       row.diskSave = d.end; if (d.end !== 'clean') row.diskSaveLogs = d.logs;
       await halt();
       row.after = [];
-      for (let k = 0; k < 2; k++) { const one = await read(await go(later), base); one.free = await free(); await halt(); one.disk = (await look()).end; row.after.push(one); }
+      for (let k = 0; k < 2; k++) { const one = await read(await open(later), base); one.free = await free(); await halt(); one.disk = (await look()).end; row.after.push(one); }
       await empty();
-      row.end = await read(await go('without'), base); await halt();
+      row.end = await read(await open('without'), base); await halt();
+      // Every save the app had shown as done must be there at the end.
+      const done = [...(row.acknowledged || []), ...(typeof row.saved === 'number' ? [row.saved] : [])];
+      row.doneMissing = row.end.saves ? done.filter((x) => !row.end.saves.includes(x)).length : null;
+      if (row.acknowledged) row.acknowledged = row.acknowledged.length;
+      if (row.end.saves) row.end.saves = row.end.saves.length;
+      for (const x of row.after) if (x.saves) x.saves = x.saves.length;
       row.lost = [row.start, row.reload, ...row.after, row.end].some((x) => x.loss) || row.end.missing > 0 || row.end.shown === 'lost';
-      row.savedGone = typeof row.saved === 'number' && !row.lost && !row.end.saves?.includes(row.saved);
+      row.savedGone = !row.lost && row.doneMissing > 0;
+      if (row.cuts.some((x) => x.cut)) s.cut = (s.cut || 0) + 1;
+      if (row.cuts.some((x) => x.cut ? !x.ok || !x.othersSame : !x.untouched)) s.cutWrong = (s.cutWrong || 0) + 1;
+      if (row.diskSave !== 'clean') s.notCleanAfterSave = (s.notCleanAfterSave || 0) + 1;
+      if (row.after.some((x) => x.shown !== 'today')) s.notOpenedLater = (s.notOpenedLater || 0) + 1;
       s.tries++;
       if (row.start.write.some((x) => /abort|error/.test(x))) s.writeFailed++;
       if (row.disk.end !== 'clean') s.half++;
       if (row.start.shown !== 'today') s.notOpened++;
-      if (row.reload.shown !== 'today') s.notOpenedAfterReload++;
+      if (!burst && row.reload.shown !== 'today') s.notOpenedAfterReload++;
       if (row.lost) s.lost++;
       if (row.savedGone) s.savedGone = (s.savedGone || 0) + 1;
       if (row.saved === 'refused') s.saveRefused++;
