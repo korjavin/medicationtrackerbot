@@ -6630,9 +6630,13 @@ body:has(.wg-callbar--dock) .wg-toasts {
 
 .wg-food-days__date {
     padding-top: var(--space-lg);
-    text-align: center;
+    text-align: right; /* at the edge that comes in first */
     font: 500 var(--wg-fs-md)/1 var(--wg-font-mono);
     color: var(--wg-fg-2);
+}
+
+.wg-food-days__date:last-child {
+    text-align: left;
 }
 
 /* Meal list (kit F1): .wg-section per meal over a .wg-list of .wg-row. */

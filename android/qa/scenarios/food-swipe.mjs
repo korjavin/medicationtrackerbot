@@ -201,17 +201,21 @@ async function swipes(ctx, r) {
   });
 
   await check('a2. held between two days: the date only; let go before the middle it goes back', async () => {
-    await go(3);
-    await shell(`input motionevent DOWN ${X(width * 0.2)} ${Y(card)}`);
-    for (let i = 1; i <= 8; i++) await shell(`input motionevent MOVE ${X(width * (0.2 + i * 0.05))} ${Y(card)}`);
-    await sleep(1500);
-    const held = await state();
-    await ctx.stableShot('a2-held');
-    await shell(`input motionevent UP ${X(width * 0.6)} ${Y(card)}`);
-    const landed = held.pos > 0.5 ? 3 : 4;
-    await expectDay(landed, 'let go', { heldAt: held.pos });
-    if (held.pos >= 0.98 || held.date !== 3) throw new Error(`held: ${JSON.stringify(held)}`);
-    return { held: held.pos, neighbours: held.neighbours };
+    const seen = {};
+    for (const [way, from, to] of [['back', 0.2, 0.6], ['on', 0.8, 0.4]]) {
+      await go(3);
+      await shell(`input motionevent DOWN ${X(width * from)} ${Y(card)}`);
+      for (let i = 1; i <= 8; i++) await shell(`input motionevent MOVE ${X(width * (from + (i * (to - from)) / 8))} ${Y(card)}`);
+      await sleep(1500);
+      const held = await state();
+      await ctx.stableShot(`a2-held-${way}`);
+      await shell(`input motionevent UP ${X(width * to)} ${Y(card)}`);
+      const moved = Math.abs(held.pos - 1);
+      await expectDay(moved < 0.5 ? 3 : way === 'back' ? 4 : 2, `let go, ${way}`, { heldAt: held.pos });
+      if (moved <= 0.02 || (held.pos < 1) !== (way === 'back') || held.date !== 3) throw new Error(`held: ${JSON.stringify(held)}`);
+      seen[way] = { held: held.pos, neighbours: held.neighbours };
+    }
+    return seen;
   });
 
   await check('b. ten quick flicks: exactly one day each', async () => {
