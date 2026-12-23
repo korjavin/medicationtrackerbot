@@ -425,7 +425,8 @@ function _renderSessionStrip(container) {
     const at = _sessionBox();
     const count = window.WorkoutSessionsState.logs.length + 1;
     let strip = container.firstElementChild;
-    if (!strip || !strip.classList.contains('wg-session-strip')) {
+    const drawn = !strip || !strip.classList.contains('wg-session-strip');
+    if (drawn) {
         strip = document.createElement('div');
         strip.className = 'wg-session-strip';
         _bindSessionStrip(strip);
@@ -447,6 +448,7 @@ function _renderSessionStrip(container) {
     if (!moved) return;
     if (resized) box.scrollTop = 0; // another exercise may now sit in this box
     _placeSessionStrip(strip);
+    if (drawn) strip._left = strip.scrollLeft;
 }
 
 function _bindSessionStrip(strip) {
@@ -476,27 +478,49 @@ function _bindSessionStrip(strip) {
     strip.addEventListener('scroll', () => { _fillSessionBoxesInReach(strip); wait(); }, { passive: true });
     strip.addEventListener('scrollend', settle);
     // Pointer events end when the browser takes the scroll; touchend is the finger's own.
-    strip.addEventListener('touchstart', () => { nudges = 0; }, { passive: true });
-    strip.addEventListener('touchend', (e) => {
+    // touchcancel: the system took the touch, e.g. for a scroll begun during the slide.
+    const lifted = (e) => {
         if (e.touches.length || 'onscrollend' in window) return; // later engines finish their own snap
         nudges = 3;
         wait();
+    };
+    strip.addEventListener('touchstart', (e) => {
+        nudges = 0;
+        // On the touched element itself: a card rebuilt under the finger no longer bubbles to here.
+        ['touchend', 'touchcancel'].forEach((t) => e.target.addEventListener(t, lifted, { passive: true }));
     }, { passive: true });
     _bindSessionTaps(strip);
 }
 
 // A card that is moving out stays live until the settle, so a touch meant to
 // stop or follow the strip could un-tick a set on it. A tap counts only if the
-// strip stood on the current exercise when the finger went down and still does.
+// strip stood on the current exercise when the finger went down and still does,
+// and had not moved for SESSION_STRIP_QUIET_MS before (med-iyim): nobody aims
+// faster, that finger was meant for the moving page. By the events' own times:
+// on a busy page the handlers run late. strip._left is where it last was; being
+// drawn on its exercise is no movement.
 // Keyboard and assistive-tech clicks have no pointer (detail 0) and pass.
 function _bindSessionTaps(strip) {
     const stands = () => _stripStandsOn(strip, _sessionBox());
+    // An event's own time, unless it can't be one of this page's clock (missing,
+    // in the future, over a second old: another time base): then the time now, so
+    // a wrong clock never makes the window longer than it is.
+    const timeOf = (e) => {
+        const now = performance.now();
+        return e.timeStamp <= now && now - e.timeStamp < 1000 ? e.timeStamp : now;
+    };
+    let movedAt = -Infinity;
+    strip.addEventListener('scroll', (e) => {
+        if (strip.scrollLeft === strip._left) return;
+        strip._left = strip.scrollLeft;
+        movedAt = timeOf(e);
+    }, { passive: true });
     const offBox = new Map(); // pointers that went down while the strip moved: id -> { type, up }
     const forget = (gone) => offBox.forEach((p, id) => { if (gone(p)) offBox.delete(id); });
     strip.addEventListener('pointerdown', (e) => {
         // The first of its type down: the earlier ones of that type are gone.
         if (e.isPrimary) forget((p) => p.type === e.pointerType);
-        if (!stands()) offBox.set(e.pointerId, { type: e.pointerType, up: false });
+        if (!stands() || timeOf(e) - movedAt < SESSION_STRIP_QUIET_MS) offBox.set(e.pointerId, { type: e.pointerType, up: false });
     }, { capture: true, passive: true });
     strip.addEventListener('pointerup', (e) => { if (offBox.has(e.pointerId)) offBox.get(e.pointerId).up = true; }, { capture: true, passive: true });
     strip.addEventListener('pointercancel', (e) => { offBox.delete(e.pointerId); }, { capture: true, passive: true });
@@ -915,8 +939,8 @@ function _weightFlags(log) {
     return s.flagSets(_ensureLogSets(log), s.baseline).flags;
 }
 
-function _buildWeightNote(log, index, row, flag) {
-    const set = log.sets[row];
+function _buildWeightNote(log, index, row, setIndex, flag) {
+    const set = log.sets[setIndex];
     const kg = _fmtSetNumber(set.weight_kg);
     const note = document.createElement('div');
     note.className = 'wg-note wg-note--warn';
@@ -929,8 +953,8 @@ function _buildWeightNote(log, index, row, flag) {
     if (flag.flag === 'unweighted') {
         text.textContent = 'A band has no weight in kg. Log reps only?';
         actions.append(
-            _wgBtn('Clear kg', 'wg-btn--sm', () => updateLocalSet(index, row, 'weight_kg', 0)),
-            _wgBtn(`Keep ${kg} kg`, 'wg-btn--ghost wg-btn--sm', () => _confirmSessionSet(index, row)));
+            _wgBtn('Clear kg', 'wg-btn--sm', () => updateLocalSet(index, setIndex, 'weight_kg', 0)),
+            _wgBtn(`Keep ${kg} kg`, 'wg-btn--ghost wg-btn--sm', () => _confirmSessionSet(index, setIndex)));
     } else {
         const ratio = Number(set.weight_kg) / Number(flag.reference_kg);
         const b = document.createElement('b');
@@ -939,7 +963,7 @@ function _buildWeightNote(log, index, row, flag) {
             ` is ${ratio >= 3 ? Math.round(ratio) : _fmtSetNumber(Math.round(ratio * 10) / 10)}× your heaviest ${_fmtSetNumber(flag.reference_kg)} kg. A typo?`));
         actions.append(
             _wgBtn('Edit', 'wg-btn--sm', () => { _onSetCellTap(index, row, 'weight_kg'); }),
-            _wgBtn("It's right", 'wg-btn--ghost wg-btn--sm', () => _confirmSessionSet(index, row)));
+            _wgBtn("It's right", 'wg-btn--ghost wg-btn--sm', () => _confirmSessionSet(index, setIndex)));
     }
     body.append(text, actions);
     note.append(_wgIco('alert'), body);
@@ -948,10 +972,10 @@ function _buildWeightNote(log, index, row, flag) {
 
 // "It's right" / "Keep N kg": the user's answer is stored on the set
 // (`confirmed`), so the note is gone for good and the set counts again.
-function _confirmSessionSet(logIndex, row) {
+function _confirmSessionSet(logIndex, setIndex) {
     const log = window.WorkoutSessionsState.logs[logIndex];
-    if (!log || !Array.isArray(log.sets) || !log.sets[row]) return;
-    log.sets[row].confirmed = true;
+    if (!log || !Array.isArray(log.sets) || !log.sets[setIndex]) return;
+    log.sets[setIndex].confirmed = true;
     log._dirty = true;
     log._setsDirty = true;
     _rerenderSessionLogs();
@@ -970,15 +994,42 @@ function _priorSessionSets(rows) {
     return prior ? prior.sets : null;
 }
 
+// _sessionRows is the exercise's set rows, top to bottom (med-5rpf): a row is
+// done when it is in log.sets (that very object), else open and holds only the
+// cells that left their ghost. Un-ticking and ticking move the object out of
+// and into log.sets; its row stays. So log.sets is always the done rows in row
+// order, and a row's set index is log.sets.indexOf(row), never the row number.
+function _sessionRows(log) {
+    const sets = _ensureLogSets(log);
+    if (!log._rows) log._rows = [...sets];
+    for (let n = _targetSets(log) - log._rows.length; n > 0; n--) log._rows.push({});
+    return log._rows;
+}
+
+function _firstOpenRow(log) {
+    return _sessionRows(log).findIndex((r) => !log.sets.includes(r));
+}
+
+// The open rows of `old` (the same exercise before a reload of the session) keep
+// their place and values. If the store has another number of done sets, someone
+// else changed the log: it shows as stored.
+function _keepOpenRows(log, old) {
+    if (!old || !old._rows) return;
+    const sets = [..._ensureLogSets(log)];
+    if (old._rows.filter((r) => old.sets.includes(r)).length !== sets.length) return;
+    log._rows = old._rows.map((r) => (old.sets.includes(r) ? sets.shift() : r));
+}
+
 // The values a set row shows. A done row shows its stored set; a pending row
 // shows its draft (cells the user accepted or adjusted) over a ghost: last
-// session's set at that position, else the previous done set, else the plan
+// session's set at that position, else the done set above it, else the plan
 // target. ghostW / ghostR flag cells still showing the ghost.
 function _setRowValues(log, row) {
-    const done = _ensureLogSets(log);
-    if (row < done.length) return { ...done[row], done: true };
+    const rows = _sessionRows(log);
+    const draft = rows[row] || {};
+    if (log.sets.includes(draft)) return { ...draft, done: true };
     const last = _lastSessionSets(log.exercise_name);
-    const prev = done[done.length - 1];
+    const prev = rows.slice(0, row).reverse().find((r) => log.sets.includes(r));
     let ghost;
     if (last) {
         const s = last[Math.min(row, last.length - 1)] || {};
@@ -997,7 +1048,6 @@ function _setRowValues(log, row) {
             fromDefault: log.source === 'library',
         };
     }
-    const draft = (Array.isArray(log._drafts) && log._drafts[row - done.length]) || {};
     const has = (k) => Object.prototype.hasOwnProperty.call(draft, k);
     return {
         weight_kg: has('weight_kg') ? draft.weight_kg : ghost.weight_kg,
@@ -1012,20 +1062,12 @@ function _setRowValues(log, row) {
     };
 }
 
-function _setDraft(log, j) {
-    if (!Array.isArray(log._drafts)) log._drafts = [];
-    if (!log._drafts[j]) log._drafts[j] = {};
-    return log._drafts[j];
-}
-
 // The highlighted row (big ± adjusters): the one the user tapped, else the
 // first pending row; -1 when every row is done.
 function _activeSetRow(index, log) {
     const ui = _sessionUi();
-    const total = _targetSets(log);
-    if (ui.active && ui.active.li === index && ui.active.row < total) return ui.active.row;
-    const done = _ensureLogSets(log).length;
-    return done < total ? done : -1;
+    if (ui.active && ui.active.li === index && ui.active.row < _targetSets(log)) return ui.active.row;
+    return _firstOpenRow(log);
 }
 
 const SESSION_SET_TYPES = [['normal', 'Normal'], ['warmup', 'Warm-up'], ['drop', 'Drop'], ['failure', 'Failure']];
@@ -1093,7 +1135,7 @@ function _buildSetRow(log, index, row, activeRow, flag) {
     doneBtn.appendChild(_wgIco('check', 'wg-ico--lg'));
     doneBtn.addEventListener('click', () => {
         if (v.done) _undoSessionSet(index, row);
-        else _completeSessionSet(index, row - _ensureLogSets(log).length);
+        else _completeSessionSet(index, row);
     });
     el.appendChild(doneBtn);
 
@@ -1108,8 +1150,10 @@ function _buildSetRow(log, index, row, activeRow, flag) {
     }
 
     // One-tap RPE: on the active pending row, and on the set just ticked
-    // until it is rated. Tapping the pressed chip clears the rating.
-    const justTicked = v.done && row === _ensureLogSets(log).length - 1 && v.rpe == null;
+    // (after a load: the last done one) until it is rated. Tapping the pressed
+    // chip clears the rating.
+    const ticked = log.sets.includes(log._ticked) ? log._ticked : log.sets[log.sets.length - 1];
+    const justTicked = v.done && _sessionRows(log)[row] === ticked && v.rpe == null;
     if ((row === activeRow && !v.done) || justTicked) {
         const picks = document.createElement('div');
         picks.className = 'wg-set__rpe-picks';
@@ -1250,17 +1294,19 @@ function _buildSessionExerciseCard(log, index) {
     });
     entry.appendChild(head);
 
-    const total = _targetSets(log);
+    const rows = _sessionRows(log);
     const activeRow = _activeSetRow(index, log);
     const setsWrap = document.createElement('div');
     setsWrap.className = 'wg-vstack wg-workouts-session-exercise__sets';
     // A flagged done set keeps its warn note under it until Edit or "It's
     // right" (kit WS1–WS3); the set is saved either way.
     const flags = _weightFlags(log);
-    for (let row = 0; row < total; row++) {
-        setsWrap.appendChild(_buildSetRow(log, index, row, activeRow, flags[row]));
-        if (flags[row]) setsWrap.appendChild(_buildWeightNote(log, index, row, flags[row]));
-    }
+    rows.forEach((r, row) => {
+        const setIndex = log.sets.indexOf(r);
+        const flag = flags[setIndex];
+        setsWrap.appendChild(_buildSetRow(log, index, row, activeRow, flag));
+        if (flag) setsWrap.appendChild(_buildWeightNote(log, index, row, setIndex, flag));
+    });
     entry.appendChild(setsWrap);
 
     const tools = document.createElement('div');
@@ -1268,7 +1314,7 @@ function _buildSessionExerciseCard(log, index) {
     const addSetBtn = _wgBtn('', 'wg-btn--ghost wg-btn--sm wg-workouts-session-exercise__add-set', () => addLocalSet(index));
     addSetBtn.append(_wgIco('plus', 'wg-ico--sm'), document.createTextNode('Add set'));
     // The save validator caps a log at 20 sets.
-    addSetBtn.disabled = total >= 20;
+    addSetBtn.disabled = rows.length >= 20;
     tools.appendChild(addSetBtn);
     entry.appendChild(tools);
 
@@ -1416,8 +1462,8 @@ async function _maybeAttachSuggestChip(entry, meta, monoRow, log, index) {
     if (ui.suggest[_suggestKey(log)] !== pending) return;
     if (!s || !meta.isConnected || window.WorkoutSessionsState.ui !== ui) return;
     if (meta.querySelector('.wg-workouts-session-exercise__suggest-chip')) return;
-    const first = _ensureLogSets(log).length;
-    if (first >= _targetSets(log)) return;
+    const first = _firstOpenRow(log);
+    if (first < 0) return;
     const kg = Number(s.target_weight_kg);
     if (Number(_setRowValues(log, first).weight_kg) === kg) return;
 
@@ -1455,7 +1501,7 @@ async function _maybeAttachSuggestChip(entry, meta, monoRow, log, index) {
         body.appendChild(hint);
     }
     const apply = _wgBtn('Apply', 'wg-btn--sm wg-workouts-session-exercise__suggest-apply',
-        () => _setSessionSetField(index, _ensureLogSets(log).length, 'weight_kg', String(kg)));
+        () => _setSessionSetField(index, first, 'weight_kg', String(kg)));
     card.append(_wgIco('sparkle', 'wg-sun'), body, apply);
     entry.insertBefore(card, monoRow.nextSibling);
 }
@@ -2265,21 +2311,18 @@ function updateLocalSet(logIndex, setIndex, field, value) {
 function _setSessionSetField(logIndex, row, field, value) {
     const log = window.WorkoutSessionsState.logs[logIndex];
     if (!log) return;
-    const done = _ensureLogSets(log).length;
+    const rows = _sessionRows(log);
+    const isDone = (r) => log.sets.includes(r);
+    if (!rows[row]) return;
     if (field === 'weight_kg') {
         const w = _applySetField({}, 'weight_kg', value).weight_kg;
         if (w !== Number(_setRowValues(log, row).weight_kg)) {
-            for (let r = Math.max(row + 1, done); r < _targetSets(log); r++) {
-                _applySetField(_setDraft(log, r - done), 'weight_kg', w);
-            }
+            rows.slice(row + 1).filter((r) => !isDone(r)).forEach((r) => _applySetField(r, 'weight_kg', w));
         }
     }
-    if (row < done) { updateLocalSet(logIndex, row, field, value); return; }
+    if (isDone(rows[row])) { updateLocalSet(logIndex, log.sets.indexOf(rows[row]), field, value); return; }
     // Only the touched cell leaves its ghost; the other keeps showing it.
-    const draft = _setDraft(log, row - done);
-    const tmp = _applySetField({ ...draft }, field, value);
-    Object.keys(draft).forEach((k) => { delete draft[k]; });
-    Object.assign(draft, tmp);
+    _applySetField(rows[row], field, value);
     _sessionUi().active = { li: logIndex, row };
     _rerenderSessionLogs();
 }
@@ -2324,26 +2367,24 @@ async function _onSetCellTap(logIndex, row, field) {
     _setSessionSetField(logIndex, row, field, n);
 }
 
-// _completeSessionSet marks pending row `j` (0 = the first pending row) done:
-// its values (draft over ghost) become the next entry of log.sets, which is
-// what autosave persists. Starts the rest timer on a running session.
-function _completeSessionSet(logIndex, j) {
+// _completeSessionSet marks a pending row done where it is: cells still showing
+// the ghost take its value, and the row joins log.sets, which is what autosave
+// persists, behind the done rows above it. A set un-ticked before comes back
+// exactly as it was. Starts the rest timer on a running session.
+function _completeSessionSet(logIndex, row) {
     const st = window.WorkoutSessionsState;
     const log = st.logs[logIndex];
     if (!log) return;
-    const sets = _ensureLogSets(log);
-    if (sets.length >= 20) return;
-    const v = _setRowValues(log, sets.length + j);
-    const s = { set_index: sets.length, weight_kg: 0, reps: 0, set_type: 'normal' };
-    _applySetField(s, 'weight_kg', v.weight_kg);
-    _applySetField(s, 'reps', v.reps);
-    _applySetField(s, 'set_type', v.set_type || 'normal');
-    if (v.rpe != null) _applySetField(s, 'rpe', v.rpe);
-    sets.push(s);
-    if (Array.isArray(log._drafts)) log._drafts.splice(j, 1);
-    // A non-first pending row ticked out of order still counts as one set:
-    // keep the row count (done + pending) unchanged.
-    log._targetSets = Math.max(Number(log._targetSets) || 0, sets.length);
+    const rows = _sessionRows(log);
+    const s = rows[row];
+    if (!s || log.sets.includes(s)) return;
+    const v = _setRowValues(log, row);
+    if (v.ghostW) _applySetField(s, 'weight_kg', v.weight_kg);
+    if (v.ghostR) _applySetField(s, 'reps', v.reps);
+    if (!s.set_type) _applySetField(s, 'set_type', v.set_type);
+    log.sets.splice(rows.slice(0, row).filter((r) => log.sets.includes(r)).length, 0, s);
+    log.sets.forEach((x, i) => { x.set_index = i; });
+    log._ticked = s;
     _syncLogScalarsFromSets(log);
     log._dirty = true;
     log._setsDirty = true;
@@ -2355,18 +2396,17 @@ function _completeSessionSet(logIndex, j) {
     scheduleAutosave();
 }
 
-// _undoSessionSet un-ticks a done set: it leaves log.sets and goes back to the
-// head of the pending rows with its values, so a mis-tap costs nothing.
+// _undoSessionSet un-ticks a done set: it leaves log.sets, its row stays where
+// it is with every value (med-5rpf), so a second tap undoes a mis-tap.
 function _undoSessionSet(logIndex, row) {
     const log = window.WorkoutSessionsState.logs[logIndex];
-    if (!log || !Array.isArray(log.sets) || !log.sets[row]) return;
-    const [s] = log.sets.splice(row, 1);
+    if (!log) return;
+    const rows = _sessionRows(log);
+    const at = log.sets.indexOf(rows[row]);
+    if (at < 0) return;
+    log._targetSets = rows.length; // an extra set beyond the plan keeps its row
+    log.sets.splice(at, 1);
     log.sets.forEach((x, i) => { x.set_index = i; });
-    if (!Array.isArray(log._drafts)) log._drafts = [];
-    const draft = { weight_kg: s.weight_kg, reps: s.reps, set_type: s.set_type || 'normal' };
-    if (s.rpe != null) draft.rpe = s.rpe;
-    log._drafts.unshift(draft);
-    log._targetSets = Math.max(Number(log._targetSets) || 0, log.sets.length + 1);
     _syncLogScalarsFromSets(log);
     log._dirty = true;
     log._setsDirty = true;
@@ -2402,13 +2442,14 @@ async function _deleteSessionSet(logIndex, row) {
     const body = `${log.exercise_name}${nums}. Sets after it move up.`;
     await safeConfirm(body, async (ok) => {
         if (!ok || st.logs[logIndex] !== log) return;
-        const sets = _ensureLogSets(log);
+        const [gone] = _sessionRows(log).splice(row, 1);
+        const sets = log.sets;
+        const at = sets.indexOf(gone);
         const ui = _sessionUi();
         ui.more = null;
         ui.active = null;
         log._targetSets = Math.max(1, _targetSets(log) - 1);
-        if (row >= sets.length) {
-            if (Array.isArray(log._drafts)) log._drafts.splice(row - sets.length, 1);
+        if (at < 0) {
             _rerenderSessionLogs();
             return;
         }
@@ -2417,7 +2458,7 @@ async function _deleteSessionSet(logIndex, row) {
         // a placeholder on its first set; the local copy keeps status '').
         const counted = log.id > 0 && log.status !== 'skipped';
         const volBefore = volume(log);
-        sets.splice(row, 1);
+        sets.splice(at, 1);
         sets.forEach((x, i) => { x.set_index = i; });
         _syncLogScalarsFromSets(log);
         // Mirrors the domain: a saved log with no sets left is a placeholder again.
@@ -2609,6 +2650,7 @@ async function showWorkoutSessionModal(sessionId) {
             st.ui.sanity = {};
         }
 
+        const oldLogs = sameSession ? st.logs : [];
         window.WorkoutSessionsState.logs = data.logs || [];
         window.WorkoutSessionsState.data = data.session;
         // The plan names ride on the details envelope, not the session row:
@@ -2730,6 +2772,7 @@ async function showWorkoutSessionModal(sessionId) {
             st.logs.forEach((l) => {
                 const remembered = ui.targets[_logKey(l)] || 0;
                 if (remembered > (l._targetSets || 0)) l._targetSets = remembered;
+                _keepOpenRows(l, oldLogs.find((o) => _suggestKey(o) === _suggestKey(l)));
             });
         }
         if (!sameSession) {
@@ -2744,7 +2787,10 @@ async function showWorkoutSessionModal(sessionId) {
         window.ModalManager.workoutSession.open();
         // Rendered while the page was still hidden, where a strip has no position.
         const strip = _sessionStrip();
-        if (strip) _placeSessionStrip(strip);
+        if (strip) {
+            _placeSessionStrip(strip);
+            strip._left = strip.scrollLeft;
+        }
         const modal = document.getElementById('workout-session-modal');
         if (modal && window.WGIcons && typeof window.WGIcons.hydrate === 'function') window.WGIcons.hydrate(modal);
         if (data.session.status === 'in_progress') _ensureSessionTick();

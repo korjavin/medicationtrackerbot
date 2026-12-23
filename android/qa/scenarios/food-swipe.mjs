@@ -139,11 +139,21 @@ async function swipes(ctx, r) {
       return await Promise.race([cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] }), silent]);
     } finally { clearTimeout(timer); }
   };
+  // How far the device's wall clock is from this machine's (workout-swipe.mjs): a touch stamped in the
+  // device's future leaves the strip standing halfway until that time comes (run 51349160715).
+  let ahead = { took: Infinity };
+  for (let i = 0; i < 10; i++) {
+    const asked = Date.now();
+    const there = await page.evaluate(() => performance.timeOrigin + performance.now());
+    const took = Date.now() - asked;
+    if (took < ahead.took) ahead = { took, ms: there - asked - took / 2 };
+  }
+  r.deviceClockAhead = ahead;
   // With a finger's own timestamps: `input swipe` waits for a busy page (workout-swipe.mjs).
   const flick = async ([x0, x1], ms, y) => {
     r.flicks.push({ check: r.now?.[0], ...(await page.evaluate(() => window.__wgQA.foodGeometry())) });
     const n = Math.max(6, Math.round(ms / 16));
-    const t0 = Date.now() / 1000;
+    const t0 = (Date.now() + ahead.ms) / 1000;
     await touch('touchStart', x0, y, t0);
     for (let i = 1; i <= n; i++) {
       if (ms > 100) await sleep(ms / n);

@@ -3314,6 +3314,181 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
         expect(await planSets(variant)).toEqual([4, 3]);
     });
 
+    // bd med-vxp8: a log response used to carry the stored record's own array.
+    it('one save after a reopen with a likely typo and a normal set raises the plan by the normal one', async () => {
+        const { variant, session } = await startWorkout();
+        await finishedWeek(session);
+        await finishedWeek(await startNext());
+        await finishedWeek(await startNext());
+        const fourth = await startNext();
+        await open(fourth);
+        for (const r of [0, 1, 2]) await tap(0, r);
+        await env.window.closeWorkoutSessionModal();
+        await open(fourth);
+        addSet(0);
+        addSet(0);
+        env.window._setSessionSetField(0, 3, 'weight_kg', '255');
+        env.window._setSessionSetField(0, 4, 'weight_kg', '50');
+        await tap(0, 3, { save: false });
+        await tap(0, 4);
+        expect(rows(0)).toEqual([5, 0]);
+        expect(await planSets(variant)).toEqual([4, 3]);
+    });
+
+    it('editing the sets a session read returned leaves the stored log alone', async () => {
+        const { session } = await oneSetOfEachTicked();
+        const read = async () => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`)).logs[0].sets;
+        const sets = await read();
+        const before = JSON.stringify(sets);
+        sets[0].weight_kg = 999;
+        sets.push({ set_index: 1, weight_kg: 1, reps: 1, set_type: 'normal' });
+        expect(JSON.stringify(await read())).toBe(before);
+    });
+
+    describe('an un-ticked set keeps its row (med-5rpf)', () => {
+        const SETS = [[40, 'warmup'], [50, 'normal'], [60, 'drop']];
+        const stored = async (session) => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`))
+            .logs.find((l) => l.exercise_name === 'Bench');
+        const kgs = async (session) => ((await stored(session)).sets || []).map((s) => s.weight_kg);
+        // Every row of Bench: its weight, with "·" in front while it is open.
+        const view = () => [...card(0).querySelectorAll('.wg-set')].map((r) => (r.classList.contains('wg-set--done') ? '' : '·')
+            + r.querySelector('[data-field="weight_kg"]').firstChild.textContent);
+        async function threeDone() {
+            const ids = await startWorkout();
+            await open(ids.session);
+            for (const [r, [kg, type]] of SETS.entries()) {
+                env.window._setSessionSetField(0, r, 'weight_kg', String(kg));
+                env.window._setSessionSetField(0, r, 'set_type', type);
+                env.window._setSessionSetField(0, r, 'rpe', String(7 + r));
+                await tap(0, r);
+            }
+            expect(await kgs(ids.session)).toEqual([40, 50, 60]);
+            return { ...ids, all: (await stored(ids.session)).sets };
+        }
+        const reopen = async (session) => { await env.window.closeWorkoutSessionModal(); await open(session); };
+
+        it('minimise and reopen, and an exercise added meanwhile: the row waits, a tap brings the set back', async () => {
+            const { session, all } = await threeDone();
+            for (const again of [() => reopen(session), () => env.window.saveNewSessionExercise({ name: 'Dip' })]) {
+                await tap(0, 1);
+                expect(await kgs(session)).toEqual([40, 60]);
+                await again();
+                expect(view()).toEqual(['40', '·50', '60']);
+                expect(await kgs(session)).toEqual([40, 60]);
+                await tap(0, 1);
+                expect((await stored(session)).sets).toEqual(all);
+            }
+            expect(env.window.WorkoutSessionsState.logs.map((l) => l.exercise_name)).toEqual(['Bench', 'Squat', 'Dip']);
+        });
+
+        it('the log changed elsewhere before the reopen: it shows as stored', async () => {
+            const { session } = await threeDone();
+            await tap(0, 1);
+            await env.window.closeWorkoutSessionModal();
+            const { id } = await stored(session);
+            await env.window.apiCallDirect('/api/workout/sessions/logs/update', 'POST', {
+                id, sets_completed: 1, reps_completed: 6, weight_kg: 55, sets: [{ set_index: 0, weight_kg: 55, reps: 6, set_type: 'normal' }],
+            });
+            await open(session);
+            expect(view()).toEqual(['55', '·55', '·55']); // the usual suggestion, not the remembered 50
+            expect(await kgs(session)).toEqual([55]);
+        });
+
+        it('after a reload of the page the others are done as saved and an ordinary open row follows them', async () => {
+            const { variant, session, all } = await threeDone();
+            await tap(0, 1);
+            await reload();
+            await open(session);
+            expect(view()).toEqual(['40', '60', '·60']); // known limit: the un-ticked values lived in the page
+            expect((await stored(session)).sets).toEqual([all[0], { ...all[2], set_index: 1 }]);
+            expect(await planSets(variant)).toEqual([3, 3]);
+        });
+
+        it('the only done set: its row stays, the log is a placeholder until it is ticked again', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            env.window._setSessionSetField(0, 0, 'weight_kg', '42.5');
+            await tap(0, 0);
+            const before = await stored(session);
+            await tap(0, 0);
+            expect(view()[0]).toBe('·42.5');
+            expect(await stored(session)).toMatchObject({ status: '', sets_completed: 0 });
+            await tap(0, 0);
+            expect(await stored(session)).toMatchObject({ status: 'completed', sets: before.sets });
+        });
+
+        it('"It\'s right" comes back with the set, saved in between or not', async () => {
+            const { session } = await threeDone();
+            env.window._confirmSessionSet(0, 1);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            const { sets } = await stored(session);
+            expect(sets.map((s) => s.confirmed)).toEqual([undefined, true, undefined]);
+            for (const save of [true, false]) {
+                await tap(0, 1, { save });
+                await tap(0, 1);
+                expect((await stored(session)).sets).toEqual(sets);
+            }
+        });
+
+        // "It's right" on two sets with different weights, "c" when stored: a
+        // tap on the set above shifts both by one place in what is saved.
+        const answers = async (session) => ((await stored(session)).sets || []).map((s) => `${s.weight_kg}${s.confirmed ? 'c' : ''}`);
+
+        it('"It\'s right" stays on the last set when the middle one is un-ticked; ticked again, the middle one\'s answer waits for the next save', async () => {
+            const { session } = await threeDone();
+            for (const i of [1, 2]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+            await tap(0, 1);
+            expect(await answers(session)).toEqual(['40', '60c']);
+            // Known limit (R5): at its place the stored log has the confirmed 60, and no confirmed 50.
+            await tap(0, 1);
+            expect(await answers(session)).toEqual(['40', '50', '60c']);
+            env.window._setSessionSetField(0, 0, 'reps', '9');
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+        });
+
+        it('"It\'s right" stays on the other sets when the first one is deleted', async () => {
+            const { session } = await threeDone();
+            for (const i of [1, 2]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            const removed = env.window._deleteSessionSet(0, 0);
+            await vi.waitFor(() => expect(env.document.querySelector('.mt-confirm-modal__confirm')).not.toBeNull());
+            env.document.querySelector('.mt-confirm-modal__confirm').click();
+            await removed;
+            await env.window.flushPendingAutosave();
+            expect(await answers(session)).toEqual(['50c', '60c']);
+        });
+
+        it('"It\'s right" stays on the other sets when an open row above them is ticked', async () => {
+            const { session } = await threeDone();
+            await tap(0, 0);
+            for (const i of [0, 1]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['50c', '60c']);
+            await tap(0, 0);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+        });
+
+        // A writer that echoes the stored answers with a weight changed (an old
+        // client, an assistant; med-l5yr.5). The page drops the answer itself.
+        it('an echoed "It\'s right" goes with a new weight, and holds for a weight another set has confirmed', async () => {
+            const { session } = await threeDone();
+            const { id } = await stored(session);
+            const echo = async (...kg) => {
+                await env.window.apiCallDirect('/api/workout/sessions/logs/update', 'POST', {
+                    id, sets: kg.map((w, i) => ({ set_index: i, weight_kg: w, reps: 5, confirmed: true })),
+                });
+                return answers(session);
+            };
+            expect(await echo(50, 60)).toEqual(['50c', '60c']);
+            expect(await echo(300, 60)).toEqual(['300', '60c']);
+            expect(await echo(50, 60)).toEqual(['50c', '60c']);
+            expect(await echo(60, 60)).toEqual(['60c', '60c']);
+        });
+    });
+
     describe('a plan lowered in the editor while the workout has more sets done', () => {
         const topPrimary = (label) => [...env.document.querySelectorAll('.wg-page button')]
             .filter((b) => b.textContent.trim() === label).pop();

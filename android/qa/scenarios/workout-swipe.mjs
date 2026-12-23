@@ -165,21 +165,66 @@ async function swipes(ctx, r) {
   });
 
   // `input swipe` waits for the app to take each event, so on this emulator a busy page stretches a
-  // 90 ms flick to 200 ms and it lifts at a standstill. A finger does not wait, so where these land is
-  // recorded only, and the checks below send the engine the same touches with a finger's timestamps.
-  // Kept for the done sets: a done set was lost twice before a tap on a moving card was ignored, once
+  // 90 ms flick to 200 ms and it lifts at a standstill. A finger does not wait, so which exercise these
+  // land on is recorded only, and the checks below send the engine the same touches with a finger's
+  // timestamps. But each must land on one: `null` is a page left between two, which the next go() would
+  // free with a button before anyone saw it (run 51296613034: 8 of 10 null, and the check passed).
+  // Kept for the done sets too: a done set was lost twice before a tap on a moving card was ignored, once
   // while the script flicked like this (run 51197818583) and once in check h (run 51200750827).
-  await check('adb flicks: no done set changes (landing recorded)', async () => {
-    const landed = { single: [], double: [] };
-    for (let i = 0; i < 5; i++) {
-      await go(1);
-      await shell(swipeCmd(...left, 90));
-      landed.single.push((await settled()).box);
+  await check('adb flicks: at rest on a whole exercise, no done set changes (which one is recorded)', async () => {
+    const landed = { single: [], double: [], fromWeight: [] };
+    const toolTaps = (r.toolTaps = []);
+    const flicks = async (way, n, y = mid) => {
+      const was = await state();
+      const first = await page.evaluate(() => window.__swipeTrace.length);
+      const queue = await shell(`${`${swipeCmd(...way, 90, y)}; `.repeat(n)}dumpsys input | grep -m 1 -A 14 RecentQueue`);
+      const s = await settled();
+      const touches = await page.evaluate((i) => window.__swipeTrace.slice(i), first);
+      const seen = () => JSON.stringify({ touches, queue });
+      if (String(s.done) !== String(was.done) || s.strip.ticks.length !== was.strip.ticks.length) throw new Error(`DONE SETS changed by a flick: ${JSON.stringify({ was: was.done, now: s.done })} ${seen()}`);
+      if (s.prompt) {
+        // A dialog: a tap got through. Run 51321981608 had the weight dialog here, unseen until check b.
+        // `input swipe` skips its moves when the app is slow to take the finger-down. Only that, seen by
+        // the page and in Android's own input queue, is the tool's tap; after any move it is the app's fault.
+        const title = await page.evaluate(() => document.querySelector('.mt-confirm-modal').textContent.trim().slice(0, 60));
+        const g = touches.findLast((t) => t.click);
+        const sent = queue.match(/action=(DOWN|MOVE|UP)\b/g)?.map((a) => a.slice(7)).join(' ').split(/(?=DOWN)/).map((x) => x.trim()) || [];
+        const bySent = g && sent.at(touches.indexOf(g) - touches.length);
+        toolTaps.push({ title, touch: g, sent, touches, queue });
+        ctx.log('DIALOG after an adb flick', JSON.stringify(toolTaps.at(-1)));
+        if (!g || g.moves || bySent !== 'DOWN UP') throw new Error(`a dialog opened, no proof of a touch without movement: ${title} ${seen()}`);
+        await page.evaluate(() => document.querySelector('.mt-confirm-modal__cancel').click());
+        await sleep(500);
+      }
+      return s.box;
+    };
+    for (let i = 0; i < 25; i++) {
+      if (i < 5) { await go(1); landed.single.push(await flicks(left, 1)); }
       await go(0);
-      await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
-      landed.double.push((await settled()).box);
+      landed.double.push(await flicks(left, 2));
     }
-    return landed;
+    // 60 flicks that start on a weight cell, the one whose tap opens a dialog.
+    for (let i = 0; i < 30; i++) {
+      await go(1);
+      const { y } = await centre(`${LIVE} .wg-set:nth-child(3 of .wg-set) [data-field="weight_kg"]`);
+      const on = await page.evaluate((at) => document.elementFromPoint(...at)?.closest('[data-field]')?.dataset.field, [right[0], y]);
+      if (on !== 'weight_kg') throw new Error(`the flick would start on ${on}, not on a weight cell`);
+      landed.fromWeight.push(await flicks(right, 2, y));
+    }
+    if (Object.values(landed).flat().includes(null)) throw new Error(`left between two exercises: ${JSON.stringify(landed)}`);
+    // The control for a tool's tap: a left flick's down and up with no move between them, and with one.
+    const control = (r.toolTapControl = {});
+    for (const moved of [false, true]) {
+      await go(0);
+      const at = (type, x) => `input motionevent ${type} ${X(x)} ${Y(mid)}`;
+      await shell([at('DOWN', left[0]), ...(moved ? [at('MOVE', left[1])] : []), at('UP', left[1])].join('; '));
+      const s = await settled();
+      const dialog = await page.evaluate(() => document.querySelector('.mt-confirm-modal')?.textContent.trim().slice(0, 60) || null);
+      control[moved ? 'oneMove' : 'noMove'] = { box: s.box, dialog, touch: (await trace(1))[0] };
+      if (dialog) { await page.evaluate(() => document.querySelector('.mt-confirm-modal__cancel').click()); await sleep(500); }
+      if (moved && dialog) throw new Error(`a touch that moved opened a dialog: ${JSON.stringify(control)}`);
+    }
+    return { ...landed, toolTaps: toolTaps.length };
   });
 
   const cdp = await page.context().newCDPSession(page);
@@ -192,12 +237,23 @@ async function swipes(ctx, r) {
       no(new Error(`no answer to ${type} in 30 s, the page: ${at}`));
     }, 30_000); });
     try {
-      return await Promise.race([cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] }), silent]);
+      return await Promise.race([cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y }] }), silent]);
     } finally { clearTimeout(timer); }
   };
+  // A timestamp is taken as the device's wall clock, and the emulator's is not this machine's: 0.85 s
+  // apart in run 51349160715. So the page's clock, read ten times, the quickest answer counts. Not its
+  // Date.now(): the scene pins that to 23:00 (driver.js pinClock).
+  let ahead = { took: Infinity };
+  for (let i = 0; i < 10; i++) {
+    const asked = Date.now();
+    const there = await page.evaluate(() => performance.timeOrigin + performance.now());
+    const took = Date.now() - asked;
+    if (took < ahead.took) ahead = { took, ms: there - asked - took / 2 };
+  }
+  r.deviceClockAhead = ahead;
   const flick = async (x0, x1, ms, y = mid) => {
     const n = Math.max(6, Math.round(ms / 16));
-    const t0 = Date.now() / 1000;
+    const t0 = (Date.now() + ahead.ms) / 1000;
     await touch('touchStart', x0, y, t0);
     for (let i = 1; i <= n; i++) {
       if (ms > 100) await sleep(ms / n);
@@ -386,7 +442,8 @@ async function swipes(ctx, r) {
 
   // WebView 113 drops the snap animation when a vertical scroll starts during it. The scroll's events
   // are sent without waiting for the page's answer to the lift: that took longer than the slide on
-  // WebView 124 (run 51266432602). Again until three scrolls met a moving strip.
+  // WebView 124 (run 51266432602). Again until three scrolls met a moving strip. Every other scroll
+  // ends in touchcancel, as when the system takes the touch (bd med-5rpf).
   await check('j. scrolling down right after a swipe: at rest on a whole exercise', async () => {
     const tries = [];
     const needed = !(await page.evaluate(() => 'onscrollend' in window)); // later engines finish their own snap
@@ -403,14 +460,14 @@ async function swipes(ctx, r) {
         if (pause) await sleep(pause);
         sent.push(touch('touchStart', width / 2, mid));
         for (let i = 1; i <= 8; i++) { sent.push(touch('touchMove', width / 2, mid - i * 11)); await sleep(8); }
-        sent.push(touch('touchEnd'));
+        sent.push(touch(tries.length % 2 ? 'touchCancel' : 'touchEnd'));
         await Promise.all(sent);
         const s = await settled();
-        const at = await page.evaluate(() => window.__swipeTrace.at(-1).at); // from the second finger-down on
+        const { at, end } = await page.evaluate(() => window.__swipeTrace.at(-1)); // from the second finger-down on
         const pos = at[0][1];
         // The engine left it: still for 90 ms or more between two exercises, then on one in a single step.
         const stood = at.findIndex(([ms, p], i) => at[i + 1] && Math.abs(p - Math.round(p)) > 0.02 && at[i + 1][0] - ms >= 90 && Number.isInteger(at[i + 1][1]));
-        tries.push({ how, pause, pos, stoodAt: stood < 0 ? null : at[stood][1], landed: s.box, past: past(at, s.box) });
+        tries.push({ how, pause, end, pos, stoodAt: stood < 0 ? null : at[stood][1], landed: s.box, past: past(at, s.box) });
         expectAt(s, s.box === 1 ? 1 : 2, `${how} +${pause} ms, from ${pos}`);
         if (s.box === 2 && tries.at(-1).past > 0.03) throw new Error(`the page went past the exercise: ${JSON.stringify(at)}`);
       }
@@ -463,19 +520,35 @@ async function swipes(ctx, r) {
     return { during: during(), tries };
   });
 
+  // The app compares a finger-down's time with the strip's last movement (bd med-iyim), so a tap goes
+  // without a timestamp: the browser then stamps it with the device's clock, not this machine's.
+  const tap = (x, y) => Promise.all([touch('touchStart', x, y), touch('touchEnd')]);
+  // Resolves once the strip stands on exercise `n` and hasn't moved for `ms`.
+  const stopped = (n, ms) => page.evaluate(([box, wait]) => new Promise((ok, no) => {
+    const s = document.querySelector('.wg-session-strip');
+    const began = performance.now();
+    let last = s.scrollLeft;
+    let moved = began;
+    const look = () => {
+      const now = performance.now();
+      if (s.scrollLeft !== last) { last = s.scrollLeft; moved = now; }
+      if (Math.abs(last - s.children[box].offsetLeft) <= 1 && now - moved >= wait) ok();
+      else if (now - began > 10_000) no(new Error(`the strip never stood on exercise ${box} for ${wait} ms`));
+      else requestAnimationFrame(look);
+    };
+    look();
+  }), [n, ms]);
+
   // It logs a set.
   await check('h.a tap on the tick right after a swipe ticks it', async () => {
     await go(2);
     const t = await centre(PENDING);
     await go(1);
     await flick(...left, 90);
-    await page.waitForFunction(() => { const s = document.querySelector('.wg-session-strip'); return Math.abs(s.scrollLeft - s.children[2].offsetLeft) <= 1; }, null, { timeout: 10_000 });
-    // Known limit: without scrollend the card takes no tap for 100 ms after it stops (the strip's
-    // quiet time). 150 ms is still faster than a finger reacts to seeing it stop.
-    await sleep(150);
-    const now = Date.now() / 1000;
-    await touch('touchStart', t.x, t.y, now);
-    await touch('touchEnd', t.x, t.y, now + 0.05);
+    // The strip takes no tap for 100 ms after it stops. 150 ms is still faster than a finger reacts to
+    // seeing it stop.
+    await stopped(2, 150);
+    await tap(t.x, t.y);
     const s = await settled();
     await ctx.stableShot('h-ticked');
     const seen = { sets: s.sets, rest: s.rest, tapAfterSwipeMs: s.strip.touches.at(-1) };
@@ -488,49 +561,85 @@ async function swipes(ctx, r) {
   r.setsOverall = { before: done, after: end };
   if (end[0] !== done[0] || end[1] !== done[1] || !end[2].startsWith(`${done[2]} `)) failed.push(`DONE SETS over the run: ${JSON.stringify(r.setsOverall)}`);
 
-  // Last: some of these taps are real ones. Nothing here waits for the strip to stand. A finger that
-  // went down while it moved may change no set; one that went down on an exercise that stood still
-  // before is a tap, and may change one set of that exercise only. That is also the known limit: a
-  // swipe that falls short springs back, and the tap meant for the next exercise un-ticks a set here. Afterwards screen and state agree.
-  await check('i. taps during and right after the movement, without waiting', async () => {
+  // Last: some of these taps are real ones. A finger that went down while the strip moved, or less than
+  // 100 ms after its last movement, may change no set (bd med-iyim); one that went down later on a tick
+  // of an exercise standing still is a tap and must change one set of that exercise. That is also the
+  // known limit: a swipe that falls short springs back, and the tap meant for the next exercise un-ticks
+  // a set here. Afterwards screen and state agree.
+  // The measure: `still` (driver.js) is the finger-down's event time minus that of the last scroll event
+  // that found the strip elsewhere. The input system stamps the first, the renderer the second, up to a
+  // frame or, on a busy page, more after the movement was on screen. The app can only compare these two,
+  // and the check reads them from the same two events, so there is no tolerance around the 100 ms.
+  // `late` proves the clock: how long after its own time the page got the finger-down. Below 0 another
+  // clock stamped it: the check fails. From 1 s on the app goes by the time it got the event: such a tap
+  // is `undecided`, counted and never asserted.
+  // `heard` is the clock when the page got them, which check i used before; `otherByClock` counts the
+  // taps it would have put on the other side of the 100 ms.
+  await check('i. taps during and right after the movement: none within 100 ms of it counts, every later one does', async () => {
     const taps = [];
+    r.tapsWhileMoving = { taps }; // from the start: a failed check keeps its record
     const DONE3 = `${LIVE} .wg-set:nth-child(3 of .wg-set) .wg-set__done`;
     const tapAt = async (what, x, y) => {
-      const was = (await state()).done;
-      const now = Date.now() / 1000;
-      await touch('touchStart', x, y, now);
-      await touch('touchEnd', x, y, now + 0.05);
+      const { done: was, strip: before } = await state();
+      await tap(x, y);
       const s = await settled();
-      // Where the strip stood at the finger-down, and for how long it hadn't moved.
-      const { pos, still } = await page.evaluate(() => { const g = window.__swipeTrace.at(-1); return { pos: g.at[0][1], still: g.still }; });
+      const ignored = s.strip.ignored.length > before.ignored.length; // a click on a tick that the app stopped
+      const onTick = ignored || s.strip.ticks.length > before.ticks.length;
+      const g = (await trace(1))[0];
+      const { still, heard, late } = g;
+      const pos = g.at[0][1]; // where the strip stood at the finger-down
       const changed = s.done.flatMap((d, i) => (d === was[i] ? [] : [i]));
       const byOne = changed.every((i) => Math.abs((s.done[i] && s.done[i].split(' | ').length) - (was[i] && was[i].split(' | ').length)) === 1);
-      taps.push({ what, pos, still, changed, box: s.box, current: s.current });
-      const standing = Math.abs(pos - Math.round(pos)) < 0.005 && still > 16; // a frame without movement
-      if (changed.length > (standing ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by a tap with the strip at ${pos}, still for ${still} ms:${JSON.stringify({ was, now: s.done })}`);
+      const standing = Math.abs(pos - Math.round(pos)) < 0.005;
+      const inTime = standing && still >= 100;
+      const movedUnderIt = g.at.some(([ms, p]) => ms <= g.ms && p !== pos);
+      const undecided = standing && late >= 1000;
+      taps.push({ what, pos, still, heard, late, undecided, standing, onTick, ignored, changed, box: s.box, current: s.current, ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
+      const seen = `a tap with the strip at ${pos}, still for ${still} ms: ${JSON.stringify({ was, now: s.done, touch: g })}`;
+      if (late < -1) throw new Error(`the finger-down was stamped ${-late} ms in the future, by another clock: ${seen}`);
+      if (changed.length > (inTime || undecided ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by ${seen}`);
+      if (inTime && !undecided && onTick && !movedUnderIt && !changed.length) throw new Error(`LOST: nothing changed by ${seen}`);
       if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
     };
-    // A short drag let go at a standstill, so the page slides back, then a finger on the third done
-    // tick where it is at that moment (in a fling the engine drops the tap itself). Again until three
-    // such taps met it (`ignored`, driver.js).
-    const met = async () => (await state()).strip.ignored.length;
-    const first = await met();
-    for (let round = 0; round < 4 && (await met()) - first < 3; round++) {
+    // Exercise 1 pulled `dist` aside by a finger beside its third tick and let go at a standstill: it
+    // slides back. Returns where that tick is at rest.
+    const pull = async (dist) => {
+      await go(1);
+      await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), DONE3);
+      await sleep(300);
+      const t = await centre(DONE3);
+      await touch('touchStart', t.x - 40, t.y);
+      for (let i = 1; i <= 4; i++) { await touch('touchMove', t.x - 40 - (dist * i) / 4, t.y); await sleep(16); }
+      await sleep(80);
+      return t;
+    };
+    // A finger on the tick where it is while the page slides (in a fling the engine drops the tap
+    // itself). Again until three such taps met it.
+    const onMovingTick = () => taps.filter((t) => !t.standing && t.ignored).length;
+    for (let round = 0; round < 4 && onMovingTick() < 3; round++) {
       for (const [dist, pause] of [[30, 0], [45, 15], [60, 30], [30, 60], [45, 0], [60, 15]]) {
-        await go(1);
-        await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), DONE3);
-        await sleep(300);
-        const t = await centre(DONE3);
-        await touch('touchStart', t.x - 40, t.y);
-        for (let i = 1; i <= 4; i++) { await touch('touchMove', t.x - 40 - (dist * i) / 4, t.y); await sleep(16); }
-        await sleep(80);
+        await pull(dist);
         await touch('touchEnd');
         if (pause) await sleep(pause);
         const at = await page.evaluate((s) => { const b = document.querySelector(s)?.getBoundingClientRect(); return b && { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }, DONE3);
         if (at && at.x > 0) await tapAt(`moving, ${dist} px, +${pause} ms`, at.x, at.y);
       }
     }
-    const onMovingTick = (await met()) - first;
+    // Both sides of the 100 ms: a finger where the tick is at rest, `lift` ms after the lift, or once the
+    // page has slid back and stood for `stood` ms. A tap takes up to 150 ms to arrive (WebView 124, run
+    // 51346471688), so one sent when the page stands is mostly late: the early ones go without looking.
+    // Again until both sides have five.
+    const just = () => taps.filter((t) => t.standing && t.still < 100 && t.ignored).length;
+    const later = () => taps.filter((t) => t.standing && t.still >= 100 && t.still < 400 && t.changed.length).length;
+    for (let round = 0; round < 6 && (just() < 5 || later() < 5); round++) {
+      for (const [lift, stood] of [[0], [null, 100], [40], [null, 120], [80], [null, 150], [120], [null, 200]]) {
+        const t = await pull(60);
+        const stop = stood && stopped(1, stood); // asked before the lift: the strip is 60 px off now
+        await touch('touchEnd');
+        await (stop || sleep(lift));
+        await tapAt(stood ? `stood for ${stood} ms` : `${lift} ms after the lift`, t.x, t.y);
+      }
+    }
     // A whole swipe, then a tap where the next exercise's third tick will be.
     await go(1);
     await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'nearest' }), DONE3);
@@ -541,11 +650,26 @@ async function swipes(ctx, r) {
       if (pause) await sleep(pause);
       await tapAt(`after a swipe, +${pause} ms`, next.x, next.y);
     }
-    const moving = taps.filter((t) => Math.abs(t.pos - Math.round(t.pos)) >= 0.005).length;
-    r.tapsWhileMoving = { taps, moving };
-    if (!onMovingTick) throw new Error('no tap met a tick on a moving exercise');
-    return { taps: taps.length, whileMoving: moving, onMovingTick, setsChangedByRealTaps: taps.filter((t) => t.changed.length).length };
+    const lates = taps.map((t) => t.late).sort((a, b) => a - b);
+    const sum = (some) => ({ taps: some.length, onATick: some.filter((t) => t.onTick).length, changedASet: some.filter((t) => t.changed.length).length });
+    const seen = {
+      moving: sum(taps.filter((t) => !t.standing)),
+      within100ms: sum(taps.filter((t) => t.standing && t.still < 100)),
+      after100ms: sum(taps.filter((t) => t.standing && t.still >= 100)),
+      onMovingTick: onMovingTick(),
+      undecided: taps.filter((t) => t.undecided).length,
+      late: { min: lates[0], median: lates[lates.length >> 1], max: lates.at(-1) },
+      otherByClock: taps.filter((t) => t.standing && (t.still < 100) !== (t.heard < 100)).length,
+    };
+    r.tapsWhileMoving.summary = seen;
+    if (!onMovingTick() || just() < 5 || later() < 5) throw new Error(`too few taps on a tick: ${JSON.stringify({ ...seen, just: just(), later: later() })}`);
+    return seen;
   }, 'any');
+
+  // Every finger-down of the run, the flicks' own timestamps included. 25 ms: what reading the clock may be off by.
+  const early = await page.evaluate(() => window.__swipeTrace.map((g) => g.late).sort((a, b) => a - b));
+  r.fingerDownLate = { touches: early.length, min: early[0], median: early[early.length >> 1], max: early.at(-1) };
+  if (early[0] < -25) failed.push(`a touch was stamped by another clock: ${JSON.stringify(r.fingerDownLate)}`);
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
   if (failed.length) throw new Error(failed.join(' | '));

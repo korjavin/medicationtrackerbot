@@ -2285,7 +2285,7 @@ describe('features/workout/sessions.js — split-file integration', () => {
     expect(chip(1, 9).getAttribute('aria-pressed')).toBe('true');
     chip(1, 9).click();
     expect(chip(1, 9).getAttribute('aria-pressed')).toBe('false');
-    expect(log._drafts[0] && 'rpe' in log._drafts[0]).toBeFalsy();
+    expect('rpe' in log._rows[1]).toBe(false);
     chip(1, 9).click();
     row(1).querySelector('.wg-set__done').click();
     expect(log.sets[1].rpe).toBe(9);
@@ -3712,6 +3712,24 @@ describe('features/workout/sessions.js — weight check (med-l5yr.5, kit WS1–W
     expect(notes(c)[0].previousElementSibling.dataset.row).toBe('1');
     expect(c.querySelector('.wg-set[data-row="1"] [data-field="weight_kg"] small').textContent).toBe('check');
     expect(c.querySelector('.wg-set[data-row="0"] [data-field="weight_kg"] small')).toBeNull();
+  });
+
+  it('un-ticking a set above leaves the note, its buttons and its check on the flagged set\'s own row (med-5rpf)', async () => {
+    const { window, document } = env;
+    const c = mount(window, document, { sets: [50, 50, 255], baseline: HEAVIEST_50 });
+    await drain();
+    const at = () => notes(c).map((n) => n.previousElementSibling.dataset.row);
+    expect(at()).toEqual(['2']);
+    c.querySelector('.wg-set[data-row="1"] .wg-set__done').click();
+    expect(at()).toEqual(['2']);
+    expect(c.querySelector('.wg-set[data-row="1"] [data-field="weight_kg"] small')?.textContent).not.toBe('check');
+    expect(c.querySelector('.wg-set[data-row="2"] [data-field="weight_kg"] small').textContent).toBe('check');
+    [...notes(c)[0].querySelectorAll('button')].find((b) => b.textContent === "It's right").click();
+    expect(notes(c)).toHaveLength(0);
+    c.querySelector('.wg-set[data-row="1"] .wg-set__done').click();
+    expect(notes(c)).toHaveLength(0);
+    await window.saveWorkoutSessionDetails({ fromAutosave: true });
+    expect(updates(window).at(-1)[2].sets.map((s) => [s.weight_kg, s.confirmed === true])).toEqual([[50, false], [50, false], [255, true]]);
   });
 
   it("It's right stores confirmed on the set and clears the note for good", async () => {
