@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 export const retry = false;
 const PILOT = false; // rehearse the after-hang steps on starts that did not hang
-const PER_KIND = 1; // valid starts of each kind in this run, fixed before it begins
+const PER_KIND = 13; // valid starts of each kind in this run, fixed before it begins: 4 runs, 52 a row
 const KINDS = ['session devtools', 'load devtools', 'look devtools', 'behaviour devtools', 'both devtools', 'food devtools'];
 const SWIPES = 40;
 const UNTIL_MS = 165 * 60_000;
