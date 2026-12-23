@@ -1210,14 +1210,16 @@ describe('Workout session takeover (med-xso6.21)', () => {
         // a keyboard's or assistive tech's click has no pointer and detail 0.
         // `between`: what the strip does while the finger is down. Which
         // element a moving page puts under the finger only a device shows.
-        // Pointer Events: only the first finger down is primary, each has its own id.
-        const finger = (type, pointerId = 1) => Object.assign(new env.window.Event(type, { bubbles: true }), { pointerId, isPrimary: pointerId === 1 });
-        const tap = (sel, between = () => {}) => {
+        // Pointer Events: the first of each type down is primary, each has its own
+        // id; the click carries that id, except in older WebKit (`plain`).
+        const finger = (type, pointerId = 1, pointerType = 'touch') => Object.assign(new env.window.Event(type, { bubbles: true }), { pointerId, pointerType, isPrimary: pointerId !== 2 });
+        const tap = (sel, between = () => {}, { plain = false, id = 1, type = 'touch' } = {}) => {
             const { window } = env;
             const at = () => strip().querySelector(`.wg-session-strip__box:not([inert]) ${sel}`);
-            at().dispatchEvent(finger('pointerdown'));
+            at().dispatchEvent(finger('pointerdown', id, type));
             between();
-            at().dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+            const click = new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+            at().dispatchEvent(plain ? click : Object.assign(click, { pointerId: id }));
         };
 
         it('a tap that starts or ends while the strip moves does nothing; at rest and from the keyboard it works', async () => {
@@ -1234,10 +1236,15 @@ describe('Workout session takeover (med-xso6.21)', () => {
                 tap(sel);
                 tap(sel, () => { dragTo(1); strip().dispatchEvent(new window.Event('scrollend')); }); // down while moving, up at rest
                 tap(sel, () => dragTo(1.1)); // down at rest, moving when it lifts
-                // A second finger, cancelled or at rest, doesn't clear the first one's start.
-                tap(sel, () => { strip().dispatchEvent(finger('pointerdown', 2)); strip().dispatchEvent(finger('pointercancel', 2)); dragTo(1); });
-                dragTo(1.1);
-                tap(sel, () => { dragTo(1); strip().dispatchEvent(finger('pointerdown', 2)); });
+                // Another pointer, cancelled or at rest, doesn't clear the first one's start.
+                for (const plain of [false, true]) {
+                    dragTo(1.1);
+                    tap(sel, () => { strip().dispatchEvent(finger('pointerdown', 2)); strip().dispatchEvent(finger('pointercancel', 2)); dragTo(1); }, { plain });
+                    dragTo(1.1);
+                    tap(sel, () => { dragTo(1); strip().dispatchEvent(finger('pointerdown', 2)); }, { plain });
+                    dragTo(1.1);
+                    tap(sel, () => { dragTo(1); strip().dispatchEvent(finger('pointerdown', 9, 'mouse')); }, { plain });
+                }
             }
             expect(state()).toBe(before);
             expect(document.querySelector('.mt-confirm-modal, .wg-set__more')).toBeNull();
@@ -1245,7 +1252,10 @@ describe('Workout session takeover (med-xso6.21)', () => {
 
             const done = () => window.WorkoutSessionsState.logs[1].sets.length;
             const had = done();
-            tap(DONE);
+            tap(DONE, undefined, { id: 9, type: 'mouse' }); // an ignored touch doesn't block the mouse
+            expect(done()).toBe(had - 1);
+            setRows(document)[had - 1].querySelector('.wg-set__done').click();
+            tap(DONE, undefined, { plain: true });
             expect(done()).toBe(had - 1);
             // A swipe's own touch ends in pointercancel, not in a click.
             dragTo(1.1);
