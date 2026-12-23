@@ -17,20 +17,23 @@ const snapshot = async (page) => JSON.parse(await page.evaluate(async () => {
 // local-policy.exportAll supplies a NEW backupAt on every call (vault.js recordsToVault).
 // Compare every data field, including all IDs/FKs/settings and unknown supported blocks,
 // except this one documented per-export stamp. Envelope exported_at is also a clock stamp.
-// A restore also gives the rows below new record ids (docs/vault-format.md, record_id);
-// an intake keeps its own, so medications.intakes is compared with it.
-function content(vault) {
+// A restore gives the rows below new record ids (docs/vault-format.md, record_id; the iOS twin
+// is the backup-audit in tests/visual/driver.js). Every id a restore keeps is compared: doses,
+// restocks, a tracker's check days (logs with a date) and health readings (Apple Health and
+// Health Connect rows alike are stored as source apple_health + source_id).
+export function content(vault) {
   const canonical = structuredClone(vault);
   delete canonical.exported_at;
   const d = canonical.data;
-  for (const list of [d.medications?.restocks, d.bp?.readings, d.weight?.logs, d.weight?.goals,
-    d.food?.logs, d.workouts?.exercise_logs, d.diary?.notes, d.trackers?.logs]) {
+  const manual = (rows) => rows?.filter((r) => !(r.source === 'apple_health' && r.source_id));
+  for (const list of [manual(d.bp?.readings), manual(d.weight?.logs), d.weight?.goals, d.food?.logs,
+    d.workouts?.exercise_logs, d.diary?.notes, d.trackers?.logs?.filter((l) => l.date === undefined)]) {
     for (const row of list || []) delete row.record_id;
   }
   if (canonical.data.protection) canonical.data.protection.last_backup_at = '<export time>';
   return canonical;
 }
-function equal(actual, expected, where) {
+export function equal(actual, expected, where) {
   if (isDeepStrictEqual(content(actual), content(expected))) return;
   const changed = [...new Set([...Object.keys(actual.data), ...Object.keys(expected.data)])]
     .filter((key) => !isDeepStrictEqual(content(actual).data[key], content(expected).data[key]));
