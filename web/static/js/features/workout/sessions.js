@@ -502,18 +502,25 @@ function _bindSessionStrip(strip) {
 // Keyboard and assistive-tech clicks have no pointer (detail 0) and pass.
 function _bindSessionTaps(strip) {
     const stands = () => _stripStandsOn(strip, _sessionBox());
+    // An event's own time, unless it can't be one of this page's clock (missing,
+    // in the future, over a second old: another time base): then the time now, so
+    // a wrong clock never makes the window longer than it is.
+    const timeOf = (e) => {
+        const now = performance.now();
+        return e.timeStamp <= now && now - e.timeStamp < 1000 ? e.timeStamp : now;
+    };
     let movedAt = -Infinity;
     strip.addEventListener('scroll', (e) => {
         if (strip.scrollLeft === strip._left) return;
         strip._left = strip.scrollLeft;
-        movedAt = e.timeStamp;
+        movedAt = timeOf(e);
     }, { passive: true });
     const offBox = new Map(); // pointers that went down while the strip moved: id -> { type, up }
     const forget = (gone) => offBox.forEach((p, id) => { if (gone(p)) offBox.delete(id); });
     strip.addEventListener('pointerdown', (e) => {
         // The first of its type down: the earlier ones of that type are gone.
         if (e.isPrimary) forget((p) => p.type === e.pointerType);
-        if (!stands() || e.timeStamp - movedAt < SESSION_STRIP_QUIET_MS) offBox.set(e.pointerId, { type: e.pointerType, up: false });
+        if (!stands() || timeOf(e) - movedAt < SESSION_STRIP_QUIET_MS) offBox.set(e.pointerId, { type: e.pointerType, up: false });
     }, { capture: true, passive: true });
     strip.addEventListener('pointerup', (e) => { if (offBox.has(e.pointerId)) offBox.get(e.pointerId).up = true; }, { capture: true, passive: true });
     strip.addEventListener('pointercancel', (e) => { offBox.delete(e.pointerId); }, { capture: true, passive: true });

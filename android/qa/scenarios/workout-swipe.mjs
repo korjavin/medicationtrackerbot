@@ -240,9 +240,19 @@ async function swipes(ctx, r) {
       return await Promise.race([cdp.send('Input.dispatchTouchEvent', { type, timestamp, touchPoints: type === 'touchEnd' || type === 'touchCancel' ? [] : [{ x, y }] }), silent]);
     } finally { clearTimeout(timer); }
   };
+  // A timestamp is taken as the device's wall clock, and the emulator's is not this machine's: 0.85 s
+  // apart in run 51349160715. So the page's clock, read ten times, the quickest answer counts.
+  let ahead = { took: Infinity };
+  for (let i = 0; i < 10; i++) {
+    const asked = Date.now();
+    const there = await page.evaluate(() => Date.now());
+    const took = Date.now() - asked;
+    if (took < ahead.took) ahead = { took, ms: there - asked - took / 2 };
+  }
+  r.deviceClockAhead = ahead;
   const flick = async (x0, x1, ms, y = mid) => {
     const n = Math.max(6, Math.round(ms / 16));
-    const t0 = Date.now() / 1000;
+    const t0 = (Date.now() + ahead.ms) / 1000;
     await touch('touchStart', x0, y, t0);
     for (let i = 1; i <= n; i++) {
       if (ms > 100) await sleep(ms / n);
@@ -558,7 +568,10 @@ async function swipes(ctx, r) {
   // The measure: `still` (driver.js) is the finger-down's event time minus that of the last scroll event
   // that found the strip elsewhere. The input system stamps the first, the renderer the second, up to a
   // frame or, on a busy page, more after the movement was on screen. The app can only compare these two,
-  // and the check reads them from the same two events, so no tap is undecided and there is no tolerance.
+  // and the check reads them from the same two events, so there is no tolerance around the 100 ms.
+  // `late` proves the clock: how long after its own time the page got the finger-down. Below 0 another
+  // clock stamped it: the check fails. From 1 s on the app goes by the time it got the event: such a tap
+  // is `undecided`, counted and never asserted.
   // `heard` is the clock when the page got them, which check i used before; `otherByClock` counts the
   // taps it would have put on the other side of the 100 ms.
   await check('i. taps during and right after the movement: none within 100 ms of it counts, every later one does', async () => {
@@ -572,17 +585,19 @@ async function swipes(ctx, r) {
       const ignored = s.strip.ignored.length > before.ignored.length; // a click on a tick that the app stopped
       const onTick = ignored || s.strip.ticks.length > before.ticks.length;
       const g = (await trace(1))[0];
-      const { still, heard } = g;
+      const { still, heard, late } = g;
       const pos = g.at[0][1]; // where the strip stood at the finger-down
       const changed = s.done.flatMap((d, i) => (d === was[i] ? [] : [i]));
       const byOne = changed.every((i) => Math.abs((s.done[i] && s.done[i].split(' | ').length) - (was[i] && was[i].split(' | ').length)) === 1);
       const standing = Math.abs(pos - Math.round(pos)) < 0.005;
       const inTime = standing && still >= 100;
       const movedUnderIt = g.at.some(([ms, p]) => ms <= g.ms && p !== pos);
-      taps.push({ what, pos, still, heard, standing, onTick, ignored, changed, box: s.box, current: s.current, ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
+      const undecided = standing && late >= 1000;
+      taps.push({ what, pos, still, heard, late, undecided, standing, onTick, ignored, changed, box: s.box, current: s.current, ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
       const seen = `a tap with the strip at ${pos}, still for ${still} ms: ${JSON.stringify({ was, now: s.done, touch: g })}`;
-      if (changed.length > (inTime ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by ${seen}`);
-      if (inTime && onTick && !movedUnderIt && !changed.length) throw new Error(`LOST: nothing changed by ${seen}`);
+      if (late < -1) throw new Error(`the finger-down was stamped ${-late} ms in the future, by another clock: ${seen}`);
+      if (changed.length > (inTime || undecided ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by ${seen}`);
+      if (inTime && !undecided && onTick && !movedUnderIt && !changed.length) throw new Error(`LOST: nothing changed by ${seen}`);
       if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
     };
     // Exercise 1 pulled `dist` aside by a finger beside its third tick and let go at a standstill: it
@@ -634,18 +649,26 @@ async function swipes(ctx, r) {
       if (pause) await sleep(pause);
       await tapAt(`after a swipe, +${pause} ms`, next.x, next.y);
     }
+    const lates = taps.map((t) => t.late).sort((a, b) => a - b);
     const sum = (some) => ({ taps: some.length, onATick: some.filter((t) => t.onTick).length, changedASet: some.filter((t) => t.changed.length).length });
     const seen = {
       moving: sum(taps.filter((t) => !t.standing)),
       within100ms: sum(taps.filter((t) => t.standing && t.still < 100)),
       after100ms: sum(taps.filter((t) => t.standing && t.still >= 100)),
       onMovingTick: onMovingTick(),
+      undecided: taps.filter((t) => t.undecided).length,
+      late: { min: lates[0], median: lates[lates.length >> 1], max: lates.at(-1) },
       otherByClock: taps.filter((t) => t.standing && (t.still < 100) !== (t.heard < 100)).length,
     };
     r.tapsWhileMoving.summary = seen;
     if (!onMovingTick() || just() < 5 || later() < 5) throw new Error(`too few taps on a tick: ${JSON.stringify({ ...seen, just: just(), later: later() })}`);
     return seen;
   }, 'any');
+
+  // Every finger-down of the run, the flicks' own timestamps included. 25 ms: what reading the clock may be off by.
+  const early = await page.evaluate(() => window.__swipeTrace.map((g) => g.late).sort((a, b) => a - b));
+  r.fingerDownLate = { touches: early.length, min: early[0], median: early[early.length >> 1], max: early.at(-1) };
+  if (early[0] < -25) failed.push(`a touch was stamped by another clock: ${JSON.stringify(r.fingerDownLate)}`);
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
   if (failed.length) throw new Error(failed.join(' | '));

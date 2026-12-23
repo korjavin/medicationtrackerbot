@@ -2013,7 +2013,9 @@
     // `at`: [ms since the finger-down, where the strip stood in widths], per frame
     // until 2.5 s after the lift; `still`: how long the strip hadn't moved before
     // the finger-down, from the two events' own times, as the app decides (bd
-    // med-iyim); `heard`: the same by the clock when the page got them; `end` and `pointer`: touchend or touchcancel, pointerup or
+    // med-iyim); `heard`: the same by the clock when the page got them;
+    // `late`: how long after its own time the page got the finger-down, never
+    // negative unless another clock stamped it; `end` and `pointer`: touchend or touchcancel, pointerup or
     // pointercancel; `path`: [event, ms since the finger-down, x, y] of each touch event;
     // `click`: the click it became, if any. Returns when the strip last moved; `before`
     // runs ahead of each move.
@@ -2023,7 +2025,12 @@
         const on = { passive: true, capture: true };
         let id = null; // pointerdown comes ahead of its touchstart
         let still = 0;
-        window.addEventListener('pointerdown', (e) => { id = e.pointerId; still = Math.floor((e.timeStamp - seen.stamp) * 10) / 10; }, on);
+        let late = 0;
+        window.addEventListener('pointerdown', (e) => {
+            id = e.pointerId;
+            still = Math.floor((e.timeStamp - seen.stamp) * 10) / 10;
+            late = Math.round((window.performance.now() - e.timeStamp) * 10) / 10;
+        }, on);
         window.addEventListener('click', (e) => {
             const g = e.pointerId > 0 && all.findLast((x) => x.id === e.pointerId);
             if (g) g.click = { on: String(e.target.className), field: e.target.dataset.field, x: Math.round(e.clientX), y: Math.round(e.clientY) };
@@ -2039,7 +2046,7 @@
         for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { if (all.length) all.at(-1).pointer = type; }, on);
         window.addEventListener('touchstart', (e) => {
             const from = window.performance.now();
-            const g = { ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still, heard: Math.round(from - seen.moved), end: null, pointer: null, id, path: [] };
+            const g = { ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still, late, heard: Math.round(from - seen.moved), end: null, pointer: null, id, path: [] };
             const x = e.touches[0].clientX;
             const log = (m) => { const p = m.changedTouches[0]; g.path.push([m.type, Math.round(m.timeStamp - e.timeStamp), Math.round(p.clientX), Math.round(p.clientY)]); };
             log(e);
