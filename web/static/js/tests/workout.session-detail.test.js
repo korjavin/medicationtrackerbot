@@ -560,7 +560,8 @@ describe('Workout session takeover (med-xso6.21)', () => {
             const row = setRows(env.document)[1];
             expect(row.querySelector('[data-field="reps"]').firstChild.textContent).toBe('7');
             expect(row.querySelector('.wg-set__idx').textContent).toBe('D');
-            expect(row.querySelector('.wg-set__rpe-picks [aria-label="RPE 9"]').getAttribute('aria-pressed')).toBe('true');
+            expect(row.querySelector('[data-field="reps"] small').textContent).toBe('RPE 9');
+            expect(logsEl(env.document).querySelector('.wg-effort [aria-label="Set 2, RPE 9"]').getAttribute('aria-pressed')).toBe('true');
             expect(await save()).toEqual(indexed(warmup, normal));
             tick(1);
             expect(view()).toEqual(['40', '62.51', '65']);
@@ -613,9 +614,10 @@ describe('Workout session takeover (med-xso6.21)', () => {
             tick(2);
             expect(view()).toEqual(['·60', '·60', '62.5']);
             // The set just ticked is the one to rate, wherever it is.
-            expect(setRows(env.document)[2].querySelector('.wg-set__rpe-picks')).not.toBeNull();
+            const rated = () => logsEl(env.document).querySelector('.wg-effort__label b').textContent;
+            expect(rated()).toBe('Set 3');
             tick(1);
-            expect(setRows(env.document).map((r) => !!r.querySelector('.wg-set__rpe-picks'))).toEqual([true, true, false]);
+            expect(rated()).toBe('Set 2');
             expect(sets().map((s) => [s.set_index, s.weight_kg])).toEqual([[0, 60], [1, 62.5]]);
             tick(0);
             expect(sets().map((s) => [s.set_index, s.weight_kg])).toEqual([[0, 60], [1, 60], [2, 62.5]]);
