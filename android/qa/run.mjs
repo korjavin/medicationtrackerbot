@@ -183,8 +183,12 @@ const ctx = {
     const k = bounds.width / rect.w;
     await device.input.tap({ x: Math.round(bounds.x + rect.x * k), y: Math.round(bounds.y + rect.y * k) });
   },
+  /**
+   * True while the software keyboard is up. Only mInputShown: the keyboard service's
+   * mIsInputViewShown stays true once it has ever been up (API 34 and 35, bd med-a4ib).
+   */
   async imeShown() {
-    return /mInputShown=true|mIsInputViewShown=true|isInputViewShown=true/.test(await shell('dumpsys input_method'));
+    return /mInputShown=true/.test(await shell('dumpsys input_method'));
   },
   /**
    * Wait for a selector, dismissing system "<app> isn't responding" dialogs on the way: the
