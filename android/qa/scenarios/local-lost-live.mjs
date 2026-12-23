@@ -1,0 +1,222 @@
+// The database damaged while the app runs (bd med-4kmt.5, rules S10 and S11 of med-4kmt.2; how the
+// WebView meets such damage was measured in med-4kmt.1). Dispatch alone, on API 34 and 35. The damage:
+// the first half of every LevelDB table file overwritten with zeros under the running app.
+// 1. Open app, TRIES tries each: the person goes through the sections; or saves a reading by hand; or
+//    saves one while a read meets the damage. The loss screen appears, no section turned empty before
+//    it, no entry is shown as saved. The same without damage is the control.
+// 2. App lock on, the app behind it: the page reloads, or its own read meets the damage. The state, the
+//    reminders and the store stay as they are until the unlock; then the loss screen.
+import { call, expect, makePhone } from '../local-state-lib.mjs';
+import { CREDENTIAL_FIELD } from './local-lock.mjs';
+
+export const retry = false;
+const TRIES = 3;
+const PIN = '1234';
+
+/** In the page: report every change of what a person sees, until the document goes. */
+const watch = () => {
+  const shown = (el) => el.checkVisibility?.() ?? el.offsetParent !== null;
+  const texts = (sel) => [...document.querySelectorAll(sel)].filter(shown).map((e) => e.textContent.trim().replace(/\s+/g, ' ').slice(0, 90));
+  let last = '';
+  setInterval(() => {
+    const now = JSON.stringify({ held: !!document.querySelector('.wg-held'), sheet: !!window.ModalManager?._isVisible('bp-modal'),
+      empty: texts('.wg-empty, [class*="empty-msg"]'), says: texts('.wg-toast--danger, .mt-confirm-modal') });
+    if (now !== last) console.log(`qa-seen ${Date.now()} ${last = now}`);
+  }, 30);
+};
+
+export default async function localLostLive(ctx) {
+  const { shell, pkg, sleep, device } = ctx;
+  const phone = makePhone(ctx);
+  const r = (ctx.results.localLostLive = { api: await shell('getprop ro.build.version.sdk'), tries: [] });
+  const kept = `/data/data/${pkg}/qa-kept`;
+  const as = (cmd) => shell(`run-as ${pkg} sh -c '${cmd}'`); // the app's own user and SELinux label
+  const tables = async () => (await shell(`ls -ln ${phone.leveldb}/*.ldb`)).split('\n').map((l) => l.trim().split(/\s+/))
+    .map((p) => ({ path: p.at(-1), size: Number(p[4]) }));
+  const damage = async () => {
+    const files = await tables();
+    expect(files.length > 0 && files.every((f) => f.size > 8192), `table files: ${JSON.stringify(files)}`);
+    for (const f of files) await shell(`dd if=/dev/zero of=${f.path} bs=4096 count=${Math.floor(f.size / 8192)} conv=notrunc`);
+  };
+  const files = () => shell(`cd ${phone.leveldb} && md5sum *.ldb *.log MANIFEST* CURRENT`);
+  let vault;
+  let locked = false;
+  const credential = async () => {
+    await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+    await device.fill(CREDENTIAL_FIELD, PIN);
+    await shell('input keyevent KEYCODE_ENTER');
+    await sleep(1500);
+  };
+  /** The undamaged store back in place and the app open on it. */
+  const fresh = async (page) => {
+    if (page) await phone.state(page, { set: 'has-data' }); // the loss screen's page still has the bridge
+    await phone.stop();
+    await sleep(1000);
+    await as(`rm -rf ${phone.leveldb}; cp -r ${kept} ${phone.leveldb}`);
+    if (locked) {
+      await sleep(1000);
+      await phone.start();
+      await credential();
+      page = await ctx.attachPage(); // the page loads only after the unlock
+      expect(page && (await phone.outcome(page)) === 'app', 'the kept store does not open behind the lock');
+    } else page = await phone.openTo('app', 'the kept store');
+    await sleep(4000); // the app's own writers after a start
+    return page;
+  };
+
+  let page = await ctx.step('seed; table files hold the records; a copy kept', async () => {
+    const p = await phone.seed();
+    // Past LevelDB's 4 MB buffer, so that the records move from its log into table files.
+    await p.evaluate(async () => {
+      const db = await new Promise((ok, no) => { const q = indexedDB.open('qa-filler', 1); q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+      for (let i = 0; i < 160; i++) {
+        const part = Array.from(crypto.getRandomValues(new Uint8Array(60000)), (x) => String.fromCharCode(33 + (x % 90))).join('');
+        await new Promise((ok, no) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(part, i); tx.oncomplete = ok; tx.onerror = () => no(tx.error); });
+      }
+      db.close();
+    });
+    await sleep(3000);
+    vault = JSON.parse(await p.evaluate(() => window.CloudVault.exportAll()));
+    await phone.stop();
+    await sleep(1000);
+    r.tables = (await tables()).length;
+    await as(`rm -rf ${kept}; cp -r ${phone.leveldb} ${kept}`);
+    const again = await phone.openTo('app', 'after filling');
+    await phone.expectAllBack(again, vault, 'after filling');
+    return again;
+  });
+
+  const sections = async () => {
+    for (const tab of ['health', 'bp', 'weight', 'meds', 'food', 'workouts', 'today']) {
+      if (await page.locator('.wg-held').count().catch(() => 0)) return;
+      await page.evaluate((t) => window.switchTab(t), tab).catch(() => {}); // the page may reload under it
+      await sleep(1200);
+    }
+  };
+  const save = (alsoRead) => page.evaluate((read) => {
+    window.showBPRecordModal();
+    const set = (id, v) => { document.getElementById(id).value = v; };
+    set('bp-systolic', '187'); set('bp-diastolic', '97'); set('bp-notes', 'QA after the damage');
+    if (read) window.CloudVault.exportAll().catch(() => {});
+    document.getElementById('bp-modal-save-btn').click();
+  }, alsoRead);
+  const actions = {
+    'goes through the sections': sections,
+    'saves a reading by hand': async () => { await save(false); await sleep(5000); await sections(); },
+    'saves while a read meets the damage': async () => { await save(true); await sleep(5000); await sections(); },
+  };
+
+  const usual = new Set(); // empty states the undamaged store shows too
+  const attempt = async (name, damaged, i) => {
+    page = await fresh(page);
+    const seen = [];
+    const listen = (m) => { const t = m.text(); if (t.startsWith('qa-seen ')) seen.push({ at: Number(t.split(' ')[1]), ...JSON.parse(t.slice(t.indexOf('{'))) }); };
+    page.on('console', listen);
+    await page.evaluate(watch);
+    const before = Date.now();
+    if (damaged) await damage();
+    await actions[name]();
+    const row = { action: name, damaged, i };
+    r.tries.push(row);
+    row.outcome = damaged ? await page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout: 45_000 }).then((h) => h.jsonValue(), () => 'no loss screen') : await phone.outcome(page);
+    row.afterMs = Date.now() - before;
+    page.off('console', listen);
+    row.seen = seen;
+    row.state = await phone.onDisk();
+    const stored = await phone.stored(page);
+    row.stored = stored.length;
+    row.entryStored = stored.some((s) => s.includes('QA after the damage'));
+    // The sheet opened and closed again without an error: that is what "saved" looks like.
+    const opened = seen.findIndex((s) => s.sheet);
+    const closed = opened < 0 ? -1 : seen.findIndex((s, n) => n > opened && !s.sheet);
+    row.shownSaved = closed > 0 && !seen.slice(opened).some((s) => s.says.length);
+    ctx.log('LIVE', JSON.stringify(row));
+    return row;
+  };
+
+  for (const name of Object.keys(actions)) {
+    await ctx.step(`control, no damage: ${name}`, async () => {
+      const row = await attempt(name, false, 0);
+      row.seen.forEach((s) => s.empty.forEach((t) => usual.add(t)));
+      expect(row.outcome === 'app' && row.state === 'has-data' && row.stored > 0, JSON.stringify(row).slice(0, 800));
+      if (name.startsWith('saves')) expect(row.shownSaved && row.entryStored, `the undamaged save was not seen: ${JSON.stringify(row).slice(0, 800)}`);
+    });
+  }
+  for (const name of Object.keys(actions)) {
+    await ctx.step(`damaged under the open app, ${name}: the loss screen, no empty section, nothing shown as saved`, async () => {
+      const faults = [];
+      for (let i = 0; i < TRIES; i++) {
+        const row = await attempt(name, true, i);
+        if (!i) await ctx.stableShot(`live-${Object.keys(actions).indexOf(name)}`);
+        row.turnedEmpty = [...new Set(row.seen.flatMap((s) => s.empty))].filter((t) => !usual.has(t));
+        if (!phone.isLost(row.outcome)) faults.push(`${i}: ${row.outcome}`);
+        if (row.state !== 'lost') faults.push(`${i}: state ${row.state}`);
+        if (row.stored) faults.push(`${i}: ${row.stored} rows in the new store`);
+        if (row.turnedEmpty.length) faults.push(`${i}: turned empty: ${row.turnedEmpty.join(' | ')}`);
+        if (row.shownSaved) faults.push(`${i}: the entry was shown as saved`);
+      }
+      expect(!faults.length, faults.join('; ').slice(0, 900));
+    });
+  }
+
+  let pinSet = false;
+  try {
+    await ctx.step('app lock on, through Settings and the phone\'s own PIN check', async () => {
+      page = await fresh(page);
+      pinSet = true;
+      await shell(`locksettings set-pin ${PIN}`);
+      const status = async () => (await call(page, 'lock.status')).result || {};
+      for (let i = 0; i < 20 && !(await status()).available; i++) await sleep(500);
+      await page.reload({ waitUntil: 'load' });
+      expect((await phone.outcome(page)) === 'app', 'no app after the reload');
+      await page.locator('[data-nav-to="settings"]:visible').first().click();
+      await page.locator('#settings-local-lock .wg-toggle').click();
+      await credential();
+      expect((await status()).on, 'the app lock is not on');
+      locked = true;
+    });
+    const behind = {
+      'the page reloads': () => page.reload({ waitUntil: 'load' }),
+      'the page reads by itself': () => page.evaluate(() => { window.CloudVault.exportAll().catch(() => {}); }),
+    };
+    r.lock = [];
+    for (const [name, act] of Object.entries(behind)) {
+      await ctx.step(`damaged behind the app lock, ${name}: nothing changes until the unlock, then the loss screen`, async () => {
+        page = await fresh(page);
+        const rows = await phone.rows();
+        await shell('input keyevent KEYCODE_HOME');
+        await sleep(3000);
+        await phone.start();
+        await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+        const op = await call(page, 'local.state');
+        expect(op.error === 'locked', `the lock does not hold: ${JSON.stringify(op)}`);
+        await damage();
+        const damaged = await files();
+        await act();
+        await sleep(12_000); // over two of the page's own 5 s questions
+        const row = { act: name, stillLocked: (await call(page, 'local.state')).error, filesUntouched: (await files()) === damaged,
+          state: await phone.onDisk(), rowsUnchanged: (await phone.rows()) === rows,
+          screenBehindLock: await page.locator('.wg-held').count() };
+        r.lock.push(row);
+        await ctx.shot(`locked-${r.lock.length}`); // black: FLAG_SECURE
+        await credential();
+        row.outcome = await page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout: 45_000 }).then((h) => h.jsonValue(), (e) => `no loss screen: ${String(e).split('\n')[0]}`);
+        row.stored = (await phone.stored(page)).length;
+        row.stateAfter = await phone.onDisk();
+        row.rowsAfter = (await phone.rows()) === rows;
+        await ctx.stableShot(`unlocked-${r.lock.length}`);
+        ctx.log('LOCK', JSON.stringify(row));
+        expect(row.stillLocked === 'locked' && row.state === 'has-data' && row.rowsUnchanged, `behind the lock: ${JSON.stringify(row)}`);
+        expect(phone.isLost(row.outcome) && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, `after the unlock: ${JSON.stringify(row)}`);
+      });
+    }
+    r.ok = true;
+  } finally {
+    if (pinSet) {
+      await ctx.step('PIN cleared', async () => {
+        const said = await shell(`locksettings clear --old ${PIN}`);
+        expect(/success|credential cleared/i.test(said), said);
+      });
+    }
+  }
+}

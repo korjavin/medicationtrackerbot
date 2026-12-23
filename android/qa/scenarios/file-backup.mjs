@@ -40,7 +40,8 @@ export function equal(actual, expected, where) {
   // Never log synthetic integration/token contents either: names and hashes suffice.
   throw new Error(`${where}: semantic differences in ${changed.join(', ')}; hashes ${digest(JSON.stringify(content(actual)))}/${digest(JSON.stringify(content(expected)))}`);
 }
-async function backup(page) {
+/** Settings → Backup. */
+export async function backup(page) {
   if (await page.locator('#importexport-export-btn').isVisible()) return;
   if (!(await page.locator('[data-settings-open="backup"]:visible').count())) {
     await page.locator('[data-nav-to="settings"]:visible').first().click();
