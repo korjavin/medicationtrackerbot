@@ -2624,7 +2624,7 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/workout/sessions/logs/update",
     "risk": "write",
-    "description": "Update an exercise log row with completed sets/reps/weight. SIDE EFFECT: non-zero values propagate to the schedule's defaults so the NEXT session inherits them (e.g. consistently doing 12 reps bumps the planned target up). Zero/null values are treated as 'no data' and do NOT overwrite existing defaults. For scheduled ad-hoc workouts (placeholder logs with empty status), supplying sets_completed \u003e= 1 also flips the row's status to \"completed\" so it counts in stats and history; pass status=\"skipped\" to mark a planned exercise as deliberately skipped instead.",
+    "description": "Update an exercise log row with completed sets/reps/weight. SIDE EFFECT: non-zero values propagate to the schedule's defaults so the NEXT session inherits them (e.g. consistently doing 12 reps bumps the planned target up). The planned number of sets only goes up this way; to plan fewer sets, edit the plan with workouts.exercises.update. Zero/null values are treated as 'no data' and do NOT overwrite existing defaults. For scheduled ad-hoc workouts (placeholder logs with empty status), supplying sets_completed \u003e= 1 also flips the row's status to \"completed\" so it counts in stats and history; pass status=\"skipped\" to mark a planned exercise as deliberately skipped instead.",
     "response_summary": "Empty body on success (HTTP 200).",
     "required": [
       "id"
@@ -2644,7 +2644,7 @@ export const CATALOG = [
             "integer",
             "null"
           ],
-          "description": "Actual sets done; non-zero values may propagate to the schedule defaults"
+          "description": "Actual sets done; more sets than planned may raise the plan's set count, fewer never lower it"
         },
         "reps_completed": {
           "type": [

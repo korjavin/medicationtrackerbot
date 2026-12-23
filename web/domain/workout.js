@@ -2483,7 +2483,8 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     return { sets: kept.sets_completed, reps: kept.reps_completed, weight: kept.weight_kg, perSet: kept.sets };
   }
 
-  async function propagateExerciseToSchedule(sessionId, exerciseId, exerciseName, sets, reps, weight, perSet) {
+  // `prior` is the log as stored before this write; null for a new log.
+  async function propagateExerciseToSchedule(sessionId, exerciseId, exerciseName, sets, reps, weight, perSet, prior = null) {
     const session = await findSession(sessionId);
     if (!session || !['pending', 'notified', 'in_progress'].includes(session.status)) return;
     const exercise = await findByNumericId(records, WORKOUT_RECORD_TYPES.EXERCISE, exerciseId);
@@ -2508,6 +2509,20 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const bound = await resolveEquipmentLoads(exercise,
       { locationId: isLocationStamped(session) ? session.location_id : undefined });
     const { patch } = progressionPatch(exercise, sets, reps, weight, perSet, await effectiveGoal(exercise), bound.loads);
+    // A workout never lowers the plan's number of sets, running or finished
+    // (med-puzn): a partial save would drop the sets still to do. Only a write
+    // that adds sets raises it: the session view re-sends every log on each
+    // save, and that must not undo a plan lowered in the editor meanwhile.
+    // "Adds" compares accepted counts, so confirming a flagged set adds it.
+    // An unset plan (0 / null) takes any count.
+    if (exercise.target_sets > 0) {
+      const was = patch.target_sets > exercise.target_sets && prior
+        ? await acceptedPerformance(exerciseName, sessionId, prior,
+          { sets: prior.sets_completed, reps: prior.reps_completed, weight: prior.weight_kg, perSet: prior.sets })
+        : null;
+      const floor = Math.max(exercise.target_sets, (was && was.sets) || 0);
+      if (!(patch.target_sets > floor)) delete patch.target_sets;
+    }
     await records.put(WORKOUT_RECORD_TYPES.EXERCISE, {
       ...exercise,
       ...patch,
@@ -2724,7 +2739,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       // so a re-save that changes reps but omits weight falls back to the stable
       // logged weight rather than the mutable plan target (which would compound
       // the increment on each save). Matches createLog, which passes effWeight.
-      await propagateExerciseToSchedule(log.session_id, log.exercise_id, log.exercise_name, propagateSets, propagateReps, effWeight, propagatePerSet);
+      await propagateExerciseToSchedule(log.session_id, log.exercise_id, log.exercise_name, propagateSets, propagateReps, effWeight, propagatePerSet, log);
     }
   }
 
