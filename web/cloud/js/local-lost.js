@@ -16,14 +16,14 @@ const ACCEPT = '.gz,.age,.json,application/gzip,application/json,application/oct
 // A try that fails at once must still be seen as one (DL6).
 const TRYING_MS = 600;
 
-const FAILED = {
+const failedText = (device) => ({
   // Wrong passphrase, or bytes that cannot be read.
   unreadable: ['That didn’t work.', ' Check the passphrase, or try another backup file.'],
   // Not our file, a version we do not know, or over the size limit.
   unusable: ['', 'This file can’t be used. Choose a Med Tracker backup file, up to 64 MB.'],
   // The phone's part failed (no space, no answer): the file is not to blame.
-  phone: ['That didn’t work.', ' Try again.'],
-};
+  phone: ['That didn’t work.', ` Try again. If it keeps failing, restart the ${device} or free up some space on it.`],
+});
 
 export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   if (kind !== 'lost' && kind !== 'unreadable') return; // 'locked': the lock is over the page, which reloads itself
@@ -122,7 +122,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       note?.remove();
       note = null;
       if (failed) {
-        const [lead, text] = FAILED[failed];
+        const [lead, text] = failedText(device)[failed];
         note = el('div', 'wg-note wg-note--warn', icon('alert'), el('div', 'wg-note__body', el('span', '', lead && el('b', '', lead), text)));
         note.setAttribute('role', 'alert');
         facts.before(note);

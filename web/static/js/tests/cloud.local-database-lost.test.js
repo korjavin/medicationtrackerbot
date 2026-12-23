@@ -768,7 +768,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear')
                 .mockImplementationOnce(() => { throw new DOMException('Quota exceeded', 'QuotaExceededError'); });
             pick(JSON.stringify(VAULT_FIXTURE));
-            await vi.waitFor(() => expect(alert()).toBe('That didn’t work. Try again.'));
+            await vi.waitFor(() => expect(alert()).toBe('That didn’t work. Try again. If it keeps failing, restart the phone or free up some space on it.'));
             expect(buttons()).toEqual(DL1);
             expect(reload).not.toHaveBeenCalled();
         });
@@ -800,7 +800,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             shell.on['local.reset'] = () => { throw new Error('write failed'); };
             press('Start new');
             press('Start new');
-            await vi.waitFor(() => expect(alert()).toBe('That didn’t work. Try again.'));
+            await vi.waitFor(() => expect(alert()).toBe('That didn’t work. Try again. If it keeps failing, restart the phone or free up some space on it.'));
             expect([...screen().querySelectorAll('button')].some((b) => b.disabled)).toBe(false);
             delete shell.on['local.reset'];
             press('Start new');

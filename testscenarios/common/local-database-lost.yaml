@@ -30,5 +30,5 @@ invariants:
   - The app does not reload itself over a person who unlocks an app with nothing wrong
 covered_by:
   web: 'web/static/js/tests/cloud.local-database-lost.test.js#local-only mode lost database (med-4kmt.2)'  # the shell's local.state op is a fake (contract med-4kmt.5)
-  android: manual  # needs the shell op local.state (med-4kmt.5); its emulator scenario lands with the later of the two PRs
+  android: manual  # android/qa local-state runs the loss, the reminder that still rings and the restore on the emulator; the screen and the rest by hand
 source: [med-4kmt.2, med-4kmt.5]
