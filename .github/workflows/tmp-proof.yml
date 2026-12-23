@@ -1,0 +1,49 @@
+name: Tmp proof
+# THROWAWAY (bd med-4kmt.8 acceptance 11): BackupRulesTest fails for a leak in each of the three
+# lists, and CopyTest's race tests fail without the second look at the state. Never merged.
+on:
+  push:
+    branches: [med-4kmt8-proof]
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        with:
+          gradle-version: '8.11.1'
+      - run: WG_BUNDLE_OUT=android/app/src/main/assets/web WG_BUNDLE_PREFIX=proof ios/bundle-web.sh 1
+      - name: Each change must turn its test red
+        working-directory: android
+        run: |
+          x=app/src/main/res/xml k=app/src/main/java/com/example/medtracker bad=0
+          t() { # <name> <expected: pass|fail> <test filter>
+            if gradle --no-daemon -q testDebugUnitTest --tests "$3" > "/tmp/$1.log" 2>&1; then got=pass; else got=fail; fi
+            grep -hE 'FAILED|AssertionError|ComparisonFailure|error:|^e: |tests completed' "/tmp/$1.log" | head -8
+            echo "== $1: $got (expected $2)"
+            [ "$got" = "$2" ] || bad=1
+            git checkout -q -- app/src/main
+          }
+          t clean pass '*BackupRulesTest'
+          dirinc='<include domain="root" path="no_backup/copy" />' prefinc='<include domain="sharedpref" path="wg_local_copy.xml" />'
+          for inc in "$dirinc" "$prefinc"; do
+            n=$([ "$inc" = "$dirinc" ] && echo dir || echo prefs)
+            sed -i "s|</cloud-backup>|$inc</cloud-backup>|" $x/data_extraction_rules.xml; t "cloud-$n" fail '*BackupRulesTest'
+            sed -i "s|</device-transfer>|$inc</device-transfer>|" $x/data_extraction_rules.xml; t "transfer-$n" fail '*BackupRulesTest'
+            sed -i "s|</full-backup-content>|$inc</full-backup-content>|" $x/backup_rules.xml; t "old-$n" fail '*BackupRulesTest'
+          done
+          t copy-clean pass '*CopyTest'
+          # The writer does not look at the state again before the rename.
+          sed -i 's/step { finish(tmp) }/finish(tmp)/' $k/Move.kt; git diff --stat; t no-second-look fail '*CopyTest'
+          # None is stored without deleting the copies.
+          sed -i 's/if (state == NONE) Copy(c).clear { store(c, state) } else store(c, state)/store(c, state)/' $k/LocalState.kt; git diff --stat; t no-delete fail '*CopyTest'
+          # The early return for an unchanged state comes before the deletion.
+          sed -i 's/= if (state == NONE) Copy(c).clear/= if (state == get(c)) true else if (state == NONE) Copy(c).clear/' $k/LocalState.kt; git diff --stat; t early-return fail '*CopyTest'
+          exit $bad
