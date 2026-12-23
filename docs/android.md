@@ -1072,8 +1072,8 @@ the same way.
   uploaded to Play.
 - **`workout-swipe`** (on its own; bd med-gvp5): real swipes between a workout
   session's exercises, with gesture navigation on: slow, quick, two in a row,
-  over a set's tick, from both screen edges, taps while the page still moves,
-  a scroll down right after a swipe, swipes while the page is frozen for 150-850 ms,
+  over a set's tick, from both screen edges, taps while the page still moves and
+  right after it stops (within 100 ms none may change a set, later each must), a scroll down right after a swipe, swipes while the page is frozen for 150-850 ms,
   and Next / Prev with the keyboard open. `results.workoutSwipe.sets` holds all done sets before and after every
   check, with every click a tick got; `rightEdge` measures how far from the
   right edge a left swipe still becomes Back. Known limits: that edge, and

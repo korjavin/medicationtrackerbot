@@ -425,7 +425,8 @@ function _renderSessionStrip(container) {
     const at = _sessionBox();
     const count = window.WorkoutSessionsState.logs.length + 1;
     let strip = container.firstElementChild;
-    if (!strip || !strip.classList.contains('wg-session-strip')) {
+    const drawn = !strip || !strip.classList.contains('wg-session-strip');
+    if (drawn) {
         strip = document.createElement('div');
         strip.className = 'wg-session-strip';
         _bindSessionStrip(strip);
@@ -447,6 +448,7 @@ function _renderSessionStrip(container) {
     if (!moved) return;
     if (resized) box.scrollTop = 0; // another exercise may now sit in this box
     _placeSessionStrip(strip);
+    if (drawn) strip._left = strip.scrollLeft;
 }
 
 function _bindSessionStrip(strip) {
@@ -492,16 +494,33 @@ function _bindSessionStrip(strip) {
 
 // A card that is moving out stays live until the settle, so a touch meant to
 // stop or follow the strip could un-tick a set on it. A tap counts only if the
-// strip stood on the current exercise when the finger went down and still does.
+// strip stood on the current exercise when the finger went down and still does,
+// and had not moved for SESSION_STRIP_QUIET_MS before (med-iyim): nobody aims
+// faster, that finger was meant for the moving page. By the events' own times:
+// on a busy page the handlers run late. strip._left is where it last was; being
+// drawn on its exercise is no movement.
 // Keyboard and assistive-tech clicks have no pointer (detail 0) and pass.
 function _bindSessionTaps(strip) {
     const stands = () => _stripStandsOn(strip, _sessionBox());
+    // An event's own time, unless it can't be one of this page's clock (missing,
+    // in the future, over a second old: another time base): then the time now, so
+    // a wrong clock never makes the window longer than it is.
+    const timeOf = (e) => {
+        const now = performance.now();
+        return e.timeStamp <= now && now - e.timeStamp < 1000 ? e.timeStamp : now;
+    };
+    let movedAt = -Infinity;
+    strip.addEventListener('scroll', (e) => {
+        if (strip.scrollLeft === strip._left) return;
+        strip._left = strip.scrollLeft;
+        movedAt = timeOf(e);
+    }, { passive: true });
     const offBox = new Map(); // pointers that went down while the strip moved: id -> { type, up }
     const forget = (gone) => offBox.forEach((p, id) => { if (gone(p)) offBox.delete(id); });
     strip.addEventListener('pointerdown', (e) => {
         // The first of its type down: the earlier ones of that type are gone.
         if (e.isPrimary) forget((p) => p.type === e.pointerType);
-        if (!stands()) offBox.set(e.pointerId, { type: e.pointerType, up: false });
+        if (!stands() || timeOf(e) - movedAt < SESSION_STRIP_QUIET_MS) offBox.set(e.pointerId, { type: e.pointerType, up: false });
     }, { capture: true, passive: true });
     strip.addEventListener('pointerup', (e) => { if (offBox.has(e.pointerId)) offBox.get(e.pointerId).up = true; }, { capture: true, passive: true });
     strip.addEventListener('pointercancel', (e) => { offBox.delete(e.pointerId); }, { capture: true, passive: true });
@@ -2859,7 +2878,10 @@ async function showWorkoutSessionModal(sessionId) {
         window.ModalManager.workoutSession.open();
         // Rendered while the page was still hidden, where a strip has no position.
         const strip = _sessionStrip();
-        if (strip) _placeSessionStrip(strip);
+        if (strip) {
+            _placeSessionStrip(strip);
+            strip._left = strip.scrollLeft;
+        }
         const modal = document.getElementById('workout-session-modal');
         if (modal && window.WGIcons && typeof window.WGIcons.hydrate === 'function') window.WGIcons.hydrate(modal);
         if (data.session.status === 'in_progress') _ensureSessionTick();
