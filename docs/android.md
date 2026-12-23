@@ -1089,7 +1089,7 @@ the same way.
   added right after a swipe, while the page slides, on a slow list, offline, at
   today's edge and in the weekly range. All stored logs are compared before and
   after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
-  WebView 113 and 124. Twins of the iOS `food-swipe` part.
+  WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
 
 ### Local cloud on the runner (bd med-nt9p.24)
 
