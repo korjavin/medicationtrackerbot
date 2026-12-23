@@ -609,17 +609,19 @@ async function swipes(ctx, r) {
         if (at && at.x > 0) await tapAt(`moving, ${dist} px, +${pause} ms`, at.x, at.y);
       }
     }
-    // Both sides of the 100 ms: a finger on the tick once the page has slid back and stood for `ms`. How
-    // long the tap takes to arrive is the emulator's: again until both sides have five.
+    // Both sides of the 100 ms: a finger where the tick is at rest, `lift` ms after the lift, or once the
+    // page has slid back and stood for `stood` ms. A tap takes up to 150 ms to arrive (WebView 124, run
+    // 51346471688), so one sent when the page stands is mostly late: the early ones go without looking.
+    // Again until both sides have five.
     const just = () => taps.filter((t) => t.standing && t.still < 100 && t.ignored).length;
     const later = () => taps.filter((t) => t.standing && t.still >= 100 && t.still < 400 && t.changed.length).length;
-    for (let round = 0; round < 4 && (just() < 5 || later() < 5); round++) {
-      for (const ms of [0, 100, 20, 120, 40, 150, 60, 200]) {
+    for (let round = 0; round < 6 && (just() < 5 || later() < 5); round++) {
+      for (const [lift, stood] of [[0], [null, 100], [40], [null, 120], [80], [null, 150], [120], [null, 200]]) {
         const t = await pull(60);
-        const stop = stopped(1, ms); // asked before the lift: the strip is 60 px off now
+        const stop = stood && stopped(1, stood); // asked before the lift: the strip is 60 px off now
         await touch('touchEnd');
-        await stop;
-        await tapAt(`stopped for ${ms} ms`, t.x, t.y);
+        await (stop || sleep(lift));
+        await tapAt(stood ? `stood for ${stood} ms` : `${lift} ms after the lift`, t.x, t.y);
       }
     }
     // A whole swipe, then a tap where the next exercise's third tick will be.
