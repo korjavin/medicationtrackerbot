@@ -185,7 +185,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       }
       choice(); // the last try's message goes
       restore.disabled = startNew.disabled = true;
-      startNew.textContent = 'Trying…'; // DL6's word: a silent phone takes up to 15 s
+      startNew.textContent = 'Starting…'; // a silent phone takes up to 15 s
       try {
         await startNewAfterLoss({ win });
       } catch (e) {
