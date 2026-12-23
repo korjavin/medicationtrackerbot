@@ -132,20 +132,23 @@ export default async function workoutSwipe(ctx) {
       document.body.append(c);
     });
     const at = (n) => page.evaluate((k) => { const c = document.querySelector('#qa-control'); if (k !== null) c.scrollLeft = k * c.clientWidth; return c.scrollLeft / c.clientWidth; }, n);
-    if (await at(1) !== 1) throw new Error('the control scroller does not scroll');
-    for (let i = 0; i < 5; i++) {
-      await at(1);
-      await sleep(500);
-      await shell(swipeCmd(...left, 90));
-      await sleep(2500);
-      seen.single.push({ box: await at(null), trace: await trace(1) });
-      await at(0);
-      await sleep(500);
-      await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
-      await sleep(2500);
-      seen.double.push({ box: await at(null), trace: await trace(2) });
+    try {
+      if (Math.round(await at(1)) !== 1) throw new Error('the control scroller does not scroll');
+      for (let i = 0; i < 5; i++) {
+        await at(1);
+        await sleep(500);
+        await shell(swipeCmd(...left, 90));
+        await sleep(2500);
+        seen.single.push({ box: Math.round(await at(null)), trace: await trace(1) });
+        await at(0);
+        await sleep(500);
+        await shell(`${swipeCmd(...left, 90)}; ${swipeCmd(...left, 90)}`);
+        await sleep(2500);
+        seen.double.push({ box: Math.round(await at(null)), trace: await trace(2) });
+      }
+    } finally {
+      await page.evaluate(() => document.querySelector('#qa-control').remove()); // it covers the app
     }
-    await page.evaluate(() => document.querySelector('#qa-control').remove());
     return seen;
   });
 
