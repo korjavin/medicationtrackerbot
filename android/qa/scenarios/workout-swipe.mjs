@@ -5,11 +5,11 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 export const retry = false;
-const PILOT = true; // rehearse the after-hang steps on starts that did not hang
-const PER_KIND = 1; // valid starts of each kind in this run, fixed before it begins
-const KINDS = ['session kernel quick'];
+const PILOT = false; // rehearse the after-hang steps on starts that did not hang
+const PER_KIND = 12; // valid starts of each kind in this run, fixed before it begins: 4 runs, 48 a row
+const KINDS = ['session devtools', 'bare devtools', 'session adb slow', 'session kernel quick'];
 const SWIPES = 40;
-const UNTIL_MS = 105 * 60_000;
+const UNTIL_MS = 165 * 60_000;
 
 // The same recorder as the QA scene's traceTouches (tests/visual/driver.js), for the bare page.
 function installTrace() {
