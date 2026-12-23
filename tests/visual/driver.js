@@ -580,7 +580,8 @@
             // Fifteen days of food for the day swipe (bd med-v7g8): 100 + N kcal a
             // row N days ago, 25 rows in five meals yesterday (taller than a
             // phone), 3 on the others. "timer": as in swipeSession.
-            if (step.swipeFood === 'timer') hideScrollend();
+            // "entries": also foodGate.
+            if (step.swipeFood.endsWith('timer')) hideScrollend();
             window.localStorage.setItem('wg.notifyPermission.asked', '1');
             for (let n = 0; n < 15; n++) {
                 const at = new Date();
@@ -598,6 +599,7 @@
             await window.DataStore.invalidateTags(['food']);
             await window.loadFoodLogs();
             await traceFood();
+            if (step.swipeFood.startsWith('entries')) await foodGate(qa.memo.food);
         } else if (step.exerciseIdentity) {
             // Kit EI1–EI6 (bd med-l5yr.4): library rows with other names and
             // history-only names, then the Edit sheet on `edit`. Seeded once
@@ -1897,7 +1899,7 @@
             bp: all('#bp-list .wg-bp-reading-row').map((r) => ({ id: r.dataset.readingId, text: text(r) })),
             weight: all('#weight-list .wg-weight-history-row').map((r) => ({ id: r.dataset.weightId, text: text(r) })),
             session: sessionState(),
-            foodDay: qa.memo.food ? { ...foodDayState(), head: foodSpot('.wg-section__head'), row: foodSpot('.wg-food-item-row') } : null,
+            foodDay: qa.memo.food ? { ...foodDayState(), head: foodSpot('.wg-section__head'), row: foodSpot('.wg-food-item-row'), more: foodSpot('.wg-swipe__more') } : null,
             memo: { ...qa.memo, food: undefined }, // in foodDay
             targets,
         };
@@ -2022,6 +2024,123 @@
             window.requestAnimationFrame(frame);
         };
         window.requestAnimationFrame(frame);
+    }
+
+    // Entries right after a day swipe, for XCUITest (Android's twin reads the page
+    // itself: android/qa/scenarios/food-swipe-entries.mjs). The finger swipes and
+    // taps a row, its More or Add; what that opens is finished here through its own
+    // buttons, then all stored logs are compared with those before. `down` is what
+    // the finger came down on: the visible date (days back) and the row's text. An
+    // edit or a delete must be of that day, an added entry at the day and time its
+    // sheet shows. Every third Add picks a time by hand. The title: a first tap
+    // slows every food read by 700 ms, a second one tells the page it is offline.
+    async function foodGate(t) {
+        const sleep = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
+        const el = (id) => document.getElementById(id);
+        const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        const back = (d) => Math.round((midnight(new Date()) - midnight(d)) / 86400000);
+        const readDay = (text) => { // "dd.mm" on the page
+            const m = /(\d\d)\.(\d\d)/.exec(text);
+            for (let n = 0; m && n < 40; n++) {
+                const d = new Date();
+                d.setDate(d.getDate() - n);
+                if (d.getDate() === +m[1] && d.getMonth() + 1 === +m[2]) return n;
+            }
+            return null;
+        };
+        const lines = async () => (await qa.foodLogs()).split('\n');
+        const when = (line) => { const d = new Date(line.split(' ').at(-1)); return [back(d), d.getHours() * 60 + d.getMinutes()]; };
+        const shut = (id) => el(id).classList.contains('hidden');
+        const menu = () => document.querySelector('#food-list .wg-menu:not([hidden]) .wg-menu__item--danger');
+        const g = t.gate = { n: 0, bad: [], last: null };
+        let slow = 0;
+        const real = window.apiCall;
+        window.apiCall = async (url, method = 'GET', ...rest) => {
+            if (slow && method === 'GET' && url.startsWith('/api/food/')) await sleep(slow);
+            return real(url, method, ...rest);
+        };
+        document.querySelector('#food-view .wg-appbar__title').addEventListener('click', () => {
+            if (!slow && !t.offline) { slow = 700; return; }
+            slow = 0;
+            Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => false });
+            window.dispatchEvent(new window.Event('offline'));
+            t.offline = true;
+        });
+        let down = null;
+        window.addEventListener('touchstart', (e) => {
+            if (el('food-days').contains(e.target) || e.target.closest('#add-food-inline-btn')) {
+                const row = e.target.closest('.wg-food-item-row');
+                down = {
+                    day: readDay(el('food-date-text').textContent), pos: foodDayState().pos,
+                    row: row && [row.querySelector('.wg-row__title').textContent.trim(), parseInt(row.querySelector('.wg-row__value').textContent, 10)],
+                };
+            }
+        }, { capture: true, passive: true });
+
+        let stored = await lines();
+        let adds = 0;
+        const finish = async (op) => {
+            const under = readDay(el('food-date-text').textContent);
+            const e = { id: `${op[0].toUpperCase()}${g.n + 1}`, op, down };
+            const bad = (why) => { e.why = (e.why ? `${e.why}; ` : '') + why; };
+            if (op === 'delete') {
+                await sleep(300);
+                if (!menu()) return; // drawn anew, the menu went with it: the finger comes again
+                menu().click();
+            } else {
+                if (op === 'add') {
+                    if (++adds % 3 === 0) {
+                        const at = new Date();
+                        at.setDate(at.getDate() - 2);
+                        el('food-add-datetime').value = `${localDate(at)}T12:30`;
+                        el('food-add-datetime').dispatchEvent(new window.Event('change', { bubbles: true }));
+                    }
+                    const label = el('food-add-time-label').textContent;
+                    await sleep(6000); // the test swipes over the open sheet
+                    if (el('food-add-time-label').textContent.replace(/\d\d:\d\d/, '') !== label.replace(/\d\d:\d\d/, '')) bad('the sheet changed its day');
+                    el('food-add-manual-btn').click();
+                }
+                await sleep(1000);
+                const put = (id, v) => { el(id).value = v; el(id).dispatchEvent(new window.Event('input', { bubbles: true })); };
+                put('food-name', e.id);
+                if (op === 'add') for (const [f, v] of [['weight', 100], ['carbs', 10], ['protein', 10], ['fat', 1]]) put(`food-${f}`, v);
+                e.sheet = el('food-datetime-label').textContent;
+                if (readDay(el('food-date-text').textContent) !== (op === 'add' ? under : down.day)) bad('the day changed under the open sheet');
+                el('food-modal-save-btn').click();
+            }
+            const same = stored.join('\n');
+            let now = stored;
+            for (let i = 0; i < 30 && now.join('\n') === same; i++) { await sleep(500); now = await lines(); }
+            await sleep(700); // a second write would show here
+            now = await lines();
+            const gone = stored.filter((l) => !now.includes(l));
+            const added = now.filter((l) => !stored.includes(l));
+            if (op === 'add') {
+                const hm = /(\d\d):(\d\d)/.exec(e.sheet);
+                const says = [/Today/.test(e.sheet) ? 0 : /Yesterday/.test(e.sheet) ? 1 : readDay(e.sheet), hm && +hm[1] * 60 + +hm[2]];
+                e.stored = added[0] && when(added[0]);
+                if (gone.length || added.length !== 1) bad('not exactly one entry added');
+                else if (`${e.stored}` !== `${says}`) bad('not at the day and time the sheet shows');
+            } else {
+                const rows = stored.filter((l) => l.includes(` ${down.row[0]} `) && Math.round(+l.split(' ').at(-2)) === down.row[1]);
+                if (!rows.length || rows.some((l) => when(l)[0] !== down.day)) bad('the row under the finger is of another day than the date on screen');
+                e.stored = gone[0] && when(gone[0]);
+                if (gone.length !== 1 || added.length !== (op === 'edit' ? 1 : 0)) bad('not exactly one entry changed');
+                else if (e.stored[0] !== down.day) bad('of another day than the one on screen');
+                else if (op === 'edit' && `${when(added[0])}` !== `${e.stored}`) bad('the edit moved the entry');
+            }
+            if (e.why) g.bad.push({ ...e, gone, added });
+            stored = now;
+            g.last = e;
+            g.n += 1;
+        };
+        (async () => {
+            for (;;) {
+                await sleep(200);
+                const op = !shut('food-add-sheet') ? 'add' : !shut('food-modal') ? 'edit' : menu() ? 'delete' : null;
+                if (op) await finish(op);
+            }
+        })();
     }
 
     // The open workout session as the user sees it (bd med-gvp5). `box` is the
