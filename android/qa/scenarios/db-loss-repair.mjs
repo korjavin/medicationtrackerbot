@@ -1,0 +1,198 @@
+// med-4kmt.1, throwaway: can the start right after the stop still save the database? A half record at the
+// log's end (cut by hand, and real ones from stops), then: nothing / the end cut off / an empty next log /
+// throwaway data from the page until LevelDB changes logs. Then three starts. By script only: nothing of
+// this is in the app. Findings, never failures.
+import { readdirSync } from 'node:fs';
+import { makeLab } from '../db-loss-lib.mjs';
+export const retry = false;
+const HAND = 5; // tries per arm and subject on logs cut by hand
+const HARVEST = 200; // stops at most to get real half records on this WebView
+const WANT = 4;
+const HARVEST_MS = 45 * 60_000;
+const KILLED = 20; // throwaway writes that are stopped on the way
+const HALFWAY = 200; // repairs shot on the way
+const FIXTURES = new URL('../fixtures/db-loss/', import.meta.url).pathname; // real ones from 113, run 51407170190
+
+export default async function dbLossRepair(ctx) {
+  const { shell, sleep, log, pkg } = ctx;
+  const r = (ctx.results.dbLossRepair = { tries: [], killed: [], harvest: {}, errors: [] });
+  const lab = await makeLab(ctx);
+  const { app, bare } = lab.subjects;
+  r.webview = await shell('dumpsys webviewupdate | grep -i "current webview package"');
+  const guard = async (name, fn) => {
+    try { await fn(); } catch (e) {
+      r.errors.push({ name, error: String(e?.stack || e).slice(0, 600) }); log('CASE ERROR', name, e?.stack || e);
+      for (let i = 0; ; i++) { try { await lab.stop(); await lab.gone(); break; } catch (x) { if (i > 20) throw x; await sleep(5000); } }
+    }
+  };
+  const save = (kind, row) => { r[kind].push(row); lab.record({ [kind]: row }); log(kind.toUpperCase(), JSON.stringify(row)); };
+  const seen = (st) => ({ ids: Object.keys(st.seed || {}), ns: st.ns || [] });
+  // The empty page keeps one entry per slot (n % 500): there, a later entry in the slot is no loss.
+  const lacks = (st, b) => {
+    const h = seen(st);
+    const ids = new Set(h.ids);
+    const ns = new Set(h.ns);
+    const slot = new Map(h.ns.map((x) => [x % 500, x]));
+    const there = b.ids.length ? (x) => ns.has(x) : (x) => slot.get(x % 500) >= x;
+    return b.ids.filter((x) => !ids.has(x)).length + b.ns.filter((x) => !there(x)).length;
+  };
+  let n = 900_000;
+
+  await ctx.step('seed both', async () => {
+    await lab.seedApp(); await lab.keep(app, 'whole');
+    const page = await lab.start(bare);
+    for (let i = 0; i < 200; i++) await page.evaluate((x) => window.bare.save(x), i);
+    await lab.stop(); await lab.gone(); await lab.keep(bare, 'whole');
+  });
+
+  // 1. An undamaged store: the repair changes no byte. On the seeded ones, and after every clean stop below.
+  const untouched = async (s) => {
+    const a = await lab.sums(s); const did = await lab.repair(s); const b = await lab.sums(s);
+    return !did.length && a === b;
+  };
+  r.untouched = { yes: 0, no: 0 };
+  const note = (ok) => { r.untouched[ok ? 'yes' : 'no']++; };
+  await guard('untouched', async () => { for (const s of [app, bare]) { await lab.putBack(s, 'whole'); note(await untouched(s)); } });
+
+  // 2. When does the app's process first hold the database files? Shell code runs before that or not.
+  r.firstHeld = [];
+  for (let i = 0; i < 5; i++) await guard(`first held ${i}`, async () => {
+    await lab.stop(); await lab.gone(); await lab.putBack(app, 'whole');
+    const t = await lab.now();
+    const out = await shell(`am start -n ${pkg}/${app.activity} >/dev/null; for i in $(seq 1 400); do p=$(pidof ${pkg}); if [ -n "$p" ] && ls -l /proc/$p/fd 2>/dev/null | grep -q indexeddb.leveldb; then date +%s.%N; break; fi; sleep 0.02; done`);
+    const lines = (await shell(`logcat -d -v epoch -T ${t}`)).split('\n');
+    const at = (re) => Number((lines.find((l) => re.test(l)) || '').trim().slice(0, 14)) || null;
+    const start = at(new RegExp(`Start proc \\d+:${pkg}/`));
+    const row = { start, webviewLoads: at(/WebViewFactory: Loading/), held: Number(out.trim().slice(0, 14)) || null };
+    r.firstHeld.push({ webviewLoadsAfterMs: Math.round((row.webviewLoads - start) * 1000), heldAfterMs: Math.round((row.held - start) * 1000) });
+    log('HELD', JSON.stringify(r.firstHeld.at(-1)));
+  });
+
+  // 3. A repair shot on the way: truncate is one call, so the file has the old or the new size, never another.
+  await guard('repair shot on the way', async () => {
+    await lab.stop(); await lab.gone(); await lab.putBack(app, 'whole');
+    await lab.damage['last log record cut in half'](app);
+    const { log: l } = await lab.inspect(app);
+    const f = `${app.dir}/${l.name}`;
+    const want = await lab.head(f, l.good);
+    const out = await shell(`cp ${f} /data/local/tmp/half.log; cd /data/local/tmp; for i in $(seq 1 ${HALFWAY}); do cp half.log x.log; truncate -s ${l.good} x.log & p=$!; usleep $((RANDOM % 6000)); kill -9 $p 2>/dev/null; wait $p 2>/dev/null; echo "$(stat -c %s x.log) $(head -c ${l.good} x.log | sha256sum | cut -d" " -f1)"; done | sort | uniq -c`);
+    r.halfway = { from: l.size, to: l.good, sameStart: out.split('\n').every((x) => x.includes(want)), sizes: out.split('\n').map((x) => x.trim().split(/\s+/).slice(0, 2)) };
+    log('HALFWAY', JSON.stringify(r.halfway));
+  });
+
+  /** One damaged copy (in the ring as `slot`) through one arm and three starts. */
+  const arms = ['left as it is', 'end cut off', 'empty next log', 'throwaway write'];
+  const base = {}; // what the first start shows when nothing was done: every complete record
+  const go = async (s, slot, arm, source, i) => {
+    await lab.stop(); await lab.gone();
+    await lab.putBack(s, slot);
+    const before = (await lab.inspect(s)).log;
+    const f = `${s.dir}/${before.name}`;
+    const headBefore = await lab.head(f, before.good);
+    const row = { source, subject: s.name, arm, i, tail: before.tail, why: before.why, records: before.records };
+    if (arm === 'end cut off') {
+      row.did = await lab.repair(s);
+      const after = (await lab.inspect(s)).log;
+      row.sameStart = after.size === before.good && (await lab.head(f, before.good)) === headBefore;
+      row.recordsAfter = after.records;
+      row.secondRepairDoesNothing = await untouched(s);
+    }
+    if (arm === 'empty next log') await lab.nextLog(s);
+    row.starts = [];
+    for (let k = 0; k < 3; k++) {
+      const t = await lab.now();
+      const page = await lab.start(s);
+      await sleep(2500);
+      const st = await lab.state(s, page);
+      if (k === 0 && arm === 'throwaway write') {
+        row.throwaway = await lab.throwaway(page);
+        await sleep(1000);
+        const files = await lab.files(s);
+        row.damagedLogGone = !files.some((x) => x.name === before.name);
+        row.filesAfter = files.map((x) => `${x.name}:${x.size}`).join(' ');
+      }
+      const id = ++n;
+      await lab.saveByHand(s, page, id);
+      await lab.waitSaved(t, id);
+      const l = await lab.logs(t);
+      await lab.stop(); await lab.gone();
+      if (k === 0 && arm === arms[0]) base[`${s.name}-${slot}`] = seen(st);
+      const b = base[`${s.name}-${slot}`];
+      row.starts.push({ shown: seen(st).ids.length + seen(st).ns.length, missing: b ? lacks(st, b) : null, loss: l.lossLine || l.opens.some((o) => o.dataLoss === 'total') });
+    }
+    row.lost = row.starts.some((x) => x.loss);
+    save('tries', row);
+  };
+
+  await ctx.step('logs cut by hand', async () => {
+    for (const s of [app, bare]) {
+      await lab.putBack(s, 'whole');
+      await lab.damage['last log record cut in half'](s);
+      await lab.keep(s, 'hand');
+      for (let i = 0; i < HAND; i++) for (const arm of arms) await guard(`hand ${s.name} ${arm} ${i}`, () => go(s, 'hand', arm, 'by hand', i));
+    }
+  });
+  await ctx.step('real half records from 113', async () => {
+    for (const d of readdirSync(FIXTURES)) {
+      const s = d.startsWith('app') ? app : bare;
+      await guard(`load ${d}`, async () => {
+        await lab.stop(); await lab.gone();
+        await lab.load(s, FIXTURES + d); await lab.keep(s, d);
+        for (const arm of arms) await guard(`${d} ${arm}`, () => go(s, d, arm, `real, ${d}`, 0));
+      });
+    }
+  });
+
+  // 4. Real ones on this WebView: saves until a force-stop, as the count does; the disk read right after.
+  await ctx.step('real half records on this WebView', async () => {
+    const t0 = Date.now();
+    const h = (r.harvest = { stops: 0, half: 0 });
+    await lab.stop(); await lab.gone(); await lab.putBack(app, 'whole');
+    for (let i = 0; i < HARVEST && h.half < WANT && Date.now() - t0 < HARVEST_MS; i++) {
+      await guard(`harvest ${i}`, async () => {
+        const page = await lab.start(app);
+        await lab.stream(app, page, 1_000_000 + i * 1000);
+        await shell(`sleep ${(0.3 + Math.random() * 1.2).toFixed(2)}; am force-stop ${pkg}`);
+        await lab.gone();
+        const d = await lab.inspect(app);
+        h.stops++;
+        if (d.log?.tail === 'unfinished' || d.manifest?.tail === 'unfinished') {
+          const slot = `real${++h.half}`;
+          log('HALF', slot, JSON.stringify(d));
+          await lab.keep(app, slot); lab.pull(app, slot, `app-${slot}`);
+          await lab.putBack(app, 'whole');
+        } else note(await untouched(app));
+      });
+    }
+    log('HARVEST', JSON.stringify(h));
+  });
+  for (let k = 1; k <= r.harvest.half; k++) for (const arm of arms) await guard(`real${k} ${arm}`, () => go(app, `real${k}`, arm, 'real, this WebView', k));
+
+  // 5. The throwaway write itself stopped on the way.
+  const took = r.tries.filter((x) => x.subject === 'app' && x.throwaway).map((x) => x.throwaway.all).sort((a, b) => a - b);
+  const span = took[Math.floor(took.length / 2)] || 1500;
+  for (let i = 0; i < KILLED; i++) await guard(`throwaway stopped ${i}`, async () => {
+    await lab.stop(); await lab.gone(); await lab.putBack(app, 'hand');
+    const old = (await lab.inspect(app)).log.name;
+    const page = await lab.start(app);
+    await sleep(1500);
+    const wait = Math.round(Math.random() * span * 1.1);
+    lab.throwaway(page).catch(() => {});
+    await shell(`sleep ${(wait / 1000).toFixed(2)}; am force-stop ${pkg}`);
+    await lab.gone();
+    const files = await lab.files(app);
+    const row = { i, wait, damagedLogGone: !files.some((x) => x.name === old), starts: [] };
+    for (let k = 0; k < 2; k++) {
+      const t = await lab.now();
+      const p = await lab.start(app);
+      await sleep(2500);
+      const st = await lab.state(app, p);
+      const l = await lab.logs(t);
+      await lab.stop(); await lab.gone();
+      row.starts.push({ missing: base['app-hand'] ? lacks(st, base['app-hand']) : null, loss: l.lossLine || l.opens.some((o) => o.dataLoss === 'total') });
+    }
+    row.lost = row.starts.some((x) => x.loss);
+    save('killed', row);
+  });
+  log('UNTOUCHED', JSON.stringify(r.untouched));
+}

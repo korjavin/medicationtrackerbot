@@ -3,7 +3,8 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { parseLog } from './leveldb-log.mjs';
+import { createHash } from 'node:crypto';
+import { parseLog, repairSize } from './leveldb-log.mjs';
 
 const adb = (...args) => execFileSync('adb', args, { maxBuffer: 1 << 28 });
 const LOSS = /corrupted \(and deleted\)|Got corruption|Failed to open LevelDB/;
@@ -198,6 +199,50 @@ export async function makeLab(ctx) {
       'CURRENT missing': (s) => shell(`rm ${s.dir}/CURRENT`),
       'MANIFEST missing': async (s) => shell(`rm ${await lab.path(s, /^MANIFEST/)}`),
       'directory missing': (s) => shell(`rm -rf ${s.dir}`),
+    },
+    /** sha256 of every file, or of the first `n` bytes of one. */
+    sums: async (s) => (await shell(`cd ${s.dir} && sha256sum *`)).split('\n').sort().join('\n'),
+    head: async (path, n) => createHash('sha256').update(adb('exec-out', `cat ${path}`).subarray(0, n)).digest('hex'),
+    /** Cut an unfinished end off the newest log and MANIFEST; touches nothing else, and nothing when clean. */
+    async repair(s) {
+      const done = [];
+      for (const re of [/\.log$/, /^MANIFEST/]) {
+        const name = lab.newest(await lab.files(s), re);
+        const to = name ? repairSize(adb('exec-out', `cat ${s.dir}/${name}`)) : null;
+        if (to !== null) { await shell(`truncate -s ${to} ${s.dir}/${name}`); done.push({ name, to }); }
+      }
+      return done;
+    },
+    /** An empty log with the next number: LevelDB goes on writing in the last log only. No byte of Chromium's changed. */
+    async nextLog(s) {
+      const top = Math.max(...(await lab.files(s)).map((f) => Number((/(\d{6})/.exec(f.name) || [])[1] || 0)));
+      await as(`touch ${s.dir}/${String(top + 1).padStart(6, '0')}.log`);
+    },
+    /** From the page: `mb` MB into a scratch database of the same origin, then delete it. Answers the ms. */
+    throwaway: (page, mb = 5) => page.evaluate(async (n) => {
+      const t0 = performance.now();
+      const db = await new Promise((res, rej) => {
+        const q = indexedDB.open('dbl-scratch', 1);
+        q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+      });
+      const part = 'x'.repeat(60000); // over 64 KB Chromium would put it into a blob file, past the log
+      for (let i = 0; i < n; i++) {
+        await new Promise((res, rej) => { const tx = db.transaction('s', 'readwrite'); for (let k = 0; k < 18; k++) tx.objectStore('s').put(part, i * 18 + k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+      }
+      const wrote = performance.now() - t0;
+      db.close();
+      await new Promise((res, rej) => { const q = indexedDB.deleteDatabase('dbl-scratch'); q.onsuccess = res; q.onerror = () => rej(q.error); });
+      console.log('dbl throwaway done');
+      return { wrote: Math.round(wrote), all: Math.round(performance.now() - t0) };
+    }, mb),
+    /** A pulled directory back onto the device, as the app's own files. */
+    async load(s, local) {
+      const tmp = '/data/local/tmp/dbl-load';
+      await shell(`rm -rf ${tmp}`);
+      adb('push', local, tmp);
+      const names = (await shell(`ls ${tmp}`)).split(/\s+/).filter(Boolean);
+      await as(`rm -rf ${s.dir}; mkdir -p ${s.dir}; cd ${s.dir}; touch ${names.join(' ')}`);
+      for (const f of names) await shell(`cat ${tmp}/${f} > ${s.dir}/${f}`);
     },
     /** The phone's own reminder list, alarms, and what else outlives the database. */
     async outside() {

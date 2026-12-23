@@ -15,7 +15,8 @@ const mask = (c) => ((((c >>> 15) | (c << 17)) >>> 0) + 0xa282ead8) >>> 0;
 const BLOCK = 32768;
 
 export function parseLog(b) {
-  const r = { size: b.length, records: 0, tail: 'clean', why: null, last: null, bad: null };
+  // good: where the last complete record ends (all its fragments there), the place a repair would cut at.
+  const r = { size: b.length, records: 0, tail: 'clean', why: null, last: null, bad: null, good: 0 };
   let inRecord = false;
   for (let off = 0; off < b.length;) {
     const left = BLOCK - (off % BLOCK);
@@ -34,9 +35,16 @@ export function parseLog(b) {
     r.records++;
     r.last = { off, len };
     off = end;
+    if (!inRecord) r.good = end;
   }
   if (inRecord) { r.tail = 'unfinished'; r.why = 'fragmented record without its last part'; }
   return r;
+}
+
+/** The size to cut an unfinished log to, or null: leave it alone (clean, or damaged in another way). */
+export function repairSize(b) {
+  const r = parseLog(b);
+  return !r.bad && r.tail === 'unfinished' && r.good < b.length ? r.good : null;
 }
 
 // Self-check: node leveldb-log.mjs
@@ -56,5 +64,29 @@ if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   assert.equal(parseLog(Buffer.concat([two.subarray(0, 21), rec('more'), rec('more')])).bad.why, 'checksum mismatch');
   assert.equal(parseLog(rec('a', 2)).tail, 'unfinished');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b')])).bad.why, 'partial record without end');
+  assert.equal(repairSize(two), null);
+  assert.equal(repairSize(two.subarray(0, 15)), 12);
+  assert.equal(repairSize(two.subarray(0, 19)), 12); // the header there, the payload not: every real case so far
+  assert.equal(repairSize(Buffer.concat([rec('hello'), rec('a', 2)])), 12); // a first part alone goes too
+  assert.equal(repairSize(Buffer.concat([two.subarray(0, 21), rec('more'), rec('more')])), null); // too late: not ours
+  // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).
+  const { readFileSync } = await import('node:fs');
+  for (const f of process.argv.slice(2)) {
+    const all = readFileSync(f);
+    const p = parseLog(all);
+    const b = all.subarray(0, p.good);
+    if (p.tail === 'clean' && !p.bad) assert.equal(repairSize(all), null);
+    const ends = [];
+    for (let n = b.length; n >= Math.max(1, b.length - 60_000);) { const g = parseLog(b.subarray(0, n)).good; ends.unshift(g); n = g - 1; }
+    let cuts = 0;
+    for (let n = Math.max(ends[0], b.length - 4000); n < b.length; n++) {
+      const want = ends.filter((e) => e <= n).at(-1);
+      const got = repairSize(b.subarray(0, n)) ?? n;
+      // At a record's end nothing is unfinished; in the zero padding of a block's end neither.
+      assert.ok(got === want || (got === n && parseLog(b.subarray(0, n)).tail === 'clean'), `${f} cut at ${n}: ${got}, wanted ${want}`);
+      cuts++;
+    }
+    console.log(f.split('/').slice(-2).join('/'), 'size', all.length, 'tail', p.tail, 'bad', Boolean(p.bad), 'cuts checked', cuts);
+  }
   console.log('ok');
 }

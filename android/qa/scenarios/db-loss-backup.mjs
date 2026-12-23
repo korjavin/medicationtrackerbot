@@ -39,6 +39,8 @@ export default async function dbLossBackup(ctx) {
     'loss, app started once, backup': async (one) => { await flip(); one.afterLoss = await open(); await leave(); one.second = await backup(); },
     'loss, backup before any start': async (one) => { await flip(); one.second = await backup(); },
     'half record at the end, backup before any start': async (one) => { await cut(); one.second = await backup(); },
+    // The window: a doomed database that looks healthy for one whole start.
+    'half record, one start that looks fine, backup': async (one) => { await cut(); one.afterLoss = await open(); await leave(); one.diskAtBackup = await lab.inspect(app); one.second = await backup(); },
     'app force-stopped, so the second backup is refused': async (one) => { await flip(); one.afterLoss = await open(); await lab.stop(); await lab.gone(); one.second = await backup(); },
     'no loss (control)': async (one) => { one.second = await backup(); },
   };

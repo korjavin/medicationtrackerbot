@@ -80,6 +80,7 @@ export default async function dbLossRate(ctx) {
     const page = await lab.start(s);
     const l = await lab.logs(t);
     const st = await lab.state(s, page);
+    if (s.name === 'app') m.seed ||= st.seed;
     const have = new Set(st.ns);
     let missingSaves;
     if (s.name === 'bare') {
@@ -111,6 +112,7 @@ export default async function dbLossRate(ctx) {
       // Start over: only here, and only this subject.
       await lab.stop(); await lab.gone();
       m.shown = new Set(); m.history = [];
+      m.seed = null; // a refill that throws must not leave the last store's list behind (run 51407165002, tries 463-522)
       if (s.name === 'app') m.seed = (await lab.seedApp()).seed;
       return { res, page: await lab.start(s) };
     }
