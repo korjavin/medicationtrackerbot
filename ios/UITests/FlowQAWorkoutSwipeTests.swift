@@ -150,7 +150,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         }
         sameSets("d")
 
-        // h. A tap on the tick right after a swipe works. Last: it logs a set.
+        // h. A tap on the tick right after a swipe works. It logs a set.
         go(2)
         let tick = QA.target(QA.flow(app), "tick")
         XCTAssertNotNil(tick, "h. no pending set on exercise 2")
@@ -165,6 +165,25 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         note("h. tap after a swipe, ms after the swipe's finger-down", touches(after?["session"] as? [String: Any]).last ?? -1)
         shot("h-ticked")
         sameSets("h", ticked: 2)
+
+        // i. A tap on a done tick while the strip is not standing changes no
+        // set. XCUITest can't touch within a real movement, so the page holds
+        // the strip 10 px off for 12 s (driver.js, a tap on the title); the
+        // Android twin taps into real movements.
+        go(1)
+        let was = settled()?["done"] as? [String] ?? []
+        if let title = QA.target(QA.flow(app), "title"), let tick = QA.target(QA.flow(app), "doneTick") {
+            QA.coordinate(app, title).tap()
+            QA.coordinate(app, tick).tap()
+        } else { XCTFail("i. no title or done tick on screen") }
+        Thread.sleep(forTimeInterval: 13)
+        let held = settled()
+        let trace = held?["strip"] as? [String: Any]
+        let ignored = trace?["ignored"] as? [String] ?? []
+        note("i. taps while the strip is held off", ["pxOff": trace?["off"] ?? "", "ignored": ignored, "before": was, "after": held?["done"] ?? ""])
+        XCTAssertFalse(ignored.isEmpty, "i. no tap met the tick while the strip was off: \(QA.json(trace))")
+        XCTAssertEqual(held?["done"] as? [String], was, "i. DONE SETS changed by a tap on a moving exercise")
+        XCTAssertEqual(held?["box"] as? Int, held?["current"] as? Int, "i. screen and state disagree")
 
         let strip = settled()?["strip"] as? [String: Any]
         note("frames while moving / with an empty exercise in view", [strip?["frames"] ?? "", strip?["blank"] ?? ""])

@@ -1206,6 +1206,70 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
         });
 
+        // A finger's tap: pointerdown, then a click with detail 1 (UI Events);
+        // a keyboard's or assistive tech's click has no pointer and detail 0.
+        // `between`: what the strip does while the finger is down. Which
+        // element a moving page puts under the finger only a device shows.
+        const tap = (sel, between = () => {}) => {
+            const { window } = env;
+            const at = () => strip().querySelector(`.wg-session-strip__box:not([inert]) ${sel}`);
+            at().dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+            between();
+            at().dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+        };
+
+        it('a tap that starts or ends while the strip moves does nothing; at rest and from the keyboard it works', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            swipeTo(1);
+            const state = () => JSON.stringify(window.WorkoutSessionsState.logs.map((l) => [l.sets, l._drafts, l._targetSets]));
+            const DONE = '.wg-set--done .wg-set__done';
+            window._ensureLogSets(window.WorkoutSessionsState.logs[1]);
+            const before = state();
+            window.safeConfirm = vi.fn();
+            for (const sel of [DONE, '.wg-set__cell', '.wg-set__idx']) {
+                dragTo(1.1);
+                tap(sel);
+                tap(sel, () => { dragTo(1); strip().dispatchEvent(new window.Event('scrollend')); }); // down while moving, up at rest
+                tap(sel, () => dragTo(1.1)); // down at rest, moving when it lifts
+                dragTo(1);
+            }
+            expect(state()).toBe(before);
+            expect(document.querySelector('.mt-confirm-modal, .wg-set__more')).toBeNull();
+            expect(window.safeConfirm).not.toHaveBeenCalled();
+
+            const done = () => window.WorkoutSessionsState.logs[1].sets.length;
+            const had = done();
+            tap(DONE);
+            expect(done()).toBe(had - 1);
+            // A swipe's own touch ends in pointercancel, not in a click.
+            dragTo(1.1);
+            strip().dispatchEvent(new window.Event('pointerdown'));
+            strip().dispatchEvent(new window.Event('pointercancel'));
+            swipeTo(1);
+            setRows(document)[had - 1].querySelector('.wg-set__done').click(); // detail 0
+            expect(done()).toBe(had);
+        });
+
+        it('a tick stays on its exercise when the engine snaps back as the rest bar opens', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            swipeTo(1);
+            // Mirrors Chromium 113: the rest bar changes the strip's height and the
+            // layout snaps to the box the swipe came from (CSS Scroll Snap "re-snap")
+            // when the scroll animation had a step left. jsdom lays nothing out.
+            const rest = window._startRest;
+            window._startRest = (...a) => { rest(...a); strip().scrollLeft = 0; };
+            const had = window._ensureLogSets(window.WorkoutSessionsState.logs[1]).length;
+            window.addLocalSet(1);
+            tap('.wg-set:not(.wg-set--done) .wg-set__done');
+            strip().dispatchEvent(new window.Event('scrollend'));
+            expect(window.WorkoutSessionsState.logs[1].sets.length).toBe(had + 1);
+            expect(document.getElementById('workout-session-rest').hidden).toBe(false);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            expect(window.WorkoutSessionsState.ui.current).toBe(1);
+        });
+
         // iOS: the shell's left-edge Back and the strip both see the touch.
         it('Back while the strip is moving minimises without a step, also when it waits for a save', async () => {
             const { window, document } = env;

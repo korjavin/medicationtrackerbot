@@ -382,7 +382,7 @@ function renderWorkoutSessionLogs(logsContainer) {
 // derived from them. At rest only the current box has content; the others are
 // empty and inert. A drag fills the boxes it can bring into view (still inert),
 // and once the strip stands on a box the settle goes there like Prev / Next.
-// The gesture itself is the engine's: no pointer or touch listeners here.
+// The gesture itself is the engine's: nothing here detects a swipe.
 const SESSION_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
 
 function _sessionStrip() {
@@ -458,6 +458,27 @@ function _bindSessionStrip(strip) {
         quiet = setTimeout(settle, SESSION_STRIP_QUIET_MS);
     }, { passive: true });
     strip.addEventListener('scrollend', settle);
+    _bindSessionTaps(strip);
+}
+
+// A card that is moving out stays live until the settle, so a touch meant to
+// stop or follow the strip could un-tick a set on it. A tap counts only if the
+// strip stood on the current exercise when the finger went down and still does.
+// Keyboard and assistive-tech clicks have no pointer (detail 0) and pass.
+function _bindSessionTaps(strip) {
+    const stands = () => _stripStandsOn(strip, _sessionBox());
+    let still = true;
+    strip.addEventListener('pointerdown', () => { still = stands(); }, { capture: true, passive: true });
+    strip.addEventListener('pointercancel', () => { still = true; }, { capture: true, passive: true });
+    strip.addEventListener('click', (e) => {
+        if (e.detail === 0 || (still && stands())) return;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
+    // A tick opens the rest bar, which changes the strip's height. Chromium 113
+    // then snaps back to the exercise the swipe came from if its own scroll
+    // animation had a step left: stay where the tap was.
+    strip.addEventListener('click', () => { if (strip.isConnected) _placeSessionStrip(strip); });
 }
 
 // The previous and next box, and the one after when a second flick follows

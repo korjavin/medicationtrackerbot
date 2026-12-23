@@ -90,6 +90,7 @@ async function swipes(ctx, r) {
   };
   const { sets, done } = await state();
   // `ticked`: the exercise whose tick the check taps once; everywhere else no done set may change.
+  // 'any': the check compares every tap itself.
   const check = async (name, fn, ticked = null) => {
     r.now = name;
     ctx.log('check', name);
@@ -104,7 +105,7 @@ async function swipes(ctx, r) {
         if (emptyFrames) problems.push(`${emptyFrames} frames showed an empty exercise`);
         const ticks = to.strip.ticks.slice(from.strip.ticks.length);
         const unchanged = to.done.every((d, i) => i === ticked || d === from.done[i]);
-        r.sets[name] = { before: from.done, after: to.done, ticks, asExpected: unchanged && ticks.length === (ticked === null ? 0 : 1) };
+        r.sets[name] = { before: from.done, after: to.done, ticks, asExpected: ticked === 'any' ? !problems.length : unchanged && ticks.length === (ticked === null ? 0 : 1) };
         if (!r.sets[name].asExpected) problems.push(`DONE SETS: ${JSON.stringify(r.sets[name])}, last touches ${JSON.stringify(await trace(3))}`);
         r.checks[name] = { ...seen, emptyFrames, ...(problems.length && { problems, state: to }) };
         if (problems.length) throw new Error(problems.join('; '));
@@ -183,7 +184,8 @@ async function swipes(ctx, r) {
   // `input swipe` waits for the app to take each event, so on this emulator a busy page stretches a
   // 90 ms flick to 200 ms and it lifts at a standstill. A finger does not wait, so where these land is
   // recorded only, and the checks below send the engine the same touches with a finger's timestamps.
-  // Kept for the done sets: a set was lost once while the script flicked like this (run 51197818583).
+  // Kept for the done sets: a done set was lost twice before a tap on a moving card was ignored, once
+  // while the script flicked like this (run 51197818583) and once in check h (run 51200750827).
   await check('adb flicks: no done set changes (landing recorded)', async () => {
     const landed = { single: [], double: [] };
     for (let i = 0; i < 5; i++) {
@@ -383,7 +385,7 @@ async function swipes(ctx, r) {
     return { rightEdge };
   });
 
-  // Last: it logs a set.
+  // It logs a set.
   await check('h. a tap on the tick right after a swipe ticks it', async () => {
     await go(2);
     const t = await centre(PENDING);
@@ -407,6 +409,56 @@ async function swipes(ctx, r) {
   const end = (await state()).done;
   r.setsOverall = { before: done, after: end };
   if (end[0] !== done[0] || end[1] !== done[1] || !end[2].startsWith(`${done[2]} `)) failed.push(`DONE SETS over the run: ${JSON.stringify(r.setsOverall)}`);
+
+  // Last: some of these taps are real ones. Nothing here waits for the strip to stand. A finger that
+  // went down while it was off an exercise may change no set; one that went down on a standing
+  // exercise is a tap, and may change one set of that exercise only. Afterwards screen and state agree.
+  await check('i. taps during and right after the movement, without waiting', async () => {
+    const taps = [];
+    const DONE3 = `${LIVE} .wg-set:nth-child(3 of .wg-set) .wg-set__done`;
+    const tapAt = async (what, x, y) => {
+      const was = (await state()).done;
+      const now = Date.now() / 1000;
+      await touch('touchStart', x, y, now);
+      await touch('touchEnd', x, y, now + 0.05);
+      const s = await settled();
+      const pos = await page.evaluate(() => window.__swipeTrace.at(-1).at[0][1]); // where the strip stood at the finger-down
+      const changed = s.done.flatMap((d, i) => (d === was[i] ? [] : [i]));
+      const byOne = changed.every((i) => Math.abs((s.done[i] && s.done[i].split(' | ').length) - (was[i] && was[i].split(' | ').length)) === 1);
+      taps.push({ what, pos, changed, box: s.box, current: s.current });
+      const standing = Math.abs(pos - Math.round(pos)) < 0.005;
+      if (changed.length > (standing ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by a tap with the strip at ${pos}: ${JSON.stringify({ was, now: s.done })}`);
+      if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
+    };
+    // A short flick beside the third done tick that comes back, then a still finger there: the tick
+    // slides under it.
+    for (const dist of [30, 45, 60]) {
+      for (const pause of [0, 15, 30, 60]) {
+        await go(1);
+        await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), DONE3);
+        await sleep(300);
+        const t = await centre(DONE3);
+        const x = t.x - 31; // left of the 44 px tick
+        await flick(x, x - dist, 60, t.y);
+        if (pause) await sleep(pause);
+        await tapAt(`moving, ${dist} px, +${pause} ms`, x, t.y);
+      }
+    }
+    // A whole swipe, then a tap where the next exercise's third tick will be.
+    await go(1);
+    await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'nearest' }), DONE3);
+    const next = await centre(DONE3);
+    for (const pause of [0, 100, 200, 300, 400, 500, 600, 800]) {
+      await go(0);
+      await flick(...left, 90);
+      if (pause) await sleep(pause);
+      await tapAt(`after a swipe, +${pause} ms`, next.x, next.y);
+    }
+    const moving = taps.filter((t) => Math.abs(t.pos - Math.round(t.pos)) >= 0.005).length;
+    r.tapsWhileMoving = { taps, moving };
+    if (!moving) throw new Error('no tap met a moving strip');
+    return { taps: taps.length, whileMoving: moving, setsChangedByRealTaps: taps.filter((t) => t.changed.length).length };
+  }, 'any');
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
   if (failed.length) throw new Error(failed.join(' | '));

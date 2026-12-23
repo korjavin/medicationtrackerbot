@@ -1900,21 +1900,46 @@
     // how many of them a box in view was empty. `path`: each box it stood on,
     // with the exercise shown there. `touches`: ms between finger-downs.
     // `ticks`: every click a set's tick got, so a set that changed without a
-    // meant tap shows whether a touch pressed it.
+    // meant tap shows whether a touch pressed it; `ignored`: the ones the app
+    // stopped because the strip was moving. `off`: px between the strip and
+    // the exercise at each finger-down.
+    // A tap on the session's title holds the strip 10 px off its exercise for
+    // 12 s: XCUITest can't touch within a real movement (about 2 s between
+    // touches), so this is how a real tap meets a strip that isn't standing.
     function traceStrip() {
-        const t = qa.memo.strip = { frames: 0, blank: 0, path: [], touches: [], ticks: [] };
+        const t = qa.memo.strip = { frames: 0, blank: 0, path: [], touches: [], off: [], ticks: [], ignored: [] };
+        const live = () => document.querySelector('#workout-session-logs > .wg-session-strip');
         let down = 0;
+        let ticked = null;
         document.addEventListener('click', (e) => {
             const tick = e.target.closest && e.target.closest('.wg-session-strip .wg-set__done');
+            ticked = null;
             if (!tick) return;
             const card = tick.closest('.wg-session-strip__box');
-            t.ticks.push(`exercise ${Array.from(card.parentNode.children).indexOf(card)}, set ${Array.from(card.querySelectorAll('.wg-set__done')).indexOf(tick)}, ${Math.round(window.performance.now()) - down} ms after finger-down`);
+            ticked = `exercise ${Array.from(card.parentNode.children).indexOf(card)}, set ${Array.from(card.querySelectorAll('.wg-set__done')).indexOf(tick)}, ${Math.round(window.performance.now()) - down} ms after finger-down`;
+            t.ignored.push(ticked);
         }, { capture: true });
+        document.addEventListener('click', () => { if (ticked) t.ticks.push(t.ignored.pop()); }); // it got through
         document.addEventListener('touchstart', () => {
             const now = Math.round(window.performance.now());
             t.touches = [...t.touches.slice(-5), now - down];
             down = now;
+            const s = live();
+            const k = (sessionState() || {}).current;
+            t.off = [...t.off.slice(-5), s && s.children[k] ? Math.round(s.scrollLeft - s.children[k].offsetLeft) : null];
         }, { passive: true, capture: true });
+        document.getElementById('workout-session-modal-heading').addEventListener('click', () => {
+            const s = live();
+            const at = s.children[sessionState().current].offsetLeft;
+            const end = window.performance.now() + 12000;
+            s.style.scrollSnapType = 'none';
+            const hold = () => {
+                if (window.performance.now() > end) { s.style.scrollSnapType = ''; return; }
+                s.scrollLeft = at + 10 + (Math.round(window.performance.now() / 100) % 2); // keeps the scroll events coming
+                window.requestAnimationFrame(hold);
+            };
+            hold();
+        });
         const frame = () => {
             if (qa.memo.strip !== t) return;
             const strip = document.querySelector('#workout-session-logs > .wg-session-strip');
