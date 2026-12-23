@@ -27,11 +27,12 @@ export default async function foodSwipe(ctx) {
 async function swipes(ctx, r) {
   const { shell, sleep, device } = ctx;
   const failed = [];
+  let misses = [];
 
   await shell('cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural');
   const page = await ctx.step('launch: fifteen days of food', () => ctx.launchLocal(ctx.inputs?.timer ? 'flow-food-swipe-timer' : 'flow-food-swipe'));
   await sleep(3000);
-  r.engine = await page.evaluate(() => ({ ua: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], scrollend: 'onscrollend' in window }));
+  r.engine = await page.evaluate(() => ({ ua: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], scrollend: 'onscrollend' in window, coarse: matchMedia('(any-pointer: coarse)').matches, fine: matchMedia('(any-pointer: fine)').matches }));
   r.navigationMode = await shell('settings get secure navigation_mode'); // 2 = gestures
   // Its "isn't responding" dialog would take every touch (workout-swipe.mjs).
   await shell('am force-stop com.google.android.apps.nexuslauncher');
@@ -72,7 +73,8 @@ async function swipes(ctx, r) {
     const row = { check: r.now, what, want: n, data: s.date, shown: s.list, pos: s.pos, ...extra };
     r.table.push(row);
     const ok = s.tab === 'food' && s.date === n && s.list === n && s.pos === 1 && s.boxes === (n > 0 ? 3 : 2);
-    if (!ok) throw new Error(`${what}: expected day ${n}, got ${JSON.stringify(s)}, last touches ${JSON.stringify(await trace(2))}`);
+    // Noted, not thrown: the check goes on, so one run shows how often it lands wrong.
+    if (!ok) misses.push(`${what}: expected day ${n}, got ${JSON.stringify({ ...s, ...extra })}, last touches ${JSON.stringify(await trace(2))}`);
     return s;
   };
   // Day \`n\` by the date field, at the top. A strip left between two boxes is recorded, then shown afresh.
@@ -107,7 +109,9 @@ async function swipes(ctx, r) {
       await ctx.step(name, async () => {
         const problems = [];
         let seen;
+        misses = [];
         try { seen = await fn(); } catch (e) { problems.push(String(e?.message || e).split('\n')[0]); }
+        problems.push(...misses);
         if ((await logs()) !== stored) problems.push('FOOD LOGS changed');
         r.checks[name] = { ...seen, ...(problems.length && { problems }) };
         if (problems.length) throw new Error(problems.join('; '));
@@ -174,7 +178,7 @@ async function swipes(ctx, r) {
     for (const way of [back, back, back, on, on, back, on, on, back, on]) {
       await flick(way, 90, card);
       at += way === back ? 1 : -1;
-      await expectDay(at, `flick ${way === back ? 'back' : 'on'}`);
+      at = (await expectDay(at, `flick ${way === back ? 'back' : 'on'}`)).date;
     }
   });
 
@@ -287,11 +291,13 @@ async function swipes(ctx, r) {
         await Promise.all(sent);
         const g = (await trace(1))[0];
         const from = g.at[0][1];
-        await expectDay(1, `${how}, scroll +${pause} ms`, { scrollFrom: from });
-        tries.push([how, pause, from]);
+        // A second touch may stop the slide on the day it left (workout-swipe.mjs j): counted in `stayed`.
+        const s = await settled();
+        await expectDay(s.date === 2 ? 2 : 1, `${how}, scroll +${pause} ms`, { scrollFrom: from });
+        tries.push([how, pause, from, s.date]);
       }
     }
-    return { during: tries.filter((t) => t[2] > 1.01 && t[2] < 1.99).length, tries };
+    return { during: tries.filter((t) => t[2] > 1.01 && t[2] < 1.99).length, stayed: tries.filter((t) => t[3] === 2).length, tries };
   });
 
   await check('k. the page freezes 150-850 ms during the slide: at rest on the right day', async () => {

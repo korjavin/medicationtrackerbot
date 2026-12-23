@@ -6619,13 +6619,6 @@ body:has(.wg-callbar--dock) .wg-toasts {
     display: none;
 }
 
-/* A touch gesture: no wheel or arrow key moves the strip. */
-@media not all and (any-pointer: coarse) {
-    .wg-food-days {
-        overflow-x: hidden;
-    }
-}
-
 .wg-food-days__box {
     flex: 0 0 100%;
     min-width: 0;

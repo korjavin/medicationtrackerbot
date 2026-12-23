@@ -360,7 +360,9 @@ function bindFoodDayStrip() {
         if (strip.scrollLeft !== left) { wait(); return; }
         const nearest = boxes().sort((a, b) => far(a) - far(b))[0];
         if (far(nearest) > 1) {
-            // Chromium 113 drops its snap when a vertical scroll starts during it.
+            // Chromium 113 drops its snap when a vertical scroll starts during it. Later
+            // engines finish their own, and a correction would cancel one that starts late.
+            if (swiped && 'onscrollend' in window) return;
             if (tries-- > 0) place(swiped ? nearest : middle);
         } else if (nearest === middle) {
             swiped = false;
