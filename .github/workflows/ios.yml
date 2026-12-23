@@ -508,34 +508,6 @@ jobs:
           VISUAL_SCENES: ${{ inputs.visual_scenes }}
           TEST_RUNNER_WG_QA_SCENES: ${{ inputs.visual_scenes || steps.scenes.outputs.list }}
         run: |
-          # TEMPORARY (bd med-z3vh, removed before review): the scenes again and
-          # again, each time on an erased device, to catch the first keyboard.
-          while IFS='=' read -r dev udid; do
-            for i in 1 2 3 4 5 6; do
-              [ "$SECONDS" -lt 2100 ] || break
-              echo "== $dev round $i at ${SECONDS}s"
-              xcrun simctl shutdown "$udid" < /dev/null || true
-              xcrun simctl erase "$udid" < /dev/null
-              xcrun simctl bootstatus "$udid" -b < /dev/null | tail -n 1
-              sleep 20
-              xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
-                -only-testing:MedTrackerUITests/VisualQATests -destination "platform=iOS Simulator,id=$udid" \
-                -derivedDataPath build/sim -resultBundlePath "build/round-$i.xcresult" < /dev/null \
-                | grep -E ' error: |Executed|\*\* TEST' || true
-              raw="$RUNNER_TEMP/round-$i"
-              out="$GITHUB_WORKSPACE/shots/$dev/round-$i"
-              mkdir -p "$out"
-              xcrun xcresulttool export attachments --path "build/round-$i.xcresult" --output-path "$raw" || true
-              if [ -f "$raw/manifest.json" ]; then
-                jq -r '.[].attachments[] | "\(.exportedFileName)\t\(.suggestedHumanReadableName)"' "$raw/manifest.json" |
-                  while IFS=$'\t' read -r file name; do
-                    name="$(echo "$name" | sed -E 's/_[0-9]+_[0-9A-Fa-f-]{36}(\.[a-z]+)$/\1/')"
-                    case "$name" in *.png|*.json) cp "$raw/$file" "$out/$name" ;; esac
-                  done
-              fi
-            done
-          done < "$RUNNER_TEMP/devices"
-          exit 0
           while IFS='=' read -r dev udid; do
             echo "::group::$dev"
             xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
