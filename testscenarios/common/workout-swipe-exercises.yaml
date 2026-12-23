@@ -13,7 +13,7 @@ steps:
   - On the second exercise, use the phone's Back gesture
 invariants:
   - A swipe goes one exercise on; after the last one comes "What's next?"
-  - Two quick swipes in a row go one or two exercises on, never more; a second one begun before the first page is halfway across goes one (known limit)
+  - Two quick swipes in a row go one or two exercises on, never more; a second one begun before the first page is halfway across may go only one (known limit)
   - It always stops on a whole exercise, never between two or on an empty one
   - No swipe ticks, removes or changes a set, starts the rest timer or asks anything
   - The next exercise starts at its top

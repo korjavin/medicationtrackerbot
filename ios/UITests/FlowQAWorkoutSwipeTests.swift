@@ -62,8 +62,8 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         sameSets("b")
 
         // c. Two flicks in a row: one or two forward, at rest on a whole
-        // exercise (a second flick begun before the first is halfway only
-        // finishes it, Miles 100209). The gap between the two finger-downs is
+        // exercise (a second flick begun before the first is halfway may
+        // only finish it, Miles 100209). The gap between the two finger-downs is
         // the page's own measure (XCUITest idles about 2 s between them).
         var pairs: [[String: Any]] = []
         for _ in 0..<3 {

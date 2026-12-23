@@ -223,21 +223,27 @@ async function swipes(ctx, r) {
     return { landed };
   });
 
-  // One or two: scroll-snap-stop never lets a flick pass an exercise, so a second one that starts
-  // before the first is halfway over only finishes it (Miles 100209).
+  // One or two, never more (Miles 100209): scroll-snap-stop never lets a flick pass an exercise, so a
+  // second one that starts before the first is halfway across may go only one. It may also go two: where
+  // the finger lands does not decide it alone (Chromium 113 went two from 0.37), so `from` is recorded,
+  // not asserted. `null`: a short first flick with the second right behind it, to start that early on
+  // any emulator.
   await check('c. two flicks in a row: one or two forward, at rest on a whole exercise', async () => {
     r.twoFlicks = [];
-    for (const pause of [50, 50, 200, 200, 400, 400, 700, 700]) {
+    for (const pause of [null, null, null, 50, 50, 200, 200, 400, 400, 700, 700]) {
       await go(0);
-      await flick(...left, 90);
-      await sleep(pause);
+      if (pause === null) await flick(width * 0.8, width * 0.6, 50);
+      else { await flick(...left, 90); await sleep(pause); }
       await flick(...left, 90);
       const s = await settled();
-      r.twoFlicks.push({ box: s.box, current: s.current, gapMs: s.strip.touches.at(-1), trace: await trace(2) });
-      if (s.box !== 1 && s.box !== 2) throw new Error(`landed on ${s.box}`);
+      const two = await trace(2);
+      const from = two[1].at[0][1]; // where the strip stood when the second finger landed
+      r.twoFlicks.push({ pause, from, box: s.box, gapMs: s.strip.touches.at(-1), trace: two });
+      if (s.box !== 1 && s.box !== 2) throw new Error(`landed on ${s.box}, second flick from ${from}`);
       expectAt(s, s.box, 'after two flicks');
     }
-    return { landed: r.twoFlicks.map((l) => [l.gapMs, l.box]) };
+    if (!r.twoFlicks.some((l) => l.from > 0 && l.from < 0.5)) throw new Error('no second flick started before halfway');
+    return { landed: r.twoFlicks.map((l) => [l.from, l.box]) };
   });
 
   await check('f. scrolled down in the tall exercise: the next one starts at its top', async () => {
