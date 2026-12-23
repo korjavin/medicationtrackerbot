@@ -215,7 +215,9 @@ final class FlowQAIDBLossTests: XCTestCase {
             Self.log("tracking-edited", ["case": name, "sqlite": edited, "domains": query(db, "SELECT * FROM ObservedDomains"), "days": query(db, "SELECT count(*), min(year * 10000 + month * 100 + monthDay) FROM OperatingDates")])
             for start in 1...2 {
                 let page = check(round: 1)
-                Thread.sleep(forTimeInterval: 60) // untouched
+                // The second start is touched, as a person coming back does: a touch makes WebKit go over its list.
+                if start == 2 { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.12)).tap() }
+                Thread.sleep(forTimeInterval: 60)
                 shot("tracking-\(name)-start\(start)")
                 let later = QA.report(app)
                 stopAll("SIGKILL app + WebKit")
@@ -371,8 +373,10 @@ final class FlowQAIDBLossTests: XCTestCase {
 
     /// The app's records database (localdb.js "medtracker-cloud") among the origin's.
     private func database() -> URL? {
-        all(named: "IndexedDB.sqlite3").first { url in
-            onCopy(url) { query($0, "SELECT value FROM IDBDatabaseInfo WHERE key = 'DatabaseName'") }.first?.contains("medtracker-cloud") == true
+        // WebKit stores the name as a blob of UTF-16 code units.
+        let name = "medtracker-cloud".utf16.map { String(format: "%02X%02X", Int($0 & 0xFF), Int($0 >> 8)) }.joined()
+        return all(named: "IndexedDB.sqlite3").first { url in
+            onCopy(url) { query($0, "SELECT hex(value) FROM IDBDatabaseInfo WHERE key = 'DatabaseName'") }.first == name
         }
     }
 
