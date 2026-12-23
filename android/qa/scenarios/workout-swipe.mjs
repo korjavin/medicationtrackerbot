@@ -7,7 +7,7 @@ import { join } from 'node:path';
 export const retry = false;
 const PILOT = true; // rehearse the after-hang steps on starts that did not hang
 const PER_KIND = 1; // valid starts of each kind in this run, fixed before it begins
-const KINDS = ['session devtools', 'bare devtools', 'session adb slow', 'session kernel quick'];
+const KINDS = ['session kernel quick'];
 const SWIPES = 40;
 const UNTIL_MS = 105 * 60_000;
 
@@ -205,11 +205,16 @@ export default async function hang(ctx) {
   async function kernelFlick(x0, x1, y, id) {
     const sx = (x) => Math.round((x * r.touch.maxX) / screen[0]);
     const sy = Math.round((y * r.touch.maxY) / screen[1]);
-    const ev = (...a) => `sendevent ${dev} ${a.join(' ')}`;
-    const lines = [ev(3, 47, 0), ev(3, 57, id), ev(3, 53, sx(x0)), ev(3, 54, sy), ev(3, 58, 1024), ev(1, 330, 1), ev(0, 0, 0)];
-    for (let m = 1; m <= 7; m++) lines.push(ev(3, 53, sx(x0 + ((x1 - x0) * m) / 7)), ev(0, 0, 0));
-    lines.push(ev(3, 57, -1), ev(1, 330, 0), ev(0, 0, 0));
-    const out = await shell(lines.join('; '));
+    // One file per frame (struct input_event, 24 bytes each), so a frame costs one `cat`, not three sendevents (25 ms each).
+    const frame = (...evs) => Buffer.concat([...evs, [0, 0, 0]].map(([type, code, value]) => { const b = Buffer.alloc(24); b.writeUInt16LE(type, 16); b.writeUInt16LE(code, 18); b.writeInt32LE(value, 20); return b; }));
+    const frames = [frame([3, 47, 0], [3, 57, id], [3, 53, sx(x0)], [3, 54, sy], [3, 58, 1024])];
+    for (let m = 1; m <= 7; m++) frames.push(frame([3, 53, sx(x0 + ((x1 - x0) * m) / 7)]));
+    frames.push(frame([3, 57, -1]));
+    const local = join(ctx.out, 'frames');
+    mkdirSync(local, { recursive: true });
+    frames.forEach((f, n) => writeFileSync(join(local, `f${n}`), f));
+    await sh(['push', `${local}/.`, '/data/local/tmp/gu60/']);
+    const out = await shell(frames.map((_, n) => `cat /data/local/tmp/gu60/f${n} > ${dev}`).join('; '));
     if (out) r.kernelSaid ||= out.slice(0, 300);
   }
 
