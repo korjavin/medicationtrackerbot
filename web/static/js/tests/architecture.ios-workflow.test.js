@@ -101,14 +101,14 @@ describe('iOS visual shard summary (bd med-tu1f)', () => {
         expect(gap.summary).toContain('- Stopped early, never shot: none\n- Without a picture: today\n');
     });
 
-    it('is green on a complete shard and names its ok:false scenes', () => {
+    it('is green on a complete shard and names its scenes with an ok:false or missing report', () => {
         const { status, log, summary } = summarize({
-            'native-lock': null, today: ok, 'food-log': { ok: false, error: 'timeout: ready #x' }, meds: ok,
+            'native-lock': null, today: null, 'food-log': { ok: false, error: 'timeout: ready #x' }, meds: ok,
         });
         expect(status).toBe(0);
         expect(log).not.toContain('::error');
         expect(summary).toContain('- Without a picture: none\n');
-        expect(summary).toContain('- Probe report not ok: food-log\n');
+        expect(summary).toContain('- Picture with a probe report missing or not ok: today food-log\n');
     });
 
     it('only warns about one missing scene in a run that reached the end', () => {

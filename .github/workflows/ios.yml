@@ -565,7 +565,7 @@ jobs:
               web=0 web_shot=0 missing="" cut="" not_ok=""
               for s in $scenes; do
                 if [ -f "$d/$s.png" ]; then cut=""; else missing="$missing $s" cut="$cut $s"; fi
-                if [ -f "$d/$s.json" ] && ! jq -e '.ok' "$d/$s.json" >/dev/null 2>&1; then not_ok="$not_ok $s"; fi
+                if [ -f "$d/$s.png" ] && [[ "$s" != native-* ]] && ! jq -e '.ok' "$d/$s.json" >/dev/null 2>&1; then not_ok="$not_ok $s"; fi
                 if [[ "$s" != native-* ]]; then
                   web=$((web + 1))
                   if [ -f "$d/$s.png" ]; then web_shot=$((web_shot + 1)); fi
@@ -583,7 +583,7 @@ jobs:
               echo
               echo "- Stopped early, never shot:${cut:- none}"
               echo "- Without a picture:${missing:- none}"
-              echo "- Probe report not ok:${not_ok:- none}"
+              echo "- Picture with a probe report missing or not ok:${not_ok:- none}"
               echo
               echo "| scene | png | probes |"
               echo "|---|---|---|"
