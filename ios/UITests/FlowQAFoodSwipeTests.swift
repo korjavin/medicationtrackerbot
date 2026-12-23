@@ -51,13 +51,16 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         day(0, "a. slow on from today")
 
         // a2. Held for 2 s before the middle, let go there: the engine sends it
-        // back, the app goes by where the finger was lifted. One day, not two.
+        // back, the app goes by where the finger was lifted. WebKit's own slide can
+        // still end after that and win (run 51406418192): then the day stays. Either
+        // is fine (Miles, bd med-v7g8), two days never.
         for way in [Way.back, .on] {
             go(3)
             let y = cardY()
             QA.coordinate(app, CGRect(x: width * (way == .back ? 0.2 : 0.8), y: y, width: 0, height: 0))
                 .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, CGRect(x: width * (way == .back ? 0.55 : 0.45), y: y, width: 0, height: 0)), withVelocity: .slow, thenHoldForDuration: 2)
-            day(way == .back ? 4 : 2, "a2. held at a third, let go")
+            Thread.sleep(forTimeInterval: 1.5) // the step, or a second one, has happened by now
+            day(way == .back ? 4 : 2, orStays: 3, "a2. held at a third, let go")
         }
 
         // b. Ten quick flicks: exactly one day each.
@@ -182,10 +185,11 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         return s
     }
 
-    /// At rest on day `n`: the data, the rows and the strip agree, no food log changed.
+    /// At rest on day `want` (or `orStays`): the data, the rows and the strip agree, no food log changed.
     @discardableResult
-    private func day(_ n: Int, _ what: String) -> [String: Any]? {
+    private func day(_ want: Int, orStays: Int? = nil, _ what: String) -> [String: Any]? {
         let s = settled()
+        let n = orStays != nil && s?["date"] as? Int == orStays ? orStays! : want
         let ok = s?["shown"] as? Bool == true && s?["date"] as? Int == n && s?["list"] as? Int == n
             && s?["pos"] as? Double == 1 && s?["boxes"] as? Int == (n > 0 ? 3 : 2) && trace(s)["logs"] as? String == logs
         let row: [String: Any] = ["what": what, "want": n, "data": s?["date"] ?? "", "shown": s?["list"] ?? "", "pos": s?["pos"] ?? "", "logs": trace(s)["logs"] ?? "", "ok": ok]

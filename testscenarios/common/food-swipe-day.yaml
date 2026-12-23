@@ -17,7 +17,7 @@ steps:
   - Use the phone's Back gesture from the screen's edge
 invariants:
   - A swipe goes one day on or back, seven in the weekly range, and never past today
-  - It counts by where the finger was lifted, also when the page springs back first; dragged back, the day stays
+  - It counts by where the finger was lifted, also when the page springs back first; dragged back, the day stays (iPhone - after a slow drag held short of the middle it may stay too)
   - It stops on a whole day; the date above and the rows below are always of the same day
   - A second swipe begun before the first has finished may do nothing (known limit); it never leads to a third day
   - While a neighbouring day is dragged in it shows its date and nothing else
