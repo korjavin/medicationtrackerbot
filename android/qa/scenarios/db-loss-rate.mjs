@@ -18,7 +18,7 @@ export default async function dbLossRate(ctx) {
   const lab = await makeLab(ctx);
   const r = (ctx.results.dbLossRate = { rows: {}, losses: [], errors: 0, outOfTime: 0 });
   r.webview = await shell('dumpsys webviewupdate | grep -i "current webview package"');
-  const plan = PLAN.flatMap(([s, row, full]) => {
+  const plan = (ctx.dbLossPlan || PLAN).flatMap(([s, row, full]) => {
     const n = PILOT ? 2 : full;
     r.rows[`${s} ${row}`] = { planned: n, tries: 0, losses: 0, lastSaveLost: 0, savesMissing: 0, seedMissing: 0, unfinished: 0, badOnDisk: 0, notCounted: 0 };
     return Array(n).fill([s, row]);
