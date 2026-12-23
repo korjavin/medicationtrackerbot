@@ -260,8 +260,52 @@ export async function makeLab(ctx) {
         localStorage: await shell(`ls -ln "${root}/app_webview/Default/Local Storage/leveldb"`),
       };
     },
-    /** Golden vault into an empty app store; leaves the app stopped. */
+    /**
+     * The rule of med-4kmt.13 (K3-K6) by script: the .log with the highest number, and with `manifest` the one
+     * CURRENT names. Cuts only a clearly unfinished end. Answers the kind, and that every other byte stayed.
+     */
+    async cut(s, { manifest = false } = {}) {
+      const out = {};
+      const files = await lab.files(s);
+      const top = files.map((f) => f.name).filter((x) => /^\d+\.log$/.test(x)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10)).at(-1);
+      const current = manifest ? adb('exec-out', `cat ${s.dir}/CURRENT`).toString().trim() : null;
+      for (const [key, name] of [['log', top], ['manifest', current]]) {
+        if (!name) continue;
+        const read = () => adb('exec-out', `cat ${s.dir}/${name}`);
+        const old = read(); const p = parseLog(old); const to = repairSize(old); const sums = await lab.sums(s);
+        const others = (x) => x.split('\n').filter((l) => !l.endsWith(name)).join('\n');
+        if (to === null) { out[key] = { kind: p.bad ? 'bad' : 'clean', cut: 0, ok: sums === (await lab.sums(s)) }; continue; }
+        const said = await shell(`truncate -s ${to} ${s.dir}/${name} 2>&1; sync`);
+        const now = read();
+        out[key] = { kind: 'unfinished', cut: old.length - to, ok: now.length === to && old.subarray(0, to).equals(now) && others(sums) === others(await lab.sums(s)), ...(said ? { said } : {}) };
+      }
+      return out;
+    },
+    /** Store and the shell's memory (has data / lost, med-4kmt.5) together: every try starts from the same place. */
+    async keepAll(s, slot) { await lab.keep(s, slot); await as(`rm -rf ${root}/dbl/prefs-${slot}; cp -r ${root}/shared_prefs ${root}/dbl/prefs-${slot}`); },
+    async place(s, slot, prefs = slot) { await lab.stop(); await lab.gone(); await lab.putBack(s, slot); await as(`rm -rf ${root}/shared_prefs; cp -r ${root}/dbl/prefs-${prefs} ${root}/shared_prefs`); },
+    /** One full start, read, stopped again. After a loss the app shows its loss screen and no tab bar: no error. */
+    async fullStart(s, { extras = '', wait = 3000, act = null } = {}) {
+      const t = await lab.now();
+      const lossOf = (l) => Boolean(l.lossLine || l.opens.some((o) => o.dataLoss === 'total'));
+      let st = { seed: {}, ns: [] };
+      try {
+        const page = await lab.start(s, extras);
+        await sleep(wait);
+        if (act) await act(page, t);
+        st = await lab.state(s, page);
+      } catch (e) { if (!lossOf(await lab.logs(t))) throw e; }
+      const loss = lossOf(await lab.logs(t));
+      await lab.stop(); await lab.gone();
+      return { loss, ids: Object.keys(st.seed), ns: st.ns };
+    },
+    /** Golden vault into an empty app store; leaves the app stopped. Again if the harness cannot attach. */
     async seedApp() {
+      for (let i = 1; ; i++) {
+        try { return await lab.seedOnce(); } catch (e) { if (i === 4) throw e; ctx.log('seeding again', String(e).slice(0, 120)); await sleep(5000); }
+      }
+    },
+    async seedOnce() {
       await lab.stop();
       await as(`rm -rf ${subjects.app.dir}`);
       await ctx.launchLocal('today');
