@@ -219,22 +219,27 @@ export async function makeLab(ctx) {
       await as(`touch ${s.dir}/${String(top + 1).padStart(6, '0')}.log`);
     },
     /** From the page: `mb` MB into a scratch database of the same origin, then delete it. Answers the ms. */
-    throwaway: (page, mb = 5) => page.evaluate(async (n) => {
+    // `hold`: stand still after that step (0 = opened, 1-5 = transactions, 6 = deleted), so a kill lands there.
+    throwaway: (page, { mb = 5, hold = null } = {}) => page.evaluate(async ([n, holdAt]) => {
       const t0 = performance.now();
+      const step = async (k) => { console.log(`dbl throwaway step ${k}.`); if (k === holdAt) await new Promise((res) => { setTimeout(res, 5000); }); };
       const db = await new Promise((res, rej) => {
         const q = indexedDB.open('dbl-scratch', 1);
         q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
       });
       const part = 'x'.repeat(60000); // over 64 KB Chromium would put it into a blob file, past the log
+      await step(0);
       for (let i = 0; i < n; i++) {
         await new Promise((res, rej) => { const tx = db.transaction('s', 'readwrite'); for (let k = 0; k < 18; k++) tx.objectStore('s').put(part, i * 18 + k); tx.oncomplete = res; tx.onabort = () => rej(tx.error); });
+        await step(i + 1);
       }
       const wrote = performance.now() - t0;
       db.close();
       await new Promise((res, rej) => { const q = indexedDB.deleteDatabase('dbl-scratch'); q.onsuccess = res; q.onerror = () => rej(q.error); });
-      console.log('dbl throwaway done');
-      return { wrote: Math.round(wrote), all: Math.round(performance.now() - t0) };
-    }, mb),
+      const all = Math.round(performance.now() - t0);
+      await step(n + 1);
+      return { wrote: Math.round(wrote), all };
+    }, [mb, hold]),
     /** A pulled directory back onto the device, as the app's own files. */
     async load(s, local) {
       const tmp = '/data/local/tmp/dbl-load';

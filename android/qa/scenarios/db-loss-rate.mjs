@@ -111,7 +111,7 @@ export default async function dbLossRate(ctx) {
     if (lost) {
       // Start over: only here, and only this subject.
       await lab.stop(); await lab.gone();
-      m.shown = new Set(); m.history = [];
+      m.shown = new Set(); m.history = []; m.logName = null; m.half = false;
       m.seed = null; // a refill that throws must not leave the last store's list behind (run 51407165002, tries 463-522)
       if (s.name === 'app') m.seed = (await lab.seedApp()).seed;
       return { res, page: await lab.start(s) };
@@ -146,6 +146,15 @@ export default async function dbLossRate(ctx) {
       const disk = await lab.inspect(s);
       const unfinished = disk.log?.tail === 'unfinished' || disk.manifest?.tail === 'unfinished';
       const bad = Boolean(disk.log?.bad || disk.manifest?.bad);
+      // Did LevelDB drop the log this start found? That is what the throwaway write is for (med-4kmt.13).
+      const oldLogGone = m.logName ? !disk.files.includes(`${m.logName}:`) : null;
+      const cameHalf = m.half || false; // the start stood on a half record
+      m.logName = disk.log?.name; m.half = unfinished;
+      if (oldLogGone !== null) {
+        const g = (r.oldLog ||= { gone: 0, there: 0, half: 0, halfGone: 0 });
+        g[oldLogGone ? 'gone' : 'there']++;
+        if (cameHalf) { g.half++; if (oldLogGone) g.halfGone++; }
+      }
       await lab.keep(s, `ring${m.history.length % 3}`);
       m.history.push({ k, row, saves: mine.length, unfinished, bad, why: disk.log?.why || disk.log?.bad || disk.manifest?.why || disk.manifest?.bad || null });
       if (how.notCounted) stats.notCounted++;
@@ -156,7 +165,7 @@ export default async function dbLossRate(ctx) {
         if (['save', 'save-strict', 'home'].includes(row) && !mine.length) stats.noSaveShown = (stats.noSaveShown || 0) + 1;
       }
       last[name] = { row, disk, lastShown: mine.at(-1) };
-      const line = { k, name, row, before: res, saves: mine.length, how, disk, min: Math.round((Date.now() - t0) / 60000) };
+      const line = { k, name, row, oldLogGone, cameHalf, before: res, saves: mine.length, how, disk, min: Math.round((Date.now() - t0) / 60000) };
       lab.record(line);
       log('try', JSON.stringify({ ...line, disk: { log: disk.log, manifest: disk.manifest && { tail: disk.manifest.tail, bad: disk.manifest.bad } } }));
     } catch (e) {
@@ -178,5 +187,5 @@ export default async function dbLossRate(ctx) {
       await lab.stop(); await lab.gone();
     }
   }
-  log('RATE', JSON.stringify(r.rows));
+  log('RATE', JSON.stringify({ rows: r.rows, oldLog: r.oldLog, losses: r.losses.length, errors: r.errors, outOfTime: r.outOfTime }));
 }

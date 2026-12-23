@@ -18,6 +18,9 @@ const COST = 10; // tries per size
 const FIXTURES = new URL('../fixtures/db-loss/', import.meta.url).pathname; // real ones from 113, run 51407170190
 const ARMS = ['left as it is', 'end cut off', 'empty next log', 'throwaway write'];
 const MAIN = [ARMS[0], ARMS[1], ARMS[3]];
+const SAVE_FIRST = 'one save, then throwaway write';
+/** Is the scratch database there? */
+const scratch = (page) => page.evaluate(async () => (await indexedDB.databases()).some((d) => d.name === 'dbl-scratch'));
 
 export default (ctx) => run(ctx, 'hand');
 export async function run(ctx, part) {
@@ -81,15 +84,15 @@ export async function run(ctx, part) {
     };
   };
   /** One damaged copy (in the ring as `slot`) through one arm and three starts. */
-  const go = async (s, slot, arm, source, i, { against = `${s.name}-${slot}`, full = false } = {}) => {
+  const go = async (s, slot, arm, source, i, { against = `${s.name}-${slot}`, full = false, leaveKB = 3072 } = {}) => {
     await halt();
     await lab.putBack(s, slot);
     const old = await logBefore(s);
     const f = `${s.dir}/${old.name}`;
     const row = { source, subject: s.name, arm, i, log: { name: old.name, size: old.size, good: old.good, records: old.records, tail: old.tail, why: old.why, bad: old.bad } };
     if (full) {
-      // Leave about 3 MB: less than the throwaway data, enough for Android to start an app.
-      await shell('sync; free=$(df -k /data | tail -1 | awk \'{print $4}\'); fallocate -l $(( (free - 3072) * 1024 )) /data/local/tmp/dbl-full');
+      // Leave a few MB: less than the throwaway data, enough for Android to start an app.
+      await shell(`sync; free=$(df -k /data | tail -1 | awk '{print $4}'); fallocate -l $(( (free - ${leaveKB}) * 1024 )) /data/local/tmp/dbl-full`);
       row.freeKB = Number(await shell('df -k /data | tail -1 | awk \'{print $4}\''));
     }
     if (arm === ARMS[1]) {
@@ -110,11 +113,13 @@ export async function run(ctx, part) {
       const page = await lab.start(s);
       await sleep(2500);
       const st = await lab.state(s, page);
-      const one = { shown: count(st) };
-      if (k === 0 && arm === ARMS[3]) {
-        row.throwaway = await Promise.race([lab.throwaway(page), sleep(60_000).then(() => ({ error: 'no answer in 60 s' }))]).catch((e) => ({ error: String(e?.message || e).slice(0, 200) }));
+      const one = { shown: count(st), scratch: await scratch(page) };
+      if (k === 0 && arm === SAVE_FIRST) { const id = ++n; await lab.saveByHand(s, page, id); await lab.waitSaved(t, id); }
+      if ((k === 0 || part === 'after') && (arm === ARMS[3] || arm === SAVE_FIRST)) { // in `after`: at every start, as the app would
+        const did = await Promise.race([lab.throwaway(page), sleep(60_000).then(() => ({ error: 'no answer in 60 s' }))]).catch((e) => ({ error: String(e?.message || e).slice(0, 200) }));
         await sleep(1000);
-        row.damagedLogGone = !(await lab.files(s)).some((x) => x.name === old.name);
+        one.throwaway = did; one.scratchAfter = await scratch(page);
+        if (k === 0) { row.throwaway = did; row.damagedLogGone = !(await lab.files(s)).some((x) => x.name === old.name); }
       }
       const id = ++n;
       // With the disk full a save may be refused: that is an answer here, not an error.
@@ -165,31 +170,60 @@ export async function run(ctx, part) {
       await guard(`load ${d}`, async () => { await halt(); await lab.load(s, FIXTURES + d); await lab.keep(s, d); });
     }
     for (let i = 0; i < REAL; i++) for (const d of readdirSync(FIXTURES)) for (const arm of MAIN) await guard(`${d} ${arm} ${i}`, () => go(d.startsWith('app') ? app : bare, d, arm, `real, ${d}`, i));
-    // The throwaway write itself stopped on the way.
-    const took = (r.tries || []).filter((x) => x.subject === 'app' && x.throwaway?.all).map((x) => x.throwaway.all).sort((a, b) => a - b);
-    const span = took[Math.floor(took.length / 2)] || 1500;
+    await killedOnTheWay();
+  }
+  /** The throwaway write itself stopped on the way; from the next start on it runs again, as in the app. */
+  async function killedOnTheWay() {
+    // The whole write takes ~35 ms, less than a stop needs to arrive: 14 kills at a held step, twice each,
+    // then 6 at full speed, sent by the device itself when the page says it has begun.
     for (let i = 0; i < KILLED; i++) await guard(`throwaway stopped ${i}`, async () => {
       await halt(); await lab.putBack(app, 'hand');
       const old = (await lab.inspect(app)).log.name;
       const page = await lab.start(app);
       await sleep(1500);
-      const wait = Math.round(Math.random() * span * 1.1);
-      lab.throwaway(page).catch(() => {});
-      await shell(`sleep ${(wait / 1000).toFixed(2)}; am force-stop ${pkg}`);
-      await lab.gone();
-      const row = { i, wait, damagedLogGone: !(await lab.files(app)).some((x) => x.name === old), starts: [] };
+      const hold = i < 14 ? i % 7 : null;
+      const t0 = await lab.now();
+      const kill = shell(lab.onLine(`*"dbl throwaway step ${hold ?? 0}."*`, 'kill -9 $pid'));
+      await sleep(800);
+      lab.throwaway(page, { hold }).catch(() => {});
+      const hit = /HIT/.test(await kill);
+      if (!(await lab.gone())) throw new Error('the kill did not land');
+      const steps = (await shell(`logcat -d -v epoch -T ${t0}`)).match(/dbl throwaway step \d/g) || [];
+      const row = { i, hold, hit, lastStep: steps.length ? Number(steps.at(-1).slice(-1)) : null,damagedLogGone: !(await lab.files(app)).some((x) => x.name === old), starts: [] };
       for (let k = 0; k < 2; k++) {
         const t = await lab.now();
         const p = await lab.start(app);
         await sleep(2500);
         const st = await lab.state(app, p);
+        const left = await scratch(p);
+        await lab.throwaway(p);
+        const leftAfter = await scratch(p);
         const l = await lab.logs(t);
         await halt();
-        row.starts.push({ missing: base['app-hand'] ? lacks(st, base['app-hand']) : null, loss: lossOf(l) });
+        row.starts.push({ missing: base['app-hand'] ? lacks(st, base['app-hand']) : null, loss: lossOf(l), scratch: left, scratchAfter: leftAfter, filesKB: Math.round((await lab.files(app)).reduce((a, x) => a + x.size, 0) / 1024) });
       }
       row.lost = row.starts.some((x) => x.loss);
       save('killed', row);
     });
+  }
+
+  if (part === 'after') {
+    // Miles's conditions 1 and 2 (Zulip 108022), the throwaway write at every start.
+    await guard('user agent', async () => {
+      await halt(); const page = await lab.start(app);
+      log('USER AGENT', JSON.stringify(await page.evaluate(async () => ({ ua: navigator.userAgent, data: navigator.userAgentData ? await navigator.userAgentData.getHighEntropyValues(['fullVersionList', 'platformVersion']) : null }))));
+    });
+    await guard('cut', cutBoth);
+    for (let i = 0; i < HAND; i++) for (const s of [app, bare]) for (const arm of [ARMS[0], SAVE_FIRST]) await guard(`after ${s.name} ${arm} ${i}`, () => go(s, 'hand', arm, 'by hand', i));
+    for (const d of readdirSync(FIXTURES)) {
+      const s = d.startsWith('app') ? app : bare;
+      await guard(`load ${d}`, async () => { await halt(); await lab.load(s, FIXTURES + d); await lab.keep(s, d); });
+      for (let i = 0; i < REAL; i++) for (const arm of [ARMS[0], SAVE_FIRST]) await guard(`${d} ${arm} ${i}`, () => go(s, d, arm, `real, ${d}`, i));
+    }
+    await killedOnTheWay();
+    for (const leaveKB of [1024, 3072, 5120]) {
+      for (let i = 0; i < RISK; i++) for (const arm of [ARMS[0], ARMS[3]]) await guard(`disk full ${leaveKB} ${arm} ${i}`, () => go(app, 'hand', arm, `disk full, ${leaveKB / 1024} MB left`, i, { full: true, leaveKB }));
+    }
   }
 
   if (part === 'harvest') {
