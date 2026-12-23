@@ -6,8 +6,8 @@ import { join } from 'node:path';
 
 export const retry = false;
 const PILOT = false; // rehearse the after-hang steps on starts that did not hang
-const PER_KIND = 25; // valid starts of each kind in this run, fixed before it begins: 4 runs, 100 a row
-const KINDS = ['session devtools', 'bare devtools'];
+const PER_KIND = 1; // valid starts of each kind in this run, fixed before it begins
+const KINDS = ['session devtools', 'load devtools', 'copy devtools', 'fill devtools'];
 const SWIPES = 40;
 const UNTIL_MS = 165 * 60_000;
 
@@ -15,7 +15,7 @@ const UNTIL_MS = 165 * 60_000;
 function installTrace() {
   const all = (window.__swipeTrace = []);
   const on = { passive: true, capture: true };
-  const live = () => document.getElementById('strip');
+  const live = () => document.querySelector('#strip, .wg-session-strip');
   window.addEventListener('touchstart', (e) => {
     const from = performance.now();
     const g = { ms: null, moves: 0, at: [], end: null };
@@ -40,6 +40,62 @@ function installTrace() {
     };
     sample();
   }, on);
+}
+
+// Question 3, one part each on the bare page.
+// load: nothing of ours, only a busy main thread: 45 ms of work in every frame from finger-down until 0.6 s after the last scroll.
+function installLoad() {
+  let until = 0;
+  const on = { passive: true, capture: true };
+  const work = () => {
+    const from = performance.now();
+    while (performance.now() - from < 45) { /* busy */ }
+    if (performance.now() < until) requestAnimationFrame(work); else until = 0;
+  };
+  const wake = () => { const idle = !until; until = performance.now() + 600; if (idle) requestAnimationFrame(work); };
+  for (const type of ['touchstart', 'touchmove', 'scroll']) window.addEventListener(type, wake, on);
+}
+// fill: what our strip does with its boxes (sessions.js _fillSessionBoxesInReach, _emptyOtherSessionBoxes): the
+// neighbours are built while it moves, the others emptied and inert once it stood 100 ms. Plain rows, no styles of ours.
+function installFill() {
+  const strip = document.getElementById('strip');
+  const boxes = Array.from(strip.children);
+  const fill = (box, i) => box.replaceChildren(...Array.from({ length: 60 }, (_, n) => { const d = document.createElement('div'); d.textContent = `box ${i} row ${n}`; return d; }));
+  const settle = () => {
+    const at = boxes.findIndex((b) => Math.abs(strip.scrollLeft - b.offsetLeft) <= 1);
+    if (at >= 0) boxes.forEach((b, i) => { b.toggleAttribute('inert', i !== at); if (i !== at) b.replaceChildren(); else fill(b, i); });
+  };
+  let quiet = 0;
+  strip.addEventListener('scroll', () => {
+    boxes.forEach((b, i) => { if (!b.firstChild && Math.abs(b.offsetLeft - strip.scrollLeft) < strip.clientWidth * 1.5) fill(b, i); });
+    clearTimeout(quiet);
+    quiet = setTimeout(settle, 100);
+  }, { passive: true });
+  settle();
+}
+// copy: our page's markup and style sheets, both exercises filled, none of our scripts.
+async function takeCopy() {
+  const wait = (ms) => new Promise((y) => setTimeout(y, ms));
+  const html = () => document.querySelector('.wg-session-strip__box:not([inert])').innerHTML;
+  const cards = [html()];
+  document.querySelector('.wg-workouts-session-actions__next').click();
+  await wait(1000);
+  cards.push(html());
+  document.querySelector('.wg-workouts-session-actions__prev').click();
+  await wait(1000);
+  const attrs = (el) => Array.from(el.attributes, (a) => [a.name, a.value]);
+  return { cards, root: attrs(document.documentElement), bodyAttrs: attrs(document.body), body: document.body.innerHTML, sheets: Array.from(document.styleSheets, (s) => s.href).filter(Boolean) };
+}
+async function showCopy(c) {
+  document.head.querySelectorAll('link').forEach((l) => l.remove());
+  await Promise.all(c.sheets.map((href) => new Promise((y) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = href; l.onload = l.onerror = y; document.head.append(l); })));
+  c.root.forEach(([n, v]) => { if (n !== 'style') document.documentElement.setAttribute(n, v); });
+  c.bodyAttrs.forEach(([n, v]) => { if (n !== 'style') document.body.setAttribute(n, v); });
+  document.body.innerHTML = c.body;
+  const strip = document.querySelector('.wg-session-strip');
+  c.cards.forEach((h, i) => { strip.children[i].innerHTML = h; strip.children[i].removeAttribute('inert'); });
+  strip.scrollLeft = 0;
+  return { width: strip.clientWidth, height: strip.clientHeight, nodes: document.querySelectorAll('*').length, sheets: document.styleSheets.length };
 }
 
 // Both pages: probe taps must do nothing, and one way to read where the strip stands.
@@ -86,7 +142,7 @@ export default async function hang(ctx) {
   r.missing = left;
 
   async function start(t) {
-    const bare = t.kind.startsWith('bare');
+    const bare = !t.kind.startsWith('session');
     let page = await ctx.launchLocal('flow-workout-swipe');
     await sleep(2500);
     if (!r.engine) {
@@ -94,7 +150,11 @@ export default async function hang(ctx) {
       await shell('am force-stop com.google.android.apps.nexuslauncher');
     }
     if (bare) {
+      const copy = t.kind.startsWith('copy') && await page.evaluate(takeCopy);
       await page.goto(`${ctx.LOCAL_ORIGIN}/gu60-bare.html`);
+      if (copy) t.copy = await page.evaluate(showCopy, copy);
+      if (t.kind.startsWith('load')) await page.evaluate(installLoad);
+      if (t.kind.startsWith('fill')) await page.evaluate(installFill);
       await page.evaluate(installTrace);
       await sleep(1000);
       t.ours = await page.evaluate(() => [typeof window.WorkoutSessionsState, document.scripts.length]);
@@ -145,6 +205,7 @@ export default async function hang(ctx) {
     const logs = (list) => list.map((l) => ({ name: l.exercise_name, notes: l.notes || '', sets: (l.sets || []).map((s) => [s.weight_kg, s.reps]) }));
     const inMemory = async () => logs(await page.evaluate(() => JSON.parse(JSON.stringify(window.WorkoutSessionsState.logs.map(({ exercise_name, notes, sets }) => ({ exercise_name, notes, sets }))))));
     let entered = null;
+    if (t.i < KINDS.length) await ctx.shot(t.kind.split(' ')[0]); // what this kind looks like, once per run
 
     const devtools = t.kind.endsWith('devtools');
     for (let i = 0; i < SWIPES && !t.hang; i++) {
@@ -161,6 +222,7 @@ export default async function hang(ctx) {
         for (let m = 1; ok && m <= 6; m++) ok = await send('touchMove', way[0] + ((way[1] - way[0]) * m) / 6, s + (m * 15) / 1000);
         if (ok) ok = await send('touchEnd', 0, s + 0.095);
         if (!ok) silent = answers.at(-1).type;
+        (t.answerMs ||= []).push(...answers.map((a) => a.ms).filter((ms) => ms !== undefined)); // how busy the page is
       } else {
         const way = to ? [width * 0.85, width * 0.2] : [width * 0.2, width * 0.85];
         if (t.kind.includes('slow')) await shell(`input swipe ${X(way[0])} ${Y(mid)} ${X(way[1])} ${Y(mid)} 1200`);
