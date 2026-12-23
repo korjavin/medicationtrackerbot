@@ -333,7 +333,8 @@ function toLogResponse(record) {
   if (hasValue(record.sets_completed)) resp.sets_completed = record.sets_completed;
   if (hasValue(record.reps_completed)) resp.reps_completed = record.reps_completed;
   if (hasValue(record.weight_kg)) resp.weight_kg = record.weight_kg;
-  if (Array.isArray(record.sets)) resp.sets = record.sets;
+  // Copies: the session page edits what it gets, and the record is sync's memo.
+  if (Array.isArray(record.sets)) resp.sets = record.sets.map((s) => ({ ...s }));
   if (record.notes) resp.notes = record.notes;
   return resp;
 }
