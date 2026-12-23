@@ -1,7 +1,8 @@
 // The database lost while the app was stopped, on the real loss screen (bd med-4kmt.5 acceptance 5
 // and 6; testscenarios/common/local-database-lost.yaml). Dispatch alone, on API 34 (WebView 113) and
 // 35 (WebView 124):
-// 1. Controls: a new install and a start over records never show the screen.
+// 1. Controls: a new install, one with only settings changed, one whose every entry was deleted by hand,
+//    and a start over records (also filmed) never show the screen.
 // 2. A reminder set, am force-stop (alarm asserted gone), the database directory deleted, opened: the
 //    screen, the alarm is back and rings at its time, the stored rows unchanged, nothing written.
 // 3. How long the empty app is visible before the screen, over STARTS starts (results.localLost.emptyMs).
@@ -10,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { USER_CONTENT_TYPES } from '../../../web/domain/vault.js';
 import { PLAIN, expect, makePhone, median } from '../local-state-lib.mjs';
 
 export const retry = false;
@@ -48,7 +50,82 @@ export default async function localLost(ctx) {
       }
     });
 
-    await ctx.step('seed, Settings → Export → Android\'s Save dialog', async () => {
+    /** A new install past its first run, opened from the stopped app. */
+    const newInstall = async () => {
+      await shell(`pm clear ${pkg}`);
+      await phone.grant();
+      page = await phone.openTo('app', 'new install');
+      await page.locator('[data-firstrun-action="skip-all"]').click();
+      await page.waitForFunction(() => !document.getElementById('wg-firstrun-overlay') || !!document.querySelector('[data-firstrun-action="not-now"]'), null, { timeout: 15_000 });
+      if (await page.locator('[data-firstrun-action="not-now"]').isVisible()) await page.locator('[data-firstrun-action="not-now"]').click();
+      await page.locator('#wg-firstrun-overlay').waitFor({ state: 'hidden' });
+    };
+    const rows = async () => (await phone.stored(page)).map((s) => JSON.parse(s));
+    const content = (list) => list.filter((x) => USER_CONTENT_TYPES.has(x.recordType));
+    r.noAlarm = {};
+    /** Two stops and starts, neither shows the screen. */
+    const startsNormally = async (name) => {
+      const seen = (r.noAlarm[name] = { before: await phone.onDisk(), rows: (await rows()).map((x) => `${x.recordType}${x.deleted ? ' (deleted)' : ''}`), after: [] });
+      for (let i = 0; i < 2; i++) {
+        await phone.stop();
+        page = await phone.openTo('app', `${name}, start ${i}`);
+        await sleep(2000);
+        seen.after.push(await phone.onDisk());
+      }
+      ctx.log('NO ALARM', name, JSON.stringify(seen));
+      expect(!seen.after.includes('lost'), `${name}: ${JSON.stringify(seen)}`);
+      await phone.stop();
+    };
+
+    await ctx.step('control: a new install with only settings changed shows no loss screen', async () => {
+      await newInstall();
+      await page.locator('[data-nav-to="settings"]:visible').first().click();
+      await page.locator('[data-settings-open="features"]:visible').click();
+      await page.locator('#med-register-choose').click();
+      await page.locator('.mt-confirm-modal__choice').filter({ hasText: 'EU register' }).click();
+      await page.waitForFunction(async () => JSON.parse(await window.CloudVault.exportAll({ includeSecrets: false })).data.settings.med_register === 'eu', null, { timeout: 30_000 });
+      const now = await rows();
+      expect(now.some((x) => x.recordType === 'settings') && !content(now).length, `not only settings: ${now.map((x) => x.recordType)}`);
+      await startsNormally('only settings changed');
+    });
+
+    await ctx.step('control: every entry deleted by hand shows no loss screen', async () => {
+      await newInstall();
+      const go = async (tab) => {
+        await page.evaluate((t) => window.switchTab(t), tab);
+        await page.locator(`#${tab}-view`).waitFor({ state: 'visible' });
+      };
+      const remove = async (list, attr) => {
+        const row = page.locator(`${list} [${attr}]`).first();
+        await row.locator('.wg-swipe__more').click();
+        await row.getByRole('menuitem', { name: 'Delete' }).click();
+        await page.waitForFunction((s) => !document.querySelector(s), `${list} [${attr}]`);
+        await page.evaluate(() => window.flushPendingDelete());
+      };
+      await go('bp');
+      await page.click('#add-bp-btn');
+      await page.fill('#bp-systolic', '128');
+      await page.fill('#bp-diastolic', '82');
+      await page.click('#bp-modal-save-btn');
+      await page.locator('#bp-modal').waitFor({ state: 'hidden' });
+      await go('weight');
+      await page.click('#add-weight-btn');
+      await page.fill('#weight-value', '81.2');
+      await page.click('#weight-modal-save-btn');
+      await page.locator('#weight-modal').waitFor({ state: 'hidden' });
+      await phone.waitDisk('has-data');
+      expect(content(await rows()).filter((x) => !x.deleted).length >= 2, 'the entries were not stored');
+      await remove('#weight-list', 'data-weight-id');
+      await go('bp');
+      await remove('#bp-list', 'data-reading-id');
+      await sleep(3000);
+      const now = await rows();
+      expect(content(now).length && content(now).every((x) => x.deleted), `entries left: ${now.map((x) => `${x.recordType} ${!!x.deleted}`)}`);
+      expect((await phone.onDisk()) === 'has-data', `the state before the start is ${await phone.onDisk()} (the test would prove nothing)`);
+      await startsNormally('every entry deleted by hand');
+    });
+
+    await ctx.step('seed,Settings → Export → Android\'s Save dialog', async () => {
       page = await phone.seed();
       file = await phone.saveBackup(page);
       r.backup = { name: file.name, records: (await phone.expectAllBack(page, file.vault, 'the file against the store it came from')).records };
