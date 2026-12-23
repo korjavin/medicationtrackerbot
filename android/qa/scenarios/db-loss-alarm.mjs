@@ -1,6 +1,5 @@
-// med-4kmt.1, throwaway. Part 1: does a reminder set before the loss still ring? The empty page
-// (same package, never calls notifications.schedule) stands in for a loss screen that holds the normal
-// page back. Part 2: a half record at the log's end, and two things an app could do to its own files
+// med-4kmt.1, throwaway. Part 1: does a reminder set before the loss still ring in today's app?
+// (With the loss screen: med-4kmt.5's own test.) Part 2: a half record at the log's end, and two things an app could do to its own files
 // before the WebView opens them. Findings, never failures.
 import { makeLab } from '../db-loss-lib.mjs';
 import { addDueMed, killApp } from './reminders-offline.mjs';
@@ -31,11 +30,10 @@ export default async function dbLossAlarm(ctx) {
     ['no loss, killed, not opened', false, 'kill', null],
     ['loss, killed, not opened', true, 'kill', null],
     ['loss, killed, app opened', true, 'kill', app],
-    ['loss, killed, stand-in opened', true, 'kill', bare],
+    ['no loss, killed, app opened', false, 'kill', app],
     ['no loss, force-stop, not opened', false, 'force-stop', null],
     ['no loss, force-stop, app opened', false, 'force-stop', app],
     ['loss, force-stop, app opened', true, 'force-stop', app],
-    ['loss, force-stop, stand-in opened', true, 'force-stop', bare],
   ];
   for (let round = 0; round < ROUNDS; round++) {
     for (const [name, damage, how, open] of plan) {
