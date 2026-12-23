@@ -1116,9 +1116,12 @@ describe('Workout session takeover (med-xso6.21)', () => {
         // What the engine reports while the strip moves: the new scrollLeft,
         // then a scroll event (CSSOM View "scroll"); at rest a scrollend, which
         // WebView 113 and older iPhones never send.
+        let movedAt = 0; // the last movement's event time; `tap` counts from it
         const dragTo = (pos) => {
+            const scroll = new env.window.Event('scroll');
+            movedAt = scroll.timeStamp;
             strip().scrollLeft = pos * W;
-            strip().dispatchEvent(new env.window.Event('scroll'));
+            strip().dispatchEvent(scroll);
         };
         const swipeTo = (k) => {
             dragTo((strip().scrollLeft / W + k) / 2);
@@ -1478,11 +1481,14 @@ describe('Workout session takeover (med-xso6.21)', () => {
         // element a moving page puts under the finger only a device shows.
         // Pointer Events: the first of each type down is primary, each has its own
         // id; the click carries that id, except in older WebKit (`plain`).
-        const finger = (type, pointerId = 1, pointerType = 'touch') => Object.assign(new env.window.Event(type, { bubbles: true }), { pointerId, pointerType, isPrimary: pointerId !== 2 });
-        const tap = (sel, between = () => {}, { plain = false, id = 1, type = 'touch' } = {}) => {
+        // `after`: the finger-down's event time, in ms after the strip's last movement.
+        const finger = (type, pointerId = 1, pointerType = 'touch', after = 1000) => Object.defineProperty(
+            Object.assign(new env.window.Event(type, { bubbles: true }), { pointerId, pointerType, isPrimary: pointerId !== 2 }),
+            'timeStamp', { value: movedAt + after });
+        const tap = (sel, between = () => {}, { plain = false, id = 1, type = 'touch', after } = {}) => {
             const { window } = env;
             const at = () => strip().querySelector(`.wg-session-strip__box:not([inert]) ${sel}`);
-            at().dispatchEvent(finger('pointerdown', id, type));
+            at().dispatchEvent(finger('pointerdown', id, type, after));
             between();
             at().dispatchEvent(finger('pointerup', id, type));
             const click = new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
@@ -1537,6 +1543,103 @@ describe('Workout session takeover (med-xso6.21)', () => {
             swipeTo(1);
             setRows(document)[0].querySelector('.wg-set__done').click(); // detail 0
             expect(done()).toBe(had);
+        });
+
+        // med-iyim: a finger that goes down less than 0.1 s after the last movement
+        // was meant for the moving page.
+        describe('a tap right after the strip stops (med-iyim)', () => {
+            const DONE = '.wg-set--done .wg-set__done';
+            const ROW = '.wg-set[data-row="0"] .wg-set__done';
+            const rows = () => JSON.stringify(env.window.WorkoutSessionsState.logs.map((l) => [l.sets, l._rows]));
+            const count = (k = 1) => env.window.WorkoutSessionsState.logs[k].sets.length;
+            const writes = () => env.window.apiCall.mock.calls.filter(([, method]) => method && method !== 'GET').length;
+            const open = async (at = 1) => {
+                await openSession(env.window, three());
+                if (at) swipeTo(at);
+                env.window._ensureLogSets(env.window.WorkoutSessionsState.logs[at]);
+            };
+
+            it('changes and saves nothing within 0.1 s, is a tap after it, and is not replayed', async () => {
+                await open();
+                const { window } = env;
+                window.safePrompt = vi.fn();
+                dragTo(0.9); // a swipe that falls short
+                dragTo(1);
+                const [had, sets, saves] = [rows(), count(), writes()];
+                vi.useFakeTimers();
+                // -20: a busy page heard of the movement after the finger was down.
+                for (const after of [-20, 0, 3, 99]) {
+                    for (const plain of [false, true]) {
+                        for (const sel of [DONE, '.wg-set__cell', '.wg-set__idx']) tap(sel, undefined, { after, plain });
+                    }
+                }
+                await vi.advanceTimersByTimeAsync(5000);
+                expect([rows(), writes()]).toEqual([had, saves]);
+                expect(env.document.querySelector('.wg-set__more')).toBeNull();
+                expect(window.safePrompt).not.toHaveBeenCalled();
+
+                tap(ROW, undefined, { after: 100 });
+                expect(count()).toBe(sets - 1);
+                tap(ROW, undefined, { after: 120 }); // med-5rpf: the second tap brings the set back
+                expect(count()).toBe(sets);
+            });
+
+            it('halfway between two exercises it does nothing, however long the strip has stood there', async () => {
+                await open();
+                dragTo(1.45);
+                const had = rows();
+                for (const after of [3, 120, 900]) tap(DONE, undefined, { after });
+                expect(rows()).toBe(had);
+            });
+
+            it('opens no window without a sideways movement: just drawn, scrolled down, a scroll event in place', async () => {
+                const { window } = env;
+                const now = () => { movedAt = new window.Event('scroll').timeStamp; };
+                // Reopened on the second exercise. The browser reports the
+                // position it was drawn at with a scroll event.
+                await openSession(window, three());
+                foot('next').click();
+                await window.showWorkoutSessionModal(77);
+                expect(window.WorkoutSessionsState.ui.current).toBe(1);
+                window._ensureLogSets(window.WorkoutSessionsState.logs[1]);
+                now();
+                strip().dispatchEvent(new window.Event('scroll'));
+                const sets = count();
+                tap(ROW, undefined, { after: 0 });
+                expect(count()).toBe(sets - 1);
+                window.toggleWorkoutSessionOverview(true);
+                window.toggleWorkoutSessionOverview(false); // a new strip
+                now();
+                strip().dispatchEvent(new window.Event('scroll'));
+                tap(ROW, undefined, { after: 0 });
+                expect(count()).toBe(sets);
+                now();
+                boxes()[1].scrollTop = 200;
+                boxes()[1].dispatchEvent(new window.Event('scroll')); // an element's scroll event doesn't bubble
+                tap(ROW, undefined, { after: 0 });
+                expect(count()).toBe(sets - 1);
+            });
+
+            it('Prev, Next and a keyboard’s or assistive click never wait', async () => {
+                await open(0);
+                const { window } = env;
+                const at = () => (window.WorkoutSessionsState.ui.addStep ? 3 : window.WorkoutSessionsState.ui.current);
+                const press = (dir) => {
+                    const button = foot(dir);
+                    button.dispatchEvent(finger('pointerdown', 1, 'touch', 1));
+                    button.dispatchEvent(finger('pointerup'));
+                    button.dispatchEvent(Object.assign(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }), { pointerId: 1 }));
+                    dragTo(at()); // the jump's own scroll event
+                    return at();
+                };
+                expect(['next', 'next', 'next', 'prev', 'prev', 'prev'].map(press)).toEqual([1, 2, 3, 2, 1, 0]);
+                swipeTo(1);
+                expect(press('next')).toBe(2);
+                swipeTo(1);
+                const sets = count();
+                strip().querySelector(`.wg-session-strip__box:not([inert]) ${ROW}`).click(); // detail 0
+                expect(count()).toBe(sets - 1);
+            });
         });
 
         it('an un-ticked set is still open in its row after a drag that comes back and a swipe away and back', async () => {

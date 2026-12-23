@@ -2012,25 +2012,34 @@
     // window.__swipeTrace: what each touch was for the page. `ms`: its real length;
     // `at`: [ms since the finger-down, where the strip stood in widths], per frame
     // until 2.5 s after the lift; `still`: how long the strip hadn't moved before
-    // the finger-down; `end` and `pointer`: touchend or touchcancel, pointerup or
+    // the finger-down, from the two events' own times, as the app decides (bd
+    // med-iyim); `heard`: the same by the clock when the page got them; `end` and `pointer`: touchend or touchcancel, pointerup or
     // pointercancel; `path`: [event, ms since the finger-down, x, y] of each touch event;
     // `click`: the click it became, if any. Returns when the strip last moved; `before`
     // runs ahead of each move.
     function traceTouches(live, before) {
         const all = (window.__swipeTrace = []);
-        const seen = { moved: 0 };
+        const seen = { moved: 0, stamp: 0, left: null };
         const on = { passive: true, capture: true };
         let id = null; // pointerdown comes ahead of its touchstart
-        window.addEventListener('pointerdown', (e) => { id = e.pointerId; }, on);
+        let still = 0;
+        window.addEventListener('pointerdown', (e) => { id = e.pointerId; still = Math.floor((e.timeStamp - seen.stamp) * 10) / 10; }, on);
         window.addEventListener('click', (e) => {
             const g = e.pointerId > 0 && all.findLast((x) => x.id === e.pointerId);
             if (g) g.click = { on: String(e.target.className), field: e.target.dataset.field, x: Math.round(e.clientX), y: Math.round(e.clientY) };
         }, on);
-        window.addEventListener('scroll', (e) => { if (e.target === live()) { before(); seen.moved = window.performance.now(); } }, on);
+        window.addEventListener('scroll', (e) => {
+            if (e.target !== live()) return;
+            before();
+            seen.moved = window.performance.now();
+            if (e.target.scrollLeft === seen.left) return;
+            seen.left = e.target.scrollLeft;
+            seen.stamp = e.timeStamp;
+        }, on);
         for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { if (all.length) all.at(-1).pointer = type; }, on);
         window.addEventListener('touchstart', (e) => {
             const from = window.performance.now();
-            const g = { ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still: Math.round(from - seen.moved), end: null, pointer: null, id, path: [] };
+            const g = { ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still, heard: Math.round(from - seen.moved), end: null, pointer: null, id, path: [] };
             const x = e.touches[0].clientX;
             const log = (m) => { const p = m.changedTouches[0]; g.path.push([m.type, Math.round(m.timeStamp - e.timeStamp), Math.round(p.clientX), Math.round(p.clientY)]); };
             log(e);

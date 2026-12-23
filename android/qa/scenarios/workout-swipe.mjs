@@ -509,19 +509,35 @@ async function swipes(ctx, r) {
     return { during: during(), tries };
   });
 
+  // The app compares a finger-down's time with the strip's last movement (bd med-iyim), so a tap goes
+  // without a timestamp: the browser then stamps it with the device's clock, not this machine's.
+  const tap = (x, y) => Promise.all([touch('touchStart', x, y), touch('touchEnd')]);
+  // Resolves once the strip stands on exercise `n` and hasn't moved for `ms`.
+  const stopped = (n, ms) => page.evaluate(([box, wait]) => new Promise((ok, no) => {
+    const s = document.querySelector('.wg-session-strip');
+    const began = performance.now();
+    let last = s.scrollLeft;
+    let moved = began;
+    const look = () => {
+      const now = performance.now();
+      if (s.scrollLeft !== last) { last = s.scrollLeft; moved = now; }
+      if (Math.abs(last - s.children[box].offsetLeft) <= 1 && now - moved >= wait) ok();
+      else if (now - began > 10_000) no(new Error(`the strip never stood on exercise ${box} for ${wait} ms`));
+      else requestAnimationFrame(look);
+    };
+    look();
+  }), [n, ms]);
+
   // It logs a set.
   await check('h.a tap on the tick right after a swipe ticks it', async () => {
     await go(2);
     const t = await centre(PENDING);
     await go(1);
     await flick(...left, 90);
-    await page.waitForFunction(() => { const s = document.querySelector('.wg-session-strip'); return Math.abs(s.scrollLeft - s.children[2].offsetLeft) <= 1; }, null, { timeout: 10_000 });
-    // Known limit: without scrollend the card takes no tap for 100 ms after it stops (the strip's
-    // quiet time). 150 ms is still faster than a finger reacts to seeing it stop.
-    await sleep(150);
-    const now = Date.now() / 1000;
-    await touch('touchStart', t.x, t.y, now);
-    await touch('touchEnd', t.x, t.y, now + 0.05);
+    // The strip takes no tap for 100 ms after it stops. 150 ms is still faster than a finger reacts to
+    // seeing it stop.
+    await stopped(2, 150);
+    await tap(t.x, t.y);
     const s = await settled();
     await ctx.stableShot('h-ticked');
     const seen = { sets: s.sets, rest: s.rest, tapAfterSwipeMs: s.strip.touches.at(-1) };
@@ -534,54 +550,78 @@ async function swipes(ctx, r) {
   r.setsOverall = { before: done, after: end };
   if (end[0] !== done[0] || end[1] !== done[1] || !end[2].startsWith(`${done[2]} `)) failed.push(`DONE SETS over the run: ${JSON.stringify(r.setsOverall)}`);
 
-  // Last: some of these taps are real ones. Nothing here waits for the strip to stand. A finger that
-  // went down while it moved may change no set; one that went down on an exercise that stood still
-  // before is a tap, and may change one set of that exercise only. That is also the known limit: a
-  // swipe that falls short springs back, and the tap meant for the next exercise un-ticks a set here. Afterwards screen and state agree.
-  await check('i. taps during and right after the movement, without waiting', async () => {
+  // Last: some of these taps are real ones. A finger that went down while the strip moved, or less than
+  // 100 ms after its last movement, may change no set (bd med-iyim); one that went down later on a tick
+  // of an exercise standing still is a tap and must change one set of that exercise. That is also the
+  // known limit: a swipe that falls short springs back, and the tap meant for the next exercise un-ticks
+  // a set here. Afterwards screen and state agree.
+  // The measure: `still` (driver.js) is the finger-down's event time minus that of the last scroll event
+  // that found the strip elsewhere. The input system stamps the first, the renderer the second, up to a
+  // frame or, on a busy page, more after the movement was on screen. The app can only compare these two,
+  // and the check reads them from the same two events, so no tap is undecided and there is no tolerance.
+  // `heard` is the clock when the page got them, which check i used before; `otherByClock` counts the
+  // taps it would have put on the other side of the 100 ms.
+  await check('i. taps during and right after the movement: none within 100 ms of it counts, every later one does', async () => {
     const taps = [];
     r.tapsWhileMoving = { taps }; // from the start: a failed check keeps its record
     const DONE3 = `${LIVE} .wg-set:nth-child(3 of .wg-set) .wg-set__done`;
     const tapAt = async (what, x, y) => {
-      const was = (await state()).done;
-      const now = Date.now() / 1000;
-      await touch('touchStart', x, y, now);
-      await touch('touchEnd', x, y, now + 0.05);
+      const { done: was, strip: before } = await state();
+      await tap(x, y);
       const s = await settled();
-      // Where the strip stood at the finger-down, and for how long it hadn't moved.
-      const { pos, still } = await page.evaluate(() => { const g = window.__swipeTrace.at(-1); return { pos: g.at[0][1], still: g.still }; });
+      const ignored = s.strip.ignored.length > before.ignored.length; // a click on a tick that the app stopped
+      const onTick = ignored || s.strip.ticks.length > before.ticks.length;
+      const g = (await trace(1))[0];
+      const { still, heard } = g;
+      const pos = g.at[0][1]; // where the strip stood at the finger-down
       const changed = s.done.flatMap((d, i) => (d === was[i] ? [] : [i]));
       const byOne = changed.every((i) => Math.abs((s.done[i] && s.done[i].split(' | ').length) - (was[i] && was[i].split(' | ').length)) === 1);
-      // Known limit, live since #1854: a tap less than 100 ms after the page stopped on the exercise still
-      // counts, though it was meant for the moving page (run 51324038838: 3 ms). Miles's rule, a bead of its
-      // own after med-5rpf: such a tap changes no set. Until then it is counted here and doesn't fail.
       const standing = Math.abs(pos - Math.round(pos)) < 0.005;
-      const justStopped = standing && still < 100;
-      taps.push({ what, pos, still, justStopped, changed, box: s.box, current: s.current, ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
-      if (changed.length > (standing ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by a tap with the strip at ${pos}, still for ${still} ms:${JSON.stringify({ was, now: s.done })}`);
+      const inTime = standing && still >= 100;
+      const movedUnderIt = g.at.some(([ms, p]) => ms <= g.ms && p !== pos);
+      taps.push({ what, pos, still, heard, standing, onTick, ignored, changed, box: s.box, current: s.current, ...(changed.length && { tick: s.strip.ticks.at(-1), last: await trace(2) }) });
+      const seen = `a tap with the strip at ${pos}, still for ${still} ms: ${JSON.stringify({ was, now: s.done, touch: g })}`;
+      if (changed.length > (inTime ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by ${seen}`);
+      if (inTime && onTick && !movedUnderIt && !changed.length) throw new Error(`LOST: nothing changed by ${seen}`);
       if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
     };
-    // A short drag let go at a standstill, so the page slides back, then a finger on the third done
-    // tick where it is at that moment (in a fling the engine drops the tap itself). Again until three
-    // such taps met it (`ignored`, driver.js).
-    const met = async () => (await state()).strip.ignored.length;
-    const first = await met();
-    for (let round = 0; round < 4 && (await met()) - first < 3; round++) {
+    // Exercise 1 pulled `dist` aside by a finger beside its third tick and let go at a standstill: it
+    // slides back. Returns where that tick is at rest.
+    const pull = async (dist) => {
+      await go(1);
+      await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), DONE3);
+      await sleep(300);
+      const t = await centre(DONE3);
+      await touch('touchStart', t.x - 40, t.y);
+      for (let i = 1; i <= 4; i++) { await touch('touchMove', t.x - 40 - (dist * i) / 4, t.y); await sleep(16); }
+      await sleep(80);
+      return t;
+    };
+    // A finger on the tick where it is while the page slides (in a fling the engine drops the tap
+    // itself). Again until three such taps met it.
+    const onMovingTick = () => taps.filter((t) => !t.standing && t.ignored).length;
+    for (let round = 0; round < 4 && onMovingTick() < 3; round++) {
       for (const [dist, pause] of [[30, 0], [45, 15], [60, 30], [30, 60], [45, 0], [60, 15]]) {
-        await go(1);
-        await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), DONE3);
-        await sleep(300);
-        const t = await centre(DONE3);
-        await touch('touchStart', t.x - 40, t.y);
-        for (let i = 1; i <= 4; i++) { await touch('touchMove', t.x - 40 - (dist * i) / 4, t.y); await sleep(16); }
-        await sleep(80);
+        await pull(dist);
         await touch('touchEnd');
         if (pause) await sleep(pause);
         const at = await page.evaluate((s) => { const b = document.querySelector(s)?.getBoundingClientRect(); return b && { x: b.left + b.width / 2, y: b.top + b.height / 2 }; }, DONE3);
         if (at && at.x > 0) await tapAt(`moving, ${dist} px, +${pause} ms`, at.x, at.y);
       }
     }
-    const onMovingTick = (await met()) - first;
+    // Both sides of the 100 ms: a finger on the tick once the page has slid back and stood for `ms`. How
+    // long the tap takes to arrive is the emulator's: again until both sides have five.
+    const just = () => taps.filter((t) => t.standing && t.still < 100 && t.ignored).length;
+    const later = () => taps.filter((t) => t.standing && t.still >= 100 && t.still < 400 && t.changed.length).length;
+    for (let round = 0; round < 4 && (just() < 5 || later() < 5); round++) {
+      for (const ms of [0, 100, 20, 120, 40, 150, 60, 200]) {
+        const t = await pull(60);
+        const stop = stopped(1, ms); // asked before the lift: the strip is 60 px off now
+        await touch('touchEnd');
+        await stop;
+        await tapAt(`stopped for ${ms} ms`, t.x, t.y);
+      }
+    }
     // A whole swipe, then a tap where the next exercise's third tick will be.
     await go(1);
     await page.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'nearest' }), DONE3);
@@ -592,11 +632,17 @@ async function swipes(ctx, r) {
       if (pause) await sleep(pause);
       await tapAt(`after a swipe, +${pause} ms`, next.x, next.y);
     }
-    const moving = taps.filter((t) => Math.abs(t.pos - Math.round(t.pos)) >= 0.005).length;
-    r.tapsWhileMoving.moving = moving;
-    const justStopped = taps.filter((t) => t.justStopped);
-    if (!onMovingTick) throw new Error('no tap met a tick on a moving exercise');
-    return { taps: taps.length, whileMoving: moving, onMovingTick, setsChangedByRealTaps: taps.filter((t) => t.changed.length && !t.justStopped).length, justStopped: { taps: justStopped.length, changedASet: justStopped.filter((t) => t.changed.length).length } };
+    const sum = (some) => ({ taps: some.length, onATick: some.filter((t) => t.onTick).length, changedASet: some.filter((t) => t.changed.length).length });
+    const seen = {
+      moving: sum(taps.filter((t) => !t.standing)),
+      within100ms: sum(taps.filter((t) => t.standing && t.still < 100)),
+      after100ms: sum(taps.filter((t) => t.standing && t.still >= 100)),
+      onMovingTick: onMovingTick(),
+      otherByClock: taps.filter((t) => t.standing && (t.still < 100) !== (t.heard < 100)).length,
+    };
+    r.tapsWhileMoving.summary = seen;
+    if (!onMovingTick() || just() < 5 || later() < 5) throw new Error(`too few taps on a tick: ${JSON.stringify({ ...seen, just: just(), later: later() })}`);
+    return seen;
   }, 'any');
 
   ctx.log('workoutSwipe', JSON.stringify(r, null, 2));
