@@ -14,6 +14,10 @@
     <application
         android:networkSecurityConfig="@xml/network_security_config">
         <activity
+            android:name=".BareDbActivity"
+            android:taskAffinity="${applicationId}.baredb"
+            android:exported="true" />
+        <activity
             android:name=".QaHealthWrite"
             android:exported="true" />
         <activity

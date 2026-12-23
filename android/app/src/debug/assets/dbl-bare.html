@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>bare</title>
+<body>bare page: only writes to IndexedDB
+<script src="/dbl-spy.js"></script>
+<script>
+const KEEP = 500;
+const open = (name) => new Promise((res, rej) => {
+  const q = indexedDB.open(name, 1);
+  q.onupgradeneeded = () => q.result.createObjectStore('s', { keyPath: 'id' });
+  q.onsuccess = () => res(q.result);
+  q.onerror = () => rej(q.error);
+});
+// Every tenth record is 40 KB, so records also span the log's 32 KB blocks, as the app's do.
+const body = (n) => `${n}:`.padEnd(n % 10 ? 300 : 40000, String.fromCharCode(97 + (n % 26)));
+let db;
+const put = (n, durability) => new Promise((res, rej) => {
+  const tx = durability ? db.transaction('s', 'readwrite', { durability }) : db.transaction('s', 'readwrite');
+  tx.objectStore('s').put({ id: n % KEEP, n, body: body(n) });
+  tx.oncomplete = () => res(tx.durability);
+  tx.onerror = () => rej(tx.error);
+});
+window.bare = {
+  async save(n, durability) { const d = await put(n, durability); console.log(`dbl saved ${n}`); return d; },
+  stream(from, durability) {
+    (async () => {
+      for (let n = from; ; n++) {
+        await window.bare.save(n, durability);
+        await new Promise((r) => setTimeout(r, 4));
+      }
+    })().catch((e) => console.log(`dbl error ${e}`));
+    return true;
+  },
+  // Random text, so compression cannot shrink it: pushes LevelDB past its 4 MB buffer into table files.
+  async fill(mb) {
+    for (let i = 0; i < mb; i++) {
+      const a = crypto.getRandomValues(new Uint8Array(60000));
+      const part = Array.from(a, (x) => String.fromCharCode(33 + (x % 90))).join('');
+      await new Promise((res, rej) => {
+        const tx = db.transaction('s', 'readwrite');
+        for (let k = 0; k < 17; k++) tx.objectStore('s').put({ id: 100000 + i * 17 + k, n: -1, body: k + part });
+        tx.oncomplete = res; tx.onerror = () => rej(tx.error);
+      });
+    }
+  },
+  state: () => new Promise((res, rej) => {
+    const q = db.transaction('s').objectStore('s').getAll();
+    q.onsuccess = () => {
+      const rows = q.result.filter((r) => r.n >= 0);
+      res({ ns: rows.map((r) => r.n), broken: rows.filter((r) => r.body !== body(r.n)).map((r) => r.n) });
+    };
+    q.onerror = () => rej(q.error);
+  }),
+};
+// Two databases, opened one after the other: does the second one hear of the loss too?
+(async () => { db = await open('bare'); await open('bare-second'); window.bare.ready = true; })()
+  .catch((e) => { window.bare.failed = String(e); console.log(`dbl error ${e}`); });
+</script>

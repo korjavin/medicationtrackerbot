@@ -1,0 +1,191 @@
+// med-4kmt.1, throwaway: the database-loss measurement's shared parts. Two subjects, the app in
+// local mode and the empty page (BareDbActivity), each with its own LevelDB directory.
+import { execFileSync } from 'node:child_process';
+import { appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { parseLog } from './leveldb-log.mjs';
+
+const adb = (...args) => execFileSync('adb', args, { maxBuffer: 1 << 28 });
+const LOSS = /corrupted \(and deleted\)|Got corruption|Failed to open LevelDB/;
+
+export async function makeLab(ctx) {
+  const { shell, sleep, pkg } = ctx;
+  const root = `/data/data/${pkg}`;
+  const idb = `${root}/app_webview/Default/IndexedDB`;
+  const subjects = {
+    app: { name: 'app', activity: 'com.example.medtracker.MainActivity', dir: `${idb}/https_appassets.androidplatform.net_0.indexeddb.leveldb` },
+    bare: { name: 'bare', activity: 'com.example.medtracker.BareDbActivity', dir: `${idb}/https_bare.qa.test_0.indexeddb.leveldb` },
+  };
+  const as = (cmd) => shell(`run-as ${pkg} sh -c '${cmd}'`); // the app's own user and SELinux label
+
+  await shell('logcat -G 16M');
+  await shell('settings put system screen_off_timeout 1800000');
+  await shell('svc power stayon true');
+  await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  await shell(`appops set ${pkg} SCHEDULE_EXACT_ALARM allow`);
+
+  const lab = {
+    subjects,
+    as,
+    record(row) { appendFileSync(join(ctx.out, 'db-loss.jsonl'), `${JSON.stringify(row)}\n`); },
+    now: async () => (await shell('date +%s.%N')).slice(0, 14),
+    /** Our own lines and Chromium's about the database, since `t`. */
+    async logs(t) {
+      const text = adb('logcat', '-d', '-v', 'epoch', '-T', t).toString();
+      const lines = text.split('\n').filter((l) => /dbl (open|error)|corrupt|leveldb|indexeddb/i.test(l) && !/dbl saved/.test(l));
+      const saved = [...text.matchAll(/"dbl saved (\d+)/g)].map((m) => Number(m[1]));
+      const opens = lines.flatMap((l) => {
+        const m = /dbl open (\{.*\})/.exec(l);
+        if (!m) return [];
+        try { return [{ at: l.trim().slice(0, 14), ...JSON.parse(m[1]) }]; } catch { return [{ raw: m[1] }]; }
+      });
+      const chromium = lines.filter((l) => !/dbl open/.test(l)).map((l) => l.trim());
+      return { saved, opens, chromium, lossLine: chromium.some((l) => LOSS.test(l)) };
+    },
+    async alive() { return shell(`pidof ${pkg}`).catch(() => ''); },
+    async stop() { await shell(`am force-stop ${pkg}`); },
+    async gone(ms = 10_000) {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) if (!(await lab.alive())) return true;
+      return false;
+    },
+    /** Cold start without the harness's own relaunch, which would be an uncounted stop. */
+    async start(s) {
+      if (await lab.alive()) throw new Error('start: the last process is still there');
+      await sleep(1200); // the dead process's devtools socket
+      await shell('input keyevent KEYCODE_WAKEUP');
+      await shell('wm dismiss-keyguard');
+      await shell(`am start -W -n ${pkg}/${s.activity}`);
+      let page;
+      for (let i = 0; i < 3 && !page; i++) page = await ctx.attachPage();
+      if (!page) throw new Error('no page');
+      if (s.name === 'app') {
+        await ctx.waitLocalReady(page);
+        await page.waitForFunction(() => window.MedTrackerCloudReady, null, { timeout: 60_000 });
+        await page.evaluate(() => window.MedTrackerCloudReady);
+      } else await page.waitForFunction(() => window.bare?.ready || window.bare?.failed, null, { timeout: 60_000 });
+      return page;
+    },
+    /** What the store holds: seed rows as id → hash, our saves as numbers. */
+    state(s, page) {
+      if (s.name === 'bare') return page.evaluate(async () => ({ failed: window.bare.failed, ...(await window.bare.state()) }));
+      return page.evaluate(async () => {
+        const db = await new Promise((res, rej) => {
+          const q = indexedDB.open('medtracker-cloud');
+          q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+        });
+        const rows = await new Promise((res, rej) => {
+          const q = db.transaction('records').objectStore('records').getAll();
+          q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+        });
+        db.close();
+        const seed = {};
+        const ns = [];
+        for (const row of rows) {
+          const text = JSON.stringify(row);
+          const m = /dbl-(\d+)-/.exec(text);
+          if (m) { ns.push(Number(m[1])); continue; }
+          let h = 5381;
+          for (let i = 0; i < text.length; i++) h = ((h * 33) ^ text.charCodeAt(i)) >>> 0;
+          seed[row.recordId] = `${row.recordType}:${h}`;
+        }
+        return { seed, ns, content: await window.CloudVault.userContentCount(), firstRun: Boolean(document.querySelector('[data-firstrun-action]')) };
+      });
+    },
+    /** The save the app offers to code, one after another until the kill; or on the bare page. */
+    stream(s, page, from, durability) {
+      if (s.name === 'bare') return page.evaluate(([n, d]) => window.bare.stream(n, d), [from, durability]);
+      return page.evaluate((first) => {
+        (async () => {
+          for (let n = first; ; n++) {
+            await window.apiCall('/api/bp', 'POST', {
+              measured_at: new Date(Date.now() - 86400000 - (n % 1000000) * 1000).toISOString(),
+              systolic: 120, diastolic: 80, pulse: 60, site: 'right_arm', position: 'seated', notes: `dbl-${n}-`,
+            });
+            console.log(`dbl saved ${n}`);
+          }
+        })().catch((e) => console.log(`dbl error ${e}`));
+        return true;
+      }, from);
+    },
+    /** One save as a person makes it: the sheet, Log, and "saved" once the sheet has closed. */
+    saveByHand(s, page, n, delay = 0) {
+      if (s.name === 'bare') return page.evaluate(([x, d]) => { setTimeout(() => window.bare.save(x), d); return true; }, [n, delay]);
+      return page.evaluate(([x, d]) => {
+        setTimeout(() => {
+          window.showBPRecordModal();
+          const set = (id, v) => { document.getElementById(id).value = v; };
+          set('bp-systolic', '121'); set('bp-diastolic', '81'); set('bp-notes', `dbl-${x}-`);
+          document.getElementById('bp-modal-save-btn').click();
+          const look = () => {
+            if (window.ModalManager._isVisible('bp-modal')) setTimeout(look, 5);
+            else console.log(`dbl saved ${x}`);
+          };
+          look();
+        }, d);
+        return true;
+      }, [n, delay]);
+    },
+    async waitSaved(t, n, ms = 15_000) {
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(300)) if ((await lab.logs(t)).saved.includes(n)) return;
+      throw new Error(`save ${n} never shown as done`);
+    },
+    /** A shell line that runs `then` when a chromium log line matches the case pattern. $pid is the line's process. */
+    onLine(pattern, then, secs = 20) {
+      return `timeout ${secs} logcat -T 1 -v threadtime -s chromium | while read -r d t pid tid l; do case "$l" in ${pattern}) ${then}; echo HIT $pid; pkill -x logcat; break;; esac; done`;
+    },
+    files: async (s) => (await shell(`ls -ln ${s.dir} 2>&1`)).split('\n')
+      .map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 8).map((p) => ({ name: p.at(-1), size: Number(p[4]) })),
+    newest: (files, re) => files.filter((f) => re.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)).at(-1)?.name,
+    /** The log and MANIFEST on disk, read as LevelDB will at the next start. */
+    async inspect(s) {
+      const files = await lab.files(s);
+      const out = { files: files.map((f) => `${f.name}:${f.size}`).join(' ') };
+      for (const [key, re] of [['log', /\.log$/], ['manifest', /^MANIFEST/]]) {
+        const name = lab.newest(files, re);
+        if (name) out[key] = { name, ...parseLog(adb('exec-out', `cat ${s.dir}/${name}`)) };
+      }
+      return out;
+    },
+    /** Keep the directory as it is now, inside the app's data (its user, its label). */
+    async keep(s, slot) { await as(`rm -rf ${root}/dbl/${s.name}-${slot}; mkdir -p ${root}/dbl; cp -r ${s.dir} ${root}/dbl/${s.name}-${slot}`); },
+    async putBack(s, slot) { await as(`rm -rf ${s.dir}; cp -r ${root}/dbl/${s.name}-${slot} ${s.dir}`); },
+    pull(s, slot, to) {
+      const dest = join(ctx.out, 'damaged');
+      mkdirSync(dest, { recursive: true });
+      adb('pull', `${root}/dbl/${s.name}-${slot}`, join(dest, to));
+    },
+    flip: async (path, off) => {
+      const old = adb('exec-out', `dd if=${path} bs=1 skip=${off} count=1 2>/dev/null`)[0];
+      const oct = (old ^ 0xff).toString(8).padStart(3, '0');
+      await shell(`printf '\\${oct}' | dd of=${path} bs=1 seek=${off} count=1 conv=notrunc`);
+    },
+    /** The phone's own reminder list, alarms, and what else outlives the database. */
+    async outside() {
+      const xml = await shell(`cat /data/user_de/0/${pkg}/shared_prefs/reminders.xml 2>/dev/null || true`);
+      return {
+        reminderRows: (xml.match(/fireAtUnix/g) || []).length,
+        alarms: Number(await shell(`dumpsys alarm | grep -c 'RTC_WAKEUP.*${pkg}' || true`)),
+        prefs: await shell(`ls -ln ${root}/shared_prefs`),
+        localMode: await shell(`grep -c wgLocalMode ${root}/shared_prefs/shell.xml || true`),
+        localStorage: await shell(`ls -ln "${root}/app_webview/Default/Local Storage/leveldb"`),
+      };
+    },
+    /** Golden vault into an empty app store; leaves the app stopped. */
+    async seedApp() {
+      await lab.stop();
+      await as(`rm -rf ${subjects.app.dir}`);
+      await ctx.launchLocal('today');
+      await sleep(3000);
+      await lab.stop();
+      await lab.gone();
+      const page = await lab.start(subjects.app);
+      await sleep(4000); // boot's own writers
+      const state = await lab.state(subjects.app, page);
+      if (state.content < 10) throw new Error(`seeding failed: ${state.content} records`);
+      await lab.stop();
+      await lab.gone();
+      return state;
+    },
+  };
+  return lab;
+}
