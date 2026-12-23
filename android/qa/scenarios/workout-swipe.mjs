@@ -17,7 +17,11 @@ export default async function workoutSwipe(ctx) {
   r.engine = await page.evaluate(() => ({ ua: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], scrollend: 'onscrollend' in window }));
   r.navigationMode = await shell('settings get secure navigation_mode'); // 2 = gestures
 
-  await ctx.waitFor({ clazz: 'android.webkit.WebView' }); // the launcher's ANR dialog would take every touch
+  // The emulator's launcher hangs, and its "isn't responding" dialog would take every touch: no new
+  // one, and stopping the launcher closes the one that is up (ctx.waitFor missed it, run 51215209953).
+  await shell('settings put global hide_error_dialogs 1');
+  await shell('am force-stop com.google.android.apps.nexuslauncher');
+  await ctx.waitFor({ clazz: 'android.webkit.WebView' });
   const { bounds } = await device.info({ clazz: 'android.webkit.WebView' });
   const width = await page.evaluate(() => innerWidth);
   const k = bounds.width / width; // device px per CSS px
