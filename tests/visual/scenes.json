@@ -768,22 +768,20 @@
       ],
       "ready": ["#workout-history-tab.active", "#workout-session-addstep", "#workout-session-addstep-search"] },
     { "name": "workout-weight-check-edit",
-      "steps": [{ "tab": "workouts" }, { "emptyWorkout": true }, { "weightCheck": { "name": "Front Squat", "earlier": [50, 50, 50], "sets": [50, 255, 50] } },
+      "steps": [{ "notifyAsked": true }, { "tab": "workouts" }, { "emptyWorkout": true }, { "weightCheck": { "name": "Front Squat", "earlier": [50, 50, 50], "sets": [50, 255, 50] } },
         { "click": "#workout-session-logs .wg-note--warn .wg-btn" }],
       "ready": ["body > .mt-confirm-modal .mt-confirm-modal__input"] },
     { "name": "workout-equip-picker",
       "steps": [
-        { "tab": "workouts" }, { "emptyWorkout": true }, { "click": ".workout-tab[data-tab=\"history\"]" },
+        { "notifyAsked": true }, { "tab": "workouts" }, { "emptyWorkout": true }, { "click": ".workout-tab[data-tab=\"history\"]" },
         { "click": "#workout-start-empty-row" }, { "click": "#workout-session-addstep .wg-row" },
-        { "click": "#notify-permission-sheet [data-notify-choice=\"not-now\"]", "optional": true },
         { "click": "#workout-session-logs .wg-plates__swap" }
       ],
       "ready": ["body > #workout-session-equip-sheet .wg-choice"] },
     { "name": "workout-equip-toast",
       "steps": [
-        { "keepToasts": true }, { "tab": "workouts" }, { "emptyWorkout": true }, { "click": ".workout-tab[data-tab=\"history\"]" },
+        { "notifyAsked": true }, { "keepToasts": true }, { "tab": "workouts" }, { "emptyWorkout": true }, { "click": ".workout-tab[data-tab=\"history\"]" },
         { "click": "#workout-start-empty-row" }, { "click": "#workout-session-addstep .wg-row" },
-        { "click": "#notify-permission-sheet [data-notify-choice=\"not-now\"]", "optional": true },
         { "click": "#workout-session-logs .wg-plates__swap" }, { "click": "#workout-session-equip-sheet .wg-choice[aria-pressed=\"false\"]" }
       ],
       "ready": ["body > .wg-toasts .wg-toast--ok", "#workout-session-logs .wg-plates"] },
