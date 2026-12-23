@@ -125,16 +125,31 @@
             // accessibility tree or CI artifacts. The two backup clock fields
             // change on each export; all records and settings remain covered.
             delete vault.exported_at;
-            if (vault.data.protection) vault.data.protection.last_backup_at = '<export time>';
+            const d = vault.data;
+            if (d.protection) d.protection.last_backup_at = '<export time>';
+            // A restore gives these rows new record ids (docs/vault-format.md,
+            // record_id; the Android twin is content() in file-backup.mjs).
+            // Every id a restore keeps is compared: doses, restocks, a tracker's
+            // check days and Apple Health readings.
+            const manual = (rows) => rows?.filter((r) => !(r.source === 'apple_health' && r.source_id));
+            for (const rows of [manual(d.bp?.readings), manual(d.weight?.logs), d.weight?.goals, d.food?.logs,
+                d.workouts?.exercise_logs, d.diary?.notes, d.trackers?.logs?.filter((l) => l.date === undefined)]) {
+                for (const row of rows || []) delete row.record_id;
+            }
             const canonical = (value) => {
                 if (Array.isArray(value)) return value.map(canonical);
                 if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
                 return value;
             };
-            const bytes = new TextEncoder().encode(JSON.stringify(canonical(vault)));
-            const digest = await window.crypto.subtle.digest('SHA-256', bytes);
-            const vaultHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-            qa.vaultAudit = { counts, vaultHash };
+            const hash = async (value) => {
+                const bytes = new TextEncoder().encode(JSON.stringify(canonical(value)));
+                const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+                return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+            };
+            // Per section too, so a mismatch names what differs (bd med-uqo5).
+            const sections = {};
+            for (const key of Object.keys(d)) sections[key] = await hash(d[key]);
+            qa.vaultAudit = { counts, sections, vaultHash: await hash(vault) };
         }
         publish(report(def));
         watch(def);

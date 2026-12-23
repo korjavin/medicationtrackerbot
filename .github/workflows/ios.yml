@@ -410,8 +410,9 @@ jobs:
 
   # Visual QA on the Simulator (bd med-y5xx.3, docs/design/ios-visual-testing.md):
   # every scene of tests/visual/scenes.json on a 390pt and a 440pt iPhone, as
-  # the `ios-visual` artifact. Full runs report scene/probe failures as warnings;
-  # explicit visual_scenes runs instead fail on any XCTest error.
+  # the `ios-visual` artifact. Full runs report scene/probe failures as warnings
+  # and fail only on a device with no screenshots, or none of its web scenes;
+  # explicit visual_scenes runs also fail on any XCTest error.
   # One device per job (bd med-y5xx.12): booting both in one job is serial,
   # and overlapping boots starved the scenes; `visual-merge` joins them.
   visual:
@@ -541,15 +542,26 @@ jobs:
           SCENES: ${{ inputs.visual_scenes || steps.scenes.outputs.list }}
         run: |
           scenes="$(tr ',' ' ' <<< "$SCENES")"
-          broken=""
+          broken="" no_web=""
           {
             echo "## iOS visual QA (${{ matrix.width }}pt, part ${{ matrix.shard }}/${{ matrix.shards }})"
             echo
-            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence-only; explicit \`visual_scenes\` runs fail on XCTest errors."
+            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence: they fail only on a device with no screenshots, or none of its web scenes; explicit \`visual_scenes\` runs also fail on XCTest errors."
             while IFS='=' read -r dev udid; do
               d="shots/$dev"
               n="$(find "$d" -name '*.png' 2>/dev/null | wc -l | tr -d ' ')"
-              [ "$n" -gt 0 ] || broken="$broken $dev"
+              # The native scenes need no web page: their PNGs alone don't show
+              # that the app came up (bd med-zuef, run 51120139416).
+              web=0 web_shot=0
+              for s in $scenes; do
+                if [[ "$s" != native-* ]]; then
+                  web=$((web + 1))
+                  if [ -f "$d/$s.png" ]; then web_shot=$((web_shot + 1)); fi
+                fi
+              done
+              if [ "$n" -eq 0 ]; then broken="$broken $dev"
+              elif [ "$web" -gt 0 ] && [ "$web_shot" -eq 0 ]; then no_web="$no_web $dev"
+              fi
               echo
               echo "### $dev ($n PNGs)"
               echo
@@ -568,9 +580,11 @@ jobs:
               done
             done < "$RUNNER_TEMP/devices"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$no_web" ]; then echo "::error::no web scene screenshots from:$no_web"; fi
           if [ ! -s "$RUNNER_TEMP/devices" ] || [ -n "$broken" ]; then
             echo "::error::no screenshots from:${broken:- any device}"; exit 1
           fi
+          [ -z "$no_web" ]
 
       - uses: actions/upload-artifact@v4
         if: always() && steps.scenes.outputs.run == 'true'

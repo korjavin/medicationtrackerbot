@@ -172,6 +172,15 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(window.document.getElementById('food-add-primary-btn').textContent).toBe('Add 200 g · 130 kcal');
     });
 
+    it('the seeded Food log shows no incomplete-day chip: it pushes the last row down, so food-last-row-menu has no room below (med-jo9z)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        expect(await load('food-log')).toMatchObject({ ok: true, failed: [] });
+        await window.loadFoodIncompleteNudge();
+        const nudge = window.document.getElementById('food-incomplete-nudge');
+        expect(nudge.classList.contains('hidden'), nudge.textContent.trim()).toBe(true);
+    });
+
     it('audits an empty vault without seeding it', async () => {
         const { window } = env;
         const empty = await load('backup-audit');
@@ -189,6 +198,53 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(seeded.vaultAudit.counts['medications.items']).toBeGreaterThan(0);
         expect(seeded.vaultAudit.counts['bp.readings']).toBeGreaterThan(0);
         expect(seeded.vaultAudit.vaultHash).toMatch(/^[a-f0-9]{64}$/);
+    });
+
+    it('a restored backup audits equal, and a changed value or kept id names its section (med-uqo5)', async () => {
+        const { window } = env;
+        const audit = async () => {
+            window.ModalManager.closeTopMostVisibleModal(); // the Backup page a reload would close
+            const report = await load('backup-audit');
+            expect(report.error).toBeUndefined();
+            return report.vaultAudit;
+        };
+        expect(await load('today')).toBeNull();
+        // The golden vault has no Apple Health rows; a restore keeps their ids.
+        const seed = JSON.parse(await window.CloudVault.exportAll());
+        const health = { source: 'apple_health', source_id: '0a1b2c3d-0000-4000-8000-000000000001' };
+        for (const rows of [seed.data.bp.readings, seed.data.weight.logs]) rows.push({ ...rows[0], ...health });
+        await window.CloudVault.importAll(JSON.stringify(seed));
+        const before = await audit();
+        const file = await window.CloudVault.exportAll();
+
+        await window.CloudVault.importAll(file);
+        const restored = await audit();
+        // The restore did give a manual reading a new id: the audit skips it, not the row.
+        const manualIds = (json) => JSON.parse(json).data.bp.readings.filter((r) => !r.source_id).map((r) => r.record_id);
+        expect(manualIds(await window.CloudVault.exportAll())).not.toEqual(manualIds(file));
+        expect(restored).toEqual(before);
+
+        const changedBy = async (edit) => {
+            const vault = JSON.parse(file);
+            edit(vault.data);
+            const spy = vi.spyOn(window.CloudVault, 'exportAll').mockResolvedValue(JSON.stringify(vault));
+            const after = await audit();
+            spy.mockRestore();
+            expect(after.vaultHash).not.toBe(before.vaultHash);
+            return Object.keys(before.sections).filter((k) => after.sections[k] !== before.sections[k]).sort();
+        };
+        const reId = (row) => { expect(row.record_id).toBeTruthy(); row.record_id += '9'; };
+        // At most one change per section in each audit, so every one has to show.
+        expect(await changedBy((d) => {
+            d.bp.readings.find((r) => !r.source_id).systolic += 1;
+            reId(d.medications.intakes[0]);
+            reId(d.trackers.logs.find((l) => l.date));
+            reId(d.weight.logs.find((r) => r.source_id));
+        })).toEqual(['bp', 'medications', 'trackers', 'weight']);
+        expect(await changedBy((d) => {
+            reId(d.bp.readings.find((r) => r.source_id));
+            reId(d.medications.restocks[0]);
+        })).toEqual(['bp', 'medications']);
     });
 
     it('reports a flow scene\'s page state and native tap targets (med-sz4k.6.1)', async () => {
