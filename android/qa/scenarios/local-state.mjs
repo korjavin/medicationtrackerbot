@@ -43,9 +43,10 @@ export default async function localState(ctx) {
   const open = async (plain = true) => {
     await sleep(2000); // the dead process's devtools socket must go before attaching
     await start();
-    const page = await ctx.localPage((p) => p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 60_000 }), async () => { await stop(); await sleep(2000); await start(); });
-    if (plain) await page.goto(LOCAL_ORIGIN + PLAIN, { waitUntil: 'load', timeout: 30_000 });
-    return page;
+    return ctx.localPage(async (p) => {
+      await p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 60_000 });
+      if (plain) await p.goto(LOCAL_ORIGIN + PLAIN, { waitUntil: 'load', timeout: 30_000 });
+    }, async () => { await stop(); await sleep(2000); await start(); });
   };
   const state = async (page, args) => {
     const res = await call(page, 'local.state', args);
@@ -132,12 +133,12 @@ export default async function localState(ctx) {
       await state(page, { set: 'lost' });
       const stored = await rows();
       await stopAndLoseAlarm(stored);
-      await shell('logcat -c');
+      const from = await deviceNow();
       page = await open(false); // the app's own start: its page asks the state and stays on the loss screen
       await sleep(5000);
       const armed = await alarms();
       expect(armed.length === 1 && armed[0] === at, `not armed for ${at} after the start: ${JSON.stringify(armed)}`);
-      r.armLines = (await shell('logcat -d -s Notifications:I; true')).split('\n').filter((l) => / arm /.test(l));
+      r.armLines = (await shell(`logcat -d -T ${from}.000 -s Notifications:I; true`)).split('\n').filter((l) => / arm /.test(l));
       await ctx.shot('opened-to-lost');
       await shell('input keyevent KEYCODE_HOME');
       while (!(await posted('QA opened to lost'))) {
