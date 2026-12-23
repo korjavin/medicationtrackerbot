@@ -508,30 +508,6 @@ jobs:
           VISUAL_SCENES: ${{ inputs.visual_scenes }}
           TEST_RUNNER_WG_QA_SCENES: ${{ inputs.visual_scenes || steps.scenes.outputs.list }}
         run: |
-          # TEMPORARY (bd med-z3vh, reverted before review): the unchanged test in
-          # rounds, each on an erased device, until one fails; XCTest keeps its own
-          # screen recording of a failed test, the log has every step's time.
-          while IFS='=' read -r dev udid; do
-            for i in 1 2 3 4 5 6 7 8 9; do
-              [ "$SECONDS" -lt 2300 ] || break
-              echo "== $dev round $i at ${SECONDS}s"
-              out="$GITHUB_WORKSPACE/shots/$dev/round-$i"
-              raw="$RUNNER_TEMP/round-$i"
-              mkdir -p "$out"
-              xcrun simctl shutdown "$udid" < /dev/null || true
-              xcrun simctl erase "$udid" < /dev/null
-              xcrun simctl bootstatus "$udid" -b < /dev/null | tail -n 1
-              xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
-                -only-testing:MedTrackerUITests/VisualQATests/testScenes -destination "platform=iOS Simulator,id=$udid" \
-                -derivedDataPath build/sim -resultBundlePath "build/round-$i.xcresult" < /dev/null \
-                > "$out/xcodebuild.log" 2>&1 && ok=1 || ok=0
-              grep -E ' error: |Executed|\*\* TEST' "$out/xcodebuild.log" || true
-              xcrun xcresulttool export attachments --path "build/round-$i.xcresult" --output-path "$raw" || true
-              cp "$raw"/*.mp4 "$raw"/*.png "$raw"/*.json "$out/" 2>/dev/null || true
-              [ "$ok" = 1 ] || break
-            done
-          done < "$RUNNER_TEMP/devices"
-          exit 0
           while IFS='=' read -r dev udid; do
             echo "::group::$dev"
             xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
