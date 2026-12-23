@@ -97,6 +97,7 @@ button.wg-card{width:100%;text-align:left;cursor:pointer;font:inherit;color:inhe
 .wg-choice::before{content:"";width:18px;height:18px;border-radius:50%;border:2px solid var(--wg-fg-4);flex-shrink:0}
 .wg-choice[aria-pressed=true]{border-color:rgba(251,189,13,.6);background:linear-gradient(180deg,rgba(251,189,13,.12),rgba(251,189,13,.04)),var(--wg-bg-card)}
 .wg-choice[aria-pressed=true]::before{border-color:var(--wg-sun);background:radial-gradient(circle,var(--wg-sun) 0 45%,transparent 50%)}
+.wg-choice:disabled{opacity:.6;cursor:default}
 .wg-choice__sub{display:block;margin-top:2px;font-size:var(--wg-fs-xs);color:var(--wg-fg-3)}
 .wg-choice--check::before{border-radius:6px}
 .wg-choice--check[aria-pressed=true]::before{background:var(--wg-sunfill);border-color:transparent;-webkit-mask:none}
