@@ -224,15 +224,21 @@ async function swipes(ctx, r) {
     }
   });
 
-  // The system's own touches, no DevTools in between.
-  await check('h. adb: ten single swipes one day each, ten pairs one way one or two days', async () => {
-    const ways = { back: swipeCmd(...back, 90, card), on: swipeCmd(...on, 90, card) };
+  // The system's own touches, no DevTools in between. Past the middle: a shorter one goes on by its speed
+  // only, and a slow emulator delivers too few moves to measure it (run 51384921744, sent back by the
+  // engine 77 ms after the lift). `undelivered`: the page got the finger's down and lift but no move.
+  await check('h. adb: twenty single swipes one day each, ten pairs one way one or two days', async () => {
+    const ways = { back: swipeCmd(width * 0.15, width * 0.9, 150, card), on: swipeCmd(width * 0.9, width * 0.15, 150, card) };
+    const undelivered = [];
     await go(3);
     let at = 3;
-    for (const way of ['back', 'back', 'on', 'back', 'on', 'on', 'back', 'on', 'on', 'back']) {
+    for (const way of ['back', 'back', 'on', 'back', 'on', 'on', 'back', 'on', 'on', 'back', 'back', 'back', 'on', 'back', 'on', 'on', 'back', 'on', 'on', 'back']) {
       await shell(ways[way]);
-      at += way === 'back' ? 1 : -1;
-      at = (await expectDay(at, `adb ${way}`)).date;
+      await settled();
+      const got = (await trace(1))[0];
+      if (got.moves) at += way === 'back' ? 1 : -1;
+      else undelivered.push([way, got.t0]);
+      at = (await expectDay(at, `adb ${way}${got.moves ? '' : ', no move delivered'}`)).date;
     }
     const landed = [];
     for (const way of ['back', 'on']) {
@@ -245,7 +251,8 @@ async function swipes(ctx, r) {
         landed.push([way, pause, Math.abs(s.date - 5)]);
       }
     }
-    return { landed };
+    if (undelivered.length > 4) throw new Error(`${undelivered.length} of 20 swipes were not delivered`);
+    return { landed, undelivered };
   });
 
   // One day or two (D6): a second flick before the jump back meets the end of the strip.
