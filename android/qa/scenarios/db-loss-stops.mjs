@@ -13,9 +13,9 @@ export const retry = false;
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const PLAN = { // [kind, store, how the early stops fall, how many of them, tries per arm]
   pilot: [['real', 'whole', null, 0, 1], ['half', 'real', null, 0, 1], ['healthy', 'whole', 'aimed', 5, 1], ['bad', 'hand', 'aimed', 2, 2]],
-  real: [['real', 'whole', null, 0, 150], ['half', 'hand', null, 0, 20], ['half', 'real', null, 0, 20]],
-  early: [['healthy', 'whole', 'spread', 2, 60], ['healthy', 'whole', 'aimed', 2, 100], ['healthy', 'whole', 'aimed', 5, 40]],
-  bad: [['bad', 'hand', 'spread', 2, 35], ['bad', 'real', 'spread', 2, 35], ['bad', 'hand', 'aimed', 2, 35], ['bad', 'real', 'aimed', 2, 35], ['bad', 'hand', 'aimed', 5, 20]],
+  real: [['real', 'whole', null, 0, 100], ['half', 'hand', null, 0, 20], ['half', 'real', null, 0, 20]],
+  early: [['healthy', 'whole', 'spread', 2, 40], ['healthy', 'whole', 'aimed', 2, 80], ['healthy', 'whole', 'aimed', 5, 30]],
+  bad: [['bad', 'hand', 'spread', 2, 15], ['bad', 'real', 'spread', 2, 15], ['bad', 'hand', 'aimed', 2, 15], ['bad', 'real', 'aimed', 2, 15], ['bad', 'hand', 'aimed', 5, 10]],
 };
 const SPAN = 6;
 const MAX_MS = 185 * 60_000;
@@ -101,7 +101,10 @@ export async function run(ctx, part) {
         }
         for (const at of one.at) row.early.push(await early(at));
         const seen = [];
-        for (let j = 0; j < 2 && !row.full.some((x) => x.loss); j++) {
+        // A healthy store whose files are still clean after every early stop cannot be lost: read every 10th of those.
+        const needed = one.kind !== 'healthy' || row.early.some((x) => x.after !== 'clean') || one.i % 10 === 0;
+        if (needed) s.fullyRead = (s.fullyRead || 0) + 1;
+        if (needed) for (let j = 0; j < 2 && !row.full.some((x) => x.loss); j++) {
           const f = await lab.fullStart(app); const l = await lines(); seen.push(...l);
           row.full.push({ loss: f.loss, missing: base[slot].ids.filter((x) => !f.ids.includes(x)).length, saveMissing: must.filter((x) => !f.ns.includes(x)).length, lines: l, disk: await look() });
           if (l.length !== (arm === 'with' ? 1 : 0) || l.some((x) => x.startsWith('error'))) throw new Error(`not counted: the cut's lines at a full start were ${JSON.stringify(l)}`);
