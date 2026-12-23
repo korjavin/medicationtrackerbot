@@ -12,7 +12,7 @@ invariants:
   - When the check cannot be read again, the note stays
   - With the same exercise twice in the workout, saving one leaves the note of the other as it was
 covered_by:
-  web: web/static/js/tests/features.workout-sessions.test.js#the first save of an exercise keeps the note on screen
-  android: web/static/js/tests/features.workout-sessions.test.js#the first save of an exercise keeps the note on screen  # data/logic only
-  ios: web/static/js/tests/features.workout-sessions.test.js#the first save of an exercise keeps the note on screen  # data/logic only
+  web: web/static/js/tests/features.workout-sessions.test.js#the first save of an exercise keeps the note on screen  # the set rows and the note stay the same in the page; no positions measured
+  android: manual  # the web test covers when the note stays or goes; missing: on the device the note stays visible and no row moves
+  ios: manual  # the web test covers when the note stays or goes; missing: on the device the note stays visible and no row moves
 source: [med-m1az]
