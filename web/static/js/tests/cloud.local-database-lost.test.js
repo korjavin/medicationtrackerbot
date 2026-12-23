@@ -51,7 +51,7 @@ async function deleteDb() {
 // a test can end and afterEach unstubs the window (bd med-umqb). The call
 // must have started first: egressIdle only waits for registrations in flight.
 async function egressSettled(bridge) {
-    await vi.waitFor(() => expect(bridge).toHaveBeenCalledWith('setEgressHosts', expect.anything()));
+    await vi.waitFor(() => expect(bridge).toHaveBeenCalledWith('setEgressHosts', expect.anything()), { timeout: 5000 });
     const { egressIdle } = await import('../../../cloud/js/local-policy.js');
     await egressIdle();
 }
@@ -167,7 +167,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     const { WGIcons, safeConfirm, SettingsImportExport, localStorage, DataStore, document } = window;
                     const win = {
                         LocalNotifications: notifications, WGIcons, safeConfirm, SettingsImportExport, localStorage, DataStore, document,
-                        sessionStorage: window.sessionStorage, location: { reload, replace },
+                        sessionStorage: window.sessionStorage, history: window.history, location: { reload, replace },
+                        set handleDeepLinks(fn) { window.handleDeepLinks = fn; },
                     };
                     return { showHeldScreen: (kind) => mod.showHeldScreen(kind, { win }) };
                 }
@@ -539,6 +540,25 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         await boot();
         expect(verdict).toBe('start');
         expect(shell.state).toBe('has-data');
+        // Nor after a start the shell answered too late to count.
+        shell.on['local.state'] = () => { throw new Error('busy'); };
+        await boot();
+        delete shell.on['local.state'];
+        await boot();
+        expect(verdict).toBe('start');
+        expect(reload).not.toHaveBeenCalled();
+    });
+
+    // The replace leaves neither an entry nor a tombstone.
+    it('Settings → Restore of a file without entries, and the phone cannot store none: no loss', async () => {
+        await withRecords();
+        shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
+        await env.window.CloudVault.importAll(JSON.stringify({ format: VAULT_FIXTURE.format, version: VAULT_FIXTURE.version, data: {} })).catch(() => {});
+        await vi.waitFor(async () => expect((await rows()).some((r) => r.recordType === 'weight')).toBe(false));
+        delete shell.on['local.state'];
+        expect(shell.state).toBe('has-data');
+        await boot();
+        expect(verdict).toBe('start');
     });
 
     describe('erase from Settings', () => {
@@ -829,14 +849,62 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             press('Start new');
             await vi.waitFor(() => expect(alert()).toBe('That didn’t work. Try again. If it keeps failing, restart the phone or free up some space on it.'));
             expect([...screen().querySelectorAll('button')].some((b) => b.disabled)).toBe(false);
-            delete shell.on['local.reset'];
+            let answer;
+            shell.on['local.reset'] = () => new Promise((resolve) => { answer = resolve; });
             press('Start new');
             press('Start new');
+            await vi.waitFor(() => expect(buttons()).toEqual(['Restore from a backup file', 'Trying…'])); // DL6's word
+            expect(alert()).toBeUndefined();
+            expect([...screen().querySelectorAll('button')].every((b) => b.disabled)).toBe(true);
+            await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+            answer(undefined);
             await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+            delete shell.on['local.reset'];
             await boot();
             expect(verdict).toBe('start');
             expect(shell.state).toBe('none');
             expect((await env.window.apiCall('/api/bootstrap')).needs_first_run).toBe(true);
+        });
+
+        // MainActivity.openPath: replaceState, then window.handleDeepLinks().
+        const tap = async (path) => {
+            env.window.history.replaceState({}, '', path);
+            env.window.handleDeepLinks();
+            await new Promise((r) => { setTimeout(r, 250); }); // the router opens its forms after 100 ms
+        };
+        const here = () => env.window.location.pathname + env.window.location.search;
+        const openForms = () => env.window.document.querySelectorAll('mt-modal:not(.hidden):not([hidden]), .modal-overlay:not(.hidden)').length;
+
+        it('a tap on a notification or a link opens nothing behind it, and the restored app opens on Today', async () => {
+            await lost();
+            const forms = openForms();
+            const focus = focused();
+            for (const path of ['/bp_add', '/?tab=bp&action=add']) {
+                await tap(path);
+                expect(openForms()).toBe(forms);
+                expect(focused()).toBe(focus);
+                expect(here()).toBe('/');
+            }
+        });
+
+        it('a tap while the store cannot be opened, or behind the lock: nothing opens now, the reload still finds the target', async () => {
+            await withRecords();
+            await reopenStore();
+            failOpens(2);
+            await boot();
+            await vi.waitFor(() => expect(screen()).not.toBeNull());
+            const forms = openForms();
+            await tap('/?tab=bp&action=add');
+            expect(openForms()).toBe(forms);
+            expect(here()).toBe('/?tab=bp&action=add');
+            shell.locked = true;
+            await boot();
+            expect(verdict).toBe('locked');
+            await new Promise((r) => { setTimeout(r, 50); });
+            const calls = openForms();
+            await tap('/bp_add');
+            expect(openForms()).toBe(calls);
+            expect(here()).toBe('/bp_add');
         });
 
         it('DL6: cannot be opened. Only Try again, a failed try is seen, nothing is deleted; it opens when the store does', async () => {
@@ -1361,12 +1429,15 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 6000 });
                 expect((await rawRows()).length).toBe(rowsThen);
                 expect(shell.state).toBe('has-data');
-                if (store === 'records') {
-                    await boot();
-                    expect(verdict).toBe('start');
-                }
             }
             expect(shell.state).toBe(after);
+            // The start after it, with a shell that answers. The one that ran
+            // left its ledger cut and the settings row above: not the data.
+            if (shell.state !== 'has-data') return;
+            delete shell.on['local.state'];
+            await boot();
+            if (store === 'empty') await expectHeld('lost');
+            else expect(verdict).toBe('start');
         }, 30000);
     });
 

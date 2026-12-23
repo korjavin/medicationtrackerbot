@@ -26,6 +26,13 @@ const failedText = (device) => ({
 });
 
 export function showHeldScreen(kind, { win = globalThis.window } = {}) {
+  // The shells call this for a tapped notification or link, after putting the
+  // target into the URL: it would open a form in the app underneath. The next
+  // load finds the target there, except after a loss: its record is gone, and
+  // the restored app opens on Today (DL3).
+  const dropTarget = () => { if (kind === 'lost') win.history.replaceState({}, '', '/'); };
+  win.handleDeepLinks = dropTarget;
+  dropTarget();
   if (kind !== 'lost' && kind !== 'unreadable') return; // 'locked', 'leaving': the page reloads itself
   const doc = win.document;
   const device = deviceName(win);
@@ -176,13 +183,16 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         startNew.focus();
         return;
       }
+      choice(); // the last try's message goes
       restore.disabled = startNew.disabled = true;
+      startNew.textContent = 'Trying…'; // DL6's word: a silent phone takes up to 15 s
       try {
         await startNewAfterLoss({ win });
       } catch (e) {
         console.error('[local-lost] start new failed', e);
         choice('phone');
         restore.disabled = startNew.disabled = false;
+        startNew.textContent = 'Start new';
         startNew.focus();
       }
     }

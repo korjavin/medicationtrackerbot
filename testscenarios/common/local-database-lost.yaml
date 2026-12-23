@@ -18,6 +18,8 @@ invariants:
   - A wrong passphrase and a file that is not a backup each say so on the screen; closing the passphrase sheet returns to it
   - After a restore on a phone too full to store the state, or killed right after it, the app opens with the restored records
   - A database that cannot be opened shows its own text with Try again only; a failed try is visible
+  - A loss the phone reported too late, with the app already running over the empty store, is shown at the next start unless the person added an entry meanwhile
+  - A notification or link tapped while the screen is up opens nothing behind it
   - At large system text the middle scrolls and the buttons stay at the bottom
   - Start new gives a first run and drops the reminders; later starts report no loss
   - A new install, every entry deleted by hand, an erase from Settings (killed halfway too) or a stay on an account is never reported as a loss
