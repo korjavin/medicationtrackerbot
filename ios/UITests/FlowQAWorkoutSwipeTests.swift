@@ -343,7 +343,7 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
             let s = settled()
             guard let at = s?["current"] as? Int else { break }
             if at == n, s?["box"] is Int { return }
-            QA.control(app, at < n || n == 0 ? "Next" : "Prev").tap()
+            QA.control(app, at < n || at == 0 ? "Next" : "Prev").tap()
         }
         XCTFail("could not reach exercise \(n)")
     }

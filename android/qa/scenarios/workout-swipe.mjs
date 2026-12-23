@@ -81,7 +81,7 @@ async function swipes(ctx, r) {
       if (!window.__wgQA.session()?.open) await window.showWorkoutSessionModal(id);
       // Also when the exercise is current but not on screen: a failed check must not fail the next.
       for (let i = 0; i < 6 && (window.__wgQA.session().current !== want || window.__wgQA.session().box === null); i++) {
-        const dir = window.__wgQA.session().current < want || want === 0 ? 'next' : 'prev';
+        const dir = window.__wgQA.session().current < want || window.__wgQA.session().current === 0 ? 'next' : 'prev';
         document.querySelector(`.wg-workouts-session-actions__${dir}`).click();
       }
     }, [sessionId, n]);

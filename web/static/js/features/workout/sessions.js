@@ -155,12 +155,12 @@ function _sessionUi() {
     return st.ui;
 }
 
-// Each autosave of an in-progress session mirrors the done-set count into the
-// live plan's target_sets (domain mirrorPatch), so a reopen would read a plan
-// that shrank mid-workout and drop the pending rows. `ui.targets` remembers
-// each exercise's row count for this session; a reopen never goes below it.
-// ponytail: in-memory only — a full page reload falls back to the (mirrored)
-// plan; persist per session if that bites.
+// `ui.targets` remembers each exercise's row count for this session: a reopen
+// never goes below it, so a pending row added with "Add set" stays. A save never
+// lowers the plan's target_sets (domain mirrorPatch), so the planned rows are
+// there without it too.
+// ponytail: in-memory only — a full page reload shows the plan's rows and the
+// done sets, without added rows still pending; persist per session if that bites.
 function _logKey(log) {
     return log.exercise_id ? `id:${log.exercise_id}` : `name:${log.exercise_name}`;
 }
