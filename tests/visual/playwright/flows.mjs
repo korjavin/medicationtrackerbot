@@ -14,6 +14,9 @@
 //   meds-timeline-later-on-top (invariant 2)  the meds-timeline-focus-in-view
 //                         scene's inView probe as a gate: the overdue dose's
 //                         Take/Skip in view with two doses ahead (Pixel 7, 390)
+//   workout-tick-moves-no-row  a running workout: the tapped tick button never
+//                         moves, a second tap undoes the first, no RPE changes
+//                         (390 and 440)
 //   firstrun-expired-session  a fresh account's first-run page with the session
 //                         expired → "Re-authenticate" works over it → it saves
 //
@@ -41,6 +44,7 @@ import { createServer as createTcpServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { chromium, devices } from 'playwright';
 import { addPasskeyAuthenticator, cloudServer, cloudSignup, driverInit } from './cloud.mjs';
 
@@ -448,6 +452,163 @@ if (setupOk) await flow('meds-timeline-focus-in-view', async () => {
     await page.setViewportSize(DEVICE.viewport);
   }
   return notes.join('; ');
+});
+
+// --- workout-tick-moves-no-row (geometry) ---------------------------------------------
+// In a running workout the tapped tick button stands where it was in every
+// painted frame until the autosave is through, with the rest bar opening; a
+// second tap in the same spot undoes the first; no set's RPE changes. Leaves
+// SE1–SE5 beside the kit's frames in the artifact.
+if (setupOk) await flow('workout-tick-moves-no-row', async () => {
+  const BOX = '.wg-session-strip__box:not([inert])';
+  const button = (r) => `${BOX} .wg-set[data-row="${r}"] .wg-set__done`;
+  const problems = [];
+  let taps = 0;
+
+  // A new running workout with one exercise. `planned` sets of 60 kg × 8, `done`
+  // of them ticked (their RPE), typed weights in `kg`, `more` = the open panel.
+  const start = (o) => page.evaluate(async ({ planned = 4, done = [], kg = {}, more = null, bar = true }) => {
+    localStorage.setItem('wg.notifyPermission.asked', '1');
+    const st = window.WorkoutSessionsState;
+    if (st.data) {
+      await window.flushPendingAutosave();
+      await window.apiCall(`/api/workout/sessions/status?id=${st.data.id}`, 'PUT', { status: 'completed' });
+    }
+    window.__tickLib ||= await (async () => {
+      const eq = await window.apiCall('/api/workout/equipment', 'POST', { name: 'Tick bar', kind: 'plated', implement: 'barbell', bar_kg: 20, sides: 2, plates: [20, 15, 10, 5, 2.5, 1.25].map((p) => ({ kg: p, count: 4 })) });
+      const add = async (name, equipment_id) => (await window.apiCall('/api/workout/exercise-library/create', 'POST', { name: `${name} ${innerWidth}`, equipment_id, body_part: 'chest' })).id;
+      return { bar: await add('Tick press', eq.id), none: await add('Tick row', null) };
+    })();
+    const { session } = await window.apiCall('/api/workout/sessions/adhoc', 'POST');
+    await window.apiCall('/api/workout/sessions/logs/create', 'POST', {
+      session_id: session.id, exercise_id: window.__tickLib[bar ? 'bar' : 'none'], exercise_name: `${bar ? 'Tick press' : 'Tick row'} ${innerWidth}`, source: 'library',
+      status: done.length ? 'completed' : '', reps_completed: 8, weight_kg: 60, sets: done.map((rpe) => ({ weight_kg: 60, reps: 8, ...(rpe ? { rpe } : {}) })),
+    });
+    await window.showWorkoutSessionModal(session.id);
+    const draw = () => window.renderWorkoutSessionLogs(document.getElementById('workout-session-logs'));
+    const log = st.logs[0];
+    if (planned) Object.assign(log, { _targetSets: planned, _target: { reps: 8, weight_kg: 60 } });
+    draw();
+    for (const [r, w] of Object.entries(kg)) Object.assign(log._rows[r], { weight_kg: w, reps: 8 });
+    if (more !== null) st.ui.more = { li: 0, row: more };
+    draw();
+    await new Promise((r) => setTimeout(r, 700)); // the plates strip and the chips are in
+  }, o);
+  // Per row: x done, . open, then its RPE.
+  const sets = () => page.evaluate(() => {
+    const log = window.WorkoutSessionsState.logs[0];
+    return log._rows.map((r) => (log.sets.includes(r) ? 'x' : '.') + (r.rpe ?? '')).join(' ');
+  });
+
+  // Taps the tick button of row r (twice in the same spot when `twice`) and
+  // reads its place after every paint for 1.2 s (the autosave runs at 0.8 s).
+  async function tap(what, r, twice = false) {
+    taps++;
+    const at = await page.evaluate(({ sel, box }) => {
+      const strip = document.querySelector(box).getBoundingClientRect();
+      const mid = () => { const b = document.querySelector(sel).getBoundingClientRect(); return b.top + b.height / 2; };
+      if (mid() < strip.top + 40 || mid() > strip.bottom - 160) document.querySelector(sel).scrollIntoView({ block: 'center' });
+      const b = document.querySelector(sel).getBoundingClientRect();
+      const t0 = performance.now();
+      const moved = window.__tickMoved = new Set();
+      const { port1, port2 } = new MessageChannel(); // posted from the frame, it runs after its paint
+      const frame = () => port2.postMessage(0);
+      port1.onmessage = () => {
+        const now = document.querySelector(sel);
+        const d = now ? Math.round((now.getBoundingClientRect().top - b.top) * 10) / 10 : 'gone';
+        if (d !== 0) moved.add(d);
+        if (performance.now() - t0 < 1200) requestAnimationFrame(frame);
+      };
+      requestAnimationFrame(frame);
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+    }, { sel: button(r), box: BOX });
+    const before = await sets();
+    await page.touchscreen.tap(at.x, at.y);
+    await page.waitForTimeout(120);
+    const once = await sets();
+    if (twice) await page.touchscreen.tap(at.x, at.y);
+    await page.waitForTimeout(1200);
+    const after = await sets();
+    const moved = await page.evaluate(() => [...window.__tickMoved]);
+    const flip = before.split(' ').map((s, i) => (i === r ? (s[0] === 'x' ? '.' : 'x') + s.slice(1) : s)).join(' ');
+    if (moved.length) problems.push(`${what}: moved by ${moved.join(', ')} px`);
+    if (once !== flip) problems.push(`${what}: [${before}] became [${once}], expected [${flip}]`);
+    if (after !== (twice ? before : flip)) problems.push(`${what}: ended as [${after}], expected [${twice ? before : flip}]`);
+  }
+
+  async function cases(w) {
+    const both = async (what, r) => { await tap(`${w} ${what}, two taps`, r, true); await tap(`${w} ${what}`, r); };
+    await start({});
+    for (const r of [0, 1, 3]) await both(`tick set ${r + 1}`, r); // set 4 while set 3 is open
+    for (const r of [3, 1, 0]) await both(`un-tick set ${r + 1}`, r);
+    await start({});
+    await both('set 3 while set 1 is open and highlighted', 2);
+    await start({ planned: 0, bar: false, kg: { 0: 60 } });
+    await both('first set of an added exercise', 0);
+    await start({ done: [null], more: 0 });
+    await both('set 2 under the open panel of set 1', 1);
+    await start({ done: [null, 8] });
+    await both('un-tick a set rated 8', 1);
+    await tap(`${w} tick it again`, 1);
+    await start({ kg: { 0: 60, 1: 143, 2: 60, 3: 60 } }); // 143: more plates than fit on one line
+    for (const r of [0, 1]) await both(`plates, set ${r + 1}`, r);
+    await start({ planned: 10, done: Array(9).fill(null) });
+    await page.evaluate((box) => { document.querySelector(box).scrollTop = 1e5; }, BOX);
+    await both('the last set at the scroll end', 9);
+  }
+
+  // SE1–SE5 (docs/design/…/screens-set-effort.html), each beside its frame.
+  async function shots(size) {
+    const kit = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+    try {
+      await kit.goto(pathToFileURL(join(repo, 'docs/design/claude-design/ui_kits/app-v2/screens-set-effort.html')).href);
+      const pair = async (n) => {
+        await page.waitForTimeout(900);
+        const [frame, app] = [await kit.locator('.kit-phone').nth(n - 1).screenshot(), await page.screenshot()].map((b) => `<img width="${size.width}" src="data:image/png;base64,${b.toString('base64')}">`);
+        const sheet = await browser.newPage({ viewport: { width: size.width * 2 + 20, height: size.height + 20 } });
+        await sheet.setContent(`<body style="margin:0;display:flex;gap:20px;align-items:start">${frame}${app}</body>`);
+        await sheet.screenshot({ path: join(out, `workout-rpe-strip-se${n}-${size.width}.png`), fullPage: true });
+        await sheet.close();
+      };
+      const tick2 = () => page.locator(button(1)).tap();
+      await start({ kg: { 0: 68, 1: 70, 2: 70 } });
+      await pair(1); // before any tick
+      await page.locator(button(0)).tap();
+      await tick2();
+      await pair(2); // set 2 just ticked
+      await tick2();
+      await pair(3); // and un-ticked
+      await tick2();
+      await page.locator(`${BOX} .wg-effort [aria-label="Set 2, RPE 8"]`).tap();
+      await pair(4); // ticked and rated
+      await tick2();
+      await pair(5); // un-ticked, it keeps its 8
+      check(await sets() === 'x .8 . .', `SE5: sets are [${await sets()}]`);
+    } finally {
+      await kit.close();
+    }
+  }
+
+  try {
+    for (const size of [{ width: 390, height: 844 }, { width: 440, height: 956 }]) {
+      await page.setViewportSize(size);
+      await page.goto('about:blank');
+      await page.goto(`${origin}/`);
+      await booted(page);
+      await start({ bar: false }); // the equipment list is read once before the plates strip needs it
+      await cases(size.width);
+      if (!problems.length) await shots(size);
+    }
+    await page.evaluate(async () => {
+      await window.flushPendingAutosave();
+      await window.apiCall(`/api/workout/sessions/status?id=${window.WorkoutSessionsState.data.id}`, 'PUT', { status: 'completed' });
+    });
+    await synced(page);
+  } finally {
+    await page.setViewportSize(DEVICE.viewport);
+  }
+  check(!problems.length, `${problems.length} problem(s) in ${taps} checks: ${problems.join('; ')}`);
+  return `${taps} checks at 390 and 440: the button never moved, every second tap undid the first, no RPE changed`;
 });
 
 // --- firstrun-expired-session (testscenarios new-account-eu-register) ----------------
