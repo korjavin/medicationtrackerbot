@@ -20,7 +20,7 @@ const ARMS = ['left as it is', 'end cut off', 'empty next log', 'throwaway write
 const MAIN = [ARMS[0], ARMS[1], ARMS[3]];
 const SAVE_FIRST = 'one save, then throwaway write';
 /** Is the scratch database there? */
-const scratch = (page) => page.evaluate(async () => (await indexedDB.databases()).some((d) => d.name === 'dbl-scratch'));
+const scratch = (page) => page.evaluate(async () => (await indexedDB.databases()).some((d) => ['dbl-scratch', 'wg-scratch'].includes(d.name)));
 
 export default (ctx) => run(ctx, 'hand');
 export async function run(ctx, part) {
@@ -84,7 +84,7 @@ export async function run(ctx, part) {
     };
   };
   /** One damaged copy (in the ring as `slot`) through one arm and three starts. */
-  const go = async (s, slot, arm, source, i, { against = `${s.name}-${slot}`, full = false, leaveKB = 3072 } = {}) => {
+  const go = async (s, slot, arm, source, i, { against = `${s.name}-${slot}`, full = false, leaveKB = 3072, real = false } = {}) => {
     await halt();
     await lab.putBack(s, slot);
     const old = await logBefore(s);
@@ -92,8 +92,11 @@ export async function run(ctx, part) {
     const row = { source, subject: s.name, arm, i, log: { name: old.name, size: old.size, good: old.good, records: old.records, tail: old.tail, why: old.why, bad: old.bad } };
     if (full) {
       // Leave a few MB: less than the throwaway data, enough for Android to start an app.
-      await shell(`sync; free=$(df -k /data | tail -1 | awk '{print $4}'); fallocate -l $(( (free - ${leaveKB}) * 1024 )) /data/local/tmp/dbl-full`);
-      row.freeKB = Number(await shell('df -k /data | tail -1 | awk \'{print $4}\''));
+      // The size is worked out here: the device's shell counts in 32 bits and left exactly 4 GB free (run 51446160267).
+      const free = async () => Number(await shell('sync; df -k /data | tail -1 | awk \'{print $4}\''));
+      await shell(`fallocate -l ${((await free()) - leaveKB) * 1024} /data/local/tmp/dbl-full`);
+      row.freeKB = await free();
+      if (!(row.freeKB < leaveKB * 2)) throw new Error(`the disk is not full: ${row.freeKB} KB free`);
     }
     if (arm === ARMS[1]) {
       const sums = await lab.sums(s);
@@ -110,12 +113,20 @@ export async function run(ctx, part) {
     for (let k = 0; k < 3; k++) {
       if (full && k === 1) await shell('rm -f /data/local/tmp/dbl-full');
       const t = await lab.now();
-      const page = await lab.start(s);
-      await sleep(2500);
-      const st = await lab.state(s, page);
+      let page; let st;
+      try {
+        page = real ? await lab.start(s, `--ez dblNoWrite ${arm === ARMS[0]}`) : await lab.start(s);
+        await sleep(2500);
+        st = await lab.state(s, page);
+      } catch (e) {
+        // After a loss Webb's build shows the loss screen and no tab bar: that is the loss, no error.
+        if (!real || !lossOf(await lab.logs(t))) throw e;
+        await halt(); row.starts.push({ loss: true, shown: 0, missing: base[against]?.ids.length ?? null });
+        break;
+      }
       const one = { shown: count(st), scratch: await scratch(page) };
       if (k === 0 && arm === SAVE_FIRST) { const id = ++n; await lab.saveByHand(s, page, id); await lab.waitSaved(t, id); }
-      if ((k === 0 || part === 'after') && (arm === ARMS[3] || arm === SAVE_FIRST)) { // in `after`: at every start, as the app would
+      if (!real && (k === 0 || part === 'after') && (arm === ARMS[3] || arm === SAVE_FIRST)) { // in `after`: at every start, as the app would
         const did = await Promise.race([lab.throwaway(page), sleep(60_000).then(() => ({ error: 'no answer in 60 s' }))]).catch((e) => ({ error: String(e?.message || e).slice(0, 200) }));
         await sleep(1000);
         one.throwaway = did; one.scratchAfter = await scratch(page);
@@ -223,6 +234,14 @@ export async function run(ctx, part) {
     await killedOnTheWay();
     for (const leaveKB of [1024, 3072, 5120]) {
       for (let i = 0; i < RISK; i++) for (const arm of [ARMS[0], ARMS[3]]) await guard(`disk full ${leaveKB} ${arm} ${i}`, () => go(app, 'hand', arm, `disk full, ${leaveKB / 1024} MB left`, i, { full: true, leaveKB }));
+    }
+  }
+
+  if (part === 'full') {
+    // Only on Webb's build: the app's own write on a full disk, against the same start without it.
+    await guard('cut', cutBoth);
+    for (const slot of ['hand', 'whole']) for (const leaveKB of [1024, 3072, 5120]) {
+      for (let i = 0; i < RISK; i++) for (const arm of [ARMS[0], ARMS[3]]) await guard(`disk full ${slot} ${leaveKB} ${arm} ${i}`, () => go(app, slot, arm, `disk full, ${leaveKB / 1024} MB left, ${slot}`, i, { full: true, leaveKB, real: true }));
     }
   }
 
