@@ -412,29 +412,44 @@ async function swipes(ctx, r) {
   // not add a correction to the engine's own movement (run 51266410316: 1.53 went to 2.47 and stayed).
   await check('k. the page freezes during the slide: at rest on the next exercise, never past it', async () => {
     const tries = [];
-    for (const ms of [150, 300, 850]) {
-      for (const delay of [0, 40, 80, 120, 180, 250]) {
-        await go(1);
-        await page.evaluate(([len, wait]) => {
-          const s = document.querySelector('.wg-session-strip');
-          window.__froze = null;
-          s.addEventListener('touchend', () => setTimeout(() => requestAnimationFrame(() => {
-            window.__froze = +(s.scrollLeft / s.clientWidth).toFixed(2);
-            const end = performance.now() + len;
-            while (performance.now() < end) { /* the page is busy */ }
-          }), wait), { once: true });
-        }, [ms, delay]);
-        await flick(...left, 90);
-        const s = await settled();
-        const { at, froze } = await page.evaluate(() => ({ at: window.__swipeTrace.at(-1).at, froze: window.__froze }));
-        tries.push({ ms, delay, froze, landed: s.box, past: past(at, 2) });
-        expectAt(s, 2, `frozen ${ms} ms at ${froze}`);
-        if (tries.at(-1).past > 0.03) throw new Error(`the page went past the exercise: ${JSON.stringify(at)}`);
+    const during = () => tries.filter((t) => t.froze > 1.02 && t.froze < 1.98).length;
+    for (let round = 0; round < 3 && during() < 6; round++) {
+      for (const ms of [150, 300, 850]) {
+        for (const nth of [1, 2, 3]) {
+          await go(1);
+          // From the page's own movement, not after a delay: on this emulator a delay ran past the slide
+          // (run 51281754026). The nth scroll event after the lift, then the frame it belongs to.
+          await page.evaluate(([len, n]) => {
+            const s = document.querySelector('.wg-session-strip');
+            window.__froze = null;
+            s.addEventListener('touchend', () => {
+              let seen = 0;
+              const moved = () => {
+                if (++seen < n) return;
+                s.removeEventListener('scroll', moved);
+                requestAnimationFrame(() => {
+                  window.__froze = +(s.scrollLeft / s.clientWidth).toFixed(2);
+                  const end = performance.now() + len;
+                  while (performance.now() < end) { /* the page is busy */ }
+                });
+              };
+              s.addEventListener('scroll', moved);
+            }, { once: true });
+          }, [ms, nth]);
+          await touch('touchStart', width * 0.85, mid);
+          for (let i = 1; i <= 10; i++) await touch('touchMove', width * 0.85 - (width * 0.6 * i) / 10, mid);
+          await sleep(120); // at a standstill past the middle: the engine slides the rest
+          await touch('touchEnd');
+          const s = await settled();
+          const { at, froze } = await page.evaluate(() => ({ at: window.__swipeTrace.at(-1).at, froze: window.__froze }));
+          tries.push({ ms, nth, froze, landed: s.box, past: past(at, 2) });
+          expectAt(s, 2, `frozen ${ms} ms at ${froze}`);
+          if (tries.at(-1).past > 0.03) throw new Error(`the page went past the exercise: ${JSON.stringify(at)}`);
+        }
       }
     }
-    const during = tries.filter((t) => t.froze > 1.02 && t.froze < 1.98).length;
-    if (during < 6) throw new Error(`only ${during} freezes began during the slide: ${JSON.stringify(tries)}`);
-    return { during, tries };
+    if (during() < 6) throw new Error(`only ${during()} freezes began during the slide: ${JSON.stringify(tries)}`);
+    return { during: during(), tries };
   });
 
   // It logs a set.
