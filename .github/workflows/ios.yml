@@ -513,14 +513,16 @@ jobs:
           # screen recording of a failed test, the log has every step's time.
           while IFS='=' read -r dev udid; do
             for i in 1 2 3 4 5 6 7 8 9; do
-              [ "$SECONDS" -lt 2300 ] || break
+              [ "$SECONDS" -lt 1750 ] || break
               echo "== $dev round $i at ${SECONDS}s"
               out="$GITHUB_WORKSPACE/shots/$dev/round-$i"
               raw="$RUNNER_TEMP/round-$i"
               mkdir -p "$out"
-              xcrun simctl shutdown "$udid" < /dev/null || true
-              xcrun simctl erase "$udid" < /dev/null
-              xcrun simctl bootstatus "$udid" -b < /dev/null | tail -n 1
+              if [ "$i" -gt 1 ]; then # round 1: the device as boot-sim.sh left it, like a full run
+                xcrun simctl shutdown "$udid" < /dev/null || true
+                xcrun simctl erase "$udid" < /dev/null
+                xcrun simctl bootstatus "$udid" -b < /dev/null | tail -n 1
+              fi
               xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
                 -only-testing:MedTrackerUITests/VisualQATests/testScenes -destination "platform=iOS Simulator,id=$udid" \
                 -derivedDataPath build/sim -resultBundlePath "build/round-$i.xcresult" < /dev/null \
