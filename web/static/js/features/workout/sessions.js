@@ -467,11 +467,14 @@ function _bindSessionStrip(strip) {
 // Keyboard and assistive-tech clicks have no pointer (detail 0) and pass.
 function _bindSessionTaps(strip) {
     const stands = () => _stripStandsOn(strip, _sessionBox());
-    let still = true;
-    strip.addEventListener('pointerdown', () => { still = stands(); }, { capture: true, passive: true });
-    strip.addEventListener('pointercancel', () => { still = true; }, { capture: true, passive: true });
+    const offBox = new Set(); // fingers that went down while the strip moved
+    strip.addEventListener('pointerdown', (e) => {
+        if (e.isPrimary) offBox.clear(); // no other finger is down
+        if (!stands()) offBox.add(e.pointerId);
+    }, { capture: true, passive: true });
+    strip.addEventListener('pointercancel', (e) => { offBox.delete(e.pointerId); }, { capture: true, passive: true });
     strip.addEventListener('click', (e) => {
-        if (e.detail === 0 || (still && stands())) return;
+        if (e.detail === 0 || (!offBox.size && stands())) return;
         e.preventDefault();
         e.stopPropagation();
     }, true);

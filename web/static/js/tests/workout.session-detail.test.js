@@ -1210,10 +1210,12 @@ describe('Workout session takeover (med-xso6.21)', () => {
         // a keyboard's or assistive tech's click has no pointer and detail 0.
         // `between`: what the strip does while the finger is down. Which
         // element a moving page puts under the finger only a device shows.
+        // Pointer Events: only the first finger down is primary, each has its own id.
+        const finger = (type, pointerId = 1) => Object.assign(new env.window.Event(type, { bubbles: true }), { pointerId, isPrimary: pointerId === 1 });
         const tap = (sel, between = () => {}) => {
             const { window } = env;
             const at = () => strip().querySelector(`.wg-session-strip__box:not([inert]) ${sel}`);
-            at().dispatchEvent(new window.Event('pointerdown', { bubbles: true }));
+            at().dispatchEvent(finger('pointerdown'));
             between();
             at().dispatchEvent(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
         };
@@ -1232,7 +1234,10 @@ describe('Workout session takeover (med-xso6.21)', () => {
                 tap(sel);
                 tap(sel, () => { dragTo(1); strip().dispatchEvent(new window.Event('scrollend')); }); // down while moving, up at rest
                 tap(sel, () => dragTo(1.1)); // down at rest, moving when it lifts
-                dragTo(1);
+                // A second finger, cancelled or at rest, doesn't clear the first one's start.
+                tap(sel, () => { strip().dispatchEvent(finger('pointerdown', 2)); strip().dispatchEvent(finger('pointercancel', 2)); dragTo(1); });
+                dragTo(1.1);
+                tap(sel, () => { dragTo(1); strip().dispatchEvent(finger('pointerdown', 2)); });
             }
             expect(state()).toBe(before);
             expect(document.querySelector('.mt-confirm-modal, .wg-set__more')).toBeNull();
@@ -1244,8 +1249,8 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(done()).toBe(had - 1);
             // A swipe's own touch ends in pointercancel, not in a click.
             dragTo(1.1);
-            strip().dispatchEvent(new window.Event('pointerdown'));
-            strip().dispatchEvent(new window.Event('pointercancel'));
+            strip().dispatchEvent(finger('pointerdown'));
+            strip().dispatchEvent(finger('pointercancel'));
             swipeTo(1);
             setRows(document)[had - 1].querySelector('.wg-set__done').click(); // detail 0
             expect(done()).toBe(had);
