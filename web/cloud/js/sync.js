@@ -2459,26 +2459,36 @@ export function clearRestoredMark() {
   return withStore('sync_meta', 'readwrite', (store) => { store.delete(RESTORED_KEY); });
 }
 
-// Does the store hold any row at all (tombstones count), any live row of
-// `types`, and the mark above? Read-only, and stops at the first hit: it runs
-// at every start. It alone still reads once the store is gone (below).
+// What the store holds, read-only, each stopping at the first hit: it runs at
+// every start. It alone still reads once the store is gone (below).
+//   any       a row at all
+//   kept      the data this store once had was not wiped: a row of `types`,
+//             tombstones included (an entry is never removed, only marked), or
+//             rows next to a replace's importGen (its file may hold no entry).
+//             Every start writes rows of its own, the ledger cut, so `any`
+//             alone is also true over a store that lost everything.
+//   content   a live row of `types`; not looked for when `live` is false
+//   restored  the mark above
 // pageOpen: the app runs, so a closed connection is reported like any other
 // read's, and the store is not reopened behind its back.
-export function probeLocalRecords(types, { pageOpen = false } = {}) {
+export function probeLocalRecords(types, { live = true, pageOpen = false } = {}) {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(['records', 'sync_meta'], 'readonly');
     const store = tx.objectStore('records');
-    const found = { any: false, content: false, restored: false };
+    const found = { any: false, kept: false, content: false, restored: false };
     const mark = tx.objectStore('sync_meta').get(RESTORED_KEY);
     mark.onsuccess = () => { found.restored = mark.result === true; };
+    const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
     const left = [...types];
     const nextType = () => {
       if (!left.length) return;
       const req = store.index('recordType').openCursor(left.shift());
       req.onsuccess = () => {
         const row = req.result;
-        if (!row) nextType();
-        else if (row.value.deleted) row.continue();
+        if (!row) { nextType(); return; }
+        found.kept = true;
+        if (!live) return;
+        if (row.value.deleted) row.continue();
         else found.content = true;
       };
     };
@@ -2487,7 +2497,10 @@ export function probeLocalRecords(types, { pageOpen = false } = {}) {
       found.any = !!first.result;
       if (found.any) nextType();
     };
-    tx.oncomplete = () => resolve(found);
+    tx.oncomplete = () => {
+      if (found.any && gen.result !== undefined) found.kept = true;
+      resolve(found);
+    };
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   }), { probe: !pageOpen });

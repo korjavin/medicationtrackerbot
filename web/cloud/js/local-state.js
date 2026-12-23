@@ -18,7 +18,7 @@
 //
 //   answer    in time                             late
 //   none      starts; content → has-data          runs on (the next start sets it)
-//   has-data  no row → sets lost, held;           no row at the start → refuses,
+//   has-data  empty → sets lost, held;            empty at the start → refuses,
 //             else starts                         sets lost, reloads → held;
 //                                                 else runs on
 //   lost      held; a finished restore's          refuses, reloads → held
@@ -27,6 +27,8 @@
 //   error     starts, state unknown               runs on
 //   nothing   -                                   runs on
 //
+// "Empty" = not `kept` (probeLocalRecords): the rows a start writes by itself
+// do not count, so a loss an app ran over for a while is still found.
 // With any of the three states, a store that cannot be opened is held as that.
 // An unknown state is asked for again at the first content write (noteWrite).
 import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, refuseLocalStore } from './sync.js';
@@ -58,7 +60,7 @@ let known = null; // the last state the shell returned, null = unknown
 let marked = false; // this page session's one has-data call was made (S3)
 let erasing = false; // the page's own erase runs: its wipe is not a loss
 let gone = null; // set when nothing may run on: () => reload into the start check
-let emptyAtStart = false; // the app started without a state, over a store with no row
+let emptyAtStart = false; // the app started without a state, over an empty store
 
 // A promise's value, or null once `ms` passed or it rejected.
 function within(promise, ms) {
@@ -91,13 +93,14 @@ async function setState(state) {
 
 // Opening fails once on a half-cut table file and works the second time, so
 // one failure is tried again. null = it cannot be read.
-function readStore(types) {
+function readStore({ live = false } = {}) {
+  const probe = () => probeLocalRecords(USER_CONTENT_TYPES, { live });
   const twice = async () => {
     try {
-      return await probeLocalRecords(types);
+      return await probe();
     } catch {
       dropCachedDb();
-      return probeLocalRecords(types);
+      return probe();
     }
   };
   return within(twice(), STORE_ANSWER_MS);
@@ -150,7 +153,7 @@ export async function checkLocalStore(native, win) {
   if (state) shell = native;
   else if (reply && await within(native.has(OP), STATE_ANSWER_MS) !== true) return 'start';
   known = state ?? null;
-  const store = await readStore(state === 'none' || state === 'lost' ? USER_CONTENT_TYPES : []);
+  const store = await readStore({ live: state === 'none' || state === 'lost' });
   if (state && !store) return 'unreadable'; // under `lost` too: a finished restore may be in it
   if (state === 'lost') {
     // S12: the loss screen's restore finished, only the state did not follow (a
@@ -167,9 +170,9 @@ export async function checkLocalStore(native, win) {
       watch(native);
       await within(clearRestoredMark(), STATE_ANSWER_MS);
     }
-    if (state === 'has-data' && !store.any) {
-      // Held even if the shell cannot store it: the store stays empty, so the
-      // next start finds the same and tries again.
+    if (state === 'has-data' && !store.kept) {
+      // Held even if the shell cannot store it: nothing is added to the store,
+      // so the next start finds the same and tries again.
       await setState('lost');
       known = 'lost';
       return 'lost';
@@ -181,7 +184,7 @@ export async function checkLocalStore(native, win) {
       setState('has-data');
     }
   } else {
-    emptyAtStart = store?.any === false;
+    emptyAtStart = store?.kept === false;
   }
   if (gone) return 'leaving';
   if (recentReloads().length >= MAX_RELOADS) {
@@ -243,8 +246,8 @@ function leave(before) {
 function storeGone() {
   if (erasing) return false;
   leave(async () => {
-    const store = await readStore([]);
-    if (erasing || !store || store.any) return;
+    const store = await readStore();
+    if (erasing || !store || store.kept) return;
     if (await within(ask(shell), STATE_ANSWER_MS) === 'has-data' && !erasing) await setState('lost');
   });
   return true;
@@ -292,7 +295,7 @@ export async function recomputeState() {
   emptyAtStart = false; // from here a has-data is this page's own
   if (!shell) return true;
   const store = await within(probeLocalRecords(USER_CONTENT_TYPES, { pageOpen: true }), STORE_ANSWER_MS);
-  if (!store?.any || erasing || gone) return false;
+  if (!store?.kept || erasing || gone) return false;
   const state = store.content ? 'has-data' : 'none';
   return await setState(state) === state;
 }
