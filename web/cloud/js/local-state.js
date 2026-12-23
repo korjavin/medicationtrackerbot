@@ -122,6 +122,8 @@ function writeReloads(at) {
 //                 nothing may run, nothing is deleted, the state stays
 //   'locked'      the app lock holds: nothing may run; the page reloads itself
 //                 after the unlock
+//   'leaving'     the store went away during the check: nothing may run; the
+//                 page reloads itself
 export async function checkLocalStore(native, win) {
   page = win;
   shell = null;
@@ -154,12 +156,16 @@ export async function checkLocalStore(native, win) {
     // now or not; the mark stays until it did. A replace always leaves rows.
     if (!store?.restored || !store.any) return 'lost';
     const now = store.content ? 'has-data' : 'none';
+    watch(native); // from here on the start waits with a store it has read
     if (await setState(now) === now) clearRestoredMark().catch(() => {});
     known = now;
   } else if (state) {
     if (!store) return 'unreadable';
     // Before any state is set: next to a later `lost` it would be a lie.
-    if (store.restored) await within(clearRestoredMark(), STATE_ANSWER_MS);
+    if (store.restored) {
+      watch(native);
+      await within(clearRestoredMark(), STATE_ANSWER_MS);
+    }
     if (state === 'has-data' && !store.any) {
       // Held even if the shell cannot store it: the store stays empty, so the
       // next start finds the same and tries again.
@@ -176,6 +182,7 @@ export async function checkLocalStore(native, win) {
   } else {
     emptyAtStart = store?.any === false;
   }
+  if (gone) return 'leaving';
   if (recentReloads().length >= MAX_RELOADS) {
     writeReloads([]); // its Try again is a real try
     return 'unreadable';

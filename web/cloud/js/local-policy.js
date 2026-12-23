@@ -933,8 +933,8 @@ export const LOCAL_VAULT = {
 };
 
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
-// else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked'. Its
-// screen is local-lost.js.
+// else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
+// 'leaving'. Its screen is local-lost.js.
 export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
 export { holdReads };
 

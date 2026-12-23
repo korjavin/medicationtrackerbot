@@ -381,6 +381,33 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             await expectHeld('lost');
         });
 
+        // The start waits here for the phone, with a store it has already read.
+        it.each([
+            ['deleted', () => deleteDb(), 'lost'],
+            ['closed with the records intact', async () => forceCloseDatabase(await (await import('../../../cloud/js/localdb.js')).cachedDb()), 'start'],
+        ])('the store is %s while that start waits for the phone: nothing runs, reload', async (_how, goAway, next) => {
+            await lost();
+            phoneFull();
+            await restore(FILE);
+            let first = true;
+            shell.on['local.state'] = async (args) => {
+                if (!args || !first) return undefined;
+                first = false;
+                await goAway();
+                await new Promise((r) => { setTimeout(r, 50); });
+                return undefined; // stored
+            };
+            await boot();
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            await expectHeld('leaving');
+            await boot();
+            if (next === 'lost') await expectHeld('lost');
+            else {
+                expect(verdict).toBe('start');
+                expect(await weights()).toEqual(fileWeights);
+            }
+        });
+
         it('the store goes away while the restore writes: all of the file or the loss screen, never a part', async () => {
             await lost();
             const { cachedDb } = await import('../../../cloud/js/localdb.js');

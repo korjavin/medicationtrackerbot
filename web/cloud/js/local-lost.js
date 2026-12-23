@@ -26,7 +26,7 @@ const failedText = (device) => ({
 });
 
 export function showHeldScreen(kind, { win = globalThis.window } = {}) {
-  if (kind !== 'lost' && kind !== 'unreadable') return; // 'locked': the lock is over the page, which reloads itself
+  if (kind !== 'lost' && kind !== 'unreadable') return; // 'locked', 'leaving': the page reloads itself
   const doc = win.document;
   const device = deviceName(win);
 
