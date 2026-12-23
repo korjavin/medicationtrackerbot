@@ -4187,6 +4187,95 @@ describe('features/workout/sessions.js — weight check (med-l5yr.5, kit WS1–W
     expect(notes(c)).toHaveLength(1);
   });
 
+  // `count` logs of one exercise, none saved yet, set 2 of each flagged. The
+  // create answers ids 71, 72…; a check read with a log id stays open until
+  // the test settles `held`.
+  async function mountUnsaved(window, document, count = 1) {
+    installApiCache(window);
+    window.loadWorkoutHistoryTab = vi.fn();
+    window.WeightSanity = WeightSanity;
+    const held = deferred();
+    let nextId = 71;
+    window.apiCall = vi.fn(async (endpoint) => {
+      const e = String(endpoint);
+      if (e.startsWith('/api/workout/exercises/weight-check')) return e.includes('&log_id=') ? held.promise : HEAVIEST_50;
+      if (e === '/api/workout/sessions/logs/create') return { id: nextId++ };
+      return [];
+    });
+    window.WorkoutSessionsState.data = { id: 42, status: 'in_progress' };
+    window.WorkoutSessionsState.originalStatus = 'in_progress';
+    window.WorkoutSessionsState.logs = Array.from({ length: count }, (_, n) => {
+      const log = { id: 0, exercise_id: n + 1, exercise_name: 'Goblet Squat', notes: '',
+        sets: [50, 255, 50].map((weight_kg, i) => ({ set_index: i, weight_kg, reps: 8, set_type: 'normal' })) };
+      _syncScalars(log);
+      return log;
+    });
+    const logs = window.WorkoutSessionsState.logs;
+    logs[0]._dirty = true;
+    logs[0]._setsDirty = true;
+    const c = document.getElementById('workout-session-logs');
+    const show = (i) => { window.WorkoutSessionsState.ui.current = i; window.renderWorkoutSessionLogs(c); };
+    window.renderWorkoutSessionLogs(c);
+    await drain();
+    return { c, held, logs, show };
+  }
+  const setsHtml = (c) => c.querySelector('.wg-workouts-session-exercise__sets').innerHTML;
+
+  it.each([
+    ['the same result: nothing changes', (held) => held.resolve(HEAVIEST_50), 1],
+    ['another result: the note goes', (held) => held.resolve(ctx(250, 250, 250, 250, 250)), 0],
+    ['no answer: the note stays', (held) => held.resolve(null), 1],
+    ['an error: the note stays', (held) => held.reject(new Error('offline')), 1],
+  ])('the first save of an exercise keeps the note on screen while the check is read again; %s (med-m1az)', async (_, settle, after) => {
+    const { window, document } = env;
+    const { c, held, logs, show } = await mountUnsaved(window, document);
+    expect(notes(c)).toHaveLength(1);
+    const before = setsHtml(c);
+
+    await window.saveWorkoutSessionDetails({ fromAutosave: true });
+    expect(logs[0].id).toBe(71);
+    expect(window.apiCall.mock.calls.map(([e]) => e))
+      .toContain('/api/workout/exercises/weight-check?name=Goblet%20Squat&session_id=42&log_id=71');
+    show(0);
+    await drain();
+    expect(setsHtml(c)).toBe(before);
+
+    settle(held);
+    await drain();
+    show(0);
+    expect(notes(c)).toHaveLength(after);
+    if (after) expect(setsHtml(c)).toBe(before);
+  });
+
+  it('a first save without a set change still reads the check for the new id (med-m1az)', async () => {
+    const { window, document } = env;
+    const { c, logs, show } = await mountUnsaved(window, document);
+    logs[0]._setsDirty = false;
+    await window.saveWorkoutSessionDetails({ fromAutosave: true });
+    show(0);
+    expect(notes(c)).toHaveLength(1);
+    expect(window.apiCall.mock.calls.map(([e]) => e))
+      .toContain('/api/workout/exercises/weight-check?name=Goblet%20Squat&session_id=42&log_id=71');
+  });
+
+  it('saving one of two unsaved logs of an exercise keeps both notes (med-m1az)', async () => {
+    const { window, document } = env;
+    const { c, logs, show } = await mountUnsaved(window, document, 2);
+    show(1);
+    await drain();
+    const second = setsHtml(c);
+    expect(notes(c)).toHaveLength(1);
+    show(0);
+    await window.saveWorkoutSessionDetails({ fromAutosave: true });
+    expect(logs.map((l) => l.id)).toEqual([71, 0]);
+    show(0);
+    expect(notes(c)).toHaveLength(1);
+    show(1);
+    expect(setsHtml(c)).toBe(second);
+    await drain();
+    expect(setsHtml(c)).toBe(second);
+  });
+
   it('no note before three earlier logs', async () => {
     const { window, document } = env;
     const c = mount(window, document, { sets: [50, 255], baseline: ctx(50, 50) });

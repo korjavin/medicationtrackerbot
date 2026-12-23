@@ -3428,7 +3428,15 @@ async function saveWorkoutSessionDetails(opts) {
                 // createLog's dedup guard throws 'conflict' (blocking alert + aborts
                 // the batch, and later bricks Finish). Flags were already claimed
                 // above; re-clearing here would clobber a mid-flight edit.
-                if (logResult && logResult.id) log.id = logResult.id;
+                if (logResult && logResult.id) {
+                    const ui = _sessionUi();
+                    const check = !(log.id > 0) && ui.sanity && ui.sanity[_weightCheckKey(log)];
+                    log.id = logResult.id;
+                    // The weight note stays up until the check is read for the new
+                    // id (gen null: always re-read). A copy, not a move: another
+                    // unsaved log of this exercise shares the old key.
+                    if (check) ui.sanity[_weightCheckKey(log)] = { gen: null, value: check.value };
+                }
                 // Mirror the domain's promotion/demotion so the local status
                 // matches the stored row (delete's History decrement reads it).
                 if (log.status !== 'skipped') {
