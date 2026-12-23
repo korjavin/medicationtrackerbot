@@ -333,7 +333,8 @@ function toLogResponse(record) {
   if (hasValue(record.sets_completed)) resp.sets_completed = record.sets_completed;
   if (hasValue(record.reps_completed)) resp.reps_completed = record.reps_completed;
   if (hasValue(record.weight_kg)) resp.weight_kg = record.weight_kg;
-  if (Array.isArray(record.sets)) resp.sets = record.sets;
+  // Copies: the session page edits what it gets, and the record is sync's memo.
+  if (Array.isArray(record.sets)) resp.sets = record.sets.map((s) => ({ ...s }));
   if (record.notes) resp.notes = record.notes;
   return resp;
 }
@@ -2685,10 +2686,13 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       // confirm echoed back with a changed weight is stale and dropped, from
       // any writer (the session view does the same; MCP agents too). A fresh
       // confirm arriving in the same save as its weight is kept, as in
-      // createLog. A flat log's stored rows are its synthesized ones.
+      // createLog. A flat log's stored rows are its synthesized ones. A weight
+      // confirmed at another place is no change: a set added or taken out above
+      // it moves every set below by one (med-5rpf).
       const was = setsOf(log);
+      const confirmedKg = new Set(was.filter((s) => s && s.confirmed === true).map((s) => Number(s.weight_kg)));
       for (const [i, s] of perSet.entries()) {
-        if (s.confirmed && was[i] && was[i].confirmed === true && Number(was[i].weight_kg) !== s.weight_kg) delete s.confirmed;
+        if (s.confirmed && was[i] && was[i].confirmed === true && !confirmedKg.has(s.weight_kg)) delete s.confirmed;
       }
       setsWrite = { sets: perSet };
     } else if (stored.length > 0) {
