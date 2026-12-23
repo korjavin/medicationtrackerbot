@@ -14,6 +14,7 @@ invariants:
   - The plan still says 3 sets, and the next workout opens with 3 open sets
   - Ticking a set and un-ticking it leaves the plan at 3 sets
   - An extra set added and ticked raises the plan to 4 sets; finishing does not lower it
+  - Lowering that plan back to 3 in the plan editor holds, also when the workout with 4 sets done is still open and is finished afterwards
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.workout-sessions.test.js
   android: manual
