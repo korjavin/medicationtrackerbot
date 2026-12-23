@@ -3145,8 +3145,8 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
         expect(await finish()).toContain('Sets left: 4, across Bench and Squat.');
         await reload();
         await open(session);
-        // The completion snapshot is the plan, so the sets not done show as open
-        // rows, for Bench as they always did for Squat.
+        // The completion snapshot copies the plan, so the sets not done show as
+        // open rows (Squat, whose plan never shrank, showed them before too).
         expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
         expect(await nextSessionRows(variant)).toEqual({ plan: [3, 3], bench: [0, 3], squat: [0, 3] });
     });
@@ -3209,6 +3209,11 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
         });
         const plan = (await env.window.apiCall(`/api/workout/exercises?variant_id=${variant.id}`)).find((e) => e.id === bench.id);
         expect(plan).toMatchObject({ target_sets: 3, target_reps_min: 7, target_weight_kg: 55 });
+        // Neither dry run shows a set count for a no-rule exercise.
+        expect((await env.window.apiCallDirect('/api/workout/progression-preview')).exercises).toEqual([]);
+        const suggested = await env.window.apiCallDirect(`/api/workout/exercises/suggest-target?name=Bench&exercise_id=${bench.id}`);
+        expect(suggested.target_weight_kg).toBeGreaterThan(0);
+        expect(suggested).not.toHaveProperty('target_sets');
     });
 
     it('c. an open row removed mid-workout leaves the plan alone and is back after a reload', async () => {
@@ -3231,8 +3236,9 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
         cache = null;
         boot(); // the first page stays open
         await open(session);
-        expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
-        first.cleanup();
+        const seen = [rows(0), rows(1)];
+        first.cleanup(); // before the assertion: a leaked page's timers fail later tests
+        expect(seen).toEqual([[1, 2], [1, 2]]);
     });
 
     it('e. tick then un-tick (both saved), reload: all 3 rows are open again', async () => {

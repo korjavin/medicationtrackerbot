@@ -170,7 +170,8 @@ migration / sync / route / MCP-catalog change. Validated by
 **The `propagate` upgrade.** `propagateExerciseToSchedule` — the existing "mirror
 last performance" write-back — now branches on the rule after a completed log:
 
-- `none` → today's mirror behavior (unchanged).
+- `none` → today's mirror behavior: logged reps and weight become the plan's; more
+  sets than planned raise `target_sets`, fewer never lower it (med-puzn).
 - `linear` → if every non-warmup set met `target_reps_max` and set count `>=
   target_sets`, bump `target_weight_kg += increment_kg`.
 - `double` → within `[min_reps, max_reps]`: climb reps toward `max_reps`; once all

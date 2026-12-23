@@ -1,0 +1,21 @@
+id: workout-reload-keeps-planned-sets
+title: A running workout keeps its planned sets across a reload; finishing early keeps the plan
+platforms: [web, android, ios]
+preconditions:
+  - A plan scheduled today with one exercise of 3 sets and no progression rule
+steps:
+  - Start the workout, tick the first set and wait until it is saved
+  - Reload the page (in the app, close it fully and open it again), then continue the workout
+  - Tap Finish, read the dialog and confirm
+  - Open the plan's day, or start the next workout of the same plan
+invariants:
+  - After the reload the exercise shows 1 done set and 2 open sets
+  - The Finish dialog counts the 2 open sets as left and names the exercise
+  - The plan still says 3 sets, and the next workout opens with 3 open sets
+  - Ticking a set and un-ticking it leaves the plan at 3 sets
+  - An extra set added and ticked raises the plan to 4 sets; finishing does not lower it
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.workout-sessions.test.js
+  android: manual
+  ios: manual
+source: [med-puzn]
