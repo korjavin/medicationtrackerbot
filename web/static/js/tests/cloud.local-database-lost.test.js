@@ -1483,6 +1483,27 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toHaveLength(1);
     });
 
+    // Under `lost` it may hold a finished restore (S12): "gone" would be a guess.
+    it('the store cannot be opened (state lost, over a finished restore): cannot be opened, not gone; it works again later', async () => {
+        await withRecords();
+        await loseDatabase();
+        await boot();
+        shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
+        const { restoreLost } = await policy();
+        await restoreLost(JSON.stringify(VAULT_FIXTURE), { win: { localStorage: env.window.localStorage, location: { reload() {} } } });
+        delete shell.on['local.state'];
+        await reopenStore();
+        const failed = failOpens(2);
+        await boot();
+        expect(failed()).toBe(2);
+        await expectHeld('unreadable');
+        expect(sets()).toEqual([]);
+        expect(shell.state).toBe('lost');
+        await boot();
+        expect(verdict).toBe('start');
+        expect(await env.window.apiCall('/api/weight?days=0&limit=1000')).toHaveLength(VAULT_FIXTURE.data.weight.logs.length);
+    });
+
     describe('a shell that does not answer: the app starts as before', () => {
         it.each([
             ['has no such op', () => { shell.ops = ['shell.ops', 'local.reset']; }],

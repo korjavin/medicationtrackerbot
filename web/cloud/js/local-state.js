@@ -27,6 +27,7 @@
 //   error     starts, state unknown               runs on
 //   nothing   -                                   runs on
 //
+// With any of the three states, a store that cannot be opened is held as that.
 // An unknown state is asked for again at the first content write (noteWrite).
 import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, refuseLocalStore } from './sync.js';
 import { dropCachedDb } from './localdb.js';
@@ -150,17 +151,17 @@ export async function checkLocalStore(native, win) {
   else if (reply && await within(native.has(OP), STATE_ANSWER_MS) !== true) return 'start';
   known = state ?? null;
   const store = await readStore(state === 'none' || state === 'lost' ? USER_CONTENT_TYPES : []);
+  if (state && !store) return 'unreadable'; // under `lost` too: a finished restore may be in it
   if (state === 'lost') {
     // S12: the loss screen's restore finished, only the state did not follow (a
     // full phone, a kill in between). The app runs, whether the shell stores it
     // now or not; the mark stays until it did. A replace always leaves rows.
-    if (!store?.restored || !store.any) return 'lost';
+    if (!store.restored || !store.any) return 'lost';
     const now = store.content ? 'has-data' : 'none';
     watch(native); // from here on the start waits with a store it has read
     if (await setState(now) === now) clearRestoredMark().catch(() => {});
     known = now;
   } else if (state) {
-    if (!store) return 'unreadable';
     // Before any state is set: next to a later `lost` it would be a lie.
     if (store.restored) {
       watch(native);
