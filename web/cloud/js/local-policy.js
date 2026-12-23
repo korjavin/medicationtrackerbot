@@ -51,8 +51,8 @@ import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-// Lifecycle lines for the shell's diagnostic log (bd med-vjxz.1); local-boot.js
-// starts them, as update-check.js does on the account app page.
+import { checkLocalStore, recomputeState, beginErase, STORE_ANSWER_MS } from './local-state.js';
+// Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
 // Settings → Notifications fires this on the document once iOS permission is
@@ -777,6 +777,8 @@ export const LOCAL_VAULT = {
       resumeHealthImport();
       throw e;
     }
+    // Resolved to restoreLost below; elsewhere the next start makes up for it.
+    const stateKept = await recomputeState();
     // Every cached read predates the replace; evicted before the caller's
     // reload, as the cloud importAll does (bd med-sjsa). No tab refresh: the
     // caller reloads (bd med-1qds).
@@ -793,6 +795,7 @@ export const LOCAL_VAULT = {
     // A read cached while the conversion ran is from the unconverted store:
     // evict again, converted or deferred (bd med-1qds).
     await evictTags(allRecordTags(), win);
+    return { stateKept };
   },
   // The move to an account (bd med-nt9p.32.16; since med-ta2n.5 only the P3
   // sheets call it — "Turn on sync" and "Your invite is here" → Sign in —
@@ -897,7 +900,13 @@ export const LOCAL_VAULT = {
       if (!anyway) return { erased: false, installRecord };
     }
     await stopHealthImport();
-    await clearLocalVault(); // holds the dose writers off itself
+    const eraseFailed = await beginErase();
+    try {
+      await clearLocalVault(); // holds the dose writers off itself
+    } catch (e) {
+      eraseFailed();
+      throw e;
+    }
     try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
     try { win.sessionStorage.clear(); } catch { /* same */ }
     const native = shellNative(win);
@@ -908,6 +917,36 @@ export const LOCAL_VAULT = {
     return { erased: true, installRecord };
   },
 };
+
+// The lost-database check (bd med-4kmt.2, local-state.js), before anything
+// else in local-boot.js: 'start' | 'lost' | 'unreadable'.
+export const checkStore = ({ win }) => checkLocalStore(shellNative(win));
+
+// The two ways out of 'lost', each the person's own choice on that screen. Both
+// reload when done and reject, the state still lost, when they could not.
+//
+// Restore: the backup file's vault JSON, already decrypted. A file that cannot
+// be read rejects before anything is written.
+export async function restoreLost(json, { win = globalThis.window } = {}) {
+  const { stateKept } = await LOCAL_VAULT.importAll(json, { win });
+  if (!stateKept) throw new Error('The restore did not finish. Try again.');
+  win.location.reload();
+}
+
+// Start new: the shell's part of an erase (local.reset: its reminders, queued
+// notification taps and the state, which it sets to none). The store itself is
+// not touched: it is empty, or holds what a restore cut short brought back.
+// localStorage goes first: its Health bookmarks describe the lost records.
+export async function startNewAfterLoss({ win = globalThis.window } = {}) {
+  try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
+  try { win.sessionStorage.clear(); } catch { /* same */ }
+  let timer;
+  await Promise.race([
+    shellNative(win).call('local.reset'),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The phone did not answer. Try again.')), STORE_ANSWER_MS); }),
+  ]).finally(() => clearTimeout(timer));
+  win.location.replace('/');
+}
 
 export const ERASE_RECORD_FAILED_COPY = 'The anonymous install record on the server could not be deleted (offline, or the app needs an update). Erase this device anyway?';
 

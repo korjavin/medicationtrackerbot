@@ -14,6 +14,7 @@ export default async function medsFocus(ctx) {
     const p = await ctx.launchLocal('today');
     // The 23:00 seed boot sets the ledger cut after 08:20, so no 08:20 dose could be generated
     // today. As core-local does: wipe the origin, boot fresh at 07:00 (the cut), then move to 08:30.
+    await ctx.forgetLocalState(p);
     await p.goto(`${ctx.LOCAL_ORIGIN}/qa/scenes.json`, { waitUntil: 'load' });
     await p.evaluate(async () => {
       localStorage.clear(); sessionStorage.clear();

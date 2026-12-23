@@ -638,6 +638,7 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             '/js/sync.js': { localRecordsPort: () => ({}) },
             '/js/local-policy.js': {
                 LOCAL_EFFECTS: {}, LOCAL_PROTECTION: {}, LOCAL_FOOD_DB: null, LOCAL_VAULT: {},
+                checkStore: async () => 'start',
                 registerLocalEgress: async () => ({ changed: false, hosts: [] }),
                 showLeaveToastOnce() {}, pickupLeaveStash: async () => {}, keepLocalRemindersFresh() {}, startLocalHealthImport() {},
                 mountLocalLockRow: async () => {}, mountLocalFeedback: async () => {}, startLifecycleDiag() {},
@@ -664,9 +665,13 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             },
         };
         const run = new Function('window', '__imp', LOCAL_BOOT_SRC); // eslint-disable-line no-new-func
-        run(win, (spec) => MODULES[spec]());
-        // The imports resolve while the parser is still in the body scripts...
-        await vi.waitFor(() => expect(win.offlineAwareApiCall).toBeTypeOf('function'));
+        const imports = [];
+        run(win, (spec) => { imports.push(MODULES[spec]()); return imports.at(-1); });
+        // The imports resolve while the parser is still in the body scripts;
+        // the shell bridge is one of those, so the shim waits for it (bd med-4kmt.2)...
+        await Promise.all(imports);
+        await new Promise((r) => { setTimeout(r, 0); });
+        expect(win.offlineAwareApiCall).toBeUndefined();
         // ...then core/api.js runs and assigns its own apiCallDirect.
         const network = vi.fn(async () => 'network');
         win.apiCallDirect = network;
@@ -3518,6 +3523,451 @@ describe('local-only mode leave stash pickup (med-o7zq.36.4)', () => {
         expect(leaveOps()).toEqual(['leave.take', 'leave.clear']);
         expect(await weights()).toEqual([80]);
         expect(window.safeAlert.mock.calls.map(([m]) => m)).toContain(NOT_COPIED);
+    });
+});
+
+// bd med-4kmt.2 — the WebView deletes a damaged database and opens an empty
+// one. fake-indexeddb cannot damage a store, so the seam is "delete the
+// database with the page closed, the shell's state left as it was".
+describe('local-only mode lost database (med-4kmt.2)', () => {
+    let env;
+    let shell; // outlives a page, as the shell's prefs file does
+    let writes; // every write request on the record database, while a page runs
+    let verdict;
+
+    // The shell's half (bd med-4kmt.5): local.state no args → { state }, 'none'
+    // when nothing is stored; { set } stores before it answers; anything else in
+    // set is an error and stores nothing; local.reset sets none in the same step.
+    function newShell() {
+        const s = { state: undefined, ops: ['shell.ops', 'local.state', 'local.reset'], calls: [], on: {} };
+        s.call = vi.fn(async (op, args) => {
+            s.calls.push(args?.set ? `${op}:${args.set}` : op);
+            if (s.on[op]) {
+                const answer = await s.on[op](args);
+                if (answer !== undefined) return answer;
+            }
+            if (op === 'shell.ops') return s.ops;
+            if (op === 'setEgressHosts') return { changed: false };
+            if (op === 'local.reset') { s.state = 'none'; return true; }
+            if (op === 'local.state') {
+                if (!s.ops.includes(op)) throw new Error('unsupported');
+                if (args && 'set' in args) {
+                    if (!['none', 'has-data', 'lost'].includes(args.set)) throw new Error('invalid state');
+                    s.state = args.set;
+                }
+                return { state: s.state ?? 'none' };
+            }
+            return true;
+        });
+        return s;
+    }
+
+    beforeEach(async () => {
+        allowConsoleNoise(); // location.reload is a jsdom "not implemented" error
+        await deleteDb();
+        vi.stubGlobal('fetch', vi.fn(async () => createMockResponse({ status: 503, json: {} })));
+        shell = newShell();
+        writes = [];
+        for (const method of ['put', 'add', 'delete', 'clear']) {
+            const real = globalThis.IDBObjectStore.prototype[method];
+            vi.spyOn(globalThis.IDBObjectStore.prototype, method).mockImplementation(function spied(...args) {
+                if (this.transaction.db.name === 'medtracker-cloud') writes.push(`${method} ${this.name}`);
+                return real.apply(this, args);
+            });
+        }
+    });
+
+    afterEach(() => {
+        closePage();
+        vi.restoreAllMocks();
+        vi.unstubAllGlobals();
+    });
+
+    function closePage() {
+        cancelReminderRecompute({ accountId: 'local' });
+        env?.cleanup();
+        env = null;
+    }
+
+    // One app open. Resolves once the start check has its verdict and, for a
+    // normal start, the app is ready.
+    async function boot() {
+        closePage();
+        writes.length = 0;
+        shell.calls.length = 0;
+        env = loadFrontendEnv();
+        const { window } = env;
+        window.fetch = globalThis.fetch;
+        vi.stubGlobal('window', window);
+        const schedule = vi.fn(async (items) => { shell.calls.push('notifications.schedule'); return items.length; });
+        const notifications = {
+            isSupported: () => true,
+            schedule,
+            permission: vi.fn(async () => 'granted'),
+            onAction: (fn) => window.document.addEventListener('wg:notification-action', () => fn()),
+            __native: { platform: 'android', call: shell.call, has: async (op) => (await shell.call('shell.ops')).includes(op) },
+        };
+        window.LocalNotifications = notifications;
+        vi.stubGlobal('LocalNotifications', notifications);
+        window.safeToast = vi.fn();
+        const checked = new Promise((resolve) => {
+            const load = async (spec) => {
+                const mod = await MODULES[spec]();
+                if (spec !== '/js/local-policy.js') return mod;
+                return { ...mod, checkStore: async (args) => { const v = await mod.checkStore(args); resolve(v); return v; } };
+            };
+            new Function('window', '__imp', LOCAL_BOOT_SRC)(window, load); // eslint-disable-line no-new-func
+        });
+        verdict = await checked;
+        if (verdict === 'start') {
+            await window.MedTrackerCloudReady;
+            await egressSettled(shell.call);
+            await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
+            await materializationSettled();
+        }
+        return window;
+    }
+    const policy = () => import('../../../cloud/js/local-policy.js');
+    const rows = async () => (await readAllLocalRecords());
+    const addWeight = (weight = 80) => env.window.apiCall('/api/weight', 'POST', { weight });
+    const sets = () => shell.calls.filter((c) => c.startsWith('local.state:'));
+    async function withRecords() {
+        await boot();
+        await addWeight();
+        await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+    }
+    async function loseDatabase() {
+        closePage();
+        await deleteDb();
+    }
+    // Held: the app never becomes ready and has no API, whatever wakes the page.
+    async function expectHeld(kind) {
+        expect(verdict).toBe(kind);
+        const { window } = env;
+        let ready = false;
+        window.MedTrackerCloudReady.then(() => { ready = true; });
+        window.document.dispatchEvent(new window.CustomEvent('wg:notification-action'));
+        window.document.dispatchEvent(new window.CustomEvent('wg:local-reminders-reschedule'));
+        window.document.dispatchEvent(new window.Event('visibilitychange'));
+        window.dispatchEvent(new window.Event('focus'));
+        window.dispatchEvent(new window.Event('online'));
+        await window.apiCall('/api/weight', 'POST', { weight: 71 }).catch(() => {});
+        await new Promise((r) => { setTimeout(r, 50); });
+        expect(ready).toBe(false);
+        expect(window.CloudVault).toBeUndefined();
+        expect(writes).toEqual([]);
+        expect(shell.calls).not.toContain('notifications.schedule');
+        expect(shell.calls).not.toContain('local.reset');
+    }
+
+    it('a lost database is reported at the next start and stays reported; nothing is written or scheduled', async () => {
+        await withRecords();
+        await loseDatabase();
+        for (let start = 0; start < 4; start++) {
+            await boot();
+            await expectHeld('lost');
+            expect(shell.state).toBe('lost');
+            expect(sets()).toEqual(start === 0 ? ['local.state:lost'] : []);
+            expect(await rows()).toEqual([]);
+        }
+    });
+
+    it('a second page of the origin is held too', async () => {
+        await withRecords();
+        await loseDatabase();
+        await boot();
+        const first = env;
+        env = null;
+        await boot();
+        await expectHeld('lost');
+        first.cleanup();
+    });
+
+    it('a lost database holds the page even when the shell cannot store "lost"', async () => {
+        await withRecords();
+        await loseDatabase();
+        shell.on['local.state'] = (args) => { if (args) throw new Error('not saved'); };
+        await boot();
+        await expectHeld('lost');
+        delete shell.on['local.state'];
+        await boot();
+        await expectHeld('lost');
+        expect(shell.state).toBe('lost');
+    });
+
+    it('restore brings every record of the file back; a bad file leaves the store empty and the state lost', async () => {
+        await withRecords();
+        const file = JSON.stringify(VAULT_FIXTURE);
+        await loseDatabase();
+        const window = await boot();
+        const { restoreLost } = await policy();
+        const reload = vi.fn();
+        const win = { localStorage: window.localStorage, DataStore: window.DataStore, location: { reload } };
+        await expect(restoreLost('{"format":"something else"}', { win })).rejects.toThrow();
+        await expect(restoreLost('not json', { win })).rejects.toThrow();
+        expect(reload).not.toHaveBeenCalled();
+        expect(shell.state).toBe('lost');
+        expect(await rows()).toEqual([]);
+
+        await restoreLost(file, { win });
+        expect(reload).toHaveBeenCalledTimes(1);
+        expect(shell.state).toBe('has-data');
+        // By type: rows without an id of their own in the file get a fresh one
+        // per import, and unifyLegacy converts the file's old sleep and stress rows.
+        const perType = (list) => {
+            const n = {};
+            for (const r of list) if (!['sleep', 'daystats'].includes(r.recordType)) n[r.recordType] = (n[r.recordType] || 0) + 1;
+            return n;
+        };
+        expect(perType(await rows())).toEqual(perType(vaultToRecords(JSON.parse(file), { now: Date.now() })));
+
+        await boot();
+        expect(verdict).toBe('start');
+        expect((await env.window.apiCall('/api/weight?days=0&limit=1000')).map((r) => r.weight).sort())
+            .toEqual(VAULT_FIXTURE.data.weight.logs.map((r) => r.weight).sort());
+    });
+
+    it('a restore killed before the state changed shows the loss again; start new then keeps what came back', async () => {
+        await withRecords();
+        await loseDatabase();
+        const window = await boot();
+        const { restoreLost, startNewAfterLoss } = await policy();
+        shell.on['local.state'] = (args) => { if (args) throw new Error('not saved'); };
+        const reload = vi.fn();
+        await expect(restoreLost(JSON.stringify(VAULT_FIXTURE), { win: { localStorage: window.localStorage, location: { reload } } }))
+            .rejects.toThrow('The restore did not finish');
+        expect(reload).not.toHaveBeenCalled();
+        delete shell.on['local.state'];
+        await boot();
+        await expectHeld('lost');
+        const count = (await rows()).length;
+        expect(count).toBeGreaterThan(0);
+        await startNewAfterLoss({ win: { ...env.window, LocalNotifications: env.window.LocalNotifications, localStorage: env.window.localStorage, sessionStorage: env.window.sessionStorage, location: { replace: vi.fn() } } });
+        await boot();
+        expect(verdict).toBe('start');
+        expect((await rows()).length).toBeGreaterThanOrEqual(count);
+    });
+
+    it('start new resets the shell, then first run as a new install; no loss at later starts', async () => {
+        await withRecords();
+        await loseDatabase();
+        const window = await boot();
+        window.localStorage.setItem('wg.health.anchors', JSON.stringify({ bp: 'a1' }));
+        const { startNewAfterLoss } = await policy();
+        const replace = vi.fn();
+        const win = { LocalNotifications: window.LocalNotifications, localStorage: window.localStorage, sessionStorage: window.sessionStorage, location: { replace } };
+        shell.on['local.reset'] = () => { throw new Error('failed'); };
+        await expect(startNewAfterLoss({ win })).rejects.toThrow('failed');
+        expect(replace).not.toHaveBeenCalled();
+        expect(shell.state).toBe('lost');
+        delete shell.on['local.reset'];
+
+        await startNewAfterLoss({ win });
+        expect(shell.calls.filter((c) => c === 'local.reset')).toHaveLength(2);
+        expect(shell.call).not.toHaveBeenCalledWith('local.reset', expect.anything());
+        expect(shell.state).toBe('none');
+        expect(replace).toHaveBeenCalledWith('/');
+        expect(window.localStorage.getItem('wg.health.anchors')).toBeNull();
+        for (let start = 0; start < 2; start++) {
+            await boot();
+            expect(verdict).toBe('start');
+            expect((await env.window.apiCall('/api/bootstrap')).needs_first_run).toBe(true);
+        }
+        expect(shell.state).toBe('none');
+    });
+
+    it('new install: no loss, no state; the first entry says has-data once, after its commit', async () => {
+        await boot();
+        expect(verdict).toBe('start');
+        expect(sets()).toEqual([]);
+        let stored;
+        shell.on['local.state'] = async (args) => { if (args?.set === 'has-data') stored = (await rows()).some((r) => r.recordType === 'weight'); };
+        await addWeight();
+        await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+        expect(stored).toBe(true);
+        await addWeight(81);
+        await addWeight(82);
+        expect(sets()).toEqual(['local.state:has-data']);
+    });
+
+    it('settings alone never say has-data', async () => {
+        await boot();
+        await localRecordsPort().put('settings', { recordId: 'settings', clientTs: Date.now() });
+        await boot();
+        expect(verdict).toBe('start');
+        expect(sets()).toEqual([]);
+    });
+
+    it('records from before the state existed: no loss, the state becomes has-data at the first start', async () => {
+        await withRecords();
+        shell.state = undefined;
+        await boot();
+        expect(verdict).toBe('start');
+        expect(sets()).toEqual(['local.state:has-data']);
+        expect(shell.state).toBe('has-data');
+    });
+
+    it('every entry deleted by hand: no loss', async () => {
+        await withRecords();
+        for (const r of await rows()) await localRecordsPort().del(r.recordType, r.recordId);
+        await boot();
+        expect(verdict).toBe('start');
+        expect(shell.state).toBe('has-data');
+    });
+
+    describe('erase from Settings', () => {
+        const eraseWin = () => ({
+            localStorage: env.window.localStorage, sessionStorage: env.window.sessionStorage,
+            LocalNotifications: env.window.LocalNotifications, location: { replace: vi.fn() },
+        });
+
+        it('says none before the store is cleared; no loss at the next start', async () => {
+            await withRecords();
+            let left = null;
+            shell.on['local.state'] = async (args) => { if (args?.set === 'none') left = (await rows()).length; };
+            await env.window.CloudVault.eraseDevice({ win: eraseWin() });
+            expect(left).toBeGreaterThan(0);
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+        });
+
+        it('killed between the clear and local.reset: no loss', async () => {
+            await withRecords();
+            const killed = new Promise((resolve) => {
+                shell.on['local.reset'] = () => { resolve(); return new Promise(() => {}); };
+            });
+            env.window.CloudVault.eraseDevice({ win: eraseWin() });
+            await killed;
+            delete shell.on['local.reset'];
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+        });
+
+        it('a clear that fails keeps the records, and the next start says has-data again', async () => {
+            await withRecords();
+            const real = indexedDB.deleteDatabase;
+            indexedDB.deleteDatabase = () => { const req = {}; queueMicrotask(() => req.onblocked()); return req; };
+            try {
+                await expect(env.window.CloudVault.eraseDevice({ win: eraseWin() })).rejects.toThrow('Close other open tabs');
+            } finally {
+                indexedDB.deleteDatabase = real;
+            }
+            expect(shell.state).toBe('none');
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('has-data');
+        });
+    });
+
+    it('a replace with a file that holds no records: state none, no loss at the next start', async () => {
+        await withRecords();
+        await env.window.CloudVault.importAll({ format: VAULT_FIXTURE.format, version: VAULT_FIXTURE.version, data: {} });
+        expect(shell.state).toBe('none');
+        await boot();
+        expect(verdict).toBe('start');
+        await env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE));
+        expect(shell.state).toBe('has-data');
+    });
+
+    it('back in local mode after a while on an account: no loss', async () => {
+        await withRecords();
+        await env.window.CloudVault.moveToCloud({ url: 'https://a.example.test/claim' });
+        const before = (await rows()).length;
+        await boot();
+        expect(verdict).toBe('start');
+        expect((await rows()).length).toBeGreaterThanOrEqual(before);
+    });
+
+    // A failed open as the browser reports it: the request's onerror, later.
+    function failOpens(times) {
+        const real = indexedDB.open;
+        let failed = 0;
+        vi.spyOn(indexedDB, 'open').mockImplementation((name, ...rest) => {
+            if (name !== 'medtracker-cloud' || failed >= times) return real.call(indexedDB, name, ...rest);
+            failed += 1;
+            const req = { error: new DOMException('Internal error opening backing store', 'UnknownError') };
+            setTimeout(() => req.onerror(), 0);
+            return req;
+        });
+        return () => failed;
+    }
+    async function reopenStore() {
+        const { dropCachedDb } = await import('../../../cloud/js/localdb.js');
+        closePage();
+        dropCachedDb();
+    }
+
+    it.each(['has-data', 'none'])('the store opens on the second try (state %s): evaluated as usual', async (state) => {
+        await withRecords();
+        await reopenStore();
+        shell.state = state;
+        const failed = failOpens(1);
+        await boot();
+        expect(failed()).toBe(1);
+        expect(verdict).toBe('start');
+        expect(shell.state).toBe('has-data');
+    });
+
+    it.each(['has-data', 'none'])('the store cannot be opened (state %s): held, nothing deleted, the state stays; it works again later', async (state) => {
+        await withRecords();
+        await reopenStore();
+        shell.state = state;
+        const drop = vi.spyOn(indexedDB, 'deleteDatabase');
+        const failed = failOpens(2);
+        await boot();
+        expect(failed()).toBe(2);
+        await expectHeld('unreadable');
+        expect(drop).not.toHaveBeenCalled();
+        expect(sets()).toEqual([]);
+        expect(shell.state).toBe(state);
+        await boot();
+        expect(verdict).toBe('start');
+        expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toHaveLength(1);
+    });
+
+    describe('a shell that does not answer: the app starts as before', () => {
+        it.each([
+            ['has no such op', () => { shell.ops = ['shell.ops', 'local.reset']; }],
+            ['rejects shell.ops', () => { shell.on['shell.ops'] = () => { throw new Error('unsupported'); }; }],
+            ['rejects the op', () => { shell.on['local.state'] = () => { throw new Error('locked'); }; }],
+            ['answers something else', () => { shell.on['local.state'] = () => ({ state: 'gone' }); }],
+        ])('%s', async (_, prepare) => {
+            await withRecords();
+            await loseDatabase();
+            prepare();
+            await boot();
+            expect(verdict).toBe('start');
+            expect((await env.window.apiCall('/api/bootstrap')).needs_first_run).toBe(true);
+            await addWeight();
+            await env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE));
+            expect(shell.state).toBe('has-data'); // as it was left
+        });
+
+        it('answers never: normal start after 3 s', async () => {
+            await withRecords();
+            const { STATE_ANSWER_MS } = await import('../../../cloud/js/local-state.js');
+            expect(STATE_ANSWER_MS).toBe(3000);
+            shell.on['local.state'] = () => new Promise(() => {});
+            const from = Date.now();
+            await boot();
+            expect(verdict).toBe('start');
+            expect(Date.now() - from).toBeGreaterThanOrEqual(2900);
+        }, 15000);
+
+        it('a write in such a start never takes the state out of lost', async () => {
+            await boot();
+            shell.state = 'lost';
+            let asked = 0;
+            shell.on['local.state'] = () => { asked += 1; if (asked === 1) throw new Error('busy'); };
+            await boot();
+            expect(verdict).toBe('start');
+            await addWeight();
+            await vi.waitFor(() => expect(asked).toBe(2));
+            await new Promise((r) => { setTimeout(r, 20); });
+            expect(shell.state).toBe('lost');
+        });
     });
 });
 

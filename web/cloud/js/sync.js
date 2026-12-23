@@ -2406,7 +2406,10 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
   // Named modes, so `ifMatchTs` and `update` can never be passed in each other's slot.
   const write = async (recordType, record, { ifAbsent = false, ifMatchTs, update = null } = {}) => {
     const { stamped, wrote } = await stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, skewMs: 0, pending: false });
-    if (wrote) notifyRecordsChanged([recordType], origin);
+    if (wrote) {
+      notifyRecordsChanged([recordType], origin);
+      if (localCommitHook) localCommitHook(stamped);
+    }
     return stamped;
   };
   return {
@@ -2427,6 +2430,40 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
 // local-policy.js; bd med-o7zq.3).
 export function readAllLocalRecords() {
   return readAllRecords();
+}
+
+// Local mode's start check (local-state.js, bd med-4kmt.2). One callback per
+// page, called with every row a localRecordsPort write put, AFTER its commit
+// (onLocalWrite above fires before it, and not for derived writes). It must be
+// synchronous and must not throw.
+let localCommitHook = null;
+export function onLocalCommit(fn) {
+  localCommitHook = fn;
+}
+
+// Does the store hold any row at all (tombstones count), and any live row of
+// `types`? Read-only, and stops at the first hit: it runs at every start.
+export function probeLocalRecords(types) {
+  return withStore('records', 'readonly', (store) => {
+    const found = { any: false, content: false };
+    const left = [...types];
+    const nextType = () => {
+      if (!left.length) return;
+      const req = store.index('recordType').openCursor(left.shift());
+      req.onsuccess = () => {
+        const row = req.result;
+        if (!row) nextType();
+        else if (row.value.deleted) row.continue();
+        else found.content = true;
+      };
+    };
+    const first = store.openKeyCursor();
+    first.onsuccess = () => {
+      found.any = !!first.result;
+      if (found.any) nextType();
+    };
+    return found;
+  });
 }
 
 // --- NK (push notification key) provisioning (Task 6, docs/cloud-crypto.md
