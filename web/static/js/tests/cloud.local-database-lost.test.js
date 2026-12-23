@@ -853,7 +853,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             shell.on['local.reset'] = () => new Promise((resolve) => { answer = resolve; });
             press('Start new');
             press('Start new');
-            await vi.waitFor(() => expect(buttons()).toEqual(['Restore from a backup file', 'Trying…'])); // DL6's word
+            await vi.waitFor(() => expect(buttons()).toEqual(['Restore from a backup file', 'Starting…']));
             expect(alert()).toBeUndefined();
             expect([...screen().querySelectorAll('button')].every((b) => b.disabled)).toBe(true);
             await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
