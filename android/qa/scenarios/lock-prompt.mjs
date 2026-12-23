@@ -140,6 +140,8 @@ export default async function lockPrompt(ctx) {
   await shell('logcat -G 16M');
   await shell(`pm clear ${pkg}`);
   await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  // The booting launcher's "isn't responding" dialog would keep the focus from the app for the whole run.
+  if (await has({ text: /.*isn['’]t responding.*/ }, 2000)) await device.tap({ text: 'Wait' });
   let page = await ctx.launchLocal('today');
   await page.goto(`${ctx.LOCAL_ORIGIN}/`, { waitUntil: 'load' });
   await ctx.waitLocalReady(page);
