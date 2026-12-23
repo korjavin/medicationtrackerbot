@@ -31,7 +31,7 @@ const call = (page, op, args, { whole = false, timeout = 20_000 } = {}) => page.
   const b = window.wgNative;
   if (!b) return resolve({ ok: false, error: 'no bridge' });
   if (a?.make) a = { load: a.load, vault: `${a.make[0]}:${'x'.repeat(a.make[1])}:${a.make[0]}` };
-  const id = `qa-${Math.random()}`;
+  const id = Math.floor(Math.random() * 1e12); // a number, last in the message, as native/index.js sends it
   const from = Date.now();
   const on = (e) => {
     let m;

@@ -44,7 +44,7 @@ class CopyTest {
 
     /** Queues one op; its answer lands in [replies] as JSON, "null" or "error: …". */
     private fun ask(op: String, args: JSONObject? = null) =
-        Copy(c, { t }, rename, written).handle("copy.$op", args) { r, e -> replies += if (e != null) "error: $e" else r.toString() }
+        Copy(c, { t }, rename, written).handle("copy.$op", { args }) { r, e -> replies += if (e != null) "error: $e" else r.toString() }
     private fun drain() { Copy.worker.submit(Runnable {}).get() }
     private fun call(op: String, args: JSONObject? = null): String {
         replies.clear()
@@ -422,6 +422,34 @@ class CopyTest {
         assertEquals("x", bridge("copy.take", JSONObject().put("which", "latest")).getJSONObject("result").getString("vault"))
         assertTrue(bridge("copy.take", JSONObject().put("which", "older")).isNull("result"))
         for ((op, args) in ops) assertEquals("unsupported: $op", bridge(op, args, local = false).getString("error"))
+    }
+
+    /** The page's own message order: the vault is not parsed on the main thread, the answers are the same. */
+    @Test
+    fun aPutAsThePageSendsIt() {
+        fun raw(a: MainActivity, args: String, id: Int): String {
+            val out = mutableListOf<JSONObject>()
+            MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
+                .invoke(a, """{"op":"copy.put","args":$args,"id":$id}""", Uri.parse(LocalOrigin.HOME), true, { s: String -> out += JSONObject(s); Unit })
+            drain()
+            shadowOf(Looper.getMainLooper()).idle()
+            return out.joinToString()
+        }
+        val text = """{"a":"b","id":7}""" // looks like a message's end
+        val args = JSONObject().put("vault", text).toString()
+        assertEquals(12L, Copy.putId("""{"op":"copy.put","args":$args,"id":12}"""))
+        for (other in listOf(null, "", """{"op":"copy.put","args":$args}""", """{"op":"copy.put","args":{"id":7}}""", """{"op":"copy.info","args":{},"id":3}""", """{"id":3,"op":"copy.put"}"""))
+            assertEquals("$other", null, Copy.putId(other))
+        val r = JSONObject(raw(activity(), args, 12))
+        assertEquals(12, r.getInt("id"))
+        assertTrue(r.getJSONObject("result").has("at"))
+        assertEquals(text, take("latest"))
+        assertEquals("""{"id":13,"error":"locked"}""", raw(activity(locked = true), args, 13))
+        assertEquals("""{"id":14,"error":"invalid vault"}""", raw(activity(), "{}", 14))
+        assertEquals("not JSON", """{"id":15,"error":"write failed"}""", raw(activity(), "{oops", 15))
+        LocalState.set(c, LocalState.LOST)
+        assertEquals("""{"id":16,"error":"no data"}""", raw(activity(), args, 16))
+        assertEquals(text, take("latest"))
     }
 
     @Test
