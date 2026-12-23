@@ -2146,6 +2146,61 @@ describe('features/workout/sessions.js — split-file integration', () => {
       expect(updates).toHaveLength(2);
       expect([updates[1].sets[0].weight_kg, updates[1].sets[1].reps]).toEqual([65, 10]);
     });
+
+    // The save on hide failed and used up the timer; the user is back, the edit still unsaved.
+    const failOnHide = async () => {
+      answer = async () => null;
+      env.window.updateLocalSet(0, 0, 'weight_kg', '65');
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(1);
+    };
+
+    it('after a failed save on hide, Close saves the edit first', async () => {
+      await failOnHide();
+      answer = async () => ({ ok: true });
+      await env.window.closeWorkoutSessionModal();
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65]);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('after a failed save on hide, Add exercise saves the edit first', async () => {
+      await failOnHide();
+      answer = async () => ({ ok: true });
+      env.window.showWorkoutSessionModal = vi.fn();
+      await env.window.saveNewSessionExercise({ id: 99, name: 'Squat', default_reps_min: 5 });
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65]);
+      const paths = env.window.apiCall.mock.calls.map((c) => c[0]);
+      expect(paths.lastIndexOf('/api/workout/sessions/logs/update')).toBeLessThan(paths.indexOf('/api/workout/sessions/logs/create'));
+    });
+
+    it('a second failure at Close: one try, still open; the next hide tries once, the next Close saves', async () => {
+      await failOnHide();
+      await env.window.closeWorkoutSessionModal();
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(updates).toHaveLength(2);
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      expect(env.window.WorkoutSessionsState.logs[0]).toMatchObject({ _dirty: true, _setsDirty: true });
+      await setHidden(true);
+      await setHidden(false);
+      expect(updates).toHaveLength(3);
+      answer = async () => ({ ok: true });
+      await env.window.closeWorkoutSessionModal();
+      expect(updates.map((u) => u.sets?.[0].weight_kg)).toEqual([65, 65, 65, 65]);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
+
+    it('a save that can never succeed does not lock the user in: the second Close goes through', async () => {
+      await failOnHide();
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      env.window.updateLocalSet(0, 1, 'reps', '10'); // a new edit is refused once again
+      await env.window.closeWorkoutSessionModal();
+      expect(env.window.WorkoutSessionsState.data).not.toBeNull();
+      await env.window.closeWorkoutSessionModal();
+      expect(updates).toHaveLength(4);
+      expect(env.window.WorkoutSessionsState.data).toBeNull();
+    });
   });
 
   // ===========================================================================
