@@ -12,6 +12,7 @@ import XCTest
 final class FlowQAFoodEntriesTests: XCTestCase {
     private lazy var app = XCUIApplication() // lazy: XCTestCase's init is not on the main actor
     private var table: [Any] = []
+    private var taps = 0 // the finger's taps on the strip and on Add, as the scene counts them
     private var left: [Any] = [] // the app left Food by its own late Back: counted and printed
 
     nonisolated override func setUp() {
@@ -73,20 +74,29 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         guard let target = op == .add ? QA.target(QA.flow(app), "add") : rect(before?[op == .edit ? "row" : "more"]) else {
             return XCTFail("\(situation), \(op.rawValue): nothing to tap: \(QA.json(before))")
         }
-        let n = gate()["n"] as? Int ?? -1
+        let n = table.count + 1
         move()
         var done = false
         // A tap on a list not drawn yet, or drawn anew under it, opens nothing: the finger comes
-        // again, but never while the scene still finishes an entry, nor on another tab.
-        for i in 0..<5 where i == 0 || !done && gate()["busy"] as? String == nil && state()?["shown"] as? Bool == true {
+        // again. Only once the page has got the last tap and has run on for 12 s of its own since
+        // then with nothing open: a frozen page's report looks idle too (runs 51421820134, 51444676736).
+        for i in 0..<5 where i == 0 || !done && state()?["shown"] as? Bool == true {
             QA.coordinate(app, target).tap()
+            taps += 1
             if op == .add { swipe(); swipe(on: true) } // over the open sheet: no day may change
-            let end = Date().addingTimeInterval(op == .add ? 40 : 35) // a delete is stored when its Undo toast ends
-            while !done, Date() < end || (gate()["busy"] as? String != nil && Date() < end.addingTimeInterval(90)) {
+            let end = Date().addingTimeInterval(150)
+            var idleFrom: Int?
+            while !done, Date() < end {
                 Thread.sleep(forTimeInterval: 0.5)
-                done = gate()["n"] as? Int == n + 1
-                if !done, op != .add, gate()["busy"] as? String == nil, QA.flow(app).map({ ($0["modals"] as? [String] ?? []).isEmpty }) == true, Date() > end.addingTimeInterval(-15) { break }
+                let flow = QA.flow(app)
+                let g = gate()
+                done = (g["n"] as? Int ?? 0) >= n // more than one: onlyAsked fails
+                let idle = g["busy"] as? String == nil && (g["taps"] as? Int ?? 0) >= taps && (flow?["modals"] as? [String])?.isEmpty == true
+                let beats = g["beats"] as? Int ?? 0
+                idleFrom = idle ? idleFrom ?? beats : nil
+                if !done, let since = idleFrom, beats - since >= 12 { break }
             }
+            if !done, idleFrom == nil { break } // never idle: no second tap
         }
         XCTAssertTrue(done, "\(situation), \(op.rawValue): no entry was made: \(QA.json(settled()))")
         var last = gate()["last"] as? [String: Any] ?? [:]
@@ -103,13 +113,14 @@ final class FlowQAFoodEntriesTests: XCTestCase {
     private func onlyAsked(_ when: String) {
         let end = Date().addingTimeInterval(60)
         var g = gate()
+        let first = g["beats"] as? Int ?? 0
         var stored = ""
         repeat {
             Thread.sleep(forTimeInterval: 0.5)
             let s = state()
             g = (s?["trace"] as? [String: Any])?["gate"] as? [String: Any] ?? [:]
             stored = (s?["trace"] as? [String: Any])?["logs"] as? String ?? "?"
-        } while Date() < end && (g["busy"] as? String != nil || g["logs"] as? String != stored)
+        } while Date() < end && (g["busy"] as? String != nil || g["logs"] as? String != stored || (g["beats"] as? Int ?? 0) < first + 2)
         XCTAssertEqual(g["n"] as? Int, table.count, "\(when): entries nobody asked for, the last one \(QA.json(g))")
         XCTAssertEqual(g["logs"] as? String, stored, "\(when): the food logs changed without an entry: \(QA.json(g))")
     }
@@ -141,6 +152,7 @@ final class FlowQAFoodEntriesTests: XCTestCase {
     private func press(_ name: String) {
         guard let r = QA.target(QA.flow(app), name) else { return XCTFail("no \(name) on screen") }
         QA.coordinate(app, r).tap()
+        if name == "week" || name == "daily" { taps += 1 } // on the card, so on the strip
         _ = settled()
     }
 

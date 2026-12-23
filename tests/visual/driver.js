@@ -2046,6 +2046,8 @@
     // `busy`: the entry being finished; the finger must not come again meanwhile.
     // `nav`: when Save was pressed, the page went back or a tab opened (ms); an own
     // back() the app got its answer to is "answered", any other one "popstate".
+    // `taps`: fingers that came down and up on the strip or Add without moving, and
+    // `beats`: seconds this page has run: a frozen page's report is old, not idle.
     // `logs`: what is stored by the entries counted in `n`, to compare with t.logs.
     async function foodGate(t) {
         const sleep = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
@@ -2065,7 +2067,13 @@
         const when = (line) => { const d = new Date(line.split(' ').at(-1)); return [back(d), d.getHours() * 60 + d.getMinutes()]; };
         const shut = (id) => el(id).classList.contains('hidden');
         const menu = () => document.querySelector('#food-list .wg-menu:not([hidden]) .wg-menu__item--danger');
-        const g = t.gate = { n: 0, bad: [], last: null, busy: null, nav: [] };
+        const g = t.gate = { n: 0, bad: [], last: null, busy: null, nav: [], taps: 0, beats: 0 };
+        window.setInterval(() => { g.beats += 1; qa.again?.(); }, 1000);
+        const spot = (e) => el('food-days').contains(e.target) || !!e.target.closest('#add-food-inline-btn');
+        let still = false;
+        window.addEventListener('touchstart', (e) => { still = spot(e); }, { capture: true, passive: true });
+        window.addEventListener('touchmove', () => { still = false; }, { capture: true, passive: true });
+        window.addEventListener('touchend', () => { if (still) g.taps += 1; still = false; }, { capture: true, passive: true });
         const note = (what) => { g.nav = [...g.nav.slice(-29), [Math.round(window.performance.now()), what]]; };
         const goBack = window.History.prototype.back;
         window.History.prototype.back = function back() { note('back()'); return goBack.call(this); };
@@ -2091,7 +2099,7 @@
         });
         let down = null;
         window.addEventListener('touchstart', (e) => {
-            if (el('food-days').contains(e.target) || e.target.closest('#add-food-inline-btn')) {
+            if (spot(e)) {
                 const row = e.target.closest('.wg-food-item-row');
                 down = {
                     day: readDay(el('food-date-text').textContent), pos: foodDayState().pos,
