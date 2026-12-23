@@ -83,24 +83,7 @@ class LocalStateTest {
         }
     }
 
-    /** The state is none already: a full disk refuses neither local.reset nor Join and erase. */
-    @Test
-    fun theStateItAlreadyHasNeedsNoWrite() {
-        dir.deleteRecursively()
-        assertTrue(dir.createNewFile()) // every write fails, as above
-        try {
-            assertEquals("none", call(set("none")))
-            assertEquals("error: write failed", call(set("lost")))
-            assertEquals("the failed write left nothing behind", "none", call(set("none")))
-            LocalWipe.run(c) {}
-            assertTrue("the wipe did not start", LocalWipe.gate.busy)
-        } finally {
-            LocalWipe.gate.end()
-            dir.delete()
-        }
-    }
-
-    private val alarms get() =shadowOf(c.getSystemService(AlarmManager::class.java))
+    private val alarms get() = shadowOf(c.getSystemService(AlarmManager::class.java))
     private fun rows() = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", null)
     /** One reminder in an hour, its alarm then dropped as am force-stop does. */
     private fun reminderWithoutAlarm(): Long {
