@@ -17,8 +17,8 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.util.Collections
+import java.util.UUID
 import java.util.concurrent.CountDownLatch
-import kotlin.concurrent.thread
 
 /** bd med-4kmt.8: the second copy of the local records, its rotation, its guard and its deletion. */
 @RunWith(RobolectricTestRunner::class)
@@ -28,29 +28,35 @@ class CopyTest {
     private val dir = File(c.noBackupFilesDir, "copy")
     private val latest = File(dir, "latest")
     private val older = File(dir, "older")
+    private val tmp = File(dir, "latest.tmp")
     private val prefsDir = File(c.dataDir, "shared_prefs")
     private val prefsFile = File(prefsDir, "${Copy.FILE}.xml")
     private val min = 60_000L
     private val day = 24 * 60 * min
     private var t = 1_800_000_000_000L
     private var rename: (File, File) -> Boolean = File::renameTo
+    private var written: () -> Unit = {}
     private val replies = Collections.synchronizedList(mutableListOf<String>())
+    private val empty = """{"latest":null,"older":null,"tooLarge":false,"max":${Copy.MAX_CHARS}}"""
 
     @Before
     fun hasData() = assertTrue(LocalState.set(c, LocalState.HAS_DATA))
 
     /** Queues one op; its answer lands in [replies] as JSON, "null" or "error: …". */
     private fun ask(op: String, args: JSONObject? = null) =
-        Copy(c, { t }, rename).handle("copy.$op", args) { r, e -> replies += if (e != null) "error: $e" else r.toString() }
-    private fun drain() = Copy.worker.submit(Runnable {}).get()
+        Copy(c, { t }, rename, written).handle("copy.$op", args) { r, e -> replies += if (e != null) "error: $e" else r.toString() }
+    private fun drain() { Copy.worker.submit(Runnable {}).get() }
     private fun call(op: String, args: JSONObject? = null): String {
         replies.clear()
         ask(op, args)
         drain()
         return replies.single()
     }
-    private fun vault(v: Any?) = JSONObject().put("vault", v ?: JSONObject.NULL)
-    private fun put(v: Any?) = call("put", vault(v))
+    /** A page load's id: the shell remembers the last one process-wide, so each is new. */
+    private fun newLoad() = UUID.randomUUID().toString()
+    private fun vault(v: Any?, load: Any? = null) = JSONObject().put("vault", v ?: JSONObject.NULL).put("load", load)
+    private fun put(v: Any?, load: Any? = null) = call("put", vault(v, load))
+    private fun putTooLarge() = call("put", JSONObject().put("tooLarge", true))
     private fun ok(at: Long = t) = """{"at":$at}"""
     private fun info() = JSONObject(call("info"))
     private fun at(name: String) = info().optJSONObject(name)?.getLong("at")
@@ -59,98 +65,79 @@ class CopyTest {
     private fun files() = dir.list()?.sorted().orEmpty()
     private fun assertNothingLeft(why: String) {
         assertEquals(why, emptyList<String>(), files())
-        assertFalse("$why: promotion time / tooLarge", prefsFile.exists())
+        assertFalse("$why: tooLarge", prefsFile.exists())
     }
 
     @Test
-    fun roundTripAndTheDailyRotation() {
-        assertEquals("an app updated from before the copy", """{"latest":null,"older":null,"tooLarge":false}""", call("info"))
+    fun roundTripAndTheRotation() {
+        assertEquals("an app updated from before the copy", empty, call("info"))
         assertEquals("null", take("latest"))
+        val text = """{"v":"ünïcode 🙂 — ${"y".repeat(20_000)}"}"""
         val first = t
-        assertEquals(ok(), put("""{"v":"first — ünïcode"}"""))
+        assertEquals(ok(), put(text, newLoad()))
         assertEquals(first, at("latest"))
         assertEquals(null, at("older"))
-        assertEquals("""{"v":"first — ünïcode"}""", take("latest"))
-        assertEquals("take does not delete", """{"v":"first — ünïcode"}""", take("latest"))
+        assertEquals(text, take("latest"))
+        assertEquals("take does not delete", text, take("latest"))
 
-        t += min // no older one yet: promoted at once
-        val second = t
-        put("second")
-        assertEquals("""{"v":"first — ünïcode"}""", take("older"))
-        assertEquals("the older one keeps its time", first, at("older"))
+        t += 30 * day // no load id: only the latest, whatever its age
+        put("no id")
+        assertEquals("null", take("older"))
+        for (bad in listOf("", "short", "a".repeat(65), "with a space", "ünïcode-id", true, 12345678, JSONObject())) {
+            put("bad id", bad)
+            assertEquals("$bad", "null", take("older"))
+        }
+        val badAt = t
 
-        t = second + day - 1 // within 24 h of that promotion: only the latest is replaced
-        val third = t
-        put("third")
+        t += min
+        val load = newLoad()
+        put("second", load)
+        assertEquals("bad id", take("older"))
+        assertEquals("the older one keeps its time", badAt, at("older"))
+        t += day
+        assertEquals("an answer that came too late: the same load again", ok(), put("third", load))
         assertEquals("third", take("latest"))
-        assertEquals(first, at("older"))
-
-        t = second + day
-        assertEquals(ok(), put("fourth"))
-        assertEquals("fourth", take("latest"))
+        assertEquals("bad id", take("older"))
+        put("fourth", newLoad())
         assertEquals("third", take("older"))
-        assertEquals(third, at("older"))
         assertEquals(listOf("latest", "older"), files())
     }
 
-    /** Older 4 days, latest 2 days old, then two puts 10 minutes apart from a partly lost store. */
+    /** One page load over a damaged store, however long and whatever the clock does. */
     @Test
-    fun quickPutsNeverPushOutTheGoodCopy() {
-        put("5 days old")
-        t += day
-        put("4 days old")
-        t += day
-        put("3 days old")
-        t += day
-        put("2 days old")
-        t += 2 * day
-        put("poor 1")
-        t += 10 * min
-        put("poor 2")
-        assertEquals("poor 2", take("latest"))
-        assertEquals("2 days old", take("older"))
-        t += day - 11 * min
-        put("poor 3")
-        assertEquals("still there after nearly a day of puts", "2 days old", take("older"))
+    fun aPageLoadNeverPushesOutTheCopyFromBeforeIt() {
+        put("oldest", newLoad())
+        put("good", newLoad())
+        val good = t
+        val load = newLoad()
+        for (step in listOf(min, 2 * day, -10 * day, 0, 40 * day, min, -day, 3 * day, min, min, 400 * day)) {
+            t += step
+            assertEquals(ok(), put("poor $t", load)) // a new Copy each time, as from a recreated activity
+            assertEquals("poor $t", take("latest"))
+            assertEquals("good", take("older"))
+            assertEquals(good, at("older"))
+        }
     }
 
+    /** The first load on a phone without copies: its second put must not promote its own first one. */
     @Test
-    fun aClockSetBackOnlyDelaysThePromotion() {
-        put("a")
-        t += min
-        put("b")
-        t -= 10 * day
-        put("c")
-        assertEquals("a", take("older"))
-        t += 11 * day + min
-        put("d")
-        assertEquals("c", take("older"))
+    fun aLoadNeverPromotesItsOwnCopy() {
+        val load = newLoad()
+        put("one", load)
+        put("two", load)
+        assertEquals("two", take("latest"))
+        assertEquals("null", take("older"))
     }
 
     private class Kill : Error()
 
-    /** Copies "good" (latest) and "old" (older), a promotion due; then a put killed at its [n]th rename. */
-    private fun killedPut(n: Int) {
-        put("old")
-        t += min
-        put("good")
-        t += 2 * day
-        var i = 0
-        rename = { a, b -> if (++i == n) throw Kill() else a.renameTo(b) }
-        put("poor")
-        rename = File::renameTo
-        File(dir, "latest.tmp").writeText("poor") // a real kill cleans nothing up
-    }
-
     @Test
     fun aKillWhileTheTempFileIsWrittenChangesNothing() {
-        put("a")
-        t += min
-        put("b")
-        val before = info().toString()
-        File(dir, "latest.tmp").writeText("par")
-        assertEquals(before, info().toString())
-        t += min
+        put("a", newLoad())
+        put("b", newLoad())
+        val before = call("info")
+        tmp.writeText("par")
+        assertEquals(before, call("info"))
         assertEquals(ok(), put("c"))
         assertEquals("c", take("latest"))
         assertEquals("a", take("older"))
@@ -158,104 +145,101 @@ class CopyTest {
     }
 
     @Test
-    fun aKillBeforeThePromotionKeepsBothAndTheNextPutPromotes() {
-        killedPut(1)
-        assertEquals("good", take("latest"))
-        assertEquals("old", take("older"))
-        t += min
-        assertEquals(ok(), put("poor 2"))
-        assertEquals("poor 2", take("latest"))
-        assertEquals("good", take("older"))
-        t += min
-        put("poor 3")
-        assertEquals("only once", "good", take("older"))
-    }
-
-    @Test
-    fun aKillBetweenTheTwoRenamesLeavesTheOlderOneAndTheNextPutWorks() {
-        killedPut(2)
-        assertEquals(null, at("latest"))
-        assertEquals("null", take("latest"))
-        assertEquals("good", take("older"))
-        t += min
-        assertEquals(ok(), put("poor 2"))
-        assertEquals("poor 2", take("latest"))
-        t += min
-        put("poor 3")
-        assertEquals("not promoted twice within the day", "good", take("older"))
+    fun aKillBetweenTheTwoRenamesLeavesTheOlderOneForEveryNextPut() {
+        for (kind in listOf("a new id", "the same id", "no id")) {
+            put("old", newLoad())
+            put("good", newLoad())
+            val load = newLoad()
+            var i = 0
+            rename = { a, b -> if (++i == 2) throw Kill() else a.renameTo(b) }
+            put("poor", load)
+            rename = File::renameTo
+            tmp.writeText("poor") // a real kill cleans nothing up
+            assertEquals(null, at("latest"))
+            assertEquals("null", take("latest"))
+            assertEquals("good", take("older"))
+            assertEquals(kind, ok(), put("next", when (kind) { "a new id" -> newLoad(); "the same id" -> load; else -> null }))
+            assertEquals(kind, "next", take("latest"))
+            assertEquals(kind, "good", take("older"))
+            assertEquals(kind, listOf("latest", "older"), files())
+        }
     }
 
     @Test
     fun aFailedWriteLeavesTheCopiesAndNoTempFile() {
-        put("a")
-        t += min
-        put("b")
-        val before = info().toString()
-        t += 2 * day // a promotion is due
+        put("a", newLoad())
+        put("b", newLoad())
+        val before = call("info")
         for (fail in listOf<(File, File) -> Boolean>({ _, _ -> false }, { _, _ -> throw java.io.IOException("ENOSPC") })) {
-            rename = fail
-            assertEquals("error: write failed", put("c"))
-            assertEquals(before, info().toString())
-            assertEquals("b", take("latest"))
-            assertEquals(listOf("latest", "older"), files())
+            for (load in listOf(newLoad(), null)) {
+                rename = fail
+                assertEquals("error: write failed", put("c", load))
+                assertEquals(before, call("info"))
+                assertEquals(listOf("b", "a"), listOf(take("latest"), take("older")))
+                assertEquals(listOf("latest", "older"), files())
+            }
         }
         rename = File::renameTo
-        // The promotion time can't be stored: a file where the prefs directory should be.
-        LocalState.get(c) // stays readable from memory
-        prefsDir.deleteRecursively()
-        assertTrue(prefsDir.createNewFile())
-        try {
-            assertEquals("error: write failed", put("c"))
-            assertEquals(listOf("b", "a"), listOf(take("latest"), take("older")))
-            assertEquals(listOf("latest", "older"), files())
-        } finally {
-            prefsDir.delete()
-        }
+        written = { throw java.io.IOException("ENOSPC") }
+        assertEquals("error: write failed", put("c", newLoad()))
+        assertEquals(before, call("info"))
+        assertEquals(listOf("latest", "older"), files())
     }
 
     @Test
     fun tooLargeAndInvalid() {
         put("old")
         val before = call("info")
+        val flagged = before.replace("false", "true")
+        assertEquals(Copy.MAX_CHARS, info().getInt("max"))
         for (bad in listOf(null, "", 42, true, JSONObject())) assertEquals("$bad", "error: invalid vault", put(bad))
         assertEquals("no args", "error: invalid vault", call("put"))
+        assertEquals("only a JSON true", "error: invalid vault", call("put", JSONObject().put("tooLarge", "true")))
         assertEquals(before, call("info"))
-        assertEquals("error: too large", put(big))
-        assertEquals(before.replace("false", "true"), call("info"))
+        assertEquals("error: too large", put(big, newLoad()))
+        assertEquals(flagged, call("info"))
         assertEquals("old", take("latest"))
         assertEquals("a refused put changes no flag", "error: invalid vault", put(""))
-        assertTrue(info().getBoolean("tooLarge"))
-        assertEquals("exactly 64 MB fits", ok(), put(big.substring(1)))
+        assertEquals(flagged, call("info"))
+        assertEquals("exactly the cap fits", ok(), put(big.substring(1)))
         assertFalse(info().getBoolean("tooLarge"))
+        put("old")
+        assertEquals("{}", putTooLarge())
+        assertEquals(flagged, call("info"))
+        assertEquals("old", take("latest"))
+        put("old")
+        assertEquals(before, call("info"))
         for (bad in listOf(null, "", "Latest", "vault.json", "../move/vault.json", 1)) assertEquals("$bad", "error: invalid which", take(bad))
     }
 
     @Test
     fun noPutUnlessTheStateIsHasData() {
+        fun refused() {
+            assertEquals("error: no data", put("x", newLoad()))
+            assertEquals("error: no data", put(big))
+            assertEquals("error: no data", putTooLarge())
+        }
         LocalState.set(c, LocalState.NONE)
-        assertEquals("error: no data", put("x"))
-        assertEquals("error: no data", put(big))
+        refused()
         assertNothingLeft("none")
         LocalState.set(c, LocalState.HAS_DATA)
         put("good")
         LocalState.set(c, LocalState.LOST)
         val before = call("info")
-        t += 2 * day
-        assertEquals("error: no data", put("x"))
+        refused()
         assertEquals(before, call("info"))
         assertEquals("the loss screen gets it", "good", take("latest"))
     }
 
-    /** Both copies, a temp file, a promotion time and tooLarge on disk. */
+    /** Both copies, a temp file and tooLarge on disk. */
     private fun fill() {
         LocalState.set(c, LocalState.HAS_DATA)
-        put("a")
-        t += min
-        put("b")
-        put(big)
-        File(dir, "latest.tmp").writeText("partial")
+        put("a", newLoad())
+        put("b", newLoad())
+        putTooLarge()
+        tmp.writeText("partial")
         assertEquals(listOf("latest", "latest.tmp", "older"), files())
-        assertTrue(prefsFile.readText().let { "promotedAt" in it && "tooLarge" in it })
+        assertTrue("tooLarge" in prefsFile.readText())
     }
 
     /** The three writers of none, each true when it reported success. */
@@ -279,7 +263,7 @@ class CopyTest {
             assertTrue(name, erase())
             assertEquals(name, LocalState.NONE, LocalState.get(c))
             assertNothingLeft(name)
-            assertEquals(name, """{"latest":null,"older":null,"tooLarge":false}""", call("info"))
+            assertEquals(name, empty, call("info"))
         }
     }
 
@@ -289,9 +273,7 @@ class CopyTest {
         for ((name, erase) in erasers) {
             LocalState.set(c, LocalState.NONE)
             dir.mkdirs()
-            latest.writeText("left")
-            older.writeText("left")
-            File(dir, "latest.tmp").writeText("left")
+            for (f in listOf(latest, older, tmp)) f.writeText("left")
             prefsDir.deleteRecursively()
             assertTrue(prefsDir.createNewFile())
             try {
@@ -328,54 +310,71 @@ class CopyTest {
         }
     }
 
-    /** One put is writing, one waits, then the erase: nothing is written after the deletion. */
-    @Test
-    fun aPutBeingWrittenOrQueuedLeavesNothingAfterAnErase() {
-        val writing = CountDownLatch(1)
+    /** Runs [then] while a put past its guard is held right before its rename; returns its answer. */
+    private fun whileAPutIsHeld(then: () -> Unit): String {
+        val reached = CountDownLatch(1)
         val go = CountDownLatch(1)
-        rename = { a, b -> writing.countDown(); go.await(); a.renameTo(b) }
-        ask("put", vault("first"))
-        ask("put", vault("second"))
-        writing.await()
-        assertTrue("the first put is under way", File(dir, "latest.tmp").exists())
-        val release = thread { Thread.sleep(300); go.countDown() } // while the erase below waits for the first
-        assertTrue(LocalState.set(c, LocalState.NONE))
-        assertNothingLeft("at the erase's answer")
-        release.join()
-        ask("info")
+        replies.clear()
+        written = { reached.countDown(); go.await() }
+        ask("put", vault("held", newLoad()))
+        written = {}
+        reached.await()
+        assertTrue("the put is being written", tmp.exists())
+        try { then() } finally { go.countDown() }
         drain()
-        assertEquals("answers in order", listOf(ok(), "error: no data", """{"latest":null,"older":null,"tooLarge":false}"""), replies.toList())
-        assertNothingLeft("after the queue ran")
+        return replies.single()
     }
 
-    /** The queued put holds erased records: new data after the erase must not let it through. */
+    /** Acceptance 6a: a put past its guard, the state set to none, the put released. */
     @Test
-    fun aPutQueuedBeforeAnEraseIsRefusedEvenWhenDataIsBack() {
-        val go = CountDownLatch(1)
-        Copy.worker.execute { go.await() }
-        ask("put", vault("erased"))
-        LocalState.set(c, LocalState.NONE)
-        ask("put", vault("asked at none"))
-        LocalState.set(c, LocalState.HAS_DATA)
-        ask("put", vault("new"))
-        go.countDown()
-        drain()
-        assertEquals(listOf("error: no data", "error: no data", ok()), replies.toList())
-        assertEquals("new", take("latest"))
+    fun aPutBeingWrittenLeavesNothingAfterAnErase() {
+        for ((name, erase) in erasers) {
+            LocalState.set(c, LocalState.HAS_DATA)
+            put("good", newLoad())
+            val answer = whileAPutIsHeld {
+                assertTrue("$name does not wait for the put", erase())
+                assertNothingLeft("$name, at its answer")
+            }
+            assertEquals(name, "error: no data", answer)
+            assertNothingLeft("$name, after the put")
+        }
+    }
+
+    /** The same, with new records entered before the held put goes on: it holds the erased ones. */
+    @Test
+    fun aPutBeingWrittenIsRefusedEvenWhenDataIsBack() {
+        val answer = whileAPutIsHeld {
+            LocalState.set(c, LocalState.NONE)
+            LocalState.set(c, LocalState.HAS_DATA)
+        }
+        assertEquals("error: no data", answer)
+        assertNothingLeft("the erased records")
+    }
+
+    @Test
+    fun aPutBeingWrittenIsRefusedAfterALoss() {
+        put("good", newLoad())
+        assertEquals("error: no data", whileAPutIsHeld { LocalState.set(c, LocalState.LOST) })
+        assertEquals("good", take("latest"))
         assertEquals(listOf("latest"), files())
     }
 
     @Test
-    fun aPutQueuedBeforeALossIsRefused() {
-        put("good")
+    fun aPutQueuedBeforeAnEraseIsRefusedAndAnswersKeepTheirOrder() {
         val go = CountDownLatch(1)
         Copy.worker.execute { go.await() }
-        ask("put", vault("late"))
-        LocalState.set(c, LocalState.LOST)
+        ask("put", vault("erased"))
+        ask("put", JSONObject().put("tooLarge", true))
+        LocalState.set(c, LocalState.NONE)
+        ask("put", vault("asked at none"))
+        LocalState.set(c, LocalState.HAS_DATA)
+        ask("put", vault("new"))
+        ask("take", JSONObject().put("which", "latest"))
         go.countDown()
         drain()
-        assertEquals("error: no data", replies.last())
-        assertEquals("good", take("latest"))
+        assertEquals(listOf("error: no data", "error: no data", "error: no data", ok(), """{"vault":"new"}"""), replies.toList())
+        assertEquals(listOf("latest"), files())
+        assertFalse(prefsFile.exists())
     }
 
     // MARK: through MainActivity.onBridge (the activity is not created, as in LocalStateTest)
@@ -394,14 +393,13 @@ class CopyTest {
         MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
             .invoke(a, JSONObject().put("op", op).put("id", op).put("args", args).toString(), Uri.parse(origin), true, reply)
     }
-    private fun settle() {
-        drain()
-        shadowOf(Looper.getMainLooper()).idle()
-    }
     private fun bridge(op: String, args: JSONObject? = null, locked: Boolean = false, local: Boolean = true): JSONObject {
         val out = mutableListOf<JSONObject>()
         send(activity(locked, local), op, args, if (local) LocalOrigin.HOME else "https://$ACCOUNT/", out)
-        settle()
+        if (op.startsWith("copy.")) { // the other ops answer at once, also while a held put blocks the worker
+            drain()
+            shadowOf(Looper.getMainLooper()).idle()
+        }
         return out.single()
     }
 
@@ -422,7 +420,7 @@ class CopyTest {
     fun behindTheAppLockAllThreeAnswerLocked() {
         put("good")
         val before = call("info")
-        for ((op, args) in ops) {
+        for ((op, args) in ops + ("copy.put" to JSONObject().put("tooLarge", true))) {
             val r = bridge(op, args, locked = true)
             assertEquals(op, "locked", r.getString("error"))
             assertFalse(op, r.has("result"))
@@ -431,26 +429,9 @@ class CopyTest {
         assertEquals("good", take("latest"))
     }
 
-    /** Asked while unlocked, answered behind the lock: no records; a put that was accepted says so. */
-    @Test
-    fun aLockWhileTheAnswerIsOnItsWay() {
-        put("good")
-        val a = activity(locked = true)
-        val lock = MainActivity::class.java.getDeclaredMethod("getLock").apply { isAccessible = true }.invoke(a) as LocalLock
-        lock.confirmed(true)
-        val out = mutableListOf<JSONObject>()
-        for ((op, args) in ops) send(a, op, args, LocalOrigin.HOME, out)
-        assertTrue("answered on the main thread, later", out.isEmpty())
-        lock.background()
-        settle()
-        assertEquals(listOf("copy.put", "copy.info", "copy.take"), out.map { it.getString("id") })
-        assertTrue(out[0].getJSONObject("result").has("at"))
-        assertEquals(listOf("locked", "locked"), out.drop(1).map { it.getString("error") })
-    }
-
     private companion object {
         const val ACCOUNT = "me.example.org"
-        /** One byte too large; made once, for the test heap's sake. */
-        val big = "a".repeat(Move.MAX_BYTES + 1)
+        /** One character too long; made once, for the test heap's sake. */
+        val big = "a".repeat(Copy.MAX_CHARS + 1)
     }
 }

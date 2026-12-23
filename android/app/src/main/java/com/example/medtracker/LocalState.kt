@@ -31,8 +31,9 @@ object LocalState {
      * [NONE] first deletes the second copy of the records ([Copy.clear], bd med-4kmt.8), also when the
      * state is none already; a copy that can't be deleted fails the call and the state stays.
      */
-    fun set(c: Context, state: String): Boolean {
-        if (state == NONE && !Copy(c).clear()) return false
+    fun set(c: Context, state: String): Boolean = if (state == NONE) Copy(c).clear { store(c, state) } else store(c, state)
+
+    private fun store(c: Context, state: String): Boolean {
         if (state == get(c)) return true
         val p = prefs(c)
         val old = p.getString(KEY, null)

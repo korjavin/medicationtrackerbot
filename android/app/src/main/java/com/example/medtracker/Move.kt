@@ -20,7 +20,12 @@ class Move(private val dir: File) {
     val exists get() = file.isFile
 
     /** One stash at a time: a new one replaces the old, via a temp file + rename. */
-    fun stash(vault: Any?) = write(file, bytes(vault))
+    fun stash(vault: Any?) {
+        if (vault !is String || vault.isEmpty()) throw Failure("invalid vault")
+        val bytes = vault.toByteArray()
+        if (bytes.size > MAX_BYTES) throw Failure(TOO_LARGE)
+        write(file, { it.write(bytes) })
+    }
 
     /** The stash, or null when there is none; the page clears it once imported. */
     fun take(): String? = if (exists) file.readText() else null
@@ -33,26 +38,27 @@ class Move(private val dir: File) {
         const val MAX_BYTES = 64 * 1024 * 1024
         const val TOO_LARGE = "too large"
 
-        /** The vault text as the bytes to store, or a [Failure]. */
-        fun bytes(vault: Any?): ByteArray {
-            if (vault !is String || vault.isEmpty()) throw Failure("invalid vault")
-            return vault.toByteArray().also { if (it.size > MAX_BYTES) throw Failure(TOO_LARGE) }
-        }
-
         /**
-         * [bytes] into [file] through a temp file beside it, on disk before the rename; [ready] runs
-         * between the two. Any failure deletes the temp file and leaves [file] as it was.
+         * What [fill] writes into [file], through a temp file beside it that is on disk before [finish]
+         * renames it. Any failure deletes the temp file. [step] wraps the two moments another thread's
+         * delete must not fall into (Copy): creating the temp file, and [finish].
          */
-        fun write(file: File, bytes: ByteArray, rename: (File, File) -> Boolean = File::renameTo, ready: (File) -> Unit = {}) {
-            file.parentFile!!.mkdirs()
+        fun write(
+            file: File, fill: (FileOutputStream) -> Unit, step: (() -> Unit) -> Unit = { it() },
+            finish: (File) -> Unit = { if (!it.renameTo(file)) throw Failure("write failed") },
+        ) {
             val tmp = File(file.path + ".tmp")
             try {
-                FileOutputStream(tmp).use {
-                    it.write(bytes)
+                lateinit var out: FileOutputStream
+                step {
+                    file.parentFile!!.mkdirs()
+                    out = FileOutputStream(tmp)
+                }
+                out.use {
+                    fill(it)
                     it.fd.sync()
                 }
-                ready(tmp)
-                if (!rename(tmp, file)) throw Failure("write failed")
+                step { finish(tmp) }
             } catch (e: Throwable) {
                 tmp.delete()
                 throw e

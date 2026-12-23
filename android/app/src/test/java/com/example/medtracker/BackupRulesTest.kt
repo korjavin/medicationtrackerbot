@@ -10,7 +10,7 @@ import javax.xml.parsers.DocumentBuilderFactory
 /**
  * bd med-4kmt.8, acceptance 11: the second copy of the records "isn't sent anywhere". None of the three
  * backup lists (cloud backup, device transfer, the rules before Android 12) may name the copy directory
- * or the prefs file with its promotion time and tooLarge.
+ * or the prefs file with its tooLarge.
  */
 class BackupRulesTest {
     private val secret = listOf("no_backup/copy", "shared_prefs/${Copy.FILE}.xml")
