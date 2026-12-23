@@ -50,12 +50,15 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         swipe(.on, .slow)
         day(0, "a. slow on from today")
 
-        // a2. Held for 2 s between two days, before the middle: the day stays.
-        go(3)
-        let y = cardY()
-        QA.coordinate(app, CGRect(x: width * 0.2, y: y, width: 0, height: 0))
-            .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, CGRect(x: width * 0.55, y: y, width: 0, height: 0)), withVelocity: .slow, thenHoldForDuration: 2)
-        day(3, "a2. held at a third, let go")
+        // a2. Held for 2 s before the middle, let go there: the engine sends it
+        // back, the app goes by where the finger was lifted. One day, not two.
+        for way in [Way.back, .on] {
+            go(3)
+            let y = cardY()
+            QA.coordinate(app, CGRect(x: width * (way == .back ? 0.2 : 0.8), y: y, width: 0, height: 0))
+                .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, CGRect(x: width * (way == .back ? 0.55 : 0.45), y: y, width: 0, height: 0)), withVelocity: .slow, thenHoldForDuration: 2)
+            day(way == .back ? 4 : 2, "a2. held at a third, let go")
+        }
 
         // b. Ten quick flicks: exactly one day each.
         go(3)

@@ -326,10 +326,12 @@ function shiftFoodDate(deltaDays) {
 }
 
 // The day strip (med-v7g8): previous day, the day shown, next day, a native
-// scroll-snap scroller. The gesture is the engine's; nothing here detects a
-// swipe. The outer boxes hold a date only. Once the strip rests on one, the day
-// steps as with an arrow and the strip jumps back to the middle box, which is
-// never emptied.
+// scroll-snap scroller. The gesture is the engine's. The outer boxes hold a date
+// only. Once the strip rests on one, the day steps as with an arrow and the strip
+// jumps back to the middle box, which is never emptied.
+// Chromium sends a few swipes back (2 of 40 on the emulator, WebView 113 and 124):
+// too little of the finger's movement reached it. The lift's position is right
+// then too, so `missed` puts the strip on the neighbour the finger went for.
 const FOOD_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
 function bindFoodDayStrip() {
     const strip = document.getElementById('food-days');
@@ -340,6 +342,9 @@ function bindFoodDayStrip() {
     let quiet = null;
     let swiped = false; // a finger moved the strip away from the middle: only then may the day step
     let tries = 3; // corrections left: the engine can override a position set while it still moves the page
+    let from = null; // where a lone finger came down on the resting strip: x, y, the page's scroll, the day
+    let missed = null; // the neighbour that finger swiped to, by the rows' rule, until the strip rests
+    const day = document.getElementById('food-date-filter');
     const boxes = () => Array.from(strip.children).filter((box) => box.offsetWidth);
     const far = (box) => Math.abs(strip.scrollLeft - box.offsetLeft);
     const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, FOOD_STRIP_QUIET_MS); };
@@ -370,10 +375,14 @@ function bindFoodDayStrip() {
             if (swiped && 'onscrollend' in window) return;
             if (tries-- > 0) place(swiped ? nearest : middle);
         } else if (nearest === middle) {
-            swiped = false;
+            const go = missed;
+            missed = null;
             tries = 3;
+            swiped = !!go && go.day === day.value && go.box.offsetWidth > 0 && !window.ModalManager.hasClosable();
+            if (swiped) place(go.box); // and from there as if the engine had gone on
         } else if (swiped) {
             swiped = false;
+            missed = null;
             tries = 3;
             // Never under an open sheet (Add or a row tapped while the strip still slid): the day stays.
             if (window.ModalManager.hasClosable()) { place(middle); return; }
@@ -387,10 +396,20 @@ function bindFoodDayStrip() {
         if (e.touches.length) return;
         held = false;
         tries = 3;
+        const { clientX, clientY } = e.changedTouches[0];
+        const way = from && e.type === 'touchend' && window.scrollY === from.top
+            && window.WGRowActions.swipeIntent(clientX - from.x, clientY - from.y);
+        if (way) missed = { box: way === 'open' ? strip.lastElementChild : strip.firstElementChild, day: from.day };
+        from = null;
         wait();
     };
     strip.addEventListener('touchstart', (e) => {
         held = true;
+        const { clientX, clientY } = e.touches[0];
+        // Not a food row (its own swipe), nor a touch while the one before is undecided.
+        from = far(middle) <= 1 && !missed && e.touches.length === 1 && !e.target.closest('.wg-swipe')
+            ? { x: clientX, y: clientY, top: window.scrollY, day: day.value } : null;
+        missed = null;
         if (far(middle) <= 1) swiped = true;
         // On the element itself: a list drawn anew takes it off the page, and its
         // lift, still sent to it, would not bubble to the strip.
@@ -406,6 +425,7 @@ function bindFoodDayStrip() {
         if (strip.clientWidth === width) return; // a list of another height
         width = strip.clientWidth;
         swiped = false;
+        missed = null;
         tries = 3;
         if (width) place(middle);
     }).observe(strip);

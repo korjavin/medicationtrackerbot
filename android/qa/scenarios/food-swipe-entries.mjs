@@ -16,6 +16,10 @@ const SITUATIONS = [
   ['list still loading', 11, (m) => `${m.back}; sleep 0.5`, 'slow'],
   ['offline', 12, (m) => `${m.back}; sleep 0.5`, 'offline'],
   ['today, a swipe past the edge', 0, (m) => `${m.on}; sleep 0.3`],
+  // A short drag held still: the engine sends it back, the app then steps by where the finger was lifted.
+  ['sent back, still moving', 10, (m) => `${m.short}; sleep ${NOW}`],
+  ['sent back, as the app steps', 8, (m) => `${m.short}; sleep 0.4`],
+  ['sent back, after the app stepped', 13, (m) => `${m.short}; sleep 1.2`],
   ['on to today', 1, (m) => `${m.on}; sleep 0.5`],
   ['weekly range', 2, (m) => `${m.back}; sleep 0.5`, 'week'],
 ];
@@ -135,7 +139,11 @@ export default async function foodSwipeEntries(ctx) {
   };
   const y = await page.evaluate(() => { const b = document.getElementById('food-macros-card').getBoundingClientRect(); return b.top + b.height * 0.55; });
   const swipe = (x0, x1) => `input swipe ${X(width * x0)} ${Y(y)} ${X(width * x1)} ${Y(y)} 90`;
-  const moves = { back: swipe(0.25, 0.75), on: swipe(0.8, 0.3) };
+  const finger = (type, x) => `input motionevent ${type} ${X(width * x)} ${Y(y)}`;
+  const moves = {
+    back: swipe(0.25, 0.75), on: swipe(0.8, 0.3),
+    short: `${finger('DOWN', 0.3)}; ${[0.35, 0.4, 0.45, 0.5, 0.55].map((x) => finger('MOVE', x)).join('; ')}; sleep 0.3; ${finger('UP', 0.55)}`,
+  };
   let count = 0;
 
   const entry = async (op, [situation, start, before, mode], extra = {}) => {
@@ -164,6 +172,12 @@ export default async function foodSwipeEntries(ctx) {
       }
       const { down } = await opened();
       row.screen = down;
+      if (situation.startsWith('sent back')) {
+        row.from = start;
+        // After the lift: where the strip stood, in widths (1, then 0 = sent back, then the app's step).
+        row.strip = await page.evaluate((n) => window.__swipeTrace.at(-n)?.at.map((p) => p[1]), row.taps + 1);
+        if (situation.endsWith('stepped') && down.day !== start + 1) throw new Error(`${situation}: the app did not step: ${JSON.stringify(row)}`);
+      }
       if (row.op === 'add') await addEntry(id, row, stored, extra);
       else await changeEntry(row.op, id, row, stored);
       row.ok = true;

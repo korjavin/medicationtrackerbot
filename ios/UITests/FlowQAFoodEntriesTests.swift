@@ -39,6 +39,7 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         for op in Op.allCases { entry(op, "two swipes one way", from: 4) { self.swipe(); self.swipe() } }
         for op in Op.allCases { entry(op, "a swipe back", from: 6) { self.swipe() } }
         for op in Op.allCases { entry(op, "on to a day", from: 9) { self.swipe(on: true) } }
+        for op in Op.allCases { entry(op, "sent back, then the app steps", from: 13) { self.shortDrag() } }
         tapTitle() // every food read 700 ms slower
         for op in Op.allCases { entry(op, "list still loading", from: 9) { self.swipe() } }
         tapTitle() // the page told it is offline
@@ -46,7 +47,7 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         for op in Op.allCases { entry(op, "offline, on to a day", from: 13) { self.swipe(on: true) } }
         press("week")
         for op in Op.allCases { entry(op, "weekly range", from: 5, week: true) { self.swipe() } }
-        XCTAssertEqual(table.count, 30)
+        XCTAssertEqual(table.count, 33)
         let out = XCTAttachment(string: QA.json(["entries": table])) // a failed run has them as activities
         out.name = "food-entries-\(scene).json"
         out.lifetime = .keepAlways
@@ -133,6 +134,14 @@ final class FlowQAFoodEntriesTests: XCTestCase {
         let y = cardY
         QA.coordinate(app, CGRect(x: width * (on ? 0.85 : 0.2), y: y, width: 0, height: 0))
             .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, CGRect(x: width * (on ? 0.2 : 0.85), y: y, width: 0, height: 0)), withVelocity: .fast, thenHoldForDuration: 0)
+    }
+
+    /// A third of the width, held still: the engine sends the page back.
+    private func shortDrag() {
+        let width = app.webViews.firstMatch.frame.width
+        let y = cardY
+        QA.coordinate(app, CGRect(x: width * 0.2, y: y, width: 0, height: 0))
+            .press(forDuration: 0.02, thenDragTo: QA.coordinate(app, CGRect(x: width * 0.55, y: y, width: 0, height: 0)), withVelocity: .default, thenHoldForDuration: 0.5)
     }
 
     private lazy var cardY: CGFloat = {

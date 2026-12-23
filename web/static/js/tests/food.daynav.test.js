@@ -321,10 +321,19 @@ describe('Food day navigator (kit F1)', () => {
             await env.window.loadFoodLogs();
             strip.scrollLeft = W;
         };
-        const touch = (target, type, touches = []) => {
+        const touch = (target, type, touches = [], x = 0, y = 0) => {
             const e = new env.window.Event(type, { bubbles: true });
-            Object.defineProperty(e, 'touches', { value: touches });
+            const finger = { clientX: x, clientY: y };
+            Object.defineProperty(e, 'touches', { value: touches.map(() => finger) });
+            Object.defineProperty(e, 'changedTouches', { value: [finger] });
             target.dispatchEvent(e);
+        };
+        // A swipe the engine sends back: the finger ends dx, dy from where it came down, the strip on the middle.
+        const sentBack = (dx, dy = 0, end = 'touchend', target = byId('food-macros-card')) => {
+            touch(target, 'touchstart', [{}], 200, 100);
+            moveTo(dx > 0 ? 0.8 : 1.2);
+            touch(target, end, [], 200 + dx, 100 + dy);
+            moveTo(1);
         };
         const moveTo = (pos) => {
             strip.scrollLeft = pos * W;
@@ -402,12 +411,61 @@ describe('Food day navigator (kit F1)', () => {
             expect([reads, filter.value]).toEqual([[], ago(3)]);
         });
 
-        it('let go before the middle and moved back by the engine: the day stays', async () => {
-            reads = [];
-            swipe(0.8);
-            moveTo(1);
+        it('a swipe the engine sends back changes the day once, by the lift; the old rows are gone first', async () => {
+            await show(3);
+            let open;
+            const targets = env.window.loadFoodTargets;
+            env.window.loadFoodTargets = () => new Promise((r) => { open = r; });
+            sentBack(200);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(4)));
             await rest();
-            expect([filter.value, strip.scrollLeft, reads]).toEqual([ago(1), W, []]);
+            expect([strip.scrollLeft, rows()]).toEqual([0, [`Food of ${ago(3)}`]]); // the date in view, not the old rows
+            env.window.loadFoodTargets = targets;
+            open();
+            await middle();
+            await rest();
+            expect([filter.value, rows()]).toEqual([ago(4), [`Food of ${ago(4)}`]]);
+            sentBack(-200);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(3)));
+            await middle();
+            await rest();
+            expect(filter.value).toBe(ago(3));
+        });
+
+        it('a swipe the engine carried on is not counted a second time', async () => {
+            await show(3);
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}], 100, 100);
+            moveTo(0);
+            touch(card, 'touchend', [], 400, 100);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(4)));
+            await middle();
+            await rest();
+            expect([filter.value, strip.scrollLeft]).toEqual([ago(4), W]);
+        });
+
+        it.each([
+            ['dragged back to where it began', () => sentBack(20)],
+            ['more down than sideways', () => sentBack(60, 90)],
+            ['taken away by the system (touchcancel)', () => sentBack(200, 0, 'touchcancel')],
+            ['begun on a food row', () => sentBack(200, 0, 'touchend', env.document.querySelector('#food-list .wg-food-item-row'))],
+            ['a second touch before the first is decided', () => { sentBack(200); sentBack(-200); }],
+            ['the day changed by an arrow meanwhile', () => { sentBack(200); env.window.shiftFoodDate(-1); }, 4],
+            ['a sheet opened meanwhile', () => { sentBack(200); byId('food-modal').classList.remove('hidden'); }],
+        ])('sent back by the engine, the day stays: %s', async (_, act, day = 3) => {
+            await show(3);
+            act();
+            await rest();
+            await rest();
+            expect([filter.value, strip.scrollLeft]).toEqual([ago(day), W]);
+        });
+
+        it('sent back on today towards tomorrow: today stays', async () => {
+            await show(0);
+            sentBack(-200);
+            await rest();
+            await rest();
+            expect([filter.value, strip.scrollLeft]).toEqual([ago(0), W]);
         });
 
         it('a jump back that the engine overrides a frame later is set again', async () => {

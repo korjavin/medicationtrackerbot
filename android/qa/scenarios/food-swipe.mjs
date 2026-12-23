@@ -200,20 +200,27 @@ async function swipes(ctx, r) {
     await expectDay(0, 'slow on from today');
   });
 
-  await check('a2. held between two days: the date only; let go before the middle it goes back', async () => {
+  // Held still before the middle the engine sends it back, for certain; the app then goes by the lift.
+  await check('a2. held between two days: the date only; let go there one day on; dragged back the day stays', async () => {
     const seen = {};
     for (const [way, from, to] of [['back', 0.2, 0.6], ['on', 0.8, 0.4]]) {
-      await go(3);
-      await shell(`input motionevent DOWN ${X(width * from)} ${Y(card)}`);
-      for (let i = 1; i <= 8; i++) await shell(`input motionevent MOVE ${X(width * (from + (i * (to - from)) / 8))} ${Y(card)}`);
-      await sleep(1500);
-      const held = await state();
-      await ctx.stableShot(`a2-held-${way}`);
-      await shell(`input motionevent UP ${X(width * to)} ${Y(card)}`);
-      const moved = Math.abs(held.pos - 1);
-      await expectDay(moved < 0.5 ? 3 : way === 'back' ? 4 : 2, `let go, ${way}`, { heldAt: held.pos });
-      if (moved <= 0.02 || (held.pos < 1) !== (way === 'back') || held.date !== 3) throw new Error(`held: ${JSON.stringify(held)}`);
-      seen[way] = { held: held.pos, neighbours: held.neighbours };
+      for (const end of ['let go', 'dragged back']) {
+        await go(3);
+        const finger = (type, x) => shell(`input motionevent ${type} ${X(width * x)} ${Y(card)}`);
+        await finger('DOWN', from);
+        for (let i = 1; i <= 8; i++) await finger('MOVE', from + (i * (to - from)) / 8);
+        await sleep(1500);
+        const held = await state();
+        if (end === 'let go') await ctx.stableShot(`a2-held-${way}`);
+        else {
+          for (let i = 7; i >= 0; i--) await finger('MOVE', from + (i * (to - from)) / 8);
+          await sleep(400); // the finger stops: thrown back, the engine would carry the page on to the other side
+        }
+        await finger('UP', end === 'let go' ? to : from);
+        await expectDay(end === 'dragged back' ? 3 : way === 'back' ? 4 : 2, `${end}, ${way}`, { heldAt: held.pos });
+        if (Math.abs(held.pos - 1) <= 0.02 || (held.pos < 1) !== (way === 'back') || held.date !== 3) throw new Error(`held: ${JSON.stringify(held)}`);
+        seen[`${way}, ${end}`] = { held: held.pos, neighbours: held.neighbours };
+      }
     }
     return seen;
   });
@@ -228,9 +235,9 @@ async function swipes(ctx, r) {
     }
   });
 
-  // The system's own touches, no DevTools in between. Past the middle: a shorter one goes on by its speed
-  // only, and a slow emulator delivers too few moves to measure it (run 51384921744, sent back by the
-  // engine 77 ms after the lift). `undelivered`: the page got the finger's down and lift but no move.
+  // The system's own touches, no DevTools in between. A slow emulator delivers few moves, and the engine
+  // sends about 2 of 40 back (run 51401115536): bindFoodDayStrip then goes by the lift. `undelivered`:
+  // the page got the finger's down and lift but no move.
   await check('h. adb: twenty single swipes one day each, ten pairs one way one or two days', async () => {
     const ways = { back: swipeCmd(width * 0.15, width * 0.9, 150, card), on: swipeCmd(width * 0.9, width * 0.15, 150, card) };
     const undelivered = [];
@@ -240,8 +247,8 @@ async function swipes(ctx, r) {
       await shell(ways[way]);
       await settled();
       const got = (await trace(1))[0];
-      if (got.moves) at += way === 'back' ? 1 : -1;
-      else undelivered.push([way, got.t0]);
+      at += way === 'back' ? 1 : -1;
+      if (!got.moves) undelivered.push([way, got.t0]);
       at = (await expectDay(at, `adb ${way}${got.moves ? '' : ', no move delivered'}`)).date;
     }
     const landed = [];
@@ -255,7 +262,6 @@ async function swipes(ctx, r) {
         landed.push([way, pause, Math.abs(s.date - 5)]);
       }
     }
-    if (undelivered.length > 4) throw new Error(`${undelivered.length} of 20 swipes were not delivered`);
     return { landed, undelivered };
   });
 
