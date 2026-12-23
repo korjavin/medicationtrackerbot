@@ -638,6 +638,7 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             '/js/sync.js': { localRecordsPort: () => ({}) },
             '/js/local-policy.js': {
                 LOCAL_EFFECTS: {}, LOCAL_PROTECTION: {}, LOCAL_FOOD_DB: null, LOCAL_VAULT: {},
+                checkStore: async () => 'start', holdReads: (call) => call,
                 registerLocalEgress: async () => ({ changed: false, hosts: [] }),
                 showLeaveToastOnce() {}, pickupLeaveStash: async () => {}, keepLocalRemindersFresh() {}, startLocalHealthImport() {},
                 mountLocalLockRow: async () => {}, mountLocalFeedback: async () => {}, startLifecycleDiag() {},
@@ -664,9 +665,13 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             },
         };
         const run = new Function('window', '__imp', LOCAL_BOOT_SRC); // eslint-disable-line no-new-func
-        run(win, (spec) => MODULES[spec]());
-        // The imports resolve while the parser is still in the body scripts...
-        await vi.waitFor(() => expect(win.offlineAwareApiCall).toBeTypeOf('function'));
+        const imports = [];
+        run(win, (spec) => { imports.push(MODULES[spec]()); return imports.at(-1); });
+        // The imports resolve while the parser is still in the body scripts;
+        // the shell bridge is one of those, so the shim waits for it (bd med-4kmt.2)...
+        await Promise.all(imports);
+        await new Promise((r) => { setTimeout(r, 0); });
+        expect(win.offlineAwareApiCall).toBeUndefined();
         // ...then core/api.js runs and assigns its own apiCallDirect.
         const network = vi.fn(async () => 'network');
         win.apiCallDirect = network;
@@ -1152,6 +1157,24 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         expect(window.localStorage.getItem('wg.health.anchors')).toBe(anchors);
 
         // Coming back to the front still imports.
+        const calls = window.Health.query.mock.calls.length;
+        await vi.waitFor(() => {
+            document.dispatchEvent(new window.Event('visibilitychange'));
+            expect(window.Health.query.mock.calls.length).toBeGreaterThan(calls);
+        });
+        expect(offDevice()).toEqual([]);
+    });
+
+    it('an erase that fails leaves Apple Health importing', async () => {
+        const { window, document } = env;
+        await vi.waitFor(() => expect(JSON.parse(window.localStorage.getItem('wg.health.last'))?.total).toBe(1));
+        const real = indexedDB.deleteDatabase;
+        indexedDB.deleteDatabase = () => { const req = {}; queueMicrotask(() => req.onblocked()); return req; };
+        try {
+            await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('Close other open tabs');
+        } finally {
+            indexedDB.deleteDatabase = real;
+        }
         const calls = window.Health.query.mock.calls.length;
         await vi.waitFor(() => {
             document.dispatchEvent(new window.Event('visibilitychange'));
