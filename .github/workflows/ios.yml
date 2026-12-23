@@ -548,7 +548,8 @@ jobs:
         env:
           SCENES: ${{ inputs.visual_scenes || steps.scenes.outputs.list }}
         run: |
-          scenes="$(tr ',' ' ' <<< "$SCENES")"
+          # In catalog order, as VisualQATests runs them: visual_scenes can come in any.
+          scenes="$(jq -r --arg s "$SCENES" '($s | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $want | .scenes[].name | select(IN($want[]))' tests/visual/scenes.json)"
           broken="" no_web="" early=""
           {
             echo "## iOS visual QA (${{ matrix.width }}pt, part ${{ matrix.shard }}/${{ matrix.shards }})"
@@ -559,7 +560,7 @@ jobs:
               n="$(find "$d" -name '*.png' 2>/dev/null | wc -l | tr -d ' ')"
               # The native scenes need no web page: their PNGs alone don't show
               # that the app came up (bd med-zuef, run 51120139416).
-              # Every scene that ran left a picture, in list order: the ones after
+              # Every scene that ran left a picture, in this order: the ones after
               # the last picture (`cut`) never ran (bd med-tu1f).
               web=0 web_shot=0 missing="" cut="" not_ok=""
               for s in $scenes; do

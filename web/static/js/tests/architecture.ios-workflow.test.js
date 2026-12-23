@@ -54,11 +54,13 @@ describe('iOS visual shard summary (bd med-tu1f)', () => {
     const scenes = ['native-lock', 'today', 'food-log', 'meds'];
 
     // shots: scene → its probe report, or null for a picture without one.
-    const summarize = (shots) => {
+    const summarize = (shots, requested = scenes.join(',')) => {
         const dir = mkdtempSync(join(tmpdir(), 'visual-summary-'));
         try {
             const out = join(dir, 'shots', 'iPhone-16e');
             mkdirSync(out, { recursive: true });
+            mkdirSync(join(dir, 'tests/visual'), { recursive: true });
+            writeFileSync(join(dir, 'tests/visual/scenes.json'), JSON.stringify({ scenes: scenes.map((name) => ({ name })) }));
             writeFileSync(join(dir, 'devices'), 'iPhone-16e=UDID\n');
             for (const [name, report] of Object.entries(shots)) {
                 writeFileSync(join(out, `${name}.png`), '');
@@ -67,7 +69,7 @@ describe('iOS visual shard summary (bd med-tu1f)', () => {
             const summary = join(dir, 'summary.md');
             const run = spawnSync('bash', ['-e', '-c', script], {
                 cwd: dir, encoding: 'utf8',
-                env: { ...process.env, SCENES: scenes.join(','), RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary },
+                env: { ...process.env, SCENES: requested, RUNNER_TEMP: dir, GITHUB_STEP_SUMMARY: summary },
             });
             return { status: run.status, log: run.stdout + run.stderr, summary: readFileSync(summary, 'utf8') };
         } finally {
@@ -88,6 +90,15 @@ describe('iOS visual shard summary (bd med-tu1f)', () => {
         const { status, log } = summarize({ 'native-lock': null, today: ok, 'food-log': ok });
         expect(status).toBe(1);
         expect(log).toContain('never shot: meds\n');
+    });
+
+    it('reads visual_scenes in the catalog order the scenes run in', () => {
+        const cut = summarize({ today: ok }, ' meds, today');
+        expect(cut.status).toBe(1);
+        expect(cut.log).toContain('never shot: meds\n');
+        const gap = summarize({ meds: ok }, 'meds,today');
+        expect(gap.status).toBe(0);
+        expect(gap.summary).toContain('- Stopped early, never shot: none\n- Without a picture: today\n');
     });
 
     it('is green on a complete shard and names its ok:false scenes', () => {
