@@ -7,8 +7,10 @@
 // 2. App lock on, the app behind it: the page reloads, or its own read meets the damage. The state, the
 //    reminders and the store stay as they are until the unlock; then the loss screen.
 // 3. The same lock over a store that is already gone, and "locked" reaches the page only LATE_MS after it
-//    was sent, past the 3 s the start check waits: nothing is written, and the loss screen after the unlock.
+//    was sent, past the 3 s the start check waits: no entry is written (the start's own rows are, and are recorded
+//    in results.localLostLive.lock), and the loss screen after the unlock.
 import { PLAIN, call, expect, makePhone } from '../local-state-lib.mjs';
+import { USER_CONTENT_TYPES } from '../../../web/domain/vault.js';
 import { CREDENTIAL_FIELD } from './local-lock.mjs';
 
 export const retry = false;
@@ -302,7 +304,7 @@ export default async function localLostLive(ctx) {
         expect(phone.isLost(row.outcome) && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, `after the unlock: ${JSON.stringify(row)}`);
       });
     }
-    await part(`store gone behind the app lock, "locked" arrives ${LATE_MS} ms late: nothing written, after the unlock the loss screen`, async () => {
+    await part(`store gone behind the app lock, "locked" arrives ${LATE_MS} ms late: no entry written, after the unlock the loss screen`, async () => {
       const rows = await lockUp();
       const home = page.url();
       await damage();
@@ -326,14 +328,15 @@ export default async function localLostLive(ctx) {
       r.lock.push(row);
       await credential();
       row.outcome = await held(45_000);
-      row.stored = (await phone.stored(page)).length;
+      row.storedAfter = await phone.stored(page);
+      row.entries = [...row.writtenBehindLock, ...row.storedAfter].filter((s) => USER_CONTENT_TYPES.has(JSON.parse(s).recordType));
       row.stateAfter = await phone.onDisk();
       row.rowsAfter = (await phone.rows()) === rows;
       await ctx.stableShot('unlocked-late');
       ctx.log('LOCK', JSON.stringify(row).slice(0, 2000));
       expect(row.late?.passedAt - row.late?.sentAt >= LATE_MS, `the answer was not late (the test proves nothing): ${JSON.stringify(row.late)}`);
-      expect(!row.writtenBehindLock.length && row.state === 'has-data' && row.rowsUnchanged && phone.isLost(row.outcome)
-        && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, JSON.stringify(row).slice(0, 900));
+      expect(!row.entries.length && row.state === 'has-data' && row.rowsUnchanged && phone.isLost(row.outcome)
+        && row.stateAfter === 'lost' && row.rowsAfter, JSON.stringify(row).slice(0, 900));
     });
     expect(!failed.length, `failed: ${failed.join('; ')}`);
     r.ok = true;
