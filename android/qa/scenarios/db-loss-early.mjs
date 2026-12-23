@@ -3,9 +3,9 @@
 //   usual    a log that ends in a half record, two full starts
 //   bad      the same, but two starts cut short early first
 //   healthy  a healthy store, two starts cut short early, then two full starts
-//   loop     a healthy store, five starts cut short at the same moment each, then two full starts
-// The moment of an early stop is counted from `am start` and never from the write: an even grid over the
-// first SPAN seconds, the same times for both arms (Archie, Zulip 108353).
+//   five     the same with five starts cut short, for information
+// The moment of an early stop is counted from `am start` and never from the write: drawn at random from
+// the first SPAN seconds, the same draws for both arms (Archie and Miles, Zulip 108353, 108355).
 import { readdirSync } from 'node:fs';
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
@@ -14,17 +14,12 @@ const PLAN = {
   // [case, source, how the early stops fall, tries per arm]
   cases: [['usual', 'hand', null, 20], ['usual', 'real', null, 20], ['bad', 'hand', 'spread', 35], ['bad', 'real', 'spread', 35]],
   healthy: [['healthy', 'whole', 'spread', 200]],
-  loop: [['loop', 'whole', 'same', 48]],
-  pilot: [['usual', 'hand', null, 1], ['usual', 'real', null, 4], ['bad', 'hand', 'spread', 2], ['bad', 'real', 'spread', 1], ['healthy', 'whole', 'spread', 10], ['loop', 'whole', 'same', 2]],
+  five: [['five', 'whole', 'spread', 100]],
+  pilot: [['usual', 'hand', null, 1], ['usual', 'real', null, 4], ['bad', 'hand', 'spread', 2], ['bad', 'real', 'spread', 1], ['healthy', 'whole', 'spread', 10], ['five', 'whole', 'spread', 2]],
 };
 const SPAN = 6;
-const SAME = [1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5]; // s, the loop's fixed times: six tries each
-/** The early stops of try i of n, in seconds. */
-const times = (how, i, n) => {
-  if (!how) return [];
-  if (how === 'same') return Array(5).fill(SAME[i % SAME.length]);
-  return [i, (i * 7 + 3) % n].map((x) => ((x + 0.5) / n) * SPAN);
-};
+/** One try's early stops, in seconds after `am start`. */
+const times = (kind, how) => (how ? Array.from({ length: kind === 'five' ? 5 : 2 }, () => Math.random() * SPAN) : []);
 const MAX_MS = 185 * 60_000;
 
 export default (ctx) => run(ctx, 'cases');
@@ -103,7 +98,7 @@ export async function run(ctx, part) {
     if (f.loss) throw new Error(`${slot}: lost at its first start`);
   }
 
-  const plan = PLAN[part].flatMap(([kind, source, how, n]) => Array.from({ length: n }, (_, i) => ['with', 'without'].map((arm) => ({ kind, source, how, arm, i, stops: times(how, i, n) }))).flat());
+  const plan = PLAN[part].flatMap(([kind, source, how, n]) => Array.from({ length: n }, (_, i) => { const stops = times(kind, how); return ['with', 'without'].map((arm) => ({ kind, source, how, arm, i, stops })); }).flat());
   // Mixed, but both arms of a try stay together: a slow quarter of an hour on the emulator hits both.
   const pairs = [];
   for (let i = 0; i < plan.length; i += 2) pairs.push(plan.slice(i, i + 2));
@@ -120,7 +115,7 @@ export async function run(ctx, part) {
       const row = { k, ...one, slot, early: [], full: [] };
       for (const at of one.stops) row.early.push(await early(one.arm, at));
       // A healthy store that is still fine after both stops: read it on every 10th try only.
-      const needed = one.kind !== 'healthy' || row.early.some((x) => x.disk !== 'fine') || one.i % 10 === 0;
+      const needed = !['healthy', 'five'].includes(one.kind) || row.early.some((x) => x.disk !== 'fine') || one.i % 10 === 0;
       if (needed) for (let j = 0; j < 2 && !row.full.some((x) => x.loss); j++) { const f = await full(one.arm, base[slot]); delete f.ids; row.full.push(f); }
       row.lost = row.full.some((x) => x.loss);
       row.short = !row.lost && row.full.some((x) => x.missing > 0);

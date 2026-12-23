@@ -3,7 +3,8 @@
 // Tries fixed here. The backup is Android's local test transport, not Google's cloud.
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
-const SIZES = [5, 10, 12, 15]; // MB
+const SIZES = [5, 10, 12, 15, '5y']; // MB, and five years of entries
+const PER_DAY = 10; // assumed: medicines, meals, one reading, sleep, weight, now and then a workout
 const TRIES = 3; // per size and arm, three starts each
 const ROUNDS = 3; // backups per case
 const MB = 1024 * 1024;
@@ -55,7 +56,30 @@ export default async function dbLossSize(ctx) {
   };
   await ctx.step('stores', async () => {
     await lab.seedApp(); await lab.keep(app, 'whole');
-    for (const size of SIZES) { await grow(size); await lab.keep(app, `size${size}`); log('STORE', size, mb(await bytes())); }
+    for (const size of SIZES.filter(Number)) { await grow(size); await lab.keep(app, `size${size}`); log('STORE', size, mb(await bytes())); }
+    // Five years at PER_DAY entries: copies of the test vault's own entries, every kind it holds more than once, in turn.
+    await halt(); await lab.putBack(app, 'whole');
+    const page = await lab.start(app, extra('without'));
+    const kinds = await page.evaluate(async (want) => {
+      const db = await new Promise((res, rej) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+      const rows = await new Promise((res) => { const q = db.transaction('records').objectStore('records').getAll(); q.onsuccess = () => res(q.result); });
+      const by = {};
+      for (const x of rows) (by[x.recordType] ||= []).push(x);
+      const like = Object.values(by).filter((x) => x.length > 1).flat();
+      for (let i = 0; i < want;) {
+        const tx = db.transaction('records', 'readwrite');
+        for (let j = 0; j < 500 && i < want; j++, i++) {
+          const x = structuredClone(like[i % like.length]);
+          x.recordId = `${x.recordId}-${crypto.randomUUID()}`;
+          tx.objectStore('records').put(x);
+        }
+        await new Promise((res, rej) => { tx.oncomplete = res; tx.onabort = () => rej(tx.error); });
+      }
+      db.close();
+      return Object.fromEntries(Object.entries(by).map(([k, v]) => [k, v.length]));
+    }, PER_DAY * 365 * 5);
+    await sleep(1500); await halt(); await lab.keep(app, 'size5y');
+    log('STORE 5y', mb(await bytes()), PER_DAY * 365 * 5, JSON.stringify(kinds));
   });
 
   const startAndSize = async (arm) => {
