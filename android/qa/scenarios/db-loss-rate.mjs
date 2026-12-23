@@ -52,17 +52,19 @@ export default async function dbLossRate(ctx) {
       const affinity = s.name === 'bare' ? `${pkg}.baredb` : pkg;
       const task = async () => {
         const l = (await shell('dumpsys activity recents')).split('\n').find((x) => /\* Recent #/.test(x) && new RegExp(`:${affinity.replaceAll('.', '\\.')}[ }]`).test(x));
-        return l && { line: l.trim(), id: /#(\d+) /.exec(l.replace(/Recent #\d+/, ''))?.[1] };
+        return Boolean(l);
       };
       const first = swipes++ < 2;
       await shell('input keyevent KEYCODE_APP_SWITCH; sleep 2.5');
       if (first) await ctx.shot(`recents-${swipes}`);
-      await shell('input swipe 540 1100 540 100 200; sleep 1.5');
+      // The slow launcher often misses the finger: again, a little slower each time, until the task is gone.
+      // No `am stack remove` instead: it leaves the process alive, a real swipe does not (run 51408709870).
+      let by;
+      for (let i = 0; i < 8 && (await task()); i++) {
+        await shell(`input swipe 540 1300 540 100 ${200 + i * 60}; sleep 2`);
+        by = `swipe ${i + 1}`;
+      }
       if (first) await ctx.shot(`recents-${swipes}-after`);
-      let by = 'swipe';
-      const left = await task();
-      // The same removal the launcher asks Android for, when its picture was too slow for the finger.
-      if (left) { by = `am stack remove (${left.line.slice(0, 160)})`; await shell(`am stack remove ${left.id}`); await sleep(1000); }
       if (await task()) return { by, notCounted: 'still in recents' };
       return { by, notCounted: (await lab.gone(10_000)) ? undefined : 'Android kept the process' };
     }
