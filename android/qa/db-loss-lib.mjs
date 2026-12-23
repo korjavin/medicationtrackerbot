@@ -292,6 +292,19 @@ export async function makeLab(ctx) {
         bytes: Number(/bytes=(\d+)/.exec(line)?.[1] || 0), ms: Number(/ms=(\d+)/.exec(line)?.[1] ?? NaN),
       }));
     },
+    /** The build with the cut, or its base on master (the control)? Asked of the app itself. */
+    async hasCut() {
+      await lab.stop(); await lab.gone(); await lab.clearLines(); await lab.useCut('cut');
+      const yes = await lab.wake(15_000).then(() => true, (e) => { if (/no line/.test(e.message)) return false; throw e; });
+      await lab.stop(); await lab.gone();
+      ctx.log('BUILD', yes ? 'with the cut' : 'base, no cut');
+      return yes;
+    },
+    /** The same drawn moments on both builds. */
+    draws(seed) {
+      let a = seed;
+      return () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    },
     clearLines: () => shell(`rm -f ${root}/shared_prefs/diag.xml`),
     /** The process without any WebView: App.onCreate and the receiver that sets the alarms again. */
     wakeCommand: `am broadcast --include-stopped-packages -a android.intent.action.MY_PACKAGE_REPLACED -n ${pkg}/com.example.medtracker.Notifications\\$Rearm > /dev/null`,

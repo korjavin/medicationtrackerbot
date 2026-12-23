@@ -10,7 +10,8 @@ import { readdirSync } from 'node:fs';
 import { makeLab } from '../db-loss-lib.mjs';
 import { growLog, parseLog, repairSize } from '../leveldb-log.mjs';
 export const retry = false;
-const PLAN = { untouched: 25, exact: 10, forced: 10, kills: 200, time: 15 };
+// This file: 2, 11 and the race. db-loss-pkills: 8. db-loss-ptime: 5, which also runs on the base build (the control).
+const PLAN = { untouched: 25, exact: 10, forced: 10, race: 40 };
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const MB = 1 << 20;
 const median = (x) => [...x].sort((a, b) => a - b)[x.length >> 1];
@@ -39,6 +40,7 @@ export async function run(ctx, TRIES) {
     await lab.seedApp();
     await lab.fullStart(app, { act: async (p, t) => { await lab.saveByHand(app, p, 1); await lab.waitSaved(t, 1); await sleep(1500); } });
     await lab.keepAll(app, 'whole');
+    if (repairSize(lab.readFile(app, await topLog())) !== null) throw new Error('the healthy store is not healthy');
     const name = await topLog(); const clean = lab.readFile(app, name); const half = clean.subarray(parseLog(clean).last.off).subarray(0, 7 + 20);
     const make = async (slot, bytes) => { await lab.putFile(app, name, bytes); await lab.keep(app, slot); };
     await make('half', Buffer.concat([clean, half]));
@@ -49,7 +51,10 @@ export async function run(ctx, TRIES) {
     await shell(`rm ${app.dir}/${name}`); await lab.keep(app, 'no log');
     for (const d of reals) { await lab.load(app, FIXTURES + d); await lab.keep(app, d); }
     await place('whole'); await lab.fullStart(app, { act: (p) => lab.fillApp(p, 160) }); await lab.keep(app, 'tables');
+    if (repairSize(lab.readFile(app, await topLog())) !== null) throw new Error('the store with tables is not healthy');
   });
+  const has = await lab.hasCut();
+  if (!has && !TRIES.time) throw new Error('this build has no cut');
 
   // 2: left alone, every byte. A copy keeps no times, so the folder is read after it is placed.
   const alone = { whole: 'clean', tables: 'clean', '4 MB': 'clean', zeros: 'clean', 'empty log': 'clean', 'too late': 'bad', 'no log': 'no-log' };
@@ -65,6 +70,10 @@ export async function run(ctx, TRIES) {
     const lines = await lab.wake(); const there = await shell(`ls -d ${app.dir} 2>/dev/null; true`); await halt();
     count('untouched | no folder', lines.length === 1 && lines[0].kind === 'no-folder' && !there ? 'ok' : 'WRONG');
   });
+  if (TRIES.untouched) {
+    log('UNTOUCHED TOTAL', JSON.stringify(r.rows));
+    if (Object.values(r.rows).some((x) => x.WRONG)) throw new Error('ACCEPTANCE 2 FAILED: a healthy folder was changed');
+  }
 
   for (let i = 0; i < TRIES.exact; i++) for (const slot of ['half', '4 MB half', '32 MB half', ...reals]) await attempt(`exact | ${slot}`, i, async () => {
     await place(slot); const name = await topLog(); const old = lab.readFile(app, name); const to = repairSize(old); const before = await lab.whole(app);
@@ -75,7 +84,7 @@ export async function run(ctx, TRIES) {
   });
 
   // 11: the app must open and show every record; the store is healthy, so this row is about the start alone.
-  const base = await (async () => { await place('whole', 'throw'); return (await lab.fullStart(app)).ids; })();
+  const base = TRIES.forced && await (async () => { await place('whole', 'throw'); return (await lab.fullStart(app)).ids; })();
   for (let i = 0; i < TRIES.forced; i++) for (const how of ['throw', 'oom', 'cut']) await attempt(`forced | ${how}`, i, async () => {
     await place('whole', how);
     const f = await lab.fullStart(app); const lines = await lab.cutLines();
@@ -84,8 +93,40 @@ export async function run(ctx, TRIES) {
     if (!ok || i === 0) log('FORCED', how, ok, JSON.stringify(lines));
   });
 
+  // The branch no unit test covers: the file grows between the cut's reading and its cutting. The unfinished piece
+  // wants 30,000 bytes more, so every byte written meanwhile stays part of it and the end stays "unfinished".
+  if (TRIES.race) await ctx.step('race', async () => {
+    await place('whole'); const name = await topLog(); const clean = growLog(lab.readFile(app, name), 32 * MB - 20_000);
+    const room = 32768 - (clean.length % 32768); if (room < 8000) throw new Error(`race: only ${room} bytes left in the block`);
+    const head = Buffer.alloc(27); head.writeUInt16LE(room - 7, 4); head[6] = 1;
+    await lab.putFile(app, name, Buffer.concat([clean, head])); await lab.keep(app, 'race');
+    const born = `${lab.wakeCommand} & while ! pidof ${pkg} > /dev/null; do :; done`;
+    const ends = [];
+    for (let i = 0; i < 6; i++) {
+      await place('race');
+      const at = Number(/BORN ([\d.]+)/.exec(await shell(`${born}; echo BORN $EPOCHREALTIME; wait`))[1]);
+      let l = []; for (let j = 0; j < 50 && !l.length; j++) { await sleep(200); l = await lab.cutLines(); }
+      if (l.length) ends.push(l[0].at - at);
+      await halt();
+    }
+    log('RACE SPAN', JSON.stringify(ends));
+    for (let i = 0; i < TRIES.race; i++) await attempt('race', i, async () => {
+      await place('race');
+      // One byte at a time around the measured end of the cut; never more than the piece has room for.
+      const wait = Math.max(0, median(ends) - 0.12 + Math.random() * 0.1);
+      await shell(`${born}; sleep ${wait.toFixed(3)}; i=0; while [ $i -lt 7000 ]; do echo -n x; i=$((i+1)); done >> ${app.dir}/${name}; wait`);
+      let l = []; for (let j = 0; j < 50 && !l.length; j++) { await sleep(200); l = await lab.cutLines(); }
+      const now = lab.readFile(app, name); await halt();
+      const kind = l[0]?.kind || 'no line';
+      // "changed" must have left the file alone; after a cut the writer's later bytes stand behind the clean end.
+      const ok = clean.equals(now.subarray(0, clean.length)) && (kind !== 'changed' || now.length === clean.length + head.length + 7000);
+      count('race', `${kind}${ok ? '' : ' WRONG'}`); if (!ok || i < 3) log('RACE', JSON.stringify(l), clean.length, now.length);
+    });
+    log('RACE TOTAL', JSON.stringify(r.rows.race));
+  });
+
   // 8: where the cut falls after the process is born, measured first; the kills are drawn from that span.
-  await ctx.step('kills', async () => {
+  if (TRIES.kills) await ctx.step('kills', async () => {
     const name = await (async () => { await place('4 MB half'); return topLog(); })();
     const old = lab.readFile(app, name); const to = repairSize(old);
     const born = `${lab.wakeCommand} & while ! p=$(pidof ${pkg}); do :; done; b=$EPOCHREALTIME`;
@@ -127,13 +168,13 @@ export async function run(ctx, TRIES) {
     const dev = (await shell('stat -c %D /data')).trim(); const n = parseInt(dev, 16);
     return shell(`echo "${n >> 8}:${n & 255} ${bps}" > /dev/blkio/blkio.throttle.read_bps_device 2>&1; true`);
   };
-  for (const storage of ['ordinary', 'slowed to 20 MB/s']) await ctx.step(`time ${storage}`, async () => {
+  if (TRIES.time) for (const storage of ['ordinary', 'slowed to 20 MB/s']) await ctx.step(`time ${storage}`, async () => {
     const said = storage === 'ordinary' ? '' : await throttle(20 * MB);
     const mbs = await speed();
     log('STORAGE', storage, `${mbs} MB/s`, said);
     if (storage !== 'ordinary' && mbs > 40) { r.slowed = `not possible here: ${mbs} MB/s ${said}`; return; }
     const rows = {};
-    for (let i = 0; i < TRIES.time; i++) for (const slot of ['half', '4 MB half', '32 MB half']) for (const how of i % 2 ? ['cut', 'throw'] : ['throw', 'cut']) await attempt(`time | ${storage}`, i, async () => {
+    for (let i = 0; i < TRIES.time; i++) for (const slot of ['half', '4 MB half', '32 MB half']) for (const how of !has ? ['base'] : i % 2 ? ['cut', 'throw'] : ['throw', 'cut']) await attempt(`time | ${storage}`, i, async () => {
       await place(slot, how); await drop();
       const key = `${slot} | ${how}`; const o = (rows[key] ||= { cutMs: [], startMs: [], webviewMs: [], peakKB: [] });
       const t = await lab.now(); await sleep(800);
@@ -142,10 +183,10 @@ export async function run(ctx, TRIES) {
       const lines = (await shell(`logcat -d -v epoch -T ${t} | grep -E "START u0 .*${pkg}/|webview in"; true`)).split('\n');
       const when = (re) => Number(lines.find((l) => re.test(l))?.trim().split(/\s+/)[0]);
       const said2 = await lab.cutLines(); await halt();
-      if (said2.length !== 1 || said2[0].kind !== (how === 'cut' ? 'cut' : 'error')) throw new Error(`the arm is not what it says: ${JSON.stringify(said2)}`);
-      o.startMs.push(total); o.webviewMs.push(Math.round((when(/webview in/) - when(/START u0/)) * 1000)); o.cutMs.push(said2[0].ms);
+      if (has ? said2.length !== 1 || said2[0].kind !== (how === 'cut' ? 'cut' : 'error') : said2.length) throw new Error(`the arm is not what it says: ${JSON.stringify(said2)}`);
+      o.startMs.push(total); o.webviewMs.push(Math.round((when(/webview in/) - when(/START u0/)) * 1000)); if (has) o.cutMs.push(said2[0].ms);
       // Peak memory of a process that has done nothing but the cut.
-      if (i < 5) { await place(slot, how); await lab.wake(); o.peakKB.push(Number(/VmHWM:\s+(\d+)/.exec(await shell(`cat /proc/$(pidof ${pkg})/status`))[1])); await halt(); }
+      if (i < 5) { await place(slot, how); if (has) await lab.wake(); else { await shell(lab.wakeCommand); await sleep(2000); } o.peakKB.push(Number(/VmHWM:\s+(\d+)/.exec(await shell(`cat /proc/$(pidof ${pkg})/status`))[1])); await halt(); }
     });
     for (const [key, o] of Object.entries(rows)) log('TIME', storage, key, JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.length, median: median(v), max: Math.max(...v) }]))));
     (r.time ||= {})[storage] = { mbs, rows };

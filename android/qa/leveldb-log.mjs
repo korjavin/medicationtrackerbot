@@ -59,8 +59,15 @@ export function repairSize(b) {
  */
 export function growLog(b, size) {
   const p = parseLog(b);
-  if (p.bad || p.tail !== 'clean' || b[p.last.off + 6] !== 1) throw new Error('growLog: a clean log that ends in a one-piece record');
-  const batch = Buffer.from(b.subarray(p.last.off + 7, p.last.off + 7 + p.last.len)); // sequence (8), count (4), entries
+  if (p.bad || p.tail !== 'clean' || !p.records) throw new Error('growLog: a clean log with records in it');
+  let pieces = [];
+  for (let off = 0; off <= p.last.off;) { // the last record, put together again if it lies over a block's edge
+    if (BLOCK - (off % BLOCK) < 7) { off += BLOCK - (off % BLOCK); continue; }
+    const n = b.readUInt16LE(off + 4);
+    if (b[off + 6] <= 2) pieces = [];
+    pieces.push(b.subarray(off + 7, off + 7 + n)); off += 7 + n;
+  }
+  const batch = Buffer.concat(pieces); // sequence (8), count (4), entries
   let seq = batch.readBigUInt64LE(0);
   const out = Buffer.alloc(size + 2 * batch.length + 64); b.copy(out);
   let at = b.length;

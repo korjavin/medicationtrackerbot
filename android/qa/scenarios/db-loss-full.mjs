@@ -2,8 +2,8 @@
 // One try: the store put back, the disk filled to the level, a start, a save, two starts; then room again and one
 // more start. `half`: the store already ends in half a record. `burst`: the app's own saves until the disk refuses
 // one. (Going on in the same run after that, limit C5: db-loss-refused.) Between tries the store, the shell's memory
-// and the filler are put back. Tries fixed here. `product`: a build with LogCut.kt; the arm without a cut is the same
-// APK with the cut made to fail at once, and a cut has run only when its own line says so.
+// and the filler are put back. Tries fixed here. `product`: acceptance 4, run on
+// the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
 const LEVELS = [200, 3584, 5120]; // KB free
@@ -97,7 +97,9 @@ export async function run(ctx, part, product = false) {
   }
 
   let n = 100;
-  const { tries, cases } = PLAN[part];
+  const has = product && (await lab.hasCut());
+  const { tries } = PLAN[part];
+  const cases = PLAN[part].cases.filter((x) => !product || x.endsWith(has ? '| cut' : '| today'));
   for (let i = 0; i < tries; i++) for (const level of LEVELS) for (const name of cases) {
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     const c = CASES[name];
@@ -107,10 +109,10 @@ export async function run(ctx, part, product = false) {
     const done = [];
     try {
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
-      if (product) { await lab.clearLines(); await lab.useCut(c.cut ? 'cut' : 'throw'); }
       row.freeBefore = await fill(level);
       const open = async () => {
         if (c.cut && !product) row.cuts.push(await lab.cut(app));
+        if (product) await lab.clearLines();
         const o = await go();
         if (product) o.line = (await lab.cutLines()).at(-1)?.line; // on a full disk the line itself may not be kept
         return o;
@@ -147,15 +149,14 @@ export async function run(ctx, part, product = false) {
       // Every save the app had shown as done must be there at the end.
       row.done = done.length; row.doneMissing = end.ns ? done.filter((x) => !end.ns.includes(x)).length : null;
       for (const x of row.starts) if (x.ns) x.ns = x.ns.length;
+      if (has) { const without = row.starts.filter((x) => !x.line).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
       s.tries++;
       if (row.lost) s.lost++;
       if (row.starts.slice(0, 3).some((x) => x.shown !== 'today' && !x.loss && x.shown !== 'lost')) s.notOpened++;
       if (row.disk.log === 'half') s.halfAfterSaves++;
       if (row.disk.log === 'damaged') s.damagedAfterSaves++;
       if (!row.lost && row.doneMissing) s.doneMissing++;
-      if (row.cuts.some((x) => x.log?.cut) || row.starts.some((x) => /^cut /.test(x.line || ''))) s.cut++;
-      if (product && row.starts.some((x) => x.line && x.line.startsWith('error') === Boolean(c.cut))) s.wrongArm = (s.wrongArm || 0) + 1;
-      if (row.cuts.some((x) => !x.log?.ok)) s.cutWrong++;
+      if (row.cuts.some((x) => x.log?.cut) || row.starts.some((x) => /^cut /.test(x.line || ''))) s.cut++;      if (row.cuts.some((x) => !x.log?.ok)) s.cutWrong++;
       lab.record(row);
       log('FULL', JSON.stringify(row));
     } catch (e) {
