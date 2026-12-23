@@ -25,8 +25,8 @@ jobs:
         run: |
           x=app/src/main/res/xml k=app/src/main/java/com/example/medtracker bad=0
           t() { # <name> <expected: pass|fail> <test filter>
-            if gradle --no-daemon -q testDebugUnitTest --tests "$3" > "/tmp/$1.log" 2>&1; then got=pass; else got=fail; fi
-            grep -hE 'FAILED|AssertionError|ComparisonFailure|error:|^e: |tests completed' "/tmp/$1.log" | head -8
+            if gradle --no-daemon testDebugUnitTest --tests "$3" > "/tmp/$1.log" 2>&1; then got=pass; else got=fail; fi
+            grep -hE ' FAILED|AssertionError|ComparisonFailure|^e: file|tests? completed|up-to-date' "/tmp/$1.log" | head -14
             echo "== $1: $got (expected $2)"
             [ "$got" = "$2" ] || bad=1
             git checkout -q -- app/src/main
