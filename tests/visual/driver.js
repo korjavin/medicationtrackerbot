@@ -568,6 +568,8 @@
                 for (let o = window; o; o = Object.getPrototypeOf(o)) delete o.onscrollend;
                 if ('onscrollend' in window) throw new Error('swipeSession: onscrollend is still there');
             }
+            // As coreLocalSetup: the notification ask opened over the session (run 51304215365).
+            window.localStorage.setItem('wg.notifyPermission.asked', '1');
             const s = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;
             for (const [i, [name, sets]] of [['Swipe one', 3], ['Swipe two', 11], ['Swipe three', 2]].entries()) {
                 await window.apiCall('/api/workout/sessions/logs/create', 'POST', {
