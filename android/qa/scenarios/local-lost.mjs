@@ -21,6 +21,19 @@ export default async function localLost(ctx) {
   const r = (ctx.results.localLost = { api: await shell('getprop ro.build.version.sdk') });
   let page;
   let file;
+  /** One start of the stopped app as a person sees it: frames/<name>/<ms>.png. */
+  const film = async (name) => {
+    await phone.stop();
+    await sleep(2000);
+    await shell(`rm -rf /sdcard/${name}; mkdir /sdcard/${name}`);
+    await Promise.all([
+      shell(`i=0; while [ $i -lt 40 ]; do screencap -p /sdcard/${name}/$(date +%s%3N).png; i=$((i+1)); done`),
+      shell(`am start -n ${pkg}/com.example.medtracker.MainActivity --ez wgLocalMode true`),
+    ]);
+    mkdirSync(join(ctx.out, 'frames'), { recursive: true });
+    execFileSync('adb', ['pull', `/sdcard/${name}`, join(ctx.out, 'frames')]);
+    await shell(`rm -rf /sdcard/${name}`);
+  };
   try {
     await ctx.step('control: a new install, started three times, shows no loss screen', async () => {
       await shell(`pm clear ${pkg}`);
@@ -48,6 +61,9 @@ export default async function localLost(ctx) {
         await phone.expectAllBack(page, file.vault, `with records, start ${i}`);
         expect((await phone.onDisk()) === 'has-data', 'not has-data');
       }
+      await film('qa-normal-start');
+      await phone.stop();
+      page = await phone.openTo('app', 'after the filmed start');
     });
 
     await ctx.step('reminder set, force-stopped, database deleted, opened: the loss screen; it rings, the rows are unchanged', async () => {
@@ -108,18 +124,7 @@ export default async function localLost(ctx) {
       expect(ms.length === STARTS, `measured ${ms.length} of ${STARTS} starts: ${JSON.stringify(r.starts)}`);
     });
 
-    await ctx.step('what one such start looks like, frame by frame', async () => {
-      await phone.stop();
-      await sleep(2000);
-      await shell('rm -rf /sdcard/qaf; mkdir /sdcard/qaf');
-      await Promise.all([
-        shell('i=0; while [ $i -lt 40 ]; do screencap -p /sdcard/qaf/$(date +%s%3N).png; i=$((i+1)); done'),
-        shell(`am start -n ${pkg}/com.example.medtracker.MainActivity --ez wgLocalMode true`),
-      ]);
-      mkdirSync(join(ctx.out, 'frames'), { recursive: true });
-      execFileSync('adb', ['pull', '/sdcard/qaf', join(ctx.out, 'frames')]);
-      await shell('rm -rf /sdcard/qaf');
-    });
+    await ctx.step('what one such start looks like, frame by frame', () => film('qa-lost-start'));
 
     await ctx.step('Restore through the button and Android\'s picker: every record back, also after a new start', async () => {
       await phone.stop();

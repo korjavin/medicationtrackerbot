@@ -1238,7 +1238,8 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
 - `local-lost-restore`: the app force-stopped as soon as Restore finished (10
   tries), and at set times around that moment (10 tries).
 - `local-lost-live`: table files overwritten under the running app, open and
-  behind the app lock.
+  behind the app lock; also with the lock's refusal reaching the page only
+  after 3.5 s (an init script of the test holds it back).
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's

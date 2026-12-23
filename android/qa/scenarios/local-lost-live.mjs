@@ -6,12 +6,48 @@
 //    turned empty before, no entry is shown as saved after. The same without damage is the control.
 // 2. App lock on, the app behind it: the page reloads, or its own read meets the damage. The state, the
 //    reminders and the store stay as they are until the unlock; then the loss screen.
-import { call, expect, makePhone } from '../local-state-lib.mjs';
+// 3. The same lock over a store that is already gone, and "locked" reaches the page only LATE_MS after it
+//    was sent, past the 3 s the start check waits: nothing is written, and the loss screen after the unlock.
+import { PLAIN, call, expect, makePhone } from '../local-state-lib.mjs';
 import { CREDENTIAL_FIELD } from './local-lock.mjs';
 
 export const retry = false;
 const TRIES = 3;
 const PIN = '1234';
+const LATE_MS = 3500;
+
+/** Init script: the document's first "locked" answer to local.state arrives `ms` late. Everything else passes as it is. */
+const lateLocked = (ms) => {
+  const wrap = () => {
+    const real = window.wgNative;
+    if (!real || window.__qaLate) return !!real;
+    const late = (window.__qaLate = { sentAt: null, heldAt: null, passedAt: null });
+    let first = null;
+    const wrapped = new Map();
+    window.wgNative = {
+      postMessage(text) {
+        const m = JSON.parse(text);
+        if (first === null && m.op === 'local.state') { first = m.id; late.sentAt = Date.now(); }
+        real.postMessage(text);
+      },
+      addEventListener(type, fn) {
+        const on = (e) => {
+          const m = JSON.parse(e.data);
+          if (m.id !== first || m.error !== 'locked') return fn(e);
+          late.heldAt = Date.now();
+          setTimeout(() => { late.passedAt = Date.now(); fn(e); }, ms);
+        };
+        wrapped.set(fn, on);
+        real.addEventListener(type, on);
+      },
+      removeEventListener(type, fn) { real.removeEventListener(type, wrapped.get(fn) || fn); },
+    };
+    return true;
+  };
+  if (wrap()) return;
+  const seen = new MutationObserver(() => { if (wrap()) seen.disconnect(); });
+  seen.observe(document, { childList: true, subtree: true });
+};
 
 /** In the page: report every change of what a person sees, until the document goes. */
 const watch = () => {
@@ -215,16 +251,22 @@ export default async function localLostLive(ctx) {
       'the page reads by itself': async () => { await page.evaluate(watch); await readAll(); await readFiller(); },
     };
     r.lock = [];
+    /** The app on the kept store, left and opened again: behind the lock. Returns the stored reminder rows. */
+    const lockUp = async () => {
+      page = await fresh(page);
+      const rows = await phone.rows();
+      await shell('input keyevent KEYCODE_HOME');
+      await sleep(3000);
+      await phone.start();
+      await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+      const op = await call(page, 'local.state');
+      expect(op.error === 'locked', `the lock does not hold: ${JSON.stringify(op)}`);
+      return rows;
+    };
+    const held = (timeout) => page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout }).then((h) => h.jsonValue(), (e) => `no loss screen: ${String(e).split('\n')[0]}`);
     for (const [name, act] of Object.entries(behind)) {
       await part(`damaged behind the app lock, ${name}: nothing changes until the unlock, then the loss screen`, async () => {
-        page = await fresh(page);
-        const rows = await phone.rows();
-        await shell('input keyevent KEYCODE_HOME');
-        await sleep(3000);
-        await phone.start();
-        await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
-        const op = await call(page, 'local.state');
-        expect(op.error === 'locked', `the lock does not hold: ${JSON.stringify(op)}`);
+        const rows = await lockUp();
         await damage();
         const damaged = await files();
         await act();
@@ -235,7 +277,6 @@ export default async function localLostLive(ctx) {
         r.lock.push(row);
         await ctx.shot(`locked-${r.lock.length}`); // black: FLAG_SECURE
         await credential();
-        const held = (timeout) => page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout }).then((h) => h.jsonValue(), (e) => `no loss screen: ${String(e).split('\n')[0]}`);
         row.outcome = await held(20_000);
         if (!phone.isLost(row.outcome)) { // the app may be up on what it had in memory: make a read meet the damage
           row.metBy = 'the test\'s read';
@@ -252,6 +293,39 @@ export default async function localLostLive(ctx) {
         expect(phone.isLost(row.outcome) && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, `after the unlock: ${JSON.stringify(row)}`);
       });
     }
+    await part(`store gone behind the app lock, "locked" arrives ${LATE_MS} ms late: nothing written, after the unlock the loss screen`, async () => {
+      const rows = await lockUp();
+      const home = page.url();
+      await damage();
+      // Met on a document without app code, so that the app's start behind the lock finds the store gone already.
+      await page.goto(new URL(PLAIN, home).href, { waitUntil: 'load', timeout: 30_000 });
+      const met = await page.evaluate(() => new Promise((resolve) => {
+        const q = indexedDB.open('qa-filler');
+        q.onerror = () => resolve('open failed');
+        q.onsuccess = () => {
+          q.result.onclose = () => resolve('closed');
+          q.result.transaction('s').objectStore('s').getAll();
+        };
+        setTimeout(() => resolve('not met'), 10_000);
+      }));
+      expect(met !== 'not met' && !(await phone.stored(page)).length, `the store is not gone before the start (${met})`);
+      await page.addInitScript(lateLocked, LATE_MS);
+      await page.goto(home, { waitUntil: 'load', timeout: 60_000 });
+      await sleep(12_000);
+      const row = { act: 'late locked', late: await page.evaluate(() => window.__qaLate), state: await phone.onDisk(),
+        rowsUnchanged: (await phone.rows()) === rows, writtenBehindLock: await phone.stored(page) };
+      r.lock.push(row);
+      await credential();
+      row.outcome = await held(45_000);
+      row.stored = (await phone.stored(page)).length;
+      row.stateAfter = await phone.onDisk();
+      row.rowsAfter = (await phone.rows()) === rows;
+      await ctx.stableShot('unlocked-late');
+      ctx.log('LOCK', JSON.stringify(row).slice(0, 2000));
+      expect(row.late?.passedAt - row.late?.sentAt >= LATE_MS, `the answer was not late (the test proves nothing): ${JSON.stringify(row.late)}`);
+      expect(!row.writtenBehindLock.length && row.state === 'has-data' && row.rowsUnchanged && phone.isLost(row.outcome)
+        && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, JSON.stringify(row).slice(0, 900));
+    });
     expect(!failed.length, `failed: ${failed.join('; ')}`);
     r.ok = true;
   } finally {
