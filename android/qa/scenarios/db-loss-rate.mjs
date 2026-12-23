@@ -5,10 +5,11 @@ import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
 // Tries per run; two runs per WebView.
 const PLAN = [
-  ['app', 'save', 50], ['app', 'after', 50], ['app', 'idle', 25], ['app', 'swipe', 50], ['app', 'amkill', 50], ['app', 'home', 50],
-  ['bare', 'save', 50], ['bare', 'save-strict', 50], ['bare', 'after', 25], ['bare', 'swipe', 25], ['bare', 'amkill', 25],
+  ['app', 'save', 100], ['app', 'after', 50], ['app', 'idle', 25], ['app', 'swipe', 50], ['app', 'amkill', 50], ['app', 'home', 75],
+  ['bare', 'save', 100], ['bare', 'save-strict', 100], ['bare', 'after', 25], ['bare', 'swipe', 25], ['bare', 'amkill', 25],
 ];
-const PILOT = true; // two tries per row, to see that the script itself works; never part of the numbers
+let swipes = 0;
+const PILOT = false; // two tries per row, to see that the script itself works; never part of the numbers
 const MAX_MS = 175 * 60_000;
 
 export default async function dbLossRate(ctx) {
@@ -48,11 +49,22 @@ export default async function dbLossRate(ctx) {
     if (row === 'idle') { await sleep(60_000); await shell(STOP); return {}; }
     if (row === 'swipe') {
       await sleep(Math.random() * 1000);
-      const listed = async () => (await shell('dumpsys activity recents')).split('\n').some((l) => /^\s*\* Recent #/.test(l) && l.includes(pkg));
-      await shell('input keyevent KEYCODE_APP_SWITCH; sleep 1.5; input swipe 540 1200 540 150 150; sleep 1');
-      if (await listed()) await shell('input swipe 540 1000 540 50 100; sleep 1');
-      if (await listed()) return { notCounted: 'the swipe missed' };
-      return { notCounted: (await lab.gone(10_000)) ? undefined : 'Android kept the process' };
+      const affinity = s.name === 'bare' ? `${pkg}.baredb` : pkg;
+      const task = async () => {
+        const l = (await shell('dumpsys activity recents')).split('\n').find((x) => /\* Recent #/.test(x) && new RegExp(`:${affinity.replaceAll('.', '\\.')}[ }]`).test(x));
+        return l && { line: l.trim(), id: /#(\d+) /.exec(l.replace(/Recent #\d+/, ''))?.[1] };
+      };
+      const first = swipes++ < 2;
+      await shell('input keyevent KEYCODE_APP_SWITCH; sleep 2.5');
+      if (first) await ctx.shot(`recents-${swipes}`);
+      await shell('input swipe 540 1100 540 100 200; sleep 1.5');
+      if (first) await ctx.shot(`recents-${swipes}-after`);
+      let by = 'swipe';
+      const left = await task();
+      // The same removal the launcher asks Android for, when its picture was too slow for the finger.
+      if (left) { by = `am stack remove (${left.line.slice(0, 160)})`; await shell(`am stack remove ${left.id}`); await sleep(1000); }
+      if (await task()) return { by, notCounted: 'still in recents' };
+      return { by, notCounted: (await lab.gone(10_000)) ? undefined : 'Android kept the process' };
     }
     await shell(`${HOME}; sleep ${rnd(1, 2)}`);
     for (let i = 0; i < 20 && (await lab.alive()); i++) { await shell(`am kill ${pkg}`); await sleep(500); }
