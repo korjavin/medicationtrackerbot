@@ -1897,8 +1897,8 @@
             bp: all('#bp-list .wg-bp-reading-row').map((r) => ({ id: r.dataset.readingId, text: text(r) })),
             weight: all('#weight-list .wg-weight-history-row').map((r) => ({ id: r.dataset.weightId, text: text(r) })),
             session: sessionState(),
-            foodDay: foodDayState(),
-            memo: qa.memo,
+            foodDay: qa.memo.food ? { ...foodDayState(), head: foodSpot('.wg-section__head'), row: foodSpot('.wg-food-item-row') } : null,
+            memo: { ...qa.memo, food: undefined }, // in foodDay
             targets,
         };
     }
@@ -1937,10 +1937,16 @@
         };
     }
 
+    // For a native touch: the middle one of the elements a finger can reach.
+    function foodSpot(sel) {
+        const all = Array.from(document.querySelectorAll(`#food-list ${sel}`)).filter(visible).map((e) => screenRect(e))
+            .filter((r) => r.y > 130 && r.y + r.h < window.innerHeight - 90);
+        return all[Math.floor(all.length / 2)] || null;
+    }
+
     // `logs`: every stored food log of the 15 days, read again each second.
-    // `changes`: each day change, with how long the middle box then stood in view
-    // with the rows of the day before (`old`) and with none (`empty`), in ms;
-    // `swiped`: the strip stood on a neighbour, so it was not an arrow.
+    // `changes`: each day change, [from, to, ms the middle box then stood in view
+    // with the rows of the day before, ms with none].
     async function traceFood() {
         const strip = document.getElementById('food-days');
         const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null };
@@ -1957,19 +1963,45 @@
         await sum();
         window.setInterval(sum, 1000);
         traceTouches(() => strip, () => {});
+        // For XCUITest, which can't reach into the page: the first three taps on the
+        // title each freeze the page once, 150, 300 and 850 ms from the second scroll
+        // event after the next swipe's lift; the fourth tells the page it is offline.
+        const freezes = [150, 300, 850];
+        t.froze = [];
+        document.querySelector('#food-view .wg-appbar__title').addEventListener('click', () => {
+            const ms = freezes.shift();
+            if (!ms) {
+                Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => false });
+                window.dispatchEvent(new window.Event('offline'));
+                t.offline = true;
+                return;
+            }
+            strip.addEventListener('touchend', () => {
+                let seen = 0;
+                const moved = () => {
+                    if (++seen < 2) return;
+                    strip.removeEventListener('scroll', moved);
+                    window.requestAnimationFrame(() => {
+                        t.froze.push([ms, +(strip.scrollLeft / strip.clientWidth).toFixed(2)]);
+                        const end = window.performance.now() + ms;
+                        while (window.performance.now() < end) { /* the page is busy */ }
+                    });
+                };
+                strip.addEventListener('scroll', moved);
+            }, { once: true });
+        });
         let date = foodDayState().date;
         let last = window.performance.now();
-        let was = null; // what the frame before left on screen: 'old', 'empty' or null
+        let was = 0; // what the frame before left on screen: 2 old rows, 3 none, 0 the right ones
         const frame = () => {
             const now = window.performance.now();
             const s = foodDayState();
             if (was) t.changes.at(-1)[was] += Math.round(now - last);
             if (s.date !== date) {
-                t.changes = [...t.changes.slice(-39), { from: date, to: s.date, old: 0, empty: 0, swiped: s.pos !== 1 }];
+                t.changes = [...t.changes.slice(-59), [date, s.date, 0, 0]];
                 date = s.date;
             }
-            was = null;
-            if (t.changes.length && s.pos !== null && Math.abs(s.pos - 1) < 0.5 && s.list !== s.date) was = s.list === null ? 'empty' : 'old';
+            was = t.changes.length && s.pos !== null && Math.abs(s.pos - 1) < 0.5 && s.list !== s.date ? (s.list === null ? 3 : 2) : 0;
             last = now;
             const g = window.__swipeTrace.at(-1);
             if (g) t.gesture = { ...g, at: g.at.filter((_, i) => i === g.at.length - 1 || i % Math.ceil(g.at.length / 40) === 0) };
