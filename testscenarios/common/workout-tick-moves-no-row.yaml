@@ -1,0 +1,29 @@
+id: workout-tick-moves-no-row
+title: Ticking or un-ticking a set moves no row, and a quick second tap undoes it instead of rating a set
+platforms: [web, android, ios]
+preconditions:
+  - A running workout; an exercise with 4 planned sets, the second one rated RPE 8
+  - An exercise with plates where one set needs more plates than fit on one line (for example 143 kg on a 20 kg bar)
+steps:
+  - Tap the tick of the first set, then tap the same place again at once; do the same with a middle set and the last one
+  - Un-tick a done set and tap the same place again at once
+  - Tick set 3 while set 1 is open and highlighted
+  - Open the panel behind the number of set 1, then tick set 2
+  - Add an exercise and tick its first set
+  - Scroll a long exercise to its end and tick its last set
+  - Tick each set of the exercise with plates
+  - Tap an RPE button above the sets, then tap it again
+invariants:
+  - The tapped tick button stays in the same place on the screen, also when the rest bar opens
+  - The second tap hits the same set and brings back the state before the first
+  - No set's RPE changes unless an RPE button was tapped; a set rated 8 keeps the 8 while it is open
+  - The strip of RPE buttons is always above the set table and names the set it rates - the one last ticked or un-ticked
+  - A tapped RPE button stays pressed; tapping it again clears the rating
+  - The buttons for weight and reps go from a ticked set to the next open one below it, never to one above
+  - The panel behind a set number stays open when another set is ticked
+  - The plates strip keeps its height while the exercise is open; all plates stay readable
+covered_by:
+  web: 'web/static/js/tests/features.workout-sessions.test.js#the RPE strip keeps the rows still (med-2npr, kit SE1–SE5)'
+  android: manual
+  ios: manual
+source: [med-2npr]

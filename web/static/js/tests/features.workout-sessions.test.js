@@ -2264,6 +2264,7 @@ describe('features/workout/sessions.js — split-file integration', () => {
     const small = (r, field) => row(r).querySelector(`[data-field="${field}"] small`)?.textContent ?? null;
     // Per row: x done, · open, then its RPE.
     const sets = () => log()._rows.map((r) => (log().sets.includes(r) ? 'x' : '·') + (r.rpe ?? '')).join(' ');
+    afterEach(() => env.window.flushPendingAutosave()); // no save outlives its page
     const done = (...rpes) => rpes.map((rpe, i) => ({ set_index: i, weight_kg: 40, reps: 5, set_type: 'normal', ...(rpe ? { rpe } : {}) }));
 
     function open(over = {}, uiOver = {}) {

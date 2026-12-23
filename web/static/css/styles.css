@@ -475,7 +475,7 @@ html, body {
     --wg-workouts-session-set-row-min-h: 28px;
     --wg-workouts-session-set-row-gap: 8px;
     --wg-workouts-session-plates-min-h: 52px; /* the 36px plate glyph + the strip's padding */
-    --wg-workouts-session-strip-room: 200px; /* the ± row and a weight note, with some to spare */
+    --wg-workouts-session-strip-room: 400px; /* the ± row and three weight notes gone one after another */
     --wg-workouts-session-set-row-size: 13px;
     --wg-plates-label-size: 7px;
     --wg-workouts-session-action-gap: 8px;
