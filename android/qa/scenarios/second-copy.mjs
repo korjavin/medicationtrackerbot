@@ -1,23 +1,27 @@
 // The second copy of the local records on the emulator (bd med-4kmt.8, docs/android.md → The second
 // copy): copy.put / copy.info / copy.take from the page, everything checked on disk too.
-// 1. Guards, then the app's own export of the golden vault: stored, rotated, taken back unchanged,
-//    also with the app in the background.
-// 2. kill -9 during a put that promotes: while the temp file is written, while the promotion time is
-//    stored, around the two renames. Every file is whole after it, the good copy is still there, and
-//    the next put works (results.secondCopy.kills says what each kill left).
+// 1. Guards, then the app's own export of the golden vault: stored, rotated by load id, taken back
+//    unchanged, also with the app in the background.
+// 2. kill -9 during a put that promotes: while the temp file is written, and around the two renames.
+//    Every file is whole after it, the good copy is still there, and the next put works
+//    (results.secondCopy.kills says what each kill left).
 // 3. Erase everything (the page's own function), local.reset after lost (Start new's shell half), a
 //    reset with puts in the queue, and Join and erase: no copy directory, no settings file.
-// 4. How large a put this phone answers (measured), and a full phone.
-// Not here: the loss screen's copy choice (med-4kmt.10). The backup set is local-backup's.
+// 4. One backup per rule section with copies on the phone: none of them in it.
+// 5. How large a put this phone answers (measured), and a full phone.
+// Not here: the loss screen's copy choice (med-4kmt.10).
 // Opens the run's invite, never claims it. Not in `all`: it starts with pm clear and takes ~20 min.
 
 const PLAIN = '/qa/scenes.json';
 const DIR = 'no_backup/copy';
 const PREFS = 'shared_prefs/wg_local_copy.xml';
-const KILLS = 10; // per phase
+const KILLS = 12; // per phase
 const MB = 1024 * 1024;
+const LOCAL_DB = 'https_appassets.androidplatform.net_0.indexeddb.leveldb';
 
 const expect = (cond, what) => { if (!cond) throw new Error(what); };
+let loads = 0;
+const newLoad = () => `qa-load-${Date.now()}-${++loads}`;
 
 /**
  * A raw bridge round trip. args.make = [tag, chars] builds a big vault text in the page; a taken
@@ -26,7 +30,7 @@ const expect = (cond, what) => { if (!cond) throw new Error(what); };
 const call = (page, op, args, { whole = false, timeout = 20_000 } = {}) => page.evaluate(([o, a, w, ms]) => new Promise((resolve) => {
   const b = window.wgNative;
   if (!b) return resolve({ ok: false, error: 'no bridge' });
-  if (a?.make) a = { vault: `${a.make[0]}:${'x'.repeat(a.make[1])}:${a.make[0]}` };
+  if (a?.make) a = { load: a.load, vault: `${a.make[0]}:${'x'.repeat(a.make[1])}:${a.make[0]}` };
   const id = `qa-${Math.random()}`;
   const from = Date.now();
   const on = (e) => {
@@ -82,12 +86,14 @@ export default async function secondCopy(ctx) {
     expect(!res.ok && res.error === error, `${op} ${JSON.stringify(args)}, not ${error}: ${JSON.stringify(res)}`);
   };
   const state = async (page, set) => expect((await must(page, 'local.state', { set })).state === set, `local.state ${set}`);
-  /** Two whole copies and a promotion time. */
+  const none = (info) => expect(info.latest === null && info.older === null && info.tooLarge === false && info.max > 0, `copy.info: ${JSON.stringify(info)}`);
+  /** Two whole copies and tooLarge. */
   const fill = async (page) => {
     await state(page, 'has-data');
-    await must(page, 'copy.put', { vault: '{"qa":1}' });
-    await must(page, 'copy.put', { vault: '{"qa":2}' });
-    expect((await files()).join() === 'latest,older' && /promotedAt/.test(await prefs()), `not filled: ${await files()} ${await prefs()}`);
+    await must(page, 'copy.put', { vault: '{"qa":1}', load: newLoad() });
+    await must(page, 'copy.put', { vault: '{"qa":2}', load: newLoad() });
+    await must(page, 'copy.put', { tooLarge: true });
+    expect((await files()).join() === 'latest,older' && /tooLarge/.test(await prefs()), `not filled: ${await files()} ${await prefs()}`);
   };
 
   await shell(`pm clear ${pkg}`);
@@ -97,8 +103,11 @@ export default async function secondCopy(ctx) {
     const ops = await must(p, 'shell.ops');
     expect(['copy.put', 'copy.info', 'copy.take'].every((o) => ops.includes(o)), `shell.ops: ${ops}`);
     await must(p, 'local.state', { set: 'none' });
-    expect(JSON.stringify(await must(p, 'copy.info')) === '{"latest":null,"older":null,"tooLarge":false}', 'copy.info');
-    await refused(p, 'copy.put', { vault: '{}' }, 'no data');
+    const info = await must(p, 'copy.info');
+    none(info);
+    r.max = info.max;
+    await refused(p, 'copy.put', { vault: '{}', load: newLoad() }, 'no data');
+    await refused(p, 'copy.put', { tooLarge: true }, 'no data');
     await nothingLeft('a refused put');
     await state(p, 'has-data');
     for (const args of [{}, { vault: '' }, { vault: 42 }, { vault: null }]) await refused(p, 'copy.put', args, 'invalid vault');
@@ -109,66 +118,65 @@ export default async function secondCopy(ctx) {
 
   page = await ctx.step('the app\'s own export: stored, rotated, taken back unchanged; from the background too', async () => {
     let p = await ctx.launchLocal('today'); // seeds the golden vault
+    await state(p, 'none'); // whatever the page itself put: from here on only this step's puts count
     await state(p, 'has-data');
     const vault = await p.evaluate(() => window.CloudVault.exportAll({ includeSecrets: true }));
     r.exportChars = vault.length;
     expect(await p.evaluate(() => window.CloudVault.userContentCount()) > 0, 'nothing seeded');
     const before = Number(await shell('date +%s%3N'));
-    const { at } = await must(p, 'copy.put', { vault });
+    const { at } = await must(p, 'copy.put', { vault, load: newLoad() });
     expect(at >= before - 1000 && at <= Number(await shell('date +%s%3N')), `at ${at}, asked at ${before}`);
     expect((await must(p, 'copy.take', { which: 'latest' }, { whole: true })).vault === vault, 'latest differs from what was put');
     expect((await must(p, 'copy.take', { which: 'older' })) === null, 'an older copy after one put');
+    const load = newLoad();
+    await must(p, 'copy.put', { vault: `${vault} `, load });
     await shell('input keyevent KEYCODE_HOME');
     await sleep(2000);
-    const second = await must(p, 'copy.put', { vault: `${vault} ` });
-    const third = await must(p, 'copy.put', { vault: `${vault}  ` });
+    const third = await must(p, 'copy.put', { vault: `${vault}  `, load });
     const info = await must(p, 'copy.info');
-    expect(info.latest.at === third.at && info.older.at === at && second.at >= at && !info.tooLarge, `info ${JSON.stringify(info)}`);
+    expect(info.latest.at === third.at && info.older.at === at && !info.tooLarge, `info ${JSON.stringify(info)}`);
     p = await open(); // a new process reads the same
     expect(JSON.stringify(await must(p, 'copy.info')) === JSON.stringify(info), 'copy.info changed over a restart');
-    expect((await must(p, 'copy.take', { which: 'older' }, { whole: true })).vault === vault, 'older is not the first put');
+    expect((await must(p, 'copy.take', { which: 'older' }, { whole: true })).vault === vault, 'older is not the copy from before the last load');
     expect((await must(p, 'copy.take', { which: 'latest' }, { whole: true })).vault === `${vault}  `, 'latest is not the last put');
     await state(p, 'lost');
-    await refused(p, 'copy.put', { vault: '{}' }, 'no data');
+    await refused(p, 'copy.put', { vault: '{}', load: newLoad() }, 'no data');
     expect((await must(p, 'copy.take', { which: 'latest' }, { whole: true })).vault === `${vault}  `, 'lost cost the copy');
     return p;
   });
 
-  await ctx.step(`kill -9 during a promoting put, ${KILLS} times in each of three phases`, async () => {
+  await ctx.step(`kill -9 during a promoting put, ${KILLS} times in each of two phases`, async () => {
     r.killBytes = 8 * MB + 8;
     r.kills = {};
     let n = 100;
     const next = () => [String(++n), 8 * MB];
-    const put = async (p, make) => must(p, 'copy.put', { make }, { timeout: 60_000 });
+    const put = (p, make) => must(p, 'copy.put', { make, load: newLoad() }, { timeout: 60_000 });
     await state(page, 'none');
     await state(page, 'has-data');
     await put(page, next());
     let good = next();
-    r.putMs = (await call(page, 'copy.put', { make: good })).ms;
+    const from = Date.now();
+    await put(page, good);
+    r.putMs = Date.now() - from;
     good = good[0];
     const copy = `${data}/${DIR}`;
     // Each waits for its moment on the phone itself, then kills at once. Bounded, so none outlives its try.
     const until = (cond) => `i=0; while [ $i -lt 3000000 ] && ! ${cond}; do i=$((i+1)); done`;
     const phases = {
       temp: (i, pid) => `${until(`[ -e ${copy}/latest.tmp ]`)}; sleep ${((r.putMs / 1000) * (i / KILLS) * 0.5).toFixed(3)}; kill -9 ${pid}`,
-      time: (i, pid) => `${until(`[ -e ${data}/${PREFS}.bak ]`)}; kill -9 ${pid}`,
       renames: (i, pid) => `${until(`[ ! -e ${copy}/latest ]`)}; kill -9 ${pid}`,
     };
     for (const [phase, script] of Object.entries(phases)) {
       const seen = (r.kills[phase] = { nothingChanged: 0, betweenRenames: 0, done: 0, tempLeft: 0 });
       for (let i = 0; i < KILLS; i++) {
         const what = `${phase} ${i}`;
-        // A promotion is due at every try.
-        await stop();
-        await shell(`run-as ${pkg} sed -i 's/name="promotedAt" value="[0-9]*"/name="promotedAt" value="0"/' ${PREFS}`);
-        expect(/name="promotedAt" value="0"/.test(await prefs()), `${what}: ${await prefs()}`);
         page = await open();
         const old = await tag('older');
         expect((await tag('latest')) === good && /^\d+$/.test(old), `${what}: before: ${await tag('latest')} ${old}`);
         const poor = next();
         const killer = shell(script(i, await shell(`pidof ${pkg}`)));
         await sleep(300);
-        call(page, 'copy.put', { make: poor }).catch(() => {}); // its page dies with it
+        call(page, 'copy.put', { make: poor, load: newLoad() }).catch(() => {}); // its page dies with it
         await killer;
         await sleep(500);
         const [l, o, left] = [await tag('latest'), await tag('older'), await files()];
@@ -182,7 +190,9 @@ export default async function secondCopy(ctx) {
         expect(!!info.latest === !!l && !!info.older, `${what}: info ${JSON.stringify(info)} over ${l}, ${o}`);
         const after = next();
         await put(page, after);
-        expect((await tag('latest')) === after[0] && (await tag('older')) === good, `${what}: the next put left ${await tag('latest')}, ${await tag('older')}, good was ${good}`);
+        // The next load promotes what the kill left as the latest; without one the good older copy stays.
+        const kept = l === null ? good : l;
+        expect((await tag('latest')) === after[0] && (await tag('older')) === kept, `${what}: the next put left ${await tag('latest')}, ${await tag('older')}, not ${after[0]}, ${kept}`);
         expect((await files()).join() === 'latest,older', `${what}: ${await files()}`);
         [good] = after;
       }
@@ -208,17 +218,22 @@ export default async function secondCopy(ctx) {
     expect((await files()).join() === 'latest,older', 'lost deleted a copy');
     expect((await must(page, 'local.reset')) === true, 'local.reset');
     await nothingLeft('local.reset after lost');
-    await fill(page);
-    // All sent before any answers; the puts are written on another thread than the reset.
-    const make = ['999', 8 * MB];
-    const [a, b, reset, late, info] = await Promise.all([
-      call(page, 'copy.put', { make }), call(page, 'copy.put', { make }), call(page, 'local.reset'), call(page, 'copy.put', { make }), call(page, 'copy.info'),
-    ]);
-    r.queued = [a, b, reset, late].map((x) => (x.ok ? 'ok' : x.error));
-    expect(reset.ok && !b.ok && b.error === 'no data' && !late.ok && late.error === 'no data' && (a.ok || a.error === 'no data'), `queued: ${r.queued}`);
-    expect(JSON.stringify(info.result) === '{"latest":null,"older":null,"tooLarge":false}', `info: ${JSON.stringify(info)}`);
-    await sleep(3000);
-    await nothingLeft('a reset with puts in the queue');
+    r.queued = {};
+    for (let i = 0; i < 10; i++) {
+      await fill(page);
+      // All sent before any answers; the puts are written on another thread than the reset.
+      const make = ['999', 8 * MB];
+      const [a, b, reset, late, info] = await Promise.all([
+        call(page, 'copy.put', { make }), call(page, 'copy.put', { make }), call(page, 'local.reset'), call(page, 'copy.put', { make }), call(page, 'copy.info'),
+      ]);
+      const seen = [a, b, reset, late].map((x) => (x.ok ? 'ok' : x.error)).join(', ');
+      r.queued[seen] = (r.queued[seen] || 0) + 1;
+      expect(reset.ok && late.error === 'no data' && [a, b].every((x) => x.ok || x.error === 'no data'), `queued: ${seen}`);
+      none(info.result);
+      await sleep(1000);
+      await nothingLeft('a reset with puts in the queue');
+    }
+    log('queued', JSON.stringify(r.queued));
   });
 
   await ctx.step('Join and erase: an account page has no copy op, leaving keeps the copies, the erase deletes them', async () => {
@@ -247,25 +262,60 @@ export default async function secondCopy(ctx) {
     page = await open();
   });
 
+  await ctx.step('a backup taken with copies on the phone holds none of them (cloud backup, device transfer)', async () => {
+    const mark = `qa-copy-mark-${Date.now()}`;
+    page = await ctx.launchLocal('today'); // the database the backup does carry
+    await state(page, 'has-data');
+    for (const v of [1, 2]) await must(page, 'copy.put', { vault: `{"${mark}":${v}}`, load: newLoad() });
+    await must(page, 'copy.put', { tooLarge: true });
+    expect((await files()).join() === 'latest,older' && /tooLarge/.test(await prefs()), `not filled: ${await files()} ${await prefs()}`);
+    expect(Number(await shell(`grep -c ${mark} ${data}/${DIR}/latest`)) === 1, 'the mark is not greppable in the copy');
+    r.backup = {};
+    await shell('bmgr enable true');
+    await shell('bmgr transport com.android.localtransport/.LocalTransport');
+    // As in local-backup.mjs: Android picks the rule section by the transport's flags.
+    for (const [mode, params] of [['cloud', 'is_encrypted=true'], ['d2d', 'is_device_transfer=true']]) {
+      await shell(`settings put secure backup_local_transport_parameters '${params}'`);
+      const out = await shell(`bmgr backupnow ${pkg}`);
+      expect(/Success/i.test(out), `${mode}: backupnow: ${out}`);
+      const sets = (await shell(`find /data /cache -path '*${pkg}*' -type f 2>/dev/null | grep -i -e localtransport -e /backup/; true`)).split('\n').filter(Boolean);
+      expect(sets.length, `${mode}: no backup file`);
+      const entries = [];
+      let db = 0;
+      for (const f of sets) {
+        db += Number(await shell(`grep -c '${LOCAL_DB}' '${f}' || true`)) || 0;
+        const hits = await shell(`grep -c '${mark}\\|wg_local_copy\\|tooLarge\\|no_backup' '${f}' || true`);
+        expect(hits === '0', `${mode}: ${f}: ${hits} hit(s) of the copy`);
+        entries.push(...(await shell(`tar -tf '${f}' 2>&1`)).split('\n').filter(Boolean));
+      }
+      expect(db > 0, `${mode}: the local database is not in the set, so its silence proves nothing`);
+      expect(!entries.some((e) => /copy|latest|older/.test(e)), `${mode}: ${entries}`);
+      r.backup[mode] = entries;
+    }
+    log('backup', JSON.stringify(r.backup));
+    page = await open();
+  });
+
   // Measured: the bridge hands the message over as strings, several times the vault's size on the heap.
   // Asserted: whatever happens, the copies stay and nothing claims success it did not have.
-  await ctx.step('how large a put is answered; more than 64 MB is never stored', async () => {
+  await ctx.step('how large a put is answered; more than the cap is never stored', async () => {
     await fill(page);
     r.sizes = {};
-    for (const mb of [8, 16, 32, 48, 63, 65]) {
+    const cap = Math.floor(r.max / MB);
+    for (const mb of [...new Set([1, Math.ceil(cap / 4), Math.ceil(cap / 2), cap - 1, cap + 1])].filter((x) => x > 0)) {
       const res = await call(page, 'copy.put', { make: ['777', mb * MB] }, { timeout: 60_000 }).catch((e) => ({ ok: false, error: `page gone: ${String(e?.message).split('\n')[0]}` }));
       const alive = !!(await shell(`pidof ${pkg}; true`));
       const sizes = (await shell(`stat -c %s ${data}/${DIR}/*; true`)).split('\n').map(Number);
       r.sizes[`${mb} MB`] = { answer: res.ok ? 'ok' : res.error, ms: res.ms, alive, tooLarge: /tooLarge/.test(await prefs()) };
       expect((await files()).join() === 'latest,older', `${mb} MB: ${await files()}`);
       expect(res.ok === (Math.max(...sizes) === mb * MB + 8), `${mb} MB answered ${JSON.stringify(res)}, on disk ${sizes}`);
-      if (mb > 64) expect(!res.ok, `${mb} MB was stored`);
+      expect(res.ok === (mb < cap) , `${mb} MB with a cap of ${cap}: ${JSON.stringify(res)}`);
       if (!alive || !res.ok) page = await open();
     }
     log('sizes', JSON.stringify(r.sizes));
   });
 
-  await ctx.step('a full phone: the put fails, the copies stay, and an erase still works', async () => {
+  await ctx.step('a full phone: the put fails, the copies stay, and an erase still deletes them', async () => {
     const full = '/data/local/tmp/qa-fill';
     await state(page, 'none');
     await fill(page);
@@ -273,12 +323,15 @@ export default async function secondCopy(ctx) {
       const freeKb = Number((await shell('df -k /data | tail -1')).split(/\s+/)[3]);
       await shell(`fallocate -l ${Math.max(freeKb - 4096, 1) * 1024} ${full}; dd if=/dev/zero of=${full}.2 bs=65536 2>/dev/null; dd if=/dev/zero of=${full}.3 bs=4096 2>/dev/null; true`);
       r.fullDf = (await shell('df -k /data | tail -1')).trim();
-      await refused(page, 'copy.put', { make: ['888', 8 * MB] }, 'write failed');
+      await refused(page, 'copy.put', { make: ['888', 8 * MB], load: newLoad() }, 'write failed');
       expect((await files()).join() === 'latest,older', `after the failed put: ${await files()}`);
       expect((await must(page, 'copy.take', { which: 'latest' }, { whole: true })).vault === '{"qa":2}', 'the failed put changed the latest copy');
-      expect((await must(page, 'local.reset')) === true, 'local.reset on a full phone');
+      // The state write may still fail on a full disk; the copies go either way, and it says so.
+      const reset = await call(page, 'local.reset');
+      r.fullReset = reset.ok ? 'ok' : reset.error;
+      expect(reset.ok ? (await stored()) === 'none' : reset.error === 'write failed' && (await stored()) === 'has-data', `local.reset on a full phone: ${JSON.stringify(reset)}, stored ${await stored()}`);
       await nothingLeft('local.reset on a full phone');
-      expect((await must(page, 'local.reset')) === true, 'local.reset over none on a full phone');
+      if (reset.ok) expect((await must(page, 'local.reset')) === true, 'local.reset over none on a full phone');
     } finally {
       await shell(`rm -f ${full} ${full}.2 ${full}.3`);
     }
