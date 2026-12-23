@@ -451,13 +451,19 @@ function _renderSessionStrip(container) {
 
 function _bindSessionStrip(strip) {
     let quiet = null;
-    const settle = () => { clearTimeout(quiet); _settleSessionStrip(strip); };
-    strip.addEventListener('scroll', () => {
-        _fillSessionBoxesInReach(strip);
+    let lifted = false; // the last finger left the screen and the strip hasn't settled since
+    const settle = () => {
         clearTimeout(quiet);
-        quiet = setTimeout(settle, SESSION_STRIP_QUIET_MS);
-    }, { passive: true });
+        const free = lifted && !('onscrollend' in window);
+        lifted = false;
+        _settleSessionStrip(strip, free);
+    };
+    const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, SESSION_STRIP_QUIET_MS); };
+    strip.addEventListener('scroll', () => { _fillSessionBoxesInReach(strip); wait(); }, { passive: true });
     strip.addEventListener('scrollend', settle);
+    // Pointer events end when the browser takes the scroll; touchend is the finger's own.
+    strip.addEventListener('touchstart', () => { lifted = false; }, { passive: true });
+    strip.addEventListener('touchend', (e) => { lifted = e.touches.length === 0; if (lifted) wait(); }, { passive: true });
     _bindSessionTaps(strip);
 }
 
@@ -502,12 +508,19 @@ function _fillSessionBoxesInReach(strip) {
         .forEach((i) => _fillSessionBox(strip, i));
 }
 
-function _settleSessionStrip(strip) {
+// `free`: no finger is down and the strip is quiet. Chromium 113 drops its snap
+// animation when a vertical scroll starts during it and leaves the strip between
+// two boxes: go to the nearest.
+function _settleSessionStrip(strip, free) {
     const st = window.WorkoutSessionsState;
     // Hidden (minimised) boxes all measure 0; a session being closed keeps its exercise.
     if (!strip.isConnected || !strip.clientWidth || !st.data || st.closing) return;
-    const k = Array.from(strip.children).findIndex((_, i) => _stripStandsOn(strip, i));
-    if (k < 0) return; // a finger resting between two boxes
+    let k = Array.from(strip.children).findIndex((_, i) => _stripStandsOn(strip, i));
+    if (k < 0) {
+        if (!free) return; // a finger resting between two boxes
+        k = Math.round(strip.scrollLeft / strip.clientWidth);
+        strip.scrollLeft = strip.children[k].offsetLeft;
+    }
     if (k === _sessionBox()) _emptyOtherSessionBoxes(strip, k);
     else _goToSessionBox(k);
 }

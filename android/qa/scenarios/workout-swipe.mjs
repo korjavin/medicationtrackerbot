@@ -126,8 +126,10 @@ async function swipes(ctx, r) {
   // What each touch was for the page: its real length, and where the strip stood from the touch on.
   await page.evaluate(() => {
     const all = (window.__swipeTrace = []);
+    let moved = 0; // when the strip last moved; `still`: how long before the finger-down
+    addEventListener('scroll', (e) => { if (e.target.classList?.contains('wg-session-strip')) moved = performance.now(); }, { passive: true, capture: true });
     addEventListener('touchstart', (e) => {
-      const g = { ms: null, moves: 0, dx: 0, on: e.target.className, at: [] };
+      const g = { ms: null, moves: 0, dx: 0, on: e.target.className, at: [], still: Math.round(performance.now() - moved) };
       const x = e.touches[0].clientX;
       const t = e.timeStamp;
       all.push(g);
@@ -385,8 +387,27 @@ async function swipes(ctx, r) {
     return { rightEdge };
   });
 
+  // WebView 113 drops the snap animation when a vertical scroll starts during it.
+  await check('j. scrolling down right after a swipe: at rest on a whole exercise', async () => {
+    const tries = [];
+    for (const pause of [0, 60, 120, 200, 300]) {
+      await go(1);
+      await flick(...left, 90);
+      if (pause) await sleep(pause);
+      await touch('touchStart', width / 2, mid);
+      for (let i = 1; i <= 8; i++) { await touch('touchMove', width / 2, mid - i * 11); await sleep(8); }
+      await touch('touchEnd');
+      const s = await settled();
+      const pos = await page.evaluate(() => window.__swipeTrace.at(-1).at[0][1]); // where the strip was at the second finger-down
+      tries.push({ pause, pos, landed: s.box });
+      expectAt(s, s.box === 1 ? 1 : 2, `+${pause} ms, from ${pos}`);
+    }
+    if (tries.every((t) => Number.isInteger(t.pos))) throw new Error(`no scroll began while the strip moved: ${JSON.stringify(tries)}`);
+    return { tries };
+  });
+
   // It logs a set.
-  await check('h. a tap on the tick right after a swipe ticks it', async () => {
+  await check('h.a tap on the tick right after a swipe ticks it', async () => {
     await go(2);
     const t = await centre(PENDING);
     await go(1);
@@ -411,8 +432,9 @@ async function swipes(ctx, r) {
   if (end[0] !== done[0] || end[1] !== done[1] || !end[2].startsWith(`${done[2]} `)) failed.push(`DONE SETS over the run: ${JSON.stringify(r.setsOverall)}`);
 
   // Last: some of these taps are real ones. Nothing here waits for the strip to stand. A finger that
-  // went down while it was off an exercise may change no set; one that went down on a standing
-  // exercise is a tap, and may change one set of that exercise only. Afterwards screen and state agree.
+  // went down while it moved may change no set; one that went down on an exercise that stood still
+  // before is a tap, and may change one set of that exercise only. That is also the known limit: a
+  // swipe that falls short springs back, and the tap meant for the next exercise un-ticks a set here. Afterwards screen and state agree.
   await check('i. taps during and right after the movement, without waiting', async () => {
     const taps = [];
     const DONE3 = `${LIVE} .wg-set:nth-child(3 of .wg-set) .wg-set__done`;
@@ -422,12 +444,13 @@ async function swipes(ctx, r) {
       await touch('touchStart', x, y, now);
       await touch('touchEnd', x, y, now + 0.05);
       const s = await settled();
-      const pos = await page.evaluate(() => window.__swipeTrace.at(-1).at[0][1]); // where the strip stood at the finger-down
+      // Where the strip stood at the finger-down, and for how long it hadn't moved.
+      const { pos, still } = await page.evaluate(() => { const g = window.__swipeTrace.at(-1); return { pos: g.at[0][1], still: g.still }; });
       const changed = s.done.flatMap((d, i) => (d === was[i] ? [] : [i]));
       const byOne = changed.every((i) => Math.abs((s.done[i] && s.done[i].split(' | ').length) - (was[i] && was[i].split(' | ').length)) === 1);
-      taps.push({ what, pos, changed, box: s.box, current: s.current });
-      const standing = Math.abs(pos - Math.round(pos)) < 0.005;
-      if (changed.length > (standing ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by a tap with the strip at ${pos}: ${JSON.stringify({ was, now: s.done })}`);
+      taps.push({ what, pos, still, changed, box: s.box, current: s.current });
+      const standing = Math.abs(pos - Math.round(pos)) < 0.005 && still > 16; // a frame without movement
+      if (changed.length > (standing ? 1 : 0) || !byOne || (changed.length && changed[0] !== Math.round(pos))) throw new Error(`DONE SETS changed by a tap with the strip at ${pos}, still for ${still} ms:${JSON.stringify({ was, now: s.done })}`);
       if (s.box !== s.current) throw new Error(`exercise ${s.box} on screen, ${s.current} in the state`);
     };
     // A short drag let go at a standstill, so the page slides back, then a finger on the third done

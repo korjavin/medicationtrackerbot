@@ -10,6 +10,7 @@ steps:
   - Type in Notes, hide the keyboard, swipe to the next exercise and back
   - Type in Notes and, with the keyboard still open, tap Next, then Prev
   - Tap a tick right after a swipe
+  - Swipe, then at once scroll down the list
   - Tap a done set's tick while the page is still moving
   - On the second exercise, use the phone's Back gesture
 invariants:
@@ -21,7 +22,7 @@ invariants:
   - The note is still there, on the exercise it was typed on
   - Next and Prev work while the keyboard is open. On Android a swipe may do nothing then (known limit, med-mtpw); on iPhone it works
   - The tap right after a swipe ticks that set, and that exercise stays on screen
-  - A tap while the page is still moving does nothing; once it stands still a tap is a tap, so one on a done set un-ticks it
+  - A tap while the page is still moving does nothing; once it stands still a tap is a tap, so one on a done set un-ticks it, and a second tap brings the set back as it was. After a swipe that fell short and sprang back this can hit the exercise you meant to leave (known limit)
   - Back minimises the workout and does not also change the exercise
 source: [med-gvp5]
 covered_by:

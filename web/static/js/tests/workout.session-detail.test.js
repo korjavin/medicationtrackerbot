@@ -531,6 +531,20 @@ describe('Workout session takeover (med-xso6.21)', () => {
         expect(window.WorkoutSessionsState.logs[0].sets_completed).toBe(1);
     });
 
+    it('a second tap on the tick brings the set back as it was: weight, reps, type and effort', async () => {
+        const { window, document } = env;
+        await openSession(window, [logFixture({ sets: [
+            { set_index: 0, weight_kg: 40, reps: 12, set_type: 'warmup' },
+            { set_index: 1, weight_kg: 62.5, reps: 7, set_type: 'drop', rpe: 9 },
+        ] })]);
+        const sets = () => JSON.parse(JSON.stringify(window.WorkoutSessionsState.logs[0].sets));
+        const before = sets();
+        setRows(document)[1].querySelector('.wg-set__done').click();
+        expect(sets()).toEqual(before.slice(0, 1));
+        setRows(document)[1].querySelector('.wg-set__done').click();
+        expect(sets()).toEqual(before);
+    });
+
     describe('delete a set (kit WA7/WA7b, med-okwf.6)', () => {
         const threeSets = () => logFixture({ sets: [
             { set_index: 0, weight_kg: 60, reps: 8, set_type: 'normal' },
@@ -1204,6 +1218,47 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(window.WorkoutSessionsState.ui.current).toBe(0);
             await vi.advanceTimersByTimeAsync(150);
             expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+        });
+
+        // Mirrors Chromium 113 (no scrollend): a vertical scroll that starts during
+        // the snap animation ends it, and the strip rests between two boxes. Touch
+        // Events: `touches` holds the fingers still on the screen. That the engine
+        // really stops there only a real one shows (android/qa workout-swipe).
+        it('left between two exercises with no finger down, it goes to the nearest like a settle, once', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            delete window.onscrollend; // jsdom has it, 113 doesn't
+            expect('onscrollend' in window).toBe(false);
+            const fingers = (type, n) => strip().dispatchEvent(Object.assign(new window.Event(type, { bubbles: true }), { touches: Array(n).fill({}) }));
+            const step = vi.spyOn(window, '_goToSessionBox');
+            const rest = async (pos) => {
+                fingers('touchstart', 1);
+                dragTo(pos);
+                await vi.advanceTimersByTimeAsync(5000);
+                fingers('touchstart', 2);
+                fingers('touchend', 1); // one finger is still down
+                await vi.advanceTimersByTimeAsync(5000);
+                expect(strip().scrollLeft).toBe(pos * W);
+                fingers('touchend', 0);
+                dragTo(pos + 0.01); // still moving
+                await vi.advanceTimersByTimeAsync(90);
+                expect(strip().scrollLeft).toBe((pos + 0.01) * W);
+                await vi.advanceTimersByTimeAsync(5000);
+            };
+            await rest(0.6);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            expect(step.mock.calls).toEqual([[1]]);
+            await rest(1.3);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            expect(step).toHaveBeenCalledTimes(1);
+
+            window.onscrollend = null; // an engine with scrollend finishes its own snap
+            fingers('touchstart', 1);
+            dragTo(1.6);
+            fingers('touchend', 0);
+            await vi.advanceTimersByTimeAsync(5000);
+            expect(strip().scrollLeft).toBe(1.6 * W);
         });
 
         // A finger's tap: pointerdown, then a click with detail 1 (UI Events);
