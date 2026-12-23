@@ -44,6 +44,7 @@ gh run download <run> -n ios-visual-web-compare -D /tmp/claude-vw/<run>-webcmp
 ## What is inside
 
 - `ios-visual`: `shots/<device>/<scene>.png` plus `<scene>.json` (probe report) for `iPhone 16e` (390pt) and `iPhone 17 Pro Max` (440pt); `shots/compare/summary.md`, `summary.json` and `diff/<device>/<scene>.png` against master's latest dispatched run.
+- `visual-failure-<width>-<shard>` (7 days, only when a scene failed there): XCTest's screen recording of the run and the full `xcodebuild` log with every step's time, for a failure the last picture does not explain (a lost tap, text that never arrived).
 - `ios-visual-web`: the same scenes from Playwright WebKit (390 and 440pt), Chromium desktop and Pixel 7, and the cloud tier. `ios-visual-web-compare`: the diff against master's `ios-visual-web`.
 - `visual-web-cloud`: the cloud tier's shots.
 - `visual-web-flows`: `summary.md` of the asserting flows in `tests/visual/playwright/flows.mjs`. One device: offline-cold-open, app-update-banner, boot-degraded-reload (real service worker, two stamped builds), firstrun-expired-session (an account of its own). Two devices on one account: eu-register-check, pull-to-refresh. They run in their own `flows` job, which every PR touching `web/`, the cloud server or store, `cmd/cloud`, the Go module or `tests/visual` triggers. Unlike the shots, a failed flow fails the job; `<flow>-failed.png` (and `-failed-b.png` for the second device) is the page at the failure. Run locally: `node tests/visual/playwright/flows.mjs <outDir>` (go on PATH).
