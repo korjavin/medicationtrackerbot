@@ -62,12 +62,10 @@ export default async function dbLossLive(ctx) {
             await sleep(3000);
           } else if (action === 'page process killed') {
             await shell(`kill -9 ${kids.join(' ')}`);
-            await sleep(5000);
+            // The driver keeps the dead page of this app process, so the new one is judged from the log only.
+            await sleep(15_000);
             page = null;
-            for (let k = 0; k < 3 && !page; k++) page = await ctx.attachPage();
-            if (!page) throw new Error('no page after its process was killed');
-            await ctx.waitLocalReady(page);
-            await sleep(3000);
+            row.newPageProcess = (await renderers()).some((p) => !kids.includes(p));
           } else if (action === 'reload') {
             await page.reload();
             await ctx.waitLocalReady(page);
@@ -75,8 +73,10 @@ export default async function dbLossLive(ctx) {
           }
           const between = await lab.logs(t); // before our own reads and saves
           row.byItself = between.lossLine;
-          Object.assign(row, await use(page));
-          row.samePage = await page.evaluate(() => window.__qaSamePage === true);
+          if (page) {
+            Object.assign(row, await use(page));
+            row.samePage = await page.evaluate(() => window.__qaSamePage === true);
+          }
           row.sameProcess = (await lab.alive()) === pid;
           const l = await lab.logs(t);
           row.lossLine = l.lossLine;
