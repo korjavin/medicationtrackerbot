@@ -18,8 +18,8 @@ class LocalLock(on: Boolean) {
     var state = if (on) State.LOCKED else State.UNLOCKED
         private set
     /**
-     * Armed at launch and on going to the background: the next resume prompts once. Never
-     * re-armed by the prompt's own pause/resume, so a cancel leaves the app locked, no loop.
+     * Armed at launch and on going to the background: the next return to the front prompts once. Never
+     * re-armed by the prompt's own pause/resume or focus change, so a cancel leaves the app locked, no loop.
      */
     var promptDue = on
         private set
@@ -41,9 +41,13 @@ class LocalLock(on: Boolean) {
         attempt++
     }
 
-    /** The activity resumed: the attempt to prompt for, or null. */
-    fun activate(local: Boolean): Int? {
-        if (!holds(local) || !promptDue || state != State.LOCKED) return null
+    /**
+     * The activity resumed or its window got the focus: the attempt to prompt for, or null.
+     * [inFront]: both hold. Until then the prompt stays due (bd med-5yht): Android refuses or closes
+     * one asked for while it still switches from the launcher.
+     */
+    fun activate(local: Boolean, inFront: Boolean): Int? {
+        if (!inFront || !holds(local) || !promptDue || state != State.LOCKED) return null
         promptDue = false
         return begin()
     }

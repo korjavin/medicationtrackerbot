@@ -1,0 +1,255 @@
+// The app lock's PIN prompt after a return (bd med-5yht): it opens by itself once and stays; a cancel is
+// final; nothing of the app is in the window before the unlock. Dispatch alone, on API 34 and 35 (~30 min).
+// RETURNS from Home by the app's icon and as many by `am start`, then the other ways back, TIMES each.
+// lock-prompt-events.txt: when each return resumed, got the focus and was asked, from the device's log.
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CREDENTIAL_FIELD } from './local-lock.mjs';
+
+export const retry = false;
+const RETURNS = 30;
+const TIMES = 3;
+const PIN = '1234';
+const HOLD = 4000; // the prompt must still be up after this long
+const WEB = { clazz: 'android.webkit.WebView' };
+const expect = (cond, what) => { if (!cond) throw new Error(what); };
+
+export default async function lockPrompt(ctx) {
+  const { shell, pkg, device, sleep } = ctx;
+  const main = `${pkg}/com.example.medtracker.MainActivity`;
+  const r = (ctx.results.lockPrompt = { api: await shell('getprop ro.build.version.sdk'), count: {}, failed: [] });
+  const has = (sel, timeout) => device.wait(sel, { timeout }).then(() => true, () => false);
+  /** Prompts Android has shown so far; a refused one is not among them. */
+  const asks = async () => Number(await shell('logcat -d -s AuthController:D | grep -c showAuthenticationDialog'));
+  const promptWindow = async () => /Window\{[^}]*BiometricPrompt/.test(await shell('dumpsys window windows'));
+
+  /** The prompt opens by itself within 8 s, once since `before`, is still up HOLD later, and no page shows behind it. */
+  const held = async (before) => {
+    expect(await has(CREDENTIAL_FIELD, 8000), (await has({ text: 'Unlock' }, 1500)) ? 'no prompt, only Unlock' : 'neither prompt nor lock screen');
+    await sleep(HOLD);
+    expect(await promptWindow() && await has(CREDENTIAL_FIELD, 1500), 'the prompt closed by itself');
+    const n = (await asks()) - before;
+    expect(n === 1, `asked ${n} times`);
+    expect(!(await has(WEB, 300)), 'the page is in the window behind the prompt');
+  };
+  const type = async () => {
+    await device.fill(CREDENTIAL_FIELD, PIN);
+    await shell('input keyevent KEYCODE_ENTER');
+    expect(await has(WEB, 10_000), 'the right PIN did not open the app');
+  };
+  /** Open and unlocked, whatever state the last try left. */
+  const recover = async () => {
+    await shell('input keyevent KEYCODE_WAKEUP');
+    await shell(`am start -W -n ${main}`);
+    for (let i = 0; i < 4; i++) {
+      if (await has(CREDENTIAL_FIELD, 3000)) await type().catch(() => {});
+      if (await has(WEB, 1500)) return;
+      await device.tap({ text: 'Unlock' }, { timeout: 3000 }).catch(() => {});
+    }
+    throw new Error('the app stays locked');
+  };
+  const cancel = async () => {
+    // The first Back can close only the keyboard.
+    for (let i = 0; i < 3 && await promptWindow(); i++) { await shell('input keyevent KEYCODE_BACK'); await sleep(1500); }
+    expect(!(await promptWindow()) && await has({ text: 'Unlock' }, 5000), 'Back did not cancel the prompt');
+  };
+  const home = async () => { await shell('input keyevent KEYCODE_HOME'); await sleep(3000); };
+  const back = {
+    icon: async () => {
+      await shell('input swipe 540 1900 540 500 300');
+      await sleep(1500);
+      await device.tap({ text: 'Med Tracker', pkg: /launcher/ });
+    },
+    command: () => shell(`am start -W -n ${main}`),
+  };
+  /** `times` tries of `fn(i)`, each from the open, unlocked app; a failed one is counted and the next goes on. */
+  const tries = (name, times, fn) => ctx.step(`${name}: ${times} of ${times}`, async () => {
+    let ok = 0;
+    for (let i = 0; i < times; i++) {
+      try {
+        await fn(i);
+        await type();
+        ok++;
+      } catch (e) {
+        const error = String(e.message).split('\n')[0];
+        r.failed.push({ name, i, error, at: await shell('date +%T') });
+        ctx.log('LOCK-PROMPT', name, i, error);
+        if (r.failed.filter((f) => f.name === name).length === 1) await ctx.shot(`failed-${name.replace(/\W+/g, '-')}`);
+        await recover();
+      }
+    }
+    r.count[name] = `${ok}/${times}`;
+    ctx.log('LOCK-PROMPT', name, r.count[name]);
+  });
+  /** Screen off, on, and past the keyguard with the PIN. */
+  const screenOffOn = async () => {
+    await shell('input keyevent KEYCODE_POWER');
+    await sleep(2500);
+    await shell('input keyevent KEYCODE_WAKEUP');
+    await sleep(1000);
+    await shell('wm dismiss-keyguard');
+    await sleep(1500);
+    await shell(`input text ${PIN}`);
+    await shell('input keyevent KEYCODE_ENTER');
+  };
+
+  await shell('logcat -G 16M');
+  await shell(`pm clear ${pkg}`);
+  await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  let page = await ctx.launchLocal('today');
+  await page.goto(`${ctx.LOCAL_ORIGIN}/`, { waitUntil: 'load' });
+  await ctx.waitLocalReady(page);
+  const lockAfter = await shell('settings get secure lock_screen_lock_after_timeout');
+  let pinSet = false;
+  try {
+    await ctx.step('app lock on; the task started as the launcher starts it', async () => {
+      const status = () => page.evaluate(() => window.LocalNotifications.__native.call('lock.status'));
+      pinSet = true;
+      await shell(`locksettings set-pin ${PIN}`);
+      await shell('settings put secure lock_screen_lock_after_timeout 0');
+      for (let i = 0; i < 20 && !(await status()).available; i++) await sleep(500);
+      await page.reload({ waitUntil: 'load' });
+      await ctx.waitLocalReady(page);
+      await page.locator('[data-nav-to="settings"]:visible').first().click();
+      await page.locator('#settings-local-lock .wg-toggle').click();
+      await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+      await type();
+      await sleep(1500);
+      expect((await status()).on, 'the app lock is not on');
+      await shell(`am force-stop ${pkg}`);
+      await sleep(1500);
+      await shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${main}`);
+      await recover();
+    });
+
+    for (const by of ['icon', 'command']) {
+      await tries(`return by ${by}`, RETURNS, async () => {
+        const n = await asks();
+        await home();
+        await back[by]();
+        await held(n);
+      });
+    }
+
+    await ctx.step('at Home the page is already out of the window; the first moments of a return show the lock screen', async () => {
+      await home();
+      r.pageAtHome = /WebView/.test(await shell(`dumpsys activity ${main}`));
+      const starting = shell(`am start -n ${main}`);
+      for (let i = 0; i < 4; i++) writeFileSync(join(ctx.out, 'screenshots', `lock-prompt-moment-${i}.png`), await device.screenshot());
+      await starting;
+      expect(!r.pageAtHome, 'the page is still attached at Home');
+      await recover();
+    });
+
+    await tries('cancel is final, Unlock asks', TIMES, async () => {
+      const n = await asks();
+      await home();
+      await back.command();
+      await held(n);
+      await cancel();
+      // The focus goes and comes back: the shade over the lock screen.
+      await shell('cmd statusbar expand-notifications');
+      await sleep(1500);
+      await shell('cmd statusbar collapse');
+      await sleep(HOLD);
+      expect((await asks()) === n + 1, 'a cancel was followed by another prompt');
+      expect(!(await has(WEB, 300)), 'the page shows after a cancel');
+      await device.tap({ text: 'Unlock' });
+      await held(n + 1);
+    });
+
+    await tries('Home with the prompt open', TIMES * 2, async (i) => {
+      let n = await asks();
+      await home();
+      await back.command();
+      await held(n);
+      n = await asks();
+      await home();
+      expect(!(await promptWindow()), 'the prompt stayed over the launcher');
+      await back[i % 2 ? 'command' : 'icon']();
+      await held(n);
+    });
+
+    await tries('screen off and on', TIMES, async () => {
+      const n = await asks();
+      await screenOffOn();
+      await held(n);
+    });
+
+    await tries('screen off and on with the prompt open', TIMES, async () => {
+      let n = await asks();
+      await home();
+      await back.command();
+      await held(n);
+      n = await asks();
+      await screenOffOn();
+      await held(n);
+    });
+
+    await tries('screen off and on, phone not locked', TIMES, async () => {
+      const n = await asks();
+      await shell('settings put secure lock_screen_lock_after_timeout 600000');
+      try {
+        await shell('input keyevent KEYCODE_SLEEP');
+        await sleep(2500);
+        await shell('input keyevent KEYCODE_WAKEUP');
+        await shell('wm dismiss-keyguard');
+        await held(n);
+      } finally { await shell('settings put secure lock_screen_lock_after_timeout 0'); }
+    });
+
+    await tries('rotation with the prompt open and after a cancel', TIMES, async () => {
+      const n = await asks();
+      // The app is portrait only: without this the display would not turn at all.
+      await shell('wm set-ignore-orientation-request true');
+      const turn = async (to) => { await shell(`settings put system user_rotation ${to}`); await sleep(2500); };
+      try {
+        await home();
+        await back.command();
+        await held(n);
+        await turn(1);
+        r.rotated = (await shell('dumpsys window displays')).match(/mCurrentRotation=\w+|\brotation=\d/)?.[0];
+        expect(await promptWindow(), 'the prompt closed on rotation');
+        await turn(0);
+        expect(await promptWindow(), 'the prompt closed on rotation back');
+        await cancel();
+        await turn(1);
+        await turn(0);
+        expect((await asks()) === n + 1, 'a rotation asked again');
+        expect(!(await has(WEB, 300)), 'the page shows after a rotation');
+      } finally {
+        await shell('settings put system user_rotation 0');
+        await shell('wm set-ignore-orientation-request false');
+      }
+      await device.tap({ text: 'Unlock' });
+      await held(n + 1);
+    });
+
+    await tries('cold start', TIMES, async () => {
+      const n = await asks();
+      await shell(`am force-stop ${pkg}`);
+      await sleep(1500);
+      await shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${main}`);
+      await held(n);
+    });
+
+    page = await ctx.attachPage();
+    await tries('return by a notification tap', TIMES, async () => {
+      expect(page, 'no page to post the notification from');
+      await page.evaluate(() => window.LocalNotifications.__native.call('notifications.test'));
+      const n = await asks();
+      await home();
+      await shell('cmd statusbar expand-notifications');
+      await sleep(1500);
+      await device.tap({ text: 'Test notification' });
+      await held(n);
+    });
+
+    expect(!r.failed.length, `${r.failed.length} tries failed: ${JSON.stringify(r.count)}`);
+  } finally {
+    writeFileSync(join(ctx.out, 'lock-prompt-events.txt'), await shell("logcat -d -b events,system,main | grep -E 'wm_on_(resume|stop)_called|input_focus|showAuthenticationDialog|onDialogDismissed|Evicting|not foreground|START u0'"));
+    if (pinSet) await shell(`locksettings clear --old ${PIN}`);
+    if (lockAfter && lockAfter !== 'null') await shell(`settings put secure lock_screen_lock_after_timeout ${lockAfter}`);
+    else await shell('settings delete secure lock_screen_lock_after_timeout');
+  }
+}
