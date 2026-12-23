@@ -931,6 +931,26 @@ export const PRIVACY_MANIFEST = [
     },
   },
   {
+    // bd med-4kmt.14. A release build does not list the bridge ops yet (bd
+    // med-4kmt.14.7), so it keeps no log.
+    id: 'local-log',
+    mode: 'local',
+    feature: 'On-device mode (Android app, test builds only for now) — the app\'s own log of your records',
+    boundary: 'on-device',
+    data: 'A second copy of every on-device record as readable text: its id, type, time and content. When you delete an entry, its content is removed at the next app start; the id, the type and the time of deletion stay',
+    destination: 'Nowhere. A file in the app\'s private storage on the phone; not in Google\'s backup or a device-to-device transfer',
+    operatorVisibility: 'none',
+    retention: 'Until "Erase data on this phone","Join and erase", or you delete the app or its data',
+    activation: 'on-device',
+    activationNote: 'only without an account; it is there so that records can be brought back when the phone\'s web engine loses its database',
+    byo: 'n/a',
+    evidence: ['web/cloud/js/local-log.js:1'],
+    code: { go: [], hosts: [] },
+    docSignal: null,
+    userCopy: null, // the same records, on the same phone
+    userCopyCoveredBy: 'local-records',
+  },
+  {
     id: 'local-egress',
     mode: 'local',
     feature: 'On-device mode (iPhone and Android apps) — network',

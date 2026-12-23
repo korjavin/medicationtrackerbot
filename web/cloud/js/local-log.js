@@ -35,7 +35,7 @@ const ENTRY_CHARS = 64;
 // Refused for what is in the call: smaller calls may pass.
 const REFUSED = new Set(['too large', 'invalid rows']);
 // Only these reach the diagnostic log as they are.
-const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'damaged',
+const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'read failed', 'invalid gen', 'damaged',
   'store without a generation, log complete', 'store without a generation, log not complete']);
 
 // The log's ids are text and the store's are text or numbers: as JSON, 1 and '1'
@@ -89,9 +89,17 @@ export async function startLog({ win }) {
       over = true;
       return false;
     }
-    const info = await call('log.info');
-    const known = info && (info.gen === null || typeof info.gen === 'string') && info.maxAppend > 0;
-    if (!known) throw new Error('odd answer');
+    let info;
+    try {
+      info = await call('log.info');
+      const known = info && (info.gen === null || typeof info.gen === 'string') && info.maxAppend > 0;
+      if (!known) throw new Error('odd answer');
+    } catch (e) {
+      // A log nobody could look at is not touched in this page ("read failed"
+      // is one with records in it). Behind the lock it is asked for again.
+      over = e !== STOPPED && e?.message !== 'locked';
+      throw e;
+    }
     const { gen: own, keep } = await readLogGen();
     if (!own && info.gen !== null) {
       over = true;

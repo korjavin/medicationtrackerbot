@@ -5,14 +5,17 @@
 //
 //   const log = createShellLog();
 //   if (log.ops.includes(op)) return log.answer(op, args);   // in a fake shell
+//   if (op === 'local.reset') log.reset(args);
 //
+// The errors of a broken disk ("read failed", "write failed", "erase failed")
+// are the test's to throw.
 // The app lock is the shell's: while it holds, only log.append is answered.
 
 const GEN = /^[A-Za-z0-9_-]{8,64}$/;
 const isEntry = (e) => !!e && typeof e.id === 'string' && typeof e.type === 'string' && Number.isFinite(e.ts)
     && typeof e.del === 'boolean' && typeof e.body === 'string';
 
-export function createShellLog({ max = 5_000_000, maxAppend = 1_000_000 } = {}) {
+export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
     const log = {
         ops: ['log.info', 'log.begin', 'log.append', 'log.complete', 'log.read', 'log.erase'],
         max,
@@ -25,6 +28,11 @@ export function createShellLog({ max = 5_000_000, maxAppend = 1_000_000 } = {}) 
             for (const e of of?.file ?? []) if (!(byId.get(e.id)?.ts > e.ts)) byId.set(e.id, e);
             return byId;
         },
+        // The log's part of local.reset, before anything else is reset.
+        reset(args) {
+            if (args?.keepLog === true) throw new Error('unsupported: keepLog'); // until bd med-4kmt.14.2
+            log.answer('log.erase');
+        },
         answer(op, args = {}) {
             const { active } = log;
             const chars = () => [...log.entries().values()].reduce((sum, e) => sum + e.body.length, 0);
@@ -36,7 +44,7 @@ export function createShellLog({ max = 5_000_000, maxAppend = 1_000_000 } = {}) 
                     max: log.max, maxAppend: log.maxAppend, damaged: false, kept: log.kept.length,
                 };
             case 'log.begin':
-                if (!GEN.test(args.gen)) throw new Error('invalid generation');
+                if (!GEN.test(args.gen)) throw new Error('invalid gen');
                 if (![undefined, 'drop', 'keep'].includes(args.old)) throw new Error('fake: not built');
                 if (args.old === 'keep' && active) log.kept.push(active);
                 log.active = { gen: args.gen, complete: false, file: [] };

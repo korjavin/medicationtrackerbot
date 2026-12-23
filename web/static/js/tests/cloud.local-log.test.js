@@ -62,7 +62,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 if (!s.ops.includes(op)) throw new Error(`unsupported: ${op}`);
                 return s.log.answer(op, args);
             }
-            if (op === 'local.reset') { s.log.answer('log.erase'); s.state = 'none'; return true; }
+            if (op === 'local.reset') { s.log.reset(args); s.state = 'none'; return true; }
             if (op === 'local.state') {
                 if (args?.set) s.state = args.set;
                 return { state: s.state ?? 'none' };
@@ -348,7 +348,28 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(await logKeys()).toEqual({});
         });
 
-        it('another generation than the log has: a new log, filled', async () => {
+        it.each([
+            ['cannot be read', () => { throw new Error('read failed'); }],
+            ['does not answer', never],
+        ])('a log that %s is left alone in this page, whatever is saved; the next start looks again', async (_, info) => {
+            await logged();
+            shell.log.active.gen = 'somebody-elses'; // the page would begin if it knew
+            const before = structuredClone(shell.log.active);
+            shortLimit();
+            shell.on['log.info'] = info;
+            await boot();
+            await wait(100);
+            shell.on = {};
+            await put(80);
+            await wait();
+            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+            expect(shell.log.active).toEqual(before);
+            expect(await waitingIds()).toContain('w-80');
+            await logged();
+            await expectLogEqualsStore();
+        });
+
+        it('another generation than the log has: a new log, filled',async () => {
             await logged();
             await put(80);
             await settled();
