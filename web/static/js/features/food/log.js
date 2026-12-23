@@ -336,7 +336,6 @@ function bindFoodDayStrip() {
     if (!strip) return;
     const middle = strip.children[1];
     let held = false; // a finger is down
-    let moving = false; // it came down on a strip away from the middle
     let drawing = false; // the day has stepped, its list is not on the page yet
     let quiet = null;
     let swiped = false; // a finger moved the strip away from the middle: only then may the day step
@@ -372,12 +371,11 @@ function bindFoodDayStrip() {
             if (tries-- > 0) place(swiped ? nearest : middle);
         } else if (nearest === middle) {
             swiped = false;
-            moving = false;
             tries = 3;
         } else if (swiped) {
             swiped = false;
             tries = 3;
-            // Never under an open sheet (Add tapped while the strip still slid): the day stays.
+            // Never under an open sheet (Add or a row tapped while the strip still slid): the day stays.
             if (window.ModalManager.hasClosable()) { place(middle); return; }
             drawing = true;
             drawn.observe(document.getElementById('food-list'), { childList: true });
@@ -393,21 +391,12 @@ function bindFoodDayStrip() {
     };
     strip.addEventListener('touchstart', (e) => {
         held = true;
-        moving = far(middle) > 1;
-        if (!moving) swiped = true;
+        if (far(middle) <= 1) swiped = true;
         // On the element itself: a list drawn anew takes it off the page, and its
         // lift, still sent to it, would not bubble to the strip.
         e.target.addEventListener('touchend', lift, { passive: true });
         e.target.addEventListener('touchcancel', lift, { passive: true });
     }, { passive: true });
-    // A tap on the sliding page only stops it: the row under the finger is of the
-    // day that is leaving.
-    strip.addEventListener('click', (e) => {
-        if (!moving) return;
-        moving = false;
-        e.preventDefault();
-        e.stopPropagation();
-    }, true);
     strip.addEventListener('scroll', wait, { passive: true });
     strip.addEventListener('scrollend', settle);
     // Shown (also again after Back), or turned: on the middle, before it paints.

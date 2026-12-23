@@ -155,16 +155,17 @@ export default async function foodSwipeEntries(ctx) {
       // A tap that only stopped the page, or met a list not drawn yet, opens nothing: tap again.
       const opened = () => page.evaluate(() => window.__gate.ops.at(-1));
       // The list drawn a second time (stored rows first, then the fresh ones) takes an open menu with it.
-      const ready = () => (op === 'delete' ? menu() : open());
+      // On the sliding page a tap meant for a row's menu can hit the row: what opened is what is judged.
+      const ready = async () => ({ 'food-add-sheet': 'add', 'food-modal': 'edit' })[await open()] || ((await menu()) && 'delete');
       row.taps = 1;
-      while (!(await until(ready, 900)) || (op === 'delete' && (await sleep(500), !(await menu())))) {
+      while ((await until(ready, 900)) !== 'add' && (await sleep(500), !(row.op = await ready()))) {
         if (++row.taps > 8) throw new Error(`${situation}: eight taps opened nothing: ${JSON.stringify([target, await page.evaluate(() => [window.__gate.downs, window.__gate.ops.length])])}`);
         await shell(tapCmd(target));
       }
       const { down } = await opened();
       row.screen = down;
-      if (op === 'add') await addEntry(id, row, stored, extra);
-      else await changeEntry(op, id, row, stored);
+      if (row.op === 'add') await addEntry(id, row, stored, extra);
+      else await changeEntry(row.op, id, row, stored);
       row.ok = true;
       r.table.push(row);
       ctx.log('entry', JSON.stringify(row));
