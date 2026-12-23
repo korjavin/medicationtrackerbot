@@ -14,6 +14,7 @@ invariants:
   - The second tap brings back exactly that set; no other set changes
   - The workout saved in between has the other sets, in their order
   - A set ticked before the ones above it stays in its row
+  - A set answered with "It's right" keeps that answer when a set above it is ticked, un-ticked or deleted
   - Known limit - after the app is closed fully, or on another device, the un-ticked values are gone; the done sets come first and an ordinary open row with the usual suggestion follows them
 covered_by:
   web: 'web/static/js/tests/workout.session-detail.test.js#an un-ticked set keeps its row and its values (med-5rpf)'

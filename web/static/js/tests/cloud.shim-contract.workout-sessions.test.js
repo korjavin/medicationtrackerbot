@@ -3429,6 +3429,64 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
                 expect((await stored(session)).sets).toEqual(sets);
             }
         });
+
+        // "It's right" on two sets with different weights, "c" when stored: a
+        // tap on the set above shifts both by one place in what is saved.
+        const answers = async (session) => ((await stored(session)).sets || []).map((s) => `${s.weight_kg}${s.confirmed ? 'c' : ''}`);
+
+        it('"It\'s right" stays on the last set when the middle one is un-ticked; ticked again, the middle one\'s answer waits for the next save', async () => {
+            const { session } = await threeDone();
+            for (const i of [1, 2]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+            await tap(0, 1);
+            expect(await answers(session)).toEqual(['40', '60c']);
+            // Known limit (R5): at its place the stored log has the confirmed 60, and no confirmed 50.
+            await tap(0, 1);
+            expect(await answers(session)).toEqual(['40', '50', '60c']);
+            env.window._setSessionSetField(0, 0, 'reps', '9');
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+        });
+
+        it('"It\'s right" stays on the other sets when the first one is deleted', async () => {
+            const { session } = await threeDone();
+            for (const i of [1, 2]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            const removed = env.window._deleteSessionSet(0, 0);
+            await vi.waitFor(() => expect(env.document.querySelector('.mt-confirm-modal__confirm')).not.toBeNull());
+            env.document.querySelector('.mt-confirm-modal__confirm').click();
+            await removed;
+            await env.window.flushPendingAutosave();
+            expect(await answers(session)).toEqual(['50c', '60c']);
+        });
+
+        it('"It\'s right" stays on the other sets when an open row above them is ticked', async () => {
+            const { session } = await threeDone();
+            await tap(0, 0);
+            for (const i of [0, 1]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['50c', '60c']);
+            await tap(0, 0);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+        });
+
+        // A writer that echoes the stored answers with a weight changed (an old
+        // client, an assistant; med-l5yr.5). The page drops the answer itself.
+        it('an echoed "It\'s right" goes with a new weight, and holds for a weight another set has confirmed', async () => {
+            const { session } = await threeDone();
+            const { id } = await stored(session);
+            const echo = async (...kg) => {
+                await env.window.apiCallDirect('/api/workout/sessions/logs/update', 'POST', {
+                    id, sets: kg.map((w, i) => ({ set_index: i, weight_kg: w, reps: 5, confirmed: true })),
+                });
+                return answers(session);
+            };
+            expect(await echo(50, 60)).toEqual(['50c', '60c']);
+            expect(await echo(300, 60)).toEqual(['300', '60c']);
+            expect(await echo(50, 60)).toEqual(['50c', '60c']);
+            expect(await echo(60, 60)).toEqual(['60c', '60c']);
+        });
     });
 
     describe('a plan lowered in the editor while the workout has more sets done', () => {
