@@ -278,19 +278,40 @@ export default async function workoutSwipe(ctx) {
   });
 
   await check('notes: typed, then swiped away, are kept', async () => {
-    await go(2);
-    await ctx.tapElement(page, `${LIVE} .wg-workouts-session-exercise__field--notes input`);
-    await sleep(2500);
-    await shell('input text swipenote');
-    await sleep(1000);
-    const view = await page.evaluate(() => { const b = document.querySelector('.wg-session-strip').getBoundingClientRect(); return b.top + b.height / 3; });
-    await flick(...right, 200, view);
-    const s = await settled();
-    const notes = await page.evaluate(() => window.WorkoutSessionsState.logs.map((l) => l.notes || ''));
-    await ctx.stableShot('notes-next');
-    if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
-    if (s.box !== 1 || s.current !== 1 || String(notes) !== ',,swipenote') throw new Error(JSON.stringify({ box: s.box, current: s.current, notes }));
-    return { notes };
+    r.notes = [];
+    let want = '';
+    for (const [how, typed, hideKeyboard, slow] of [
+      ['keyboard open, nothing typed', '', false, false],
+      ['keyboard open, typed', 'swipenote', false, false],
+      ['typed, keyboard hidden, field focused', 'b', true, false],
+      ['keyboard open, typed, slow adb drag', 'c', false, true],
+    ]) {
+      await go(2);
+      await ctx.tapElement(page, `${LIVE} .wg-workouts-session-exercise__field--notes input`);
+      await sleep(2500);
+      const ime = await ctx.imeShown();
+      if (typed) await shell(`input keyevent KEYCODE_MOVE_END; input text ${typed}`);
+      want += typed;
+      if (hideKeyboard) await shell('input keyevent KEYCODE_BACK');
+      await sleep(1500);
+      const before = await page.evaluate((x) => {
+        const b = document.querySelector('.wg-session-strip').getBoundingClientRect();
+        const y = b.top + b.height / 3;
+        const v = visualViewport;
+        const hit = document.elementFromPoint(x, y);
+        return { y, hit: `${hit?.tagName}.${hit?.className}`, focus: document.activeElement?.tagName, inner: innerHeight, visual: [v.width, v.height, v.offsetLeft, v.offsetTop, v.scale].map(Math.round) };
+      }, right[0]);
+      if (slow) await shell(swipeCmd(width * 0.2, width * 0.85, 1200, before.y));
+      else await flick(...right, 200, before.y);
+      const s = await settled();
+      const notes = await page.evaluate(() => window.WorkoutSessionsState.logs.map((l) => l.notes || ''));
+      r.notes.push({ how, ime, ...before, box: s?.box, current: s?.current, notes, ok: s?.box === 1 && s?.current === 1 && notes[2] === want, trace: await trace(1) });
+      await ctx.stableShot(`notes-${r.notes.length}`);
+      if (await ctx.imeShown()) await shell('input keyevent KEYCODE_BACK');
+    }
+    const bad = r.notes.filter((n) => !n.ok);
+    if (bad.length) throw new Error(bad.map((n) => `${n.how}: box ${n.box}, notes ${n.notes}`).join('; '));
+    return { ok: r.notes.length };
   });
 
   await check('accessibility tree at rest: one exercise', async () => {
