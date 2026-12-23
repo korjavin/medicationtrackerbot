@@ -30,7 +30,8 @@ async function swipes(ctx, r) {
   let misses = [];
 
   await shell('cmd overlay enable-exclusive --category com.android.internal.systemui.navbar.gestural');
-  const page = await ctx.step('launch: fifteen days of food', () => ctx.launchLocal(ctx.inputs?.timer ? 'flow-food-swipe-timer' : 'flow-food-swipe'));
+  const launch = () => ctx.launchLocal(ctx.inputs?.timer ? 'flow-food-swipe-timer' : 'flow-food-swipe');
+  let page = await ctx.step('launch: fifteen days of food', launch);
   await sleep(3000);
   r.engine = await page.evaluate(() => ({ ua: navigator.userAgent.match(/Chrome\/[\d.]+/)?.[0], scrollend: 'onscrollend' in window, coarse: matchMedia('(any-pointer: coarse)').matches, fine: matchMedia('(any-pointer: fine)').matches }));
   r.navigationMode = await shell('settings get secure navigation_mode'); // 2 = gestures
@@ -109,8 +110,21 @@ async function swipes(ctx, r) {
     if (s.date !== n || s.list !== n || s.pos !== 1) throw new Error(`could not stand on day ${n}: ${JSON.stringify(s)}`);
     return s;
   };
-  const stored = await logs();
+  let stored = await logs();
   r.logs = stored.split('\n').length;
+  // WebView 113 sometimes stops answering DevTools touches until the app starts again (bd med-gu60,
+  // adb's never): named in r.hangs, the app relaunched and the whole check repeated, not counted.
+  r.hangs = [];
+  const hung = async (e, name) => {
+    if (r.engine.scrollend || !/^no answer to touch/.test(e?.message) || r.hangs.length >= 6) return false;
+    r.hangs.push({ check: name, error: e.message });
+    ctx.log('HANG med-gu60', `${name}: ${e.message}; relaunch`);
+    page = await launch();
+    await sleep(3000);
+    cdp = await page.context().newCDPSession(page);
+    stored = await logs(); // the scene seeds its logs anew
+    return true;
+  };
   const check = async (name, fn) => {
     r.now = name;
     ctx.log('check', name);
@@ -118,8 +132,16 @@ async function swipes(ctx, r) {
       await ctx.step(name, async () => {
         const problems = [];
         let seen;
-        misses = [];
-        try { seen = await fn(); } catch (e) { problems.push(String(e?.message || e).split('\n')[0]); }
+        for (let again = true; again;) {
+          again = false;
+          misses = [];
+          const rows = r.table.length;
+          try { seen = await fn(); } catch (e) {
+            again = await hung(e, name);
+            if (again) r.table.length = rows;
+            else problems.push(String(e?.message || e).split('\n')[0]);
+          }
+        }
         problems.push(...misses);
         if ((await logs()) !== stored) problems.push('FOOD LOGS changed');
         r.checks[name] = { ...seen, ...(problems.length && { problems }) };
@@ -131,7 +153,7 @@ async function swipes(ctx, r) {
     }
   };
 
-  const cdp = await page.context().newCDPSession(page);
+  let cdp = await page.context().newCDPSession(page);
   const touch = async (type, x, y, timestamp) => {
     let timer;
     const silent = new Promise((_, no) => { timer = setTimeout(() => no(new Error(`no answer to ${type} in 30 s`)), 30_000); });
@@ -200,6 +222,30 @@ async function swipes(ctx, r) {
       at += way === back ? 1 : -1;
       at = (await expectDay(at, `flick ${way === back ? 'back' : 'on'}`)).date;
     }
+  });
+
+  // The system's own touches, no DevTools in between.
+  await check('h. adb: ten single swipes one day each, ten pairs one way one or two days', async () => {
+    const ways = { back: swipeCmd(...back, 90, card), on: swipeCmd(...on, 90, card) };
+    await go(3);
+    let at = 3;
+    for (const way of ['back', 'back', 'on', 'back', 'on', 'on', 'back', 'on', 'on', 'back']) {
+      await shell(ways[way]);
+      at += way === 'back' ? 1 : -1;
+      at = (await expectDay(at, `adb ${way}`)).date;
+    }
+    const landed = [];
+    for (const way of ['back', 'on']) {
+      for (const pause of [0, 0.1, 0.3, 0.6, 1]) {
+        await go(5);
+        await shell(`${ways[way]}; sleep ${pause}; ${ways[way]}`);
+        const s = await settled();
+        const sign = way === 'back' ? 1 : -1;
+        await expectDay(s.date === 5 + 2 * sign ? s.date : 5 + sign, `adb two ${way}, +${pause} s`);
+        landed.push([way, pause, Math.abs(s.date - 5)]);
+      }
+    }
+    return { landed };
   });
 
   // One day or two (D6): a second flick before the jump back meets the end of the strip.

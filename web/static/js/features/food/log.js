@@ -320,8 +320,9 @@ function shiftFoodDate(deltaDays) {
     const day = foodDayAt(dateFilter.value, deltaDays);
     if (!day) return;
     dateFilter.value = day;
-    loadFoodLogs();
+    const loaded = loadFoodLogs();
     updateFoodDateNav();
+    return loaded;
 }
 
 // The day strip (med-v7g8): previous day, the day shown, next day, a native
@@ -334,9 +335,9 @@ function bindFoodDayStrip() {
     const strip = document.getElementById('food-days');
     if (!strip) return;
     const middle = strip.children[1];
-    let touched = null; // what the finger went down on, until the last one lifts
-    // A list drawn anew takes that element off the page, and its lift never gets here.
-    const held = () => !!touched && touched.isConnected;
+    let held = false; // a finger is down
+    let moving = false; // it came down on a strip away from the middle
+    let drawing = false; // the day has stepped, its list is not on the page yet
     let quiet = null;
     let swiped = false; // a finger moved the strip away from the middle: only then may the day step
     let tries = 3; // corrections left: the engine can override a position set while it still moves the page
@@ -344,12 +345,15 @@ function bindFoodDayStrip() {
     const far = (box) => Math.abs(strip.scrollLeft - box.offsetLeft);
     const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, FOOD_STRIP_QUIET_MS); };
     const place = (box) => { strip.scrollLeft = box.offsetLeft; wait(); };
-    // Back to the middle in the frame that has the new day's list: a jump before
-    // it showed the old list for up to three frames.
-    const drawn = new MutationObserver(() => {
+    // Back to the middle in the frame that has the new day's list, never before:
+    // it would show the old day's rows, open to a tap, under the new date.
+    const back = () => {
         drawn.disconnect();
-        if (!held()) place(middle);
-    });
+        if (!drawing) return;
+        drawing = false;
+        if (!held) place(middle);
+    };
+    const drawn = new MutationObserver(back);
     // Two fresh frames must show it standing: on a busy page the quiet time can
     // pass before the engine's own movement is known here.
     const settle = () => {
@@ -358,7 +362,7 @@ function bindFoodDayStrip() {
         requestAnimationFrame(() => requestAnimationFrame(() => rest(left)));
     };
     const rest = (left) => {
-        if (held() || !strip.clientWidth) return; // the lift or the ResizeObserver goes on from here
+        if (held || drawing || !strip.clientWidth) return; // the lift, back() or the ResizeObserver goes on from here
         if (strip.scrollLeft !== left) { wait(); return; }
         const nearest = boxes().sort((a, b) => far(a) - far(b))[0];
         if (far(nearest) > 1) {
@@ -368,27 +372,42 @@ function bindFoodDayStrip() {
             if (tries-- > 0) place(swiped ? nearest : middle);
         } else if (nearest === middle) {
             swiped = false;
+            moving = false;
             tries = 3;
         } else if (swiped) {
             swiped = false;
             tries = 3;
+            // Never under an open sheet (Add tapped while the strip still slid): the day stays.
+            if (window.ModalManager.hasClosable()) { place(middle); return; }
+            drawing = true;
             drawn.observe(document.getElementById('food-list'), { childList: true });
-            shiftFoodDate(nearest === strip.firstElementChild ? -1 : 1);
-            wait(); // no list drawn by then: back to the middle all the same
+            // A load that ends without drawing must not leave the strip on a date.
+            Promise.resolve(shiftFoodDate(nearest === strip.firstElementChild ? -1 : 1)).then(back, back);
         } else if (tries-- > 0) place(middle);
     };
     const lift = (e) => {
         if (e.touches.length) return;
-        touched = null;
+        held = false;
         tries = 3;
         wait();
     };
     strip.addEventListener('touchstart', (e) => {
-        touched = e.target;
-        if (far(middle) <= 1) swiped = true;
+        held = true;
+        moving = far(middle) > 1;
+        if (!moving) swiped = true;
+        // On the element itself: a list drawn anew takes it off the page, and its
+        // lift, still sent to it, would not bubble to the strip.
+        e.target.addEventListener('touchend', lift, { passive: true });
+        e.target.addEventListener('touchcancel', lift, { passive: true });
     }, { passive: true });
-    strip.addEventListener('touchend', lift, { passive: true });
-    strip.addEventListener('touchcancel', lift, { passive: true });
+    // A tap on the sliding page only stops it: the row under the finger is of the
+    // day that is leaving.
+    strip.addEventListener('click', (e) => {
+        if (!moving) return;
+        moving = false;
+        e.preventDefault();
+        e.stopPropagation();
+    }, true);
     strip.addEventListener('scroll', wait, { passive: true });
     strip.addEventListener('scrollend', settle);
     // Shown (also again after Back), or turned: on the middle, before it paints.
@@ -807,6 +826,9 @@ async function loadFoodLogs() {
     // the same cache without invalidating it.
     const cacheKey = `food_${dateStr}_v2`;
     const cached = await window.DataStore.getCached(cacheKey);
+    // The day changed meanwhile: these rows must not stand under another date.
+    const left = () => dateFilter.value !== dateStr;
+    if (left()) return;
     if (cached) {
         _renderFoodData(cached.groups, cached.weekStats, window.FoodLog.macrosRange, dateStr);
         renderFoodDayStatus(cached.incomplete === true);
@@ -841,12 +863,13 @@ async function loadFoodLogs() {
         // The key already matches the `food_` family prefix registered at boot.
         const incomplete = await fetchFoodDayIncomplete(dateStr, !!(cached && cached.incomplete === true));
         await window.DataStore.setCachedWithTags(cacheKey, { groups: groups || [], weekStats: persistedWeekStats, incomplete }, ['food']);
+        if (left()) return;
 
         _renderFoodData(groups || [], persistedWeekStats, window.FoodLog.macrosRange, dateStr);
         renderFoodDayStatus(incomplete);
     } catch (e) {
         console.error(e);
-        if (!cached) {
+        if (!cached && !left()) {
             list.replaceChildren(createErrorState('Failed to load food logs.', () => loadFoodLogs()));
         }
     }
