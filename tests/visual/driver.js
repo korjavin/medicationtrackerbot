@@ -44,7 +44,7 @@
 
     // Time-dependent text ("Now 05:28", "in 3h 25m", past/future readings)
     // must not depend on when the job runs: every Date the page makes reads
-    // today at 23:00 local, after all of the fixture's (shifted) entries, and
+    // the seed's day at 23:00 local, after all of the fixture's (shifted) entries, and
     // ticks from there so timeouts and debounces keep working. Installed at
     // document start (QA=1 loads this script right after the local entry; the
     // cloud pass injects it with addInitScript), before any app script.
@@ -54,8 +54,17 @@
         const Real = window.Date;
         // The jsdom suite re-evaluates the driver: keep its clock, drop a clockAdvance.
         if (Real.wgQAPinned) { Real.wgQAShift = 0; return; }
-        const d = new Real();
-        const pin = new Real(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute, 0).getTime();
+        // The seed's rows sit on the day it was imported, so a run that crosses
+        // midnight must stay on it (bd med-e7sq): the store's first pinned load
+        // records the day. It lives in localStorage, next to the store: an app
+        // relaunch keeps both, an erase or a fresh install clears both.
+        let day = localDate(new Real());
+        try {
+            day = window.localStorage.getItem('wg-qa-day') || day;
+            window.localStorage.setItem('wg-qa-day', day);
+        } catch (_) { /* no storage: today */ }
+        const [y, m, d] = day.split('-').map(Number);
+        const pin = new Real(y, m - 1, d, hour, minute, 0).getTime();
         const t0 = window.performance.now();
         const now = () => pin + QADate.wgQAShift + Math.floor(window.performance.now() - t0);
         function QADate(...args) {

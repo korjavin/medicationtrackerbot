@@ -172,6 +172,31 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(window.document.getElementById('food-add-primary-btn').textContent).toBe('Add 200 g · 130 kcal');
     });
 
+    it('a run that crosses midnight stays on the seed\'s day: the food rows and the workout are still today\'s (med-e7sq)', async () => {
+        const { window } = env;
+        const RealDate = window.Date;
+        // The device clock at that load: a fresh document has no pin yet.
+        const deviceClock = (day, h, m) => {
+            const at = new RealDate(2026, 11, day, h, m).getTime();
+            window.Date = class extends RealDate {
+                constructor(...a) { super(...(a.length ? a : [at])); }
+                static now() { return at; }
+            };
+        };
+        try {
+            deviceClock(22, 23, 58);
+            expect(await load('today')).toBeNull(); // seeds
+            deviceClock(23, 0, 2);
+            expect(await load('food-log')).toMatchObject({ ok: true, failed: [] });
+            expect(window.document.querySelectorAll('#food-list .wg-food-item-row').length).toBeGreaterThan(0);
+            expect(await load('workout-next-card')).toMatchObject({ ok: true, failed: [] });
+            expect(window.document.querySelector('#next-workout-card .wg-wn .wg-eyebrow').textContent).toMatch(/^Today · /);
+            expect(new window.Date().toDateString()).toBe('Tue Dec 22 2026');
+        } finally {
+            window.Date = RealDate;
+        }
+    }, 30000);
+
     it('the seeded Food log shows no incomplete-day chip: it pushes the last row down, so food-last-row-menu has no room below (med-jo9z)', async () => {
         const { window } = env;
         expect(await load('today')).toBeNull();
