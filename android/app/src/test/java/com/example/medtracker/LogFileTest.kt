@@ -1,0 +1,247 @@
+package com.example.medtracker
+
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import kotlin.random.Random
+
+/** bd med-4kmt.14.1: the log's file, without Android. */
+class LogFileTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val dir by lazy { File(tmp.root, "log/host") }
+    private val file by lazy { File(dir, "active") }
+    /** A new process: nothing remembered. */
+    private fun log() = LogFile(dir)
+
+    private fun entry(id: String, ts: Number, body: String, del: Boolean = false) = LogFile.Entry(id, "t", ts.toDouble(), del, body)
+    private fun refused(what: String, run: () -> Unit) = assertEquals(what, assertThrows(LogFile.Refused::class.java, run).message)
+    private fun damaged(run: () -> Unit) { assertThrows(LogFile.Damaged::class.java, run) }
+    private fun started(vararg rows: LogFile.Entry) = log().apply { begin(GEN); append(GEN, rows.toList()); complete(GEN) }
+
+    @Test
+    fun theOpsAndTheirErrors() {
+        val l = log()
+        assertEquals(null, l.info().gen)
+        refused("no log") { l.read() }
+        refused("wrong generation") { l.append(GEN, listOf(entry("a", 1, "x"))) }
+        refused("wrong generation") { l.complete(GEN) }
+        for (bad in listOf(null, 12345678, "short", "a".repeat(65), "with a space", "../../etc/x", "ünïcode-id")) refused("invalid gen") { l.begin(bad) }
+        assertFalse("a refused call makes no directory", dir.exists())
+
+        l.begin(GEN)
+        assertEquals(LogFile.State(GEN, false, false, file.length(), 0, 0), l.info())
+        assertEquals(2, l.append(GEN, listOf(entry("a", 5, "a5"), entry("b", 1, "b1 ünï 🙂"))))
+        refused("not complete") { l.read() }
+        val before = file.readBytes()
+        for (other in listOf("another-gen", null, 7)) {
+            refused("wrong generation") { l.append(other, listOf(entry("c", 1, "c"))) }
+            refused("wrong generation") { l.complete(other) }
+        }
+        refused("invalid rows") { l.append(GEN, null) }
+        refused("invalid rows") { l.append(GEN, listOf(entry("c", 1, "c"), entry("d", 1, "\ud83d"))) }
+        val half = "x".repeat(LogFile.MAX_APPEND / 2)
+        refused("too large") { l.append(GEN, listOf(entry("c", 1, half), entry("d", 1, half + "x"))) }
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(0, l.append(GEN, emptyList()))
+
+        l.complete(GEN)
+        val length = file.length()
+        l.complete(GEN)
+        assertEquals("idempotent", length, file.length())
+        // An older stamp loses, the same stamp wins by its place, a delete entry stays.
+        l.append(GEN, listOf(entry("a", 4, "a4"), entry("b", 1, "b1 again"), entry("c", 9, "gone", del = true)))
+        for (at in listOf(l, log())) {
+            assertEquals(GEN to listOf("a5", "b1 again", "gone"), at.read())
+            assertEquals(LogFile.State(GEN, true, false, file.length(), 3, 2 + 8 + 4), at.info())
+        }
+        assertArrayEquals("append only", before, file.readBytes().copyOf(before.size))
+
+        l.begin("generation-2")
+        assertEquals(LogFile.State("generation-2", false, false, file.length(), 0, 0), log().info())
+        refused("wrong generation") { l.append(GEN, listOf(entry("a", 1, "x"))) }
+        assertEquals(listOf("active"), dir.list()!!.toList())
+    }
+
+    @Test
+    fun aLogLargerThanOneAnswerIsRefused() {
+        val l = started()
+        val body = "x".repeat(LogFile.MAX_APPEND)
+        repeat(LogFile.MAX / LogFile.MAX_APPEND) { l.append(GEN, listOf(entry("$it", 1, body))) }
+        assertEquals(LogFile.MAX.toLong(), l.info().chars)
+        assertEquals(LogFile.MAX / LogFile.MAX_APPEND, l.read().second.size)
+        l.append(GEN, listOf(entry("one more", 1, "x")))
+        refused("too large") { l.read() }
+    }
+
+    /** Whatever length a stop leaves the last append at, none of its rows count, and the next one works. */
+    @Test
+    fun anAppendCutAnywhereIsGoneAsAWhole() {
+        started(entry("a", 1, "kept"))
+        val whole = file.readBytes()
+        log().append(GEN, listOf(entry("b", 1, "lost 1"), entry("c", 1, "lost 2")))
+        val longer = file.readBytes()
+        for (n in whole.size until longer.size) {
+            file.writeBytes(longer.copyOf(n))
+            assertEquals("$n", GEN to listOf("kept"), log().read())
+            assertEquals("$n", 1, log().append(GEN, listOf(entry("d", 1, "next"))))
+            assertEquals("$n", GEN to listOf("kept", "next"), log().read())
+            assertArrayEquals("$n", whole, file.readBytes().copyOf(whole.size))
+        }
+    }
+
+    /** A last entry of the right length with one wrong byte, anywhere in it. */
+    @Test
+    fun aLastEntryWithABadCheckNumberIsCut() {
+        started(entry("a", 1, "kept"))
+        val whole = file.readBytes()
+        log().append(GEN, listOf(entry("b", 1, "bad")))
+        val longer = file.readBytes()
+        for (n in whole.size until longer.size) {
+            file.writeBytes(longer.copyOf().also { it[n] = (it[n] + 1).toByte() })
+            assertEquals("$n", GEN to listOf("kept"), log().read())
+            log().append(GEN, listOf(entry("d", 1, "next")))
+            assertEquals("$n", GEN to listOf("kept", "next"), log().read())
+        }
+    }
+
+    @Test
+    fun aBrokenEntryBeforeAGoodOneIsNeverCut() {
+        started(entry("a", 1, "kept"))
+        val from = file.length().toInt()
+        log().append(GEN, listOf(entry("b", 1, "bad")))
+        val to = file.length().toInt()
+        log().append(GEN, listOf(entry("c", 1, "good")))
+        val whole = file.readBytes()
+        for (n in from until to) {
+            val broken = whole.copyOf().also { it[n] = (it[n] + 1).toByte() }
+            file.writeBytes(broken)
+            val l = log()
+            repeat(2) { damaged { l.append(GEN, listOf(entry("d", 1, "next"))) } }
+            damaged { l.read() }
+            assertTrue("$n", l.info().damaged)
+            assertArrayEquals("$n", broken, file.readBytes())
+        }
+    }
+
+    /** No room halfway: the write puts down part of the bytes and fails; taking them back may fail too. */
+    @Test
+    fun anAppendThatFailsHalfwayLeavesNoRowAndTheNextWorks() {
+        var fail: ((RandomAccessFile) -> Unit)? = null
+        val l = LogFile(dir) { f, bytes ->
+            fail?.let { f.write(bytes, 0, bytes.size / 2); it(f); throw IOException("ENOSPC") }
+            f.write(bytes)
+        }
+        l.begin(GEN)
+        l.append(GEN, listOf(entry("a", 1, "kept")))
+        l.complete(GEN)
+        val whole = file.readBytes()
+        val rows = listOf(entry("b", 1, "lost"), entry("c", 1, "lost"))
+
+        fail = {}
+        assertThrows(IOException::class.java) { l.append(GEN, rows) }
+        assertArrayEquals("taken back at once", whole, file.readBytes())
+
+        fail = { it.close() } // now setLength fails as well
+        assertThrows(IOException::class.java) { l.append(GEN, rows) }
+        assertTrue("the half is still there", file.length() > whole.size)
+        fail = null
+        for (at in listOf(l, log())) {
+            assertEquals(GEN to listOf("kept"), at.read())
+            at.append(GEN, listOf(entry("a", 1, "kept")))
+            assertEquals(GEN to listOf("kept"), log().read())
+        }
+        assertArrayEquals(whole, file.readBytes().copyOf(whole.size))
+    }
+
+    /** A begin that fails leaves the old log. */
+    @Test
+    fun aBeginThatFailsKeepsTheOldLog() {
+        started(entry("a", 1, "kept"))
+        File(dir, "active.tmp/x").mkdirs()
+        assertThrows(IOException::class.java) { log().begin("generation-2") }
+        assertEquals(GEN to listOf("kept"), log().read())
+    }
+
+    @Test
+    fun eraseLeavesNothingOrSaysSo() {
+        assertTrue("no log", log().erase())
+        val l = started(entry("a", 1, "x"))
+        File(dir, "active.tmp").writeText("left by a stop")
+        assertTrue(l.erase())
+        assertFalse(dir.exists())
+        assertEquals(null, l.info().gen)
+        refused("wrong generation") { l.append(GEN, listOf(entry("b", 1, "x"))) }
+        started()
+        File(dir, "stuck/x").mkdirs() // a directory with something in it: File.delete() refuses it, root or not
+        assertFalse(log().erase())
+    }
+
+    /** Acceptance 2: a real process, killed 200 times while it appends. */
+    @Test
+    fun killedTwoHundredTimes() {
+        val classes = listOf(LogFile::class.java, LogWriter::class.java, Unit::class.java)
+            .map { File(it.protectionDomain.codeSource.location.toURI()).path }.distinct().joinToString(File.pathSeparator)
+        val java = File(System.getProperty("java.home"), "bin/java").path
+        val random = Random(1)
+        var next = 0
+        var stopped = 0
+        repeat(200) { round ->
+            if (round % 10 == 0) {
+                log().begin(GEN)
+                log().complete(GEN)
+                next = 0
+            }
+            val child = ProcessBuilder(java, "-cp", classes, LogWriter::class.java.name, dir.path, "$next")
+                .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            val out = child.inputStream.bufferedReader()
+            val pid = out.readLine()
+            var done = next - 1
+            repeat(1 + random.nextInt(4)) { done = out.readLine().toInt() }
+            // Not Process.destroyForcibly: it closes the pipe, and with it the last answers.
+            assertEquals(0, ProcessBuilder("kill", "-9", pid).start().waitFor())
+            out.forEachLine { done = it.toInt() }
+            assertEquals("round $round: ended by the kill", 128 + 9, child.waitFor())
+
+            val got = log().read().second.groupingBy { it.substringBefore(':').toInt() }.eachCount()
+            val last = got.keys.max()
+            assertEquals("round $round: every append is whole", (0..last).associateWith { LogWriter.ROWS }, got)
+            assertTrue("round $round: done $done, on disk $last", last in done..done + 1)
+            if (last > done) stopped++
+            next = last + 1
+            log().append(GEN, LogWriter.batch(next))
+            assertEquals("round $round: the next append", (next + 1) * LogWriter.ROWS, log().read().second.size)
+            next++
+        }
+        println("LogFileTest: 200 kills, $stopped after the write and before its answer")
+    }
+
+    private companion object {
+        const val GEN = LogWriter.GEN
+    }
+}
+
+/** The process [LogFileTest.killedTwoHundredTimes] kills: its pid, then one line per append answered. */
+internal object LogWriter {
+    const val GEN = "generation-1"
+    const val ROWS = 3
+    fun batch(n: Int) = List(ROWS) { LogFile.Entry("$n/$it", "t", 1.0, false, "$n:" + "x".repeat(1000)) }
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        println(File("/proc/self").canonicalFile.name)
+        val log = LogFile(File(args[0]))
+        var n = args[1].toInt()
+        while (true) {
+            log.append(GEN, batch(n))
+            println(n++)
+        }
+    }
+}

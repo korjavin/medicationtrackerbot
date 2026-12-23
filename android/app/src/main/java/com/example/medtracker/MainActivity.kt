@@ -943,9 +943,11 @@ class MainActivity : Activity() {
     private fun onBridge(data: String?, origin: Uri, isMainFrame: Boolean, reply: (String) -> Unit) {
         val msg = runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
         val id = msg.opt("id")
+        fun text(result: Any?, error: String?) =
+            JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString()
         fun answer(result: Any?, error: String? = null) {
             if (id == null) return
-            reply(JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString())
+            reply(text(result, error))
         }
         if (!LocalOrigin.bridgeCaller(isMainFrame, origin.scheme, origin.host, vaultHost)) {
             answer(null, "forbidden")
@@ -959,9 +961,10 @@ class MainActivity : Activity() {
             updateBack()
             return answer(true)
         }
-        // A page still running behind the lock gets no native capability.
-        if (concealed) return answer(null, "locked")
         val op = msg.optString("op")
+        // A page still running behind the lock gets no native capability. One exception (bd med-4kmt.14.1):
+        // what it saves there must reach the log too; that answer is {done} or an error, nothing stored.
+        if (concealed && !(op == LocalLog.APPEND && LocalOrigin.opAllowed(op, local))) return answer(null, "locked")
         if (!LocalOrigin.opAllowed(op, local)) return answer(null, "unsupported: $op")
         // {url} (bd med-ta2n.12.1, contract med-ta2n.7 §7): open that account's claim link from either
         // mode — validated by today's parse (fragment verbatim, &kit=1 kept), else "invalid url" and
@@ -1020,6 +1023,8 @@ class MainActivity : Activity() {
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
+                // Never a page that believes its log was kept: that comes with shell half 2 (med-4kmt.14.2).
+                if (msg.optJSONObject("args")?.opt("keepLog") == true) return answer(null, "unsupported: keepLog")
                 // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
                 val reset = LocalState.set(this, LocalState.NONE)
                 prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
@@ -1029,7 +1034,11 @@ class MainActivity : Activity() {
                 Notifications.clear(this)
                 // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
                 if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                if (reset) answer(true) else answer(null, "write failed")
+                // The log too (bd med-4kmt.14.1); the answer waits until it is gone.
+                LocalLog.erase(this, LocalOrigin.HOST) { gone ->
+                    if (!gone) diag("shell local reset log erase failed")
+                    runCatching { if (reset && gone) answer(true) else answer(null, if (gone) "write failed" else "erase failed") }
+                }
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
             "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }
@@ -1141,6 +1150,16 @@ class MainActivity : Activity() {
                 health.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
             "attest.status", "attest.enroll", "attest.setPass", "attest.assert" ->
                 attest.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
+            // The app's own log of the records (bd med-4kmt.14.1): the address is the calling page's host.
+            "log.info", "log.begin", LocalLog.APPEND, "log.complete", "log.read", "log.erase" ->
+                LocalLog.handle(this, origin.host!!.lowercase(), op, msg.optJSONObject("args"), { runOnUiThread { diag(it) } }) { r, e ->
+                    // Here, not on the main thread: a whole log is megabytes, and may not fit the heap.
+                    val out = runCatching { text(r, e) }.getOrElse { text(null, "read failed") }
+                    runOnUiThread {
+                        if (id == null || !LocalOrigin.opAllowed(op, local)) return@runOnUiThread
+                        runCatching { if (concealed && op in LocalLog.SHOWS) answer(null, "locked") else reply(out) }
+                    }
+                }
             // Local mode's invite request + feedback POST (BasePost.kt): off the main thread, answered on it.
             "base.post" -> {
                 val args = msg.optJSONObject("args") ?: JSONObject()

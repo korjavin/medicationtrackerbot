@@ -19,7 +19,8 @@ import java.io.ByteArrayInputStream
  * a sweep still pending after [done] could delete what a local page writes next), and androidx.webkit's
  * site deletion needs a newer WebView than the shell's minimum.
  * Main thread only. [done] gets true on success, false on a script error or the 10 s timeout, when
- * a wipe is already in flight, or when [LocalState] could not be set to none first (nothing wiped).
+ * a wipe is already in flight, or when [LocalState] could not be set to none or [LocalLog] not be
+ * deleted first (nothing wiped).
  * Until [done] has run, [gate] holds every local-origin load, so nothing written after a switch to
  * local mode is deleted.
  */
@@ -66,6 +67,13 @@ object LocalWipe {
         // local page finds its records and sets has-data again.
         if (gate.busy || !LocalState.set(context, LocalState.NONE)) return done(false)
         gate.start()
+        // The records' other home on this phone (bd med-4kmt.14.1): not deleted, nothing is wiped.
+        LocalLog.erase(context, LocalOrigin.HOST) { gone ->
+            if (gone) wipe(context, done) else try { done(false) } finally { gate.end() }
+        }
+    }
+
+    private fun wipe(context: Context, done: (Boolean) -> Unit) {
         val web = WebView(context)
         val main = Handler(Looper.getMainLooper())
         var finished = false

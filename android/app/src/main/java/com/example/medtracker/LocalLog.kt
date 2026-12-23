@@ -1,0 +1,372 @@
+package com.example.medtracker
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.channels.FileChannel
+import java.nio.charset.CharacterCodingException
+import java.nio.file.StandardOpenOption
+import java.util.concurrent.Executors
+import java.util.zip.CRC32
+
+/**
+ * The app's own log of the local records (bd med-4kmt.14.1): the WebView can delete the database that
+ * holds the only copy, so the page also sends every stored row here (med-4kmt.14.3) and a lost database
+ * is rebuilt from it (med-4kmt.14.5). One append-only file per address, noBackupFilesDir/log/<address>/,
+ * never in a backup list (BackupRulesTest). The shell never parses or logs a body, an id or a type.
+ *
+ * Everything runs on [worker], in the order asked: whatever was queued before an erase or a new
+ * generation is written before it, and what comes after finds no log or another generation.
+ */
+object LocalLog {
+    /** The release gate: off = no op is listed or answered and no directory is made. Only tests set it. */
+    internal var on = BuildConfig.LOCAL_LOG
+
+    /** The one op answered behind the app lock: it returns nothing but {done} or an error. */
+    const val APPEND = "log.append"
+    /** Their answers show the content; one that is ready after the app locked is withheld. */
+    val SHOWS = setOf("log.info", "log.read")
+
+    fun isOp(op: String) = op.startsWith("log.")
+
+    /** The one writer; process-wide, so an activity recreated meanwhile shares it. */
+    internal val worker = Executors.newSingleThreadExecutor()
+    private val logs = HashMap<File, LogFile>() // worker only
+    internal val told = HashSet<String>() // worker only: the failure kinds that already have their line
+
+    private fun dir(c: Context, address: String): File {
+        require(LocalOrigin.validHost(address)) // one directory name, whatever the caller
+        return File(File(c.noBackupFilesDir, "log"), address)
+    }
+
+    private fun log(c: Context, address: String) = dir(c, address).let { d -> logs.getOrPut(d) { LogFile(d) } }
+
+    /** [address]: the host of the calling page. [diag] and [reply] run on [worker]. */
+    fun handle(c: Context, address: String, op: String, args: JSONObject?, diag: (String) -> Unit, reply: (Any?, String?) -> Unit) {
+        worker.execute {
+            // Throwable: a log too big for the heap is an OutOfMemoryError, which must not end the app.
+            runCatching { answer(log(c, address), op, args) }.fold({ reply(it, null) }) { e ->
+                val error = (e as? LogFile.Refused)?.message ?: when (op) {
+                    "log.info", "log.read" -> "read failed"
+                    "log.erase" -> "erase failed"
+                    else -> "write failed"
+                }
+                val line = "shell $op $error ${e.javaClass.simpleName}"
+                if (told.add(line)) diag(if (op == APPEND) "$line rows ${args?.optJSONArray("rows")?.length() ?: 0}" else line)
+                reply(null, error)
+            }
+        }
+    }
+
+    private fun answer(log: LogFile, op: String, args: JSONObject?): JSONObject {
+        val gen = args?.opt("gen")
+        val out = JSONObject()
+        when (op) {
+            "log.info" -> log.info().let {
+                out.put("gen", it.gen ?: JSONObject.NULL).put("complete", it.complete)
+                    .put("entries", it.entries).put("chars", it.chars)
+                    .put("max", LogFile.MAX).put("maxAppend", LogFile.MAX_APPEND)
+                    .put("damaged", false).put("kept", false) // shell half 2 (med-4kmt.14.2)
+            }
+            "log.begin" -> log.begin(gen)
+            APPEND -> out.put("done", log.append(gen, entries(args?.opt("rows"))))
+            "log.complete" -> log.complete(gen)
+            "log.read" -> log.read().let { (g, bodies) -> out.put("gen", g).put("rows", JSONArray(bodies)) }
+            "log.erase" -> if (!log.erase()) throw IOException()
+            else -> throw LogFile.Refused("unsupported: $op")
+        }
+        return out
+    }
+
+    /** Null when any row is not {id, type, ts, del, body} of the right kinds. */
+    private fun entries(rows: Any?): List<LogFile.Entry>? {
+        if (rows !is JSONArray) return null
+        return List(rows.length()) {
+            val r = rows.opt(it) as? JSONObject ?: return null
+            LogFile.Entry(
+                r.opt("id") as? String ?: return null,
+                r.opt("type") as? String ?: return null,
+                (r.opt("ts") as? Number)?.toDouble()?.takeIf { ts -> ts.isFinite() } ?: return null,
+                r.opt("del") as? Boolean ?: return null,
+                r.opt("body") as? String ?: return null,
+            )
+        }
+    }
+
+    /**
+     * For local.reset and LocalWipe, from the main thread: [done] runs there, true only when no file of
+     * this address's log is left. Without a log to delete and with the gate off it runs at once.
+     */
+    fun erase(c: Context, address: String, done: (Boolean) -> Unit) {
+        if (!on && !dir(c, address).exists()) return done(true)
+        worker.execute {
+            val gone = runCatching { log(c, address).erase() }.getOrDefault(false)
+            Handler(Looper.getMainLooper()).post { done(gone) }
+        }
+    }
+}
+
+/**
+ * One address's log: `active` in [dir], a run of records, each
+ *   magic (4) · kind (1) · payload length (4) · CRC-32 over kind, length and payload (4) · payload
+ * The first is [GEN]; [COMPLETE] marks the log complete (both: format version, generation). An entry is
+ * [MORE], or [LAST] when it ends its append: an append whose LAST is not there is no part of the log, so
+ * a stop in the middle leaves all of its rows or none. The magic starts with a byte UTF-8 never has: the
+ * next record can be found behind a broken one. No Android types: LogFileTest runs it on the JVM.
+ * Not thread-safe.
+ */
+class LogFile(
+    private val dir: File,
+    /** Returns only when the bytes are on the disk. Tests: a write that fails halfway. */
+    private val write: (RandomAccessFile, ByteArray) -> Unit = { f, bytes -> f.write(bytes); f.fd.sync() },
+) {
+    /** The answer is [message]. */
+    class Refused(message: String) : Exception(message)
+    /** A broken record with a readable one behind it (S2): nothing is cut or appended. */
+    class Damaged : IOException()
+
+    class Entry(val id: String, val type: String, val ts: Double, val del: Boolean, val body: String)
+
+    /** [entries] and [chars]: one per id, the highest stamp. [end]: behind the last whole append. */
+    data class State(val gen: String?, val complete: Boolean, val damaged: Boolean, val end: Long, val entries: Int, val chars: Long)
+
+    private class Row(val ts: Double, val chars: Int, val body: String?)
+
+    private val file = File(dir, "active")
+    /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
+    private var known: State? = null
+
+    /** The first call reads and checks the whole file; everything here waits for it. */
+    private fun state(): State {
+        if (!file.isFile) return NONE.also { known = null }
+        known?.let { if (file.length() >= it.end) return it }
+        return scan(Long.MAX_VALUE).first.also { known = it }
+    }
+
+    fun info(): State {
+        val s = state()
+        if (s.entries >= 0) return s
+        return scan(s.end).first.also { known = it }
+    }
+
+    /** Replaces any log. A stop leaves the old one or the new one. */
+    fun begin(gen: Any?) {
+        if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
+        dir.mkdirs()
+        known = null
+        val tmp = File(dir, "active.tmp")
+        try {
+            FileOutputStream(tmp).use { it.write(record(GEN, mark(gen))); it.fd.sync() }
+            if (!tmp.renameTo(file)) throw IOException()
+        } catch (e: Throwable) {
+            tmp.delete()
+            throw e
+        }
+        // The names are on the disk too: active, <address>, log.
+        generateSequence(dir) { it.parentFile }.take(3).forEach(::sync)
+    }
+
+    /** All [rows] or none; null = a row was not valid. */
+    fun append(gen: Any?, rows: List<Entry>?): Int {
+        val s = of(gen)
+        if (rows == null) throw Refused("invalid rows")
+        if (rows.sumOf { it.body.length.toLong() } > MAX_APPEND) throw Refused("too large")
+        if (rows.isEmpty()) return 0
+        val out = ByteArrayOutputStream()
+        try {
+            rows.forEachIndexed { i, e -> out.write(record(if (i == rows.lastIndex) LAST else MORE, payload(e))) }
+        } catch (e: CharacterCodingException) {
+            throw Refused("invalid rows") // half a surrogate pair: UTF-8 would change it silently
+        }
+        add(s, out.toByteArray()) { it.copy(entries = -1) }
+        return rows.size
+    }
+
+    fun complete(gen: Any?) {
+        val s = of(gen)
+        if (!s.complete) add(s, record(COMPLETE, mark(s.gen!!))) { it.copy(complete = true) }
+    }
+
+    /** The generation and one body per id. */
+    fun read(): Pair<String, List<String>> {
+        val s = info()
+        val gen = s.gen ?: throw Refused("no log")
+        if (s.damaged) throw Damaged()
+        if (!s.complete) throw Refused("not complete")
+        if (s.chars > MAX) throw Refused("too large")
+        return gen to scan(s.end, bodies = true).second.map { it.body!! }
+    }
+
+    /** True only when nothing is left, also after a power loss. */
+    fun erase(): Boolean {
+        known = null
+        dir.listFiles()?.forEach { it.delete() }
+        // Only an empty directory can be deleted, so this is also the check that no file is left.
+        if (dir.exists() && !dir.delete()) return false
+        dir.parentFile!!.let { if (it.exists()) sync(it) }
+        return true
+    }
+
+    private fun of(gen: Any?): State = state().also { if (it.gen == null || it.gen != gen) throw Refused("wrong generation") }
+
+    /**
+     * Whatever lies behind the last whole append (a stop, a write that failed) is cut off first. A failed
+     * write is taken back at once; if that fails too, [known] still ends before it and the next one cuts it.
+     */
+    private fun add(s: State, bytes: ByteArray, then: (State) -> State) {
+        if (s.damaged) throw Damaged()
+        RandomAccessFile(file, "rw").use { f ->
+            if (f.length() > s.end) f.setLength(s.end)
+            f.seek(s.end)
+            try {
+                write(f, bytes)
+            } catch (e: Throwable) {
+                runCatching { f.setLength(s.end) }
+                throw e
+            }
+        }
+        known = then(s.copy(end = s.end + bytes.size))
+    }
+
+    /** Reads the file up to [limit]. An IOException is not a broken record: it is thrown, nothing is judged. */
+    private fun scan(limit: Long, bodies: Boolean = false): Pair<State, Collection<Row>> {
+        var gen: String? = null
+        var complete = false
+        var broken = false
+        var damaged = false
+        var end = 0L
+        val rows = LinkedHashMap<String, Row>()
+        val append = ArrayList<ByteArray>()
+        RandomAccessFile(file, "r").use { f ->
+            val size = minOf(f.length(), limit)
+            fun from(pos: Long): DataInputStream {
+                f.seek(pos)
+                return DataInputStream(BufferedInputStream(FileInputStream(f.fd), 1 shl 16))
+            }
+            var at = 0L
+            var input = from(at)
+            while (at < size) {
+                val r = next(input, size - at)
+                if (r == null) {
+                    broken = true
+                    at = magicFrom(from(at + 1), at + 1, size)
+                    input = from(at)
+                    continue
+                }
+                val (kind, payload) = r
+                at += HEAD + payload.size
+                when (kind) {
+                    MORE, LAST -> append += payload
+                    GEN, COMPLETE -> {
+                        if (payload[0] != VERSION) throw IOException() // a newer app's file: hands off
+                        gen = String(payload, 1, payload.size - 1)
+                        if (kind == COMPLETE) complete = true
+                    }
+                    else -> throw IOException()
+                }
+                if (broken) damaged = true
+                if (kind == MORE) continue
+                end = at
+                for (p in append) {
+                    val b = ByteBuffer.wrap(p)
+                    val ts = b.double
+                    b.get() // del: the page finds it in the body too; the rewrite needs it (med-4kmt.14.2)
+                    val chars = b.int
+                    val idSize = b.int
+                    val typeSize = b.int
+                    val id = String(p, FIXED, idSize)
+                    val old = rows[id]
+                    if (old != null && old.ts > ts) continue
+                    val from = FIXED + idSize + typeSize
+                    rows[id] = Row(ts, chars, if (bodies) String(p, from, p.size - from) else null)
+                }
+                append.clear()
+            }
+        }
+        return State(gen, complete, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }) to rows.values
+    }
+
+    companion object {
+        /**
+         * log.read's largest answer and log.append's largest message, in characters of bodies.
+         * ponytail: an append's message is parsed on the main thread, which caps MAX_APPEND; parse it on the worker to raise it.
+         */
+        const val MAX = 5_000_000
+        const val MAX_APPEND = 500_000
+
+        private val GEN_FORM = Regex("[A-Za-z0-9_-]{8,64}")
+        private val NONE = State(null, complete = false, damaged = false, end = 0, entries = 0, chars = 0)
+        private const val MAGIC = 0xFF574C67.toInt()
+        private const val HEAD = 13
+        private const val VERSION: Byte = 1
+        private const val GEN: Byte = 1
+        private const val COMPLETE: Byte = 2
+        private const val MORE: Byte = 3
+        private const val LAST: Byte = 4
+        /** ts, del, the body's characters, the bytes of id and type. */
+        private const val FIXED = 8 + 1 + 4 + 4 + 4
+
+        private fun mark(gen: String) = byteArrayOf(VERSION) + gen.toByteArray()
+
+        private fun utf8(s: String): ByteBuffer = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(s))
+
+        private fun payload(e: Entry): ByteArray {
+            val (id, type, body) = listOf(e.id, e.type, e.body).map(::utf8)
+            return ByteBuffer.allocate(FIXED + id.remaining() + type.remaining() + body.remaining())
+                .putDouble(e.ts).put(if (e.del) 1 else 0).putInt(e.body.length).putInt(id.remaining()).putInt(type.remaining())
+                .put(id).put(type).put(body).array()
+        }
+
+        private fun check(kind: Byte, payload: ByteArray): Int = CRC32().run {
+            update(ByteBuffer.allocate(5).put(kind).putInt(payload.size).array())
+            update(payload)
+            value.toInt()
+        }
+
+        private fun record(kind: Byte, payload: ByteArray): ByteArray = ByteArrayOutputStream(HEAD + payload.size).also {
+            DataOutputStream(it).run {
+                writeInt(MAGIC)
+                writeByte(kind.toInt())
+                writeInt(payload.size)
+                writeInt(check(kind, payload))
+                write(payload)
+            }
+        }.toByteArray()
+
+        /** The record that starts here, or null: incomplete, or its check number is wrong. */
+        private fun next(input: DataInputStream, left: Long): Pair<Byte, ByteArray>? {
+            if (left < HEAD || input.readInt() != MAGIC) return null
+            val kind = input.readByte()
+            val size = input.readInt()
+            val sum = input.readInt()
+            if (size < 0 || size > left - HEAD) return null
+            val payload = ByteArray(size).also(input::readFully)
+            return if (check(kind, payload) == sum) kind to payload else null
+        }
+
+        /** Where the next magic starts, or [size]. */
+        private fun magicFrom(input: DataInputStream, pos: Long, size: Long): Long {
+            var last = 0
+            for (at in pos until size) {
+                last = (last shl 8) or input.readUnsignedByte()
+                if (last == MAGIC) return at - 3
+            }
+            return size
+        }
+
+        private fun sync(dir: File) = FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
+    }
+}
