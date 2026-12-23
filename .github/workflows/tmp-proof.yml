@@ -46,4 +46,6 @@ jobs:
           sed -i 's/if (state == NONE) Copy(c).clear { store(c, state) } else store(c, state)/store(c, state)/' $k/LocalState.kt; git diff --stat; t no-delete fail '*CopyTest'
           # The early return for an unchanged state comes before the deletion.
           sed -i 's/= if (state == NONE) Copy(c).clear/= if (state == get(c)) true else if (state == NONE) Copy(c).clear/' $k/LocalState.kt; git diff --stat; t early-return fail '*CopyTest'
+          # The old rule: the load id is remembered only when something was promoted.
+          sed -i 's/^\( *\)lastLoad = load$/\1if (latest.isFile) lastLoad = load/' $k/Copy.kt; git diff --stat; t old-load-rule fail '*CopyTest.aKillBetween*'
           exit $bad
