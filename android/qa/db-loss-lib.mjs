@@ -1,7 +1,7 @@
 // med-4kmt.1, throwaway: the database-loss measurement's shared parts. Two subjects, the app in
 // local mode and the empty page (BareDbActivity), each with its own LevelDB directory.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseLog, repairSize } from './leveldb-log.mjs';
@@ -281,6 +281,36 @@ export async function makeLab(ctx) {
       }
       return out;
     },
+    // ---- a product build with the cut (LogCut.kt) ----
+    /** 'cut' = as shipped. 'throw' / 'oom' = the debug hook makes it fail at once, which is also the arm without a cut. */
+    useCut: (how) => as(how === 'cut' ? 'rm -f files/wgQALogCut' : `mkdir -p files; echo ${how} > files/wgQALogCut`),
+    /** What the cut says about itself (K6): the only proof that it ran. `at` in seconds, the device's clock. */
+    async cutLines() {
+      const xml = await shell(`cat ${root}/shared_prefs/diag.xml 2>/dev/null; true`);
+      return [...xml.matchAll(/(\d{4}-\S+?Z) shell log cut (.*?)(?=&#10;|\n|<)/g)].map(([, at, line]) => ({
+        at: Date.parse(at) / 1000, line, kind: line.split(' ')[0],
+        bytes: Number(/bytes=(\d+)/.exec(line)?.[1] || 0), ms: Number(/ms=(\d+)/.exec(line)?.[1] ?? NaN),
+      }));
+    },
+    clearLines: () => shell(`rm -f ${root}/shared_prefs/diag.xml`),
+    /** The process without any WebView: App.onCreate and the receiver that sets the alarms again. */
+    wakeCommand: `am broadcast --include-stopped-packages -a android.intent.action.MY_PACKAGE_REPLACED -n ${pkg}/com.example.medtracker.Notifications\\$Rearm > /dev/null`,
+    async wake(ms = 20_000) {
+      if (await lab.alive()) throw new Error('wake: the last process is still there');
+      await shell(lab.wakeCommand);
+      for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) { const l = await lab.cutLines(); if (l.length) return l; }
+      throw new Error('the cut wrote no line');
+    },
+    /** One file of the store replaced by these bytes, its owner and label kept. */
+    async putFile(s, name, bytes) {
+      const from = join(ctx.out, 'dbl-put');
+      writeFileSync(from, bytes); adb('push', from, '/data/local/tmp/dbl-put'); rmSync(from);
+      await as(`touch ${s.dir}/${name}`);
+      await shell(`cat /data/local/tmp/dbl-put > ${s.dir}/${name}; rm /data/local/tmp/dbl-put; sync`);
+    },
+    readFile: (s, name) => adb('exec-out', `cat ${s.dir}/${name}`),
+    /** Every file's name, size, time and sum: nothing may differ when nothing was to be cut. */
+    whole: async (s) => shell(`cd ${s.dir} 2>/dev/null && for f in $(ls -A); do stat -c "%n %s %y" $f; sha256sum < $f; done; true`),
     /** Store and the shell's memory (has data / lost, med-4kmt.5) together: every try starts from the same place. */
     async keepAll(s, slot) { await lab.keep(s, slot); await as(`rm -rf ${root}/dbl/prefs-${slot}; cp -r ${root}/shared_prefs ${root}/dbl/prefs-${slot}`); },
     async place(s, slot, prefs = slot) { await lab.stop(); await lab.gone(); await lab.putBack(s, slot); await as(`rm -rf ${root}/shared_prefs; cp -r ${root}/dbl/prefs-${prefs} ${root}/shared_prefs`); },

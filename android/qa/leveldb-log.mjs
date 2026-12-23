@@ -53,6 +53,31 @@ export function repairSize(b) {
   return !r.bad && r.tail === 'unfinished' && r.good < b.length ? r.good : null;
 }
 
+/**
+ * A valid log grown to `size` bytes with copies of its own last record, for the start-time rows. Each copy gets
+ * the next sequence number, as the engine would give it; the last record's values are the newest, so none goes back.
+ */
+export function growLog(b, size) {
+  const p = parseLog(b);
+  if (p.bad || p.tail !== 'clean' || b[p.last.off + 6] !== 1) throw new Error('growLog: a clean log that ends in a one-piece record');
+  const batch = Buffer.from(b.subarray(p.last.off + 7, p.last.off + 7 + p.last.len)); // sequence (8), count (4), entries
+  let seq = batch.readBigUInt64LE(0);
+  const out = Buffer.alloc(size + 2 * batch.length + 64); b.copy(out);
+  let at = b.length;
+  while (at < size) {
+    seq += BigInt(batch.readUInt32LE(8)); batch.writeBigUInt64LE(seq, 0);
+    for (let from = 0, first = true; first || from < batch.length; first = false) {
+      if (BLOCK - (at % BLOCK) < 7) at += BLOCK - (at % BLOCK);
+      const n = Math.min(batch.length - from, BLOCK - (at % BLOCK) - 7); const last = from + n === batch.length;
+      out.writeUInt16LE(n, at + 4); out[at + 6] = first ? (last ? 1 : 2) : last ? 4 : 3;
+      batch.copy(out, at + 7, from, from + n);
+      out.writeUInt32LE(mask(crc32c(out, at + 6, at + 7 + n)), at);
+      at += 7 + n; from += n;
+    }
+  }
+  return out.subarray(0, at);
+}
+
 // Self-check: node leveldb-log.mjs
 if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   const { default: assert } = await import('node:assert');
@@ -81,6 +106,8 @@ if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b', 5), rec('c').subarray(0, 4)])).bad.why, 'unknown type 5');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(100)])).bad.why, 'zeros inside a record');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(BLOCK - 8), rec('b', 4), rec('c').subarray(0, 4)])).bad.why, 'zeros inside a record');
+  const grown = growLog(rec('\0'.repeat(8) + '\x01\0\0\0' + 'x'.repeat(90)), 200_000);
+  assert.deepEqual([parseLog(grown).tail, parseLog(grown).bad, grown.length >= 200_000], ['clean', null, true]);
   // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).
   const { readFileSync } = await import('node:fs');
   for (const f of process.argv.slice(2)) {
