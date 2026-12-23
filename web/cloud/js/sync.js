@@ -233,16 +233,22 @@ async function getKData(ctx) {
 
 // Run fn against the shared cached connection. If the handle was closed out from
 // under us (versionchange, external close), db.transaction() throws
-// InvalidStateError — drop the cache, reopen once, and retry.
-async function withDb(fn) {
+// InvalidStateError — drop the cache, reopen once, and retry. Local mode refuses
+// the retry too (localStoreDropped, at the end): the reopened store may be empty.
+async function withDb(fn, { probe = false } = {}) {
+  const use = (db) => {
+    if (localStoreGone && !probe) throw new LocalStoreGoneError();
+    return fn(db);
+  };
   let db = await cachedDb();
   try {
-    return await fn(db);
+    return await use(db);
   } catch (err) {
     if (err && err.name === 'InvalidStateError') {
+      if (!probe) localStoreDropped();
       dropCachedDb();
       db = await cachedDb();
-      return await fn(db);
+      return await use(db);
     }
     throw err;
   }
@@ -2443,8 +2449,11 @@ export function onLocalCommit(fn) {
 
 // Does the store hold any row at all (tombstones count), and any live row of
 // `types`? Read-only, and stops at the first hit: it runs at every start.
+// It alone still reads once the store is gone (below).
 export function probeLocalRecords(types) {
-  return withStore('records', 'readonly', (store) => {
+  return withDb((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction('records', 'readonly');
+    const store = tx.objectStore('records');
     const found = { any: false, content: false };
     const left = [...types];
     const nextType = () => {
@@ -2462,9 +2471,37 @@ export function probeLocalRecords(types) {
       found.any = !!first.result;
       if (found.any) nextType();
     };
-    return found;
-  });
+    tx.oncomplete = () => resolve(found);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  }), { probe: true });
 }
+
+// The database went away under an open local-mode page (local-state.js, rule
+// S10): deleted, or its connection closed by the browser. `fn` is asked
+// synchronously, once; when it answers true, every read and write through this
+// module is refused from that moment, for the rest of the page: a write would
+// land in the new, empty store and hide the loss, a read would hand the phone
+// an empty reminder list. Never set on an account page.
+// A write can meet the closed handle (InvalidStateError in withDb) before the
+// browser's close event arrives, and reopening would make that event an
+// orphan's (localdb.js dropCache), so both report here.
+let localGoneHook = null;
+let localStoreGone = false;
+export class LocalStoreGoneError extends Error {
+  constructor() {
+    super('The app lost its connection to your records and is reloading. This was not saved.');
+    this.name = 'LocalStoreGoneError';
+  }
+}
+export function onLocalStoreGone(fn) {
+  localGoneHook = fn;
+  localStoreGone = false;
+}
+function localStoreDropped() {
+  if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook() === true;
+}
+onCachedDbDropped(({ wiped } = {}) => { if (wiped) localStoreDropped(); });
 
 // --- NK (push notification key) provisioning (Task 6, docs/cloud-crypto.md
 // "The push key (NK)") -------------------------------------------------

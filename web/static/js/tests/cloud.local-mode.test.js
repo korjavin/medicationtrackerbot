@@ -9,13 +9,14 @@
 // the frontend harness window, its dynamic imports resolved to the real
 // modules, over a real (fake-indexeddb) store.
 import 'fake-indexeddb/auto';
+import { forceCloseDatabase } from 'fake-indexeddb';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import {
     afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, allRecordTags, readAllLocalRecords } from '../../../cloud/js/sync.js';
+import { localRecordsPort, allRecordTags, onLocalStoreGone, readAllLocalRecords } from '../../../cloud/js/sync.js';
 import { openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { createApiRouter, installApiShim, materializationSettled } from '../../../cloud/js/apishim.js';
@@ -3534,6 +3535,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
     let shell; // outlives a page, as the shell's prefs file does
     let writes; // every write request on the record database, while a page runs
     let verdict;
+    let session; // sessionStorage: outlives a reload
+    let reload; // of the page the start check watches
 
     // The shell's half (bd med-4kmt.5): local.state no args → { state }, 'none'
     // when nothing is stored; { set } stores before it answers; anything else in
@@ -3567,6 +3570,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         await deleteDb();
         vi.stubGlobal('fetch', vi.fn(async () => createMockResponse({ status: 503, json: {} })));
         shell = newShell();
+        session = new Map();
         writes = [];
         for (const method of ['put', 'add', 'delete', 'clear']) {
             const real = globalThis.IDBObjectStore.prototype[method];
@@ -3584,6 +3588,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
     });
 
     function closePage() {
+        onLocalStoreGone(null); // the module outlives the page here; a real page's dies with it
         cancelReminderRecompute({ accountId: 'local' });
         env?.cleanup();
         env = null;
@@ -3595,6 +3600,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         closePage();
         writes.length = 0;
         shell.calls.length = 0;
+        reload = vi.fn(() => { shell.calls.push('reload'); });
         env = loadFrontendEnv();
         const { window } = env;
         window.fetch = globalThis.fetch;
@@ -3614,7 +3620,11 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             const load = async (spec) => {
                 const mod = await MODULES[spec]();
                 if (spec !== '/js/local-policy.js') return mod;
-                return { ...mod, checkStore: async (args) => { const v = await mod.checkStore(args); resolve(v); return v; } };
+                const win = {
+                    LocalNotifications: notifications, location: { reload },
+                    sessionStorage: { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); } },
+                };
+                return { ...mod, checkStore: async () => { const v = await mod.checkStore({ win }); resolve(v); return v; } };
             };
             new Function('window', '__imp', LOCAL_BOOT_SRC)(window, load); // eslint-disable-line no-new-func
         });
@@ -3859,6 +3869,195 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(verdict).toBe('start');
             expect(shell.state).toBe('has-data');
         });
+    });
+
+    // S10. Chromium that meets damage under an open page force-closes every
+    // connection of the origin (the close event) and deletes the database.
+    describe('the database goes away while the app is open', () => {
+        const GONE = 'LocalStoreGoneError';
+        const put = (weight) => localRecordsPort().put('weight', { recordId: `w-${weight}`, clientTs: Date.now(), deleted: false, weight });
+        const outcome = (promise) => promise.then(() => 'saved', (e) => e.name);
+        const handle = async () => (await import('../../../cloud/js/localdb.js')).cachedDb();
+        // Past sync.js, which refuses reads by now.
+        const rawCount = () => new Promise((resolve, reject) => {
+            const req = indexedDB.open('medtracker-cloud');
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const db = req.result;
+                const count = db.transaction('records').objectStore('records').count();
+                count.onsuccess = () => { db.close(); resolve(count.result); };
+            };
+        });
+        const deleteRaw = (name = 'medtracker-cloud') => new Promise((resolve, reject) => {
+            const req = indexedDB.deleteDatabase(name);
+            req.onsuccess = resolve;
+            req.onerror = () => reject(req.error);
+        });
+        const reloaded = () => vi.waitFor(() => expect(reload).toHaveBeenCalled());
+
+        it('deleted: a write in flight, one in the same tick and later ones leave no row; lost is stored before the reload', async () => {
+            await withRecords();
+            shell.calls.length = 0;
+            const inFlight = outcome(put(81));
+            const gone = deleteRaw();
+            const sameTick = outcome(put(82));
+            await gone;
+            expect(await outcome(put(83))).toBe(GONE);
+            await reloaded();
+            expect(await outcome(put(84))).toBe(GONE);
+            await addWeight(85).catch(() => {});
+            await Promise.all([inFlight, sameTick]);
+            expect(await rawCount()).toBe(0);
+            expect(shell.state).toBe('lost');
+            const order = shell.calls.filter((c) => c === 'reload' || c.startsWith('local.state:'));
+            expect(order).toEqual(['local.state:lost', 'reload']);
+            await boot();
+            await expectHeld('lost');
+        });
+
+        it('a write that meets the closed connection before its close event is not retried on the new store', async () => {
+            await withRecords();
+            const db = await handle();
+            db.close(); // what a write sees until the event arrives
+            db.onversionchange = null;
+            const gone = deleteRaw();
+            expect(await outcome(put(81))).toBe(GONE);
+            await gone;
+            await reloaded();
+            expect(await rawCount()).toBe(0);
+            await boot();
+            await expectHeld('lost');
+        });
+
+        it('the other database of the origin goes too and is reopened first: the loss is still seen', async () => {
+            await withRecords();
+            await deleteRaw('MedTrackerDB-probe');
+            const db = await handle();
+            const gone = deleteRaw();
+            await new Promise((resolve, reject) => {
+                const req = indexedDB.open('MedTrackerDB-probe', 1);
+                req.onupgradeneeded = () => req.result.createObjectStore('cache').put(1, 'k');
+                req.onsuccess = () => { req.result.close(); resolve(); };
+                req.onerror = () => reject(req.error);
+            });
+            forceCloseDatabase(db);
+            await gone;
+            await reloaded();
+            expect(shell.state).toBe('lost');
+            await deleteRaw('MedTrackerDB-probe');
+        });
+
+        it('the connection closed with the rows intact: a plain reload, a normal start, the state as it was', async () => {
+            await withRecords();
+            const count = await rawCount();
+            shell.calls.length = 0;
+            forceCloseDatabase(await handle());
+            expect(await outcome(put(81))).toBe(GONE);
+            await reloaded();
+            expect(sets()).toEqual([]);
+            expect(await rawCount()).toBe(count);
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('has-data');
+            expect(await outcome(put(82))).toBe('saved');
+        });
+
+        it('two open pages: both stop, the store stays empty, both starts are held', async () => {
+            await withRecords();
+            const other = await new Promise((resolve) => {
+                const req = indexedDB.open('medtracker-cloud');
+                req.onsuccess = () => resolve(req.result);
+            });
+            let told = false;
+            other.onversionchange = (e) => { told = e.newVersion === null; other.close(); };
+            await deleteRaw();
+            await reloaded();
+            expect(told).toBe(true); // the event reaches every page's connection
+            await boot();
+            await expectHeld('lost');
+            await boot();
+            await expectHeld('lost');
+        });
+
+        it('the shell stops answering: reloaded all the same, and the next start finds the loss', async () => {
+            await withRecords();
+            shell.on['local.state'] = () => { throw new Error('busy'); };
+            await deleteRaw();
+            await reloaded();
+            expect(shell.state).toBe('has-data');
+            delete shell.on['local.state'];
+            await boot();
+            await expectHeld('lost');
+        });
+
+        it('a store that keeps closing: three reloads, then held as one that cannot be opened; Try again starts over', async () => {
+            await withRecords();
+            for (let n = 0; n < 3; n++) {
+                forceCloseDatabase(await handle());
+                await reloaded();
+                await boot();
+                expect(verdict).toBe(n < 2 ? 'start' : 'unreadable');
+            }
+            await expectHeld('unreadable');
+            expect(shell.state).toBe('has-data');
+            await boot();
+            expect(verdict).toBe('start');
+        });
+
+        it('the page\'s own erase never reloads before local.reset has answered', async () => {
+            await withRecords();
+            let atReset = null;
+            shell.on['local.reset'] = async () => {
+                await new Promise((r) => { setTimeout(r, 50); });
+                atReset = reload.mock.calls.length;
+            };
+            const replace = vi.fn();
+            await env.window.CloudVault.eraseDevice({ win: {
+                localStorage: env.window.localStorage, sessionStorage: env.window.sessionStorage,
+                LocalNotifications: env.window.LocalNotifications, location: { replace },
+            } });
+            expect(atReset).toBe(0);
+            expect(replace).toHaveBeenCalledWith('/');
+            await new Promise((r) => { setTimeout(r, 50); });
+            expect(reload).not.toHaveBeenCalled();
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+        });
+
+        it('a shell without the op (iPhone): no reload, the app goes on as before', async () => {
+            shell.ops = ['shell.ops', 'local.reset'];
+            await boot();
+            await addWeight();
+            await deleteRaw();
+            expect(await outcome(put(81))).toBe('saved');
+            forceCloseDatabase(await handle());
+            expect(await outcome(put(82))).toBe('saved');
+            expect(reload).not.toHaveBeenCalled();
+        });
+    });
+
+    // The shim is installed after the start check, so later than before the
+    // check existed: whatever wakes the page until then must not ask the server.
+    it.each([true, false])('a slow shell: nothing asks /api before the shim is there (op listed: %s)', async (listed) => {
+        if (!listed) shell.ops = ['shell.ops', 'local.reset'];
+        let answer;
+        const slow = new Promise((resolve) => { answer = resolve; });
+        shell.on['shell.ops'] = () => slow;
+        const booting = boot();
+        await vi.waitFor(() => expect(shell.calls).toContain('shell.ops'));
+        const { window } = env;
+        window.eval(readFileSync(fileURLToPath(new URL('../features/bootstrap.js', import.meta.url)), 'utf8'));
+        const asked = () => globalThis.fetch.mock.calls.map(([u]) => String(u?.url ?? u)).filter((u) => u.includes('/api/'));
+        for (const type of ['visibilitychange', 'wg:notification-action', 'resume']) window.document.dispatchEvent(new window.Event(type));
+        for (const type of ['focus', 'online', 'pageshow', 'hashchange', 'popstate']) window.dispatchEvent(new window.Event(type));
+        await new Promise((r) => { setTimeout(r, 500); });
+        expect(window.CloudVault).toBeUndefined();
+        expect(asked()).toEqual([]);
+        answer();
+        await booting;
+        expect(verdict).toBe('start');
+        expect(asked()).toEqual([]);
     });
 
     it('a replace with a file that holds no records: state none, no loss at the next start', async () => {

@@ -920,7 +920,7 @@ export const LOCAL_VAULT = {
 
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
 // else in local-boot.js: 'start' | 'lost' | 'unreadable'.
-export const checkStore = ({ win }) => checkLocalStore(shellNative(win));
+export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
 
 // The two ways out of 'lost', each the person's own choice on that screen. Both
 // reload when done and reject, the state still lost, when they could not.

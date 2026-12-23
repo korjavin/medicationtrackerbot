@@ -8,6 +8,7 @@ steps:
   - Open the app; close and open it three more times
   - Restore from the backup file
   - Lose the database again and choose Start new instead
+  - Add records, then lose the database while the app is open and save an entry right after
 invariants:
   - The app never opens as a new install over the loss, at any of the starts
   - Until the person chooses, nothing is written to the phone's records and the phone's reminders are not replaced
@@ -15,6 +16,9 @@ invariants:
   - Start new gives a first run and drops the reminders; later starts report no loss
   - A new install, every entry deleted by hand, an erase from Settings (killed halfway too) or a stay on an account is never reported as a loss
   - A database that cannot be opened is never called lost and never deleted
+  - A loss while the app is open is reported too, after the app reloads by itself; the entry saved after it does not hide it
+  - A database connection that closes with the records intact reloads the app and is never reported as a loss
+  - Erase from Settings is not cut short by such a reload; the reminders are dropped
 covered_by:
   web: 'web/static/js/tests/cloud.local-mode.test.js#local-only mode lost database (med-4kmt.2)'  # the shell's local.state op is a fake (contract med-4kmt.5)
   android: manual  # needs the shell op local.state (med-4kmt.5); its emulator scenario lands with the later of the two PRs

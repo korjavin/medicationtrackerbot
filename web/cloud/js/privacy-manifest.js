@@ -116,7 +116,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'always-on',
     activationNote: 'the tag is what lets a reading device bind the AAD without a schema change',
     byo: 'n/a',
-    evidence: ['web/cloud/js/sync.js:54', 'web/cloud/js/sync.js:59', 'web/cloud/js/sync.js:1193'],
+    evidence: ['web/cloud/js/sync.js:54', 'web/cloud/js/sync.js:59', 'web/cloud/js/sync.js:1199'],
     code: { go: [], hosts: [] },
     docSignal: 'Record types + record ids (sync tags)',
     userCopy: {
@@ -921,7 +921,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'on-device',
     activationNote: 'you chose "Only on this device"; there is no account and no sync',
     byo: 'n/a',
-    evidence: ['web/cloud/js/local-boot.js:1', 'web/cloud/js/sync.js:1524', 'ios/App/LocalOrigin.swift:125', 'android/app/src/main/AndroidManifest.xml:35', 'android/app/src/main/res/xml/data_extraction_rules.xml:10'],
+    evidence: ['web/cloud/js/local-boot.js:1', 'web/cloud/js/sync.js:1530', 'ios/App/LocalOrigin.swift:125', 'android/app/src/main/AndroidManifest.xml:35', 'android/app/src/main/res/xml/data_extraction_rules.xml:10'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
