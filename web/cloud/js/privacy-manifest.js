@@ -798,7 +798,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'user-initiated',
     activationNote: 'when you turn on "Attach recent app error lines" and send feedback; starts off every time',
     byo: 'n/a',
-    evidence: ['web/cloud/js/cloud-boot.js:25', 'web/cloud/js/feedback-submit.js:59'],
+    evidence: ['web/cloud/js/cloud-boot.js:28', 'web/cloud/js/feedback-submit.js:59'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
@@ -1048,7 +1048,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'user-initiated',
     activationNote: 'when you tap Send in the feedback sheet (Settings → Send feedback, or "Report this answer" on an AI meal review or workout sheet scan); the first send on an install without a key enrolls one — the app check only; it does not use or spend the free trial',
     byo: 'n/a',
-    evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:486', 'web/cloud/js/local-policy.js:516', 'web/cloud/js/local-boot.js:85', 'internal/cloudserver/attest.go:331'],
+    evidence: ['web/cloud/js/feedback-submit.js:195', 'web/cloud/js/local-policy.js:486', 'web/cloud/js/local-policy.js:516', 'web/cloud/js/local-boot.js:88', 'internal/cloudserver/attest.go:331'],
     code: { go: ['internal/cloudserver/attest.go'], hosts: [] },
     docSignal: null,
     userCopy: {

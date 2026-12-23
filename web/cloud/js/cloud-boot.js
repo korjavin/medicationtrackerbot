@@ -10,6 +10,9 @@
 // network.
 window.__MEDTRACKER_CLOUD__ = true;
 
+// First, and awaited by nothing: scratch-write.js (bd med-4kmt.13).
+if (/Android/.test(window.navigator?.userAgent)) import('/js/scratch-write.js').then((m) => m.scratchWrite(window.navigator.userAgent)).catch(() => {});
+
 // bd med-kk1q.5: the last 20 console.error/warn lines that start
 // "[cloud-boot]" or "[cloud shim]", in memory only, for the feedback sheet's
 // opt-in "Attach recent app error lines" (handed to mountFeedbackLauncher
@@ -83,7 +86,7 @@ const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim c
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
     + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
     + 'mcp-pairing mcp-remote mcp-responder notification-actions operator-name passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
-    + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
+    + 'recover reminder-deeplink reminders rxnorm scratch-write share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
 const errorLineFrame = (stack) => {
     const lines = String(stack || '').split('\n');

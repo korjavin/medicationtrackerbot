@@ -10,6 +10,7 @@
 import { getAssertion } from './passkey-get.js';
 import { diagHttp } from './passkey-diag.js';
 import { withMaterializationStopped } from './materialize-gate.js';
+import { SCRATCH_DB } from './scratch-write.js';
 
 // reauthAndDelete runs the fresh-passkey ceremony and deletes the account.
 // Throws on any failure with a message suitable to show the user; resolves only
@@ -84,6 +85,12 @@ export async function clearLocalVault() {
     await withMaterializationStopped(async () => {
       await deleteDbVerified('medtracker-cloud');
       await deleteDbVerified('MedTrackerDB');
+    });
+    // Holds no data, so it never refuses the erase: a delete blocked by a page
+    // that is just writing it runs when that page is done.
+    await new Promise((resolve) => {
+      const req = indexedDB.deleteDatabase(SCRATCH_DB);
+      req.onsuccess = req.onerror = req.onblocked = resolve;
     });
   }
   try {

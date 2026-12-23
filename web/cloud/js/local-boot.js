@@ -13,6 +13,9 @@
 // to the shell, Apple Health into the local store — is local-policy.js (bd
 // med-o7zq.3, med-o7zq.9).
 
+// First, and awaited by nothing: scratch-write.js (bd med-4kmt.13).
+if (/Android/.test(window.navigator?.userAgent)) import('/js/scratch-write.js').then((m) => m.scratchWrite(window.navigator.userAgent)).catch(() => {});
+
 // installApiShim's ctx keys the per-account caches (reminder debounce); there is
 // one local "account" per origin and no key material.
 const LOCAL_CTX = { accountId: 'local' };
