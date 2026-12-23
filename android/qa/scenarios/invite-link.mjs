@@ -57,6 +57,12 @@ export default async function inviteLink(ctx) {
     const slot = await pending(page);
     expect(slot && slot.url === want && Number.isInteger(slot.receivedAt) && slot.receivedAt > 1.6e12, `${what}: ${JSON.stringify(slot)}`);
   };
+  // local.state (bd med-4kmt.5): set through the op, read from the shell's file, so no page answers for it.
+  const setState = async (page, set) => {
+    const res = await call(page, 'local.state', { set });
+    expect(res.ok && res.result.state === set && (await storedState()) === set, `local.state ${set}: ${JSON.stringify(res)}`);
+  };
+  const storedState = async () => (/name="state">([^<]*)</.exec(await shell(`run-as ${pkg} cat shared_prefs/wg_local_state.xml`)) || [])[1];
   const clear = async (page) => {
     const res = await call(page, 'invite.clear');
     expect(res.ok && res.result === true, `invite.clear: ${JSON.stringify(res)}`);
@@ -175,8 +181,10 @@ export default async function inviteLink(ctx) {
     await warm(p, scheme, `${LOCAL_ORIGIN}/`);
     p = await pageOn((u) => u.href.startsWith(`${LOCAL_ORIGIN}/`));
     await expectSlot(p, 'before local.reset');
+    await setState(p, 'has-data');
     const res = await call(p, 'local.reset');
     expect(res.ok && res.result === true, `local.reset: ${JSON.stringify(res)}`);
+    expect((await storedState()) === 'none', `local.reset left the state ${await storedState()}`);
     expect((await pending(p)) === null, 'local.reset kept the slot');
     page = p;
   });
@@ -308,6 +316,7 @@ export default async function inviteLink(ctx) {
     await p.evaluate(() => localStorage.setItem('qa-erase-marker', '1'));
     // bd med-r1j2.14: the main view's own local sessionStorage, which the throwaway wipe view can't reach.
     await p.evaluate(() => sessionStorage.setItem('qa-session-marker', '1'));
+    await setState(p, 'has-data');
     const rejoin = await call(p, 'local.leave', { url: dWant, erase: true });
     expect(rejoin.ok && rejoin.result === true, `re-join: ${JSON.stringify(rejoin)}`);
     p = await pageOn((u) => u.host === claim.host);
@@ -319,8 +328,17 @@ export default async function inviteLink(ctx) {
 
   page = await ctx.step('local.erase on the joined account: the local origin wiped, the account origin kept, the flag spent', async () => {
     await page.evaluate(() => localStorage.setItem('qa-account-marker', '1'));
+    // bd med-4kmt.5: an account page can neither read nor set the local origin's state, nor see the op.
+    for (const args of [{}, { set: 'none' }, { set: 'lost' }]) {
+      const no = await call(page, 'local.state', args);
+      expect(!no.ok && no.error === 'unsupported: local.state', `account local.state ${JSON.stringify(args)}: ${JSON.stringify(no)}`);
+    }
+    const accountOps = await call(page, 'shell.ops');
+    expect(accountOps.ok && !accountOps.result.includes('local.state'), `account shell.ops: ${JSON.stringify(accountOps)}`);
+    expect((await storedState()) === 'has-data', `the state before local.erase: ${await storedState()}`);
     const res = await call(page, 'local.erase', { enrolled: true });
     expect(res.ok && res.result === true, `local.erase: ${JSON.stringify(res)}`);
+    expect((await storedState()) === 'none', `local.erase left the state ${await storedState()}`);
     // bd med-r1j2.12: straight into local mode, no pause — nothing the erase started may still sweep.
     await call(page, 'account.leave', { then: 'local' });
     const p = await pageOn((u) => u.href.startsWith(`${LOCAL_ORIGIN}/`));
