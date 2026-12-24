@@ -195,7 +195,7 @@ export default async function lockRace(ctx) {
     });
 
     await ctx.step('a PIN screen of its own', async () => {
-      if (web) { await toggle(); await yes(); await sleep(8000); } // off, to turn it on below
+      if (web) { await attach(); await toggle(); await yes(); await sleep(8000); } // a new page after the kill; off, to turn it on below
       prompt = QA;
       await launch(' --ez wgQAPinScreen true');
       if (web) {
