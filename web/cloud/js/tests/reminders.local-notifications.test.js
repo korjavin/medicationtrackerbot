@@ -1022,6 +1022,28 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
       expect(shell.schedule.mock.calls.map(([items]) => slotTagged(items).length)).toEqual([8 - rows, rows]);
     });
 
+    it.each([['off', 'default', 0], ['default', 'off', 8]])('Settings turns repeats to %s while an older read is still open: its late answer does not bring the old choice back', async (med, before, rows) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const records = createInMemoryRecordsPort(vaultWithPref(before));
+      const { list } = records;
+      const late = new Promise((done) => { setTimeout(done, 5000); });
+      records.list = async (type) => {
+        const read = await list(type); // the old choice, read before the save
+        if (type === 'reminderrepeatpref') await late;
+        return read;
+      };
+      const old = start(records);
+      await vi.advanceTimersByTimeAsync(100); // its read is open
+      records.list = list;
+      await createApiRouter(ctx, { records, timeZone: 'UTC' })('/api/reminders/repeat', 'POST', { med });
+      records.list = (type) => (type === 'reminderrepeatpref' ? new Promise(() => {}) : list(type)); // no newer read answers
+      await vi.advanceTimersByTimeAsync(16_000);
+      await old;
+      expect(shell.schedule.mock.calls.map(([items]) => slotTagged(items).length)).toEqual([rows, rows]);
+    });
+
     it('an answer after 9 s loses nothing', async () => {
       const shell = shellFake(true);
       globalThis.LocalNotifications = shell;
