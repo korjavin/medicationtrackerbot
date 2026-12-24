@@ -499,6 +499,11 @@ let lastRepeatPref = {};
 let prefReads = 0; // reads started
 let prefAnswered = 0; // the newest read that answered
 let prefRetry = null;
+// A choice just saved in Settings (apishim.js) counts as the newest read.
+export function noteRepeatPref(pref) {
+  prefAnswered = ++prefReads;
+  lastRepeatPref = pref;
+}
 async function readRepeatPref({ readPref, again, replan }) {
   const nr = ++prefReads;
   const read = readPref().then((pref) => {

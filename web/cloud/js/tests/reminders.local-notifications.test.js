@@ -993,6 +993,33 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
       expect(await readsWith(shellFake(true))).toEqual([...web, 'reminderrepeatpref'].sort());
     });
 
+    it('an older read that answers late does not replace a newer setting', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const late = new Promise((done) => { setTimeout(done, 20_000); });
+      const old = start(slowOnce('reminderrepeatpref', late, vaultWithPref('default')));
+      await vi.advanceTimersByTimeAsync(10_100);
+      await old;
+      await start(fakeRecords(vaultWithPref('off')));
+      await vi.advanceTimersByTimeAsync(15_000); // the old read has answered
+      await start(slowOnce('reminderrepeatpref', Promise.reject(new Error('closed')), vaultWithPref('off')));
+      expect(shell.schedule.mock.calls.map(([items]) => slotTagged(items).length)).toEqual([8, 0, 0]);
+    });
+
+    it.each([['off', 'default', 0], ['default', 'off', 8]])('Settings turns repeats to %s and the next read hangs: the new choice counts', async (med, before, rows) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const records = createInMemoryRecordsPort(vaultWithPref(before));
+      await start(records); // the page has read the old choice
+      await createApiRouter(ctx, { records, timeZone: 'UTC' })('/api/reminders/repeat', 'POST', { med });
+      const { list } = records;
+      records.list = (type) => (type === 'reminderrepeatpref' ? new Promise(() => {}) : list(type));
+      await vi.advanceTimersByTimeAsync(10_500);
+      expect(shell.schedule.mock.calls.map(([items]) => slotTagged(items).length)).toEqual([8 - rows, rows]);
+    });
+
     it('an answer after 9 s loses nothing', async () => {
       const shell = shellFake(true);
       globalThis.LocalNotifications = shell;
