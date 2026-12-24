@@ -3,6 +3,7 @@
 // size is read all through on the device, and again after a forced stop: at the end, somewhere in the middle, and after
 // a minute of saves behind it. With the cut built in, its own time for that log as well. Tries fixed here.
 import { makeLab } from '../db-loss-lib.mjs';
+import { parseLog } from '../leveldb-log.mjs';
 export const retry = false;
 const SIZES = [30_000, 60_000];
 const TRIES = { end: 4, middle: 6, saves: 3 };
@@ -44,7 +45,9 @@ export default async function dbLossRestore(ctx) {
   };
   const top = async () => {
     const files = await lab.files(app); const l = files.filter((f) => /^\d+\.log$/.test(f.name)).sort((a, b) => parseInt(a.name, 10) - parseInt(b.name, 10));
-    return { newest: l.at(-1)?.size ?? 0, logs: l.length, all: files.reduce((a, f) => a + f.size, 0) };
+    // Every log, oldest first: a log that rolled over can leave an older one, and the cut looks at the newest only.
+    const ends = l.map((x) => { const p = parseLog(lab.readFile(app, x.name)); return `${x.name}:${x.size}:${p.bad ? 'damaged' : p.tail === 'unfinished' ? 'half' : 'clean'}`; });
+    return { newest: l.at(-1)?.size ?? 0, logs: l.length, ends, all: files.reduce((a, f) => a + f.size, 0) };
   };
   const one = async (n, how, i, importMs) => {
     await lab.place(app, 'whole');
@@ -64,6 +67,9 @@ export default async function dbLossRestore(ctx) {
     await halt();
     row.during = await end(); row.atStop = await top();
     if (has) { await lab.clearLines(); row.line = (await lab.wake())[0].line; await halt(); }
+    if (row.atStop.ends.slice(0, -1).some((x) => !x.endsWith('clean'))) { row.olderLogNotClean = true; await lab.keep(app, 'older'); lab.pull(app, 'older', `older-${n}-${how}-${i}`); }
+    row.starts = [];
+    for (let k = 0; k < 2; k++) { const st = await lab.fullStart(app); row.starts.push({ loss: st.loss, records: st.ids.length + st.ns.length, logs: (await top()).ends }); }
     if (row.records !== undefined && row.records < n) throw new Error(`only ${row.records} of ${n} records after the restore`);
     r.rows.push(row); lab.record(row); log('RESTORE', JSON.stringify(row));
     return row;
@@ -77,6 +83,6 @@ export default async function dbLossRestore(ctx) {
     }
   }
   const all = r.rows.flatMap((x) => [x.during.max, x.atStop.newest]);
-  log('RESTORE TOTAL', JSON.stringify({ tries: r.rows.length, errors: r.errors, largestEver: Math.max(...all), largestAtStop: Math.max(...r.rows.map((x) => x.atStop.newest)) }));
+  log('RESTORE TOTAL', JSON.stringify({ stopsWithTwoLogs: r.rows.filter((x) => x.atStop.logs > 1).length, halfInNewest: r.rows.filter((x) => x.atStop.ends.at(-1)?.endsWith('half')).length, olderNotClean: r.rows.filter((x) => x.olderLogNotClean).length, lost: r.rows.filter((x) => x.starts.some((y) => y.loss)).length, tries: r.rows.length, errors: r.errors, largestEver: Math.max(...all), largestAtStop: Math.max(...r.rows.map((x) => x.atStop.newest)) }));
   if (r.errors || !r.rows.length) throw new Error(`NOT COMPLETE: ${r.errors} failed tries`);
 }
