@@ -2080,7 +2080,19 @@ async function _refreshSessionEquipSheets() {
 // current choice is pressed and one tap picks + closes. `refreshOnly`: a
 // repaint of the open sheet, never a (re)open.
 async function _openSessionEquipPicker(log, refreshOnly) {
-    const gear = _sessionPlateGearSync();
+    const st = window.WorkoutSessionsState;
+    const sessionId = st.data ? st.data.id : null;
+    // Only the last tap counts, and closing the session takes it back.
+    const tap = refreshOnly ? st.equipPickerTap : (st.equipPickerTap = {});
+    const wanted = () => !!st.data && st.data.id === sessionId && st.equipPickerTap === tap;
+    // The cards, with this button, stay on screen while the session is read
+    // again (an exercise was added), and the gear is dropped meanwhile: the tap
+    // waits for it (bd med-xvi3).
+    let gear = _sessionPlateGearSync();
+    while (!gear && wanted()) {
+        await _sessionPlateGear();
+        gear = _sessionPlateGearSync();
+    }
     const target = _sessionEquipTarget(log, gear);
     if (!target) return;
     const loc = gear.location || null;
@@ -2107,7 +2119,7 @@ async function _openSessionEquipPicker(log, refreshOnly) {
     const el = _sessionEl;
     // Re-checked after the gym read: the session (or the sheet, for a
     // refresh) may have closed meanwhile.
-    if (!window.WorkoutSessionsState.data) return;
+    if (!wanted()) return;
     let sheet = doc.getElementById(SESSION_EQUIP_PICKER_ID);
     // Already open: a gear refresh repaints it in place (med-i7kw), never
     // re-stacking it above the Manage sheet or the editor.
@@ -2768,12 +2780,16 @@ async function showWorkoutSessionModal(sessionId) {
     window.WorkoutSessionsState.plateGearPromise = null;
     const logsContainer = document.getElementById('workout-session-logs');
     const overlay = document.getElementById('modal-overlay');
+    // Only the last open draws, and closing the session takes it back: a read
+    // that answers later must not open it again (bd med-clw6).
+    const st = window.WorkoutSessionsState;
+    const opening = st.opening = { sessionId };
+    const dropped = () => st.opening !== opening;
 
     try {
         const data = await apiCall(`/api/workout/sessions/details?id=${sessionId}`);
-        if (!data) return;
+        if (!data || dropped()) return;
 
-        const st = window.WorkoutSessionsState;
         // A re-open of the same session (add exercise, minimise → reopen) keeps
         // the view (current exercise, row counts); another session starts fresh.
         const sameSession = !!(st.ui && st.ui.sessionId === data.session.id);
@@ -2850,6 +2866,7 @@ async function showWorkoutSessionModal(sessionId) {
                         .map(ex => plannedRow(ex.exercise_id, ex));
                 } else {
                     const plannedExercises = await apiCall(`/api/workout/exercises?variant_id=${sessionData.variant_id}`);
+                    if (dropped()) return;
                     if (Array.isArray(plannedExercises)) {
                         plannedRows = plannedExercises.map((ex) => ({ ...ex, _eid: ex.id }));
                     }
@@ -2900,6 +2917,7 @@ async function showWorkoutSessionModal(sessionId) {
                     window.WorkoutSessionsState.logs = merged;
                 }
             } catch (prefillError) {
+                if (dropped()) return;
                 console.error('Error pre-filling planned exercises:', prefillError);
             }
         }
@@ -2945,6 +2963,7 @@ async function showWorkoutSessionModal(sessionId) {
             }
         };
     } catch (error) {
+        if (dropped()) return;
         console.error('Error loading session details:', error);
         safeToast('Error loading session details', 'error');
     }
@@ -3220,12 +3239,14 @@ async function closeWorkoutSessionModal() {
     // — current exercise — is kept for a re-open of the same session).
     _stopSessionTick();
     _clearRest();
+    window.WorkoutSessionsState.opening = null; // a read under way draws nothing
     window.WorkoutSessionsState.data = null;
     window.WorkoutSessionsState.originalStatus = null;
     window.WorkoutSessionsState.targetStatus = null;
     window.WorkoutSessionsState.plateGear = null;
     window.WorkoutSessionsState.plateGearPromise = null;
     window.WorkoutSessionsState.equipPickerLog = null;
+    window.WorkoutSessionsState.equipPickerTap = null;
 }
 
 async function saveWorkoutSessionDetails(opts) {
@@ -3932,7 +3953,12 @@ async function _addSessionExercise(item) {
         // with the authoritative server payload (real id, server-stamped
         // timestamps, any AI-derived fields). Reopen reloads clean state and
         // cancels any pending timer — the exercise is already persisted above,
-        // so there is nothing left to autosave here.
+        // so there is nothing left to autosave here. Not when it was closed
+        // meanwhile or another one was asked for; opened again, it is read once
+        // more, now with the exercise. `opening` is the last session asked for.
+        const { data: shown, opening } = window.WorkoutSessionsState;
+        const wanted = opening ? opening.sessionId : shown && shown.id;
+        if (String(wanted) !== String(sessionData.id)) return;
         await showWorkoutSessionModal(sessionData.id);
         const added = window.WorkoutSessionsState.logs.findIndex((l) => result && result.id && l.id === result.id);
         if (added >= 0 && window.WorkoutSessionsState.ui === ui) {

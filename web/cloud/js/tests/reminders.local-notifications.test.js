@@ -2,6 +2,7 @@
 // to window.LocalNotifications (replace-all, iOS's 64 cap, a lapse notice
 // last). On the web LocalNotifications is unsupported or absent and nothing
 // changes; the relay upload is the same either way.
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
@@ -1051,6 +1052,59 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(gateOff[0].some((i) => 'tag' in i)).toBe(false);
   });
 
+  // The real native/index.js and native/local-notifications.js over a bridge
+  // that refuses every op while `locked`, as both shells do behind the app lock.
+  const realShell = (locked) => {
+    const page = { locked, asked: [], schedules: [] };
+    const postMessage = async ({ op, args }) => {
+      page.asked.push(op);
+      if (page.locked) throw new Error('locked');
+      if (op === 'shell.ops') return ['shell.ops', 'notifications.schedule', 'notifications.actions', 'notifications.ackActions'];
+      if (op === 'notifications.actions') return [];
+      if (op === 'notifications.schedule') { page.schedules.push(args); return args.items.length; }
+      throw new Error('unknown op');
+    };
+    const window = { webkit: { messageHandlers: { wgNative: { postMessage } } } };
+    for (const file of ['index.js', 'local-notifications.js']) {
+      new Function('window', readFileSync(new URL(`../../../static/js/native/${file}`, import.meta.url), 'utf8'))(window);
+    }
+    page.recompute = () => {
+      globalThis.LocalNotifications = window.LocalNotifications;
+      vi.setSystemTime(REPEAT_NOW);
+      return recomputeAndPush(ctx, { records: fakeRecords(repeatVault('webpush')), timeZone: 'UTC' });
+    };
+    return page;
+  };
+  const refusedThenUnlocked = async () => {
+    const page = realShell(true);
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await page.recompute();
+    expect(failed).toHaveBeenCalledWith('[reminders] local notification schedule failed', expect.objectContaining({ message: 'locked' }));
+    page.locked = false;
+    await page.recompute();
+    return page;
+  };
+
+  it('shell.ops refused once ("locked"), then answered: the next schedule in the same page has tags, buttons and openTags (med-mzcr)', async () => {
+    const { schedules } = await refusedThenUnlocked();
+    expect(schedules).toHaveLength(1);
+    const [{ items, openTags }] = schedules;
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(slotTagged(items).length).toBeGreaterThan(0);
+    expect(slotTagged(items).every((i) => i.actions.join() === 'take,snooze')).toBe(true);
+  });
+
+  it('without an app lock: the same list as after a refusal and the unlock, and shell.ops is asked once for two schedules (med-mzcr)', async () => {
+    const page = realShell(false);
+    await page.recompute();
+    await page.recompute();
+    expect(page.schedules).toHaveLength(2);
+    expect(page.asked.filter((op) => op === 'shell.ops')).toHaveLength(1);
+    const { schedules: [unlocked] } = await refusedThenUnlocked();
+    expect(unlocked.items.length).toBeGreaterThan(0);
+    expect(page.schedules).toEqual([unlocked, unlocked]);
+  });
+
   it('webpush: tagged primaries, repeats for the open 08:00 slot, openTags beside the items', async () => {
     const [items, openTags] = await scheduleWith(shellFake(true), 'webpush');
     expect(slotTagged(items).map((i) => i.fireAtUnix - SLOT_0800)).toEqual([30, 60, 90, 120, 150, 180, 210, 240].map((m) => m * 60));
@@ -1068,6 +1122,23 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect((await scheduleWith(shellFake(true), 'telegram'))[0]).toEqual([]);
     const [local] = await scheduleWith(shellFake(true), 'telegram', { relay: false });
     expect(slotTagged(local)).toHaveLength(8);
+  });
+
+  // bd med-9chj: the Android shell keeps a due dose that has not rung only when the list names its tag.
+  it.each([['webpush', 'off'], ['both', 'default']])('a dose that falls due while the list is built is still named (%s, repeats %s)', async (delivery, med) => {
+    const vault = { ...repeatVault(delivery), reminderrepeatpref: [{ recordId: 'reminderrepeatpref', deleted: false, med }] };
+    const list = async (before, after) => {
+      vi.setSystemTime(SLOT_0800 * 1000 + before);
+      const shell = shellFake(true);
+      // Read right after openTags was built: the clock moves on there.
+      Object.defineProperty(shell, 'cap', { get() { vi.setSystemTime(SLOT_0800 * 1000 + after); return 200; } });
+      globalThis.LocalNotifications = shell;
+      await recomputeAndPush(ctx, { records: fakeRecords(vault), timeZone: 'UTC' });
+      const [items, openTags] = shell.schedule.mock.calls[0];
+      return { items: slotTagged(items).map((i) => i.fireAtUnix), open: openTags.includes(`s:${SLOT_0800}`) };
+    };
+    expect(await list(-50, 50)).toEqual({ items: [SLOT_0800], open: false });
+    expect(await list(0, 0), 'at the exact second').toEqual({ items: [], open: true });
   });
 
   // The debounced recompute after an in-app take (apishim doseAct) is what
@@ -1209,6 +1280,58 @@ describe('notification actions: rows and the replay before the schedule (med-inf
     expect(openTags).not.toContain(`s:${SLOT_0800}`);
     const taken = (await records.list('intake')).filter((i) => i.scheduled_at === new Date(SLOT_0800 * 1000).toISOString());
     expect(taken.map((i) => [i.status, Date.parse(i.taken_at)])).toEqual([['TAKEN', (SLOT_0800 + 300) * 1000], ['TAKEN', (SLOT_0800 + 300) * 1000]]);
+  });
+
+  // bd med-4kmt.19: after a restart on a full phone the shell may show a reminder again whose doses are already
+  // recorded (the phone was off when it was due). A Take on it is a new press with a new id and a later time.
+  describe('Take on a reminder shown a second time: one dose each, the stock down once', () => {
+    const ids = ['1', '2'].map((m) => `intake-${m}-${SLOT_0800}`);
+    const T = (min) => SLOT_0800 + min * 60;
+    const iso = (unix) => new Date(unix * 1000).toISOString();
+    const inApp = (body) => ({ route }) => route('/api/doses/act', 'POST', body);
+    const fromReminder = async ({ press, collect }) => { press('p1'); await collect(); };
+    it.each([
+      ['taken from the reminder', fromReminder, [T(10), T(10)]],
+      ['taken from the reminder, not collected before the second press', async ({ press }) => press('p1'), [T(10), T(10)]],
+      ['taken from the reminder, the time corrected in the app', async (o) => {
+        await fromReminder(o);
+        await inApp({ occ_ids: ids, action: 'edit_time', taken_at: iso(T(-25)) })(o);
+      }, [T(-25), T(-25)]],
+      ['taken in the app', inApp({ occ_ids: ids, action: 'take' }), [T(10), T(10)]],
+      ['taken in the app at another time than planned', inApp({ occ_ids: ids, action: 'take', taken_at: iso(T(-25)) }), [T(-25), T(-25)]],
+      ['only one of the two taken in the app: the press takes the other', inApp({ occ_ids: [ids[0]], action: 'take', taken_at: iso(T(-25)) }), [T(-25), T(30)]],
+    ])('%s', async (_, first, takenAt) => {
+      const vault = repeatVault();
+      vault.settings = [{ ...vault.settings[0], timezone: 'UTC' }];
+      vault.medication = vault.medication.map((m) => ({ ...m, inventory_count: 30 }));
+      const records = createInMemoryRecordsPort(vault);
+      localStore.port = records;
+      const shell = withQueue(true);
+      globalThis.LocalNotifications = shell;
+      const collect = () => recomputeAndPush(ctx, { records, timeZone: 'UTC', relay: false });
+      const route = createApiRouter(ctx, {
+        records, timeZone: 'UTC', effects: { cancelMedRefire: vi.fn(), cancelReminderRefire: vi.fn(), rearmMedRefire: vi.fn(), scheduleReminderRecompute: vi.fn() },
+      });
+      await collect();
+      // The row the phone shows, and shows again: the press carries its slot and medications.
+      const [{ slotUnix, medIds }] = slotTagged(shell.schedule.mock.calls[0][0]);
+      expect(medIds).toEqual(['1', '2']);
+      const queue = [];
+      shell.actions.mockImplementation(async () => [...queue]);
+      shell.ackActions.mockImplementation(async (acked) => { for (const id of acked) queue.splice(queue.findIndex((a) => a.id === id), 1); });
+      const press = (id) => queue.push({ id, action: 'take', slotUnix, medIds, atUnix: Math.floor(Date.now() / 1000) });
+
+      await first({ press, collect, route });
+      vi.setSystemTime(T(30) * 1000);
+      press('p2');
+      await collect();
+
+      expect(queue).toEqual([]);
+      const doses = (await records.list('intake')).filter((i) => i.status === 'TAKEN').sort((a, b) => a.medication_id - b.medication_id);
+      expect(doses.map((i) => [i.recordId, Date.parse(i.taken_at) / 1000])).toEqual(ids.map((id, n) => [id, takenAt[n]]));
+      const meds = await route('/api/medications', 'GET');
+      expect(meds.map((m) => m.inventory_count)).toEqual([29, 29]);
+    });
   });
 });
 

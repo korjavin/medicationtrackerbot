@@ -130,6 +130,26 @@ func TestRenderPrivacyPage_NameAndOperator(t *testing.T) {
 	}
 }
 
+// bd med-w6gx.47: the policy names the trial's AI company from the settings the
+// consent text uses, and never guesses one.
+func TestRenderPrivacyPage_TrialAICompany(t *testing.T) {
+	for _, tc := range []struct{ text, photos, want string }{
+		{"", "", "to the AI provider we chose."},
+		{"", "Photo Co", "to the AI provider we chose."},
+		{"two\nlines", "", "to the AI provider we chose."},
+		{" Text & Co ", "", "to the AI provider we chose (Text &amp; Co)."},
+		{"Text Co", "Text Co", "to the AI provider we chose (Text Co)."},
+		{"Text Co", "Photo Co", "to the AI provider we chose (Text Co for text, Photo Co for photos)."},
+	} {
+		t.Setenv("TRIAL_AI_PROVIDER_NAME", tc.text)
+		t.Setenv("TRIAL_AI_PHOTO_PROVIDER_NAME", tc.photos)
+		body := string(renderPublicPage(docs.PrivacyPolicy, "example.test", "", "MyHealthBot", "its developer"))
+		if !strings.Contains(strings.ReplaceAll(body, "\n", " "), tc.want) {
+			t.Errorf("text %q, photos %q: body missing %q", tc.text, tc.photos, tc.want)
+		}
+	}
+}
+
 func TestRenderPrivacyPage_ContactNotEmailAndNoReexpansion(t *testing.T) {
 	body := string(renderPublicPage(docs.PrivacyPolicy, "example.test", "not-an-email", "MyHealthBot", "its developer"))
 	if strings.Contains(body, "not-an-email") || !strings.Contains(body, "the in-app feedback form") {

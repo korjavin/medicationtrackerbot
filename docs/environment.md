@@ -34,7 +34,7 @@ TRIAL_OPENAI_VISION_API_KEY=...    # Vision triple; each field falls back to the
 TRIAL_OPENAI_VISION_URL=...
 TRIAL_OPENAI_VISION_MODEL=...
 TRIAL_AI_PROVIDER=openai           # Chat backend for the trial proxy: openai (default, the TRIAL_OPENAI_* triples) or anthropic (native Messages adapter, internal/cloudserver/trial_anthropic.go — client unchanged). Any other value: cmd/cloud refuses to start. The master switch follows the ACTIVE provider's key. Both blocks may stay set; rollback = flip this + redeploy
-TRIAL_AI_PROVIDER_NAME="Example AI"  # Optional. Public name of the company the trial AI sends to, for the trial consent text. Not derived from the settings above: keep them in step. Unset = "<operator>'s AI provider" with no company named, never a guess. Same rules as PRIVACY_OPERATOR (one line, 100 characters). READ "Changing the trial AI provider" below before switching provider
+TRIAL_AI_PROVIDER_NAME="Example AI"  # Optional. Public name of the company the trial AI sends to, for the trial consent text and for {{TRIAL_AI_COMPANY}} in docs/privacy-policy.md. Not derived from the settings above: keep them in step. Unset = "<operator>'s AI provider" with no company named, never a guess. Same rules as PRIVACY_OPERATOR (one line, 100 characters). READ "Changing the trial AI provider" below before switching provider
 TRIAL_AI_PHOTO_PROVIDER_NAME=...   # Optional. The company that gets photos, when it is not the one above; the text then names both. Used only together with TRIAL_AI_PROVIDER_NAME
 TRIAL_ANTHROPIC_API_KEY=...        # Anthropic key used when TRIAL_AI_PROVIDER=anthropic. Recommended: its own Console workspace with a spend limit
 TRIAL_ANTHROPIC_MODEL=claude-haiku-5-5  # Model forced on anthropic-provider trial calls (default shown)
@@ -138,3 +138,15 @@ apps opened with an account load their page, names included, from the server.
 
 So, before a switch: ship a store build with the new name, ask people for consent
 again, and only then change the provider. Until then the old provider stays.
+
+### The trial voice agent's privacy settings
+
+**The privacy policy and the app promise them for every instance**: the recording
+of a trial call is not saved, and its transcript is kept in your ElevenLabs
+account for about 1 day. Both are settings of the agent in `TRIAL_ELEVENLABS_AGENT_ID`,
+and ElevenLabs' defaults are the opposite (recordings saved, no end date). Before
+you set `TRIAL_ELEVENLABS_*`, set the agent to: audio saving off, retention 1 day,
+no data collection fields. The server does not check this: `pnpm trial:agent --apply`
+sets these values, and `pnpm trial:agent --check` compares the live agent with
+them (see [cloud-deployment.md](cloud-deployment.md)). If you want other values, change the text first: `docs/privacy-policy.md` section 3b and the rows
+`trial-voice` and `local-voice` in `web/cloud/js/privacy-manifest.js`.

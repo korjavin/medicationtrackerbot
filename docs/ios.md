@@ -209,6 +209,9 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   `testLocalLockNotStored` (bd med-o7zq.50): the choice can't be stored
   (Debug-only `-wgQALockUnstored YES`), on and off; stopped right after on; a
   start without the lock's file.
+  `testLocalLockFromSettings` (bd med-o7zq.51): *Lock* flipped on the app's
+  real page in iOS Settings with the app in the background and with it
+  stopped: the next opening is locked; flipped off: asked once more.
 - **Backup flows** ([`FlowQABackupTests.swift`](../ios/UITests/FlowQABackupTests.swift),
   bd med-w6gx.23.4): `testBackupExport` — Save a backup → the passphrase
   sheet → *Backup ready* → Save to device, plain then with a
@@ -1675,7 +1678,10 @@ mode, gated on the bridge platform being `ios` or `android`
   file after an update or a restored backup, `UserDefaults` when it lost the
   lock. The file is written or removed first, then `wgLocalLock`, then
   `wgLocalLockOn`, so an app that dies halfway starts locked. A Lock switched
-  on in iPhone Settings holds at once even when the file can't be written.
+  on in iPhone Settings holds from the app's very next opening, which asks,
+  whether the app was closed (`LockStore.load` reads `wgLocalLock` before the
+  first page loads) or in the background, even when the file can't be written
+  (bd med-o7zq.51).
   Nothing else changes either place: `local.reset`, Erase, Join and erase and
   a mode switch keep the lock as it is. Local mode
   only — an account has its passkey unlock. A UI lock, not encryption, and

@@ -135,6 +135,61 @@ export async function ackInboxEvent(id, { fetchImpl = fetch } = {}) {
   if (!res.ok) throw new Error(`could not ack inbox event ${id} (${res.status})`);
 }
 
+// How long the server keeps a claim without a renew: inboxClaimTTL in
+// internal/cloudserver/inbox.go. The page stops trusting its claim one request
+// deadline earlier.
+export const INBOX_CLAIM_TTL_MS = 150000;
+export const INBOX_CLAIM_TRUST_MS = INBOX_CLAIM_TTL_MS - INBOX_FETCH_TIMEOUT_MS;
+
+// Random per page load: tells two open pages apart, names no account or device.
+const PAGE_HOLDER = crypto.randomUUID();
+const CLAIM_STATES = ['mine', 'held', 'abandoned', 'gone'];
+
+// claimInboxEvent claims or renews one free-text message for this page (bd
+// med-w6gx.62), so two open pages do not both run it. `closed` says that the run
+// is about to save something or to answer. Returns the server's state: 'mine';
+// 'held' by another page; 'abandoned' (its page closed it and went away: never
+// run it again); 'gone' (acked). 'unsupported' is a server without this route
+// (an older version, during a deploy or after a rollback): its 404 or 405 names
+// no state. The proxy answers such a 404 too while the server restarts, so it
+// counts only when our server is up (/api/version) and then says it again.
+// Throws when there is no usable answer.
+export async function claimInboxEvent(id, { closed = false, holder = PAGE_HOLDER, fetchImpl = fetch } = {}) {
+  for (const last of [false, true]) {
+    const res = await fetchImpl(`/api/inbox/${id}/claim`, deadline({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ holder, ...(closed ? { closed } : {}) }),
+    }));
+    const { state } = (await res.json().catch(() => null)) || {};
+    if (CLAIM_STATES.includes(state)) return state;
+    const noRoute = res.status === 404 || res.status === 405;
+    if (noRoute && last) return 'unsupported';
+    if (!noRoute || !(await serverIsUp(fetchImpl))) throw new Error(`could not claim inbox event ${id} (${res.status})`);
+  }
+}
+
+// Only the version route's own JSON counts, not a page the proxy answers with.
+async function serverIsUp(fetchImpl) {
+  const res = await fetchImpl('/api/version', deadline({ cache: 'no-store' }));
+  const body = res.ok ? await res.json().catch(() => null) : null;
+  return !!body && typeof body.build_id === 'string';
+}
+
+// Thrown by `apply` for a message another page is working on: drainInbox leaves
+// it queued, and with it every later event that may refer to it. `paused`: this
+// page failed on it and leaves it to another one, so its poller backs off.
+export const INBOX_HELD = 'inbox_held';
+export const inboxHeldError = ({ paused = false } = {}) => Object.assign(new Error(paused ? 'this page leaves the message to another one' : 'another page is working on this message'), { code: INBOX_HELD, paused });
+
+// The kinds that don't wait behind a held message: a tap on a dose or
+// measurement reminder names its own slot and time, an import's records have ids
+// of their own, so neither refers to an earlier text. Everything else waits. A
+// workout tap too: completing a session that a Skip already closed moves the
+// rotation on a second time. So does a kind this version does not know. The
+// constants live in inbox-apply.js, which imports this file.
+const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'vitals_import']);
+
 // clearInbox drops the whole server-side backlog and returns the count cleared.
 // This DISCARDS any un-applied sealed events — the same recovery trade
 // resetLocalSync makes when it wipes un-synced local writes. It exists only for
@@ -181,7 +236,12 @@ export function getUnopenableCount() {
 //   2. At-least-once + idempotent. Re-draining an applied event must converge,
 //      not duplicate; `apply` is responsible for that (deterministic ids).
 //   3. Concurrent drainers are expected. A second drainer deleting an event we
-//      already deleted is a no-op, so nothing here locks across devices.
+//      already deleted is a no-op, so nothing here locks across devices. The
+//      one kind whose apply does not converge, a free-text message, is claimed
+//      on the server by its applier (claimInboxEvent). When another page holds
+//      it (`held`), the texts, commands and photos behind it wait: they may
+//      refer to it ("make that two"), so rule 4 holds for them across devices
+//      too. Dose and measurement taps and imports go on (PASSES_HELD).
 //
 // One event's failure must not strand the rest: we log it, skip its ack (so it
 // is retried next drain) and continue. That holds for an event this device
@@ -219,6 +279,9 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     let failed = 0;
     let unopenable = 0;
     let stalled = false;
+    let held = false;
+    let waiting = false; // behind a held message
+    let complete = true;
     for (const { id, event, error } of pending) {
       if (error) {
         // Left QUEUED (no ack) — another device may still hold the private key
@@ -230,6 +293,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         console.error('[inbox] could not open event, leaving it queued', id, error);
         continue;
       }
+      if (waiting && !PASSES_HELD.has(event?.kind)) continue;
       try {
         // The event id is passed so appliers can derive a DETERMINISTIC record
         // id from it (drain rule 2): a crash between flush and ack re-applies
@@ -247,22 +311,30 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
           // signal the poller to back off (med-eas.51). Once we've made
           // progress, a later flush-false is just that event's ops still
           // settling, so keep the existing leave-queued-and-continue behaviour.
-          if (applied === 0) { stalled = true; break; }
+          if (applied === 0) { stalled = true; complete = false; break; }
           continue;
         }
         await ackInboxEvent(id, { fetchImpl });
         applied++;
       } catch (e) {
+        // Held is not a failure: the next 5s poll looks again. A message this
+        // page itself failed on counts as a stall, with the backoff.
+        if (e && e.code === INBOX_HELD) {
+          if (e.paused) stalled = true; else held = true;
+          waiting = true;
+          continue;
+        }
         failed++;
         console.error('[inbox] event failed, leaving it queued', id, e);
       }
     }
-    // `unopenable`/`stalled` only appear when they happened — the report is read
-    // by the poller's backoff gate and asserted verbatim by its tests.
-    if (!stalled) lastUnopenableCount = unopenable;
+    // `unopenable`/`stalled`/`held` only appear when they happened — the report
+    // is read by the poller's backoff gate and asserted verbatim by its tests.
+    if (complete) lastUnopenableCount = unopenable;
     const report = { applied, failed };
     if (unopenable) report.unopenable = unopenable;
     if (stalled) report.stalled = true;
+    if (held) report.held = true;
     return report;
   } finally {
     draining.delete(key);
@@ -357,7 +429,8 @@ export function startInboxPolling(ctx, {
         noProgress++;
         skipTicks = Math.min(2 ** noProgress, MAX_INBOX_BACKOFF_TICKS);
       } else {
-        // Healthy idle: empty mailbox, no key — or a mailbox holding nothing but
+        // Healthy idle: empty mailbox, no key, a message another page is working
+        // on (it frees up within minutes) — or a mailbox holding nothing but
         // seals THIS device can never open (a superseded inbox key). Those are
         // deliberately not the bricked-mailbox signal (bd med-3q8.3): they are
         // skipped client-side after a fetch the byte cap already bounds, so they

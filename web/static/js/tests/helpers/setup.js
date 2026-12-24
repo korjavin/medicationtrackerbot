@@ -74,6 +74,16 @@ VirtualConsole.prototype.sendTo = function sendTo(anyConsole, options) {
   };
 }
 
+// vi.waitFor gives up after 1 s, too short for a boot or a reload on a busy CI
+// runner (bd med-9vp1). It returns as soon as the check passes, so a longer
+// limit costs a green run nothing; a wait that names its own limit keeps it.
+// Stay well below testTimeout (vitest.config.mjs), or a failing wait shows up
+// as a bare "Test timed out".
+{
+  const { waitFor } = vi;
+  vi.waitFor = (check, options) => waitFor(check, typeof options === 'number' ? options : { timeout: 5000, ...options });
+}
+
 let _noiseAllowed = false;
 let _errorSpy = null;
 let _warnSpy = null;

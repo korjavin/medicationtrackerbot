@@ -386,6 +386,13 @@ export function createApiRouter(ctx, {
   // reconcileMedChains below, over this router's domains (reassigned by
   // buildDomains, so read at call time) and relay effects.
   const openSlots = async (slotList) => reminderEffects.openMedSlots(ctx, slotList, { records, timeZone });
+  // The look-up around a log (bd med-qwkt) is a courtesy: one that fails, or has
+  // no answer after 2 s, counts as "none near" and never holds up the log.
+  const openPlannedNear = (medId, atMs) => {
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, 2000, null); });
+    return Promise.race([intake.openPlannedNear(medId, atMs).catch(() => null), limit]).finally(() => clearTimeout(timer));
+  };
   const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire, openSlots }, slotList, opts);
   let timeZone = deviceTimeZone;
   let bp; let weight; let notes; let settings; let vitals; let reminders;
@@ -1127,6 +1134,11 @@ export function createApiRouter(ctx, {
         states: states.length ? states : null,
       });
     }
+    // Log a dose asks before it saves (bd med-qwkt): the open planned dose near
+    // ?at for medicine ?med, or null. For the page only, not an MCP op.
+    if (path === '/api/doses/open-near' && method === 'GET') {
+      return openPlannedNear(params.get('med'), Date.parse(params.get('at') || ''));
+    }
     // Explicit dose actions on explicit occIds (bd med-wi09.2): take / skip /
     // undo / edit_time / snooze. Per-day bulk is the same route with many ids.
     // One dose-action path for /api/doses/act and the legacy snooze route.
@@ -1135,16 +1147,26 @@ export function createApiRouter(ctx, {
         if (err && err.code === 'bad_request') err.status = 400;
         // The doses before the one the store failed are saved: they must not ring again.
         if (saveFailure(err)?.saveUnsure) {
-          scheduleReminderRecompute(ctx, { records, timeZone });
+          scheduleReminderRecompute(ctx, { records, timeZone }, args.action === 'snooze' ? 0 : undefined);
           // Telegram's chain too (an account only). Only for slots with a dose the
           // store shows as acted on, so an empty store ends no chain; a dose still
           // due there keeps ringing. Not awaited: the message comes first.
-          if (!portFactory && ['take', 'skip'].includes(args.action)) {
+          const confirmed = (r) => ['TAKEN', 'SKIPPED'].includes(r.status);
+          const stored = {
+            take: confirmed,
+            skip: confirmed,
+            undo: (r) => r.status === 'UNTAKEN',
+            snooze: (r) => Date.parse(r.snoozed_until) > now(),
+          }[args.action];
+          if (!portFactory && stored) {
             const ids = new Set(args.occIds.map(String));
+            // act() also takes a row with an older id: same med, same planned time.
+            const named = (r) => ids.has(String(r.recordId))
+              || ids.has(`intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`);
             records.listRaw('intake')
               .then((rows) => reconcileChains(rows
-                .filter((r) => !r.deleted && ids.has(String(r.recordId)) && ['TAKEN', 'SKIPPED'].includes(r.status))
-                .map((r) => Date.parse(r.scheduled_at))))
+                .filter((r) => !r.deleted && named(r) && stored(r))
+                .map((r) => Date.parse(r.scheduled_at)), { ensure: args.action === 'undo' }))
               .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
           }
         }
@@ -1199,7 +1221,16 @@ export function createApiRouter(ctx, {
       // {id} regexes below so an action name is never mistaken for an id.
       const intakeActions = {
         '/api/medications/trigger-next-intake': () => intake.triggerNextIntake(),
-        '/api/medications/log-past': () => intake.logPast(body && body.medication_id, Date.parse(body && body.taken_at)),
+        '/api/medications/log-past': async () => {
+          const medId = body && body.medication_id;
+          const takenMs = Date.parse(body && body.taken_at);
+          const res = await intake.logPast(medId, takenMs);
+          // An assistant is told that a planned dose near this log is still open
+          // and asks the person (bd med-qwkt). The dose is saved: a look-up that
+          // fails or hangs only leaves the field out, or a retry logs it twice.
+          const near = await openPlannedNear(medId, takenMs);
+          return near ? { ...res, open_planned_dose: { occ_id: near.occId, planned_at: near.plannedAt } } : res;
+        },
         '/api/medications/cancel-intake': () => intake.cancelIntakes((body && body.intake_ids) || []),
         '/api/medications/delete-intake': () => intake.deleteFutureIntakes((body && body.intake_ids) || []),
         '/api/medications/skip': () => intake.skip(body && body.intake_id),

@@ -3,7 +3,11 @@ package com.example.medtracker
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
+import android.os.Looper
+import android.webkit.WebChromeClient
+import android.webkit.WebView
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -17,8 +21,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowAlarmManager
+import org.robolectric.shadows.ShadowWebView
 import java.io.File
+import java.io.FileFilter
 
 /** bd med-4kmt.5: the local.state op, its storage and the reminder alarm behind a lost answer. */
 @RunWith(RobolectricTestRunner::class)
@@ -100,6 +108,43 @@ class LocalStateTest {
             LocalWipe.gate.end()
             dir.delete()
         }
+    }
+
+    @Implements(WebView::class)
+    class WipeView : ShadowWebView() {
+        @Implementation
+        public override fun setWebChromeClient(client: WebChromeClient?) { chrome = client; super.setWebChromeClient(client) }
+        companion object {
+            private var chrome: WebChromeClient? = null
+            /** The page's answer. */
+            fun wiped(c: Context) {
+                chrome!!.onReceivedTitle(WebView(c), "wg-wiped")
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+    }
+
+    private fun wipe(context: Context): Boolean? {
+        var done: Boolean? = null
+        LocalWipe.run(context) { done = it }
+        WipeView.wiped(c)
+        assertFalse(LocalWipe.gate.busy)
+        return done
+    }
+
+    /** bd med-4kmt.22: Join and erase also deletes a damaged database that was set aside; if it can't, it says so. */
+    @Test
+    @Config(shadows = [WipeView::class])
+    fun aWipeDeletesADatabaseSetAsideOrFails() {
+        val f = File(c.noBackupFilesDir, "wg-aside-1.leveldb").apply { mkdirs(); File(this, "000007.log").writeText("x") }
+        assertEquals(true, wipe(c))
+        assertFalse(f.exists())
+        val stays = object : File(c.noBackupFilesDir, "wg-aside-1.leveldb") { override fun delete() = false }
+        stays.mkdirs()
+        val folder = object : File(c.noBackupFilesDir.path) { override fun listFiles(f: FileFilter?): Array<File> = arrayOf(stays) }
+        assertEquals(false, wipe(object : ContextWrapper(c) { override fun getNoBackupFilesDir(): File = folder }))
+        assertEquals("the next try", true, wipe(c))
+        assertFalse(f.exists())
     }
 
     private val alarms get() = shadowOf(c.getSystemService(AlarmManager::class.java))
