@@ -286,9 +286,14 @@ export async function recomputeAndPush(ctx, opts = {}) {
   const domain = remindersDomain(ctx, opts);
   if (opts.relay !== false) await floorExistingAccountPref(ctx, opts, domain);
   const records = opts.records || recordsPort(ctx);
+  widgetHeld = opts.relay !== false; // a pull that ends during the read below must not be missed
   const basis = opts.relay !== false && typeof records.horizonBasis === 'function'
     ? await records.horizonBasis()
     : null;
+  // Read before the records: until the first pull is through they may be none or
+  // only some, and the widget would say "nothing planned" over real doses.
+  widgetHeld = basis?.caughtUp === false;
+  const held = widgetHeld;
   const written = writtenToken(); // before the build: a write during it counts as newer
   const [{ entries, repeats, widget, upload }, pref] = await Promise.all([
     computeReminders(ctx, opts),
@@ -305,7 +310,9 @@ export async function recomputeAndPush(ctx, opts = {}) {
   }
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
-  const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats, widget);
+  // Asked again before the list goes: a reset during the build empties the store.
+  if (basis?.caughtUp) widget.stillWhole = async () => (await records.horizonBasis()).caughtUp;
+  const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats, held ? null : widget);
   if (opts.deviceOnly) {
     await local;
     return;
@@ -578,17 +585,22 @@ function withTimeout(promise, ms) {
 
 let widgetChain = Promise.resolve(); // apart from localChain: no schedule ever waits for the widget
 let widgetRuns = 0;
+let widgetHeld = false; // a run kept its list back (or is finding out): the first pull was not through
 let widgetSent = 0; // generatedAtUnix is whole seconds: of two runs in one second only this tells the older
 
 // The home-screen widget's list (epic med-3p2h), after the schedule of the same
 // records: the one place every run reaches, whatever the delivery and the
 // reminder switches. Nothing is built for a shell without widget.set. Never
 // rejects, and says nothing about the schedule.
-async function sendWidgetList({ run, build }) {
+async function sendWidgetList({ run, build, stillWhole }) {
   try {
     const native = globalThis.HomeWidget;
     if (typeof native?.isSupported !== 'function') return;
     if ((await withTimeout(Promise.resolve(native.isSupported()), GATE_TIMEOUT_MS)) !== true) return;
+    if (stillWhole && (await withTimeout(stillWhole(), GATE_TIMEOUT_MS)) !== true) {
+      widgetHeld = true;
+      return;
+    }
     if (run < widgetSent) return;
     widgetSent = run;
     await withTimeout(Promise.resolve(native.set(build())), LOCAL_SCHEDULE_TIMEOUT_MS);
@@ -626,7 +638,7 @@ function scheduleLocalNotifications(entries, pref, opts, repeats, widget) {
     });
   // A refused list means these records may be all that is left of a lost
   // database: the widget must not say "nothing planned" from them either.
-  widgetChain = Promise.all([widgetChain, scheduling]).then(() => (refused ? undefined : sendWidgetList(widget)));
+  widgetChain = Promise.all([widgetChain, scheduling]).then(() => (refused || !widget ? undefined : sendWidgetList(widget)));
   localChain = scheduling;
   return scheduling;
 }
@@ -676,8 +688,10 @@ export function scheduleReminderRecompute(ctx, opts = {}, debounceMs = DEBOUNCE_
 // recompute is never reset or replaced: it reads the arrived records when it
 // runs, so a stream of arrivals neither delays a take's recompute nor turns a
 // UI write's full one into device-only. A later write replaces this one.
+// A pull that reached the tail and brought nothing counts too while the widget's
+// list is held back for it (bd med-3p2h.1).
 export function recomputeOnArrival(ctx, info, opts = {}) {
-  if (!info?.arrived) return;
+  if (!info?.arrived && !(info?.tail && widgetHeld)) return;
   let supported = false;
   try { supported = globalThis.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
   if (!supported || timers.has((ctx && ctx.accountId) || ctx)) return;

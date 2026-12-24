@@ -1135,7 +1135,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in',
     activationNote: 'you allow notifications; Settings → Reminders & notifications picks Generic or Detailed (Lock-screen text on the device, Reminder text in an account), as does the ask sheet',
     byo: 'n/a',
-    evidence: ['web/cloud/js/reminders.js:442', 'web/cloud/js/reminders.js:600', 'web/static/js/native/local-notifications.js:78','android/app/src/main/java/com/example/medtracker/Notifications.kt:30'],
+    evidence: ['web/cloud/js/reminders.js:449', 'web/cloud/js/reminders.js:612', 'web/static/js/native/local-notifications.js:78','android/app/src/main/java/com/example/medtracker/Notifications.kt:30'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
@@ -1157,7 +1157,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in',
     activationNote: 'you put the Today widget on your home screen',
     byo: 'n/a',
-    evidence: ['web/domain/reminders.js:1093', 'web/cloud/js/reminders.js:587', 'web/static/js/native/widget.js:27'],
+    evidence: ['web/domain/reminders.js:1093', 'web/cloud/js/reminders.js:595', 'web/static/js/native/widget.js:27'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {

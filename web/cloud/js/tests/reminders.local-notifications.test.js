@@ -1956,6 +1956,65 @@ describe('the widget list follows each device schedule (med-3p2h.1)', () => {
     expect(order).toEqual(['schedule', 'widget', 'schedule', 'widget']);
   });
 
+  it('account mode: no list before the first pull is through; the pull that completes it sends one, even if it brought nothing', async () => {
+    let basis = { seq: null, pending: 0, skewMs: 0, caughtUp: false };
+    let store = fakeRecords();
+    // An empty store: offline at the first start, and the rebuild's pull fails too.
+    const records = { listRange: async () => [], put: async (t, r) => r, del: async () => {}, horizonBasis: async () => basis };
+    for (const read of ['list', 'listRaw']) records[read] = (type) => store[read](type);
+    await run({ records });
+    await settle();
+    expect(order).toEqual(['schedule', 'schedule']);
+    // The snapshot is in, the tail is not.
+    store = fakeRecords(repeatVault());
+    basis = { ...basis, seq: 4 };
+    await run({ records });
+    // The last page lands while a run reads: that run still read before it.
+    const { listRaw } = records;
+    records.listRaw = async (type) => { basis = { ...basis, caughtUp: true }; return listRaw(type); };
+    await run({ records });
+    await settle();
+    expect(lists).toEqual([]);
+
+    const arrive = async (info) => {
+      recomputeOnArrival(ctx, info, { records, timeZone: 'UTC' });
+      await vi.advanceTimersByTimeAsync(5000);
+    };
+    await arrive({ arrived: false, tail: false });
+    expect(lists).toEqual([]);
+    await arrive({ arrived: false, tail: true });
+    expect(lists).toHaveLength(1);
+    expect(lists[0].days[0].items).toHaveLength(2);
+    order.length = 0;
+    await arrive({ arrived: false, tail: true }); // nothing held any more
+    expect(order).toEqual([]);
+  });
+
+  it('account mode: a pull that ends while a run asks for it is not missed; a store reset during a run sends no list', async () => {
+    const records = fakeRecords(repeatVault());
+    const { listRaw } = records;
+    let caughtUp = false;
+    records.horizonBasis = async () => {
+      const basis = { seq: 4, pending: 0, skewMs: 0, caughtUp };
+      if (!caughtUp) {
+        caughtUp = true;
+        recomputeOnArrival(ctx, { arrived: false, tail: true }, { records, timeZone: 'UTC' });
+      }
+      return basis;
+    };
+    await run({ records });
+    await settle();
+    expect(lists).toEqual([]);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(lists).toHaveLength(1);
+
+    records.horizonBasis = async () => ({ seq: 4, pending: 0, skewMs: 0, caughtUp });
+    records.listRaw = async (type) => { caughtUp = false; return listRaw(type); };
+    await run({ records });
+    await settle();
+    expect(lists).toHaveLength(1);
+  });
+
   it('the list: contract v1, the vault\'s zone over the caller\'s, the reminder\'s own take-sheet link', async () => {
     const vault = repeatVault();
     vault.settings[0].timezone = 'Europe/Berlin';

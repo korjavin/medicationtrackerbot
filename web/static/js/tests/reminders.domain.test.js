@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { computeReminderHorizon, computeReminderRepeats, computeWidgetDays, REPEAT_SCHEDULE, WIDGET_RULES } from '../../../domain/reminders.js';
+import { createIntakeDomain } from '../../../domain/medintake.js';
+import { computeMedSlots, computeReminderHorizon, computeReminderRepeats, computeWidgetDays, REPEAT_SCHEDULE, WIDGET_RULES } from '../../../domain/reminders.js';
 
 describe('domain/reminders.js — horizon scheduling', () => {
     it('computes correct BP and weight reminder entries using configured timeZone, not system timezone', () => {
@@ -976,6 +977,37 @@ describe('computeWidgetDays — the home-screen widget list', () => {
         });
         expect(days.map((d) => lines(d).join('; '))).toEqual(['20:00 A=open', '20:00 A=taken', '', '20:00 A=open', '20:00 A=open', '20:00 A=open', '20:00 A=open']);
         expect(run({ now: DAY }).map((d) => d.items)).toEqual([[], [], [], [], [], [], []]);
+    });
+
+    it('a med switched from daily to as-needed: its stored open dose of today is not listed', () => {
+        const prn = { ...med(1, 'Prn', []), schedule: JSON.stringify({ type: 'as_needed' }) };
+        const days = run({
+            now: DAY + 12 * H, medications: [prn, med(2, 'B', ['08:00'])],
+            intakes: [intake(1, DAY + 8 * H, 'PENDING'), intake(1, DAY + 9 * H, 'PENDING'), intake(2, DAY + 8 * H, 'PENDING')],
+        });
+        expect(lines(days[0])).toEqual(['08:00 B=open']);
+    });
+
+    it('two rows of one med at one time, one taken and one open: one open dose, as the reminders and /api/doses have it', async () => {
+        const at = DAY + 8 * H;
+        const now = DAY + 9 * H;
+        const other = { recordId: `intake-1-${at / 1000}-tz_step` };
+        for (const intakes of [
+            [intake(1, at, 'PENDING'), intake(1, at, 'TAKEN', other)],
+            [intake(1, at, 'TAKEN'), intake(1, at, 'PENDING', other)],
+        ]) {
+            const medications = [med(1, 'A', ['08:00'])];
+            for (const rows of [intakes, [...intakes].reverse()]) {
+                expect(lines(run({ now, medications, intakes: rows })[0])).toEqual(['08:00 A=open']);
+            }
+            expect(computeMedSlots({ medications, intakes, timeZone: 'UTC', now, fromMs: DAY, toMs: now, states: ['due'] })
+                .map((s) => s.medicationIds)).toEqual([[1]]);
+            const store = { medication: medications, intake: intakes };
+            const list = async (type) => store[type] || [];
+            const due = await createIntakeDomain({ records: { list, listRaw: list }, now: () => now, timeZone: 'UTC' })
+                .occurrences({ fromMs: DAY, toMs: now, states: ['due'] }); // Today's card and the timeline's Pending
+            expect(due.map((r) => r.medId)).toEqual([1]);
+        }
     });
 
     it("yesterday's tail: at 00:30 an open 23:30 dose is listed, a taken 23:30 and an open 20:00 are not; at 03:31 the 23:30 is gone", () => {

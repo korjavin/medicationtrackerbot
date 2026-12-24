@@ -791,13 +791,15 @@ async function readPending() {
 // bootstrap. The horizon is fenced only when pending is 0: then every local
 // write has a server seq at or below the cursor. skewMs is how far this device's
 // clock is ahead of the server's, 0 when never measured (noteServerDate).
+// caughtUp is hasCaughtUp(): false = the mirror may still lack records (bd med-3p2h.1).
 async function readHorizonBasis() {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(['sync_meta', 'pending'], 'readonly');
     const seqReq = tx.objectStore('sync_meta').get('localLastSeq');
     const skewReq = tx.objectStore('sync_meta').get('clockSkewMs');
+    const tailReq = tx.objectStore('sync_meta').get('tailCaughtUpAt');
     const countReq = tx.objectStore('pending').count();
-    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0 });
+    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0, caughtUp: tailReq.result != null });
     tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
@@ -2492,7 +2494,7 @@ export function recordsPort(ctx, origin = ORIGIN_EXTERNAL, { deferFlush = false 
     update: (recordType, recordId, fn) => writeRecord(ctx, recordType, { recordId }, origin, { flush, update: fn }),
     del: (recordType, recordId) => writeRecord(ctx, recordType, { recordId, clientTs: Date.now(), deleted: true }, origin, { flush }),
     // { seq, pending, skewMs } for the relay PUT (bd med-wi09.14, med-zhrx,
-    // reminders.js).
+    // reminders.js), caughtUp for the widget list.
     horizonBasis: async () => {
       await bootstrapIfNeeded(ctx);
       return readHorizonBasis();
