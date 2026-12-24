@@ -113,6 +113,8 @@ export default async function badLog(ctx) {
     await shell('logcat -c');
     return file === 'log' ? { ...parseLog(all), ...decide(all) } : parseLog(all);
   };
+  /** The word of med-4kmt.24 for a log that is almost the shape of a refused write, as the rule itself has it. */
+  const almost = (p) => (p.why ? ` almost ${p.why}` : '');
   /** From the page, as Copy diagnostics has it: on a full phone the line may only be in memory. */
   const line = async (file) => ((await call(page, 'diag.read')).result ?? '').split('\n').filter((l) => l.includes(`shell ${file} cut `)).at(-1)?.replace(/^\S+ /, '') ?? 'no line';
 
@@ -156,11 +158,11 @@ export default async function badLog(ctx) {
   });
 
   await ctx.step('the move fails: the start as before it, with its line', async () => {
-    await place('log', 'hand-bad-middle');
+    const p = await place('log', 'hand-bad-middle');
     await as('echo stay > files/wgQALogCut');
     try {
       page = await phone.openTo('lost', 'the move failed');
-      expect(/ cut bad size=\d+ aside failed IOException ms=/.test(await line('log')), await line('log'));
+      expect(new RegExp(` cut bad size=\\d+${almost(p)} aside failed IOException ms=`).test(await line('log')), await line('log'));
       r.stay = await engineError(shell);
       expect(r.stay.includes('checksum mismatch'), `not the log reader's report: ${r.stay}`);
       expect(!(await aside()).length, `set aside: ${await aside()}`);
@@ -178,7 +180,7 @@ export default async function badLog(ctx) {
         const t = { roomKb, file, name };
         r.tries.push(t);
         await disk.room();
-        await place(file, name);
+        const p = await place(file, name);
         await as(`mkdir -p ${blobs}/1/00 && echo blob > ${blobs}/1/00/1`);
         const before = [await sums(phone.leveldb), await sums(blobs)];
         await disk.fill();
@@ -202,7 +204,7 @@ export default async function badLog(ctx) {
         }
         t.line = await line(file);
         // The process that wrote it may be gone, and on a disk without room it was never stored.
-        if (roomKb || !t.restarts) expect(/ cut bad size=\d+ aside bytes=\d+ ms=\d+$/.test(t.line), t.line);
+        if (roomKb || !t.restarts) expect(new RegExp(` cut bad size=\\d+${almost(p)} aside bytes=\\d+ ms=\\d+$`).test(t.line), t.line);
         if (!phone.isLost(t.first)) {
           expect(!roomKb && /can.t be opened/.test(t.first), `"${t.first}" instead of the loss screen`);
           await disk.room();

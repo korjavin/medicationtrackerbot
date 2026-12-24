@@ -146,7 +146,7 @@ export default async function lockStore(ctx) {
               row.asked = await start();
             } else {
               // The first Back may only close the keyboard.
-              for (let i = 0; i < 3 && await has(CREDENTIAL_FIELD, 500); i++) { await shell('input keyevent KEYCODE_BACK'); await sleep(1500); }
+              for (let i = 0; i < 3 && (!i || await has(CREDENTIAL_FIELD, 2000)); i++) { await shell('input keyevent KEYCODE_BACK'); await sleep(1500); }
               row.asked = await has(CREDENTIAL_FIELD, 2000);
             }
             await page.waitForFunction(() => !document.querySelector('#settings-local-lock-toggle').disabled, null, { timeout: 20_000 });
