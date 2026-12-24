@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryRecordsPort, createStampingRecordsPort, installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 import { idle } from './helpers/settle.js';
 import { createWorkoutDomain } from '../../../domain/workout.js';
-import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { computeReminderHorizon, workoutScheduleOccurrences } from '../../../domain/reminders.js';
 
 // Every day matches, so "today" always resolves in the P2 scan regardless of
 // which weekday the suite happens to run on.
@@ -2250,6 +2250,87 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             await domain().listPlans();
             await act[step](session);
             expect((await env.records.list('workoutsession')).find((s) => s.id === session.id)).toMatchObject({ status, variant_id: variants[0].id });
+            expect(await cursor(group)).toBe(variants[1].id);
+        });
+
+        // bd med-ulqa: the plan has moved, the closing itself was not stored.
+        const cutShort = async (step) => {
+            const put = env.records.put;
+            env.records.put = async (type, r) => {
+                if (type === 'workoutsession' && ['skipped', 'completed'].includes(r.status)) throw new Error('stopped');
+                return put(type, r);
+            };
+            await expect(step()).rejects.toThrow('stopped');
+            env.records.put = put;
+        };
+        const card = () => env.window.apiCallDirect('/api/workout/sessions/next');
+        const tapSkipToday = (group) => domain().skipScheduledSession({
+            groupId: group.id, date: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date())
+        });
+
+        it.each(['tap again', 'done'])('a Telegram Skip cut short before the day has a row: the card keeps the day, then %s closes it', async (then) => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            await cutShort(() => tapSkipToday(group));
+            expect(await cursor(group)).toBe(variants[1].id);
+            const shown = await card();
+            expect(shown).toMatchObject({ variant_id: variants[0].id, variant_name: 'Push', session: { is_today: true } });
+            await (then === 'done' ? act.done(shown.session) : tapSkipToday(group));
+            const row = (await env.records.list('workoutsession')).find((s) => s.id === shown.session.id);
+            expect(row).toMatchObject({ status: then === 'done' ? 'completed' : 'skipped', variant_id: variants[0].id });
+            expect(await cursor(group)).toBe(variants[1].id);
+            expect((await card()).variant_id).toBe(variants[1].id);
+        });
+
+        it('a skip of an open card cut short: card, plans page and row keep the day, and Next day goes to the one after it', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await cutShort(() => domain().skipSession(session.id));
+            expect(await today()).toMatchObject({ id: session.id, status: 'pending', variant_id: variants[0].id });
+            expect((await card()).variant_name).toBe('Push');
+            expect((await domain().listPlans()).plans.find((p) => p.id === group.id).next.variant_id).toBe(variants[0].id);
+            const { groupOccurrences } = workoutScheduleOccurrences({
+                workoutGroups: await env.records.list('workoutgroup'),
+                workoutVariants: await env.records.list('workoutvariant'),
+                workoutRotations: await env.records.list('workoutrotation'),
+                workoutSessions: await env.records.list('workoutsession'),
+                timeZone: zone, now: Date.now()
+            });
+            // The reminder names the same day; the days after it are the plan's.
+            expect(groupOccurrences.slice(0, 2).map((o) => o.variant.name)).toEqual(['Push', 'Pull']);
+
+            await domain().nextVariant(session.id);
+            expect(await cursor(group)).toBe(variants[1].id);
+            expect((await rotation(group)).moved_by_session_ids).toEqual([]);
+            expect((await card()).variant_name).toBe('Pull');
+            await act.done(session); // the new day counts
+            expect(await cursor(group)).toBe(variants[2].id);
+        });
+
+        it('the day of a skip cut short is deleted from the plan: the card shows the plan\'s position', async () => {
+            const { variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await cutShort(() => domain().skipSession(session.id));
+            await domain().deleteVariant(variants[0].id);
+            expect((await card()).variant_name).toBe('Pull');
+        });
+
+        it('a plan without days left still closes its session', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push']);
+            const session = await today();
+            await domain().deleteVariant(variants[0].id);
+            await act.done(session);
+            expect((await env.records.list('workoutsession')).find((s) => s.id === session.id).status).toBe('completed');
+            expect((await rotation(group))?.moved_by_session_ids ?? []).toEqual([]);
+        });
+
+        it('a workout finished in an older app and opened again is not counted again', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await act.done(session);
+            const { moved_by_session_ids: _mark, ...old } = await rotation(group);
+            await env.records.put('workoutrotation', old);
+            await act.reopen(session);
+            await act.done(session);
             expect(await cursor(group)).toBe(variants[1].id);
         });
 

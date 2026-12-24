@@ -1623,15 +1623,16 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // C2d (see plan Overview), so nothing else in this file would ever call
   // initializeRotation. Auto-initializing here (to the first variant) keeps
   // rotation actually advancing in cloud mode instead of silently never
-  // starting. `by` goes to moveRotation: who moves it.
-  async function advanceRotation(groupId, by) {
+  // starting. `by` goes to moveRotation: who moves it. `fromVariantId`: the day
+  // to go on from, when it is not the cursor's (nextVariant).
+  async function advanceRotation(groupId, by, fromVariantId = null) {
     const variants = await listVariants(groupId);
     if (variants.length === 0) throw invalidRequest(`no variants found for group ${groupId}`);
 
     let state = await getRotationState(groupId);
     if (!state) state = await initializeRotation(groupId, variants[0].id);
 
-    let currentIndex = variants.findIndex((v) => v.id === state.current_variant_id);
+    let currentIndex = variants.findIndex((v) => v.id === (fromVariantId ?? state.current_variant_id));
     if (currentIndex === -1) currentIndex = 0;
     const nextVariantId = variants[(currentIndex + 1) % variants.length].id;
     await moveRotation(groupId, nextVariantId, by);
@@ -1803,6 +1804,17 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     }
     const variants = await listVariants(group.id);
     return variants.length > 0 ? variants[0].id : 0;
+  }
+
+  // slotVariantId is the day an open slot stands for: the plan's position, or
+  // the slot's own day when its skip or completion moved the plan and was cut
+  // short before the row was stored (closeSession, bd med-ulqa). A day deleted
+  // from the plan since does not count.
+  async function slotVariantId(group, session) {
+    const cursorId = await resolveVariantId(group);
+    if (!session || !group.is_rotating || session.variant_id === cursorId) return cursorId;
+    if (!(await movedBySessions(group.id)).includes(session.id)) return cursorId;
+    return (await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, session.variant_id)) ? session.variant_id : cursorId;
   }
 
   // -- Sessions --
@@ -2208,6 +2220,10 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     // terminal (skipped OR completed elsewhere) — must no-op: a stale/re-delivered
     // Skip must not overwrite a completed session to skipped.
     if (session.status === 'skipped' || session.status === 'completed') return;
+    // A day without a row is stored open first: closeSession moves the plan on
+    // before it stores the skip, and cut short there the row is what still
+    // knows which day this was (bd med-ulqa).
+    if (!(await findSession(session.id))) await records.put(WORKOUT_RECORD_TYPES.SESSION, session);
     await closeSession(session, { status: 'skipped', clientTs: now() });
   }
 
@@ -2404,7 +2420,9 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // used to hand back.
   async function nextVariant(id) {
     const { session, group } = await swappableSlot(id);
-    await replaceSlotVariant(session, group, () => advanceRotation(group.id, { replanned: session.id }));
+    // From the day the card shows, which is not the cursor's after a skip cut short.
+    const from = await slotVariantId(group, session);
+    await replaceSlotVariant(session, group, () => advanceRotation(group.id, { replanned: session.id }, from));
   }
 
   // setVariant is nextVariant with a picked plan day instead of the circular
@@ -2976,7 +2994,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
 
   // nextOccurrence is one active group's first open slot in the next two
   // weeks at its scheduled_time, on the day its rotation cursor points to
-  // (resolveVariantId), skipping slots that are completed, skipped or in
+  // (slotVariantId), skipping slots that are completed, skipped or in
   // `suppressed`. sessionId is the existing live row's id, or null when the
   // slot is not materialized yet. Null when the group has no slot (bad
   // days_of_week / scheduled_time, no variant, every day taken). A pure read.
@@ -3033,13 +3051,15 @@ export function createWorkoutDomain({ records, now, timeZone }) {
         sessionId = existing.id;
       }
 
-      const exercises = await listExercises(variantId);
+      const dayId = await slotVariantId(group, existing);
+      const day = dayId === variantId ? variant : await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, dayId);
+      const exercises = await listExercises(dayId);
       return {
         sessionId,
         groupId: group.id,
         groupName: group.name,
-        variantId,
-        variantName: variant.name,
+        variantId: dayId,
+        variantName: day.name,
         scheduledMs,
         dateStr,
         scheduledTime: group.scheduled_time,

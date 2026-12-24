@@ -3734,12 +3734,13 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         ['a Take tap', tap, async (p) => expect(await doseA(p)).toMatchObject([{ status: 'TAKEN', taken_at: new Date(tap.at_unix * 1000).toISOString() }])],
         ['a tap on a measurement reminder', { kind: MEASURE_REMINDER_ACTION, measure: 'bp', action: 'skip', at_unix: MSG_UNIX + 1, message_id: 3 }],
         ['an import', { kind: VITALS_IMPORT, at_unix: MSG_UNIX + 1, hr: [{ date_time: SLOT_ISO, tz_offset: 0, value: 70, type: 0 }] }, async (p) => expect(await p.count('hrsample')).toBe(1)],
-    ])('%s does not wait behind a held or paused message, the texts, commands, photos and workout taps do', async (_name, event, stored = async () => {}) => {
+        // A Skip, then the text's own completion: one workout, one step of the plan (bd med-909d).
+        ['a tap on a workout reminder', { kind: WORKOUT_SESSION_ACTION, action: 'skip', group_id: 6, date: SLOT_ISO.slice(0, 10), at_unix: MSG_UNIX + 1, message_id: 11 },
+            async (p) => expect(await p.records.list('workoutsession')).toMatchObject([{ status: 'skipped' }])],
+    ])('%s does not wait behind a held or paused message, the texts, commands and photos do', async (_name, event, stored = async () => {}) => {
         const behind = [
             { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX, reply_message_id: 9 },
             { kind: TG_PHOTO, file_id: 'f', mime: 'image/jpeg', at_unix: MSG_UNIX, reply_message_id: 10 },
-            // A Skip before the text's own completion would move the rotation on twice.
-            { kind: WORKOUT_SESSION_ACTION, action: 'skip', group_id: 'g', date: SLOT_ISO.slice(0, 10), at_unix: MSG_UNIX, message_id: 11 },
         ];
         vi.spyOn(console, 'error').mockImplementation(() => {});
         for (const paused of [false, true]) {
@@ -3755,7 +3756,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             }
             expect(await b.drain()).toEqual({ ...(paused ? PAUSED : HELD), applied: 1 });
             await stored(b);
-            expect(box.rows.map((row) => row.id)).toEqual([1, 2, 3, 4, 6]);
+            expect(box.rows.map((row) => row.id)).toEqual([1, 2, 3, 5]);
             expect(b.asked).toBe(0);
             expect(await b.count('bp')).toBe(0);
             expect(await b.drain()).toEqual(paused ? PAUSED : HELD); // nothing twice
