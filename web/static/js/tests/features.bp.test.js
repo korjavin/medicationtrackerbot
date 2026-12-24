@@ -4,7 +4,7 @@
 // the network round-trip resolves, then roll back on POST/DELETE failure.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
 
 // Wires a Map-backed ApiCache into the env so DataStore.applyOptimistic
 // reads/writes are observable in tests. Mirrors the helper used by the
@@ -257,9 +257,15 @@ describe('features/bp.js — row delete undoes from the toast (med-xso6.5)', () 
         window.apiCall = vi.fn(async (_url, method) => (method === 'DELETE' ? { ok: true } : null));
         window.loadBPReadings = vi.fn();
 
+        const tapPause = holdTapPause(window);
         const ctl = window.deleteBPReading('1');
         await vi.waitFor(() => expect(cache.get('bp').readingsRes.map((r) => r.id)).toEqual([2]));
         expect(document.querySelector('.wg-toasts .wg-toast__text').textContent).toBe('Reading deleted');
+        document.querySelector('.wg-toasts .wg-toast__undo').click();
+        // The second tap of a double tap on Delete: Undo is dead for its first 1.5 s (med-rnn7).
+        expect(document.querySelector('.wg-toasts .wg-toast__undo').getAttribute('aria-disabled')).toBe('true');
+        expect(cache.get('bp').readingsRes.map((r) => r.id)).toEqual([2]);
+        tapPause.end();
         document.querySelector('.wg-toasts .wg-toast__undo').click();
 
         expect(await ctl.done).toBe('undone');

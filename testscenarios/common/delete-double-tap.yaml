@@ -1,0 +1,20 @@
+id: delete-double-tap
+title: A double tap on Delete, a tracker or an equipment choice does not press the Undo that comes up under it
+platforms: [web, android, ios]
+preconditions:
+  - Entries in Food, Weight, Blood pressure and Notes; two trackers side by side on Today, one with several entries today; two pieces of equipment
+steps:
+  - Scroll a food entry to just above the tab bar, swipe it left and tap Delete twice quickly; the same for a weight, a blood pressure and a note
+  - Scroll Today until the right-hand tracker sits just above the tab bar and tap its right edge twice quickly
+  - Open a tracker with many entries (⋮) and tap the bin of an entry near the foot twice quickly
+  - In a workout, change an exercise's equipment by tapping the right end of the last choice twice quickly
+  - After each, wait two seconds and tap Undo once
+invariants:
+  - The entry stays deleted, the tracker keeps its new count and the exercise its new equipment
+  - Undo is grey and ignores taps for its first 1.5 s, then works for 5 s
+  - Undo pressed once it is active takes the change back
+covered_by:
+  web: web/static/js/tests/features.food-log.test.js#deleteFoodLog (med-xso6.5)
+  android: manual  # web-rendered in every shell; also features.weight, features.bp, features.diary, features.meds, today.render, features.workout-sessions
+  ios: manual  # as for Android
+source: [bd med-rnn7]

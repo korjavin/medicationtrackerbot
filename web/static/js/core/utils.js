@@ -46,7 +46,8 @@ function safeToast(msg, type, opts) {
 //                     or a throw rolls the snapshots back (the row returns).
 // One Undo window at a time: a new delete flushes the previous one first, so
 // two whole-list snapshots of one key are never both open for rollback.
-//   opts.duration   — ms the Undo window stays open (default 5000)
+//   opts.duration   — ms the Undo window stays open (default 6500: Undo is dead
+//                     for the first 1.5 s, the toast's tapPause, then 5 s to use it)
 //   opts.replay     — { fn, arg }: a PENDING_DELETE_REPLAY function name + the
 //                     record id. Journaled in localStorage while the delete is
 //                     owed, so a tab killed mid-window (or mid-remove) still
@@ -56,7 +57,7 @@ function safeToast(msg, type, opts) {
 function deleteWithUndo(opts) {
     const o = opts || {};
     if (deleteWithUndo._active) deleteWithUndo._active.flush();
-    const duration = typeof o.duration === 'number' ? o.duration : 5000;
+    const duration = typeof o.duration === 'number' ? o.duration : 6500;
     const journalId = o.replay ? _pendingDeletesAdd(o.replay, duration) : null;
     const ds = window.DataStore;
     const optimistic = Array.isArray(o.optimistic) ? o.optimistic : [];
@@ -126,7 +127,7 @@ function deleteWithUndo(opts) {
     if (sm && typeof sm.showToast === 'function') {
         toast = sm.showToast(o.message || 'Deleted', 'info', {
             action: { label: 'Undo', onClick: () => finish(true) },
-            duration: 0,
+            duration: 0, tapPause: true, // Delete behind a swipe sits where Undo comes up (med-rnn7)
         }) || null;
     }
     timer = setTimeout(() => finish(false), duration);

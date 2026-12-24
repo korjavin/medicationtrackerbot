@@ -4,7 +4,7 @@
 // `var currentFoodLogs = {}` global from app.js:1079.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
 // Wires a Map-backed ApiCache into the env so DataStore.applyOptimistic
@@ -356,10 +356,16 @@ describe('features/food/log.js — split-file integration', () => {
         const dateFilter = document.getElementById('food-date-filter');
         if (dateFilter) dateFilter.value = dateStr;
 
+        const tapPause = holdTapPause(window);
         const ctl = window.deleteFoodLog(31);
         await vi.waitFor(() => expect(cache.get(v2Key).groups).toHaveLength(0));
         const undo = document.querySelector('.wg-toasts .wg-toast__undo');
         expect(undo.textContent).toBe('Undo');
+        undo.click();
+        // The second tap of a double tap on Delete: Undo is dead for its first 1.5 s (med-rnn7).
+        expect(document.querySelector('.wg-toasts .wg-toast__undo').getAttribute('aria-disabled')).toBe('true');
+        expect(cache.get(v2Key).groups).toHaveLength(0);
+        tapPause.end();
         undo.click();
 
         expect(await ctl.done).toBe('undone');

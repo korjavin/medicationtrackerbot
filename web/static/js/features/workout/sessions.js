@@ -2273,6 +2273,7 @@ async function _setSessionExerciseEquipment(kind, rowId, equipmentId, label, fal
         safeToast(`Equipment: ${label}`, 'success', {
             detail: isPlan ? `Saved to ${_sessionEquipPlanLabel()}` : 'Saved to library',
             action: { label: 'Undo', onClick: () => { _setSessionExerciseEquipment(kind, rowId, prevId, null, patched); } },
+            tapPause: true,
         });
     }
     return true;

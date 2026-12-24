@@ -122,7 +122,7 @@ final class FlowQACoreLocalTests: XCTestCase {
         (ok, f) = QA.tapTarget(app, "delete", until: { !Self.rows($0, "weight").contains { $0.contains("77.7") } })
         XCTAssertTrue(ok, "Delete did not remove the 77.7 kg entry: \(QA.json(f))")
         shot("core-local", "weight-deleted")
-        Thread.sleep(forTimeInterval: 6) // past the 5 s Undo window, so the delete commits before the app stops
+        Thread.sleep(forTimeInterval: 8) // past the 6.5 s Undo window, so the delete commits before the app stops
 
         // MARK: Reopen: the take, the edit and the delete all held.
         launch(app, "core-local-after", clock: "10:30")

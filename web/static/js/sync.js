@@ -228,7 +228,7 @@ const SyncManager = {
     //   action    — { label, onClick } button (e.g. Undo); clicking dismisses
     //   actions   — several of those (e.g. Undo + Retry)
     //   duration  — ms before auto-dismiss; 0 keeps it up. Default 3s, 5s with an action
-    //   tapPause  — true after a dose action: the toast can appear under the
+    //   tapPause  — true when a tap brings it up: the toast can appear under the
     //               finger that just tapped, so its buttons are dead for the
     //               first 1.5 s (bd med-jr5c), and again when a tap moves it (a new
     //               toast, or a newer one's button); duration doesn't count that time
@@ -270,7 +270,7 @@ const SyncManager = {
         let gone = false;
         // The older toasts sit above this one: when it comes, or its button is
         // pressed and it goes, they move, perhaps under the finger that just
-        // tapped, so a dose action's Undo there pauses again.
+        // tapped, so such an Undo there pauses again.
         const olderMove = () => {
             for (let t = toast.previousElementSibling; t; t = t.previousElementSibling) if (t._wgPause) t._wgPause();
         };

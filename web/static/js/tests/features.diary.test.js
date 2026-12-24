@@ -4,7 +4,7 @@
 // resolves, then roll back on POST/DELETE failure.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
 import { slowWrites } from './helpers/slow-writes.js';
 
 function installApiCache(window, seed = {}) {
@@ -389,8 +389,14 @@ describe('features/health.js notes — row delete undoes from the toast (med-xso
         window.apiCall = vi.fn(async (_url, method) => (method === 'DELETE' ? { ok: true } : null));
         window.loadNotes = vi.fn();
 
+        const tapPause = holdTapPause(window);
         const ctl = window.deleteNote(2);
         await vi.waitFor(() => expect(cache.get('diary_notes').map((n) => n.id)).toEqual([1]));
+        document.querySelector('.wg-toasts .wg-toast__undo').click();
+        // The second tap of a double tap on Delete: Undo is dead for its first 1.5 s (med-rnn7).
+        expect(document.querySelector('.wg-toasts .wg-toast__undo').getAttribute('aria-disabled')).toBe('true');
+        expect(cache.get('diary_notes').map((n) => n.id)).toEqual([1]);
+        tapPause.end();
         document.querySelector('.wg-toasts .wg-toast__undo').click();
 
         expect(await ctl.done).toBe('undone');
