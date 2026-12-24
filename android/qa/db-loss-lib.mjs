@@ -79,6 +79,7 @@ export async function makeLab(ctx) {
         if (!by.has(m[2])) { const old = [...by.values()].at(-1); if (old) ended = old.last; by.set(m[2], { pid: m[2], restarted: old?.asked || false, asked: false, since: ended, lines: [] }); }
         const p = by.get(m[2]); p.last = Number(m[1]);
         if (m[3] === 'restart asked') p.asked = true;
+        if (m[3] === 'open' && /"ev":"asked"/.test(m[4])) p.opened = (p.opened || 0) + 1;
         const c = m[3] === 'cutline' && /^(\S+Z) shell ((?:log|manifest) cut .*)$/.exec(m[4]);
         if (c && Date.parse(c[1]) / 1000 >= p.since && !p.lines.includes(`${c[1]} ${c[2]}`)) p.lines.push(`${c[1]} ${c[2]}`);
       }
