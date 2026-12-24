@@ -883,7 +883,9 @@
             return;
         }
         if (seq !== st.reviewSeq) return;
-        st.review = (result && Array.isArray(result.items) ? result.items : []).map((it) => ({ ...it }));
+        // Fixed ids: after a save the storage failed, a second Log stores no item twice.
+        const id = `foodlog_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        st.review = (result && Array.isArray(result.items) ? result.items : []).map((it, i) => ({ ...it, recordId: `${id}-${i}` }));
         st.answer = st.review.slice(); // edits replace items, never change them
         renderReview();
     }
@@ -1007,6 +1009,8 @@
     async function commitReview() {
         const items = st.review ? st.review.slice() : [];
         if (!items.length) return;
+        // An item removed after a failed Log may be stored already.
+        const removedIds = st.answer.map((it) => it.recordId).filter((id) => !items.some((it) => it.recordId === id));
         const eatenAt = when();
         const source = st.reviewSource;
         await withSubmit($('food-add-primary-btn'), async () => {
@@ -1039,11 +1043,11 @@
             try {
                 // The description / photo never leave the device via /api:
                 // CloudFoodAI is the browser-direct domain (web/domain/foodai.js).
-                res = await window.CloudFoodAI.logParsedItems(items, { eatenAt: eatenAt.getTime() });
+                res = await window.CloudFoodAI.logParsedItems(items, { eatenAt: eatenAt.getTime(), removedIds });
             } catch (e) {
                 await settle('rollback');
                 console.error('Food AI log failed:', e);
-                safeToast(`Failed to log food: ${e && e.message ? e.message : e}`, 'error');
+                tellWriteFailed(e, () => safeToast(`Failed to log food: ${e && e.message ? e.message : e}`, 'error'));
                 return;
             }
             await settle('commit');
