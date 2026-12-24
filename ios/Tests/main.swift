@@ -1,7 +1,14 @@
-// Self-check for AccountURL, LocalOrigin/LocalApp, LocalLock, ReminderPath, Move, Diag, BasePost and Push, run by .github/workflows/ios.yml:
-//   swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o <bin> && <bin>
+// Self-check for AccountURL, LocalOrigin/LocalApp, LocalLock, ReminderPath, Move, LocalState, Diag, BasePost and Push, run by .github/workflows/ios.yml:
+//   swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/LocalState.swiftApp/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o <bin> && <bin>
 // Not part of the app target (project.yml sources only App/).
 import Foundation
+
+// `<bin> local-state-kill <file>`, started by the LocalState check below: the
+// app, killed the moment local.state has answered.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "local-state-kill" {
+    precondition(LocalState(file: URL(fileURLWithPath: CommandLine.arguments[2])).handle(["set": "lost"]).1 == nil)
+    kill(getpid(), SIGKILL)
+}
 
 let base = "app.example.com"
 
@@ -580,6 +587,8 @@ precondition(localOps.contains("lock.status") && localOps.contains("lock.set"))
 precondition(!accountOps.contains("lock.status") && !accountOps.contains("lock.set"))
 // base.post (bd med-ta2n.26): local only; an account page gets "unsupported: base.post".
 precondition(localOps.contains("base.post") && !accountOps.contains("base.post"))
+// local.state (bd med-4kmt.6): local only; an account page gets "unsupported: local.state".
+precondition(localOps.contains("local.state") && !accountOps.contains("local.state"))
 // push.token (bd med-erq1.4): account only; local mode never reports a token.
 precondition(accountOps.contains("push.token") && !localOps.contains("push.token"))
 precondition(accountOps.contains("local.erase") && localOps.contains("local.erase"), "invite.js probes it in local mode") // bd med-r1j2.7
@@ -698,6 +707,53 @@ precondition(!move.exists && leaveStash.exists && (try! leaveStash.take()) == "{
 leaveStash.clear()
 precondition(!leaveStash.exists)
 print("Move: ok")
+
+// LocalState (bd med-4kmt.6).
+let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("wg-state-\(UUID().uuidString)")
+let stateFile = stateDir.appendingPathComponent("local-state")
+let localState = LocalState(file: stateFile)
+func stateOp(_ args: [String: Any] = [:]) -> String {
+    let (reply, error) = localState.handle(args)
+    precondition((reply == nil) != (error == nil))
+    return (reply as? [String: String])?["state"] ?? "error: \(error ?? "")"
+}
+func excluded(_ url: URL) -> Bool? { // a fresh URL: the old one caches its values
+    (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup
+}
+precondition(stateOp() == "none", "an unset value")
+precondition(stateOp(["set": "none"]) == "none" && !FileManager.default.fileExists(atPath: stateFile.path))
+for value in ["has-data", "lost", "has-data"] {
+    precondition(stateOp(["set": value]) == value && stateOp() == value && LocalState(file: stateFile).handle([:]).1 == nil)
+    precondition(excluded(stateFile) == true, "\(value): the file itself is out of the backup") // first write, and each replace
+}
+for bad in ["", "LOST", "has_data", "none ", 1, true, NSNull(), ["lost"], ["state": "lost"]] as [Any] {
+    precondition(stateOp(["set": bad]) == "error: invalid state" && stateOp() == "has-data", "\(bad)")
+}
+precondition((try! FileManager.default.contentsOfDirectory(atPath: stateDir.path)) == ["local-state"], "no temp file left")
+// A write that can't be made: the old value stays, and the state it already has is no write.
+precondition(chmod(stateDir.path, 0o500) == 0)
+precondition(stateOp(["set": "lost"]) == "error: write failed" && stateOp(["set": "none"]) == "error: write failed" && stateOp() == "has-data")
+precondition(stateOp(["set": "has-data"]) == "has-data")
+precondition(chmod(stateDir.path, 0o700) == 0)
+// There but unreadable is an error, never a false none.
+precondition(chmod(stateFile.path, 0) == 0)
+precondition(stateOp() == "error: read failed")
+precondition(chmod(stateFile.path, 0o600) == 0 && stateOp() == "has-data")
+// SIGKILL right after the answer.
+for _ in 0..<20 {
+    precondition(stateOp(["set": "has-data"]) == "has-data")
+    let killed = Process()
+    killed.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    killed.arguments = ["local-state-kill", stateFile.path]
+    try! killed.run()
+    killed.waitUntilExit()
+    precondition(killed.terminationReason == .uncaughtSignal && killed.terminationStatus == SIGKILL)
+    precondition(stateOp() == "lost" && excluded(stateFile) == true, "the state did not survive the kill")
+}
+precondition(stateOp(["set": "none"]) == "none" && stateOp() == "none" && !FileManager.default.fileExists(atPath: stateFile.path))
+try! FileManager.default.removeItem(at: stateDir)
+precondition(!LocalState.app.file.path.contains("WebKit") && LocalState.app.file.lastPathComponent == "local-state")
+print("LocalState: ok")
 
 // Diag (bd med-w6gx.24): redaction and the cap, as Android's DiagTest.
 let red = Diag.redact("page https://ABC.app.example.com/unlock rp=abc.app.example.com other=xyz.app.example.com base=app.example.com", base: base)

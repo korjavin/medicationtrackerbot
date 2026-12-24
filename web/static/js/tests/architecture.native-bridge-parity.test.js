@@ -20,7 +20,6 @@ const PLATFORM_ONLY = {
     'clipboard.read': 'Android: WebView has no clipboard-read permission UI; iOS and the web read navigator.clipboard from the tap',
     'notifications.restriction': 'Android battery use "Restricted" holds alarms; no iOS battery setting stops local notifications (med-nt9p.78)',
     'notifications.openRestriction': 'Android: opens the battery screen that lifts it (med-nt9p.78)',
-    'local.state': 'pending-ios: the iOS twin is med-4kmt.6; Android lands first (med-4kmt.5)',
     'media.pickPhoto':'iOS: WKWebView cannot skip the Photo Library / Take Photo / Choose File sheet for <input accept=image/*>; Android opens the system photo picker from onShowFileChooser (med-nt9p.67)',
 };
 

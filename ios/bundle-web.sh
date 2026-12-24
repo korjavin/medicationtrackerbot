@@ -65,6 +65,7 @@ if grep -q PLACEHOLDER "$out/index.html"; then echo "unfilled placeholder in ind
 if [ "${QA:-}" = 1 ]; then
     mkdir -p "$out/cloud/qa"
     cp "$repo/tests/visual/driver.js" "$repo/tests/visual/driver.css" "$repo/tests/visual/scenes.json" "$repo/tests/visual/demo-vault.json" "$out/cloud/qa/"
+    cat "$repo/ios/qa/local-state-probe.js" >> "$out/cloud/qa/driver.js" # its own ?qa=state-* only (bd med-4kmt.6)
     cp "$repo/tests/fixtures/vault-v1.json" "$out/cloud/qa/vault-v1.json"
     # Android's debug-only soft authenticator, which the Debug shell injects
     # into account pages on -wgQASoftAuthn (Shell.swift, bd med-sz4k.6.1).
