@@ -28,7 +28,7 @@
 // in-flight guard (refreshInFlight) that coalesces concurrent loadToday() runs
 // into one rerun after the pass (rerunPending), and the wall-clock repaint
 // interval handle (repaintTick).
-let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null, filled: false }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle + a refetch has settled
+let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null, filled: false, unread: false }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle + a refetch has settled + it could not read what is due
 
 function todayFoodKey(nowDate) {
     const d = nowDate || new Date();
@@ -467,6 +467,7 @@ async function _todayRender(foodKey, settled) {
     // page (jsdom teardown removes `document`): bail instead of throwing.
     if (typeof document === 'undefined') return { rendered: false };
     const root = document.getElementById('today-content');
+    const local = document.documentElement.classList.contains('wg-local-vault');
     if (!root || !window.TodayDashboard) return { rendered: false };
     const { bootstrap, swrCaches, latestCacheTimestamp, cardOrder } = await _todayReadCaches(foodKey);
     const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
@@ -480,12 +481,12 @@ async function _todayRender(foodKey, settled) {
         getNextScheduledDate: window.MedicationUtils.getNextScheduledDate,
         parseMedicationSchedule: window.MedicationUtils.parseMedicationSchedule
     });
-    // Without an account the caches start empty with each page (db.js) and fill one
-    // by one: until the first refetch has settled, a card with nothing in it would
-    // say that there are no doses (bd med-4kmt.20). Its reads need no network.
-    const local = document.documentElement.classList.contains('wg-local-vault');
+    // Without an account (`local`) the caches start empty with each page (db.js)
+    // and fill one by one: until the first refetch has settled, and when it could
+    // not read what is due, a card with nothing in it would say that there are no
+    // doses (bd med-4kmt.20). Its reads need no network.
     if (settled) _todayLoaderState.filled = true;
-    if (latestCacheTimestamp === null || (local && !_todayLoaderState.filled)) {
+    if (latestCacheTimestamp === null || (local && (!_todayLoaderState.filled || _todayLoaderState.unread))) {
         // No cached entry of any kind means bootstrap has never loaded on this
         // device — renderToday shows the cold-start skeleton (T6), the offline
         // state, or (once the refetch has settled) an error with Retry, rather
@@ -690,7 +691,11 @@ async function loadToday() {
             : _todayTrackersFromPastDay(swrCaches)
             ? window.DataStore.fetchFresh('trackers', () => apiCall('/api/trackers', 'GET'), ['trackers']).catch(() => null)
             : loadTrackersCached();
-        await Promise.all([nextIntakePromise, pendingPromise, otherFetches, trackersPromise]);
+        const [intake, pending, others] = await Promise.all([nextIntakePromise, pendingPromise, otherFetches, trackersPromise]);
+        // null = a failed read with nothing cached; nothing due is an answer.
+        _todayLoaderState.unread = isFeatureDisabled('medication')
+            ? others[missing.indexOf('workout_next')]?.value === null
+            : intake === null || pending === null;
     } finally {
         _todayLoaderState.refreshInFlight = false;
     }

@@ -55,10 +55,15 @@ window.MedTrackerCloudReady = (async function boot() {
         // installing it already writes (the ledger cut). Not 'start' = nothing
         // below runs and MedTrackerCloudReady never resolves, so the app behind
         // it neither reads nor writes: a read materializes rows too.
-        const store = await policy.checkStore({ win: window });
+        const show = async (kind) => (await import('/js/local-lost.js')).showHeldScreen(kind, { win: window });
+        // A store that is only slow: the screen shows, and goes when it answers.
+        let early = null;
+        const store = await policy.checkStore({ win: window, onSlow: (kind) => { early = show(kind); } });
+        const hide = early && await early;
+        if (store !== 'unreadable') hide?.();
         policy.showReloadNoteOnce(store, { win: window });
         if (store !== 'start') {
-            (await import('/js/local-lost.js')).showHeldScreen(store, { win: window });
+            if (store !== 'unreadable' || !hide) await show(store);
             return new Promise(() => {});
         }
         // Before the shim too, whose install writes. Waits for one read of the

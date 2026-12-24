@@ -335,7 +335,7 @@ describe('app.js charts, scanner and visualization helpers', () => {
       document.documentElement.classList.add('wg-local-vault');
       await window.loadHealthOverview();
       const text = document.getElementById('health-overview-content').textContent;
-      expect(text).toContain('Nothing to show yet');
+      expect(text).toContain('Couldn’t load this.');
       expect(text).not.toContain('No cached data');
     } finally {
       cleanup();

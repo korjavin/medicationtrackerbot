@@ -680,7 +680,7 @@ export function showReloadNoteOnce(store, { win }) {
     const text = doc.createElement('span');
     text.className = 'wg-banner__text';
     text.textContent = "The app had to reload. If you were saving something, check that it's there before you save it again."
-      + (restartNoteFull() ? ' Your phone may be full.' : '');
+      + (restartNoteFull() ? ' Your phone may be full. Free some space.' : '');
     const close = doc.createElement('button');
     close.type = 'button';
     close.className = 'wg-btn wg-btn--ghost wg-btn--icon';
@@ -893,6 +893,7 @@ export const LOCAL_VAULT = {
     // A read cached while the conversion ran is from the unconverted store:
     // evict again, converted or deferred (bd med-1qds).
     await evictTags(allRecordTags(), win);
+    await restartOver(); // the conversion was refused: the caller's reload would open the store before the restart
   },
   // The move to an account (bd med-nt9p.32.16; since med-ta2n.5 only the P3
   // sheets call it — "Turn on sync" and "Your invite is here" → Sign in —
@@ -1030,7 +1031,7 @@ export const LOCAL_VAULT = {
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
 // else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
 // 'leaving'. Its screen is local-lost.js.
-export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
+export const checkStore = ({ win, onSlow }) => checkLocalStore(shellNative(win), win, onSlow);
 // The app's own log of every save (bd med-4kmt.14.3).
 export { startLog } from './local-log.js';
 export { holdReads, restart };
