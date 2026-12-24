@@ -368,7 +368,7 @@ it.each(['before', 'after'])('another tab that marks the store incomplete just %
   const load = tab2.sync.pullOnOpen(ctx);
   await asked;
   if (when === 'before') { release(); await load; }
-  expect(await a.sync.markForceSnapshotPending()).toBe(when === 'after');
+  expect(await a.sync.markForceSnapshotPending()).toBe(when === 'after' ? null : server.snapshots.at(-1));
   if (when === 'after') { release(); await load; }
   expect((await meta(a)).integrityErrors ?? 0).toBe(when === 'before' ? 1 : 0);
   server.snapshotGarbled = false;

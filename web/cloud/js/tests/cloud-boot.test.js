@@ -1772,7 +1772,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
           calls.order.push('replace');
         },
         forceSnapshot: async () => { calls.forceSnapshot += 1; calls.order.push('snapshot'); },
-        markForceSnapshotPending: async () => { calls.markForceSnapshotPending += 1; calls.order.push('mark'); return true; }, // false: the store is marked incomplete
+        markForceSnapshotPending: async () => { calls.markForceSnapshotPending += 1; calls.order.push('mark'); return null; },
         dropPendingForTypes: async (types) => { calls.dropPendingForTypes.push(types); calls.order.push('drop'); },
         allRecordTags,
         // The real sync.js evictTags (window.DataStore.invalidateTags, never
@@ -1977,33 +1977,44 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         expect(await texts(c, m.ctx)).toEqual([]);
       });
 
-      // Another tab loads a newer saved state right before the import marks the
-      // store, and the answer arrives damaged: the store is incomplete after all.
+      // Another tab loads a newer saved state while the import runs, and the
+      // answer arrives damaged: the store is incomplete after all.
+      const KEYS = ['inboxkey', 'inboxkey-2'];
       it.each([
-        ['replace', false, 'synced', ['inboxkey', 'inboxkey-2']],
-        ['merge', false, 'synced', ['bp-1', 'inboxkey', 'inboxkey-2']],
-        ['merge', true, /so nothing was merged/, ['bp-1', 'inboxkey', 'inboxkey-2']],
-      ])('a %s starts over when another tab marks the store incomplete after the check (still unreadable: %s)', async (mode, stays, outcome, left) => {
-        let mark;
-        const m = await markedDevice({ stub: { markForceSnapshotPending: () => mark() } });
-        m.server.snapshotGarbled = false;
+        ['replace', 'healMarkedStore', false, 'synced', KEYS],
+        ['replace', 'markForceSnapshotPending', false, 'synced', KEYS],
+        ['replace', 'replaceAllRecords', false, 'overtaken', ['bp-1', ...KEYS]], // the marker stood: the other device was first
+        ['replace', 'replaceAllRecords', false, 'synced', KEYS, true],
+        ['merge', 'markForceSnapshotPending', false, 'synced', ['bp-1', ...KEYS]],
+        ['merge', 'markForceSnapshotPending', true, /so nothing was merged/, ['bp-1', ...KEYS]],
+      ])('a %s loses nothing when another tab marks the store incomplete around %s (still unreadable: %s) → %s', async (mode, step, stays, outcome, left, before = false) => {
+        let real;
+        let hook = null;
+        const wrapped = (name) => async (...args) => {
+          const run = hook;
+          if (name !== step || !run) return real[name](...args);
+          hook = null;
+          if (name !== 'healMarkedStore') { await run(); return real[name](...args); }
+          const healed = await real[name](...args); // right after it
+          await run();
+          return healed;
+        };
+        const stub = Object.fromEntries(['healMarkedStore', 'markForceSnapshotPending', 'replaceAllRecords'].map((n) => [n, wrapped(n)]));
+        const m = await markedDevice({ stub });
+        real = m.a.sync;
         const idb = indexedDB;
-        let marks = 0;
-        mark = async () => {
-          marks += 1;
-          if (marks === 1) {
-            m.b.use();
-            await m.b.sync.writeRecord(m.ctx, 'inboxkey', { recordId: 'inboxkey-2', clientTs: 1, deleted: false, key: 'k2' });
-            expect(await m.b.sync.forceSnapshot(m.ctx)).toBe('synced');
-            m.server.snapshotGarbled = true;
-            await (await device(m.server, m.ctx, idb)).sync.pullOnOpen(m.ctx);
-            m.server.snapshotGarbled = stays;
-          }
-          return m.a.sync.markForceSnapshotPending();
+        m.server.snapshotGarbled = before; // was marked already, by the older saved state
+        hook = async () => {
+          m.b.use();
+          await m.b.sync.writeRecord(m.ctx, 'inboxkey', { recordId: 'inboxkey-2', clientTs: 1, deleted: false, key: 'k2' });
+          expect(await m.b.sync.forceSnapshot(m.ctx)).toBe('synced');
+          m.server.snapshotGarbled = true;
+          await (await device(m.server, m.ctx, idb)).sync.pullOnOpen(m.ctx);
+          m.server.snapshotGarbled = stays;
         };
         const run = m.importAll({ mode });
         if (stays) await expect(run).rejects.toThrow(outcome); else expect((await run).upload).toBe(outcome);
-        expect(marks).toBe(stays ? 1 : 2);
+        expect(hook).toBe(null);
         m.server.snapshotGarbled = false;
         const c = await device(m.server, m.ctx);
         await c.sync.pullOnOpen(m.ctx);
@@ -2121,7 +2132,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     // snapshot over the freshly imported records.
     expect(sync.calls.order.indexOf('mark')).toBeLessThan(sync.calls.order.indexOf('replace'));
     // ...and the replace re-arms it in its own tx (bd med-yrq1).
-    expect(sync.calls.replaceOpts).toEqual({ armImport: true });
+    expect(sync.calls.replaceOpts).toEqual({ armImport: true, incompleteAt: null });
   });
 
   it('a corrupt backup aborts inside the real vaultToRecords, wiping nothing (med-deq.3)', async () => {

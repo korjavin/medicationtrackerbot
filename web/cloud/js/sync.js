@@ -537,6 +537,10 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // when an import replaced the store since that was read (inGen).
 // `armImport` (cloud import only, bd med-yrq1): set forceSnapshotPending in the
 // replace's own tx, whatever cleared it since markForceSnapshotPending.
+// `incompleteAt` (with armImport, bd med-y5xo): the saved state the caller's heal
+// started from (getSyncStatus). When the store is marked incomplete by another
+// one, what that holds is in neither this store nor the import: replace nothing
+// and return false.
 // `afterLoss` (local mode's loss screen only): leave the mark that this restore
 // is complete, in the replace's own tx (RESTORED_KEY, probeLocalRecords).
 // `meta` (bootstrap only, bd med-w614): sync_meta values to put in the replace's
@@ -544,7 +548,7 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // `newLog` (local mode only; undefined = never look): to the app's own log these
 // rows are a new store, so the generation changes in the replace's own tx:
 // whenever the store had one, and with true also when it had none.
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog, meta = {} } = {}) {
+export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog, meta = {}, incompleteAt = null } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -650,6 +654,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
     // A request (the clear on a full disk, say) throwing in those callbacks
     // aborts the tx; `thrown` keeps its error for the caller.
     let thrown;
+    let refused = false;
     const guard = (tx, fn) => () => {
       try {
         fn();
@@ -669,12 +674,13 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       };
       const sm = tx.objectStore('sync_meta');
       const was = {};
-      if (armImport) for (const key of ['forceSnapshotPending', IMPORT_GEN_KEY, IMPORT_HONEST_KEY, 'localLastSeq', 'lastSnapshotSeq']) {
+      if (armImport) for (const key of ['integrityErrors', 'forceSnapshotPending', IMPORT_GEN_KEY, IMPORT_HONEST_KEY, 'localLastSeq', 'lastSnapshotSeq']) {
         const req = sm.get(key);
         req.onsuccess = () => { was[key] = req.result; };
       }
       const now = queue.getAll();
       now.onsuccess = guard(tx, () => {
+        if (was.integrityErrors > 0 && (was.lastSnapshotSeq ?? 0) !== incompleteAt) { refused = true; return; }
         for (const { recordId, token, derived } of now.result) {
           // has(): an older bundle's row carries no token, so get() alone
           // would read a brand-new tokenless row as "already read".
@@ -720,7 +726,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         });
       });
     })).catch((err) => { throw thrown || err; });
-    return held.ok;
+    return held.ok && !refused;
   });
   if (!replaced) return false;
   invalidateRecords();
@@ -1425,11 +1431,12 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
 // back with it. No bump row in the store = the old build never got past its
 // bump (a replace drops an earlier one), so its cursor is right.
 // `arm`: a new import takes its place, so the marker is set in the same
-// transaction. False: the store is marked incomplete and nothing was changed,
-// only the replace itself arms that one (armImport). A page that dies in between
-// would leave a marker that uploads this store as the account.
+// transaction, resolving null. Otherwise the store is marked incomplete and
+// nothing was changed: only the replace itself arms that one (armImport), as a
+// page that dies in between would leave a marker that uploads this store as the
+// account. Resolves the saved state it could not read then (`incompleteAt`).
 async function rewindOldImport({ arm = false } = {}) {
-  let done = true;
+  let incompleteAt = null;
   await withTx(['records', 'sync_meta'], (tx) => {
     const meta = tx.objectStore('sync_meta');
     const pending = meta.get('forceSnapshotPending');
@@ -1442,8 +1449,7 @@ async function rewindOldImport({ arm = false } = {}) {
     bump.onsuccess = () => {
       const importGen = gen.result ?? NO_IMPORT_GEN;
       if (arm) {
-        done = !(marked.result > 0);
-        if (!done) return;
+        if (marked.result > 0) { incompleteAt = floor.result ?? 0; return; }
         for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: importGen })) meta.put(value, key);
         // Nor may a load that began before the marker, in any tab, mark the store after it.
         if (!pending.result) meta.put(crypto.randomUUID(), SYNC_GEN_KEY);
@@ -1459,7 +1465,7 @@ async function rewindOldImport({ arm = false } = {}) {
       if (bump.result && !arm) meta.put({ seq: cursor.result, clientTs: bump.result.clientTs, id: bump.result.id }, 'importSent');
     };
   });
-  return done;
+  return incompleteAt;
 }
 
 // Resolves true when the pull reached the end of the server's tail, false when
@@ -3115,6 +3121,7 @@ export async function getSyncStatus(ctx) {
     authExpired,
     updateRequired,
     integrityErrors: meta.integrityErrors,
+    incompleteAt: meta.integrityErrors > 0 ? meta.lastSnapshotSeq : null, // the saved state that could not be read
     storeFailed,
     snapshotError: meta.snapshotError || null,
     writeError: meta.writeError || null,

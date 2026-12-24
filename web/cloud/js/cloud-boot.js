@@ -579,6 +579,8 @@ window.MedTrackerCloudReady = (async function boot() {
             // merge would upload it as the whole account, so it is refused; a
             // replace is the way out, without what sat only in that saved state.
             // After the pull above: its first bootstrap can set the mark itself.
+            // `incompleteAt`, read first, is what this heal has tried for sure.
+            const { incompleteAt = null } = await getSyncStatus(ctx);
             const healed = await healMarkedStore(ctx);
             if (!healed && !merge) {
                 if ((await getSyncStatus(ctx)).storeFailed) throw new Error('Couldn\'t save changes from other devices · this device may be full');
@@ -587,8 +589,7 @@ window.MedTrackerCloudReady = (async function boot() {
                     { alertTitle: 'Backup not restored' }, // importexport.js: a dialog, not a toast
                 );
             }
-            const incomplete = (await getSyncStatus(ctx)).integrityErrors > 0;
-            if (merge && (!healed || incomplete)) {
+            if (merge && (!healed || (await getSyncStatus(ctx)).integrityErrors > 0)) {
                 throw new Error('This device couldn\'t load all of your account\'s records yet, so nothing was merged. Your account is not changed.');
             }
             // Replace: preserve records the vault never manages (nk push key,
@@ -621,13 +622,15 @@ window.MedTrackerCloudReady = (async function boot() {
             // snapshot over the import (and the old data is already gone).
             // The replace re-arms it (armImport): another tab's flight may
             // clear it in between (bd med-yrq1).
-            // Not armed on a store that was complete above: another tab marked it
-            // since. Nothing is changed yet, so start over and load the account.
-            if (!(await markForceSnapshotPending()) && !incomplete) return window.CloudVault.importAll(json, { mode, source });
+            // Marked incomplete, and not by what the heal above has tried: another
+            // tab got there since. Start over and load the account first.
+            const again = () => window.CloudVault.importAll(json, { mode, source });
+            const at = await markForceSnapshotPending();
+            if (at !== null && (merge || at !== incompleteAt)) return again();
             // No due-dose sweep in flight or started from here on: one that read
             // the old medications would write their doses over the import
             // (bd med-o7zq.41). Writers resume, on the new store, once it ends.
-            await withMaterializationStopped(async () => { if (merge) {
+            const landed = await withMaterializationStopped(async () => { if (merge) {
                 // Merge: every row here stays, tombstones included. The rows
                 // are read inside replaceAllRecords' records lock, so a write
                 // (a background Health import, a flush) cannot land between
@@ -640,7 +643,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 // its pending op goes (under the same lock); the snapshot
                 // carries the row.
                 // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
-                await replaceAllRecords((here) => {
+                return replaceAllRecords((here) => {
                     const mine = new Set(here);
                     const merged = mergeRecords(here, records, {
                         keepRegister: true, now: stamp, deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed,
@@ -663,8 +666,9 @@ window.MedTrackerCloudReady = (async function boot() {
                 }
                 // Read under the replace's records lock; a surviving row comes
                 // after the file's row of the same id, so it stands.
-                await replaceAllRecords((here) => ({ records: [...records, ...missing, ...here.filter(survives)] }), { armImport: true });
+                return replaceAllRecords((here) => ({ records: [...records, ...missing, ...here.filter(survives)] }), { armImport: true, incompleteAt });
             } });
+            if (landed === false) return again();
             // Every cached read predates the replace, and the caller reloads
             // next: evict them all before returning, or a row cached before the
             // import (Today's Sleep, say) outlives it (bd med-sjsa). Awaited, so
