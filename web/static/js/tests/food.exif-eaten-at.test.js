@@ -6,7 +6,7 @@
 // can change it before logging (med-xso6.17).
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { loadFrontendEnv, setPageClock } from './helpers/frontend-harness.js';
 
 // Build a minimal JPEG (SOI + APP1/EXIF + EOI) with the given EXIF strings.
 // Layout uses little-endian TIFF; DateTime lives in IFD0, DateTimeOriginal +
@@ -229,7 +229,7 @@ describe('uploadFoodPhoto puts the resolved time on the Add sheet review', () =>
         expect(env.document.getElementById('food-add-time-label').textContent).toContain(hhmm(photoTime));
     });
 
-    it('keeps an old photo time (no prompt) — the chip shows its date', async () => {
+    it('keeps an old photo time (no prompt) — the sheet names its day', async () => {
         const photoTime = new Date('2024-01-01T08:00:00Z');
         let confirmCalls = 0;
         env.window.safeConfirm = async () => { confirmCalls++; return false; };
@@ -238,7 +238,8 @@ describe('uploadFoodPhoto puts the resolved time on the Add sheet review', () =>
         expect(confirmCalls).toBe(0);
         const dd = String(photoTime.getDate()).padStart(2, '0');
         const mm = String(photoTime.getMonth() + 1).padStart(2, '0');
-        expect(env.document.getElementById('food-add-time-label').textContent).toBe(`${dd}.${mm} ${hhmm(photoTime)}`);
+        expect(env.document.getElementById('food-add-title').textContent).toContain(`${dd}.${mm}`);
+        expect(env.document.getElementById('food-add-time-label').textContent).toBe(hhmm(photoTime));
     });
 
     it('falls back to "now" when no EXIF data is available', async () => {
@@ -247,5 +248,93 @@ describe('uploadFoodPhoto puts the resolved time on the Add sheet review', () =>
         const after = Date.now();
         expect(eatenAt.getTime()).toBeGreaterThanOrEqual(before);
         expect(eatenAt.getTime()).toBeLessThanOrEqual(after);
+    });
+});
+
+// Kit FD5 (med-26wb): on an earlier day only a photo of that day brings its
+// own time. Today is Wednesday 23.12.2026, 12:58; Monday is on screen.
+describe('a photo for the day on the Food page', () => {
+    let env;
+    let file;
+    const byId = (id) => env.document.getElementById(id);
+    const settle = async () => { for (let i = 0; i < 8; i++) await new Promise((r) => { setTimeout(r, 0); }); };
+    const at = () => {
+        const d = env.window.FoodLog.addSheet.state.eatenAt;
+        const two = (n) => String(n).padStart(2, '0');
+        return `${two(d.getDate())}.${two(d.getMonth() + 1)} ${two(d.getHours())}:${two(d.getMinutes())}`;
+    };
+    const emptyDayPhoto = async () => {
+        const card = env.window.renderFoodEmptyDay('2026-12-21');
+        env.document.body.appendChild(card);
+        Array.from(card.querySelectorAll('button')).find((b) => b.textContent.trim() === 'Photo').click();
+        await settle();
+    };
+    const fromSheet = (btn, before) => async () => {
+        byId('add-food-inline-btn').click();
+        await settle();
+        if (before) before();
+        byId(btn).click();
+        await settle();
+    };
+
+    beforeEach(() => {
+        env = loadFrontendEnv();
+        setPageClock(env.window, '2026-12-23T12:58');
+        env.window.apiCall = async () => [];
+        env.window.CloudFoodAI = { parseMealFromPhoto: async () => ({ items: [] }) };
+        env.window.MediaCapture = { pickPhoto: async () => file };
+        file = { type: 'image/jpeg', lastModified: 0 };
+        byId('food-date-filter').value = '2026-12-21';
+    });
+    afterEach(() => { env.cleanup(); env = null; });
+
+    const photo = (exif, modified) => {
+        env.window.readFoodPhotoExifDate = async () => (exif ? new env.window.Date(exif) : null);
+        file = { type: 'image/jpeg', lastModified: modified ? new Date(modified).getTime() : 0 };
+    };
+
+    it.each([
+        ['the empty day', () => emptyDayPhoto],
+        ['the sheet, Photo', () => fromSheet('food-add-photo-btn')],
+        ['the sheet, Gallery', () => fromSheet('food-add-gallery-btn')],
+    ])('%s: a time of that day counts, any other goes to the day at the start time', async (_from, way) => {
+        for (const [exif, modified, want] of [
+            ['2026-12-21T08:10', null, '21.12 08:10'],
+            [null, '2026-12-21T18:20', '21.12 18:20'],
+            ['2026-12-23T12:40', null, '21.12 12:58'],
+            ['2026-12-20T08:10', null, '21.12 12:58'],
+            [null, '2026-12-23T12:57', '21.12 12:58'],
+            [null, null, '21.12 12:58'],
+        ]) {
+            photo(exif, modified);
+            await way()();
+            expect(at()).toBe(want);
+            expect(byId('food-add-title').textContent).toBe('Mon 21.12');
+            env.window.FoodLog.addSheet.close();
+        }
+    });
+
+    it('a photo of another day keeps the time picked in the sheet', async () => {
+        photo('2026-12-23T12:40');
+        await fromSheet('food-add-photo-btn', () => byId('food-add-day-picks').querySelector('[data-meal="Dinner"]').click())();
+        expect(at()).toBe('21.12 19:00');
+    });
+
+    it('a cancelled picker leaves nothing behind: the next photo from Today is of today', async () => {
+        file = null;
+        await emptyDayPhoto();
+        photo('2026-12-23T12:40');
+        env.window.showAddFoodModal({ from: 'today' });
+        await settle();
+        byId('food-add-photo-btn').click();
+        await settle();
+        expect(at()).toBe('23.12 12:40');
+    });
+
+    it('today on screen: the photo keeps its own day and time', async () => {
+        byId('food-date-filter').value = '2026-12-23';
+        photo('2026-12-20T08:10');
+        await emptyDayPhoto();
+        expect(at()).toBe('20.12 08:10');
     });
 });

@@ -482,7 +482,7 @@
             return await request;
         },
 
-        async loadSWR(options) {
+        async loadSWR(options, rereads = 2) {
             const {
                 key,
                 tags = [],
@@ -525,6 +525,12 @@
                 const pendingOptimisticActive = (pendingOptimistic.get(key) || 0) > 0;
                 const wasSuperseded = fresh === null
                     && (genAfter > genBefore + expectedBump || pendingOptimisticActive);
+                // Nothing painted yet: a read thrown away is not a failed one, and
+                // the callers show an error for a load that paints nothing. So
+                // read once more, over whatever superseded it (bd med-4kmt.20).
+                if (wasSuperseded && !hasValue(cached) && rereads > 0) {
+                    return await this.loadSWR(options, rereads - 1);
+                }
                 if (!wasSuperseded && (allowNullFresh || hasValue(fresh)) && onFresh) {
                     await onFresh(fresh, cached);
                 }

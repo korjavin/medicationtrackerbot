@@ -203,6 +203,12 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   from Settings → App lock → relaunch locked (no web view) → match; a failed check holds
   the lock with Unlock enabled and no re-prompt; home → back locks; Settings →
   App lock off → relaunch opens unlocked. Leaves the lock off.
+  `testLocalLockHome` (bd med-o7zq.48): Home while the row's check is open,
+  switching on and off, with the prompt unanswered and with its yes held until
+  the background (Debug-only `-wgQALockLate YES`).
+  `testLocalLockNotStored` (bd med-o7zq.50): the choice can't be stored
+  (Debug-only `-wgQALockUnstored YES`), on and off; stopped right after on; a
+  start without the lock's file.
 - **Backup flows** ([`FlowQABackupTests.swift`](../ios/UITests/FlowQABackupTests.swift),
   bd med-w6gx.23.4): `testBackupExport` — Save a backup → the passphrase
   sheet → *Backup ready* → Save to device, plain then with a
@@ -324,7 +330,9 @@ stashes and `tmp/wg-downloads` removed until they stay gone (a killed
 instance's WebKit processes can write on for a moment). Every flow starts on
 an empty store; a scene seeds what it needs. Defaults are not wiped (cfprefsd
 caches them): pin them per launch, e.g. `-wgLocalLock NO` beside
-`-wgLocalLockOn NO`, so a lock left on by a failed lock flow stays there.
+`-wgLocalLockOn NO`, so a lock left on by a failed lock flow stays there
+(its file, `Application Support/local-lock`, which no argument pins, is
+removed with the stashes).
 
 **Adding a flow:** one `func test<Flow>()` in `FlowQATests`, with
 `continueAfterFailure = false`. Launch with arguments in NSArgumentDomain
@@ -625,9 +633,9 @@ WORKOUTS AND FOOD
 
 PRIVATE BY DESIGN
 - No ads, and no advertising or analytics code.
-- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read your entries. It can see which kinds of record you keep and when they sync.
+- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
 - An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
-- Some features send data off your phone, such as AI, voice calls, food search and medication name checks. The privacy policy lists each one.
+- Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.
 - Export your records, or delete them, from Settings.
 
 Med Tracker is a personal log. It is not a medical device and does not diagnose, treat, cure, or prevent any medical condition. It does not give medical advice. Consult a healthcare professional for medical advice, diagnosis, or treatment.
@@ -1653,10 +1661,23 @@ mode, gated on the bridge platform being `ios` or `android`
 - **Lock** (bd med-o7zq.8, [`LocalLock.swift`](../ios/App/LocalLock.swift)):
   optional, off by default; opted into from the in-app Settings → *App lock* row (bd
   med-o7zq.39, under *Sync & backup*; bridge ops `lock.status` →
-  `{on, available}` and `lock.set {on}` → the same check as *Start*, `true`
-  once applied, `false` when cancelled or there is no passcode to turn it on
-  with) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
-  Settings toggle write the same key (`wgLocalLock`), so they agree. Local mode
+  `{on, available}` and `lock.set {on}` → the phone's check, then `true` when
+  the choice is in force, `false` when cancelled or there is no passcode to
+  turn it on with; a yes that arrives after the app went to the background
+  never opens it: turning on leaves the lock on and closed, turning off leaves
+  it on (bd med-o7zq.48); error `not stored`, with nothing changed, when the
+  phone could not keep the choice: the row goes back and says so) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
+  Settings toggle write the same key (`wgLocalLock`), so they agree. Kept in
+  two places (`LockStore`, bd med-o7zq.50), and on if either says so:
+  `UserDefaults` (`wgLocalLockOn`), which reports no failed write, and the file
+  `Application Support/local-lock` (there = on), written like `local.state`'s
+  and like it not in the phone's backup. Each start brings the lagging one up to date: the
+  file after an update or a restored backup, `UserDefaults` when it lost the
+  lock. The file is written or removed first, then `wgLocalLock`, then
+  `wgLocalLockOn`, so an app that dies halfway starts locked. A Lock switched
+  on in iPhone Settings holds at once even when the file can't be written.
+  Nothing else changes either place: `local.reset`, Erase, Join and erase and
+  a mode switch keep the lock as it is. Local mode
   only — an account has its passkey unlock. A UI lock, not encryption, and
   Lock Screen reminders still show (their text is Settings → Lock-screen text);
   both are said where it is turned on. `LocalAuthentication`

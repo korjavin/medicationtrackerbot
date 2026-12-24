@@ -309,7 +309,7 @@ Loading order matters — there is no bundler; cross-file communication happens 
 7. `core/store.js` — `window.AppStore` pub/sub state
 8. `core/modal-controller.js` — `withSubmit` double-submit guard
 9. `core/chart-utils.js` — `window.ChartUtils` (splines, gradients, `aggregateToDaily`, `lttbDownsample`)
-10. `db.js` — sets up Dexie/IndexedDB stores (`window.MedTrackerDB`)
+10. `db.js` — sets up Dexie/IndexedDB stores (`window.MedTrackerDB`; in memory only without an account, bd med-4kmt.20)
 11. `sync.js` — `offlineAwareApiCall`, `SyncManager`
 12. `data-store.js` — uses `window.MedTrackerDB` for cache
 13. `app.js` — domain UI and `checkAuth`; then `features/app-nav.js` (`window.AppNav` — tab ↔ section mapping, app-bar actions, Meds badge)

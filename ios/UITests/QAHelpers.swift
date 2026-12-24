@@ -228,6 +228,9 @@ enum QA {
         return true
     }
 
+    /// LockStore's file in the app's container: there = the lock is on.
+    static let lockFile = "Library/Application Support/local-lock"
+
     /// Every flow's setUp (bd med-w6gx.23.8): the app stopped, then its
     /// website data (Library/WebKit: the next launch boots an empty store, as
     /// a fresh install does), both shell stashes and the export dir removed,
@@ -245,7 +248,8 @@ enum QA {
         }
         guard let dir = appContainer() else { return } // never launched: nothing to clear
         // local-state (bd med-4kmt.6) goes with the store: has-data over an empty one is the loss screen.
-        let paths = ["Library/WebKit", "Library/Application Support/local-state", "Library/Application Support/move", "Library/Application Support/leave", "tmp/wg-downloads"]
+        // local-lock (bd med-o7zq.50) wins over a pinned -wgLocalLockOn NO: it must not outlive a failed lock flow.
+        let paths = ["Library/WebKit", "Library/Application Support/local-state", lockFile, "Library/Application Support/move", "Library/Application Support/leave", "tmp/wg-downloads"]
             .map { dir.appendingPathComponent($0) }
         let fm = FileManager.default
         Thread.sleep(forTimeInterval: 2)

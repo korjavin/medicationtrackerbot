@@ -104,9 +104,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     /// provisional one while a load is in flight.
     private var committedHost: String?
     /// Local mode's optional lock (bd med-o7zq.8, LocalLock.swift).
-    @Published private(set) var lock = LocalLock(on: UserDefaults.standard.bool(forKey: LocalLock.onKey)) {
-        didSet { UserDefaults.standard.set(lock.on, forKey: LocalLock.onKey) }
-    }
+    @Published private(set) var lock = LocalLock(on: LockStore.app.load(), store: { LockStore.app.set($0) })
     /// "Copy diagnostics" ran (bd med-w6gx.24): RootView confirms it.
     @Published var diagCopied = false
     /// The live shell, for the Home Screen quick action (QuickAction below).
@@ -471,16 +469,28 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         }
     }
 
-    /// Local onboarding's choice, or Settings → App lock (bridge op lock.set):
-    /// turning the lock on, or off while it is
-    /// still on, applies only after the phone confirmed its owner.
-    func setLock(_ on: Bool) async -> Bool {
+    /// Settings → App lock (bridge op lock.set): turning the lock on, or off
+    /// while it is still on, applies only after the phone confirmed its owner.
+    /// `attempt`: the lock's when the page asked, so a background since then
+    /// makes the answer late (LocalLock.confirmed). Returns whether the choice
+    /// is in force, so the page's row shows the real state; throws `not stored`
+    /// when the phone could not keep it (LockStore), with nothing changed.
+    func setLock(_ on: Bool, since attempt: Int) async throws -> Bool {
         guard on || lock.on else { return true }
         let reason = on ? "Turn on the lock for Med Tracker" : "Turn off the lock for Med Tracker"
-        guard await DeviceAuth.check(reason: reason) == .ok else { return false }
-        UserDefaults.standard.set(on, forKey: LocalLock.settingKey)
-        lock.confirmed(on: on)
-        return true
+        let result = await DeviceAuth.check(reason: reason)
+        #if DEBUG
+        // Flow QA (Debug only): `-wgQALockLate YES` holds the answer until the
+        // app is in the background, the order a real phone rarely gives.
+        if UserDefaults.standard.bool(forKey: "wgQALockLate") {
+            while attempt == lock.attempt { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        #endif
+        if result == .ok, try lock.confirmed(on: on, since: attempt) {
+            // A late yes that came after the return: no activation follows, so ask now.
+            if concealed, UIApplication.shared.applicationState == .active { didBecomeActive() }
+        }
+        return lock.on == on
     }
 
     /// Mode or account changed: open the new home (or `url` on it), or stop the old page.
@@ -796,14 +806,22 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         // Settings → App lock (bd med-o7zq.39, local-policy.js mountLocalLockRow;
         // twin of Android med-nt9p.32.9). Same key as iPhone Settings → Lock, so
         // both stay in sync. available: the phone can check its owner. lock.set
-        // is the intro's Start path: true once applied, false when cancelled.
+        // answers whether the choice is in force: false when cancelled, error
+        // "not stored" when the phone could not keep it (bd med-o7zq.50).
         case "lock.status" where local:
             replyHandler(["on": lock.on, "available": DeviceAuth.available], nil)
         case "lock.set" where local:
             let on = (body["args"] as? [String: Any])?["on"] as? Bool == true
             // No passcode: DeviceAuth.check lets anyone in, so there is nothing to turn on.
             guard !on || DeviceAuth.available else { return replyHandler(false, nil) }
-            Task { replyHandler(await setLock(on), nil) }
+            let attempt = lock.attempt // before the Task: a background may run first
+            Task {
+                do { replyHandler(try await setLock(on, since: attempt), nil) }
+                catch {
+                    diag("shell lock.set not stored")
+                    replyHandler(nil, error.localizedDescription)
+                }
+            }
         // The pending-invite slot (bd med-ta2n.11, InviteSlot): the page reads it once per boot.
         case "invite.pending":
             replyHandler(InviteSlot.pending() ?? NSNull(), nil)
