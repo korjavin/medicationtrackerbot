@@ -14,7 +14,7 @@ invariants:
   - At most three restarts in a row within a minute, then the screen, without a loop
   - With the app in the background nothing opens by itself
   - With the app lock on, the restarted app is locked
-  - A reminder that rang before the restart doesn't ring again because of it, one due while the app restarts still comes; except in the limits named in docs/android.md, "The restart on a full phone" (Reminders)
+  - A reminder that rang before the restart doesn't ring again because of it, one due while the app restarts still comes (known gap until med-9chj: the page's new list can drop it); except in the limits named in docs/android.md, "The restart on a full phone" (Reminders)
   - Take on a reminder that is shown a second time records no second dose, and the stock goes down once
   - Reminders stay set, and a Take, Snooze or Skip pressed before the restart counts once
 covered_by:

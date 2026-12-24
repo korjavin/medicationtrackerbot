@@ -1278,11 +1278,13 @@ a forced throw and a forced out-of-memory do not stop the start;
 **`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
 35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
 the plain document. In front: a new process, the cut's line before its first WebView
-line, never "in-use" at its end, 1, 2, 3 in a row, also with `quiet` (no message, an owed
-one stays), 2 with `fresh`, a message sent behind the call unanswered. A fourth within a
+line, never "in-use" at its end, 1, 2, 3 in a row, also with `quiet` (no message; `kept` tells whether an owed
+one was seen to stay), 2 with `fresh`, a message sent behind the call unanswered. A fourth within a
 minute: ended, not started, the system message on the screen, also without the
 notification permission. In the background: nothing starts; opened by hand 0 and the message
-owed. Ended by hand after a restart, opened from the launcher and from Recents: 0.
+owed (or already said by the app's own page, which starts first). Ended by hand after a restart, opened
+from the launcher and from Recents: 0. Measured in `results.appRestart.dueInRestart`: 30 reminders stored, one due
+around the restart; whether it rang, and whether it was due while no process could ring it. Twice fails.
 
 **`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
 forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
@@ -1820,6 +1822,10 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   before Android told the app of the start or while its first alarm was still inexact,
   doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
   reminder shown twice records one dose.
+  **On any phone (bd med-9chj):** Android runs the alarm set again about 5 s later at the earliest. The page that
+  starts meanwhile sends its own list, which drops a reminder that is due and has not rung yet. That
+  ring is then lost; the dose rings again with its next repeat (60 minutes, 30 for a strict one), or,
+  with repeats off, only Today shows it.
 - **The old process still has the database open** (`in-use`): the cut is tried again for
   about a second, only in a process a restart started and before its first WebView. If
   it is still held then, `local.state` answers `restarts: 3`: the page opens nothing and
