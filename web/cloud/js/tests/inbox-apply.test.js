@@ -3917,7 +3917,24 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             expect(await fail(args, undefined, [button(MSG_UNIX + 1, 'snooze')])).toEqual([NOT_SAVED_TEXT]);
         });
 
-        it('a mailbox that cannot be read does not cost the answer', async () => {
+        it('the first message saved the dose for an earlier time, the same message sent again fails: check the app', async () => {
+            const records = await planned();
+            const early = call('medications.doses.act', { action: 'take', occ_ids: [PLANNED], taken_at: SLOT_ISO });
+            const p = await run([early, done(), new Error('offline')], { records, events: [free('took my pill')], text: free('took my pill', 600), now: 10 });
+            expect(await p.taken()).toMatchObject([{ recordId: PLANNED, taken_at: SLOT_ISO }]);
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
+        });
+
+        it('an imported dose with a time-zone id makes the refusal good as well', async () => {
+            const records = await planned();
+            const id = `${PLANNED}-tz_step`;
+            await records.put('intake', { ...seed().intake[0], recordId: id, source: 'tz_step' });
+            const p = await run([logPast(), act(id)], { records });
+            expect((await p.taken()).map((r) => r.recordId)).toEqual([id]);
+            expect(p.replies()).toEqual([DONE_TEXT]);
+        });
+
+        it('a mailbox that cannot be read may hold a button: check the app', async () => {
             const box = mailbox(free('took my pill'));
             const p = await page(box, slowModel(1, wrong(), done()), { records: await planned() });
             const { serve } = box;
@@ -3929,7 +3946,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             const draining = p.drain();
             await wait(5);
             await draining;
-            expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
             expect(lists).toBe(2);
         });
     });

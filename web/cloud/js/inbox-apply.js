@@ -722,6 +722,9 @@ const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 // calls: later rounds took, for that medicine, as many doses (planned ones, or
 // extra ones with `extra`) as were refused from this round on. The same time
 // refused again in a later round is one dose; twice in one round it is two.
+// Counted, not matched by time: "took my morning pill", sent in the evening, is
+// refused with the evening's time and then names the morning's dose. Which dose
+// was meant is the model's choice, as in every doses.act.
 function takenInstead(calls, c) {
   const inRound = new Map();
   const wanted = new Set();
@@ -732,7 +735,7 @@ function takenInstead(calls, c) {
   }
   const later = calls.filter((o) => inPlace(o) && o.takes && o.round > c.round);
   const planned = new Set(later.flatMap((o) => o.doses).map((d) => d.slot)
-    .filter((slot) => slot.replace(/-\d+$/, '') === `intake-${c.medId}`));
+    .filter((slot) => slot.replace(/-\d+(-tz_step)?$/, '') === `intake-${c.medId}`));
   return planned.size + later.filter((o) => o.op === LOG_PAST && o.medId === c.medId).length >= wanted.size;
 }
 
@@ -787,19 +790,25 @@ function savedVerdict(run, verbosity, repeated) {
 // dose and would log it twice (bd med-r30u). `event.at_unix` is the server's
 // time, a dose marked in the app carries the device's: hence the few minutes.
 // For a medicine whose log_past was refused, a dose from up to an hour before the
-// time the call named counts too: that is "tap Take, then write that I took it".
-// A dose that came in over Telegram counts by its tap, not by the later drain.
-// `taps` reads the mailbox: this page handles its buttons after the text.
+// time the call named (or the message, if that is earlier: nobody reports a dose
+// from the future) counts too: that is "tap Take, then write that I took it".
+// A button counts by its tap, not by the later drain, a dose an earlier message
+// saved by when that was. `taps` reads the mailbox: this page handles its buttons
+// after the text. A mailbox that cannot be read may hold one, so it counts.
 const CLOCK_SLACK_MS = 5 * 60 * 1000;
 const SAME_DOSE_MS = 60 * 60 * 1000;
+// ponytail: the doses the assistant saved since this page loaded. The row does not
+// tell them from a button's, so after a reload they count by the time taken.
+const assistantDoses = new Set();
+const markedAt = (r) => (r.via === 'telegram' && !assistantDoses.has(String(r.recordId)) ? r.taken_at : r.acted_at || r.taken_at);
 async function plannedDoseTaken({ sentMs, calls }, { records, taps }) {
   const counts = (atMs, medIds) => atMs >= sentMs - CLOCK_SLACK_MS || calls.some((c) => c.refused
     && medIds.some((id) => String(id) === c.medId) && atMs >= Math.min(sentMs, Date.parse(c.takenAt) || sentMs) - SAME_DOSE_MS);
   const rows = await records.list('intake');
   if (rows.some((r) => !r.deleted && r.status === 'TAKEN' && !String(r.recordId).startsWith('intake-manual-')
-    && counts(Date.parse(r.via === 'telegram' ? r.taken_at : r.acted_at), [r.medication_id]))) return true;
-  const queued = await taps().catch((e) => { console.warn('[inbox] could not look for waiting buttons', e); return []; });
-  return queued.some((e) => e && e.kind === INTAKE_SLOT_ACTION && e.action === 'confirm' && counts(e.at_unix * 1000, e.medication_ids || []));
+    && counts(Date.parse(markedAt(r)), [r.medication_id]))) return true;
+  const queued = await taps().catch((e) => { console.warn('[inbox] could not look for waiting buttons', e); return null; });
+  return !queued || queued.some((e) => e && e.kind === INTAKE_SLOT_ACTION && e.action === 'confirm' && counts(e.at_unix * 1000, e.medication_ids || []));
 }
 
 // Confirmations respect the SAME verbosity the user picked for outbound
@@ -1309,7 +1318,10 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
   const put = async (type, record, ...rest) => {
     const run = currentTGRun;
     const res = await records.put(type, record, ...rest);
-    if (run && type === 'intake' && isMarked(record)) run.savedDoses.add(String(record.recordId));
+    if (run && type === 'intake' && isMarked(record)) {
+      run.savedDoses.add(String(record.recordId));
+      assistantDoses.add(String(record.recordId));
+    }
     return res;
   };
   const router = createApiRouter(ctx, {
@@ -1319,10 +1331,11 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
   });
-  return async (path, method, body, ...rest) => {
+  const guarded = async (path, method, body, ...rest) => {
     if (method === 'POST' && path.split('?')[0] === '/api/medications/log-past') await refusePlannedDose(records, body);
     return router(path, method, body, ...rest);
   };
+  return Object.assign(guarded, router); // the router's own methods (floorTimeZone, …)
 }
 
 // refusePlannedDose: log_past always adds a row, so for a medicine with planned
