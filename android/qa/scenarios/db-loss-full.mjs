@@ -5,6 +5,7 @@
 // and the filler are put back. Tries fixed here. `product`: acceptance 4, run on
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
+import { parseLog } from '../leveldb-log.mjs';
 export const retry = false;
 const LEVELS = [0, 200, 3584, 5120]; // KB the app can still write; 0 came out of run 51523564674
 const ROOM = 100 * 1024; // KB, "there is room again"
@@ -16,7 +17,10 @@ const CASES = {
   'saves until refused, then stopped | cut, nothing reopens': { burst: true, cut: true, hold: true },
 };
 const names = Object.keys(CASES);
-const PLAN = { zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: names.slice(4) }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+// `hold`: the arm "nothing reopens" alone (Miles 111167); 0 KB on Android 15 is done (51531798456). In its first
+// WATCHED tries per level the log's length is followed, for the state at the moment of a refusal (Archie 111035).
+const WATCHED = 4;
+const PLAN = { hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(6) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: names.slice(4) }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -122,7 +126,8 @@ export async function run(ctx, part, product = false) {
 
   let n = 100;
   const has = product && (await lab.hasCut());
-  const { tries, spare = 0, levels = LEVELS, fullStarts = 2 } = PLAN[part];
+  const { tries, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
+  const levels = part === 'hold' && (await shell('getprop ro.build.version.sdk')).trim() === '35' ? [200] : planned;
   const cases = PLAN[part].cases.filter((x) => !product || x.includes(has ? '| cut' : '| today'));
   for (let i = 0; i < tries + spare; i++) for (const level of levels) for (const name of cases) {
     if (r.sum[`${level} KB | ${name}`]?.tries >= tries) continue;
@@ -164,12 +169,26 @@ export async function run(ctx, part, product = false) {
       if (row.starts[0].shown === 'today') {
         if (c.burst) {
           const t = await lab.now(); const from = (n += 100_000);
-          await lab.stream(app, await page(), from + 1);
+          const p0 = await page();
+          const file = part === 'hold' && i < WATCHED ? await lab.path(app, /\.log$/) : null;
+          const watched = file && lab.watchSize(file);
+          await lab.stream(app, p0, from + 1);
           let end = '';
           for (let j = 0; j < 200 && !end; j++) { await sleep(300); end = (await shell(`logcat -d -v epoch -T ${t} | grep "dbl error" | head -1; true`)).trim(); }
           n += 50_000;
           const stopped = c.hold && end ? await stopAtClose(t, 5000) : undefined;
           row.burst = { end: end.slice(0, 260) || 'none refused in 60 s', saves: 0, free: await free(), disk: await look() };
+          if (watched) {
+            const sizes = watched(); const whole = lab.bytes(await lab.path(app, /\.log$/)); const same = file === await lab.path(app, /\.log$/);
+            const at = (x) => { const r = parseLog(whole.subarray(0, x.size)); return `${x.size} ${r.bad ? 'damaged' : r.tail === 'clean' ? 'whole' : `half (${x.size - r.good})`}`; };
+            // The log as it stood at each refusal and close the page told of: the last look before it, the first after it.
+            row.burst.atRefusal = !same ? 'another log by now' : (await lab.raw(t)).split('\n').flatMap((l) => {
+              const m = /^\s*(\d+\.\d+) .*"dbl (abort \S+ [^"]*|saved \d+|error refused \d+|open \{.*?"db":"([^"]+)","ev":"close")/.exec(l); if (!m) return [];
+              const when = Number(m[1]); const b = sizes.findLast((x) => x.at <= when); const a = sizes.find((x) => x.at > when);
+              return [`${m[1]} ${m[3] ? `close ${m[3]}` : m[2]} | before: ${b ? `${Math.round((when - b.at) * 1000)} ms ${at(b)}` : 'no look'} | after: ${a ? `${Math.round((a.at - when) * 1000)} ms ${at(a)}` : 'no look'}`];
+            }).slice(-14);
+            row.burst.looks = { count: sizes.length, last: whole.length, longer: sizes.some((x) => x.size > whole.length) };
+          }
           const ok = (await lab.logs(t)).saved; row.burst.saves = ok.length; done.push(...ok);
           if (c.hold) row.burst.stoppedAtClose = stopped;
           if (end) {
