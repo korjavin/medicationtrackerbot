@@ -703,7 +703,12 @@ async function loadToday() {
                 && await window.DataStore.fetchFresh('workout_next', spec.fetch, spec.tags).catch(() => null) === null;
         } else {
             const none = (result) => result == null || result.data == null;
+            // While a dose is being written every read is thrown away: that says
+            // nothing, and the write's end loads Today again.
+            const writing = () => !!window.DataStore.hasPendingOptimistic?.('next_intake');
+            const held = writing();
             unread = pending === null || (none(intake) && none(await loadNextIntakeCached().catch(() => null)));
+            if (held || writing()) unread = _todayLoaderState.unread;
         }
         _todayLoaderState.unread = unread;
     } finally {
