@@ -146,8 +146,7 @@ internal object LogCut {
             look = null // its bytes
             if (bad) {
                 val aside = setAside(c, dir)
-                fun line(kind: String) = if (kind.startsWith(End.BAD.kind) || kind.startsWith(BEHIND)) kind + aside else kind
-                said(c, "log", t0, line(log)) to line(read)
+                said(c, "log", t0, ifBad(log, aside)) to ifBad(read, aside)
             } else {
                 said(c, "log", t0, log) to cutManifest(dir)
             }
@@ -157,6 +156,8 @@ internal object LogCut {
         said(c, "manifest", t1, manifest)
         return null
     }
+
+    private fun ifBad(kind: String, aside: String) = if (kind.startsWith(End.BAD.kind) || kind.startsWith(BEHIND)) kind + aside else kind
 
     /** Whether the database must not stay where it is: [cut] found a file [End.BAD], or a save behind the log's end. Only under [once]'s lock. */
     private var bad = false
