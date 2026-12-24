@@ -13,7 +13,9 @@ invariants:
   - The device credential unlocks it
   - A failed or cancelled unlock stays locked, with no prompt loop; Unlock tries again
   - "On iPhone: going Home while switching the lock on or off never leaves the lock on and the data open; a yes that arrives after Home does not open the app, and the App lock row shows the real state"
+  - "On iPhone: the App lock switch shows a change only once the phone has stored it. If it can't (a full phone), the switch goes back, the app says that the lock couldn't be turned on or off, and the next start agrees with the switch"
+  - "On iPhone: a lock that is on stays on after an update, after the app is stopped right after switching it on, and when one of its two stored places is lost"
 covered_by:
   android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded; android/qa/scenarios/lock-prompt.mjs: the prompt on 60 returns, a late focus, split screen, screen off, rotation, a notification tap, Home over the prompt
-  ios: ios/UITests/FlowQALockTests.swift#testLocalLock  # and #testLocalLockHome: Home while switching on and off, prompt open and with the yes held until the background; forced order in ios/Tests/main.swift
-source: [med-5yht, med-o7zq.48]
+  ios: ios/UITests/FlowQALockTests.swift#testLocalLock  # and #testLocalLockHome: Home while switching on and off, prompt open and with the yes held until the background; #testLocalLockNotStored: a forced failed write both ways, stopped right after on, a start without the lock's file; every kill point and forced order in ios/Tests/main.swift; a really full phone was never tried
+source: [med-5yht, med-o7zq.48, med-o7zq.50]
