@@ -423,10 +423,10 @@ class LogCutTest {
         fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { throw IOException("no space") }
         @JvmStatic
         fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
-        /** The log can be read, but not opened for writing. */
+        /** [log] can be read, but not opened for writing; any other file can. */
         @JvmStatic
         fun open(path: Path, vararg how: OpenOption): FileChannel =
-            if (StandardOpenOption.WRITE in how) throw AccessDeniedException("the log") else FileChannel.open(path, *how)
+            if (StandardOpenOption.WRITE in how && path == log.toPath()) throw AccessDeniedException("the log") else FileChannel.open(path, *how)
     }
 
     private val classes = File("build/tmp/kotlin-classes/debug/com/example/medtracker")
@@ -475,6 +475,23 @@ class LogCutTest {
         withFault("open", log, calls = 2) // to read, to write
         assertEquals(before, state())
         assertTrue(lines().last(), Regex("shell log cut error AccessDeniedException ms=\\d+$").containsMatchIn(lines().last()))
+    }
+
+    @Test
+    fun aManifestThatCanNotBeWrittenIsLeftAloneAndTheLogIsStillCut() {
+        val log = put("000007.log", half)
+        val manifest = put("MANIFEST-000002", half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        val before = state()
+        withFault("truncate", log) // fails at both: one error each
+        assertEquals(before, state())
+        for (file in listOf("log", "manifest"))
+            assertTrue("${lines(file)}", Regex("shell $file cut error IOException ms=\\d+$").containsMatchIn(lines(file).single()))
+        withFault("open", manifest, calls = 2)
+        assertEquals(before - "000007.log", state() - "000007.log")
+        assertArrayEquals(half.copyOf(164), log.readBytes())
+        assertTrue(lines().last(), "shell log cut cut bytes=60 size=224 " in lines().last())
+        assertTrue(lines("manifest").last(), Regex("shell manifest cut error AccessDeniedException ms=\\d+$").containsMatchIn(lines("manifest").last()))
     }
 
     @Test

@@ -1615,6 +1615,10 @@ every save first. A stop can cut the last record in half. WebView below
 finds a damaged log and **deletes the whole database**, in local mode the
 person's only copy. So the shell takes the unfinished end off before the engine
 opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracker/LogCut.kt)).
+The folder's MANIFEST, the engine's list of its own files, has the same format
+and the same fault, and gets the same cut. No real stop has left half a record
+there so far (0 of 1,921); made by hand it cost the database 20 of 20 times on
+WebView 113.
 
 - **When:** once per process and finished before its first WebView: in
   `App.onCreate`, and again on the line before every `WebView(...)`, because
@@ -1632,24 +1636,31 @@ opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracke
   32 KB block in memory at a time, every piece's check number included. Only
   when nothing before the end is bad **and** the file ends inside a record, it
   is shortened to the end of the last complete record and synced. What goes is
-  what the engine's own reader drops at that place.
-- **Never touched:** a log with a clean end, with zeros at its end or with
-  anything bad in it; every other file in the folder; an account's folder; Local
+  what the engine's own reader drops at that place. Then the same for the one
+  MANIFEST that `CURRENT` names; an error at one file doesn't keep the other
+  from being checked. `CURRENT` is only read. When it is missing, is anything but
+  `MANIFEST-<number>` and a line end (a path counts as invalid), or names a file
+  that isn't there, no MANIFEST is touched.
+- **Never touched:** a file with a clean end, with zeros at its end or with
+  anything bad in it; every other file in the folder, a MANIFEST that `CURRENT`
+  doesn't name included; an account's folder; Local
   Storage. Nothing is written, renamed or copied. The engine's `LOCK` file is
   never opened, not even to look: closing it from our process drops the engine's
-  own lock. The same cut for the MANIFEST file is built but switched off
-  (`LogCut.MANIFEST`).
+  own lock.
 - **The rule** is [`android/qa/leveldb-log.mjs`](../android/qa/leveldb-log.mjs);
   the Kotlin copy must answer the same for every file in
   `android/app/src/test/resources/leveldb-log/` (written by
   `leveldb-log-cases.mjs`). Change the script first, never the copy alone.
 - **It can't stop a start:** everything is caught, out-of-memory included, and
   the cut is not tried again in that process.
-- **Diagnostics:** one line per process, `shell log cut <kind> …ms=<n>`: `cut
+- **Diagnostics:** one line per file and process, `shell log cut <kind> …ms=<n>`
+  and `shell manifest cut <kind> …ms=<n>`: `cut
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
-  new enough), `changed` (the file grew while it was read) or `error <class>`.
+  new enough), `changed` (the file grew while it was read) or `error <class>`;
+  for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder` and
+  `not-needed` stand for both files, in the log's line.
   No path, no content. `clean` and `not-needed` say that nothing was
-  wrong and nothing was done; each keeps only its latest line (`Diag.append`),
+  wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
   because every reminder's start writes one and they would push out the line
   about a cut. Every other kind stays, each time.
 
