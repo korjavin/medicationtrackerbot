@@ -66,6 +66,22 @@ export async function makeLab(ctx) {
       for (const o of out) { const p = (last[o.pid] ||= { id: 0, seen: new Set() }); if (o.id <= p.id) p.seen = new Set(); p.id = o.id; if (!p.seen.has(o.op)) { p.seen.add(o.op); first.push(o); } }
       return first;
     },
+    /**
+     * What the cut said in each process since `t`, from that process's memory (dbl-spy.js), so a full disk hides nothing.
+     * `restarted`: the process before it asked for app.restart. `stale`: the line is older than 20 s, so not this process's.
+     */
+    async processCuts(t) {
+      const by = new Map();
+      for (const l of (await lab.raw(t)).split('\n')) {
+        const m = /^\s*([\d.]+)\s+(\d+) .*"dbl (restart asked|open|shell asked|cutline) ?(.*)", source/.exec(l); if (!m) continue;
+        if (!by.has(m[2])) by.set(m[2], { pid: m[2], restarted: [...by.values()].at(-1)?.asked || false, asked: false, log: null, manifest: null });
+        const p = by.get(m[2]);
+        if (m[3] === 'restart asked') p.asked = true;
+        const c = m[3] === 'cutline' && /^(\S+Z) shell (log|manifest) cut (.*)$/.exec(m[4]);
+        if (c && !p[c[2]]) p[c[2]] = Number(m[1]) - Date.parse(c[1]) / 1000 > 20 ? 'stale' : c[3];
+      }
+      return [...by.values()];
+    },
     async alive() { return shell(`pidof ${pkg}`).catch(() => ''); },
     async stop() { await shell(`am force-stop ${pkg}`); },
     async gone(ms = 10_000) {

@@ -299,6 +299,10 @@ export async function run(ctx, part, product = false) {
         if (!doses) { r.void = 'Today does not show its doses'; await picture('no-doses'); await empty(); await halt(); throw Object.assign(new Error(r.void), { stopAll: true }); }
         log('TODAY SHOWS ITS DOSES');
       }
+      if (part === 'done' && row.starts[0].shown === 'today') { // does Today load on the finished version?
+        row.doses = await (await page()).waitForFunction(() => /Lisinopril/.test(document.getElementById('today-content')?.textContent), null, { timeout: 30_000 }).then(() => true, () => false);
+        if (!row.doses) { s.todayWithoutDoses = (s.todayWithoutDoses || 0) + 1; await picture('no-doses'); }
+      }
       if (row.starts[0].shown === 'today') {
         if (c.burst) {
           const t = await lab.now(); const from = (n += 100_000);
@@ -393,6 +397,9 @@ export async function run(ctx, part, product = false) {
       for (const x of row.starts) if (x.ns) x.ns = x.ns.length;
       if (has) { const without = row.starts.filter((x) => !x.line || !x.manifestLine).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
       if (part === 'done') { // L10 on the full phone: the shell's answer to a page's first questions; the page waits 3 s
+        // "in-use" in a process the app itself started again: the old one still held the lock, so nothing was cut.
+        row.cutsByProcess = await lab.processCuts(tTry); s.cutAfterRestart ||= {}; s.cutOtherStart ||= {};
+        for (const x of row.cutsByProcess) { const o = x.restarted ? s.cutAfterRestart : s.cutOtherStart; const k = x.log?.split(' ')[0] || 'no line'; o[k] = (o[k] || 0) + 1; }
         row.answers = (await lab.answers(tTry)).map((x) => ({ op: x.op, ms: x.ms })); s.answers ||= { asked: 0, none: 0, over3s: 0, longestMs: 0 };
         for (const x of row.answers) { s.answers.asked++; if (x.ms === null) s.answers.none++; else { if (x.ms > 3000) s.answers.over3s++; s.answers.longestMs = Math.max(s.answers.longestMs, x.ms); } }
       }

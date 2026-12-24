@@ -48,8 +48,13 @@
   const ASKS = ['shell.ops', 'local.state']; const asks = new Map();
   try {
     window.wgNative?.addEventListener('message', (e) => {
-      let id; try { ({ id } = JSON.parse(e.data)); } catch { return; }
-      if (asks.has(id)) { console.log(`dbl shell answered ${asks.get(id)} ${id}`); asks.delete(id); }
+      let id; let result; try { ({ id, result } = JSON.parse(e.data)); } catch { return; }
+      // This process's own cut line, from its memory: on a full phone the disk may refuse it.
+      if (id === 'dbl-cut') { for (const f of ['log', 'manifest']) console.log(`dbl cutline ${String(result).split('\n').findLast((l) => l.includes(`shell ${f} cut `)) || `none ${f}`}`); return; }
+      if (!asks.has(id)) return;
+      console.log(`dbl shell answered ${asks.get(id)} ${id}`);
+      if (asks.get(id) === 'shell.ops') window.wgNative.postMessage('{"op":"diag.read","args":{},"id":"dbl-cut"}');
+      asks.delete(id);
     });
   } catch (e) { console.log(`dbl shell not heard ${e}`); }
   // Reads the files like an opening does (Archie 111293): none may come in a start.
