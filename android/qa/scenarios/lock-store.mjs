@@ -1,7 +1,9 @@
 // The app lock's switch is on or off only once it is stored (bd med-frxn). The preferences directory made
 // read-only stands for a full phone: every write fails. After a refusal the page's message, the switch, a return
 // from Home, a new activity in the same process (each start believes the stored value) and a restart must agree.
+// Then once each way with a really full disk, and again with room.
 import { CREDENTIAL_FIELD } from './local-lock.mjs';
+import { makeDisk } from '../full-disk.mjs';
 
 export const retry = false;
 const PIN = '1234';
@@ -9,6 +11,7 @@ const PIN = '1234';
 export default async function lockStore(ctx) {
   const { shell, pkg, device, sleep } = ctx;
   const main = `${pkg}/com.example.medtracker.MainActivity`;
+  const disk = makeDisk(ctx);
   const prefs = `/data/data/${pkg}/shared_prefs`;
   const r = (ctx.results.lockStore = { api: await shell('getprop ro.build.version.sdk'), tries: [] });
   const has = (sel, timeout) => device.wait(sel, { timeout }).then(() => true, () => false);
@@ -48,8 +51,8 @@ export default async function lockStore(ctx) {
     return asked;
   };
 
-  /** lock.set through the real prompt; `broken`: no write succeeds. Settings' own click, or the bridge for its exact answer. */
-  const set = async (on, { broken = false, click = false } = {}) => {
+  /** lock.set through the real prompt; `broken`: no write succeeds; `full`: the disk is, and stays so up to the PIN. Settings' own click, or the bridge for its exact answer. */
+  const set = async (on, { broken = false, full = false, click = false } = {}) => {
     if (broken) await shell(`chmod 500 ${prefs}`);
     try {
       await page.evaluate(({ on, click }) => {
@@ -60,6 +63,7 @@ export default async function lockStore(ctx) {
       }, { on, click });
       await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
       await sleep(1000);
+      if (full) await disk.topUp();
       await type();
       if (click) { await page.waitForFunction(() => !document.querySelector('#settings-local-lock-toggle').disabled, null, { timeout: 20_000 }); return 'clicked'; }
       await page.waitForFunction(() => window.__qaLockSet !== undefined, null, { timeout: 20_000, polling: 50 });
@@ -123,9 +127,45 @@ export default async function lockStore(ctx) {
         if ((await status()).on !== on) await set(on);
       }
     });
+    await ctx.step('a really full disk, then room again', async () => {
+      for (const on of [true, false]) {
+        await check(`turn ${on ? 'on' : 'off'}, full disk`, { refused: true, message: true, agree: true, withRoom: true }, async () => {
+          const row = {};
+          try {
+            await disk.fill();
+            await set(on, { full: true, click: true });
+            row.shown = await shown();
+            row.on = (await status()).on;
+            row.refused = row.on !== on; // false: so small a write went through all the same
+            const dialog = page.locator('.mt-confirm-modal');
+            row.text = await dialog.locator('.mt-confirm-modal__message').innerText({ timeout: 5000 }).then((t) => t.trim(), () => 'no message');
+            row.message = row.text.startsWith(`The app lock couldn't be turned ${on ? 'on' : 'off'}.`) === row.refused;
+            await ctx.shot(`full-disk-${on ? 'on' : 'off'}`);
+            if (row.text !== 'no message') await dialog.locator('button').click();
+            await disk.topUp();
+            await shell('input keyevent KEYCODE_HOME');
+            await sleep(3000);
+            row.askedAfterHome = await start();
+            await sleep(1500);
+            row.shownAfterHome = await shown();
+            // Only the prompt counts here: what the page does on a full disk is not this scenario's.
+            await shell(`kill -9 $(pidof ${pkg})`);
+            await sleep(1500);
+            row.askedAfterRestart = await start();
+          } finally { await disk.room(); }
+          row.askedWithRoom = await restart();
+          row.agree = [row.shown, row.askedAfterHome, row.shownAfterHome, row.askedAfterRestart, row.askedWithRoom, (await status()).on].every((v) => v === row.on);
+          if (row.refused) await set(on, { click: true });
+          row.withRoom = (await status()).on === on && (await shown()) === on && (await restart()) === on;
+          return row;
+        });
+        if ((await status()).on !== on) await set(on);
+      }
+    });
     const wrong = r.tries.filter((t) => !t.ok).length;
     if (wrong) throw new Error(`${wrong} of ${r.tries.length} tries wrong, see results.lockStore.tries`);
   } finally {
+    await disk.room();
     await shell(`chmod 771 ${prefs}`);
     await shell(`locksettings clear --old ${PIN}`);
   }
