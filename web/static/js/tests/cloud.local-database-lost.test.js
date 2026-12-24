@@ -1390,6 +1390,15 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 const others = ['databases', 'deleteDatabase'].map((name) => vi.spyOn(factory, name));
                 await boot();
                 expect(verdict).toBe('start');
+                // db.js with the real Dexie: what the page can reach is not one.
+                const dexie = { exports: {} };
+                new Function('module', 'exports', readFileSync(fileURLToPath(new URL('../../vendor/dexie.min.js', import.meta.url)), 'utf8'))(dexie, dexie.exports); // eslint-disable-line no-new-func
+                env.window.Dexie = dexie.exports;
+                env.window.eval(readFileSync(fileURLToPath(new URL('../db.js', import.meta.url)), 'utf8'));
+                expect(env.window.MedTrackerDB.db.api_cache).toBeDefined();
+                expect(env.window.MedTrackerDB.db).not.toBeInstanceOf(dexie.exports);
+                await env.window.MedTrackerDB.ApiCache.set('bp', 1);
+                expect(await env.window.MedTrackerDB.ApiCache.get('bp')).toBe(1);
                 await put(82);
                 const feedback = await import('../../../cloud/js/feedback-submit.js');
                 const send = vi.fn(async () => { throw new Error('network'); });
