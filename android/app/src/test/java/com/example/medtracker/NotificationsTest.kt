@@ -3,6 +3,7 @@ package com.example.medtracker
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -22,6 +23,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
+import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -382,6 +384,66 @@ class NotificationsTest {
         Notifications.press(c, "a.test", "take", med(now), now)
         Notifications.clear(c)
         assertEquals("the queue does not survive clear()", 0, Notifications.actions(c, "a.test").length())
+    }
+
+    /** bd med-5zu8: a press a full phone cannot store changes nothing; pressed again with room it counts once. */
+    @Test
+    fun aPressThatDoesNotReachTheDiskKeepsTheReminderAndCountsOnceWhenPressedAgain() {
+        val c = RuntimeEnvironment.getApplication()
+        val de = c.createDeviceProtectedStorageContext()
+        val prefs = de.getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val dir = File(de.dataDir, "shared_prefs")
+        val file = File(dir, "reminders.xml")
+        val nm = c.getSystemService(NotificationManager::class.java)
+        val alarms = shadowOf(c.getSystemService(AlarmManager::class.java))
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val now = System.currentTimeMillis() / 1000
+        val back = now + Notifications.SNOOZE
+        /** after: the tag's rows once the press is stored. */
+        data class Case(val action: String, val row: JSONObject, val repeats: List<Long>, val after: List<Long>)
+        val cases = listOf(
+            Case("take", med(now), listOf(now + 600), emptyList()),
+            Case("skip", measure(now), listOf(now + 600), emptyList()),
+            Case("snooze", med(now), listOf(now + 600, now + 3600), listOf(now + 3600, back)),
+            Case("snooze", measure(now), emptyList(), listOf(back)), // the last repeat: only the shade has it
+        )
+        for ((action, row, repeats, after) in cases) {
+            val tag = row.getString("tag")
+            val name = "$action $tag"
+            Notifications.clear(c)
+            val other = med(now + 7200, tag = "s:900")
+            Notifications.schedule(c, "a.test", JSONArray(repeats.map { JSONObject(row.toString()).put("fireAtUnix", it) } + other))
+            assertTrue(Notifications.press(c, "a.test", "take", med(now, tag = "s:800"), now)) // an earlier press, stored
+            nm.notify(tag, 0, Notification.Builder(c, Notifications.CHANNEL).setSmallIcon(android.R.drawable.ic_popup_reminder).build())
+            val all = prefs.all.toMap()
+            val alarm = alarms.peekNextScheduledAlarm()!!.triggerAtTime
+            // A file where the prefs directory should be: every write fails, root or not (LocalStateTest).
+            assertTrue("the prefs are where the test breaks them", file.exists())
+            dir.deleteRecursively()
+            assertTrue(dir.createNewFile())
+            try {
+                assertFalse(name, Notifications.press(c, "a.test", action, row, now))
+                assertEquals("$name: the reminder stays", listOf(tag), nm.activeNotifications.map { it.tag })
+                assertEquals("$name: queue and rows as before", all, prefs.all.toMap())
+                assertEquals("$name: the alarm as before", alarm, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+            } finally {
+                assertTrue(dir.delete())
+            }
+            // Room again: a later write of the file must not carry the failed press to the disk.
+            assertTrue(prefs.edit().putBoolean("qa", true).commit())
+            assertEquals("$name: on disk", 1, Regex("&quot;atUnix&quot;").findAll(file.readText()).count())
+            assertTrue(name, Notifications.press(c, "a.test", action, row, now))
+            assertEquals("$name: the reminder is gone", 0, nm.activeNotifications.size)
+            val q = Notifications.actions(c, "a.test")
+            assertEquals("$name: queued once", listOf("s:800", tag), (0 until q.length()).map { q.getJSONObject(it).getString("tag") })
+            val stored = JSONArray(prefs.getString("rows", "[]"))
+            assertEquals("$name: its rows", after, times(stored, tag))
+            assertEquals("$name: another tag's row stays", listOf(now + 7200), times(stored, "s:900"))
+            assertEquals("$name: the next alarm", (after + listOf(now + 7200)).min() * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        }
+        prefs.edit().remove("qa").commit()
+        Notifications.clear(c)
     }
 
     // A Snooze still queued adds its row back only for a tag the page still has (bd med-inf4.24).

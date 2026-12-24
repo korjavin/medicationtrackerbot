@@ -2,7 +2,7 @@
 // scheduling bridge. The page and device clocks are not pinned.
 (() => {
   if (location.pathname !== '/') return;
-  const state = { phase: 'boot', error: '' };
+  const state = { phase: 'boot', error: '', document: crypto.randomUUID() };
   const wait = async (f, name, ms = 60000) => {
     const end = Date.now() + ms;
     while (Date.now() < end) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 200)); }

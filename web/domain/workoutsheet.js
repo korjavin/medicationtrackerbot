@@ -169,8 +169,9 @@ export function createWorkoutSheetAIDomain({ aiClient, workoutDomain, now }) {
   // arrays, source defaulting to 'schedule') and food-AI's per-item
   // failure counting: one bad exercise never blocks the rest, and a re-scan
   // of an already-logged exercise reports failed instead of duplicating
-  // (the domain's logs/create conflict guard).
-  async function logSheetAsSession({ planContext, sets, notes } = {}) {
+  // (the domain's logs/create conflict guard). `scanId`: the same one again, after
+  // a save the storage failed, replaces what the first one stored (bd med-e20g).
+  async function logSheetAsSession({ planContext, sets, notes, scanId } = {}) {
     const list = Array.isArray(sets) ? sets : [];
     if (list.length === 0) throw invalid('sets is required', 'no_items');
     // Own recordId: createAdHocSession without one adopts today's in-progress
@@ -178,7 +179,8 @@ export function createWorkoutSheetAIDomain({ aiClient, workoutDomain, now }) {
     // never swallow and close a workout the user is mid-way through.
     const nowMs = typeof now === 'function' ? now() : 0;
     const session = await workoutDomain.createAdHocSession({
-      recordId: `scan-${planContext && planContext.groupId}-${nowMs}`,
+      recordId: `scan-${planContext && planContext.groupId}-${scanId || nowMs}`,
+      replace: Boolean(scanId),
       notes: notes || 'Scanned from printed sheet',
     });
     const sessionId = session && session.id;
@@ -205,6 +207,7 @@ export function createWorkoutSheetAIDomain({ aiClient, workoutDomain, now }) {
 
     let logged = 0;
     let failed = 0;
+    const errors = [];
     for (const entry of byExercise.values()) {
       const perSet = entry.sets
         .slice()
@@ -225,13 +228,15 @@ export function createWorkoutSheetAIDomain({ aiClient, workoutDomain, now }) {
           sets: perSet,
         });
         logged += 1;
-      } catch {
+      } catch (e) {
         failed += 1;
+        errors.push(e);
       }
     }
-    if (logged === 0) throw invalid('Failed to save any scanned sets', 'save_failed');
-    await workoutDomain.setSessionStatus(sessionId, 'completed');
-    return { sessionId, logged, failed };
+    // `errors`: the caller tells a failed store from a refused exercise.
+    if (logged === 0) throw Object.assign(invalid('Failed to save any scanned sets', 'save_failed'), { errors });
+    await workoutDomain.setSessionStatus(sessionId, 'completed').catch((e) => { throw Object.assign(e, { errors }); });
+    return { sessionId, logged, failed, ...(failed ? { errors } : {}) };
   }
 
   return { parseSheetFromPhoto, logSheetAsSession };

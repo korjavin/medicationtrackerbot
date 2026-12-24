@@ -29,7 +29,7 @@ import { USER_CONTENT_TYPES, userContentCount } from '../../domain/vault.js';
 import { createGamificationNarrator } from './gamification-narrator.js';
 import {
   recordsPort, getRecordsChangeCount, ORIGIN_UI, ORIGIN_EXTERNAL, deviceValues, hasCaughtUp, notifyRecordsChanged,
-  pulledThisSession,
+  pulledThisSession, saveFailure,
 } from './sync.js';
 import * as cloudReminders from './reminders.js';
 import { createRxnormPort } from './rxnorm.js';
@@ -136,6 +136,11 @@ function apiError(status, message) {
   err.status = status;
   return err;
 }
+
+// The refusal of a meal dry run; inbox-apply.js tells it from a failed save by
+// this text, the only part of a 4xx that survives the MCP responder. It tells
+// the assistant not to retry without the flag: that would save the meal.
+export const DRY_RUN_REFUSED = 'dry_run is not supported: this operation always saves the meal. Nothing was saved. If the user only asked for an estimate, answer it yourself and do not call this again.';
 
 // workoutReminderStem rebuilds the Telegram callback stem the reminder horizon
 // put on this session's recurring reminder, so an in-app transition can end that
@@ -1127,6 +1132,31 @@ export function createApiRouter(ctx, {
     const doseAct = async (args) => {
       const res = await intake.act(args).catch((err) => {
         if (err && err.code === 'bad_request') err.status = 400;
+        // The doses before the one the store failed are saved: they must not ring again.
+        if (saveFailure(err)?.saveUnsure) {
+          scheduleReminderRecompute(ctx, { records, timeZone }, args.action === 'snooze' ? 0 : undefined);
+          // Telegram's chain too (an account only). Only for slots with a dose the
+          // store shows as acted on, so an empty store ends no chain; a dose still
+          // due there keeps ringing. Not awaited: the message comes first.
+          const confirmed = (r) => ['TAKEN', 'SKIPPED'].includes(r.status);
+          const stored = {
+            take: confirmed,
+            skip: confirmed,
+            undo: (r) => r.status === 'UNTAKEN',
+            snooze: (r) => Date.parse(r.snoozed_until) > now(),
+          }[args.action];
+          if (!portFactory && stored) {
+            const ids = new Set(args.occIds.map(String));
+            // act() also takes a row with an older id: same med, same planned time.
+            const named = (r) => ids.has(String(r.recordId))
+              || ids.has(`intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`);
+            records.listRaw('intake')
+              .then((rows) => reconcileChains(rows
+                .filter((r) => !r.deleted && named(r) && stored(r))
+                .map((r) => Date.parse(r.scheduled_at)), { ensure: args.action === 'undo' }))
+              .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
+          }
+        }
         throw err;
       });
       // A snooze uploads its snooze-end reminder at once, alongside the chain
@@ -1276,22 +1306,23 @@ export function createApiRouter(ctx, {
 
     // --- Food logs + products (Task 2: C2c shim wiring). The frontend still
     // reaches the AI parser and the food DB browser-direct (CloudFoodAI /
-    // CloudFoodSearch below); the two routes here exist for MCP, and they call
-    // the very same domain instances, so neither the meal description nor the
-    // search term ever crosses the relay (med-csu.3).
-    // dry_run: true is the parse-only mode (med-xso6.17) — {status:'parsed',
-    // items} with per-100g values and an `uncertain` flag, nothing saved.
+    // CloudFoodSearch below); the two routes here exist for the assistants
+    // (MCP, voice, Telegram), which can send fields the catalog does not
+    // declare, so neither route takes the UI's switches (med-w6gx.52).
+    // The meal description goes to the AI provider the user set up, or to the
+    // trial. There is no parse-only mode here: dry_run is refused, not ignored,
+    // or an assistant's estimate would become a saved meal.
     if (path === '/api/food/log/from-description' && method === 'POST') {
+      if (body && String(body.dry_run) === 'true') throw apiError(400, DRY_RUN_REFUSED);
       const eatenAt = Date.parse((body && body.eaten_at) || '');
       return foodAI.parseMealFromDescription(body && body.description, {
         eatenAt: Number.isNaN(eatenAt) ? undefined : eatenAt,
-        dryRun: !!(body && body.dry_run === true),
       });
     }
-    // Bot mode streams NDJSON here and ignores the catalog's `limit`; the shim
-    // resolves the whole array at once, matching the apiCall contract.
+    // Saved products only: the term is never sent to the food database. The
+    // catalog's `limit` is ignored.
     if (path === '/api/food/products/search' && method === 'GET') {
-      return food.search(params.get('q'), { remote: params.get('remote') === 'true' });
+      return food.search(params.get('q'));
     }
     if (path === '/api/food/log/move' && method === 'POST') {
       return food.moveLogs((body && body.ids) || [], body && body.eaten_at);
@@ -1951,13 +1982,20 @@ export function createApiRouter(ctx, {
   // Needs a real zone change concurrent with a read, and the next request is
   // consistent; add a rebuild latch if that ever shows up in practice.
   async function shimCall(endpoint, method = 'GET', body = null, opts = {}) {
-    await ensureTimeZone();
-    const result = await route(endpoint, method, body, opts);
-    if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
-      tzReady = null;
+    try {
       await ensureTimeZone();
+      const result = await route(endpoint, method, body, opts);
+      if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
+        tzReady = null;
+        await ensureTimeZone();
+      }
+      return result;
+    } catch (err) {
+      if (method === 'GET') throw err;
+      // opts.deleting: the person pressed Delete. Not the method: saving a plan
+      // or un-ticking a tracker sends a DELETE too.
+      throw saveFailure(err, { deleting: opts.deleting }); // the whole tap, all its reads and saves
     }
-    return result;
   }
 
   // A getter, not a snapshot: buildDomains() replaces the instances, so a
@@ -2048,8 +2086,16 @@ export function installApiShim(ctx, {
   // to the AI + search endpoints) call these directly, entirely outside the
   // router's route table: the AI provider call and the food-DB search both go
   // straight from the browser, never through any /api surface.
-  targetWindow.CloudFoodAI = foodAI;
-  targetWindow.CloudWorkoutSheetAI = workoutSheetAI;
+  // Their saves don't pass shimCall either, and they count a failed item instead
+  // of throwing: one that the store failed gets its text here (bd med-e20g).
+  const unsure = (res) => [res, ...(res?.errors || [])].map((e) => saveFailure(e)).find((e) => e?.saveUnsure);
+  const directSave = (save) => async (...args) => {
+    const res = await save(...args).catch((err) => { throw unsure(err) || err; });
+    if (unsure(res)) throw unsure(res);
+    return res;
+  };
+  targetWindow.CloudFoodAI = { ...foodAI, logParsedItems: directSave(foodAI.logParsedItems) };
+  targetWindow.CloudWorkoutSheetAI = { ...workoutSheetAI, logSheetAsSession: directSave(workoutSheetAI.logSheetAsSession) };
   // The operator's and the trial AI provider's public names for the classic
   // scripts' copy (bd med-w6gx.43).
   targetWindow.operatorName = () => operatorName(targetWindow.document);

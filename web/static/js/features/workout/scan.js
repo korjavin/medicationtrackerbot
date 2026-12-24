@@ -156,7 +156,7 @@ function renderScanReview() {
                 reps.max = '500';
                 reps.setAttribute('data-scan-reps', '');
                 reps.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} reps`);
-                reps.className = 'wg-scan-row__input';
+                reps.className = 'wg-input';
                 reps.value = String(s.reps);
                 row.appendChild(reps);
 
@@ -167,10 +167,19 @@ function renderScanReview() {
                 weight.min = '0';
                 weight.setAttribute('data-scan-weight', '');
                 weight.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} weight (${pending.unit})`);
-                weight.className = 'wg-scan-row__input';
-                weight.placeholder = pending.unit;
+                weight.className = 'wg-input';
                 weight.value = scanWeightText(s.weightKg, pending.unit);
-                row.appendChild(weight);
+
+                // The unit stays in sight once filled, so a misread one is
+                // caught; hidden from readers, the aria-label already says it.
+                const affix = doc.createElement('div');
+                affix.className = 'wg-affix wg-affix--unit';
+                const unit = doc.createElement('span');
+                unit.className = 'wg-affix__unit';
+                unit.setAttribute('aria-hidden', 'true');
+                unit.textContent = pending.unit;
+                affix.append(weight, unit);
+                row.appendChild(affix);
 
                 block.appendChild(row);
             });
@@ -250,7 +259,9 @@ async function scanWorkoutSheet(group) {
         return;
     }
 
-    window.WorkoutScan._pending = { group: g, planContext, sets, skipped, unit };
+    // The id: Log again after a save the storage failed replaces the first workout.
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.WorkoutScan._pending = { id, group: g, planContext, sets, skipped, unit };
     setScanStatus('');
     renderScanReview();
     const title = document.getElementById('workout-scan-modal-title');
@@ -283,6 +294,7 @@ async function confirmWorkoutScan() {
         const res = await window.CloudWorkoutSheetAI.logSheetAsSession({
             planContext: pending.planContext,
             sets,
+            scanId: pending.id,
         });
         await invalidateWorkoutCache();
         if (typeof loadWorkoutGroups === 'function') loadWorkoutGroups();
@@ -292,7 +304,7 @@ async function confirmWorkoutScan() {
     } catch (e) {
         console.error('Sheet log failed:', e);
         setScanStatus('');
-        safeToast('Failed to log the scan: ' + (e.message || e), 'error');
+        tellWriteFailed(e, () => safeToast('Failed to log the scan: ' + (e.message || e), 'error'));
     } finally {
         pending.saving = false;
         if (confirmBtn) confirmBtn.disabled = false;

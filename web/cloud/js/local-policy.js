@@ -41,18 +41,19 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, refuseLocalStore, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
+import { bodyKey } from '../../domain/healthsource.js';
 import { recordsToVault, vaultToRecords, managedTypesForImport, hasUserContent, userContentCount, mergeRecords } from '../../domain/vault.js';
 import { startHealthImport, runHealthImport, resetHealthAnchors } from './health-import.js';
 import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-// Lifecycle lines for the shell's diagnostic log (bd med-vjxz.1); local-boot.js
-// starts them, as update-check.js does on the account app page.
+import { RELOAD_NOTE_KEY, restart, restartNoteFull, restartNoteOwed, restartNoteShown, wasRestarted, restartOver, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS, STORE_ANSWER_MS } from './local-state.js';
+// Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
 // Settings → Notifications fires this on the document once iOS permission is
@@ -74,7 +75,7 @@ function shellNative(win) {
 // The device the copy names, off the capability (native/local-notifications.js:
 // 'iPhone' or 'phone'); the fallback is the iOS copy, so fixtures without
 // `copy` read as before.
-function deviceName(win = globalThis) {
+export function deviceName(win = globalThis) {
   return win?.LocalNotifications?.copy?.device || 'iPhone';
 }
 
@@ -143,6 +144,9 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
 // success the page reloads and a fresh importer starts).
 let stopHealthImport = async () => {};
 let resumeHealthImport = () => {};
+// eraseDevice's installRecord, once the records are erased and only the shell's
+// part is missing. One page's: the next start clears it.
+let unfinished = null;
 
 // Apple Health import (bd med-o7zq.9): the cloud's Settings row and run loop,
 // writing into the on-device store with nothing to flush, then rescheduling
@@ -187,7 +191,8 @@ export function startLocalHealthImport({ ctx, records, win }) {
 // asked; an older iOS shell rejects the op and gets no row. The row mounts when it
 // answers lock.status { on, available } and the phone has a screen lock (or
 // the lock is already on, so it can be turned off). lock.set { on } shows the
-// phone's own check and resolves true once the choice applied.
+// phone's own check and resolves true once the choice applied, false when
+// cancelled; it rejects with "not stored" when the phone could not keep it.
 export async function mountLocalLockRow({ win }) {
   const native = shellNative(win);
   if (!native) return null;
@@ -230,11 +235,21 @@ export async function mountLocalLockRow({ win }) {
   input.checked = status.on === true;
   input.addEventListener('change', async () => {
     const want = input.checked;
+    let error = null;
     input.disabled = true;
     try {
-      if ((await native.call('lock.set', { on: want }).catch(() => false)) !== true) input.checked = !want;
+      const applied = await native.call('lock.set', { on: want }).catch((e) => { error = String(e?.message ?? e); });
+      if (applied !== true) input.checked = !want;
     } finally {
       input.disabled = false;
+    }
+    // Only a choice the phone could not keep says so (bd med-o7zq.50, Android
+    // med-frxn); a cancel (false) and "locked" just put the switch back.
+    if (error === 'not stored') {
+      win.safeAlert(
+        `The app lock couldn't be turned ${want ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.`,
+        { title: 'App lock' },
+      );
     }
   });
   // The lock can change outside the page (iPhone Settings → Lock, applied on
@@ -649,8 +664,93 @@ export function showLeaveToastOnce({ win }) {
   return picked;
 }
 
+// The start after a reload because the database connection closed under the page
+// (bd med-4kmt.18): a save that was reported as failed may be stored, so say it
+// before the person enters it again. `store` is checkStore's answer: a loss has
+// its own screen and drops the message, any other held start leaves it to the
+// next one. Never throws: the boot goes on without it.
+export function showReloadNoteOnce(store, { win }) {
+  if (restartNoteOwed()) dropFreshSaveStamp(win);
+  if (store !== 'start' && store !== 'lost') return;
+  let due = false;
+  try {
+    due = win.sessionStorage.getItem(RELOAD_NOTE_KEY) === '1';
+    if (due) win.sessionStorage.removeItem(RELOAD_NOTE_KEY);
+  } catch { /* storage blocked */ }
+  if (store === 'lost') restartNoteShown();
+  if (!(due || restartNoteOwed()) || store === 'lost') return;
+  try {
+    const doc = win.document;
+    const icon = (name, className) => {
+      const ico = doc.createElement('i');
+      ico.className = className;
+      ico.appendChild(win.WGIcons.iconSvg(name));
+      return ico;
+    };
+    const banner = doc.createElement('div');
+    banner.id = 'store-reload-banner';
+    banner.className = 'wg-banner wg-banner--info';
+    banner.setAttribute('role', 'status');
+    const text = doc.createElement('span');
+    text.className = 'wg-banner__text';
+    text.textContent = "The app had to reload. If you were saving something, check that it's there before you save it again."
+      + (restartNoteFull() ? ' Your phone may be full. Free some space.' : '');
+    const close = doc.createElement('button');
+    close.type = 'button';
+    close.className = 'wg-btn wg-btn--ghost wg-btn--icon';
+    close.setAttribute('aria-label', 'Close');
+    close.append(icon('close', 'wg-ico'));
+    close.addEventListener('click', () => banner.remove());
+    banner.append(icon('info', 'wg-ico wg-ico--sm'), text, close);
+    doc.getElementById('app-banners').appendChild(banner);
+    restartNoteShown();
+  } catch (e) {
+    console.error('[local] reload message failed', e);
+  }
+}
+
+// The date of the last backup is stamped at the tap on Save, before the phone
+// saved anything. A restart in between leaves a date for a file that is not
+// there, so a date this new does not outlive one (bd med-4kmt.20, W12).
+function dropFreshSaveStamp(win) {
+  try {
+    if (Date.now() - readStamp(win, LAST_SAVE_KEY) < 3_600_000) win.localStorage.removeItem(LAST_SAVE_KEY);
+  } catch { /* storage blocked */ }
+}
+
+// Whether this is the first start in a process the shell restarted. The shell's
+// number stays for the life of the process, and an account left hours later is
+// no loop; the mark is in sessionStorage, which begins anew with each process.
+const AFTER_RESTART_KEY = 'wg-after-restart-seen';
+function firstAfterRestart(win) {
+  if (!wasRestarted()) return false;
+  try {
+    if (win.sessionStorage.getItem(AFTER_RESTART_KEY)) return false;
+    win.sessionStorage.setItem(AFTER_RESTART_KEY, '1');
+  } catch { /* storage blocked */ }
+  return true;
+}
+
+// Whether the store already holds what a leave stash brings: its import was
+// done and only the clear was lost with the process. A tombstone counts, the
+// conversion after an import leaves some. Compared by content: an import makes
+// up new ids for what the file has none for.
+async function holdsStash(vault) {
+  try {
+    const content = ({ id, episode_id, ...r }) => `${r.recordType} ${bodyKey(r)}`;
+    const here = await readAllLocalRecords();
+    const has = new Set(here.map(content));
+    const gone = new Set(here.filter((r) => r.deleted).map((r) => r.recordId));
+    return vaultToRecords(JSON.parse(vault), { now: Date.now() }).filter((r) => hasUserContent([r]))
+      .every((r) => gone.has(r.recordId) || has.has(content(r)));
+  } catch {
+    return false;
+  }
+}
+
 export async function pickupLeaveStash({ win, justPicked = false }) {
   const native = shellNative(win);
+  const restarted = firstAfterRestart(win);
   // nativeHas: features/settings.js, the one memoised shell.ops probe per page.
   if (!native || typeof win.nativeHas !== 'function') return;
   if ((await withinMs(win.nativeHas('leave.take').catch(() => false), LEAVE_PROBE_MS)) !== true) return;
@@ -664,7 +764,11 @@ export async function pickupLeaveStash({ win, justPicked = false }) {
   const vault = stash && stash.vault;
   const restore = win.SettingsImportExport && win.SettingsImportExport.restoreVault;
   if (typeof vault !== 'string' || !vault || typeof restore !== 'function') return;
-  const r = await restore(vault, {
+  // After a restart by the shell nothing fills the store by itself: an import
+  // the full phone refused would end in the next restart, three times over, and
+  // take the way back to the account along (bd med-4kmt.20, W11).
+  if (restarted && await holdsStash(vault)) { await clear(); return; }
+  const r = !restarted && await restore(vault, {
     source: 'leave',
     beforeReload: async () => {
       try { win.sessionStorage.setItem(LEAVE_NOTICE_KEY, '1'); } catch { /* storage blocked */ }
@@ -679,6 +783,9 @@ export async function pickupLeaveStash({ win, justPicked = false }) {
     await withinMs(native.call('leave.clear', { back: true }).catch(() => null), LEAVE_PROBE_MS);
     return;
   }
+  // The database went away under the import (local-state.js): the page reloads,
+  // and the next start picks the same stash up again.
+  try { await LOCAL_VAULT.hasUserContent(); } catch { return; }
   // ponytail: one-shot pickup; the account copy is the retry. restoreVault's
   // busy answer lands here too, so a pickup racing a manual restore is
   // dropped — add a busy flag to restoreVault if that ever matters.
@@ -758,12 +865,18 @@ export const LOCAL_VAULT = {
   // mode 'merge' (bd med-o7zq.38) keeps every record here and adds the file's
   // absent ones (vault.js mergeRecords: the receiver's row stands, except a dose
   // the file answered later).
-  async importAll(json, { win = globalThis.window, mode } = {}) {
+  // afterLoss: restoreLost's, sync.js replaceAllRecords.
+  async importAll(json, { win = globalThis.window, mode, afterLoss = false } = {}) {
     const vault = typeof json === 'string' ? JSON.parse(json) : json;
     const guessed = new Set();
     const records = vaultToRecords(vault, { now: Date.now(), guessed });
     const managed = managedTypesForImport(vault);
     await stopHealthImport();
+    // No answer counts as no: an iPhone or an older shell would get waiting keys
+    // nobody ever sends. The replace leaves its keep mark either way, and with
+    // it the next start that has the op begins a log.
+    const native = shellNative(win);
+    const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) === true;
     try {
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.
@@ -772,11 +885,12 @@ export const LOCAL_VAULT = {
         records: mode === 'merge'
           ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
-      })));
+      }), { afterLoss, newLog }));
     } catch (e) {
       resumeHealthImport();
       throw e;
     }
+    await recomputeState(); // refused: the next start makes up for it
     // Every cached read predates the replace; evicted before the caller's
     // reload, as the cloud importAll does (bd med-sjsa). No tab refresh: the
     // caller reloads (bd med-1qds).
@@ -793,6 +907,7 @@ export const LOCAL_VAULT = {
     // A read cached while the conversion ran is from the unconverted store:
     // evict again, converted or deferred (bd med-1qds).
     await evictTags(allRecordTags(), win);
+    await restartOver(); // the conversion was refused: the caller's reload would open the store before the restart
   },
   // The move to an account (bd med-nt9p.32.16; since med-ta2n.5 only the P3
   // sheets call it — "Turn on sync" and "Your invite is here" → Sign in —
@@ -886,29 +1001,110 @@ export const LOCAL_VAULT = {
   // (local.reset {dropAttest: true}) — after a failed delete or an
   // install_unknown (erased silently, Archie's ruling) they stay, so the pass
   // to a bucket that may still be live is never thrown away.
+  // Before even that the phone confirms the erase (beginErase, bd med-4kmt.2):
+  // one it refuses must not have cost the trial budget. While the question is
+  // open nothing is begun: a database lost meanwhile is a loss.
   // Resolves { erased, installRecord } with installRecord 'deleted' |
   // 'unknown' | 'none' (no shell key, nothing sent) | 'failed'.
+  // A next try in this page after the shell's part failed does only that part
+  // again: the records are gone, the state is none and our server was asked.
   async eraseDevice({ win = globalThis.window } = {}) {
-    const installRecord = await eraseInstallRecord(win);
-    if (installRecord === 'failed') {
-      const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
-        title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
-      });
-      if (!anyway) return { erased: false, installRecord };
-    }
     await stopHealthImport();
-    await clearLocalVault(); // holds the dose writers off itself
+    let installRecord = unfinished;
+    if (installRecord === null) {
+      let keepEverything = () => {};
+      try {
+        keepEverything = await beginErase();
+        installRecord = await eraseInstallRecord(win);
+        if (installRecord === 'failed') {
+          keepEverything();
+          const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
+            title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
+          });
+          if (!anyway) {
+            resumeHealthImport();
+            return { erased: false, installRecord };
+          }
+          keepEverything = () => {};
+          keepEverything = await beginErase();
+        }
+        await clearLocalVault(); // holds the dose writers off itself
+      } catch (e) {
+        keepEverything();
+        resumeHealthImport();
+        throw e;
+      }
+    }
     try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
     try { win.sessionStorage.clear(); } catch { /* same */ }
     const native = shellNative(win);
     if (native) {
-      await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset')).catch(() => {});
+      try {
+        await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset'));
+      } catch (e) {
+        // An old shell without the op: erased as far as it can be. Else (bd med-4kmt.22) the shell's part is not
+        // done, perhaps with a damaged database it had set aside still on the phone: not erased, and the next try, or
+        // one after a restart, ends it. Until then this page writes nothing into the emptied store: still "erasing",
+        // the health import stopped, the store refused.
+        if (!/^unsupported/.test(e?.message ?? e)) {
+          unfinished = installRecord;
+          refuseLocalStore(ERASE_NOT_FINISHED_COPY); // a save, a restore and an export say the same
+          throw Object.assign(new Error(ERASE_NOT_FINISHED_COPY, { cause: e }), { whole: true });
+        }
+      }
     }
     win.location.replace('/');
     return { erased: true, installRecord };
   },
 };
 
+// The lost-database check (bd med-4kmt.2, local-state.js), before anything
+// else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
+// 'leaving'. Its screen is local-lost.js.
+export const checkStore = ({ win, onSlow }) => {
+  unfinished = null;
+  return checkLocalStore(shellNative(win), win, onSlow);
+};
+// The app's own log of every save (bd med-4kmt.14.3).
+export { startLog } from './local-log.js';
+export { holdReads, restart };
+
+// The two ways out of 'lost', each the person's own choice on that screen. Both
+// reload when done and reject, the state still lost, when they could not.
+//
+// Restore: the backup file's vault JSON, already decrypted. A file that cannot
+// be read rejects before anything is written. Once its records are in, nothing
+// is an error any more: the next start sees the replace's own mark and runs,
+// even when the shell could not store the state (rule S12).
+export async function restoreLost(json, { win = globalThis.window } = {}) {
+  try {
+    await LOCAL_VAULT.importAll(json, { win, afterLoss: true });
+  } catch (e) {
+    await restartOver(); // the probe opens the store
+    if (!(await probeLocalRecords([]).catch(() => null))?.restored) throw e;
+  }
+  win.location.reload();
+}
+
+// Start new: the shell's part of an erase (local.reset: its reminders, queued
+// notification taps and the state, which it sets to none). The store itself is
+// not touched: it is empty, or holds what a restore cut short brought back.
+// localStorage goes first: its Health bookmarks describe the lost records.
+// keep: a damaged database the shell set aside stays (bd med-4kmt.22); every
+// other local.reset deletes it.
+export async function startNewAfterLoss({ win = globalThis.window } = {}) {
+  try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
+  try { win.sessionStorage.clear(); } catch { /* same */ }
+  let timer;
+  await Promise.race([
+    shellNative(win).call('local.reset', { keep: true }),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The phone did not answer. Try again.')), STORE_ANSWER_MS); }),
+  ]).finally(() => clearTimeout(timer));
+  win.location.replace('/');
+}
+
+// `whole` on its error: settings.js shows it as it is.
+const ERASE_NOT_FINISHED_COPY = 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.';
 export const ERASE_RECORD_FAILED_COPY = 'The anonymous install record on the server could not be deleted (offline, or the app needs an update). Erase this device anyway?';
 
 // eraseDevice's server step (bd med-egb3; server: attest.go eraseInstall):

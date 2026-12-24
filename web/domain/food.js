@@ -392,8 +392,9 @@ export function createFoodDomain({ records, now, timeZone, foodDb }) {
   // under another name, write ONE product. Stamped now(), not the floor: the
   // two bodies may differ (the model names the dish per device), and only
   // distinct stamps converge under strict-> LWW (Argus 15884). A tombstone in
-  // that slot falls back to a fresh product.
-  async function createProduct(input, { forLog } = {}) {
+  // that slot falls back to a fresh product. reviewed (see create): so does a
+  // product of another name.
+  async function createProduct(input, { forLog, reviewed = false } = {}) {
     const nowMs = now();
     const record = {
       recordId: genId('foodproduct', nowMs),
@@ -415,7 +416,7 @@ export function createFoodDomain({ records, now, timeZone, foodDb }) {
     if (input.aliases && input.aliases.length) record.aliases = input.aliases;
     if (forLog && records.putIfAbsent) {
       const stored = await records.putIfAbsent(PRODUCT_RECORD_TYPE, { ...record, recordId: `foodproduct-${forLog}` });
-      if (stored && !stored.deleted) return stored;
+      if (stored && !stored.deleted && !(reviewed && foodKey(stored.name) !== record.name_key)) return stored;
     }
     await records.put(PRODUCT_RECORD_TYPE, record);
     return record;
@@ -507,7 +508,10 @@ export function createFoodDomain({ records, now, timeZone, foodDb }) {
   // typo: false turns off the typo tier (the AI path, Archie 15882).
   // Impossible per-100 g macros never create a product (Archie 15882): the log
   // is saved unlinked with its own macros and its warning, matched 'new'.
-  async function create(input, { recordId, per100g, typo = true } = {}) {
+  // reviewed: the name is what the person saw and may have changed since a
+  // first try under the same recordId, so it wins over the stored row's product
+  // (bd med-e20g); a re-parse by the model (Telegram) never does.
+  async function create(input, { recordId, per100g, typo = true, reviewed = false } = {}) {
     assertNonNegativeMacros(input, { checkWeight: true });
     const nowMs = now();
     let resolvedName = input.name || '';
@@ -532,7 +536,7 @@ export function createFoodDomain({ records, now, timeZone, foodDb }) {
       // row's link: no second product, no second use (med-5jq.4 review).
       const prior = recordId && (await records.list(LOG_RECORD_TYPE)).find((r) => !r.deleted && r.recordId === recordId);
       const linked = prior && prior.product_id && (await productsIndex()).get(prior.product_id);
-      if (linked) {
+      if (linked && !(reviewed && foodKey(linked.name) !== foodKey(resolvedName))) {
         resolvedProductId = linked.recordId;
         resolvedName = linked.name;
         matched = 'exact';
@@ -551,7 +555,7 @@ export function createFoodDomain({ records, now, timeZone, foodDb }) {
       const aliases = rawKey && rawKey !== foodKey(name) ? [rawKey] : [];
       const product = touched || (macroWarnings(per).includes('impossible')
         ? null
-        : await createProduct({ name, barcode: input.barcode || null, aliases, ...per }, { forLog: recordId }));
+        : await createProduct({ name, barcode: input.barcode || null, aliases, ...per }, { forLog: recordId, reviewed }));
       matched = touched ? found.matched : 'new';
       if (product) {
         resolvedProductId = product.recordId;

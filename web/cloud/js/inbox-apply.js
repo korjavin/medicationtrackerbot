@@ -34,7 +34,7 @@ import { createWorkoutDomain } from '../../domain/workout.js';
 import { parseCommand } from '../../domain/tgcommand.js';
 import { createAIClient } from './aiclient.js';
 import { createFoodDbClient } from './fooddb.js';
-import { createApiRouter } from './apishim.js';
+import { createApiRouter, DRY_RUN_REFUSED } from './apishim.js';
 import { materializing } from './materialize-gate.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
 import { CATALOG, createDispatcher } from './mcp-responder.js';
@@ -114,8 +114,8 @@ export function makeTGPrefsPort(records, now) {
 // Telegram message is its own sealed event drained by applyTGText, so without a
 // durable transcript the agent is amnesiac — "and last week?" refers to nothing.
 // Singleton vault record, same shape as tgprefs: one row holding the last few
-// turns, pruned by BOTH count and age on read AND on write (a tab can sit idle
-// for hours, so a read-side prune is what makes the 1h window real).
+// turns, pruned by count and age on read (tabs sit idle for hours) AND on write.
+// The prompt gets no turn sent after its message: not "the past hour" (med-alco).
 //
 // Only the FINAL plain-text (user, assistant) pair is stored, never the
 // tool-call rounds: an assistant message carrying tool_calls must be immediately
@@ -136,14 +136,14 @@ function pruneTurns(turns, nowMs) {
     .slice(-TG_CHAT_MAX_TURNS);
 }
 
-async function readTGChat(records, atMs) {
+async function readTGChat(records, atMs, upToMs = atMs) {
   const all = await records.list(TG_CHAT_TYPE);
   const rec = all.find((r) => r.recordId === TG_CHAT_RECORD_ID && !r.deleted);
-  return pruneTurns((rec && Array.isArray(rec.turns)) ? rec.turns : [], atMs);
+  return pruneTurns(((rec && Array.isArray(rec.turns)) ? rec.turns : []).filter((t) => t?.ts <= upToMs), atMs);
 }
 
 async function appendTGChatTurn(records, user, assistant, atMs) {
-  const turns = pruneTurns([...await readTGChat(records, atMs), { ts: atMs, user: String(user || ''), assistant: String(assistant || '') }], atMs);
+  const turns = pruneTurns([...await readTGChat(records, atMs, Infinity), { ts: atMs, user: String(user || ''), assistant: String(assistant || '') }], atMs);
   await records.put(TG_CHAT_TYPE, { recordId: TG_CHAT_RECORD_ID, clientTs: atMs, deleted: false, turns });
 }
 
@@ -625,9 +625,10 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
 //            parse report a refused dose or food that way instead of throwing)
 //   already — it asked to take or skip doses that all were in that state (never
 //            concluded from a read: that cannot tell which dose was meant)
-//   unsure — it resolved but stored nothing (a dry run) or fewer rows than it
-//            was asked for, its arguments were unreadable, or it guessed an
-//            operation without saying that it is a write
+//   unsure — it resolved but stored nothing or fewer rows than it was asked
+//            for, it was a refused meal dry run (an estimate, not a lost save),
+//            its arguments were unreadable, or it guessed an operation without
+//            saying that it is a write
 // `conflict` marks a failed call whose refused doses are all recorded already,
 // as something else (skipped when it said taken, or the reverse; the single
 // medications.skip has one refusal for taken, skipped and unknown doses, so it
@@ -653,7 +654,7 @@ function noteTGEvent(event) {
   const conflict = (takeOrSkip && result.failed > 0 && (result.failures || []).every((f) => f.reason === 'not_pending'))
     || (op === 'medications.skip' && !!error && error.code === 'not_pending');
   let outcome = 'saved';
-  if (!op || guessed) outcome = 'unsure';
+  if (!op || guessed || (error && error.message === DRY_RUN_REFUSED)) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored) outcome = already ? 'already' : 'unsure';
   else if (result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';

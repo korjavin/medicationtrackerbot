@@ -175,8 +175,11 @@ Tier 2 is the MVP; it is the only tier that would have caught `med-pe9g`. Tiers
    **Quieter diffs** (bd med-y5xx.8): on `?qa=` the driver replaces `Date`
    with a clock that starts at today 23:00 local, after every (day-shifted)
    fixture entry, and ticks from there, so "Now" chips, countdowns and
-   past/future splits do not depend on the time of day the job runs. Dates
-   still move with the calendar day. A scene may list `mask` rectangles
+   past/future splits do not depend on the time of day the job runs. "Today"
+   is the day of the store's first `?qa=` load, kept in localStorage
+   (`wg-qa-day`), so a run that crosses midnight stays on the seed's day
+   (bd med-e7sq); an erase or a fresh install starts again on the current
+   day. A scene may list `mask` rectangles
    (fractions of the image) that `compare.mjs` blanks in both images.
 
    **Blank frames** (bd med-y5xx.11): two identical boot frames passed the

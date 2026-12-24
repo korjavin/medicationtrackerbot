@@ -14,11 +14,14 @@ async function withSubmit(btn, asyncFn) {
     if (btn) {
         btn.disabled = true;
         btn.setAttribute('data-submit-in-flight', 'true');
+        btn._wgSubmit = asyncFn;
     }
     try {
         await asyncFn();
     } finally {
-        if (btn) {
+        // A sheet closed during its save and opened again enables its button;
+        // the old save's end must not enable it under a new one.
+        if (btn && btn._wgSubmit === asyncFn) {
             btn.removeAttribute('data-submit-in-flight');
             btn.disabled = false;
         }

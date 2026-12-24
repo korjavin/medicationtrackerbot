@@ -31,7 +31,7 @@ func TestRouter_SupportPages(t *testing.T) {
 	pages := []struct{ path, title, contact string }{
 		{"/support", "MyHealthBot — Support", "By email: " + link},
 		{"/delete-account", "MyHealthBot — Delete your account or data",
-			"Can't sign in? Write to " + link + " and include your account's web address. We delete the account after " + strconv.Itoa(cloudstore.DeleteRequestDays) + " days. Signing in to the account with a passkey in that time cancels the request; opening the app where it is already signed in doesn't."},
+			"Can't sign in? Write to " + link + " and include your account's web address. We delete the account after " + strconv.Itoa(cloudstore.DeleteRequestDays) + " days; after a technical fault it can take longer. Signing in to the account with a passkey in that time cancels the request; opening the app where it is already signed in doesn't."},
 	}
 	for _, contact := range []string{email, "", "not-an-email", "help@example.invalid-", "help..desk@example.invalid"} {
 		t.Setenv("SUPPORT_CONTACT", contact)
@@ -133,9 +133,10 @@ func TestDeleteAccountPage_RetentionIsThePolicys(t *testing.T) {
 	page, policy := norm(docs.DeleteAccount), norm(docs.PrivacyPolicy)
 	for _, s := range []string{
 		"removes your account and all its data from our live database at once, in one transaction, and wipes this device's copy.",
-		"Encrypted backups, where they run, expire within 30 days; in the rare case we restore an older backup, a deleted account could reappear until we delete it again.",
-		"the keys were only ever yours, so we cannot read what a backup still holds.",
-		"Freed database pages are reused, not scrubbed.",
+		"Backups, where they run, expire within 30 days; in the rare case we restore an older backup, a deleted account could reappear until we delete it again.",
+		"the keys were only ever yours, so we cannot read your records in a backup. The few items we can read (section 2",
+		"stay in it until it expires.",
+		"Deleted data is normally overwritten in our live database. For a while an earlier copy can remain in the database's own change file. In rare cases, and for data deleted before January 2027, a copy can stay in the database itself; we cannot say for how long.",
 		"the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them",
 		"account address, timestamps, request outcomes, fingerprints.",
 		"Deleted within an hour after 90 days; the copy shown to the developer in their Telegram chat stays there",

@@ -1,0 +1,14 @@
+id: today-fuel-bar
+title: Today's Fuel tile shows the calorie bar across the tile, old Android WebViews included
+platforms: [web, android, ios]
+preconditions:
+  - A calorie target is set and some food is logged today
+steps:
+  - Open Today
+invariants:
+  - The Fuel tile draws the calorie bar across the tile's inner width, between the eaten and the goal calories
+covered_by:
+  web: manual
+  android: android/qa/scenarios/store-shots.mjs#storeShots  # manual dispatch; run at the default api_level (WebView 113)
+  ios: manual
+source: [med-imo8]

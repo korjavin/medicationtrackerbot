@@ -35,6 +35,17 @@ function safeToast(msg, type, opts) {
     return null;
 }
 
+// The one message after a failed write whose screen has a text of its own
+// (`own` shows it). When the storage failed it, the entry may be stored all the
+// same: its text comes instead, never a "try again", and the open tab reads
+// again what is stored (bd med-e20g). `e` is what apiCall threw with
+// { throwUnsure: true }, or null after a null answer.
+function tellWriteFailed(e, own) {
+    if (!e || !e.saveUnsure) { own(); return; }
+    safeAlert(e.message);
+    if (window.DataStore) window.DataStore.requestTabRefresh([], 'save-unsure');
+}
+
 // deleteWithUndo — the one row-delete path (kit rule 3: a row delete never
 // asks first; it undoes from a toast). The row leaves the cached payloads at
 // once through DataStore.applyOptimistic; the server delete runs only when
@@ -46,7 +57,8 @@ function safeToast(msg, type, opts) {
 //                     or a throw rolls the snapshots back (the row returns).
 // One Undo window at a time: a new delete flushes the previous one first, so
 // two whole-list snapshots of one key are never both open for rollback.
-//   opts.duration   — ms the Undo window stays open (default 5000)
+//   opts.duration   — ms the Undo window stays open (default 6500: Undo is dead
+//                     for the first 1.5 s, the toast's tapPause, then 5 s to use it)
 //   opts.replay     — { fn, arg }: a PENDING_DELETE_REPLAY function name + the
 //                     record id. Journaled in localStorage while the delete is
 //                     owed, so a tab killed mid-window (or mid-remove) still
@@ -56,7 +68,7 @@ function safeToast(msg, type, opts) {
 function deleteWithUndo(opts) {
     const o = opts || {};
     if (deleteWithUndo._active) deleteWithUndo._active.flush();
-    const duration = typeof o.duration === 'number' ? o.duration : 5000;
+    const duration = typeof o.duration === 'number' ? o.duration : 6500;
     const journalId = o.replay ? _pendingDeletesAdd(o.replay, duration) : null;
     const ds = window.DataStore;
     const optimistic = Array.isArray(o.optimistic) ? o.optimistic : [];
@@ -126,7 +138,7 @@ function deleteWithUndo(opts) {
     if (sm && typeof sm.showToast === 'function') {
         toast = sm.showToast(o.message || 'Deleted', 'info', {
             action: { label: 'Undo', onClick: () => finish(true) },
-            duration: 0,
+            duration: 0, tapPause: true, // Delete behind a swipe sits where Undo comes up (med-rnn7)
         }) || null;
     }
     timer = setTimeout(() => finish(false), duration);
@@ -185,9 +197,11 @@ const PENDING_DELETE_GRACE_MS = 10000;
 // Boot: run deletes a page owed but never finished. A replay that already
 // landed is a harmless repeat (delete/archive are idempotent). Each entry
 // leaves the journal only once its delete succeeds; a failing one is retried
-// on later boots, three tries at most.
+// on later boots, three tries at most. Those the storage failed (saveUnsure)
+// get one message together.
 async function replayPendingDeletes() {
     let waiting = false;
+    const unsure = [];
     for (const e of _pendingDeletesRead()) {
         const fn = e && PENDING_DELETE_REPLAY.includes(e.fn) ? window[e.fn] : null;
         if (typeof fn !== 'function') { _pendingDeletesDrop(e && e.id); continue; }
@@ -196,10 +210,18 @@ async function replayPendingDeletes() {
             continue;
         }
         let ok = false;
-        try { ok = !!(await fn(e.arg)); } catch (err) { console.error('replayPendingDeletes failed', e.fn, err); }
+        try { ok = !!(await fn(e.arg, { throwUnsure: true })); } catch (err) {
+            console.error('replayPendingDeletes failed', e.fn, err);
+            if (err && err.saveUnsure) unsure.push(err);
+        }
         const tries = (Number(e.tries) || 0) + 1;
         if (ok || tries >= 3) _pendingDeletesDrop(e.id);
         else _pendingDeletesWrite(_pendingDeletesRead().map((x) => (x && x.id === e.id ? { ...x, tries } : x)));
+    }
+    if (unsure.length === 1) safeAlert(unsure[0].message);
+    else if (unsure.length) {
+        safeAlert('Some entries you deleted may still be there. Check your lists and delete them again if needed.'
+            + (unsure.some((err) => err.phoneFull) ? ' Your phone may be full.' : ''));
     }
     // Young entries: their tab finishes (or Undoes) them; if it died, take over.
     if (waiting) setTimeout(replayPendingDeletes, PENDING_DELETE_GRACE_MS);
@@ -405,7 +427,9 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     const outline = !!opts.dangerOutline;
     cancelBtn.className = alertMode
         ? 'wg-btn wg-btn--primary mt-confirm-modal__cancel'
-        : `wg-btn${outline ? '' : ' wg-btn--ghost'} mt-confirm-modal__cancel`;
+        // A tap-to-settle choice list has Cancel as its only action: the kit
+        // draws it raised, not ghost (ER2).
+        : `wg-btn${outline || (choiceMode && !pickMode) ? '' : ' wg-btn--ghost'} mt-confirm-modal__cancel`;
     cancelBtn.textContent = alertMode ? (opts.confirmLabel || 'OK') : (opts.cancelLabel || 'Cancel');
     actions.appendChild(cancelBtn);
     let confirmBtn = null;
@@ -513,12 +537,12 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     }
     if (contentMode) body.appendChild(opts.content);
 
-    // Dialogs with a field or a list keep their actions top-right beside the
-    // title so the mobile keyboard never covers them (med-8j5w.5); a confirm
-    // — typed or not — keeps the kit's full-width actions row below the body,
-    // where a long destructive label ("Verify passkey & delete") still fits,
-    // and so does choose + Continue (no keyboard; the D1 frame).
-    if (inputMode || (choiceMode && !pickMode) || (contentMode && !opts.actsBelow)) {
+    // Dialogs with a field keep their actions top-right beside the title so
+    // the mobile keyboard never covers them (med-8j5w.5). Everything else has
+    // no keyboard and keeps the kit's full-width actions row below the body:
+    // a confirm (typed or not; a long destructive label still fits), choose +
+    // Continue (D1) and a plain choice list (ER2, med-euwj).
+    if (inputMode || (contentMode && !opts.actsBelow)) {
         const head = doc.createElement('div');
         head.className = 'mt-confirm-modal__head';
         actions.classList.add('mt-confirm-modal__head-acts');
@@ -626,17 +650,20 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     }
     const focusCancel = !inputMode && !choiceMode && !contentMode && !alertMode && !typedPhrase
         && (danger || opts.focusCancel === true);
+    // A plain list with nothing pressed starts at its first choice: Cancel sits
+    // under it, maybe scrolled out of view. A danger list keeps Cancel.
+    const startAtFirst = choiceMode && !pickMode && !danger && opts.focusCancel !== true;
     const focusEl = input
         || (choiceMode ? modal.querySelector('.mt-confirm-modal__choice[aria-pressed="true"]') : null)
+        || (startAtFirst ? modal.querySelector('.mt-confirm-modal__choice:not(:disabled)') : null)
         || (focusCancel ? cancelBtn : confirmBtn) || cancelBtn;
     try { focusEl.focus(); } catch (_) { /* ignore */ }
     if (input) { try { input.select(); } catch (_) { /* ignore */ } }
 }
 
 function formatDateTimeLocalForInput(dateValue = new Date()) {
-    const localDate = dateValue instanceof Date ? new Date(dateValue.getTime()) : new Date(dateValue);
-    localDate.setMinutes(localDate.getMinutes() - localDate.getTimezoneOffset());
-    return localDate.toISOString().slice(0, 16);
+    const date = new Date(dateValue);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 function downloadBlobAsFile(blob, filename) {
@@ -705,6 +732,56 @@ function paintReportAnswer(btn, show) {
 function reportAnswer(about, lines) {
     const row = document.getElementById('feedback-launcher');
     if (row) row.dispatchEvent(new CustomEvent('feedback:report-answer', { detail: { about, answer: lines.join('\n') } }));
+}
+
+// The 1.5 s pauses after a dose action (features/meds.js, showToast's
+// tapPause; bd med-jr5c): did this click or key press belong to a pause that
+// ended at `endedAt`? A busy page delivers a tap made in the pause only after
+// it, and a finger can go down in it and up after it, so the finger-down time
+// decides (event.timeStamp, on performance.now()'s clock). It must never lock a
+// dose: an event that seems to have come later than this has no usable time (a
+// clock that runs apart, the phone slept), and without one the press counts as
+// made now.
+const TAP_LATE_MS = 3000;
+const _madeAt = (e) => (performance.now() - e.timeStamp < TAP_LATE_MS ? e.timeStamp : 0);
+// The page can miss a lift: of a held press that still clicks, or of one that never
+// will (Android's long press takes it). Without a lift a press counts as held this long.
+const TAP_HELD_MS = 10000;
+// down: per pointer type (touch, mouse, pen) when it went down (at) and how long
+// a click can be its own (until); clickDownAt: the down time of the click being handled.
+const _tap = { down: {}, lifted: '', clickDownAt: 0 };
+if (typeof document !== 'undefined') {
+    // Only a type's primary pointer makes clicks: a second finger must not change its time.
+    const onPrimary = (type, fn) => document.addEventListener(type, (e) => { if (e.isPrimary !== false) fn(e); }, true);
+    onPrimary('pointerdown', (e) => { const at = _madeAt(e); _tap.down[e.pointerType] = { at, until: at + TAP_HELD_MS }; });
+    onPrimary('pointerup', (e) => {
+        _tap.lifted = e.pointerType;
+        // A click comes right after the lift; later it is not this pointer's.
+        if (_tap.down[e.pointerType]) _tap.down[e.pointerType].until = performance.now() + 1000;
+    });
+    onPrimary('pointercancel', (e) => { delete _tap.down[e.pointerType]; });
+    document.addEventListener('click', (e) => {
+        _tap.clickDownAt = 0;
+        // detail 0: a click no pointer made (keyboard, screen reader, el.click()).
+        if (!(e.detail > 0)) return;
+        // An older WebView's click has no pointerType: it follows its pointer's lift.
+        const type = e.pointerType ?? _tap.lifted;
+        const down = _tap.down[type];
+        // A busy page gets the click late, so its own time counts; one with no usable
+        // time (0, missing, another clock, too late: _madeAt) counts as made now.
+        const now = performance.now();
+        const made = down && _madeAt(e) >= down.at ? Math.min(e.timeStamp, now) : now;
+        // ponytail: up to `until` a click with no finger-down of its own (assistive tech)
+        // is taken for this pointer's and ignored once; nothing tells it from the click
+        // of a held press, and a second tap costs less than a second dose.
+        if (down && made <= down.until) _tap.clickDownAt = down.at;
+        delete _tap.down[type];
+        _tap.lifted = '';
+    }, true);
+}
+function pressedInPause(e, endedAt) {
+    const at = (e.type === 'click' && _tap.clickDownAt) || _madeAt(e);
+    return at > 0 && at < endedAt;
 }
 
 if (typeof window !== 'undefined') {

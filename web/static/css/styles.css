@@ -474,6 +474,8 @@ html, body {
     --wg-workouts-session-meta-size: 11px;
     --wg-workouts-session-set-row-min-h: 28px;
     --wg-workouts-session-set-row-gap: 8px;
+    --wg-workouts-session-plates-min-h: 52px; /* the 36px plate glyph + the strip's padding */
+    --wg-workouts-session-strip-room: 400px; /* the ± row and three weight notes gone one after another */
     --wg-workouts-session-set-row-size: 13px;
     --wg-plates-label-size: 7px;
     --wg-workouts-session-action-gap: 8px;
@@ -2370,6 +2372,17 @@ input.wg-stepper__val::-webkit-inner-spin-button {
    the dialog and swallow every tap as a dismiss. */
 .wg-trial-consent-modal {
     z-index: var(--z-confirm);
+    /* The operator's name may be 100 characters without a space. */
+    overflow-wrap: anywhere;
+}
+
+/* It holds the focus only so that no button does. */
+.wg-trial-consent-modal:focus {
+    outline: 0;
+}
+
+.wg-trial-consent-modal .wg-sheethead__title {
+    white-space: normal;
 }
 
 /* Backup & import sheets (kit S7, bd med-ckm5.7) open over the pushed page,
@@ -2406,24 +2419,15 @@ input.wg-stepper__val::-webkit-inner-spin-button {
     z-index: var(--z-confirm);
 }
 
-.wg-feedback-modal__textarea {
-    width: 100%;
-    min-height: 96px;
-    resize: vertical;
-    box-sizing: border-box;
-    padding: var(--space-sm);
-    font-family: var(--wg-font-ui);
-    font-size: var(--font-size-md);
-    color: var(--wg-fg-1);
-    background: var(--wg-bg-card);
-    border: 1px solid var(--wg-border-hairline);
-    border-radius: var(--wg-radius-card);
-}
-
 .wg-feedback-modal__capture {
     display: flex;
     flex-wrap: wrap;
     gap: var(--space-sm);
+}
+
+/* Room for the message box's focus ring, which the scrolling body would clip. */
+.wg-feedback-modal .wg-sheet__body {
+    padding-top: var(--space-xs);
 }
 
 /* "What's sent" (med-kk1q.8): .wg-link's display beats the UA [hidden] rule. */
@@ -4430,13 +4434,29 @@ body:has(.wg-callbar--dock) .wg-toasts {
 /* Plate-loading chip (med-v75c.2): which plates to load for the card's
    working weight. The svg geometry (x/y/width/height) arrives as attributes;
    all paint resolves here via tokens — never fill/stroke attributes. */
-.wg-workouts-session-exercise__plates,
-.wg-workouts-session-exercise__equip-none {
-    display: flex;
-    align-items: center;
+.wg-workouts-session-exercise__equip > .wg-plates {
+    grid-area: 1 / 1;
+    box-sizing: border-box;
+    min-height: var(--wg-workouts-session-plates-min-h);
     gap: var(--space-sm);
-    margin-top: var(--space-xs);
     flex-wrap: wrap;
+}
+
+/* The strip and, unseen in the same cell, its other sets' strips: a tick that
+   moves it to another weight must not move the rows below (med-2npr). */
+.wg-workouts-session-exercise__equip {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    margin-top: var(--space-xs);
+}
+
+.wg-workouts-session-exercise__equip-sizer {
+    visibility: hidden;
+}
+
+/* PR and "Try N kg" come and go with a tick: their line keeps its height. */
+.wg-workouts-session-exercise .wg-ex__meta {
+    min-height: var(--wg-workouts-session-set-row-min-h);
 }
 
 /* The plates line under the strip's source line (med-j6pn, kit W4). */
@@ -4550,6 +4570,54 @@ body:has(.wg-callbar--dock) .wg-toasts {
 
 .wg-session .wg-workouts-session-exercise {
     padding: 0;
+}
+
+/* The exercise strip (med-gvp5): one box per exercise, snapped by the engine.
+   Each box is its own .wg-content (vertical scroller and side padding), so the
+   page's outer one neither scrolls nor pads while the strip is up. */
+.wg-session .wg-content:has(.wg-session-strip) {
+    padding: 0;
+    overflow: hidden;
+}
+
+.wg-session .wg-workouts-session-logs:has(.wg-session-strip) {
+    flex: 1;
+    min-height: 0;
+}
+
+.wg-session-strip {
+    position: relative; /* the boxes' offsetLeft counts from here */
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+    /* A strip that starts inside a screen pixel lets a box the page scrolled to
+       its very end (Notes, as the keyboard opens) stand one screen pixel past
+       what a finger can scroll to. Chromium then spends the next sideways swipe
+       on pulling the box back, and the exercise stays (med-mtpw). This makes the
+       engine measure the strip from its own top edge. */
+    will-change: transform;
+}
+
+.wg-session-strip::-webkit-scrollbar {
+    display: none;
+}
+
+.wg-session .wg-session-strip__box {
+    flex: 0 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+}
+
+/* A tick took height below the tapped row of a card scrolled to its end. */
+.wg-session .wg-session-strip__box--room {
+    padding-bottom: var(--wg-workouts-session-strip-room);
 }
 
 .wg-session-prog {
@@ -5209,8 +5277,7 @@ body:has(.wg-callbar--dock) .wg-toasts {
     gap: var(--wg-workouts-modal-section-gap);
 }
 
-.wg-workouts-log-set-modal__body > .wg-section[hidden],
-.wg-workouts-session-exercise__mono[hidden] {
+.wg-workouts-log-set-modal__body > .wg-section[hidden] {
     display: none;
 }
 
@@ -6564,6 +6631,73 @@ body:has(.wg-callbar--dock) .wg-toasts {
     margin: 0;
 }
 
+/* Food's day strip (med-v7g8): one box per day, snapped by the engine. It runs
+   to the screen's edges, and the room below the list keeps the last row's open
+   menu inside the scroller; both are taken back by the negative margins. */
+.wg-food-days {
+    position: relative; /* the boxes' offsetLeft counts from here */
+    display: flex;
+    margin: 0 calc(-1 * var(--space-lg)) calc(-1 * var(--wg-tabbar-h));
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+}
+
+/* On today a drag to the left has nowhere to go. Chromium 141 ends it with the
+   direction of a slide that leaving Food cut off, and goes a day back: after such a
+   cut, and only then, it is no scroll at all (a tap right after it can get lost).
+   iOS doesn't know pan-left and skips the line. */
+.wg-food-days--cut:has(> .hidden:last-child) {
+    touch-action: pan-left pan-y pinch-zoom;
+}
+
+/* Down to the tab bar also on a short day: a swipe counts there too. */
+#food-view.active:has(> #food-log-tab.active),
+#food-log-tab.active {
+    display: flex;
+    flex-direction: column;
+}
+
+#food-log-tab.active,
+.wg-food-days {
+    flex: 1 0 auto;
+}
+
+/* The last row's menu hangs further below the list than that room. */
+.wg-food-days:has(.wg-swipe--menu) {
+    margin-bottom: calc(-2 * var(--wg-tabbar-h));
+}
+
+.wg-food-days:has(.wg-swipe--menu) .wg-food-days__box {
+    padding-bottom: calc(2 * var(--wg-tabbar-h));
+}
+
+.wg-food-days::-webkit-scrollbar {
+    display: none;
+}
+
+.wg-food-days__box {
+    flex: 0 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0 var(--space-lg) var(--wg-tabbar-h);
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+}
+
+.wg-food-days__date {
+    padding-top: var(--space-lg);
+    text-align: right; /* at the edge that comes in first */
+    font: 500 var(--wg-fs-md)/1 var(--wg-font-mono);
+    color: var(--wg-fg-2);
+}
+
+.wg-food-days__date:last-child {
+    text-align: left;
+}
+
 /* Meal list (kit F1): .wg-section per meal over a .wg-list of .wg-row. */
 .wg-food-meals {
     display: flex;
@@ -6706,6 +6840,20 @@ body:has(.wg-callbar--dock) .wg-toasts {
     gap: var(--space-md);
 }
 
+/* A sheet that names a day (kit FD2, FD5) never cuts it off: beside Back on a
+   narrow phone, or with large text, the time and close buttons wrap below. */
+.wg-food-add--day .wg-sheethead {
+    flex-wrap: wrap;
+}
+
+.wg-food-add--day .wg-sheethead__titles {
+    flex: 1 0 auto;
+}
+
+.wg-food-add--day .wg-sheethead__acts {
+    margin-left: auto;
+}
+
 /* Search field pinned between the sheet header and the scrolling body
    (med-o7zq.21); horizontal padding matches the body's. */
 .wg-food-add__search {
@@ -6765,6 +6913,24 @@ body:has(.wg-callbar--dock) .wg-toasts {
     outline: none;
     color: inherit;
     font: inherit;
+}
+
+/* The row's lead is its one clock (ER3): Chromium adds a second, black
+   picker button. The input's click, or with a mouse on a filled time the row's
+   clock, opens the picker (med-euwj). */
+.wg-meds-editor__time::-webkit-calendar-picker-indicator {
+    display: none;
+}
+
+.wg-meds-editor__clock {
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+}
+
+.wg-meds-editor__clock:focus-visible {
+    outline: 0;
+    box-shadow: var(--wg-focus);
 }
 
 /* NotifyPermission.renderNote's slot takes no gap while it holds no note. */
@@ -7454,31 +7620,32 @@ body:has(.wg-callbar--dock) .wg-toasts {
     margin-bottom: var(--space-xs);
 }
 
+/* A grid, not flex: the reps input and the weight's .wg-affix wrapper must
+   stay the same width, and flex would add the input's padding to its share. */
 .wg-scan-row {
-    display: flex;
+    display: grid;
+    grid-template-columns: 52px minmax(0, 1fr) minmax(0, 1fr);
     align-items: center;
     gap: var(--space-sm);
     margin-bottom: var(--space-xs);
 }
 
 .wg-scan-row__label {
-    flex: 0 0 52px;
     font-family: var(--wg-font-mono);
     font-size: var(--font-size-sm);
     color: var(--wg-fg-3);
 }
 
-.wg-scan-row__input {
-    flex: 1 1 0;
-    min-width: 0;
-    min-height: 36px;
-    padding: var(--space-xs) var(--space-sm);
-    border: 1px solid var(--wg-border-hairline);
-    border-radius: var(--wg-radius-gloss);
-    background: var(--bg-color);
-    color: var(--text-color);
-    font-size: var(--font-size-md);
-    box-sizing: border-box;
+/* The inputs are kit .wg-input; this only drops the reps spinner. */
+.wg-scan-row > input {
+    -moz-appearance: textfield;
+    appearance: textfield;
+}
+
+.wg-scan-row > input::-webkit-inner-spin-button,
+.wg-scan-row > input::-webkit-outer-spin-button {
+    -webkit-appearance: none;
+    margin: 0;
 }
 
 .wg-scan-status,

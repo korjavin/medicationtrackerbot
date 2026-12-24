@@ -301,7 +301,7 @@ describe('features/workout/share.js — import receive path (med-uo64.3)', () =>
     await window.WorkoutShare.receive(token);
 
     expect(window.safeConfirm).toHaveBeenCalledWith('Import "Push / Pull"? 1 day(s), 2 exercise(s).');
-    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true });
+    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true, throwUnsure: true });
     expect(toastSpy).toHaveBeenCalledWith('Added "Push / Pull"', 'info');
     expect(window.invalidateWorkoutCache).toHaveBeenCalledTimes(1);
     expect(window.WorkoutGroups.load).toHaveBeenCalledTimes(1);
@@ -387,7 +387,7 @@ describe('features/workout/share.js — import receive path (med-uo64.3)', () =>
     document.getElementById('workout-share-import-submit-btn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
     await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalledWith(
-      '/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true }));
+      '/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true, throwUnsure: true }));
     expect(window.WorkoutGroups.openEdit).toHaveBeenCalledWith(42);
   });
 
@@ -411,7 +411,7 @@ describe('features/workout/share.js — import receive path (med-uo64.3)', () =>
     document.getElementById('workout-share-import-scan-btn').dispatchEvent(new window.MouseEvent('click', { bubbles: true }));
 
     await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalledWith(
-      '/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true }));
+      '/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true, throwUnsure: true }));
     expect(window.MediaCapture.openCameraStream).toHaveBeenCalledWith({ facingMode: 'environment' });
     expect(scanSpy).toHaveBeenCalledTimes(1);
     expect(scanSpy.mock.calls[0][0].source).toBe(video);
@@ -591,7 +591,7 @@ describe('features/workout/share.js — review regressions (med-uo64.3 round 01)
     // The current acquire delivers end to end on its own stream.
     resolveS2({ getTracks: () => [{ stop: stopTrack2 }] });
     await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalledWith(
-      '/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true }));
+      '/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true, throwUnsure: true }));
     expect(window.WorkoutGroups.openEdit).toHaveBeenCalledWith(42);
     expect(stopTrack1).toHaveBeenCalledTimes(1);
   });
@@ -909,7 +909,7 @@ describe('features/workout/share.js — blind short link (med-1yi5.3)', () => {
     await window.WorkoutShare.receive(`https://cloud.example.com/s/Ab3kZ9xQ2m#${frag}`);
 
     expect(window.safeConfirm).toHaveBeenCalledWith('Import "Push / Pull"? 1 day(s), 2 exercise(s).');
-    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true });
+    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/plans/import', 'POST', EXPORT, { suppressWriteAlert: true, throwUnsure: true });
     expect(toastSpy).toHaveBeenCalledWith('Added "Push / Pull"', 'info');
     expect(window.WorkoutGroups.openEdit).toHaveBeenCalledWith(42);
   });
@@ -1173,7 +1173,7 @@ describe('features/workout/share.js — share a gym (med-8j5w.3)', () => {
     await window.WorkoutShare.receive(window.WorkoutShare.buildUrl(token));
 
     expect(window.safeConfirm).toHaveBeenCalledWith('Import gym "Gym A" (2 items)?');
-    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/locations/import', 'POST', GYM_EXPORT, { suppressWriteAlert: true });
+    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/locations/import', 'POST', GYM_EXPORT, { suppressWriteAlert: true, throwUnsure: true });
     expect(window.apiCall.mock.calls.some((c) => String(c[0]).startsWith('/api/workout/plans/import'))).toBe(false);
     expect(toastSpy).toHaveBeenCalledWith('Added gym "Gym A"', 'info');
     expect(window.invalidateWorkoutCache).toHaveBeenCalledTimes(1);

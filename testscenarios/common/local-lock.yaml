@@ -9,8 +9,15 @@ steps:
   - Unlock with Face ID, fingerprint or the device PIN
 invariants:
   - Coming back from the background shows the lock screen, not the data
+  - On every return the system's prompt opens by itself, once, as soon as the app is in front with the window focus, and stays until it is answered or cancelled; until then the lock screen with Unlock shows
+  - Leaving the app with one of the lock's prompts open locks it, whether the system stops the app before or after that prompt's answer; the next return asks, or shows Unlock when it comes within seconds of a cancelled unlock prompt
+  - The lock is off only after an uninterrupted check; the Settings switch shows the true state after a return
   - The device credential unlocks it
   - A failed or cancelled unlock stays locked, with no prompt loop; Unlock tries again
+  - "The App lock switch shows a change only once the phone has stored it. If it can't (a full phone), the switch goes back, the app says that the lock couldn't be turned on or off, and the next start agrees with the switch"
+  - "On iPhone: a lock that is on stays on after an update, after the app is stopped right after switching it on, and when one of its two stored places is lost"
+  - "On iPhone: after Lock is switched on in the iPhone's own Settings app, the very next opening asks before any record shows, whether Med Tracker was closed or in the background; switched off there, the app asks once more, then stays open"
 covered_by:
-  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded
-  ios: ios/UITests/FlowQALockTests.swift#testLocalLock
+  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded; android/qa/scenarios/lock-prompt.mjs: the prompt on 60 returns, a late focus, split screen, screen off, rotation, a notification tap, Home over the prompt; android/qa/scenarios/lock-race.mjs: the answer after the stop for off, unlock and on, and a PIN screen of its own; android/qa/scenarios/lock-store.mjs: every write refused both ways (a preferences directory that refuses writes, and a really full disk), then Home, a new activity and a restart, and killed right after a stored change
+  ios: ios/UITests/FlowQALockTests.swift#testLocalLock  # and #testLocalLockHome: Home while switching on and off, prompt open and with the yes held until the background; #testLocalLockNotStored: a forced failed write both ways, stopped right after on, a start without the lock's file; #testLocalLockFromSettings: Lock flipped on the real iOS Settings page, the app in the background and stopped; every kill point and forced order in ios/Tests/main.swift; a really full phone was never tried
+source: [med-5yht, med-ntfw, med-o7zq.48, med-o7zq.50, med-o7zq.51, med-frxn]

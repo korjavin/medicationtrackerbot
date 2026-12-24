@@ -168,6 +168,11 @@ const ctx = {
     await start();
     return ctx.localPage((page) => ctx.waitLocalReady(page, scene), start);
   },
+  /**
+   * Before a scenario deletes the local origin's databases itself: the shell remembers that they
+   * held records and the next start would report them lost (bd med-4kmt.2). A shell without the op ignores it.
+   */
+  forgetLocalState: (page) => page.evaluate(() => window.LocalNotifications.__native.call('local.state', { set: 'none' }).catch(() => null)),
   /** The local app is up: #wg-qa-ready attached (scene; the first one seeds + reloads) or the bottom nav visible. */
   async waitLocalReady(page, scene) {
     if (scene) await page.locator('#wg-qa-ready').waitFor({ state: 'attached', timeout: 90_000 });
@@ -183,8 +188,12 @@ const ctx = {
     const k = bounds.width / rect.w;
     await device.input.tap({ x: Math.round(bounds.x + rect.x * k), y: Math.round(bounds.y + rect.y * k) });
   },
+  /**
+   * True while the software keyboard is up. Only mInputShown: the keyboard service's
+   * mIsInputViewShown stays true once it has ever been up (API 34 and 35, bd med-a4ib).
+   */
   async imeShown() {
-    return /mInputShown=true|mIsInputViewShown=true|isInputViewShown=true/.test(await shell('dumpsys input_method'));
+    return /mInputShown=true/.test(await shell('dumpsys input_method'));
   },
   /**
    * Wait for a selector, dismissing system "<app> isn't responding" dialogs on the way: the

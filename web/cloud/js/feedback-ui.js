@@ -91,7 +91,8 @@ function openFeedbackModal(report = null) {
     body.className = 'wg-sheet__body';
 
     const textarea = doc.createElement('textarea');
-    textarea.className = 'wg-feedback-modal__textarea';
+    // The second class carries no style: it is the handle for this box.
+    textarea.className = 'wg-input wg-textarea wg-feedback-modal__textarea';
     textarea.setAttribute('aria-label', 'Your feedback');
     textarea.placeholder = 'What would you like to tell us?';
     if (report) {
@@ -195,7 +196,7 @@ function openFeedbackModal(report = null) {
         native.has('diag.read').then((has) => {
             if (!has || settled) return;
             // One short line (two at 390px); the rest is behind "What's sent".
-            const made = switchRow('data-feedback-log', 'Attach the app log', 'App events, error codes, app version and phone model. No entries or names.');
+            const made = switchRow('data-feedback-log', 'Attach the app log', 'App events, error codes, app version and phone details. No health entries, no account name.');
             logBox = made.input;
             capture.after(made.row);
             if (sentLink) sentLink.hidden = !privacySection();

@@ -1308,7 +1308,7 @@
 
     function trackerToast(message, detail, onUndo) {
         const toast = (typeof window !== 'undefined' && typeof window.safeToast === 'function')
-            ? window.safeToast(message, 'success', { detail, action: { label: 'Undo', onClick: onUndo } })
+            ? window.safeToast(message, 'success', { detail, action: { label: 'Undo', onClick: onUndo }, tapPause: true })
             : null;
         const sheet = doc().getElementById(TRACKER_SHEET_ID);
         if (toast && toast.root && toast.root.parentElement && sheet && !sheet.classList.contains('hidden')) {
@@ -1351,7 +1351,9 @@
     }
 
     // Count: delete that one log. Check: write done:false for its day.
-    async function unlogTracker(t, log, quiet) {
+    // An un-ticked check is a save to the person and keeps the save's message;
+    // the sheet's Delete button passes `deleting`.
+    async function unlogTracker(t, log, quiet, deleting = t.kind !== 'check') {
         const api = trackersApi();
         if (!api) return null;
         // Undoing the slip the domain already counted (cleanDays 0 from the
@@ -1359,7 +1361,7 @@
         // A streak's bestDays / goal come along (that slip may have cut the best run).
         const refetchClean = trackerIsLimit(t) && Number((t.progress || {}).cleanDays) === 0;
         const res = await trackerWrite(patchTracker(t.id, dropLog(log.id)), patchTracker(t.id, addLog(log)),
-            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE'),
+            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting }),
             refetchClean ? async () => {
                 const fp = (await serverTrackerRow(api, t.id) || {}).progress || {};
                 if (fp.cleanDays === undefined) return null;
@@ -1385,7 +1387,7 @@
         const without = (x) => ({ ...x, earlierLogs: (x.earlierLogs || []).filter((l) => l.id !== log.id) });
         const res = await trackerWrite(patchTracker(t.id, without),
             patchTracker(t.id, (x) => ({ ...without(x), earlierLogs: [log, ...without(x).earlierLogs] })),
-            () => api(`/api/trackers/${tid}/log/${encodeURIComponent(log.id)}`, 'DELETE'),
+            () => api(`/api/trackers/${tid}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting: true }),
             () => refreshTrackerRow(api, t.id));
         if (res && !quiet) {
             const what = t.kind === 'check' ? (trackerIsLimit(t) ? 'slip' : 'done day') : `+${fmtNum(log.amount)}`;
@@ -2085,7 +2087,7 @@
             for (const log of logs) {
                 list.appendChild(trackerLogRow(t, log,
                     t.kind === 'check' ? (trackerIsLimit(t) ? 'Slip' : 'Done') : fmtTimeHM(log.at),
-                    () => unlogTracker(t, log)));
+                    () => unlogTracker(t, log, false, true)));
             }
             section.appendChild(list);
         }
@@ -2740,7 +2742,7 @@
         return trackerWrite(
             (prev) => (Array.isArray(prev) ? prev.filter((x) => x.id !== t.id) : prev),
             (cur) => (cur.some((x) => x.id === t.id) ? cur : sortTrackers([...cur, t])),
-            () => api(`/api/trackers/${encodeURIComponent(t.id)}`, 'DELETE'));
+            () => api(`/api/trackers/${encodeURIComponent(t.id)}`, 'DELETE', null, { deleting: true }));
     }
 
     // Manage: every active tracker (tap = edit) plus New tracker.
@@ -3116,7 +3118,7 @@
                     win.safeToast(`${names.join(', ') || 'Medication'} taken`, 'success', {
                         detail: `${fmtTimeHM(v.scheduledAt)} dose · logged ${fmtTimeHM(new Date(Date.now()).toISOString())}`,
                         action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
-                        duration: 8000,
+                        duration: 8000, tapPause: true,
                     });
                 });
             }),
@@ -3142,7 +3144,7 @@
                     win.safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
                         ...(action === 'take' ? { detail: 'At their planned times' } : {}),
                         action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
-                        duration: 8000,
+                        duration: 8000, tapPause: true,
                     });
                 });
             })),
@@ -3265,6 +3267,8 @@
         const startKeys = startHereKeys(state && state.startHere);
         const next = renderNextUp(state, h, nowMs, startKeys.length > 0, !tzSun);
         if (next.node) { root.appendChild(next.node); }
+        // A running tap pause outlives this redraw (meds.js, bd med-jr5c).
+        if (typeof window !== 'undefined' && typeof window._paintDosePause === 'function') window._paintDosePause(root);
 
         // W3: below Next up, above everything else (bd med-ta2n.3).
         const startSun = startKeys.length > 0 && !next.hasPrimary && !tzSun;

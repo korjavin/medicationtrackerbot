@@ -4,7 +4,7 @@
 // intake_queue, pending_sw_actions) were dropped by schema version 7
 // (med-a9n5.9) — cloud writes go through the encrypted-oplog sync engine.
 
-const db = new Dexie('MedTrackerDB');
+let db = new Dexie('MedTrackerDB'); // opens at its first use
 
 // Schema definition
 db.version(1).stores({
@@ -108,6 +108,34 @@ db.version(7).stores({
     api_cache: 'id, timestamp',
     pending_sw_actions: null
 });
+
+// Without an account ("Only on this device", local-boot.js marks the document
+// before this script) the caches live in memory, so the database above is never
+// opened: on a full phone the engine can still carry out an opening asked for
+// before it closed the records' database, and then they are lost (bd
+// med-4kmt.20). The records are on the phone themselves; each start reads them
+// again. A cache of an older version is left alone: deleting it is a write too.
+// Rows are copied in and out, as IndexedDB does. Only what the stores below use.
+if (document.documentElement.classList.contains('wg-local-vault')) {
+    const copy = window.structuredClone?.bind(window) || ((v) => v && JSON.parse(JSON.stringify(v))); // WebView before 98
+    const memoryTable = () => {
+        const rows = new Map();
+        const pick = (keep) => ({
+            primaryKeys: async () => [...rows.keys()].filter(keep),
+            toArray: async () => [...rows.values()].filter((r) => keep(r.id)).map((r) => copy(r)),
+        });
+        return {
+            get: async (id) => copy(rows.get(id)),
+            put: async (row) => { rows.set(row.id, copy(row)); },
+            delete: async (id) => { rows.delete(id); },
+            clear: async () => { rows.clear(); },
+            where: () => ({ startsWith: (prefix) => pick((id) => id.startsWith(prefix)) }), // always by id
+            toCollection: () => pick(() => true),
+        };
+    };
+    db = Object.fromEntries(['medication_cache', 'intake_history_cache', 'workout_cache', 'food_products_cache', 'api_cache']
+        .map((name) => [name, memoryTable()]));
+}
 
 // Simple logger for db operations (will be enhanced by sync.js SyncDebug)
 const dbLog = (msg, data) => {

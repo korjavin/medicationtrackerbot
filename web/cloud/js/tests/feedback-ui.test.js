@@ -72,6 +72,8 @@ describe('feedback-ui', () => {
         expect(send.disabled).toBe(true);
 
         const ta = q('.wg-feedback-modal__textarea');
+        // The kit's inset box and focus ring, not the browser's (med-d4th).
+        expect(ta.className.split(' ')).toEqual(expect.arrayContaining(['wg-input', 'wg-textarea']));
         ta.value = 'hello';
         ta.dispatchEvent(new window.Event('input', { bubbles: true }));
         expect(send.disabled).toBe(false);
@@ -345,7 +347,7 @@ describe('feedback-ui', () => {
             expect(box.checked).toBe(false);
             const row = box.closest('.wg-setting');
             expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach the app log');
-            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, error codes, app version and phone model. No entries or names.');
+            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, error codes, app version and phone details. No health entries, no account name.');
         });
 
         it('ticked: Send adds one text/plain log attachment carrying the diag.read reply', async () => {

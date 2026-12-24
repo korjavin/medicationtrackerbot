@@ -12,6 +12,7 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadCloudShimFrontendEnv, createInMemoryRecordsPort, applyIncomingReplica } from './helpers/cloud-shim-harness.js';
+import { holdTapPause } from './helpers/frontend-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
 import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
@@ -2963,6 +2964,66 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             return { records, zone: 'UTC', now: now + 120_000 };
         };
 
+        // What the app does today, right or wrong, so that a later change of the
+        // pairing shows here (bd med-is5q R19, med-z4uc F). The numbers are seeds
+        // of lineage-trip-count.mjs and of the generators before it.
+        const PAGO = 'Pacific/Pago_Pago';
+        const APIA = 'Pacific/Apia'; // the clock of Pago Pago, a day ahead
+        const LA = 'America/Los_Angeles';
+        const LONDON = 'Europe/London';
+        const TWICE = 'known limit med-z4uc F: the taken dose also hides';
+        const STAYS = 'right today, lost by an earlier fix attempt:';
+        const trips = [
+            [`${TWICE} 2 July 03:00 (case A)`, PAGO, '03:00',
+                [['07-01T14:05', 'take', '07-01T14:00'], ['07-01T15:00', 'zone', APIA], ['07-01T16:00', 'zone', PAGO]],
+                ['07-01T12:00', '07-03T23:59'], ['07-03T14:00 upcoming']],
+            [`${TWICE} 2 July 13:00 (153)`, PAGO, '09:00',
+                [['07-01T12:34', 'take', '07-01T20:00'], ['07-01T12:35', 'zone', APIA], ['07-01T15:20', 'edit', '13:00 20:00'], ['07-01T15:42', 'zone', PAGO]],
+                ['07-01T12:00', '07-03T12:00'], ['07-03T07:00 upcoming']],
+            [`${TWICE} 2 July 01:00, and 1 July 01:00 is asked again (194)`, PAGO, '01:00 15:00',
+                [['07-01T12:30', 'take', '07-01T12:00'], ['07-01T13:05', 'zone', APIA], ['07-01T13:46', 'zone', 'Pacific/Honolulu'], ['07-01T15:00', 'zone', PAGO]],
+                ['07-01T10:00', '07-03T03:00'], ['07-01T11:00 due', '07-02T02:00 upcoming', '07-03T02:00 upcoming']],
+            [`${TWICE} 2 July 09:00 (40)`, BERLIN, '08:00 13:00 22:00',
+                [['07-01T13:50', 'take', '07-01T20:00'], ['07-01T13:51', 'zone', TOKYO], ['07-01T17:39', 'edit', '05:00 08:00 19:00'], ['07-01T18:35', 'edit', '09:00 15:00'],
+                    ['07-01T22:11', 'zone', BERLIN]],
+                ['07-01T12:00', '07-03T12:00'], ['07-02T13:00 upcoming', '07-03T07:00 upcoming']],
+            [`${TWICE} 3 July 07:00 (26)`, LA, '07:00 22:00',
+                [['07-02T23:33', 'zone', BERLIN], ['07-03T05:05', 'take', '07-03T05:00'], ['07-03T08:39', 'zone', LA]],
+                ['07-03T00:00', '07-04T12:00'], ['07-04T05:00 upcoming']],
+            [`${TWICE} 2 July 08:00 (2613)`, TOKYO, '09:00 21:00',
+                [['07-01T12:05', 'take', '07-01T12:00'], ['07-02T00:05', 'take', '07-02T00:00'], ['07-02T02:23', 'zone', NEW_YORK], ['07-02T09:49', 'edit', '08:00 20:00']],
+                ['07-01T06:00', '07-03T12:00'], ['07-03T00:00 upcoming', '07-03T12:00 upcoming']],
+            [`${TWICE} 2 July 21:00 (150)`, LA, '06:00 14:00 22:00',
+                [['07-01T05:05', 'take', '07-01T05:00'], ['07-01T13:05', 'take', '07-01T13:00'], ['07-01T21:05', 'take', '07-01T21:00'], ['07-02T04:00', 'zone', BERLIN],
+                    ['07-02T04:05', 'take', '07-02T04:00'], ['07-02T05:05', 'take', '07-02T05:00'], ['07-02T08:55', 'zone', LA],
+                    ['07-02T16:41', 'edit', '07:00 22:00'], ['07-02T16:44', 'edit', '21:00']],
+                ['07-01T00:00', '07-04T12:00'], ['07-04T04:00 upcoming']],
+            [`${TWICE} 3 July 21:00, and 2 July 12:00 is due, never planned (1598)`, LA, '13:00',
+                [['07-02T20:05', 'take', '07-02T20:00'], ['07-02T23:38', 'zone', BERLIN], ['07-03T01:20', 'edit', '06:00 14:00 22:00'], ['07-03T04:05', 'take', '07-03T04:00'],
+                    ['07-03T04:24', 'edit', '21:00'], ['07-03T08:26', 'zone', LA]],
+                ['07-02T00:00', '07-05T12:00'], ['07-02T19:00 due', '07-05T04:00 upcoming']],
+            [`${TWICE} 2 July 14:00 (81)`, LONDON, '09:00 21:00',
+                [['07-01T21:03', 'take', '07-02T08:00'], ['07-02T00:19', 'edit', '06:00 14:00 22:00'], ['07-02T04:06', 'zone', TOKYO]],
+                ['07-02T00:00', '07-02T23:59'], ['07-02T13:00 upcoming', '07-02T21:00 upcoming']],
+            [`${STAYS} the missed 14:00 of 2 July (247)`, TOKYO, '06:00 14:00 22:00',
+                [['07-01T15:37', 'take', '07-01T21:00'], ['07-02T13:33', 'zone', LONDON], ['07-02T21:51', 'zone', TOKYO]],
+                ['07-02T00:00', '07-03T12:00'], ['07-02T05:00 due', '07-02T13:00 due', '07-03T05:00 upcoming']],
+            [`${STAYS} the missed 22:00 of 2 July (1195)`, TOKYO, '06:00 14:00 22:00',
+                [['07-01T18:30', 'take', '07-01T21:00'], ['07-02T17:09', 'zone', LA], ['07-03T03:20', 'zone', TOKYO]],
+                ['07-02T00:00', '07-03T12:00'], ['07-02T05:00 due', '07-02T13:00 due', '07-03T05:00 upcoming']],
+            [`${STAYS} the missed 09:00 of 30 June (918)`, PAGO, '09:00',
+                [['07-01T12:40', 'take', '07-01T20:00'], ['07-01T12:41', 'zone', TOKYO], ['07-01T16:26', 'zone', APIA], ['07-01T18:49', 'zone', PAGO],
+                    ['07-01T19:38', 'edit', '03:00 08:00 15:00']],
+                ['06-30T12:00', '07-02T12:00'], ['06-30T20:00 due', '07-02T02:00 upcoming']],
+            [`${STAYS} 21:00 of 2 July (499)`, NEW_YORK, '21:00',
+                [['07-01T17:22', 'zone', TOKYO], ['07-01T20:29', 'zone', BERLIN], ['07-01T21:59', 'take', '07-02T01:00'], ['07-01T22:00', 'zone', NEW_YORK],
+                    ['07-02T00:56', 'zone', BERLIN], ['07-02T03:44', 'zone', NEW_YORK]],
+                ['07-01T20:00', '07-04T12:00'], ['07-03T01:00 upcoming', '07-04T01:00 upcoming']],
+        ];
+        it.each(trips)('trips: %s', async (label, zone, times, steps, range, open) => {
+            await expectOpen(await play(zone, times, steps), range, open, label);
+        });
+
         it('two devices edit at the same moment: the evening dose of the later edit stays', async () => {
             const { records } = await play('UTC', '08:00 20:00', [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '20:00 21:00']]);
             const synced = await twoDevices(records, full('07-01T08:20'), '07:00 09:00', '08:00 20:00');
@@ -3185,6 +3246,131 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
                 // A second Merge changes nothing; a Merge back brings the other side to the same answer.
                 expect(ofMeds(await merge(merged, there, NOON + 60_000))).toEqual(ofMeds(await dump(merged)));
                 expect(await seen(load(await merge(there, merged, NOON + 60_000)))).toEqual([[`Same 12-10T08:00 ${state}`], left]);
+            }
+        });
+
+        // A strict medicine moved Berlin → Tokyo: an approved plan moves its next dose.
+        const planPair = async () => {
+            const account = store();
+            await moveZone(account, at('2026-11-20T06:00:00Z'), BERLIN);
+            const id = await addMed(account, BERLIN, '2026-12-08T09:00:00Z', 'Same', ['09:00'], 'strict');
+            const now = at('2026-12-08T12:00:00Z');
+            await moveZone(account, now, TOKYO);
+            await createApiRouter({}, { records: account, win: {}, effects, now: () => now, timeZone: BERLIN })('/api/tz-plan/current/approve', 'POST', {});
+            const [m] = await account.list('medication');
+            await meds(account, TOKYO, now + 60_000).update(id, { ...m, inventory_count: 30 });
+            const step = (await intake(account, TOKYO, now).occurrences({ fromMs: now, toMs: NOON })).find((d) => d.source === 'tz_step');
+            return { account, phone: load(await dump(account)), step, slot: step.occId, planned: Date.parse(step.plannedAt) };
+        };
+        const answer = async (records, { slot, planned }, steps) => {
+            for (const step of steps) {
+                const [action, min] = step.split(' ');
+                expect(await intake(records, TOKYO, planned + min * 60_000).act({ occIds: [slot], action, minutes: 600 })).toMatchObject({ updated: 1 });
+            }
+        };
+
+        // The file as an import before med-i81p left it: the plan dose under the suffixed id.
+        const suffixed = async (records, slot) => load((await dump(records)).map((r) => (r.recordId === slot ? { ...r, recordId: `${slot}-tz_step` } : r)));
+        const PLAN_DAY = ['2026-12-08T12:00:00Z', '2026-12-10T00:00:00Z'];
+        const planSeen = async (records, now) => [
+            (await records.list('intake')).map((r) => r.recordId), await list(records, TOKYO, now, ...PLAN_DAY), await pills(records, TOKYO, now),
+        ];
+
+        // bd med-i81p
+        it.each([
+            ['taken / taken', ['take 1'], ['take 2'], 'taken'],
+            ['snoozed / taken', ['snooze 1'], ['take 2'], 'taken'],
+            ['undone later / taken', ['take 1', 'undo 30'], ['take 2'], 'due'],
+            ['skipped / taken', ['skip 1'], ['take 2'], 'taken'],
+            ['taken, corrected to skipped / taken', ['take 5', 'undo 30', 'skip 31'], ['take 2'], 'skipped'],
+        ])('a dose of an approved zone plan is one dose, under either of its ids: %s', async (_, mine, theirs, state) => {
+            const p = await planPair();
+            await answer(p.account, p, mine);
+            await answer(p.phone, p, theirs);
+            expect((await p.account.list('intake')).map((r) => r.recordId)).toEqual([p.slot]);
+            const now = p.planned + 3600_000;
+            const forms = (records) => Promise.all([records, suffixed(records, p.slot)]);
+            const doses = [`Same ${p.step.plannedAt.slice(5, 16)} ${state}`];
+            for (const [a, b] of [[p.account, p.phone], [p.phone, p.account]]) {
+                for (const here of await forms(a)) {
+                    for (const there of await forms(b)) {
+                        // The row that stays keeps the receiver's id.
+                        const [id] = (await here.list('intake')).map((r) => r.recordId);
+                        const merged = load(await merge(here, there, now, TOKYO));
+                        const seen = [[id], doses, state === 'taken' ? 29 : 30];
+                        expect(await planSeen(merged, now)).toEqual(seen);
+                        expect(ofMeds(await merge(merged, there, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(merged)));
+                        const back = load(await merge(there, merged, now + 60_000, TOKYO));
+                        expect((await planSeen(back, now)).slice(1)).toEqual(seen.slice(1));
+                        expect(await back.list('intake')).toHaveLength(1);
+                    }
+                }
+            }
+        });
+
+        it('a plan dose taken before a Restore, a move or a first Merge reads as in the store it came from', async () => {
+            const p = await planPair();
+            await answer(p.phone, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            const want = await planSeen(p.phone, now);
+            expect(want).toEqual([[p.slot], [`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+            const plan = async (records) => createApiRouter({}, { records, win: {}, effects, now: () => now, timeZone: TOKYO })('/api/tz-plan/current', 'GET');
+            const restored = load([...await file(p.phone, now), ...(await p.phone.listRaw('ledgercut'))]);
+            // The import's id for it, as before; it reads the same.
+            expect((await planSeen(restored, now)).slice(1)).toEqual(want.slice(1));
+            expect(JSON.stringify(await plan(p.phone))).toContain('APPROVED');
+            expect(await plan(restored)).toEqual(await plan(p.phone));
+            expect((await planSeen(load(await merge(store(), p.phone, now, TOKYO)), now)).slice(1)).toEqual(want.slice(1));
+        });
+
+        it('a plan dose undone in the account, whose medicine was then archived, stays taken when the phone took it', async () => {
+            for (const mine of [['take 1', 'undo 30'], ['snooze 1']]) {
+                const p = await planPair();
+                await answer(p.account, p, mine);
+                await answer(p.phone, p, ['take 2']);
+                const now = p.planned + 3600_000;
+                const { recordId, ...m } = (await p.account.list('medication'))[0];
+                await meds(p.account, TOKYO, now).update(recordId, { ...m, archived: true });
+                expect(await p.account.listRaw('intake')).toMatchObject([{ recordId: p.slot, deleted: true }]);
+                const seen = async (records) => [
+                    await list(records, TOKYO, now, ...PLAN_DAY),
+                    (await meds(records, TOKYO, now).list({ archived: true })).find((x) => x.name === 'Same').inventory_count,
+                ];
+                // The phone's file names the slot id, or no id at all (an older app).
+                for (const mergeIn of [merge, mergeOldFile]) {
+                    const once = load(await mergeIn(p.account, p.phone, now, TOKYO));
+                    expect(await seen(once), mine.join()).toEqual([[`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+                    expect(ofMeds(await mergeIn(once, p.phone, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(once)));
+                }
+            }
+        });
+
+        it('a plan dose from another zone reads the same under either id', async () => {
+            const p = await planPair();
+            await answer(p.phone, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            const seen = [];
+            for (const phone of [p.phone, await suffixed(p.phone, p.slot)]) {
+                const merged = load(await merge(await berlinAccount(), phone, now));
+                expect(ofMeds(await merge(merged, phone, now + 60_000))).toEqual(ofMeds(await dump(merged)));
+                seen.push([of('Same', await list(merged, BERLIN, now, ...PLAN_DAY)), await pills(merged, BERLIN, now)]);
+            }
+            expect(seen[0]).toEqual(seen[1]);
+            expect(seen[0][0]).toContain(`Same ${p.step.plannedAt.slice(5, 16)} taken`);
+            expect(seen[0][1]).toBe(29);
+        });
+
+        it('an older file without ids meets the plan dose the account holds, once', async () => {
+            const p = await planPair();
+            for (const side of [p.account, p.phone]) await answer(side, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            for (const here of [p.account, await suffixed(p.account, p.slot)]) {
+                const want = await planSeen(here, now);
+                let merged = here;
+                for (const n of [0, 1]) {
+                    merged = load(await mergeOldFile(merged, p.phone, now + n, TOKYO));
+                    expect(await planSeen(merged, now)).toEqual(want);
+                }
             }
         });
 
@@ -3697,6 +3883,7 @@ describe('acting on undone doses from Focus and Today (bd med-2l38)', () => {
         window.loadMeds = async () => {};
         window.medications = MED_IDS.map((id) => ({ id, name: `Med ${id}`, dosage: '10mg' }));
         window.eval(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../features/today.js'), 'utf8'));
+        const tapPause = holdTapPause(window);
         const acts = [];
         const realApiCall = window.apiCall;
         window.apiCall = async (p, method, body) => {
@@ -3749,6 +3936,8 @@ describe('acting on undone doses from Focus and Today (bd med-2l38)', () => {
         // Focus now holds the last dose: its Take writes that one; both
         // surfaces empty, the Focus card is done.
         await vi.waitFor(() => expect(focusRow().dataset.occIds).toBe(rest[0]));
+        await vi.waitFor(() => expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true));
+        tapPause.end();
         focusRow().querySelector('.wg-btn--primary').click();
         await vi.waitFor(() => expect(acts).toHaveLength(2));
         expect(acts[1]).toMatchObject({ updated: 1, failed: 0 });
@@ -3779,6 +3968,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         e.window.featureSettings = { medication: true, bp: false, weight: false, food: false, workout: false, health: false, gamification: false };
         e.window.featureSettingsLoaded = true;
         e.window.eval(fs.readFileSync(TODAY_JS, 'utf8'));
+        e.tapPause = holdTapPause(e.window);
         return e;
     };
     // Today's Next up rows for the med, as the page shows them now.
@@ -3788,7 +3978,9 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
             .filter((r) => r.querySelector('.wg-row__title')?.textContent === 'Metformin');
     };
     // Open the Today tab (loadToday: cache paint, refetch, repaint); it stays current.
+    // Coming back to it is later than a tap pause (bd med-jr5c).
     const openToday = async (w) => {
+        env.tapPause.end();
         w.AppStore.set('currentTab', 'today');
         await w.loadToday();        return nextUp(w);
     };
@@ -3869,7 +4061,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
             return call;
         });
         expect(type).toBe('success');
-        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, action: { label: 'Undo' } });
+        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         expect(msg).toBe('Metformin taken');
         await opts.action.onClick();
         expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[0].occ_ids });
@@ -3902,6 +4094,70 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(focusDone(window)).toBe(true);
         await window.readPendingDoses(clock);
         expect(await openToday(window)).toHaveLength(0);
+    });
+
+    // testscenarios/common/med-second-tap.yaml (bd med-jr5c): after a Take the
+    // whole of Next up moves up under the finger, a workout's Start included.
+    it.each(['Take', 'Skip all', 'Mark all taken'])('after %s the whole of Next up ignores taps for a moment, across its redraws', async (first) => {
+        clock = at(8, 50);
+        env = boot();
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        const { window, document, tapPause } = env;
+        window.featureSettings.workout = true;
+        const start = vi.fn();
+        window.WorkoutSessions = { start };
+        for (const [name, time] of [['Aspirin', '09:00'], ['Ibuprofen', '09:10'], ['Metformin', '09:57'], ['Zinc', '09:58']]) {
+            await window.apiCall('/api/medications', 'POST', { name, dosage: '1mg', schedule: JSON.stringify({ type: 'daily', times: [time] }) });
+        }
+        const realApiCall = window.apiCall;
+        const acts = [];
+        window.apiCall = async (p, method, body, ...rest) => {
+            if (p === '/api/doses/act') acts.push(body);
+            return realApiCall(p, method, body, ...rest);
+        };
+        await window.DataStore.setCachedWithTags('workout_next', {
+            group_name: 'Legs', group_id: 1, variant_id: 1,
+            session: { id: 7, status: 'pending', is_today: true, scheduled_date: '2026-10-26', scheduled_time: '10:30' },
+        }, ['workout']);
+        clock = at(10, 0);
+        await window.readPendingDoses(clock);
+        await openToday(window);
+        const section = () => document.querySelector('#today-content [data-section="next-up"]');
+        const titles = () => [...section().querySelectorAll('.wg-row__title')].map((t) => t.textContent);
+        const buttons = () => [...section().querySelectorAll('.wg-btn')];
+        const by = (label) => buttons().find((b) => b.textContent.trim() === label);
+        await vi.waitFor(() => expect(titles()).toEqual(['2 missed doses', 'Metformin', 'Zinc', 'Legs']));
+        expect(buttons().some((b) => b.hasAttribute('aria-disabled'))).toBe(false);
+        const toast = vi.spyOn(window, 'safeToast');
+        by(first).click();
+        await vi.waitFor(() => expect(titles()).toHaveLength(3));
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1)); // the write landed
+        const written = acts.length;
+        await window.loadToday(); // a redraw of its own meanwhile
+        const starts = tapPause.starts();
+        expect(buttons().length).toBeGreaterThan(2);
+        expect(buttons().every((b) => b.getAttribute('aria-disabled') === 'true')).toBe(true);
+        section().querySelectorAll('.wg-row, .wg-btn').forEach((el) => {
+            el.click();
+            el.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        });
+        await materializationSettled();
+        expect(acts).toHaveLength(written);
+        expect(start).not.toHaveBeenCalled();
+        expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true);
+        expect(tapPause.starts()).toBe(starts);
+
+        tapPause.end();
+        expect(buttons().some((b) => b.hasAttribute('aria-disabled'))).toBe(false);
+        by('Start').click();
+        expect(start).toHaveBeenCalledTimes(1);
+        by('Take').click();
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+        expect(acts).toHaveLength(written + 1);
+        // Undo (dead for its own first moment, offline-ui.test.js) puts it back.
+        toast.mock.calls.at(-1)[2].action.onClick();
+        await vi.waitFor(() => expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[written].occ_ids.map(String) }));
+        await materializationSettled();
     });
 
     // testscenarios/web/today-offline-take-grouped.yaml (bd med-s2q8): a card
@@ -4170,6 +4426,74 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(rows.map((r) => r.querySelector('.wg-row__meta').textContent.slice(0, 5))).toEqual(['14:00']);
     });
 
+    // testscenarios/common/med-second-tap.yaml (bd med-4kmt.20): without an
+    // account the next dose may not be cached when the second write starts.
+    it('without an account, two doses taken in a row: no error at any paint; a read that fails afterwards shows it', async () => {
+        clock = at(8, 50);
+        env = boot(undefined, { wrapApiCallDirect: true });
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        const { window, document, tapPause } = env;
+        window.eval(fs.readFileSync(path.resolve(path.dirname(TODAY_JS), '../cached-fetch.js'), 'utf8'));
+        document.documentElement.classList.add('wg-local-vault');
+        for (const [name, time] of [['Metformin', '09:57'], ['Zinc', '09:58']]) {
+            await window.apiCall('/api/medications', 'POST', { name, dosage: '1mg', schedule: JSON.stringify({ type: 'daily', times: [time] }) });
+        }
+        const realApiCall = window.apiCall;
+        const realDirect = window.apiCallDirect;
+        const acts = [];
+        let gate = null;
+        let broken = false;
+        const failing = (p) => broken && /next-intake|\/api\/doses\?/.test(p);
+        window.apiCall = async (p, method, ...rest) => {
+            if (failing(p)) return null;
+            if (p === '/api/doses/act') { acts.push(p); await gate; }
+            return realApiCall(p, method, ...rest);
+        };
+        window.apiCallDirect = async (p, ...rest) => {
+            if (failing(p)) throw new Error('read failed');
+            return realDirect(p, ...rest);
+        };
+        const errors = [];
+        const realRender = window.TodayDashboard.renderToday;
+        window.TodayDashboard.renderToday = (state, root, opts) => {
+            const out = realRender(state, root, opts);
+            errors.push(root.querySelector('.wg-error')?.textContent ?? null);
+            return out;
+        };
+        const takes = () => [...document.querySelectorAll('#today-content [data-section="next-up"] [data-action="take"]')];
+        clock = at(10, 0);
+        await openToday(window);
+        expect(takes()).toHaveLength(2);
+
+        takes()[0].click();
+        await vi.waitFor(() => expect(tapPause.running()).toBe(true));
+        await vi.waitFor(() => expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(false));
+        await window.loadToday();
+        expect(takes()).toHaveLength(1);
+        // Evicted by the first write's own invalidation; the second starts before a reload.
+        await window.DataStore.invalidateKey('next_intake');
+        let release;
+        gate = new Promise((resolve) => { release = resolve; });
+        tapPause.end();
+        takes()[0].click();
+        await vi.waitFor(() => expect(acts).toHaveLength(2));
+        expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(true);
+        expect(await window.DataStore.getCached('next_intake')).toBeNull();
+        await window.loadToday(); // the optimistic change's own refresh
+        release();
+        await vi.waitFor(() => expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(false));
+        await materializationSettled();
+        await window.loadToday();
+        expect(takes()).toHaveLength(0);
+        expect(errors.length).toBeGreaterThan(5);
+        expect(errors.filter(Boolean)).toEqual([]);
+
+        broken = true;
+        await window.DataStore.invalidateKey('next_intake');
+        await window.loadToday();
+        expect(document.querySelector('#today-content .wg-error').textContent).toBe('Couldn’t load your day.Retry');
+    });
+
     // testscenarios/common/today-missed-fold.yaml + med-dose-taken.yaml (kit
     // TD1–TD4): two missed days fold into one row whose Mark all taken stamps
     // each dose at its planned time and Skip all skips them, each with one
@@ -4226,7 +4550,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(acts.map((a) => [a.action, a.taken_at, a.occ_ids.length])).toEqual([
             ['take', iso(day(24, 9, 0)), 1], ['take', iso(day(25, 9, 0)), 1],
         ]);
-        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, action: { label: 'Undo' } });
+        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         await vi.waitFor(() => expect(fold()).toBeNull());
         await materializationSettled();
         expect(await stock()).toBe(8);

@@ -19,6 +19,10 @@ object LocalOrigin {
     /** Bridge ops only the bundled app may call (bd med-nt9p.32.4); an account page gets "unsupported". */
     val LOCAL_OPS = setOf(
         "setEgressHosts", "local.reset", "local.leave",
+        // none | has-data | lost, kept outside the WebView (bd med-4kmt.5, LocalState.kt).
+        "local.state",
+        // Ends the process, and starts the app again when it is in front (bd med-4kmt.19, AppRestart.kt).
+        "app.restart",
         // The anonymous trial (bd med-nt9p.32.8.4, Attest.kt): an account page never reaches it.
         "attest.status", "attest.enroll", "attest.setPass", "attest.assert",
         // The optional app lock's Settings row (bd med-nt9p.32.9, LocalLock.kt).

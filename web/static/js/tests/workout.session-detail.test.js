@@ -531,6 +531,138 @@ describe('Workout session takeover (med-xso6.21)', () => {
         expect(window.WorkoutSessionsState.logs[0].sets_completed).toBe(1);
     });
 
+    // Reload, reopen and the stored record: cloud.shim-contract.workout-sessions
+    // (real domain); the weight-check note: features.workout-sessions.
+    describe('an un-ticked set keeps its row and its values (med-5rpf)', () => {
+        const [warmup, drop, normal] = [
+            { weight_kg: 40, reps: 12, set_type: 'warmup' },
+            { weight_kg: 62.505, reps: 7, set_type: 'drop', rpe: 9, confirmed: true }, // 3 decimals: an import, typed ones have 2
+            { weight_kg: 65, reps: 5, set_type: 'normal' },
+        ];
+        const indexed = (...sets) => sets.map((s, i) => ({ set_index: i, ...s }));
+        const plan = (target_sets) => ({ variant_id: 5, exercise_snapshot: [
+            { exercise_id: 10, exercise_name: 'Bench', target_sets, target_reps_min: 8, target_weight_kg: 60 }] });
+        const openLogged = (sessionOverrides, extra) => openSession(env.window,
+            [logFixture({ sets: indexed(warmup, drop, normal) })], sessionOverrides,
+            (endpoint) => (endpoint.includes('/logs/update') ? { ok: true } : extra && extra(endpoint)));
+        const tick = (row) => setRows(env.document)[row].querySelector('.wg-set__done').click();
+        const sets = () => JSON.parse(JSON.stringify(env.window.WorkoutSessionsState.logs[0].sets));
+        const kg = (row) => setRows(env.document)[row].querySelector('[data-field="weight_kg"]').firstChild.textContent;
+        // Every row: its weight, with "·" in front while it is open.
+        const view = () => setRows(env.document).map((r, i) => (r.classList.contains('wg-set--done') ? '' : '·') + kg(i));
+        const saves = () => env.window.apiCall.mock.calls.filter((c) => c[0] === '/api/workout/sessions/logs/update').map((c) => c[2].sets);
+        const save = async () => { expect(await env.window.flushPendingAutosave()).toBe(true); return JSON.parse(JSON.stringify(saves().at(-1))); };
+
+        it('the middle one of three: the others stay done and are saved; a second tap brings back exactly that set', async () => {
+            await openLogged();
+            tick(1);
+            expect(view()).toEqual(['40', '·62.51', '65']);
+            const row = setRows(env.document)[1];
+            expect(row.querySelector('[data-field="reps"]').firstChild.textContent).toBe('7');
+            expect(row.querySelector('.wg-set__idx').textContent).toBe('D');
+            expect(row.querySelector('[data-field="reps"] small').textContent).toBe('RPE 9');
+            expect(logsEl(env.document).querySelector('.wg-effort [aria-label="Set 2, RPE 9"]').getAttribute('aria-pressed')).toBe('true');
+            expect(await save()).toEqual(indexed(warmup, normal));
+            tick(1);
+            expect(view()).toEqual(['40', '62.51', '65']);
+            expect(await save()).toEqual(indexed(warmup, drop, normal));
+        });
+
+        it('each row in turn, and all of them in any order', async () => {
+            await openLogged();
+            for (const r of [0, 1, 2]) {
+                tick(r);
+                expect(sets()).toEqual(indexed(...[warmup, drop, normal].filter((_, i) => i !== r)));
+                tick(r);
+                expect(sets()).toEqual(indexed(warmup, drop, normal));
+            }
+            for (const r of [1, 0, 2]) tick(r);
+            expect(view()).toEqual(['·40', '·62.51', '·65']);
+            expect(sets()).toEqual([]);
+            tick(2);
+            tick(0);
+            expect(sets()).toEqual(indexed(warmup, normal));
+            tick(1);
+            expect(sets()).toEqual(indexed(warmup, drop, normal));
+        });
+
+        it('two quick taps change only that set, also when both reach the same button', async () => {
+            await openLogged();
+            const button = setRows(env.document)[1].querySelector('.wg-set__done');
+            button.click();
+            await save();
+            button.click(); // replaced by the re-render: its tap was an un-tick, and that is done
+            expect(view()).toEqual(['40', '·62.51', '65']);
+            tick(1);
+            await save();
+            tick(1);
+            tick(1);
+            await save();
+            for (const sent of saves()) {
+                expect(sent.filter((s) => s.weight_kg !== drop.weight_kg).map(({ set_index: _i, ...s }) => ({ ...s }))).toEqual([warmup, normal]);
+            }
+            expect(saves().at(-1)).toHaveLength(3);
+        });
+
+        it('an open row ticked below another open one stays there; the saved order is top to bottom', async () => {
+            await openSession(env.window, [], plan(3), (endpoint) => (endpoint.includes('/logs/create') ? { id: 501 } : undefined));
+            const type = (row, delta) => {
+                setRows(env.document)[row].querySelector('[data-field="weight_kg"]').click();
+                setRows(env.document)[row].querySelectorAll('.wg-set__adjust button')[delta].click();
+            };
+            type(2, 1); // row 3: 62.5
+            tick(2);
+            expect(view()).toEqual(['·60', '·60', '62.5']);
+            // The set just ticked is the one to rate, wherever it is.
+            const rated = () => logsEl(env.document).querySelector('.wg-effort__label b').textContent;
+            expect(rated()).toBe('Set 3');
+            tick(1);
+            expect(rated()).toBe('Set 2');
+            expect(sets().map((s) => [s.set_index, s.weight_kg])).toEqual([[0, 60], [1, 62.5]]);
+            tick(0);
+            expect(sets().map((s) => [s.set_index, s.weight_kg])).toEqual([[0, 60], [1, 60], [2, 62.5]]);
+        });
+
+        it('a weight change goes to the open rows below only, never to a done set around the gap', async () => {
+            await openLogged(plan(4));
+            tick(1);
+            const set = (row, value) => env.window._setSessionSetField(0, row, 'weight_kg', value);
+            set(2, '70'); // a done row below the gap
+            expect(view()).toEqual(['40', '·62.51', '70', '·70']);
+            set(0, '45'); // a done row above it
+            expect(view()).toEqual(['45', '·45', '70', '·45']);
+            set(1, '50'); // the gap itself
+            expect(view()).toEqual(['45', '·50', '70', '·50']);
+            tick(1);
+            expect(sets()[1]).toEqual({ set_index: 1, weight_kg: 50, reps: 7, set_type: 'drop', rpe: 9 }); // confirmed was for the old weight
+        });
+
+        it('"Try N kg" fills the un-ticked row, not a done one', async () => {
+            await openLogged(undefined, (endpoint) => (endpoint.startsWith('/api/workout/exercises/suggest-target') ? { target_weight_kg: 70 } : undefined));
+            tick(1);
+            const press = async (sel) => (await vi.waitFor(() => {
+                const el = logsEl(env.document).querySelector(sel);
+                expect(el).not.toBeNull();
+                return el;
+            })).click();
+            await press('.wg-workouts-session-exercise__suggest-chip');
+            await press('.wg-workouts-session-exercise__suggest-apply');
+            expect(view()).toEqual(['40', '·70', '65']);
+        });
+
+        it('deleting around the gap removes that row only', async () => {
+            await openLogged();
+            env.window.safeConfirm = vi.fn(async (_msg, done) => done(true));
+            tick(1);
+            await env.window._deleteSessionSet(0, 2); // the done set below it
+            expect(view()).toEqual(['40', '·62.51']);
+            expect(saves().at(-1)).toEqual(indexed(warmup));
+            await env.window._deleteSessionSet(0, 1); // the open row itself
+            expect(view()).toEqual(['40']);
+            expect(sets()).toEqual(indexed(warmup));
+        });
+    });
+
     describe('delete a set (kit WA7/WA7b, med-okwf.6)', () => {
         const threeSets = () => logFixture({ sets: [
             { set_index: 0, weight_kg: 60, reps: 8, set_type: 'normal' },
@@ -947,6 +1079,979 @@ describe('Workout session takeover (med-xso6.21)', () => {
         expect(deleteBtn.classList.contains('wg-btn--icon')).toBe(true);
         expect(deleteBtn.querySelector('svg')).not.toBeNull();
         expect(deleteBtn.getAttribute('aria-label')).toBe('Remove exercise');
+    });
+
+    // Swipe between exercises (med-gvp5): one box per exercise, then "What's
+    // next?", in a native scroll-snap strip.
+    describe('the exercise strip (med-gvp5)', () => {
+        const W = 400;
+        const strip = () => env.document.querySelector('#workout-session-logs > .wg-session-strip');
+        const boxes = () => Array.from(strip().children);
+        const names = () => boxes().map((b) => (b.querySelector('.wg-ex__name') || {}).textContent ?? null);
+        const live = () => boxes().map((b, i) => (b.hasAttribute('inert') ? -1 : i)).filter((i) => i >= 0);
+        const foot = (dir) => env.document.querySelector(`.wg-workouts-session-actions__${dir}`);
+        const view = () => ({ at: strip().scrollLeft / W, names: names(), live: live() });
+        const three = () => [
+            logFixture({ exercise_name: 'Bench' }),
+            logFixture({ id: 2, exercise_id: 11, exercise_name: 'Overhead' }),
+            logFixture({ id: 3, exercise_id: 12, exercise_name: 'Row' }),
+        ];
+
+        // Mirrors the CSSOM View contract the strip reads (offsetLeft of a flex
+        // item in its positioned scroller, clientWidth 0 while an ancestor is
+        // display:none): jsdom has no layout and answers 0 everywhere. It can't
+        // show where an engine lands a flick, that scrollLeft clamps, or that a
+        // scroller moves under a finger: FlowQAWorkoutSwipeTests and
+        // android/qa/scenarios/workout-swipe.mjs prove that part on devices.
+        function fakeLayout(window) {
+            const shown = (el) => !window.document.getElementById('workout-session-modal').classList.contains('hidden') && el.isConnected;
+            Object.defineProperty(window.HTMLElement.prototype, 'offsetLeft', { configurable: true, get() {
+                return this.classList.contains('wg-session-strip__box') && shown(this) ? Array.from(this.parentNode.children).indexOf(this) * W : 0;
+            } });
+            Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', { configurable: true, get() {
+                return this.classList.contains('wg-session-strip') && shown(this) ? W : 0;
+            } });
+            Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', { configurable: true, get() {
+                return this.classList.contains('wg-session-strip__box') && shown(this) ? W : 0;
+            } });
+        }
+
+        beforeEach(() => fakeLayout(env.window));
+
+        // What the engine reports while the strip moves: the new scrollLeft,
+        // then a scroll event (CSSOM View "scroll"); at rest a scrollend, which
+        // WebView 113 and older iPhones never send.
+        // The page's clock stands still but for the test: each movement comes 1 s
+        // after all before it, `tap` counts from it.
+        let clock;
+        let movedAt;
+        const stamped = (event, at) => Object.defineProperty(event, 'timeStamp', { value: at });
+        beforeEach(() => {
+            clock = movedAt = 100_000;
+            env.window.performance.now = () => clock;
+        });
+        const scrolled = () => {
+            movedAt = clock += 1000;
+            strip().dispatchEvent(stamped(new env.window.Event('scroll'), movedAt));
+        };
+        const dragTo = (pos) => {
+            strip().scrollLeft = pos * W;
+            scrolled();
+        };
+        // Touch Events: `touches` holds the fingers still on the screen, `changedTouches`
+        // the one that came down or went up, known by its identifier.
+        const touch = (type, id, down, target = strip()) => {
+            const fingers = (ids) => ids.map((identifier) => ({ identifier, clientX: 0, clientY: 0 }));
+            target.dispatchEvent(Object.assign(new env.window.Event(type, { bubbles: true }), { touches: fingers(down), changedTouches: fingers([id]) }));
+        };
+        const swipeTo = (k) => {
+            dragTo((strip().scrollLeft / W + k) / 2);
+            dragTo(k);
+            strip().dispatchEvent(new env.window.Event('scrollend'));
+        };
+
+        it('a settle does what Next / Prev do, down to "What’s next?", and leaves one card', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            expect(view()).toEqual({ at: 0, names: ['Bench', null, null, null], live: [0] });
+
+            const seen = [];
+            const look = () => seen.push({
+                ...view(), current: window.WorkoutSessionsState.ui.current, addStep: !!window.WorkoutSessionsState.ui.addStep,
+                now: Array.from(document.querySelectorAll('#workout-session-prog .wg-session-prog__seg')).map((s) => s.className),
+                foot: [foot('prev').disabled, foot('next').disabled, document.getElementById('workout-session-add-btn').hidden],
+            });
+            for (const k of [1, 2, 3, 2, 1, 0]) { swipeTo(k); look(); }
+            const bySwipe = seen.splice(0);
+            for (const dir of ['next', 'next', 'next', 'prev', 'prev', 'prev']) { foot(dir).click(); look(); }
+            expect(bySwipe).toEqual(seen);
+            expect(bySwipe.map((s) => s.names.filter(Boolean))).toEqual([['Overhead'], ['Row'], ['What’s next?'], ['Row'], ['Overhead'], ['Bench']]);
+            expect(bySwipe.map((s) => [s.at, s.live])).toEqual([1, 2, 3, 2, 1, 0].map((k) => [k, [k]]));
+            // The ends: nothing before the first, nothing after "What's next?".
+            expect(bySwipe.map((s) => s.foot)).toEqual([
+                [false, false, false], [false, false, false], [false, true, true], [false, false, false], [false, false, false], [true, false, false]]);
+        });
+
+        it('one card at rest after a tick and after a drag that comes back; an empty session is one box', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            setRows(env.document)[0].querySelector('.wg-set__done').click();
+            expect(view()).toEqual({ at: 0, names: ['Bench', null, null, null], live: [0] });
+            dragTo(0.4);
+            expect(names()).toEqual(['Bench', 'Overhead', null, null]);
+            swipeTo(0);
+            expect(view()).toEqual({ at: 0, names: ['Bench', null, null, null], live: [0] });
+
+            await openSession(window, []);
+            expect(view()).toEqual({ at: 0, names: ['What’s next?'], live: [0] });
+        });
+
+        it('a drag fills the neighbours, inert, and leaves the current card alone; only their history is read', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            await new Promise((r) => setTimeout(r, 0));
+            const card = boxes()[0].firstChild;
+            const before = window.apiCall.mock.calls.length;
+            dragTo(0.2);
+            expect(names()).toEqual(['Bench', 'Overhead', null, null]);
+            expect(live()).toEqual([0]);
+            expect(boxes()[0].firstChild).toBe(card);
+            expect(boxes()[1].querySelector('#exercise-log-1 .wg-set__done')).not.toBeNull();
+            await new Promise((r) => setTimeout(r, 0));
+            const calls = window.apiCall.mock.calls.slice(before).map((c) => c[0]);
+            expect(calls.some((c) => c.startsWith('/api/workout/exercises/history?name=Overhead'))).toBe(true);
+            expect(calls.some((c) => c.includes('weight-check'))).toBe(false);
+            swipeTo(1);
+            dragTo(1.2);
+            expect(names()).toEqual(['Bench', 'Overhead', 'Row', null]);
+            expect(live()).toEqual([1]);
+        });
+
+        it('two flicks in a row land two exercises on, also from the last but one to "What’s next?"', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            // The second flick starts before the first one settled: no scrollend at box 1.
+            dragTo(0.6);
+            dragTo(1);
+            dragTo(1.5);
+            expect(names()).toEqual(['Bench', 'Overhead', 'Row', null]);
+            swipeTo(2);
+            expect(view()).toEqual({ at: 2, names: [null, null, 'Row', null], live: [2] });
+
+            foot('prev').click();
+            dragTo(2);
+            swipeTo(3);
+            expect(window.WorkoutSessionsState.ui.current).toBe(2);
+            foot('prev').click();
+            expect(names()).toEqual([null, null, 'Row', null]);
+        });
+
+        it('three ticked sets, a changed draft and a running rest: Next and a swipe leave the same payload and rest bar', async () => {
+            const route = async (move) => {
+                const { window, document } = env;
+                vi.useFakeTimers();
+                await openSession(window, [], { variant_id: 5, exercise_snapshot: [
+                    { exercise_id: 20, exercise_name: 'Fly', target_sets: 4, target_reps_min: 12, target_weight_kg: 15 },
+                    { exercise_id: 21, exercise_name: 'Dip', target_sets: 2, target_reps_min: 8, target_weight_kg: 0 },
+                ] }, (endpoint) => (endpoint.includes('/logs/create') ? { id: 501 } : undefined));
+                for (let i = 0; i < 3; i++) setRows(document)[i].querySelector('.wg-set__done').click();
+                setRows(document)[3].querySelectorAll('.wg-set__adjust button')[1].click(); // +2.5 kg on the draft
+                move();
+                expect(names()).toEqual([null, 'Dip', null]);
+                const rest = document.getElementById('workout-session-rest');
+                const bar = [rest.hidden, rest.querySelector('.wg-rest__time').textContent];
+                await vi.advanceTimersByTimeAsync(900);
+                const writes = window.apiCall.mock.calls.filter((c) => c[1] === 'POST').map((c) => c.slice(0, 3));
+                foot('prev').click();
+                const draft = setRows(document)[3].querySelector('.wg-set__cell').firstChild.textContent;
+                return JSON.parse(JSON.stringify({ bar, writes, draft }));
+            };
+            const byNext = await route(() => foot('next').click());
+            expect(byNext.writes[0][2].sets.length).toBe(3);
+            expect(byNext.draft).toBe('17.5');
+            expect(byNext.bar[0]).toBe(false);
+
+            vi.useRealTimers();
+            env.cleanup();
+            env = loadFrontendEnv({ withWorkout: true });
+            fakeLayout(env.window);
+            expect(await route(() => swipeTo(1))).toEqual(byNext);
+        });
+
+        it('Notes typed before a swipe are saved once, on their own exercise', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            swipeTo(1);
+            const save = vi.spyOn(window, 'updateLocalLog');
+            const input = boxes()[1].querySelector('.wg-workouts-session-exercise__field--notes input');
+            input.focus();
+            input.value = 'slow negatives';
+            // A browser fires change when a typed-in field loses focus (HTML
+            // "commit"); jsdom knows no typing, so the blur is answered here.
+            input.addEventListener('blur', () => input.dispatchEvent(new window.Event('change', { bubbles: true })), { once: true });
+            swipeTo(2);
+            expect(save.mock.calls).toEqual([[1, 'notes', 'slow negatives']]);
+            swipeTo(1);
+            expect(boxes()[1].querySelector('.wg-workouts-session-exercise__field--notes input').value).toBe('slow negatives');
+            expect(window.WorkoutSessionsState.logs.map((l) => l.notes)).toEqual(['', 'slow negatives', '']);
+        });
+
+        it('history landing mid-drag fills in the numbers without moving the strip', async () => {
+            const { window } = env;
+            const land = {};
+            await openSession(window, three().map((l) => ({ ...l, sets_completed: 0, status: '' })), null, (endpoint) => {
+                const name = new URL(endpoint, 'http://x').searchParams.get('name');
+                if (!endpoint.startsWith('/api/workout/exercises/history')) return undefined;
+                return new Promise((r) => { land[name] = () => r([{ date: '2026-04-19', session_id: 70, sets: [{ weight_kg: 62.5, reps: 6 }] }]); });
+            });
+            dragTo(0.4);
+            await vi.waitFor(() => expect(Object.keys(land)).toEqual(['Bench', 'Overhead']));
+            land.Bench();
+            land.Overhead();
+            await vi.waitFor(() => [0, 1].forEach((i) => expect(boxes()[i].querySelector('.wg-set__cell').textContent).toContain('62.5')));
+            expect(strip().scrollLeft).toBe(0.4 * W);
+            expect(live()).toEqual([0]);
+            const shown = boxes()[1].querySelector('.wg-set').textContent;
+            swipeTo(1);
+            expect(boxes()[1].querySelector('.wg-set').textContent).toBe(shown);
+        });
+
+        it('an exercise added or removed puts the strip on the new current one; a late scrollend steps nowhere', async () => {
+            const { window, document } = env;
+            const logs = three().slice(0, 2);
+            await openSession(window, logs, null, (endpoint, method, body) => {
+                if (endpoint.startsWith('/api/workout/sessions/suggest-next?')) return [{ id: 12, name: 'Face pull' }];
+                if (endpoint === '/api/workout/sessions/logs/create') {
+                    logs.push(logFixture({ id: 9, exercise_id: 12, exercise_name: body.exercise_name, status: '', sets_completed: 0 }));
+                    return { id: 9 };
+                }
+                return endpoint.includes('/logs/delete') ? { ok: true } : undefined;
+            });
+            swipeTo(1);
+            swipeTo(2);
+            const row = await vi.waitFor(() => {
+                const r = document.querySelector('#workout-session-addstep .wg-row');
+                expect(r).not.toBeNull();
+                return r;
+            });
+            row.click();
+            await vi.waitFor(() => expect(names()).toEqual([null, null, 'Face pull', null]));
+            await vi.waitFor(() => expect(logs.length).toBe(3));
+            expect(strip().scrollLeft).toBe(2 * W);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            expect(view()).toEqual({ at: 2, names: [null, null, 'Face pull', null], live: [2] });
+
+            swipeTo(1);
+            window.safeConfirm = vi.fn(async (_msg, done) => done(true));
+            dragTo(1.3);
+            await window.deleteExerciseLog(1);
+            expect(view()).toEqual({ at: 1, names: [null, 'Face pull', null], live: [1] });
+            strip().dispatchEvent(new window.Event('scrollend'));
+            expect(view()).toEqual({ at: 1, names: [null, 'Face pull', null], live: [1] });
+        });
+
+        it('the overview has no strip and no steps; closing it returns to the exercise', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            swipeTo(1);
+            const old = strip();
+            window.toggleWorkoutSessionOverview(true);
+            expect(strip()).toBeNull();
+            old.dispatchEvent(new window.Event('scrollend'));
+            window._goToSessionBox(2);
+            expect(window.WorkoutSessionsState.ui).toMatchObject({ overview: true, current: 1 });
+            window.toggleWorkoutSessionOverview(false);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            expect(document.getElementById('workout-session-actions').hidden).toBe(false);
+        });
+
+        it('without scrollend it settles once the strip is quiet on a box, never between two', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            touch('touchstart', 0, [0]);
+            dragTo(0.5);
+            await vi.advanceTimersByTimeAsync(5000); // a finger holding still
+            expect(window.WorkoutSessionsState.ui.current).toBe(0);
+            expect(names()).toEqual(['Bench', 'Overhead', null, null]);
+            touch('touchend', 0, []);
+            dragTo(0.9);
+            dragTo(1);
+            expect(window.WorkoutSessionsState.ui.current).toBe(0);
+            await vi.advanceTimersByTimeAsync(150);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+        });
+
+        // Mirrors Chromium 113 (no scrollend): a vertical scroll that starts during
+        // the snap animation ends it, and the strip rests between two boxes. Touch
+        // Events: `touches` holds the fingers still on the screen. That the engine
+        // really stops there only a real one shows (android/qa workout-swipe).
+        it('left between two exercises with no finger down, it goes to the nearest like a settle, once', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            delete window.onscrollend; // jsdom has it, 113 doesn't
+            expect('onscrollend' in window).toBe(false);
+            const step = vi.spyOn(window, '_goToSessionBox');
+            const rest = async (pos) => {
+                touch('touchstart', 0, [0]);
+                dragTo(pos);
+                await vi.advanceTimersByTimeAsync(5000);
+                touch('touchstart', 1, [0, 1]);
+                touch('touchend', 1, [0]); // one finger is still down
+                await vi.advanceTimersByTimeAsync(5000);
+                expect(strip().scrollLeft).toBe(pos * W);
+                touch('touchend', 0, []);
+                dragTo(pos + 0.01); // still moving
+                await vi.advanceTimersByTimeAsync(90);
+                expect(strip().scrollLeft).toBe((pos + 0.01) * W);
+                await vi.advanceTimersByTimeAsync(5000);
+            };
+            await rest(0.6);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            expect(step.mock.calls).toEqual([[1]]);
+            await rest(1.3);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            expect(step).toHaveBeenCalledTimes(1);
+
+            window.onscrollend = null; // an engine with scrollend finishes its own snap: it gets the time
+            touch('touchstart', 0, [0]);
+            dragTo(1.6);
+            touch('touchend', 0, []);
+            await vi.advanceTimersByTimeAsync(500);
+            expect(strip().scrollLeft).toBe(1.6 * W);
+            await vi.advanceTimersByTimeAsync(5000);
+            expect([view().at, live()]).toEqual([2, [2]]);
+        });
+
+        // Chromium 113 and 141 with a second finger on the header or the footer during
+        // a swipe: the engine's own snap never comes, and the page stood between two
+        // exercises until the next swipe (bd med-5ot3).
+        it.each([['with', null], ['without', undefined]])('a second finger elsewhere on the page never leaves it between two exercises (%s scrollend)', async (_, scrollend) => {
+            const { window, document } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            if (scrollend === undefined) delete window.onscrollend;
+            const header = document.getElementById('workout-session-prog');
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            touch('touchstart', 1, [0, 1], header);
+            dragTo(0.6);
+            touch('touchend', 0, [1]); // the other one stays on the header
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            touch('touchend', 1, [], header);
+
+            // Both on the page: it stays under the one that is still down.
+            touch('touchstart', 0, [0]);
+            touch('touchstart', 1, [0, 1]);
+            dragTo(1.4);
+            touch('touchend', 0, [1]);
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(view().at).toBe(1.4);
+            touch('touchend', 1, []);
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+        });
+
+        // What is entered next belongs to the exercise on the screen (bd med-5ot3).
+        it('after a second finger, a Close during the slide and a Next while held, a weight and a tick are stored for the exercise shown', async () => {
+            const { window, document } = env;
+            const ids = { Bench: 1, Overhead: 2, Row: 3 };
+            const saves = [];
+            const open = () => openSession(window, three().map((l) => ({ ...l, sets_completed: 1, sets: [{ set_index: 0, weight_kg: 60, reps: 8, set_type: 'normal' }] })), {
+                variant_id: 5, exercise_snapshot: three().map((l) => ({ exercise_id: l.exercise_id, exercise_name: l.exercise_name, target_sets: 2, target_reps_min: 8, target_weight_kg: 60 })),
+            }, (endpoint, _, body) => {
+                if (!endpoint.includes('/logs/update')) return undefined;
+                saves.push(body);
+                return { ok: true };
+            });
+            const faults = {
+                'second finger': () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.6);
+                    touch('touchstart', 1, [0, 1], document.getElementById('workout-session-prog'));
+                    touch('touchend', 0, [1]);
+                },
+                'closed during the slide': async () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.6);
+                    touch('touchend', 0, []);
+                    window.closeWorkoutSessionModal();
+                    await vi.advanceTimersByTimeAsync(700);
+                    await open();
+                },
+                'Next while held': () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.7);
+                    foot('next').click();
+                    touch('touchend', 0, []);
+                    dragTo(1);
+                },
+            };
+            vi.useFakeTimers();
+            const shown = [];
+            for (const [name, fault] of Object.entries(faults)) {
+                await open();
+                while (window._sessionBox() > 0) foot('prev').click();
+                await fault();
+                await vi.advanceTimersByTimeAsync(3000);
+                saves.length = 0;
+                const card = boxes()[strip().scrollLeft / W];
+                const title = card.querySelector('.wg-ex__name').textContent;
+                shown.push([name, title]);
+                const next = card.querySelector('.wg-set:not(.wg-set--done)');
+                Array.from(next.querySelectorAll('button')).find((b) => b.textContent.trim() === '+2.5').click();
+                Array.from(card.querySelectorAll('.wg-set'))[1].querySelector('.wg-set__done').click();
+                expect(await window.flushPendingAutosave(), name).toBe(true);
+                expect(saves.filter((s) => (s.sets || []).length === 2).map((s) => [s.id ?? s.log_id, s.sets[1].weight_kg]), name).toEqual([[ids[title], 62.5]]);
+                window.closeWorkoutSessionModal();
+                await vi.advanceTimersByTimeAsync(700);
+            }
+            expect(shown).toEqual([['second finger', 'Overhead'], ['closed during the slide', 'Bench'], ['Next while held', 'Row']]);
+        });
+
+        it('Next and Prev go from the exercise in view, also while the page is between two', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            const after = async (current, pos, dir) => {
+                while (window._sessionBox() < current) foot('next').click();
+                while (window._sessionBox() > current) foot('prev').click();
+                dragTo(pos);
+                foot(dir).click();
+                return [window._sessionBox(), view().at, live()];
+            };
+            expect(await after(1, 0.4, 'next')).toEqual([1, 1, [1]]); // was: the third, skipping one
+            expect(await after(1, 0.6, 'next')).toEqual([2, 2, [2]]);
+            expect(await after(0, 0.6, 'next')).toEqual([2, 2, [2]]);
+            expect(await after(1, 1.6, 'prev')).toEqual([1, 1, [1]]);
+            expect(await after(1, 1.4, 'prev')).toEqual([0, 0, [0]]);
+            // The ends: a button is off only when nothing is on that side of the one in view.
+            const off = () => [foot('prev').disabled, foot('next').disabled];
+            expect(off()).toEqual([true, false]);
+            expect(await after(0, 0.6, 'prev')).toEqual([0, 0, [0]]);
+            dragTo(0.6);
+            expect(off()).toEqual([false, false]);
+            dragTo(0.4);
+            expect(off()).toEqual([true, false]);
+            swipeTo(3);
+            expect(off()).toEqual([false, true]);
+            expect(await after(3, 2.4, 'next')).toEqual([3, 3, [3]]);
+            dragTo(2.4);
+            expect(off()).toEqual([false, false]);
+            swipeTo(3);
+            expect(off()).toEqual([false, true]);
+        });
+
+        // The engine still snaps for the finger that held the page, back to where it was
+        // (Chromium 124 and 141).
+        it('Next pressed while a finger holds the page counts, also when the engine snaps back at the lift', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            const later = (ms) => vi.advanceTimersByTimeAsync(ms);
+            swipeTo(1);
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            foot('next').click();
+            await later(400);
+            touch('touchend', 0, []);
+            dragTo(0); // the engine's own snap
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([1, 1, [1]]);
+
+            // A slow phone: the press's own scrollend comes after the lift, the snap back later still.
+            touch('touchstart', 0, [0]);
+            dragTo(1.7);
+            foot('prev').click();
+            touch('touchend', 0, []);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(200);
+            dragTo(2);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([1, 1, [1]]);
+
+            // Next pressed again right after that lift counts on from there.
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            foot('next').click();
+            touch('touchend', 0, []);
+            await later(50);
+            foot('next').click();
+            await later(900);
+            expect([window._sessionBox(), view().at, live()]).toEqual([2, 2, [2]]);
+            foot('prev').click();
+
+            // A new finger ends that: its swipe goes where it goes.
+            touch('touchstart', 0, [0]);
+            dragTo(1.3);
+            foot('prev').click();
+            touch('touchend', 0, []);
+            touch('touchstart', 1, [1]);
+            dragTo(2);
+            touch('touchend', 1, []);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([2, 2, [2]]);
+        });
+
+        // Chromium 141 keeps a snap that is cut short when the strip leaves the screen,
+        // and the next touch goes there (bd med-5ot3). Only its own end clears it, which
+        // a real engine shows (android/qa workout-swipe).
+        it('closed, or left for the overview, during the slide: the page waits for its end, a little; at rest it goes at once', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            const modal = document.getElementById('workout-session-modal');
+            const closed = () => modal.classList.contains('hidden');
+            const later = (ms) => vi.advanceTimersByTimeAsync(ms);
+            const end = () => { dragTo(2); strip().dispatchEvent(new window.Event('scrollend')); };
+            const slide = () => { touch('touchstart', 0, [0]); dragTo(1.4); touch('touchend', 0, []); };
+            const reopen = async () => { await window.showWorkoutSessionModal(77); return [view().at, live()]; };
+            swipeTo(1);
+            slide();
+            window.closeWorkoutSessionModal();
+            await later(50);
+            expect(closed()).toBe(false);
+            end();
+            await later(0);
+            expect(closed()).toBe(true);
+            expect(await reopen()).toEqual([1, [1]]); // a session being closed keeps its exercise
+
+            slide();
+            window.closeWorkoutSessionModal();
+            await later(610); // the end never comes
+            expect(closed()).toBe(true);
+            expect(await reopen()).toEqual([1, [1]]);
+
+            window.closeWorkoutSessionModal();
+            await later(0);
+            expect(closed()).toBe(true);
+            expect(await reopen()).toEqual([1, [1]]);
+
+            slide();
+            window.toggleWorkoutSessionOverview();
+            await later(50);
+            expect(strip()).not.toBeNull();
+            end();
+            await later(0);
+            expect(strip()).toBeNull();
+            window.toggleWorkoutSessionOverview();
+            expect(view().at).toBe(2); // the exercise swiped to
+        });
+
+        // A tick at the end of a long card takes the ± away: spare room below keeps
+        // the rows still. It belongs to that card, so it goes when the box is left,
+        // reopened or gets another exercise.
+        describe('the spare room after a tick at the scroll end (med-2npr)', () => {
+            const ROOM = 'wg-session-strip__box--room';
+            const roomy = () => boxes().map((b, i) => (b.classList.contains(ROOM) ? i : -1)).filter((i) => i >= 0);
+            const frame = () => new Promise((r) => env.window.requestAnimationFrame(r));
+            const tickLast = () => {
+                const box = strip().querySelector('.wg-session-strip__box:not([inert])');
+                // jsdom has no layout: the ± row is 44 px, the room 400, the rest scrolls 200.
+                let top = 0;
+                const max = () => 200 + (box.querySelector('.wg-set__adjust') ? 44 : 0) + (box.classList.contains(ROOM) ? 400 : 0);
+                Object.defineProperty(box, 'scrollTop', { configurable: true, get: () => (top = Math.min(top, max())), set: (v) => { top = v; } });
+                box.scrollTop = 244;
+                const card = box.firstChild;
+                Array.from(box.querySelectorAll('.wg-set:not(.wg-set--done) .wg-set__done')).at(-1).click();
+                expect(box.firstChild).not.toBe(card);
+                return box;
+            };
+            const tickLastAgain = () => { env.window.addLocalSet(1); return tickLast(); };
+            const openRoomy = async () => {
+                await openSession(env.window, three());
+                foot('next').click();
+                const box = tickLastAgain();
+                await frame();
+                expect([roomy(), box.scrollTop]).toEqual([[1], 244]);
+                return box;
+            };
+
+            it('stays while its exercise does: a re-render, a drag that springs back', async () => {
+                const box = await openRoomy();
+                env.window._rerenderSessionLogs();
+                dragTo(1.3);
+                expect(roomy()).toEqual([1]);
+                swipeTo(1);
+                expect([roomy(), box.scrollTop]).toEqual([[1], 244]);
+            });
+
+            it('goes with Next, also in the frame of the tick, and with a swipe', async () => {
+                await openRoomy();
+                foot('next').click();
+                foot('prev').click();
+                expect(roomy()).toEqual([]);
+
+                tickLastAgain();
+                foot('next').click(); // before the frame that would add it
+                await frame();
+                expect(roomy()).toEqual([]);
+
+                foot('prev').click();
+                tickLastAgain();
+                await frame();
+                expect(roomy()).toEqual([1]);
+                swipeTo(0);
+                expect(roomy()).toEqual([]);
+            });
+
+            it('goes with closing and reopening the workout', async () => {
+                await openRoomy();
+                await env.window.closeWorkoutSessionModal();
+                await env.window.showWorkoutSessionModal(77);
+                expect(env.window.WorkoutSessionsState.ui.current).toBe(1);
+                expect(roomy()).toEqual([]);
+            });
+
+            it('is not passed on when its exercise is removed', async () => {
+                const { window } = env;
+                await openRoomy();
+                window.safeConfirm = vi.fn(async (_msg, done) => done(true));
+                strip().querySelector('[aria-label="Remove exercise"]').click();
+                await vi.waitFor(() => expect(window.WorkoutSessionsState.logs).toHaveLength(2));
+                expect(view().at).toBe(1);
+                expect(roomy()).toEqual([]);
+            });
+        });
+
+        // Mirrors Chromium 113 on a busy page (bd med-gvp5, android/qa check k): its
+        // compositor moves the strip on, the page hears of it only with its next
+        // frame, and a position the page sets before that is added to the movement.
+        describe('on a busy page without scrollend', () => {
+            const lift = () => touch('touchend', 0, []);
+            const press = () => touch('touchstart', 0, [0]);
+            beforeEach(async () => {
+                await openSession(env.window, three());
+                vi.useFakeTimers();
+                delete env.window.onscrollend;
+                press();
+            });
+
+            it('it leaves the engine\'s own snap alone until the strip really stands', async () => {
+                dragTo(0.6);
+                lift();
+                // The page was busy: its quiet timer runs before the frame that tells where the strip is.
+                await vi.advanceTimersByTimeAsync(101);
+                expect(strip().scrollLeft).toBe(0.6 * W);
+                dragTo(0.9);
+                await vi.advanceTimersByTimeAsync(101);
+                expect(strip().scrollLeft).toBe(0.9 * W);
+                dragTo(1);
+                await vi.advanceTimersByTimeAsync(5000);
+                expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            });
+
+            it('thrown off again it corrects again, but not for ever', async () => {
+                const s = strip();
+                let sets = 0;
+                let off = 1; // how often the strip ends up elsewhere than where the page puts it
+                let left = 0.6 * W;
+                Object.defineProperty(s, 'scrollLeft', { configurable: true, get: () => left, set(v) { sets++; left = off-- > 0 ? v + 0.4 * W : v; } });
+                lift();
+                await vi.advanceTimersByTimeAsync(5000);
+                expect([sets, view().at, live()]).toEqual([2, 1, [1]]);
+
+                press();
+                [sets, off, left] = [0, Infinity, 1.6 * W];
+                lift();
+                await vi.advanceTimersByTimeAsync(60_000);
+                expect(sets).toBe(3);
+                delete s.scrollLeft;
+            });
+
+            // Touch Events: touchcancel ends a touch the system took over, here a scroll
+            // begun during the slide; and a touch's later events go to the element it
+            // started on, also once that has left the document (then nothing bubbles).
+            it('a touch that ends in touchcancel, or on a card rebuilt under it, counts as lifted', async () => {
+                for (const type of ['touchcancel', 'touchend']) {
+                    const cell = strip().querySelector('.wg-session-strip__box:not([inert]) .wg-set__cell');
+                    touch('touchstart', 0, [0], cell);
+                    touch('touchstart', 1, [0, 1], cell);
+                    if (type === 'touchend') {
+                        env.window._rerenderSessionLogs();
+                        expect(cell.isConnected).toBe(false);
+                    }
+                    const from = strip().scrollLeft / W;
+                    dragTo(from + 0.6);
+                    touch(type, 0, [1], cell); // another finger is still down
+                    await vi.advanceTimersByTimeAsync(5000);
+                    expect(strip().scrollLeft).toBe((from + 0.6) * W);
+                    touch(type, 1, [], cell);
+                    await vi.advanceTimersByTimeAsync(5000);
+                    expect([view().at, live()]).toEqual([from + 1, [from + 1]]);
+                }
+            });
+
+            it('a new finger, a minimised session and a rebuilt strip end it', async () => {
+                const { window, document } = env;
+                const stuck = async (then) => {
+                    dragTo(0.6);
+                    lift();
+                    await vi.advanceTimersByTimeAsync(101); // waiting for its two frames
+                    await then();
+                    await vi.advanceTimersByTimeAsync(5000);
+                };
+                await stuck(press);
+                expect(strip().scrollLeft).toBe(0.6 * W);
+
+                const old = strip();
+                await stuck(() => window.toggleWorkoutSessionOverview(true));
+                expect(old.scrollLeft).toBe(0.6 * W);
+                window.toggleWorkoutSessionOverview(false);
+                expect(view().at).toBe(0);
+
+                const modal = document.getElementById('workout-session-modal');
+                await stuck(() => modal.classList.add('hidden'));
+                modal.classList.remove('hidden');
+                expect(strip().scrollLeft).toBe(0.6 * W); // hidden it was left alone
+                strip().dispatchEvent(new window.Event('scroll'));
+                await vi.advanceTimersByTimeAsync(5000);
+                expect([view().at, live()]).toEqual([1, [1]]); // shown again it never stays there
+            });
+        });
+
+        // A finger's tap: pointerdown, then a click with detail 1 (UI Events);
+        // a keyboard's or assistive tech's click has no pointer and detail 0.
+        // `between`: what the strip does while the finger is down. Which
+        // element a moving page puts under the finger only a device shows.
+        // Pointer Events: the first of each type down is primary, each has its own
+        // id; the click carries that id, except in older WebKit (`plain`).
+        // `after`: the finger-down's event time, in ms after the strip's last movement.
+        // `stamp`: what the event says instead, from another time base.
+        const finger = (type, pointerId = 1, pointerType = 'touch', after = 1000, stamp = movedAt + after) => {
+            clock = Math.max(clock, movedAt + after);
+            return stamped(Object.assign(new env.window.Event(type, { bubbles: true }), { pointerId, pointerType, isPrimary: pointerId !== 2 }), stamp);
+        };
+        const tap = (sel, between = () => {}, { plain = false, id = 1, type = 'touch', after, stamp } = {}) => {
+            const { window } = env;
+            const at = () => strip().querySelector(`.wg-session-strip__box:not([inert]) ${sel}`);
+            at().dispatchEvent(finger('pointerdown', id, type, after, stamp));
+            between();
+            at().dispatchEvent(finger('pointerup', id, type, after));
+            const click = new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 });
+            at().dispatchEvent(plain ? click : Object.assign(click, { pointerId: id }));
+        };
+
+        it('a tap that starts or ends while the strip moves does nothing; at rest and from the keyboard it works', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            swipeTo(1);
+            const state = () => JSON.stringify(window.WorkoutSessionsState.logs.map((l) => [l.sets, l._rows, l._targetSets]));
+            const DONE = '.wg-set--done .wg-set__done';
+            window._ensureLogSets(window.WorkoutSessionsState.logs[1]);
+            const before = state();
+            window.safeConfirm = vi.fn();
+            for (const sel of [DONE, '.wg-set__cell', '.wg-set__idx']) {
+                dragTo(1.1);
+                tap(sel);
+                tap(sel, () => { dragTo(1); strip().dispatchEvent(new window.Event('scrollend')); }); // down while moving, up at rest
+                tap(sel, () => dragTo(1.1)); // down at rest, moving when it lifts
+                // Another pointer, cancelled or at rest, doesn't clear the first one's start.
+                for (const plain of [false, true]) {
+                    dragTo(1.1);
+                    tap(sel, () => { strip().dispatchEvent(finger('pointerdown', 2)); strip().dispatchEvent(finger('pointercancel', 2)); dragTo(1); }, { plain });
+                    dragTo(1.1);
+                    tap(sel, () => { dragTo(1); strip().dispatchEvent(finger('pointerdown', 2)); }, { plain });
+                    dragTo(1.1);
+                    tap(sel, () => { dragTo(1); strip().dispatchEvent(finger('pointerdown', 9, 'mouse')); }, { plain });
+                }
+            }
+            expect(state()).toBe(before);
+            expect(document.querySelector('.mt-confirm-modal, .wg-set__more')).toBeNull();
+            expect(window.safeConfirm).not.toHaveBeenCalled();
+
+            const done = () => window.WorkoutSessionsState.logs[1].sets.length;
+            const had = done();
+            for (const plain of [false, true]) { // an ignored touch doesn't block the mouse
+                dragTo(1.1);
+                tap(DONE, () => dragTo(1), { plain });
+                expect(done()).toBe(had);
+                tap(DONE, undefined, { plain, id: 9, type: 'mouse' });
+                expect(done()).toBe(had - 1);
+                setRows(document)[0].querySelector('.wg-set__done').click(); // the same row again
+                expect(done()).toBe(had);
+            }
+            tap(DONE, undefined, { plain: true });
+            expect(done()).toBe(had - 1);
+            // A swipe's own touch ends in pointercancel, not in a click.
+            dragTo(1.1);
+            strip().dispatchEvent(finger('pointerdown'));
+            strip().dispatchEvent(finger('pointercancel'));
+            swipeTo(1);
+            setRows(document)[0].querySelector('.wg-set__done').click(); // detail 0
+            expect(done()).toBe(had);
+        });
+
+        // med-iyim: a finger that goes down less than 0.1 s after the last movement
+        // was meant for the moving page.
+        describe('a tap right after the strip stops (med-iyim)', () => {
+            const DONE = '.wg-set--done .wg-set__done';
+            const ROW = '.wg-set[data-row="0"] .wg-set__done';
+            const rows = () => JSON.stringify(env.window.WorkoutSessionsState.logs.map((l) => [l.sets, l._rows]));
+            const count = (k = 1) => env.window.WorkoutSessionsState.logs[k].sets.length;
+            const writes = () => env.window.apiCall.mock.calls.filter(([, method]) => method && method !== 'GET').length;
+            const open = async (at = 1) => {
+                await openSession(env.window, three());
+                if (at) swipeTo(at);
+                env.window._ensureLogSets(env.window.WorkoutSessionsState.logs[at]);
+            };
+
+            it('changes and saves nothing within 0.1 s, is a tap after it, and is not replayed', async () => {
+                await open();
+                const { window } = env;
+                window.safePrompt = vi.fn();
+                dragTo(0.9); // a swipe that falls short
+                dragTo(1);
+                const [had, sets, saves] = [rows(), count(), writes()];
+                vi.useFakeTimers();
+                // -20: a busy page heard of the movement after the finger was down.
+                for (const after of [-20, 0, 3, 99]) {
+                    for (const plain of [false, true]) {
+                        for (const sel of [DONE, '.wg-set__cell', '.wg-set__idx']) tap(sel, undefined, { after, plain });
+                    }
+                }
+                await vi.advanceTimersByTimeAsync(5000);
+                expect([rows(), writes()]).toEqual([had, saves]);
+                expect(env.document.querySelector('.wg-set__more')).toBeNull();
+                expect(window.safePrompt).not.toHaveBeenCalled();
+
+                tap(ROW, undefined, { after: 100 });
+                expect(count()).toBe(sets - 1);
+                tap(ROW, undefined, { after: 120 }); // med-5rpf: the second tap brings the set back
+                expect(count()).toBe(sets);
+            });
+
+            it('halfway between two exercises it does nothing, however long the strip has stood there', async () => {
+                await open();
+                dragTo(1.45);
+                const had = rows();
+                for (const after of [3, 120, 900]) tap(DONE, undefined, { after });
+                expect(rows()).toBe(had);
+            });
+
+            it('opens no window without a sideways movement: just drawn, scrolled down, a scroll event in place', async () => {
+                const { window } = env;
+                // Reopened on the second exercise. The browser reports the
+                // position it was drawn at with a scroll event.
+                await openSession(window, three());
+                foot('next').click();
+                await window.showWorkoutSessionModal(77);
+                expect(window.WorkoutSessionsState.ui.current).toBe(1);
+                window._ensureLogSets(window.WorkoutSessionsState.logs[1]);
+                scrolled();
+                const sets = count();
+                tap(ROW, undefined, { after: 0 });
+                expect(count()).toBe(sets - 1);
+                window.toggleWorkoutSessionOverview(true);
+                window.toggleWorkoutSessionOverview(false); // a new strip
+                scrolled();
+                tap(ROW, undefined, { after: 0 });
+                expect(count()).toBe(sets);
+                movedAt = clock += 1000;
+                boxes()[1].scrollTop = 200;
+                boxes()[1].dispatchEvent(stamped(new window.Event('scroll'), clock)); // an element's scroll event doesn't bubble
+                tap(ROW, undefined, { after: 0 });
+                expect(count()).toBe(sets - 1);
+            });
+
+            // Another time base, a clock ahead or behind, no time at all: the time
+            // the page got the event counts instead, so no tap is lost for good.
+            it('events with an impossible time are judged by when the page got them', async () => {
+                await open();
+                const { window } = env;
+                const sets = count();
+                const move = (stamp) => {
+                    dragTo(0.9);
+                    movedAt = clock += 1000;
+                    strip().scrollLeft = W;
+                    strip().dispatchEvent(stamped(new window.Event('scroll'), stamp ?? movedAt));
+                };
+                for (const stamp of [undefined, NaN, 0, 5, 1e12, -1e12]) {
+                    // the movement's time, then the finger's
+                    for (const [scroll, down] of [[stamp, null], [null, stamp], [stamp, stamp]]) {
+                        const event = (v) => (v === undefined ? NaN : v ?? undefined);
+                        move(event(scroll));
+                        tap(ROW, undefined, { after: 50, stamp: event(down) });
+                        expect(count()).toBe(sets);
+                        tap(ROW, undefined, { after: 150, stamp: event(down) });
+                        expect(count()).toBe(sets - 1);
+                        tap(ROW, undefined, { after: 400, stamp: event(down) });
+                        expect(count()).toBe(sets);
+                    }
+                }
+            });
+
+            it('Prev, Next and a keyboard’s or assistive click never wait', async () => {
+                await open(0);
+                const { window } = env;
+                const at = () => (window.WorkoutSessionsState.ui.addStep ? 3 : window.WorkoutSessionsState.ui.current);
+                const press = (dir) => {
+                    const button = foot(dir);
+                    button.dispatchEvent(finger('pointerdown', 1, 'touch', 1));
+                    button.dispatchEvent(finger('pointerup'));
+                    button.dispatchEvent(Object.assign(new window.MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }), { pointerId: 1 }));
+                    dragTo(at()); // the jump's own scroll event
+                    return at();
+                };
+                expect(['next', 'next', 'next', 'prev', 'prev', 'prev'].map(press)).toEqual([1, 2, 3, 2, 1, 0]);
+                swipeTo(1);
+                expect(press('next')).toBe(2);
+                swipeTo(1);
+                const sets = count();
+                strip().querySelector(`.wg-session-strip__box:not([inert]) ${ROW}`).click(); // detail 0
+                expect(count()).toBe(sets - 1);
+            });
+        });
+
+        it('an un-ticked set is still open in its row after a drag that comes back and a swipe away and back', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            swipeTo(1);
+            const sets = () => window.WorkoutSessionsState.logs[1].sets.map((s) => ({ ...s }));
+            const open = () => Array.from(boxes()[1].querySelectorAll('.wg-set')).map((r) => !r.classList.contains('wg-set--done'));
+            const before = sets();
+            tap('.wg-set[data-row="1"] .wg-set__done');
+            dragTo(0.6); // the neighbours are filled, then emptied again
+            swipeTo(1);
+            expect(open()).toEqual([false, true, false]);
+            swipeTo(2);
+            dragTo(1.4); // built as a neighbour
+            expect(open()).toEqual([false, true, false]);
+            swipeTo(1);
+            expect(open()).toEqual([false, true, false]);
+            tap('.wg-set[data-row="1"] .wg-set__done', () => dragTo(1.1)); // moving when it lifts: ignored
+            expect(open()).toEqual([false, true, false]);
+            dragTo(1);
+            tap('.wg-set[data-row="1"] .wg-set__done');
+            expect(open()).toEqual([false, false, false]);
+            expect(sets()).toEqual(before);
+            expect(setRows(document)).toHaveLength(3);
+        });
+
+        it('a tick stays on its exercise when the engine snaps back as the rest bar opens', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            swipeTo(1);
+            // Mirrors Chromium 113: the rest bar changes the strip's height and the
+            // layout snaps to the box the swipe came from (CSS Scroll Snap "re-snap")
+            // when the scroll animation had a step left. jsdom lays nothing out.
+            const rest = window._startRest;
+            window._startRest = (...a) => { rest(...a); strip().scrollLeft = 0; };
+            const had = window._ensureLogSets(window.WorkoutSessionsState.logs[1]).length;
+            window.addLocalSet(1);
+            tap('.wg-set:not(.wg-set--done) .wg-set__done');
+            strip().dispatchEvent(new window.Event('scrollend'));
+            expect(window.WorkoutSessionsState.logs[1].sets.length).toBe(had + 1);
+            expect(document.getElementById('workout-session-rest').hidden).toBe(false);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            expect(window.WorkoutSessionsState.ui.current).toBe(1);
+        });
+
+        // iOS: the shell's left-edge Back and the strip both see the touch.
+        it('Back while the strip is moving minimises without a step, also when it waits for a save', async () => {
+            const { window, document } = env;
+            let save;
+            const held = new Promise((r) => { save = () => r({ ok: true }); });
+            await openSession(window, three(), null, (endpoint) => (endpoint.includes('/logs/update') ? held : undefined));
+            swipeTo(1);
+            setRows(document)[0].querySelector('.wg-set__done').click();
+            const closed = window.closeWorkoutSessionModal();
+            swipeTo(0);
+            expect(window.WorkoutSessionsState.ui.current).toBe(1);
+            expect(document.getElementById('workout-session-modal').classList.contains('hidden')).toBe(false);
+            save();
+            await closed;
+            expect(document.getElementById('workout-session-modal').classList.contains('hidden')).toBe(true);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            expect(window.WorkoutSessionsState.ui.current).toBe(1);
+
+            await window.showWorkoutSessionModal(77);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+        });
     });
 
     // Friendly body-part chip (med-mj4): fire-and-forget, so flush a tick.
