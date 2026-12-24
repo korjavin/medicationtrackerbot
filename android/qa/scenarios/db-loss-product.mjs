@@ -24,7 +24,7 @@ export async function run(ctx, TRIES) {
   const r = (ctx.results.dbLossProduct = { rows: {}, errors: 0 });
   log('PART', 'product', await shell('dumpsys webviewupdate | grep -i "current webview package"'));
   const halt = async () => { await lab.stop(); await lab.gone(); };
-  const count = (key, what) => { const s = (r.rows[key] ||= { tries: 0 }); s[what] = (s[what] || 0) + 1; };
+  const count = (key, what) => { const s = (r.rows[key] ||= { tries: 0 }); s[what] = (s[what] || 0) + 1; if (what !== 'tries') log('TRY', key, what); };
   const attempt = async (key, i, fn) => {
     try { await fn(); count(key, 'tries'); } catch (e) {
       r.errors++; count(key, 'errors'); log('TRY ERROR', key, i, e?.stack || e);
@@ -168,29 +168,35 @@ export async function run(ctx, TRIES) {
     const dev = (await shell('stat -c %D /data')).trim(); const n = parseInt(dev, 16);
     return shell(`echo "${n >> 8}:${n & 255} ${bps}" > /dev/blkio/blkio.throttle.read_bps_device 2>&1; true`);
   };
+  const p95 = (x) => [...x].sort((a, b) => a - b)[Math.ceil(x.length * 0.95) - 1];
+  // half = something to cut; the other three are healthy logs, as at nearly every start. Slowed storage: a row of its own.
   if (TRIES.time) for (const storage of ['ordinary', 'slowed to 20 MB/s']) await ctx.step(`time ${storage}`, async () => {
     const said = storage === 'ordinary' ? '' : await throttle(20 * MB);
     const mbs = await speed();
     log('STORAGE', storage, `${mbs} MB/s`, said);
     if (storage !== 'ordinary' && mbs > 40) { r.slowed = `not possible here: ${mbs} MB/s ${said}`; return; }
     const rows = {};
-    for (let i = 0; i < TRIES.time; i++) for (const slot of ['half', '4 MB half', '32 MB half']) for (const how of !has ? ['base'] : i % 2 ? ['cut', 'throw'] : ['throw', 'cut']) await attempt(`time | ${storage}`, i, async () => {
+    for (let i = 0; i < (storage === 'ordinary' ? TRIES.time : TRIES.slowed); i++) if (lab.mine(i)) for (const slot of ['half', '4 MB half', '32 MB half', 'whole', '4 MB', '32 MB']) for (const how of !has ? ['base'] : i % 2 ? ['cut', 'throw'] : ['throw', 'cut']) await attempt(`time | ${storage}`, i, async () => {
       await place(slot, how); await drop();
-      const key = `${slot} | ${how}`; const o = (rows[key] ||= { cutMs: [], startMs: [], webviewMs: [], peakKB: [] });
-      const t = await lab.now(); await sleep(800);
+      const key = `${slot} | ${how}`; const o = (rows[key] ||= { cutMs: [], startMs: [], webviewMs: [], load: [], peakKB: [] });
+      const t = await lab.now(); await sleep(800); const load = Number((await shell('cat /proc/loadavg')).split(' ')[0]);
       const total = Number(/TotalTime: (\d+)/.exec(await shell(`am start -W -n ${pkg}/${app.activity}`))?.[1]);
       await sleep(4000);
       const lines = (await shell(`logcat -d -v epoch -T ${t} | grep -E "START u0 .*${pkg}/|webview in"; true`)).split('\n');
       const when = (re) => Number(lines.find((l) => re.test(l))?.trim().split(/\s+/)[0]);
-      const said2 = await lab.cutLines(); await halt();
-      if (has ? said2.length !== 1 || said2[0].kind !== (how === 'cut' ? 'cut' : 'error') : said2.length) throw new Error(`the arm is not what it says: ${JSON.stringify(said2)}`);
-      o.startMs.push(total); o.webviewMs.push(Math.round((when(/webview in/) - when(/START u0/)) * 1000)); if (has) o.cutMs.push(said2[0].ms);
+      const said2 = await lab.cutLines(); const busy = said2.some((x) => x.ms > 500) ? await shell(`logcat -d -v epoch -T ${t} | grep -E "Slow|GC freed|dex2oat|ActivityManager: Start proc|Choreographer" | cut -c1-160 | head -25; dumpsys cpuinfo | head -12`) : ''; await halt();
+      if (has ? said2.length !== 1 || said2[0].kind !== (how !== 'cut' ? 'error' : / half$|^half$/.test(slot) ? 'cut' : 'clean') : said2.length) throw new Error(`the arm is not what it says: ${JSON.stringify(said2)}`);
+      o.startMs.push(total); o.webviewMs.push(Math.round((when(/webview in/) - when(/START u0/)) * 1000)); if (has) o.cutMs.push(said2[0].ms); o.load.push(load);
+      log('TIME TRY', storage, key, i, JSON.stringify({ ms: said2[0]?.ms, start: total, webview: o.webviewMs.at(-1), load, line: said2[0]?.line }), busy);
       // Peak memory of a process that has done nothing but the cut.
       if (i < 5) { await place(slot, how); if (has) await lab.wake(); else { await shell(lab.wakeCommand); await sleep(2000); } o.peakKB.push(Number(/VmHWM:\s+(\d+)/.exec(await shell(`cat /proc/$(pidof ${pkg})/status`))[1])); await halt(); }
     });
-    for (const [key, o] of Object.entries(rows)) log('TIME', storage, key, JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.length, median: median(v), max: Math.max(...v) }]))));
+    for (const [key, o] of Object.entries(rows)) log('TIME', storage, key, JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.length, median: median(v), p95: p95(v), max: Math.max(...v), ...(k === 'cutMs' ? { over500: v.filter((x) => x > 500).length, over1000: v.filter((x) => x > 1000).length } : {}) }]))));
     (r.time ||= {})[storage] = { mbs, rows };
   });
   await throttle(0);
   log('PRODUCT TOTAL', JSON.stringify(r));
+  // Never green with a part that failed or did not run.
+  const wrong = Object.entries(r.rows).filter(([, v]) => Object.keys(v).some((k) => /WRONG|ELSE|OTHER/.test(k))).map(([k]) => k);
+  if (r.errors || wrong.length || r.slowed) throw new Error(`NOT COMPLETE: ${r.errors} failed tries; wrong: ${wrong.join(', ') || 'none'}; ${r.slowed || ''}`);
 }

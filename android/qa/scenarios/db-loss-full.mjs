@@ -28,17 +28,21 @@ export async function run(ctx, part, product = false) {
   log('PART', `full ${part}`, await shell('dumpsys webviewupdate | grep -i "current webview package"'));
   const halt = async () => { await lab.stop(); await lab.gone(); };
   const free = async () => Number(await shell('sync; df -k /data | tail -1 | awk \'{print $4}\''));
-  const empty = () => shell(`rm -f ${FILL}; sync`);
+  const empty = () => shell(`rm -f ${FILL} ${FILL}-rest; sync`);
   /** The sizes are worked out here: the device's shell counts in 32 bits. */
   const fill = async (leaveKB) => {
-    let size = Number(await shell(`stat -c %s ${FILL} 2>/dev/null || echo 0`)) / 1024;
-    for (let i = 0; i < 8; i++) {
+    // Reserving stops 16 MB before the end (pilot 51475228193), so the last 64 MB are written.
+    const said = [];
+    const have = await free();
+    if (have > 80 * 1024) said.push(await shell(`rm -f ${FILL}; sync; fallocate -l ${(have - 64 * 1024) * 1024} ${FILL} 2>&1; true`));
+    for (let i = 0; i < 12; i++) {
       const now = await free();
       if (Math.abs(now - leaveKB) <= Math.max(60, leaveKB * 0.04)) return now;
-      size = Math.floor(size + now - leaveKB);
-      await shell(`rm -f ${FILL}; sync; fallocate -l ${size * 1024} ${FILL}`);
+      said.push(`${now} KB`);
+      if (now < leaveKB) { await shell(`rm -f ${FILL}-rest; sync`); continue; }
+      said.push(await shell(`dd if=/dev/zero bs=4096 count=${Math.max(1, Math.floor((now - leaveKB) / 4))} 2>&1 >> ${FILL}-rest | grep -v records; true`));
     }
-    throw new Error(`the disk cannot be filled to ${leaveKB} KB: ${await free()} KB free`);
+    throw new Error(`the disk cannot be filled to ${leaveKB} KB: ${await free()} KB free; ${said.join(' | ')}; ${await shell('mount | grep " /data "; df -k /data; true')}`);
   };
   const look = async () => {
     const d = await lab.inspect(app);
@@ -173,4 +177,5 @@ export async function run(ctx, part, product = false) {
   }
   await empty();
   log('FULL TOTAL', JSON.stringify(r));
+  if (r.errors || r.outOfTime) throw new Error(`NOT COMPLETE: ${r.errors} failed tries, ${r.outOfTime} not run`);
 }

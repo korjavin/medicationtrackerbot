@@ -136,5 +136,6 @@ export async function run(ctx, part) {
     }
   }
   log('STOPS TOTAL', JSON.stringify(r));
-  if (failed) throw new Error(failed);
+  if (failed) throw new Error(failed); // first: a real failure must not hide behind an unfinished row
+  if (r.errors || r.outOfTime) throw new Error(`NOT COMPLETE: ${r.errors} failed tries, ${r.outOfTime} not run`);
 }
