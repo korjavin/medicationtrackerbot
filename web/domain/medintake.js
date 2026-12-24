@@ -54,9 +54,10 @@ const EARLY_DOSE_MS = 60 * 60 * 1000;
 // `early`: further ahead of atMs than that. `named` as the calls name doses:
 // { id } (a row or slot id) or { slot }. A dose taken or skipped before is not
 // listed: taking it again changes nothing. updateIntakes does turn a skipped dose
-// into a taken one: with `skippedToo` it is.
+// into a taken one: with `skippedToo` it is. One named twice is listed twice: the
+// person may have meant two.
 export function openNamedDoses(named, intakes, atMs, { skippedToo = false } = {}) {
-  const out = new Map();
+  const out = [];
   for (const { id, slot } of named) {
     const row = intakes.find((i) => String(i.recordId) === id)
       || intakes.find((i) => !isUndoneManual(i) && slotId(i.medication_id, Date.parse(i.scheduled_at)) === slot);
@@ -66,10 +67,9 @@ export function openNamedDoses(named, intakes, atMs, { skippedToo = false } = {}
     if (!row && !m) continue;
     const medId = String(row ? row.medication_id : m[1]);
     const plannedMs = row ? Date.parse(row.scheduled_at) : Number(m[2]) * 1000;
-    const key = slotId(medId, plannedMs);
-    out.set(key, { slot: key, medId, plannedMs, early: plannedMs - atMs > EARLY_DOSE_MS });
+    out.push({ slot: slotId(medId, plannedMs), medId, plannedMs, early: plannedMs - atMs > EARLY_DOSE_MS });
   }
-  return [...out.values()];
+  return out;
 }
 
 // What the Telegram assistant says about the doses it marked as taken before
