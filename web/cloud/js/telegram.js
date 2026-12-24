@@ -262,22 +262,26 @@ export async function mountTelegram(container, opts = {}) {
              that bot.</p>
           <p><strong>Reminders it sends carry text.</strong> Telegram messages
              cannot be end-to-end encrypted through a bot, so your device hands
-             the server the exact reminder words to forward. By default that text
-             is <em>detailed</em> — it names the medication ("Time to take:
-             Lisinopril 10 mg"). Switch <em>Telegram reminder text</em> to
-             <em>Generic</em> in Settings → Reminders &amp; notifications and it sends only
-             "Medication time" instead, with no names leaving your vault.</p>
+             the server the exact reminder words to forward. With
+             <em>Detailed</em>, that text names the medication ("Time to take:
+             Lisinopril 10 mg"). With <em>Generic</em> it says "Medication
+             time". You choose in Settings → Reminders &amp; notifications.</p>
           <p><strong>Messages you send transit the relay.</strong> Telegram sees
              them, and because a bot cannot be end-to-end encrypted they pass
              through this server in the clear — but the server seals each one the
-             moment it arrives and never reads what it means: no parsing, no AI,
-             no logs. Only your unlocked app opens and acts on them, which is why
+             moment it arrives. It reads only a command at the start, such as /help,
+             runs no AI on the text and doesn't log it. If your app then uses the
+             free trial's AI, the text goes through our server to the AI. A Mi Band backup (.nxk) is the exception: the server opens
+             it, then seals the result. Only your unlocked app opens and acts on
+             your messages, which is why
              the bot replies "Queued" first and fills in the result once your app
              records it. Photos are fetched through the server but never stored
              there.</p>
-          <p>Everything else — your medications, readings, notes — stays
-             encrypted at rest. Only the reminder text you choose to send, and the
-             messages you type to the bot, cross this channel.</p>
+          <p>Your vault stays encrypted on our server. What crosses this
+             channel: the reminder text, the messages you send to the bot, and the
+             answers of the bot and the assistant with any health data in them. The text of a coming
+             reminder is stored on our server in a form we can read until its time
+             has passed or you unlink Telegram.</p>
         </details>${BYO_DETAILS_HTML}
       </section>`;
 
