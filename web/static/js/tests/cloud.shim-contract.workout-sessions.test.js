@@ -298,6 +298,7 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             it.each([
                 ['done sets', { target_sets: 3, target_reps_min: 8, status: 'completed' }],
                 ['a note alone', { notes: 'left shoulder' }],
+                ['a set count alone, no status', { target_sets: 3, target_reps_min: 8, status: '' }],
                 ['sets alone, no status', { sets: [{ weight_kg: 60, reps: 8 }] }],
             ])(`${name} is refused over %s, and nothing changes`, async (_what, fields) => {
                 const { window, records } = env;
@@ -330,18 +331,18 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
                 const { session } = await window.apiCallDirect('/api/workout/sessions/next');
                 await log(window, session.id);
                 const [row] = await records.list('exerciselog');
-                // Right before its delete, whichever way that is written, the empty row is filled in and a second log arrives.
+                // Right after the check has read the logs, the empty row is filled in and a second log arrives.
                 const late = { ...row, recordId: 'log-late', id: row.id + 1, exercise_id: 2, notes: 'late' };
-                for (const fn of ['del', 'putIfUnchanged']) {
-                    const real = records[fn].bind(records);
-                    records[fn] = async (type, ...args) => {
-                        if (type === 'exerciselog') {
-                            await records.put(type, { ...row, sets_completed: 3, status: 'completed', clientTs: row.clientTs + 5 });
-                            await records.put(type, late);
-                        }
-                        return real(type, ...args);
-                    };
-                }
+                const list = records.list.bind(records);
+                records.list = async (type) => {
+                    const rows = await list(type);
+                    if (type === 'exerciselog') {
+                        records.list = list;
+                        await records.put(type, { ...row, sets_completed: 3, status: 'completed', clientTs: row.clientTs + 5 });
+                        await records.put(type, late);
+                    }
+                    return rows;
+                };
 
                 await swap(window, session.id, variants);
 
