@@ -617,7 +617,7 @@ export const PRIVACY_MANIFEST = [
     data: 'The text (or file reference) of a message you send the bot, in server memory for the instant it takes to seal it',
     destination: 'The operator\'s relay process',
     operatorVisibility: 'transient',
-    retention: 'Never stored unsealed; the sealed copy sits in your inbox, with the time it arrived, until one of your unlocked devices has handled it, you reset local sync in the app, or the account is deleted. While the assistant works on a free-text message, that row also holds a random number of the open page working on it, until when it may, and whether it began to save something or to answer (`claim_holder`, `claim_until_unix`, `claim_closed`): no content, no device or account name, never logged, deleted with the row. A copy of the row can stay in our backups for up to 30 days',
+    retention: 'Never stored unsealed; the sealed copy sits in your inbox, with the time it arrived, until one of your unlocked devices has handled it, you delete it in the app (offered when a device can\'t open it), or the account is deleted. While the assistant works on a free-text message, that row also holds a random number of the open page working on it, until when it may, and whether it began to save something or to answer (`claim_holder`, `claim_until_unix`, `claim_closed`): no content, no device or account name, never logged, deleted with the row. A copy of the row can stay in our backups for up to 30 days',
     activation: 'opt-in',
     activationNote: 'only if you linked Telegram',
     byo: 'n/a — Telegram delivers bot updates in the clear',
@@ -627,7 +627,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'A Telegram message, briefly, before it is sealed',
-      detail: 'Telegram delivers your messages to the bot in the clear, so the relay unavoidably sees an inbound message in memory for the instant it takes to seal it to your account. It is never stored unsealed. What you send your Telegram bot or import through it, and taps on its buttons, waits on our server, encrypted so that only your devices can open it, together with when it arrived, until one of your unlocked devices has handled it, you reset local sync in the app, or the account is deleted. While the assistant works on a message, our server also keeps a random number for the open page doing that, how long it may take, and whether it has started to save or answer. A copy can stay in our backups for up to 30 days.',
+      detail: 'Telegram delivers your messages to the bot in the clear, so the relay unavoidably sees an inbound message in memory for the instant it takes to seal it to your account. It is never stored unsealed. What you send your Telegram bot or import through it, and taps on its buttons, waits on our server, encrypted so that only your devices can open it, together with when it arrived, until one of your unlocked devices has handled it, you delete it in the app (offered when a device can\'t open it), or the account is deleted. While the assistant works on a message, our server also keeps a random number for the open page doing that, how long it may take, and whether it has started to save or answer. A copy can stay in our backups for up to 30 days.',
     },
   },
   {
