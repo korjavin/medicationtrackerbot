@@ -31,7 +31,7 @@
 // do not count, so a loss an app ran over for a while is still found.
 // With any of the three states, a store that cannot be opened is held as that.
 // An unknown state is asked for again at the first content write (noteWrite).
-import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, refuseLocalStore } from './sync.js';
+import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, onLogWaiting, refuseLocalStore } from './sync.js';
 import { dropCachedDb } from './localdb.js';
 import { USER_CONTENT_TYPES, hasUserContent } from '../../domain/vault.js';
 
@@ -63,7 +63,7 @@ let gone = null; // set when nothing may run on: () => reload into the start che
 let emptyAtStart = false; // the app started without a state, over an empty store
 
 // A promise's value, or null once `ms` passed or it rejected.
-function within(promise, ms) {
+export function within(promise, ms) {
   let timer;
   return Promise.race([
     promise.catch(() => null),
@@ -137,6 +137,7 @@ export async function checkLocalStore(native, win) {
   gone = null;
   emptyAtStart = false;
   onLocalCommit(null);
+  onLogWaiting(null);
   onLocalStoreGone(null);
   if (typeof native?.has !== 'function') return 'start';
   // After a reload of our own a slow shell gets more time, so that a late
@@ -285,6 +286,10 @@ function noteWrite(record) {
     } else learn(shell, state);
   })();
 }
+
+// Whether the app's own log may be written (local-log.js): not while the page
+// erases, and not once the store went away.
+export const mayLog = () => !erasing && !gone;
 
 // After every replace of the whole store, and after an erase that did not
 // happen: the state is what the store holds now. Resolves false when that is

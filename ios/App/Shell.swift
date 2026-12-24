@@ -1139,14 +1139,23 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
       const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wgChrome;
       if (!h) return;
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-      const clear = (c) => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c);
       // Paint order, not DOM ancestry: a transparent full-screen layer (a sheet's
       // tap-catching backdrop) is a child of <body>, so walking its parents hit
       // body's legacy white instead of the opaque layer painted under it (med-o7zq.44).
+      // A translucent layer is mixed over what is under it, down to the first
+      // opaque one (med-7yb1); none there: '', and the band keeps its colour.
+      // ponytail: background-color only, as rgb()/rgba() (all the app's backgrounds
+      // compute to that); gradients, images and element opacity are not counted.
       const bg = (x, y) => {
+        const mix = [0, 0, 0];
+        let left = 1;
         for (const el of document.elementsFromPoint(x, y)) {
           const c = getComputedStyle(el).backgroundColor;
-          if (!clear(c)) return c;
+          if (!/^rgba?\(/.test(c)) continue;
+          const [r, g, b, a = 1] = c.match(/[\d.]+/g).map(Number);
+          [r, g, b].forEach((v, i) => { mix[i] += left * a * v; });
+          left *= 1 - a;
+          if (!left) return 'rgb(' + mix.map(Math.round).join(', ') + ')';
         }
         return '';
       };
@@ -1161,6 +1170,10 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
       const soon = () => { if (!timer) timer = setTimeout(sample, 150); };
       addEventListener('load', soon);
       addEventListener('resize', soon);
+      // Once a scroll has rested, never during it: every event restarts the wait
+      // (WebKit has scrollend only from 26.2). Capture: inner scrollers too.
+      addEventListener('scroll', () => { clearTimeout(timer); timer = setTimeout(sample, 150); },
+        { capture: true, passive: true });
       new MutationObserver(soon).observe(document.documentElement,
         { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'open'] });
       soon();
