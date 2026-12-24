@@ -532,44 +532,56 @@ class LocalLogTest {
 
     private val startNew = JSONObject().put("keep", true).put("keepLog", true)
 
-    /** Start new stores "none" before it touches the log: a step that fails leaves log, state and reminders, and the next try does all. */
+    /**
+     * Start new stores "none" before it touches the log. When that or keeping the log fails the reset stops there: the log
+     * is still active, nothing is cleared, and the next try does all. At worst "none" stays stored.
+     */
     @Test
-    fun aStartNewThatFailsChangesNothing() {
+    fun aStartNewThatFailsClearsNothing() {
         val prefs = File(c.dataDir, "shared_prefs")
         val reminders = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
         val active = File(dir, "active")
         shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
-        val faults = mapOf<String, Pair<() -> Unit, () -> Unit>>(
-            // A file where the prefs directory should be: every write fails.
-            "write failed" to Pair({ prefs.deleteRecursively(); assertTrue(prefs.createNewFile()) }, { prefs.delete() }),
-            "erase failed" to Pair({ LocalLog.sync = { throw IOException("EIO") } }, { LocalLog.sync = LogFile.SYNC }),
+        val aside = File(c.noBackupFilesDir, "wg-aside-1.leveldb")
+        // A file where the prefs directory should be: every write fails.
+        val full = { if (prefs.isDirectory) prefs.deleteRecursively(); prefs.createNewFile(); Unit }
+        val faults = listOf<Triple<String, String, () -> Unit>>(
+            Triple("write failed", LocalState.LOST, full),
+            Triple("erase failed", LocalState.LOST) { LocalLog.sync = { throw IOException("EIO") } },
+            // The old state can't be put back either.
+            Triple("erase failed", LocalState.NONE) { LocalLog.sync = { full(); throw IOException("EIO") } },
         )
-        for ((what, fault) in faults) {
+        for ((what, state, fault) in faults) {
             start()
+            aside.mkdirs()
+            assertTrue(LocalState.owe(c))
             LocalState.set(c, LocalState.LOST)
             Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(JSONObject().put("fireAtUnix", System.currentTimeMillis() / 1000 + 3600).put("body", "b")))
             val rows = reminders.getString("rows", null)
             assertTrue(rows!!.contains("fireAt"))
             val log = active.readBytes().toList()
             val a = activity()
-            fault.first()
+            fault()
             try {
                 repeat(2) {
-                    assertEquals(what, error("local.reset", startNew, a))
-                    assertEquals(what, LocalState.LOST, LocalState.get(c))
+                    assertEquals(what, error("local.reset", JSONObject().put("keepLog", true), a)) // without keep: it would delete what is set aside
+                    assertEquals(what, state, LocalState.get(c))
+                    assertTrue(what, aside.exists() && LocalState.owed(c))
                     assertEquals(what, log, active.readBytes().toList())
                     assertEquals(what, 0, dir.list()!!.count { it.startsWith("keep-") })
                     assertEquals(what, rows, reminders.getString("rows", null))
                 }
             } finally {
-                fault.second()
+                LocalLog.sync = LogFile.SYNC
+                if (prefs.isFile) prefs.delete()
             }
             assertEquals(what, listOf("body of a"), bodies())
             assertEquals(what, true, ask("local.reset", startNew).get("result"))
             assertEquals(what, LocalState.NONE, LocalState.get(c))
             assertEquals(what, log, dir.listFiles()!!.single { it.name.startsWith("keep-") }.readBytes().toList())
             assertFalse(what, reminders.getString("rows", null).orEmpty().contains("fireAt"))
+            assertFalse(what, LocalState.owed(c))
             assertEquals(what, true, ask("local.reset").get("result"))
         }
     }

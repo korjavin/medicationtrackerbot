@@ -1072,7 +1072,7 @@ class MainActivity : Activity() {
                 LocalLog.erase(this, LocalOrigin.HOST, keep) { gone ->
                     if (!gone) {
                         diag("shell local reset log erase failed")
-                        if (keep) LocalState.set(this, was) // not stored: as after the stop above
+                        if (keep) LocalState.set(this, was) // when that fails "none" stays, as after the stop above
                         runCatching { answer(null, "erase failed") }
                         return@erase
                     }
