@@ -78,7 +78,8 @@ export default async function todayWidget(ctx) {
     });
     await ctx.step('WD9 out of date', async () => {
       await home();
-      await ctx.waitFor({ text: 'Open Med Tracker' }, 30_000);
+      await ctx.waitFor({ text: "Open the app to see today's doses" }, 30_000); // set up, no list yet
+      expect(!(await shows('No doses on this phone', 500)), '"No doses" on a phone that is set up');
       const week = 7 * 86_400;
       await setClock(at(20, 4));
       await put(list(at(20, 4) - week, { date: await date(at(12) - week), items: [dose(at(20) - week, ['Candecor', 'open'])] }));
@@ -96,7 +97,7 @@ export default async function todayWidget(ctx) {
       await put(list(at(20, 4), today));
       const bad = await call('widget.set', { ...list(at(20, 4), today), v: 2 });
       expect(!bad.ok, `a breach was accepted: ${JSON.stringify(bad)}`);
-      await frames('wd1', ['Candecor', '3 of 5 doses', 'Due 20:00', 'Magnesium', 'Next 22:00', '+1', 'Updated 20:04'], ['Metformin', 'Take'], () => setClock(at(20, 4)));
+      await frames('wd1', ['Candecor', '3 of 5 doses', 'Due 20:00', 'Magnesium', 'Next 22:00', '+1', 'Updated 20:04', 'Take'], ['Metformin', 'Undo', 'Log'], () => setClock(at(20, 4)));
     });
     await ctx.step('a tap opens the app', async () => {
       await device.tap({ text: 'Candecor' });
