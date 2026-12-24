@@ -1648,6 +1648,39 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
         });
 
+        // Rule B13: the shell remembers the damage it told of, the page needs no
+        // mark. The bad entry was answered, so nothing here waits for it.
+        it.each([
+            ['the database is whole: a new log with every row', false],
+            ['the database is lost at the next start: what can be read, after the tap and with the note', true],
+        ])('an answered entry goes bad while the app runs; %s', async (_, gone) => {
+            const before = await withLog();
+            await put(90);
+            await settled();
+            shell.log.active.file.pop();
+            shell.log.damaged = true;
+            shell.calls.length = 0;
+            await put(91);
+            await vi.waitFor(() => expect(logCalls('log.append')).toHaveLength(1));
+            await put(92);
+            await wait();
+            expect(logCalls()).toHaveLength(1);
+            expect(await waitingIds()).toEqual(['w-91', 'w-92']);
+            if (gone) {
+                await loseAndStart();
+                expect(await rebuild({ auto: true })).toBe('damaged');
+                expect(await stored()).toEqual([]);
+                expect(await rebuild({ damagedOk: true })).toBe('done');
+                expect(await stored()).toEqual(expect.arrayContaining(before));
+                expect(await back()).toMatchObject({ partial: true });
+                return;
+            }
+            await logged();
+            expect(logCalls('log.begin').map((c) => c.args.old)).toEqual(['aside']);
+            expect(bodyOf('w-90')).toBeDefined();
+            await expectLogEqualsStore();
+        });
+
         it('a slow shell: no reminder is touched before the log told of the loss', async () => {
             await withLog();
             await loseDatabase();

@@ -37,7 +37,7 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         max,
         maxAppend, // of a call with several rows; one row alone may be `max`
         keeps: true, // false: a shell before bd med-4kmt.14.2
-        damaged: false, // damage in the middle: the entries still in `file` can be read (med-4kmt.14.2)
+        damaged: false, // damage in the middle: the entries still in `file` can be read (med-4kmt.14.2). Once answered it stays so after a restart (S11)
         broken: false, // the same before med-4kmt.14.2, or a file that cannot be read at all
         active: null, // { gen, complete, file: [entry, ...] }, as appended
         aside: [], // set aside with old: "aside", until the new one is complete
