@@ -251,7 +251,8 @@ class LogCutTest {
     @Test
     fun aLookBehindIsTriedTwiceAndThenLeavesTheAnswerToTheScan() {
         val real = res("real-log-repaired-1.bin")
-        val save = res("behind-save.bin")
+        // Only behind a type 5, which LevelDB never writes, an unfinished end is read again; else the scan hands it on.
+        val end = res("hand-type-5.bin")
         fun check(times: Int, bytes: ByteArray, said: String, left: Int?, version: String = "113.0.5672.136") {
             fresh()
             nothingSetAside()
@@ -265,11 +266,12 @@ class LogCutTest {
             if (left != null) assertArrayEquals(said, bytes.copyOf(left), log.readBytes())
             else assertArrayEquals(said, bytes, File(aside, "wg-aside-1.leveldb/000007.log").readBytes())
         }
-        check(1, half, "cut bytes=60 size=224", 164)
-        check(1, save, "behind size=${save.size} aside bytes=\\d+", null)
+        check(2, half, "cut bytes=60 size=224", 164)
+        check(2, res("behind-save.bin"), "behind size=4533 aside bytes=\\d+", null)
+        check(1, end, "cut bytes=37 size=144", 107)
         check(1, real, "repaired bytes=472 cleanups=1 size=4201", 3729)
-        check(2, half, "cut bytes=60 size=224 look error IOException", 164)
-        check(2, half, "unfinished size=224 look error IOException", 224, "160.0.8195.60")
+        check(2, end, "cut bytes=37 size=144 look error IOException", 107)
+        check(2, end, "unfinished size=144 look error IOException", 144, "160.0.8195.60")
         check(2, damaged, "bad size=271 aside bytes=\\d+", null)
         check(2, real, "bad size=4201 aside bytes=\\d+", null)
     }

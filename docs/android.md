@@ -1796,16 +1796,17 @@ batch with nothing left over).
 - **A clean-up** only deletes, and only keys that start with `00 00 00 00 32`, the engine's notes for
   undoing a save. An entry without any operation is one too. It confirms nothing to the page, and
   the engine does it again at its next start.
-- **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header and is cut
-  short, the first whole entry behind it starts at a multiple of 4,096, and from there clean-ups
+- **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header (a type
+  and a length that LevelDB writes) and is cut short, no other piece with a right check number stands in front of the
+  first whole entry, that entry starts at a multiple of 4,096, and from there clean-ups
   follow one another to the last byte. The bytes from the last complete record on go to
   `no_backup/wg-aside-<n>.end` first, then the log is cut there. The engine then undoes the refused
   save, which the page was told had failed.
 - **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
   piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
   open record should go on. From there the same holds. Damage of any other kind at a border is not this shape.
-- **The look itself fails** (a read error, no memory): it is tried once more. After that a bad log is set aside unrepaired, and
-  behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
+- **The look itself fails** (no memory, or a read error behind a bad end; an unfinished end is not read again): it
+  is tried once more. After that a bad log is set aside unrepaired, and behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
   own error says nothing bad about the file.
 - **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
@@ -1815,13 +1816,13 @@ batch with nothing left over).
   and setting aside run on every version.
 - **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
   almost <why> aside …` where whole entries stand behind the damage but it isn't that shape:
-  `manifest`, `header`, `grid` (not at a multiple of 4,096), `between` (the same, with a chain of clean-ups that
-  starts at a later one), `whole` (the damaged entry isn't cut short), `gap` or `other`
+  `manifest`, `header`, `grid` (not at a multiple of 4,096), `between` (more than the half entry in front of the clean-ups:
+  a whole piece, or whole entries), `whole` (the damaged entry isn't cut short), `gap` or `other`
   (no clean-up).
 
 Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
-a word. An entry that is split over two blocks is not seen by the look, so behind a bad end the
-folder is set aside, and behind an unfinished one it goes with the end, as today. The clean-up of a large restore is
+a word. An entry in two pieces, as at a border between two blocks, is no whole entry for the look. Behind a bad end the
+folder is set aside then; behind an unfinished one the entry goes with the end, as today, even if it is a confirmed save. The clean-up of a large restore is
 usually split. On a phone that stays full, the start after a repair can end set aside too, when the
 engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
 erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more

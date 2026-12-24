@@ -329,7 +329,7 @@ internal object LogCut {
     /** What stands behind the piece at which the reading of [file] ended. */
     private class Look(val file: File, val scan: Scan) {
         val size = file.length() // for [End.BAD] the scan's is only up to that block
-        private val tail = RandomAccessFile(file, "r").use { f ->
+        private val tail = scan.tail ?: RandomAccessFile(file, "r").use { f ->
             ByteArray(Math.toIntExact(size - scan.at)).also { f.seek(scan.at); f.readFully(it) }
         }
         val entries = entriesBehind(tail)
@@ -344,12 +344,15 @@ internal object LogCut {
             val secondPart = p == 0 && scan.open
             return when {
                 manifestBad -> "manifest"
-                !secondPart && p < HEADER -> "header"
+                // The half entry's header is whole and one that LevelDB writes: type 1 to 4, a length that ends inside the block.
+                !secondPart && (p < HEADER || tail[6] !in 1..4 || scan.at % BLOCK + HEADER + length(tail, 0) > BLOCK) -> "header"
                 // A chain that starts right further on: what stands before it is not the half entry alone.
                 !(if (secondPart) scan.at % BLOCK == 0L else onGrid(entries[0])) -> if ((1 until entries.size).any { i ->
                         onGrid(entries[i]) && entries.subList(i, entries.size).let { rest -> toTheEnd(rest) && rest.all { it.cleanUp } }
                     }) "between" else "grid"
                 !secondPart && p >= HEADER + length(tail, 0) -> "whole"
+                // Any whole piece before the first entry: part of a split one, perhaps a confirmed save.
+                (1 until p).any { pieceEnd(tail, it, p) != null } -> "between"
                 !toTheEnd(entries) -> "gap"
                 !entries.all { it.cleanUp } -> "other"
                 else -> null
@@ -362,6 +365,13 @@ internal object LogCut {
 
     private fun length(b: ByteArray, at: Int) = (b[at + 4].toInt() and 255) or ((b[at + 5].toInt() and 255) shl 8)
 
+    /** Where the piece at [q] ends, null if there is none: type 1 to 4, all of it before [to], its check number right. */
+    private fun pieceEnd(b: ByteArray, q: Int, to: Int): Int? {
+        if (q + HEADER > to || b[q + 6] !in 1..4) return null
+        val end = q + HEADER + length(b, q)
+        return end.takeIf { it <= to && mask(crc32c(b, q + 6, it)) == ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).getInt(q) }
+    }
+
     /** Every whole entry in [b], which starts at a damaged or half piece, found byte by byte (entriesBehind in leveldb-log.mjs). */
     fun entriesBehind(b: ByteArray): List<Entry> {
         val buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
@@ -371,7 +381,7 @@ internal object LogCut {
             val end = q + HEADER + length(b, q)
             // The content first: it costs a few bytes, the check number the whole length.
             val only = if (b[q + 6] == 1.toByte() && end <= b.size) cleanUp(buf, q + HEADER, end) else null
-            if (only == null || mask(crc32c(b, q + 6, end)) != buf.getInt(q)) { q++; continue }
+            if (only == null || pieceEnd(b, q, b.size) == null) { q++; continue }
             found += Entry(q, end, only)
             q = end
         }
@@ -421,8 +431,9 @@ internal object LogCut {
      * [good]: where the last complete record ends. [size]: the bytes read, for [End.BAD] only up to that block.
      * [at]: where the piece starts that ended the reading, for [End.BAD] the first damaged one.
      * [open]: bad only because at [at] another record starts while one with content is still open.
+     * [tail]: of an unfinished log the bytes from [at] on, so that they need no second reading; null where they were not kept.
      */
-    class Scan(val end: End, val good: Long, val size: Long, val at: Long, val open: Boolean = false)
+    class Scan(val end: End, val good: Long, val size: Long, val at: Long, val open: Boolean = false, val tail: ByteArray? = null)
 
     private const val BLOCK = 32768
     private const val HEADER = 7
@@ -448,7 +459,7 @@ internal object LogCut {
             var off = 0
             while (off < n && BLOCK - off >= HEADER) {
                 val at = start + off
-                if (n - off < HEADER) return Scan(End.UNFINISHED, good, size, at)
+                if (n - off < HEADER) return Scan(End.UNFINISHED, good, size, at, tail = b.copyOfRange(off, n))
                 val len = length(b, off)
                 val type = b[off + 6].toInt() and 255
                 if (type == 0 && len == 0) { // a zeroed rest of the block
@@ -457,7 +468,7 @@ internal object LogCut {
                 }
                 val end = off + HEADER + len
                 // In the last, partly filled block the file ends here for the engine, whatever type and length say.
-                if (end > n && n < BLOCK) return Scan(End.UNFINISHED, good, size, at)
+                if (end > n && n < BLOCK) return Scan(End.UNFINISHED, good, size, at, tail = b.copyOfRange(off, n))
                 if (end > BLOCK) return Scan(End.BAD, good, size, at)
                 if (mask(crc32c(b, off + 6, end)) != buf.getInt(off)) return Scan(End.BAD, good, size, at)
                 // Never written, but the engine's own numbers for "end of file" and, outside a record, "pass over".
@@ -476,7 +487,7 @@ internal object LogCut {
                 if (!inRecord) good = start + end
             }
             start = size
-            if (n < BLOCK) return Scan(if (inRecord) End.UNFINISHED else End.CLEAN, good, size, size)
+            if (n < BLOCK) return Scan(if (inRecord) End.UNFINISHED else End.CLEAN, good, size, size, tail = ByteArray(0))
         }
     }
 

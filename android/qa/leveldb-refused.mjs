@@ -137,7 +137,7 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
     const clean = () => batch(...Array.from({ length: below(30) ? below(7) : below(200) }, (_, i) => [noteKey(below(128), i)]));
     const save = () => batch(...Array.from({ length: 1 + below(3) }, () => [bytes(5 + below(30)), bytes(below(12) ? below(400) : below(9000))]));
     /** The zeros a block's end needs before an entry that is in one piece; null when it is split. */
-    const pad = (x) => [0, 1, 2, 3, 4, 5, 6].find((k) => x[k + 6] === 1 && k + 7 + x.readUInt16LE(k + 4) === x.length) ?? null;
+    const pad = (x) => [0, 1, 2, 3, 4, 5, 6].find((k) => x.subarray(0, k).every((y) => !y) && x[k + 6] === 1 && k + 7 + x.readUInt16LE(k + 4) === x.length) ?? null;
     for (let i = 0; i < N; i++) {
       const write = writer(); const parts = []; let size = 0;
       const start = 1 + below(70_000);

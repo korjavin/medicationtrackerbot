@@ -139,6 +139,20 @@ almost('other', 'almost-other-save', cat(half371, cleans(5), saved(100)), 'a sav
 almost('other', 'almost-other-key', cat(half371, entry(batch([noteKey(9, 1)], [Buffer.from([0, 1, 1, 1, 5])]))), 'an entry that also deletes a key of the person\'s');
 leave('behind-save', cat(refused(3729, 2000, 4096), saved(300), cleans(5)), 'behind', 'the half entry claims more than the file has, so the engine would open it, without the save behind');
 put('behind-clean-ups', cat(refused(3729, 2000, 4096), cleans(5), cleans(3)), 'unfinished', 3729, 'the same with only clean-ups behind: cut as any unfinished end');
+{ // The writer counts the refused bytes as written, so its blocks end earlier than the file's: an entry behind can be split anywhere.
+  const pieces = (x, at) => { const p = x.subarray(7); return [[p.subarray(0, at), FIRST], [p.subarray(at), LAST]].map(([y, type]) => { const z = cat(piece(0, type), y); z.writeUInt16LE(y.length, 4); z.writeUInt32LE(mask(crc32c(z, 6, z.length)), 0); return z; }); };
+  const half = refused(24500, 5500, 24576);
+  const split = pieces(saved(4096 - 14 - (saved(4000).length - 7 - 4000)), 2769); // its first piece ends where the writer's block does
+  const chain = (n) => cat(...Array.from({ length: n }, () => cleans(5)));
+  assert.equal(half.length + cat(...split).length, 28672);
+  almost('between', 'almost-between-split-save', cat(half, ...split, chain(15)), 'a save in two pieces between the half entry and the clean-ups');
+  almost('between', 'almost-between-one-piece', cat(half, split[0], piece(28672 - 24576 - split[0].length - 7, MIDDLE), chain(15)), 'pieces there that make no whole entry');
+  put('behind-split-save', cat(half, ...split, cleans(5)), 'unfinished', 24500, 'the end only unfinished, the save behind it in two pieces: not seen, a named limit');
+  const type = Buffer.from(half371); type[3729 + 6] = 9;
+  almost('header', 'almost-header-type', cat(type, cleans(5)), 'the half entry has a type that LevelDB never writes');
+  const long = cat(refused(3729, 371, 4096), ...Array.from({ length: 300 }, () => cleans(5))); long.writeUInt16LE(BLOCK - 3729 - 6, 3729 + 4);
+  almost('header', 'almost-header-length', long, 'the half entry claims one byte more than its block has');
+}
 
 // ---- real ones, from the emulator runs ----
 const dirs = [];

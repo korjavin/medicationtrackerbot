@@ -92,14 +92,21 @@ function cleanUp(p) {
   return ops === p.readUInt32LE(8) ? only : null;
 }
 
-/** Every whole entry from the piece at `at` on, found byte by byte (med-4kmt.24, L1): where it starts and ends, and whether it is a clean-up. A piece cut short is none: its check number is wrong. */
+/** Where the piece at `q` ends, 0 if there is none: type 1 to 4, all of it before `to`, its check number right. A piece cut short is none. */
+function pieceEnd(b, q, to = b.length) {
+  if (q + 7 > to || b[q + 6] < 1 || b[q + 6] > 4) return 0;
+  const end = q + 7 + b.readUInt16LE(q + 4);
+  return end <= to && mask(crc32c(b, q + 6, end)) === b.readUInt32LE(q) ? end : 0;
+}
+
+/** Every whole entry of type 1 from the piece at `at` on, found byte by byte (med-4kmt.24, L1): where it starts and ends, and whether it is a clean-up. */
 export function entriesBehind(b, at) {
   const found = [];
   for (let q = at; q + 7 <= b.length;) {
     const end = q + 7 + b.readUInt16LE(q + 4);
     // The content first: it costs a few bytes, the check number the whole length.
     const only = b[q + 6] === 1 && end <= b.length ? cleanUp(b.subarray(q + 7, end)) : null;
-    if (only === null || mask(crc32c(b, q + 6, end)) !== b.readUInt32LE(q)) { q++; continue; }
+    if (only === null || !pieceEnd(b, q)) { q++; continue; }
     found.push({ start: q, end, cleanUp: only });
     q = end;
   }
@@ -126,13 +133,17 @@ export function decide(b, manifestBad = false) {
   // Right at `at`: a whole entry where an open record should go on. The refused entry lay across a block's border: its first
   // part is whole up to there, the second is missing altogether (L3x). Anywhere else that is not the shape.
   const secondPart = p === r.at && r.bad.why === 'partial record without end' && r.good < r.at;
-  if (!secondPart && p < r.at + 7) return as('bad', 'header');
+  // The half entry's header is whole and one that LevelDB writes: type 1 to 4, a length that ends inside the block.
+  const wants = r.at + 7 <= b.length ? r.at + 7 + b.readUInt16LE(r.at + 4) : 0;
+  if (!secondPart && (p < r.at + 7 || b[r.at + 6] < 1 || b[r.at + 6] > 4 || wants > r.at - (r.at % BLOCK) + BLOCK)) return as('bad', 'header');
   if (p % (secondPart ? BLOCK : GRID)) {
     // A chain that starts right further on: what stands before it is not the half entry alone.
     const later = found.some((e, i) => i > 0 && e.start % GRID === 0 && toTheEnd(found.slice(i)) && found.slice(i).every((x) => x.cleanUp));
     return as('bad', later ? 'between' : 'grid');
   }
-  if (!secondPart && p >= r.at + 7 + b.readUInt16LE(r.at + 4)) return as('bad', 'whole');
+  if (!secondPart && p >= wants) return as('bad', 'whole');
+  // Any whole piece before the first entry: part of a split one, perhaps a confirmed save.
+  for (let q = r.at + 1; q < p; q++) if (pieceEnd(b, q, p)) return as('bad', 'between');
   if (!toTheEnd(found)) return as('bad', 'gap');
   if (!found.every((e) => e.cleanUp)) return as('bad', 'other');
   return as('repaired', null, r.good);
