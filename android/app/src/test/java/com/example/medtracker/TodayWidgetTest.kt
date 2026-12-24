@@ -250,12 +250,26 @@ class TodayWidgetTest {
         Notifications.clear(c)
         assertFalse("the names are gone", file.exists())
         assertNull(Notifications.host(c))
-        assertTrue("no alarm of either", shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms.isEmpty())
+        val retry = shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms.single()
+        assertTrue("within about a minute", retry.triggerAtMs / 1000 - now in 55..75)
         TodayWidget.refresh(c) // app start
         Widgets.broken = false
         Widgets.drawn.clear()
-        TodayWidget.refresh(c)
-        assertEquals("the next redraw catches up", listOf(listOf(4, 9)), Widgets.drawn)
+        TodayWidget().onReceive(c, shadowOf(retry.operation).savedIntent)
+        assertEquals("the retry takes the names off the home screen", listOf(listOf(4, 9)), Widgets.drawn)
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+    }
+
+    @Test
+    fun aListThatCannotBeDeletedIsEmptied() {
+        TodayWidget.set(c, "a.test", list())
+        assertTrue(file.readText().contains("Candecor"))
+        val stuck = object : ContextWrapper(c) {
+            override fun deleteSharedPreferences(name: String) = false
+        }
+        TodayWidget.clear(stuck)
+        assertFalse(file.readText().contains("Candecor"))
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
     }
 
     /** Erase / Start new, sign-out, account and mode switch: each drops the list through [Notifications.clear]. */

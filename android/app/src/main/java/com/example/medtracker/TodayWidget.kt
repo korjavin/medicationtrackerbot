@@ -29,12 +29,12 @@ import java.time.ZoneId
 class TodayWidget : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
-            ACTION_REDRAW, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> refresh(context)
+            ACTION_REDRAW, Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED -> { refresh(context) }
             else -> super.onReceive(context, intent)
         }
     }
 
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = refresh(context)
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) { refresh(context) }
 
     /** The last widget left the home screen. */
     override fun onDisabled(context: Context) = drop(context)
@@ -48,6 +48,8 @@ class TodayWidget : AppWidgetProvider() {
         private const val ARRIVED = "arrivedAt"
         /** Seconds a stored list may be ahead of the clock and still refuse an older one. */
         private const val CLOCK_AHEAD = 300L
+        /** Seconds until a cleared widget that could not be drawn is tried again; after that updatePeriodMillis. */
+        private const val RETRY = 60L
         private const val MAX_ROWS = 8
         /** dp: narrower than this is the small widget (2 cells). */
         private const val MEDIUM_WIDTH = 250f
@@ -92,19 +94,19 @@ class TodayWidget : AppWidgetProvider() {
          */
         fun clear(c: Context) {
             guarded { drop(c) }
-            refresh(c)
+            // Not drawn: the names would stay on the home screen, and drop() took the alarm away.
+            if (!refresh(c)) guarded { arm(c, now() + RETRY) }
         }
 
         /**
          * Redraws every widget and arms the next redraw; without a widget (a missed removal broadcast) drops the list.
-         * Never throws: it also runs at app start.
+         * Never throws: it also runs at app start. False: it failed.
          */
-        fun refresh(c: Context) = guarded { redraw(c) }
+        fun refresh(c: Context): Boolean = guarded { redraw(c) }
 
         /** The exception's class only: a message could carry a name. */
-        private fun guarded(block: () -> Unit) {
-            runCatching(block).onFailure { Log.w("TodayWidget", "failed: ${it.javaClass.simpleName}") }
-        }
+        private fun guarded(block: () -> Unit): Boolean =
+            runCatching(block).onFailure { Log.w("TodayWidget", "failed: ${it.javaClass.simpleName}") }.isSuccess
 
         private fun redraw(c: Context) {
             if (!unlocked(c)) return
@@ -118,7 +120,8 @@ class TodayWidget : AppWidgetProvider() {
 
         private fun drop(c: Context) {
             if (!unlocked(c)) return
-            c.deleteSharedPreferences(PREFS)
+            // A file that cannot be deleted is emptied instead; that also empties the copy in memory if the write fails.
+            if (!c.deleteSharedPreferences(PREFS) && !store(c).edit().clear().commit()) Log.e("TodayWidget", "the list is still on the phone")
             arm(c, null)
         }
 
