@@ -1,0 +1,18 @@
+id: telegram-assistant-late-message-history
+title: The Telegram assistant sends the AI only messages from the hour before yours
+platforms: [web, android, ios]
+preconditions:
+  - An account with the Telegram bot linked and the AI allowed for Telegram
+steps:
+  - Send the bot a question and a second one that refers to it ("and last week?"), then open the app
+  - Have an older message handled after a newer one (it was still waiting when the newer one was answered)
+invariants:
+  - The second question is answered in the context of the first
+  - At most the last five exchanges go to the AI, all from the hour before the message
+  - Nothing written after a message goes to the AI with it, also when the message is handled late
+  - A message handled late does not remove newer exchanges from the assistant's memory
+covered_by:
+  web: web/cloud/js/tests/inbox-apply.test.js
+  android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+  ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+source: [med-alco, med-48x, med-egxt]
