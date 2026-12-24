@@ -570,7 +570,7 @@ window.MedTrackerCloudReady = (async function boot() {
             // merge would upload it as the whole account, so it is refused; a
             // replace is the way out, without what sat only in that saved state.
             // After the first bootstrap, which can set the mark itself.
-            if (merge) await bootstrapIfNeeded(ctx);
+            await bootstrapIfNeeded(ctx);
             const healed = await healMarkedStore(ctx);
             if (!healed && !merge) {
                 if ((await getSyncStatus(ctx)).storeFailed) throw new Error('Couldn\'t save changes from other devices · this device may be full');
@@ -584,8 +584,8 @@ window.MedTrackerCloudReady = (async function boot() {
             }
             // Replace: preserve records the vault never manages (nk push key,
             // voice provisioning, un-carried secrets) across the wholesale
-            // replace. Both paths bootstrap first, so isBootstrapped below
-            // reflects whether that bootstrap actually reached the server.
+            // replace. The bootstrap above ran first, so isBootstrapped below
+            // reflects whether it actually reached the server.
             const survive = merge ? null
                 : (await readAllLiveRecords(ctx)).filter((r) => !VAULT_MANAGED_TYPES.has(r.recordType));
             // Refuse to wipe until the account cursor exists. Without it,

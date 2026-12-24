@@ -1697,13 +1697,36 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       expect(server.snapshots).toEqual(before);
     });
 
-    it('a merge that is the first to load the account, unreadable: refused', async () => {
-      const { server, importAll } = await markedDevice({ opened: false });
-      const later = Date.now() + 3600_000; // past the bootstrap backoff
-      vi.spyOn(Date, 'now').mockImplementation(() => later);
-      const before = [...server.snapshots];
-      await expect(importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
-      expect(server.snapshots).toEqual(before);
+    describe('the import is the first to load the account, unreadable', () => {
+      async function first() {
+        const m = await markedDevice({ opened: false });
+        m.server.requests.length = 0;
+        const later = Date.now() + 3600_000; // past the bootstrap backoff
+        vi.spyOn(Date, 'now').mockImplementation(() => later);
+        return m;
+      }
+
+      it('a merge is refused', async () => {
+        const { server, ctx, a, importAll } = await first();
+        const before = [...server.snapshots];
+        await expect(importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
+        expect(server.requests).toContain('GET snapshot');
+        expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(1);
+        expect(server.snapshots).toEqual(before);
+      });
+
+      it('a replace keeps what the readable changes above it hold', async () => {
+        const { server, ctx, a, b, importAll } = await first();
+        b.use();
+        await b.sync.writeRecord(ctx, 'voiceprovisioning', { recordId: 'voiceprovisioning', clientTs: 1, deleted: false, token: 't' });
+        expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+        a.use();
+        expect((await importAll()).upload).toBe('synced');
+        server.snapshotGarbled = false;
+        const c = await device(server, ctx);
+        await c.sync.pullOnOpen(ctx);
+        expect(await c.ids(/^voiceprovisioning$/)).toEqual(['voiceprovisioning']);
+      });
     });
 
     it('still unreadable: goes through, as the way out', async () => {
