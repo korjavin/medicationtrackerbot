@@ -500,9 +500,10 @@ describe('Food list: an older load never replaces a newer one', () => {
         await settle();
         cache.delete(KEY); // evicted since: the older load finds nothing cached the second time either
         hold = read === 'waits' ? () => new Promise(() => {}) : () => Promise.reject(new Error('read failed'));
-        if (read === 'fails') vi.spyOn(console, 'error').mockImplementation(() => {});
+        const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
         gate.resolve();
-        await Promise.race([old, settle()]);
+        await (read === 'fails' ? old : settle());
+        expect(failed).toHaveBeenCalledTimes(read === 'fails' ? 1 : 0); // onError has run
         expect(rows()).toEqual(['Toast', 'Soup']);
     });
 
