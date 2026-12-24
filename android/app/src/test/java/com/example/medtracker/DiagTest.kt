@@ -45,6 +45,7 @@ class DiagTest {
             "shell manifest cut cut bytes=60 size=224 ms=3", "shell manifest cut bad size=9 ms=3", "shell manifest cut no-current ms=3",
             "shell manifest cut no-name ms=3", "shell manifest cut no-file ms=3", "shell manifest cut error IOException ms=3",
             "page hello: shell log cut clean size=9 ms=3",
+            "page hello: shell engine sqlite webview=113", "shell engine sqlite", "shell engine sqlite webview=1 ms=3",
         )
         var log = ""
         for (round in 1..2) for (o in others) {
@@ -52,13 +53,16 @@ class DiagTest {
             log = Diag.append(log, "shell manifest cut clean size=$round ms=1", base, "T")
             log = Diag.append(log, "shell log cut unfinished size=$round ms=1", base, "T")
             log = Diag.append(log, "shell log cut no-folder ms=$round", base, "T")
+            for (e in listOf("leveldb", "sqlite", "both", "none")) log = Diag.append(log, "shell engine $e webview=161.0.8215.0", base, "T")
             log = Diag.append(log, o, base, "T")
         }
         log = Diag.append(log, "shell log cut clean size=7 ms=2", base, "T8")
         log = Diag.append(log, "shell log cut unfinished size=6 ms=0", base, "T9")
         log = Diag.append(log, "shell manifest cut clean size=5 ms=1", base, "T10")
         log = Diag.append(log, "shell log cut no-folder ms=0", base, "T11")
-        val quiet = listOf("T8 shell log cut clean size=7 ms=2", "T9 shell log cut unfinished size=6 ms=0", "T10 shell manifest cut clean size=5 ms=1", "T11 shell log cut no-folder ms=0")
+        for (e in listOf("leveldb", "sqlite", "both", "none")) log = Diag.append(log, "shell engine $e webview=161.0.8215.0", base, "T12")
+        val quiet = listOf("T8 shell log cut clean size=7 ms=2", "T9 shell log cut unfinished size=6 ms=0", "T10 shell manifest cut clean size=5 ms=1", "T11 shell log cut no-folder ms=0",
+            "T12 shell engine leveldb webview=161.0.8215.0", "T12 shell engine sqlite webview=161.0.8215.0", "T12 shell engine both webview=161.0.8215.0", "T12 shell engine none webview=161.0.8215.0")
         assertEquals((others + others).map { "T $it" } + quiet, log.lines())
     }
 

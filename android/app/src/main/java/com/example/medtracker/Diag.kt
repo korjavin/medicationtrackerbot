@@ -17,10 +17,11 @@ object Diag {
      * only ever had an account). They come with every process start, reminders included, so each keeps only its
      * latest line: they must not push out the line about a real cut. Every other kind stays. Each kind of each file has its own:
      * a clean MANIFEST says nothing about the log. unfinished: a new WebView leaves such an end until the app is opened.
+     * engine (bd med-78aw): the latest line of each kind ever found, so a phone that changed from one to the other shows both.
      */
-    private val QUIET_CUT = Regex("^\\S+ shell ((?:log|manifest) cut (?:clean|unfinished)|log cut no-folder)(?: size=\\d+)? ms=\\d+$")
+    private val QUIET = Regex("^\\S+ shell ((?:log|manifest) cut (?:clean|unfinished)(?= )|log cut no-folder(?= )|engine (?:leveldb|sqlite|both|none)(?= webview=))(?:(?: size=\\d+)? ms=\\d+| webview=\\S+)$")
 
-    private fun quietKind(line: String) = QUIET_CUT.find(line)?.groupValues?.get(1)
+    private fun quietKind(line: String) = QUIET.find(line)?.groupValues?.get(1)
 
     /** [log] plus one redacted line, keeping the last [CAP] lines. */
     fun append(log: String, line: String, base: String, time: String): String {

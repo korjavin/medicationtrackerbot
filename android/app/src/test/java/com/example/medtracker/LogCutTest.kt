@@ -41,6 +41,8 @@ import java.nio.file.StandardOpenOption
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
+import javax.xml.parsers.DocumentBuilderFactory
+import org.w3c.dom.Element
 
 private const val CHANNEL = "java/nio/channels/FileChannel"
 
@@ -1062,11 +1064,49 @@ class LogCutTest {
         assertEquals("who knows the folder", setOf("LogCut"), folder)
     }
 
-    /** The folder is the one the backup rules name: a changed path must not turn the cut off. */
+    /**
+     * Android backs up exactly these, in both files and all three lists (bd med-78aw): a changed path must neither turn the
+     * cut off nor lose the records on a new phone, and nothing of an account or set aside may join them.
+     */
     @Test
-    fun theFolderIsTheOneInTheBackupRules() {
-        val rules = File("src/main/res/xml/data_extraction_rules.xml").readText()
-        assertTrue(rules.contains("path=\"${LogCut.DIR}\""))
+    fun theBackupRulesNameTheLocalDatabaseInBothEnginesAndNothingElse() {
+        val want = listOf("root ${LogCut.DIR}", "root ${LogCut.DIR.removeSuffix("leveldb")}blob", "root ${LogCut.SQLITE_DIR}", "sharedpref wg_trial.xml")
+        fun lists(file: String, tag: String) = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(File("src/main/res/xml/$file.xml")).getElementsByTagName(tag).let { l -> (0 until l.length).map { l.item(it) as Element } }
+        for ((file, tag) in listOf("backup_rules" to "full-backup-content", "data_extraction_rules" to "cloud-backup", "data_extraction_rules" to "device-transfer")) {
+            val rules = lists(file, tag).single().childNodes.let { n -> (0 until n.length).mapNotNull { n.item(it) as? Element } }
+            assertEquals(tag, want.map { "include $it" }, rules.map { "${it.tagName} ${it.getAttribute("domain")} ${it.getAttribute("path")}" })
+        }
+        assertEquals(2, lists("data_extraction_rules", "data-extraction-rules").single().childNodes.let { n -> (0 until n.length).count { n.item(it) is Element } })
+    }
+
+    /** bd med-78aw: the start says which engine's folder holds a database, and never touches the SQLite one. */
+    @Test
+    fun theStartNamesTheEngine() {
+        fun said() = (c.getSharedPreferences("diag", Context.MODE_PRIVATE).getString("log", "") ?: "").lines().last { "shell engine" in it }.substringAfter(' ')
+        val sqlite = File(c.dataDir, LogCut.SQLITE_DIR)
+        sqlite.deleteRecursively()
+        webView("113.0.5672.136")
+        try {
+            start()
+            assertEquals("an empty folder is no database", "shell engine none webview=113.0.5672.136", said())
+            sqlite.mkdirs()
+            File(sqlite, "${"A".repeat(52)}-wal").writeText("w")
+            File(sqlite, "x").writeText("x")
+            start()
+            assertEquals("shell engine none webview=113.0.5672.136", said())
+            val db = File(sqlite, "NYC6Y27HFT4E3REXXGDXOKTFAGKTBC5GVQCIXPRAQRLHAMSPATRQ").apply { writeText("SQLite format 3") }
+            val before = sqlite.walk().map { "$it ${it.length()} ${it.lastModified()}" }.toList()
+            start()
+            assertEquals("shell engine sqlite webview=113.0.5672.136", said())
+            assertEquals(before, sqlite.walk().map { "$it ${it.length()} ${it.lastModified()}" }.toList())
+            put("000003.log", half)
+            start()
+            assertEquals("shell engine both webview=113.0.5672.136", said())
+            db.delete()
+            start()
+            assertEquals("shell engine leveldb webview=113.0.5672.136", said())
+        } finally { sqlite.deleteRecursively() }
     }
 
     /**

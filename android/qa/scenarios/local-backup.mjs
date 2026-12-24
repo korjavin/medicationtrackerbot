@@ -7,13 +7,13 @@
 // extra, persisted like a fresh install's local mode). Not in `all`: it ends with pm clear.
 
 const MARK = `qa-backup-${Date.now()}`;
-const LOCAL_DIR = 'https_appassets.androidplatform.net_0.indexeddb.leveldb';
+const LOCAL_DIR = 'https_appassets.androidplatform.net_0'; // LevelDB: .indexeddb.leveldb behind it; SQLite: as it is (bd med-78aw)
 // What may exist after pm clear + restore: an allowlist, so any stray store fails (fail closed).
 // The standard dirs Android recreates count only as empty dirs: anything inside them fails.
 const ALLOWED = [
   /^\.$/,
   /^\.\/(app_webview|app_webview\/Default|app_webview\/Default\/IndexedDB|shared_prefs|cache|code_cache|databases|files|no_backup)$/,
-  /^\.\/app_webview\/Default\/IndexedDB\/https_appassets\.androidplatform\.net_0\.indexeddb\.(leveldb|blob)(\/.*)?$/,
+  /^\.\/app_webview\/Default\/IndexedDB\/https_appassets\.androidplatform\.net_0(\.indexeddb\.(leveldb|blob))?(\/.*)?$/,
   /^\.\/shared_prefs\/wg_trial\.xml$/,
 ];
 const STATE_FILE = 'shared_prefs/wg_local_state.xml'; // LocalState.kt
@@ -94,7 +94,7 @@ export default async function localBackup(ctx) {
     }
     const before = await ls();
     await step('stores to leak exist before backup', async () => {
-      const missing = [`https_${cloudHost}_0.indexeddb.leveldb`, 'Local Storage', 'shared_prefs/shell.xml', STATE_FILE, LOCAL_DIR, ...CANARIES]
+      const missing = [`https_${cloudHost}_0`, 'Local Storage', 'shared_prefs/shell.xml', STATE_FILE, LOCAL_DIR, ...CANARIES]
         .filter((want) => !before.includes(want));
       if (!(await shell(`run-as ${pkg} cat ${STATE_FILE}`)).includes('>has-data<')) missing.push(`has-data in ${STATE_FILE}`);
       if (missing.length) throw new Error(`missing before backup (the leak check would prove nothing): ${missing.join(', ')}\n${before}`);
@@ -126,7 +126,7 @@ export default async function localBackup(ctx) {
       }
       if (!seen) throw new Error(`the local dir name is not in the backup set (not inspectable?): ${files.join(', ')}`);
       // Every tar entry (apps/<pkg>/r/<path>, sp/ for prefs) must be on the include list.
-      const extra = m.entries.filter((e) => !/^apps\/[^/]+\/(_manifest|_meta|r\/app_webview\/Default\/IndexedDB\/https_appassets\.androidplatform\.net_0\.indexeddb\.(leveldb|blob)(\/.*)?|sp\/wg_trial\.xml)$/.test(e));
+      const extra = m.entries.filter((e) => !/^apps\/[^/]+\/(_manifest|_meta|r\/app_webview\/Default\/IndexedDB\/https_appassets\.androidplatform\.net_0(\.indexeddb\.(leveldb|blob))?(\/.*)?|sp\/wg_trial\.xml)$/.test(e));
       if (!m.entries.length || extra.length) throw new Error(`backup set entries outside the include list: ${extra.join(', ') || '(tar listing empty)'}`);
     });
 
@@ -140,7 +140,7 @@ export default async function localBackup(ctx) {
       if (stray.length) throw new Error(`restored outside the include list: ${stray.join(', ')}`);
       if (!m.afterRestore.includes(LOCAL_DIR)) throw new Error('local-origin IndexedDB not restored');
       // Without the engine's LOCK file the first start after a restore would not get the log cut (LogCut.kt).
-      if (!m.afterRestore.includes(`${LOCAL_DIR}/LOCK`)) throw new Error('the LOCK file did not come back');
+      if (m.afterRestore.includes(`${LOCAL_DIR}.indexeddb.leveldb`) && !m.afterRestore.includes(`${LOCAL_DIR}.indexeddb.leveldb/LOCK`)) throw new Error('the LOCK file did not come back');
     });
 
     // 6. The local marker is back in the WebView.

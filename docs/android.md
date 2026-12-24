@@ -1629,6 +1629,7 @@ and `<device-transfer>`) and the same list in
 | In the backup set | Why |
 |---|---|
 | `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb` (+ `.blob`) | the local-mode records (dir names from the spike's `run-as` listing) |
+| `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0` | the same records where a newer WebView keeps them in SQLite ([below](#a-database-in-sqlite-bd-med-78aw)) |
 | `shared_prefs/wg_trial.xml` | the Android trial pass + counter (bd med-nt9p.32.8.4): Keystore keys never restore, so a reinstall rejoins its trial bucket only through this file |
 
 Everything else is **out**: every account origin's WebView data (decrypted
@@ -1671,6 +1672,41 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup
 |---|---|
 | Emulator API 34 (run `39245263862`) | PASS, cloud backup and D2D: set = `_manifest` + the local origin's leveldb only (~24 KB); restored dir = that dir + empty standard dirs; local marker back |
 | Owner phone (D2D or Google One restore) | not run — the owner decided to skip it (2026-12) |
+
+### A database in SQLite (bd med-78aw)
+
+Chromium has a trial (`IdbSqliteOnDiskRollout`, off by default, can be switched on
+remotely) that keeps **new** IndexedDB stores in SQLite, in the folder without a
+suffix; an existing LevelDB store stays LevelDB unless a stage of the trial moves
+it. Without that folder in the rules such a phone's records were in no backup.
+The log cut, set-aside and repair below only know LevelDB.
+
+What a WebView does with a restored SQLite folder and no LevelDB one (read in
+Chromium's `bucket_context.cc` at each milestone's branch; 113 and 161 also seen on the emulator):
+
+| WebView | Trial off | Trial on |
+|---|---|---|
+| up to 146 | not read, the app starts empty | – (no trial yet) |
+| 147 to 158 | not read, the app starts empty, and the folder is **deleted** at that start | read |
+| 159 and later | read | read; not in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, which delete it |
+
+If both folders are there, LevelDB is used and the SQLite one deleted (147 and later).
+
+**Accepted limit for 1.0:** on an old WebView the app starts empty after the
+move, and a later WebView update deletes those records on that phone.
+
+**Diagnostics:** every process start says which folders hold a database, by
+file names only: `shell engine <leveldb|sqlite|both|none> webview=<version>`
+(the latest line of each kind is kept). `both`, or `sqlite` on a WebView before
+159, means records that this WebView may not read. No path, no content.
+
+**Emulator proof:** QA scenario `sqlite-backup` with WebView 161 from a Chromium
+snapshot; `local-backup` runs with it too (its test config has the trial on).
+
+```bash
+gh workflow run android-qa.yml --ref <branch> -f scenario=sqlite-backup -f webview_snapshot=true
+gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup -f webview_snapshot=true
+```
 
 ## The cut of the database log (bd med-4kmt.13)
 

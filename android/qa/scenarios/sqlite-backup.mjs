@@ -1,0 +1,105 @@
+// bd med-78aw: Android backup when the WebView keeps the local origin's database in SQLite (docs/android.md → Local mode
+// backup). Save, back up (local transport), wipe, restore, open: the records must be in the app, and the shell's line must
+// name the engine's folder. Needs the workflow's `webview_snapshot` (161), whose test config has the trial on; not in `all`.
+import { expect, makePhone } from '../local-state-lib.mjs';
+
+export const retry = false;
+const HOST = 'https_appassets.androidplatform.net_0';
+const TRIAL = { on: '', off: '--disable-field-trial-config --disable-features=IdbSqliteOnDiskRollout,IdbSqliteBackingStore' };
+const PARAMS = { cloud: 'is_encrypted=true', transfer: 'is_device_transfer=true' };
+const FOLDER = { sqlite: HOST, leveldb: `${HOST}.indexeddb.leveldb` };
+
+export default async function sqliteBackup(ctx) {
+  const { shell, pkg, sleep, log } = ctx;
+  const phone = makePhone(ctx);
+  const r = (ctx.results.sqliteBackup = {});
+  const flags = await shell('cat /data/local/tmp/webview-command-line');
+  const trial = (mode) => shell(`echo '${flags} ${TRIAL[mode]}' > /data/local/tmp/webview-command-line`);
+  const webView = async (p) => {
+    await shell(`cmd webviewupdate set-webview-implementation ${p}`);
+    await sleep(3000);
+    const now = await shell('dumpsys webviewupdate | grep "Current WebView package"');
+    expect(now.includes(p), `the WebView is ${now}`);
+  };
+  const folders = async () => (await shell(`ls /data/data/${pkg}/app_webview/Default/IndexedDB 2>/dev/null; true`)).split(/\s+/).filter(Boolean);
+  /** What the app itself shows and holds, and the engine the shell found at this start. */
+  const look = async (name) => {
+    const page = await phone.open(false);
+    let res;
+    for (let i = 1; !res; i++) {
+      try {
+        const outcome = await phone.outcome(page);
+        const rows = await phone.stored(page);
+        const meds = await page.evaluate(async () => JSON.stringify(await window.apiCall('/api/medications')));
+        res = { ua: (await page.evaluate(() => navigator.userAgent)).match(/Chrome\/[\d.]+/)[0], outcome, rows: rows.length, inApp: meds.includes(name) };
+      } catch (e) {
+        // The first start of an installation reloads itself once.
+        if (i >= 4 || !/context was destroyed/.test(String(e?.message))) throw e;
+        await sleep(1000);
+      }
+    }
+    await sleep(1000);
+    await phone.stop();
+    const diag = await shell(`cat /data/data/${pkg}/shared_prefs/diag.xml`);
+    return { ...res, folders: await folders(), engine: (diag.match(/shell engine .*/g) || []).at(-1)?.replace(/<.*/, '') };
+  };
+  /** A new store with the golden vault and one medicine of our own, backed up while the app is open. */
+  const saveAndBackUp = async (name, engine, how) => {
+    const page = await phone.seed();
+    await page.evaluate((n) => window.apiCall('/api/medications', 'POST', { name: n, dosage: '5mg', schedule: JSON.stringify({ type: 'as_needed' }) }), name);
+    await sleep(2000);
+    const rows = (await phone.stored(page)).length;
+    const now = await folders();
+    expect(now.join() === FOLDER[engine], `the new store is in ${now}`);
+    await shell(`settings put secure backup_local_transport_parameters '${PARAMS[how]}'`);
+    const said = await shell(`timeout 150 bmgr backupnow ${pkg}`);
+    expect(/Package \S+ with result: Success/.test(said.replace('@pm@ with result: Success', '')), `backupnow: ${said}`);
+    return { name, rows };
+  };
+  const restore = async () => {
+    await shell(`pm clear ${pkg}`);
+    expect((await folders()).length === 0, 'the wipe left a database');
+    const said = await shell(`timeout 150 bmgr restore 1 ${pkg}`);
+    expect(/restoreFinished: 0/.test(said), `restore: ${said}`);
+    await phone.grant();
+  };
+  const row = (name, fn) => ctx.step(name, async () => { r[name] = await fn(); log(`ROW ${name}`, JSON.stringify(r[name])); return r[name]; });
+  const back = async (set, engine) => {
+    await restore();
+    const res = await look(set.name);
+    const ok = res.outcome === 'app' && res.inApp && res.rows >= set.rows && res.ua.startsWith('Chrome/161.')
+      && res.folders.join() === FOLDER[engine] && (res.engine || '').includes(`shell engine ${engine} webview=161.`);
+    expect(ok, `wanted ${set.rows} rows from ${engine}: ${JSON.stringify(res)}`);
+    return { saved: set.rows, ...res };
+  };
+
+  await shell('bmgr enable true');
+  await shell('bmgr transport com.android.localtransport/.LocalTransport');
+  try {
+    await webView('com.android.webview');
+    let set;
+    await trial('on');
+    await row('SQLite, transfer → trial on', async () => back(await saveAndBackUp('QA transfer', 'sqlite', 'transfer'), 'sqlite'));
+    await row('SQLite, cloud → trial on', async () => back(set = await saveAndBackUp('QA cloud', 'sqlite', 'cloud'), 'sqlite'));
+    await trial('off');
+    await row('SQLite, cloud → trial off', () => back(set, 'sqlite'));
+    // The accepted limit: a WebView that does not know the SQLite folder starts empty, and the shell's line shows it.
+    await row('SQLite, cloud → WebView 113', async () => {
+      await webView('com.google.android.webview');
+      await restore();
+      const first = await look(set.name);
+      expect(first.outcome === 'app' && !first.inApp && / sqlite webview=113\./.test(first.engine), `first start: ${JSON.stringify(first)}`);
+      const second = await look(set.name);
+      expect(second.outcome === 'app' && / both webview=113\./.test(second.engine), `second start: ${JSON.stringify(second)}`);
+      await webView('com.android.webview');
+      return { first, second, updated: await look(set.name) };
+    });
+    await row('LevelDB, transfer → trial off', async () => back(await saveAndBackUp('QA leveldb transfer', 'leveldb', 'transfer'), 'leveldb'));
+    await row('LevelDB, cloud → trial off', async () => back(set = await saveAndBackUp('QA leveldb', 'leveldb', 'cloud'), 'leveldb'));
+    await trial('on');
+    await row('LevelDB, cloud → trial on', () => back(set, 'leveldb'));
+  } finally {
+    await shell(`echo '${flags}' > /data/local/tmp/webview-command-line`);
+    await shell('cmd webviewupdate set-webview-implementation com.android.webview; true');
+  }
+}

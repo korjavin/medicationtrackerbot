@@ -1,0 +1,15 @@
+id: backup-brings-records-back
+title: Records of the app without an account come back from Android's backup
+platforms: [android]
+preconditions:
+  - The app without an account, with records in it, on a phone with an up-to-date Android System WebView
+steps:
+  - Let Android back the app up, or start a transfer to a new phone
+  - Restore on a new or wiped phone with an up-to-date WebView and open the app
+invariants:
+  - Every record is in the app, whether the WebView keeps them in LevelDB or in SQLite, on the old phone and on the new one
+  - Nothing of an account comes back with the backup
+  - Copy diagnostics has a "shell engine" line that says leveldb or sqlite, without any path or record in it
+covered_by:
+  android: manual  # partial: android/qa/scenarios/sqlite-backup.mjs and local-backup.mjs (emulator, Android's local test transport); Google's cloud backup and a real transfer between two phones are not covered
+source: [med-78aw, med-nt9p.32.5]

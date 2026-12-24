@@ -50,6 +50,7 @@ internal object LogCut {
         val FIXED = longArrayOf(160, 0, 8195, 60)
         val VERSION = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)")
         val LOG = Regex("[0-9]+\\.log")
+        val SQLITE = Regex("0|[A-Z2-7]{52}")
         /** All of CURRENT, as the engine wants it: a name with no path in it and the line's end. */
         val CURRENT = Regex("(MANIFEST-[0-9]+)\n")
         val CRC = IntArray(256) { i ->
@@ -61,6 +62,8 @@ internal object LogCut {
 
     /** The local origin's database, as named in data_extraction_rules.xml; never an account's. */
     const val DIR = "app_webview/Default/IndexedDB/https_${LocalOrigin.HOST}_0.indexeddb.leveldb"
+    /** Where a newer WebView may keep the same database in SQLite instead (bd med-78aw); in the backup rules too. Only looked at. */
+    const val SQLITE_DIR = "app_webview/Default/IndexedDB/https_${LocalOrigin.HOST}_0"
 
     private var done = false
     /** [atStart] found the lock held. Whether a restart brought this process is known only later, from the activity's intent. */
@@ -94,6 +97,7 @@ internal object LogCut {
         done = true
         // Every start runs this, so nothing in it may stop one: Throwable, out-of-memory included.
         try {
+            try { diag(c, "shell engine ${engine(c)} webview=${webViewVersion()}") } catch (_: Throwable) {}
             val t0 = SystemClock.elapsedRealtime()
             val neither = try {
                 var answer = cutBoth(c, t0)
@@ -248,6 +252,17 @@ internal object LogCut {
         val now = SystemClock.elapsedRealtime()
         try { diag(c, "shell $file cut $kind ms=${now - since}") } catch (_: Throwable) {}
         return now
+    }
+
+    /**
+     * Which kind of database this start finds, as the WebView itself tells it (bucket_context.cc, bd med-78aw): anything in
+     * the LevelDB folder, a file named like a database (0, or a hash in base32) in the SQLite one. Names only, nothing is opened.
+     * "both", or "sqlite" on a WebView before 159, says that records lie there unread (docs/android.md, Local mode backup).
+     */
+    fun engine(c: Context): String {
+        val levelDb = !File(c.dataDir, DIR).list().isNullOrEmpty()
+        val sqlite = File(c.dataDir, SQLITE_DIR).list()?.any { Tables.SQLITE.matches(it) } == true
+        return if (levelDb && sqlite) "both" else if (levelDb) "leveldb" else if (sqlite) "sqlite" else "none"
     }
 
     /** From the package, which does not start the engine. */
