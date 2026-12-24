@@ -620,7 +620,7 @@
         const confirmed = fresh && Date.parse(fresh.last_taken_at) >= takenAt.getTime();
         const left = confirmed ? stockLeft(fresh) : '';
         // Undo (bd med-aa18.5) removes exactly this log, by the id it returned.
-        const undo = res.id ? { action: { label: 'Undo', onClick: () => untakeMed(med, res.id, takenAt) }, duration: 8000 } : {};
+        const undo = res.id ? { action: { label: 'Undo', onClick: () => untakeMed(med, res.id, takenAt) }, duration: 8000, tapPause: true } : {};
         safeToast(`${med.name} taken`, 'success', { detail: `Logged ${hhmm(takenAt)}${left ? ` · ${left}` : ''}`, ...undo });
     }
 

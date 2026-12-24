@@ -15,6 +15,7 @@ import {
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 
 const read = (rel) => fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const LOCAL_BOOT_SRC = read('../../../cloud/js/local-boot.js').replace(/\bimport\(/g, '__imp(');
@@ -25,11 +26,12 @@ const QA_FILES = {
     '/qa/vault-v1.json': JSON.parse(read('../../../../tests/fixtures/vault-v1.json')),
     '/qa/demo-vault.json': JSON.parse(read('../../../../tests/visual/demo-vault.json')),
 };
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test.
+const MODULES = useShellLog().modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
-};
+});
 
 function deleteDb() {
     return new Promise((resolve, reject) => {

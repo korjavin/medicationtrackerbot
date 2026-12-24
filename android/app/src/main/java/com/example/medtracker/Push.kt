@@ -130,6 +130,7 @@ object Push {
 class App : Application() {
     override fun onCreate() {
         super.onCreate()
+        LogCut.atStart(this) // before anything can make a WebView (bd med-4kmt.13)
         Push.init(this)
     }
 }
