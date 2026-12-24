@@ -394,6 +394,53 @@ class LocalLogTest {
         assertEquals(emptyList<String>(), bodies())
     }
 
+    /** The page gives up after 15 s and sends again, while a check and rewrite hold the worker; then the shell answers both. */
+    @Test
+    fun whatIsSentAgainWithoutAnAnswerChangesNothing() {
+        val a = activity()
+        /** All sent before the first is answered; each one's error, or null. */
+        fun held(vararg messages: Pair<String, JSONObject>): List<String?> {
+            val go = CountDownLatch(1)
+            LocalLog.worker.execute { go.await() }
+            val out = mutableListOf<JSONObject>()
+            for ((op, args) in messages) send(a, op, args, out)
+            assertEquals("nothing is answered yet", 0, out.size)
+            go.countDown()
+            drain()
+            return out.map { if (it.has("error")) it.getString("error") else null }
+        }
+        fun begin(g: String, old: String = "drop") = "log.begin" to JSONObject().put("gen", g).put("old", old)
+        fun complete(g: String) = "log.complete" to JSONObject().put("gen", g)
+        val wrong = "wrong generation"
+        for ((old, kept) in listOf("drop" to 0, "aside" to 0, "keep" to 1)) {
+            // Within one log, also with a newer save and a deletion between the two.
+            start()
+            val first = "log.append" to rows(row("b", 1, "b1"), row("c", 1, "c content"),row("d", 1, "d1"))
+            val newer = "log.append" to rows(row("b", 2, "b2"), row("c", 2, "c deleted").put("del", true))
+            assertEquals(List(6) { null }, held(first, first, newer, first, complete(GEN), complete(GEN)))
+            val store = listOf("b2", "body of a", "c deleted", "d1")
+            assertEquals(store, bodies().sorted())
+            assertEquals(4, ok("log.info").getInt("entries"))
+            LocalLog.worker.submit(Runnable { LocalLog.forget() }).get() // the next start rewrites it
+            assertEquals(store, bodies().sorted())
+            assertFalse(File(dir, "active").readText(Charsets.ISO_8859_1).contains("c content"))
+
+            // A begin between the two, itself without an answer in time: the page begins once more, always with a new generation.
+            fun fill(g: String) = "log.append" to rows(row("b", 2, "b2"), row("d", 1, "d1"), g = g)
+            val late = "log.append" to rows(row("late", 9, "of the old log"))
+            assertEquals(
+                old, listOf(null, null, wrong, wrong, null, wrong, null, null, wrong, null, null),
+                held(
+                    late, begin("generation-2", old), late, complete(GEN), begin("generation-3"), fill("generation-2"),
+                    fill("generation-3"), fill("generation-3"), complete("generation-2"), complete("generation-3"), complete("generation-3"),
+                ),
+            )
+            assertEquals(old, listOf("b2", "d1"), bodies().sorted())
+            val info = ok("log.info")
+            assertEquals(old, listOf("generation-3", true, false, 2, kept), listOf("gen", "complete", "damaged", "entries", "kept").map { info.get(it) })
+        }
+    }
+
     /** bd med-4kmt.14.2: the arguments through the bridge, info's count, and the resets that keep and that don't. */
     @Test
     fun keepAndAside() {

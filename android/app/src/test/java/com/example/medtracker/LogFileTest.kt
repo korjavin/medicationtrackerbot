@@ -744,12 +744,29 @@ class LogFileTest {
         }
     }
 
+    /** A power loss right after the answer: every name is on the disk as it was answered. A rename after the last sync could be undone. */
+    @Test
+    fun whatIsKeptIsOnTheDiskBeforeTheAnswer() {
+        var synced = emptySet<String>()
+        fun l() = LogFile(dir, sync = { synced = dir.list()!!.toSet() })
+        for (how in listOf(LogFile.KEEP, LogFile.ASIDE)) {
+            started(entry("a", 1, "old"))
+            l().begin("generation-2", how)
+            assertEquals(how, dir.list()!!.toSet(), synced)
+            assertEquals(how, 1, synced.count { it.startsWith("$how-") })
+            l().keep() // also what was set aside
+            assertEquals(how, dir.list()!!.toSet(), synced)
+            assertEquals(how, 2, synced.count { it.startsWith("keep-") })
+            assertTrue(log().erase())
+        }
+    }
+
     /** A begin that keeps, or a keep, that fails: the old log is the active one, and nothing counts as kept. */
     @Test
     fun aKeepThatFailsKeepsTheOldLogActive() {
         started(entry("a", 1, "old"))
         val bytes = file.readBytes()
-        for (how in listOf(LogFile.KEEP, LogFile.ASIDE)) for (failing in 1..3) {
+        for (how in listOf(LogFile.KEEP, LogFile.ASIDE)) for (failing in 1..4) {
             var calls = 0
             val l = LogFile(dir, sync = { if (++calls == failing) throw IOException("EIO") })
             assertThrows(IOException::class.java) { l.begin("generation-2", how) }

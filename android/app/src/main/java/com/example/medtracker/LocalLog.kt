@@ -348,6 +348,7 @@ class LogFile(
         if (how == DROP) whole() else state()
         if (how == KEEP) keepAside()
         val old = file.isFile
+        val stays = File(dir, "$how-${UUID.randomUUID()}")
         dir.mkdirs()
         known = null
         named = false
@@ -358,10 +359,15 @@ class LogFile(
             // The names are on the disk too: active, <address>, log.
             generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
             // From here on the new one is the log. A power loss may still undo this; [add] syncs it first.
-            if (old && !(if (how == DROP) replaced.delete() else replaced.renameTo(File(dir, "$how-${UUID.randomUUID()}")))) throw IOException()
+            if (old && how == DROP && !replaced.delete()) throw IOException()
+            if (old && how != DROP) {
+                if (!replaced.renameTo(stays)) throw IOException()
+                sync(dir) // else a power loss after the answer makes it the active log again, which the next begin may drop
+            }
         } catch (e: Throwable) {
             tmp.delete()
             if (!old) file.delete()
+            stays.renameTo(replaced)
             runCatching { takeBack() } // if it fails, the next op tries again
             throw e
         }
