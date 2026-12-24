@@ -314,7 +314,9 @@ export default async function reminderDueStart(ctx) {
       slot,
       ...e,
       ...(await atEnd(slot, tag, e.rang)),
-      left: s(gone),
+      seen: s(seen || undefined), // the last look that found it began then
+      left: s(gone), // the first look that didn't ended then
+      next: s(after[1]?.at), // a second list built after the take
       lists: sent.filter((n) => n.answered > marks.take && n.at < (gone || Infinity)).length, // received from the take until it left
       firstAfter: after[0] && { built: s(after[0].built), at: s(after[0].at), answered: s(after[0].answered), open: after[0].open, rows: after[0].rows.length },
       // Red also when a second list came before it was seen gone: which of the two removed it is then not known.
