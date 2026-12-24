@@ -384,12 +384,20 @@ const ApiCache = {
     }
 };
 
-// Export for use in other modules
-window.MedTrackerDB = {
-    db,
-    MedicationStore,
-    IntakeHistoryStore,
-    WorkoutStore,
-    FoodProductsStore,
-    ApiCache
-};
+// Export for use in other modules. Not without an account ("Only on this
+// device", local-boot.js marks the document before this script): the records are
+// on the phone themselves, and on a full phone an opening of this cache asked
+// for before the engine closed the records' database could still be carried out
+// after it and lose them (bd med-4kmt.20). Dexie opens at first use, so with no
+// export nothing opens it. A cache of an older version is left alone: deleting
+// it is a write too.
+if (!document.documentElement.classList.contains('wg-local-vault')) {
+    window.MedTrackerDB = {
+        db,
+        MedicationStore,
+        IntakeHistoryStore,
+        WorkoutStore,
+        FoodProductsStore,
+        ApiCache
+    };
+}

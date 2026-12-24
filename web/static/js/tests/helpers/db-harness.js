@@ -241,8 +241,8 @@ function evalWithSourceURL(window, source, scriptPath) {
   window.eval(`${source}\n//# sourceURL=file://${scriptPath}`);
 }
 
-export function loadDbEnv() {
-  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+export function loadDbEnv({ local = false } = {}) {
+  const dom = new JSDOM(`<!doctype html><html${local ? ' class="wg-local-vault"' : ''}><body></body></html>`, {
     url: 'https://example.test/',
     runScripts: 'outside-only',
     pretendToBeVisual: true
