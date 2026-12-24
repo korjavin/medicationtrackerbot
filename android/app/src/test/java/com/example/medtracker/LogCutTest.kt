@@ -581,6 +581,7 @@ class LogCutTest {
             LogCut.beforeWebView(c)
             end.join()
         }
+        assertEquals("the page goes on", 1, AppRestart.count)
         for (n in listOf("000007.log", "MANIFEST-000002")) assertEquals(164L, File(dir, n).length())
         assertTrue("${lines()}", " cut bytes=60 " in lines().last())
         put("000007.log", half)
@@ -597,6 +598,7 @@ class LogCutTest {
             LogCut.atStart(c)
             LogCut.beforeWebView(c)
             assertEquals("no restart, no second try", 1, lines().size)
+            assertEquals(0, AppRestart.count)
         }
         fresh()
         bothHalf()
@@ -607,6 +609,7 @@ class LogCutTest {
             LogCut.beforeWebView(c)
             val ms = (System.nanoTime() - t0) / 1_000_000
             assertTrue("waited $ms ms", ms in 900..10_000)
+            assertEquals("the page stops at can't be opened and opens nothing", 3, AppRestart.count)
         }
         assertEquals(before.keys, state().keys)
         assertEquals(224L, File(dir, "000007.log").length())

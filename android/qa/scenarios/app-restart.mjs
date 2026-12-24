@@ -132,6 +132,13 @@ export default async function appRestart(ctx) {
     is(await state(page), 0, true, 'opened by hand');
   });
 
+  /** What storing and setting the reminders adds to the end. */
+  const reminders = async () => {
+    r.remindersMs = [...(await shell('logcat -d -s AppRestart:I')).matchAll(/reminders ms=(\d+)/g)].map((m) => Number(m[1]));
+    expect(r.remindersMs.length && Math.max(...r.remindersMs) < 1000, `reminders before the end: ${r.remindersMs} ms`);
+  };
+  await ctx.step('the reminders hold up the end by less than a second', reminders);
+
   await ctx.step('ended by hand after a restart: 0 from the launcher and from Recents', async () => {
     for (const [how, open] of [['launcher', byHand], ['Recents', async () => {
       await shell('input keyevent KEYCODE_APP_SWITCH');

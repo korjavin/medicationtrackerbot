@@ -317,10 +317,10 @@ class AppRestartTest {
     }
 
     /** Rows as an earlier process left them on the disk, and what rings after a restart. The phone has run for two hours. */
-    private fun afterRestart(sent: Intent, posted: Long, vararg rows: Pair<String, Long>, more: () -> Unit = {}): List<String> {
+    private fun afterRestart(sent: Intent, posted: Long, vararg rows: Pair<String, Long>, exact: Boolean = true, more: () -> Unit = {}): List<String> {
         val nm = c.getSystemService(NotificationManager::class.java)
         shadowOf(nm).setNotificationsEnabled(true)
-        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(exact)
         val alarms = c.getSystemService(AlarmManager::class.java)
         val now = System.currentTimeMillis() / 1000
         nm.cancelAll()
@@ -368,6 +368,36 @@ class AppRestartTest {
         // It rang after the boot and the disk refused the mark: the old process carries it in the launch.
         assertEquals("the mark not stored", emptyList<String>(), afterRestart(Intent(sent).putExtra("wgRestartRang", missed.second), 0, missed))
         assertEquals("the mark stored", emptyList<String>(), afterRestart(sent, missed.second, missed))
+    }
+
+    /** Without the grant the alarm of a due row may still be to come; the old process's mark tells which rang. */
+    @Test
+    fun withoutExactAlarmsAReminderThatIsLateStillRings() {
+        val sent = restart()!!
+        ShadowSystemClock.advanceBy(Duration.ofHours(2))
+        val now = System.currentTimeMillis() / 1000
+        val rang = Intent(sent).putExtra("wgRestartRang", now - 300)
+        assertEquals(listOf("s:late"), afterRestart(rang, 0, "rang" to now - 300, "late" to now - 200, exact = false))
+        assertEquals("with the grant it was on time", emptyList<String>(), afterRestart(rang, 0, "rang" to now - 300, "late" to now - 200))
+        assertEquals("opened by hand: no mark to tell", emptyList<String>(), afterRestart(Intent().putExtra("wgRestarts", -1), 0, "rang" to now - 300, exact = false))
+    }
+
+    /** Ended without a start: an alarm lost in that moment is set again, and what the disk refused earlier is written. */
+    @Test
+    fun theEndKeepsTheReminders() {
+        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        val at = System.currentTimeMillis() / 1000 + 3600
+        dir.deleteRecursively()
+        assertTrue(dir.createNewFile()) // every write fails
+        Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(JSONObject().put("fireAtUnix", at).put("body", "b")))
+        assertTrue(dir.delete())
+        shadowOf(alarms).scheduledAlarms.toList().forEach { a -> a.operation?.let { alarms.cancel(it) } }
+        assertNull(restart(activity(resumed = false)))
+        assertEquals(at * 1000, shadowOf(alarms).peekNextScheduledAlarm()?.triggerAtTime)
+        assertTrue(File(dir, "reminders.xml").readText().contains("$at"))
+        Notifications.clear(c)
     }
 
     /** What the launch carries is the old process's own knowledge, also where a write failed. */

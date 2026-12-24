@@ -46,7 +46,7 @@ object AppRestart {
         // An alarm that went off while the last process ended is lost, and with it the next one. Here, not in
         // local.state: the app may stay locked, or stop at "can't be opened", where no page sends a new list.
         if (count > 0 || LocalState.owed(c)) runCatching {
-            Notifications.armAfterRestart(c, if (n != null) intent?.getLongExtra(RANG, 0L) ?: 0L else 0L)
+            Notifications.armAfterRestart(c, intent?.getLongExtra(RANG, 0L).takeIf { n != null })
         }
         keepNote(c)
     }
@@ -96,6 +96,9 @@ object AppRestart {
             diag("shell restart ${if (start) "n=$n" else "end only"}")
             if (!log.edit().commit()) Log.w("AppRestart", "diagnostics not stored")
         }
+        val t0 = SystemClock.elapsedRealtime()
+        runCatching { Notifications.beforeEnd(a, last = !start) }
+        Log.i("AppRestart", "reminders ms=${SystemClock.elapsedRealtime() - t0}")
         val rang = runCatching { Notifications.posted(a) }.getOrDefault(0L)
         if (start) runCatching {
             a.startActivity(

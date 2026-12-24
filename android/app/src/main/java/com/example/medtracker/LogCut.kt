@@ -89,6 +89,8 @@ internal object LogCut {
                         Thread.sleep(50)
                         answer = cutBoth(c, t0)
                     }
+                    // Uncut, the page must not open the database: it reads the last number and stops there.
+                    if (answer == IN_USE && AppRestart.count > 0) AppRestart.carried = AppRestart.LIMIT
                     answer
                 }
             } catch (e: Throwable) {

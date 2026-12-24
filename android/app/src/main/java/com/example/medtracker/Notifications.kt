@@ -533,22 +533,33 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         internal fun posted(c: Context) = store(c).getLong(POSTED, 0)
 
         /**
-         * [arm] in a process that follows a restart (bd med-4kmt.19), [rang] being the old one's [posted]. On a
+         * Before [AppRestart] ends the process: an empty commit() writes the list and mark a full phone refused
+         * earlier. [last]: nothing starts again, so an alarm lost to a busy main thread is set here.
+         */
+        internal fun beforeEnd(c: Context, last: Boolean) {
+            store(c).edit().commit()
+            if (last) arm(c)
+        }
+
+        /**
+         * [arm] in a process that follows a restart (bd med-4kmt.19), [rang] being the old one's [posted], null
+         * if no restart started this one. On a
          * full phone neither that nor the page's newer rows may have reached the disk, so a past row there may
          * have rung and been taken already: it must not ring again. Two kinds still have to ring: a row of the
          * last [LOST] seconds, whose alarm may have gone off while the old process ended, and one that was due
          * while the phone was off, which the boot receiver may not have reached yet ([BOOT]). The rest leaves
-         * the list, in memory too, for every later arm and [Fire]. Never beyond now: another app can forge [rang].
+         * the list, in memory too, for every later arm and [Fire]. Without exact alarms a past row may still be
+         * waiting for its late alarm: then [rang] alone tells. Never beyond now: another app can forge it.
          */
-        internal fun armAfterRestart(c: Context, rang: Long) {
+        internal fun armAfterRestart(c: Context, rang: Long?) {
             val s = store(c)
             val now = System.currentTimeMillis() / 1000
             val boot = now - SystemClock.elapsedRealtime() / 1000
             val all = objects(rows(c))
-            val kept = all.filterNot { it.optLong("fireAtUnix") in boot + BOOT..now - LOST }
+            val kept = if (rang != null && !alarms(c).canScheduleExactAlarms()) all else all.filterNot { it.optLong("fireAtUnix") in boot + BOOT..now - LOST }
             val e = s.edit()
             if (kept.size < all.size) e.putString(ROWS, JSONArray(kept).toString())
-            if (rang > posted(c)) e.putLong(POSTED, minOf(rang, now))
+            if (rang != null && rang > posted(c)) e.putLong(POSTED, minOf(rang, now))
             e.apply()
             arm(c)
         }

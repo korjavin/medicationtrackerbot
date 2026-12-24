@@ -1788,11 +1788,22 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   phone a past row on the disk may have rung already, and the dose been taken. So a past
   row rings only if it came due in the last minute, or while the phone was off or
   starting (up to an hour ago, as after every boot), and never if the old process knew
-  that it was posted: the launch carries that. A reminder that fell into an end without
-  a start doesn't ring if the app is opened more than a minute later, nor one that is
-  late because exact alarms are off; Today shows the dose.
+  that it was posted: the launch carries that. Without the exact-alarm grant any past row
+  of the last hour rings that the old process didn't know as posted: its late alarm may
+  still have been to come. Before the end the shell writes the list again, if the disk
+  takes it now, and an end without a start sets the alarm again too.
+  Limits, all on a phone that stays full: a later repeat of a dose already taken can ring
+  while no page starts (app lock, "can't be opened"), because the old list still names it;
+  a reminder that rang while the disk refused the mark can ring once more after Android
+  ended the app by itself; one that came due later than 2 minutes after the phone started,
+  before Android told the app of the start or while its first alarm was still inexact,
+  doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
+  reminder shown twice records one dose.
 - **The old process still has the database open** (`in-use`): the cut is tried again for
-  about a second, only in a process a restart started and before its first WebView.
+  about a second, only in a process a restart started and before its first WebView. If
+  it is still held then, `local.state` answers `restarts: 3`: the page opens nothing and
+  shows "can't be opened". The first `in-use` line stays in the log also when a later try
+  worked: the last line of a start counts.
 - **A save picker answered after the process ended:** the file to save is gone. The
   empty document the picker has just made is deleted, and the app says that the file
   could not be saved. A file with content, or an older one, is never deleted.
