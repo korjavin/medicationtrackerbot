@@ -617,7 +617,7 @@ export const PRIVACY_MANIFEST = [
     data: 'The text (or file reference) of a message you send the bot, in server memory for the instant it takes to seal it',
     destination: 'The operator\'s relay process',
     operatorVisibility: 'transient',
-    retention: 'Never stored unsealed; the sealed copy sits in your inbox, with the time it arrived, until one of your unlocked devices has handled it, you reset local sync in the app, or the account is deleted. While the assistant works on a free-text message, that row also holds a random number of the open page working on it, until when it may, and whether it began to save something or to answer (`claim_holder`, `claim_until_unix`, `claim_closed`): no content, no device or account name, never logged, deleted with the row. A copy of the row can stay in our backups for up to 30 days',
+    retention: 'Never stored unsealed; the sealed copy sits in your inbox, with the time it arrived, until one of your unlocked devices has handled it, you delete it in the app (offered when a device can\'t open it), or the account is deleted. While the assistant works on a free-text message, that row also holds a random number of the open page working on it, until when it may, and whether it began to save something or to answer (`claim_holder`, `claim_until_unix`, `claim_closed`): no content, no device or account name, never logged, deleted with the row. A copy of the row can stay in our backups for up to 30 days',
     activation: 'opt-in',
     activationNote: 'only if you linked Telegram',
     byo: 'n/a — Telegram delivers bot updates in the clear',
@@ -627,7 +627,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'A Telegram message, briefly, before it is sealed',
-      detail: 'Telegram delivers your messages to the bot in the clear, so the relay unavoidably sees an inbound message in memory for the instant it takes to seal it to your account. It is never stored unsealed. What you send your Telegram bot or import through it, and taps on its buttons, waits on our server, encrypted so that only your devices can open it, together with when it arrived, until one of your unlocked devices has handled it, you reset local sync in the app, or the account is deleted. While the assistant works on a message, our server also keeps a random number for the open page doing that, how long it may take, and whether it has started to save or answer. A copy can stay in our backups for up to 30 days.',
+      detail: 'Telegram delivers your messages to the bot in the clear, so the relay unavoidably sees an inbound message in memory for the instant it takes to seal it to your account. It is never stored unsealed. What you send your Telegram bot or import through it, and taps on its buttons, waits on our server, encrypted so that only your devices can open it, together with when it arrived, until one of your unlocked devices has handled it, you delete it in the app (offered when a device can\'t open it), or the account is deleted. While the assistant works on a message, our server also keeps a random number for the open page doing that, how long it may take, and whether it has started to save or answer. A copy can stay in our backups for up to 30 days.',
     },
   },
   {
@@ -978,10 +978,16 @@ export const PRIVACY_MANIFEST = [
     mode: 'local',
     feature: 'On-device mode (Android app, test builds only for now) — the app\'s own log of your records',
     boundary: 'on-device',
-    data: 'A second copy of every on-device record as readable text: its id, type, time and content. When you delete an entry, its content is removed at the next app start; the id, the type and the time of deletion stay',
+    // Miles's three lines (Zulip 110829): one sentence group each, checked
+    // against LocalLog.kt (rewrite at start, S12; begin; erase).
+    data: 'A second copy of every on-device record as readable text: its id, type, time and content. '
+      + 'What you delete, and the old text of a diary note you change, is removed from this copy at one of the next starts of the app; if the phone is too full for that, the app tries again at each start. Of a deleted entry the id, the type and the time of deletion stay. '
+      + 'Older versions of other entries can stay longer, until the app next cleans up the whole copy. '
+      + 'After a loss or damage the app can keep an older copy, which it does not clean up: it can still hold what you deleted or changed since. If only the copy was damaged, the old one normally goes once a new one is complete; otherwise, and after a loss, it stays. '
+      + 'This copy isn\'t part of the phone\'s backup.',
     destination: 'Nowhere. A file in the app\'s private storage on the phone; not in Google\'s backup or a device-to-device transfer',
     operatorVisibility: 'none',
-    retention: 'Until "Erase data on this phone","Join and erase", or you delete the app or its data',
+    retention: 'Until "Erase data on this phone", "Join and erase", or you delete the app or its data; the same for older copies it kept',
     activation: 'on-device',
     activationNote: 'only without an account; it is there so that records can be brought back when the phone\'s web engine loses its database',
     byo: 'n/a',

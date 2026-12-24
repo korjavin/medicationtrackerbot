@@ -1,0 +1,26 @@
+id: telegram-planned-dose-logged-once
+title: A planned dose taken by button and told to the Telegram assistant is there once
+platforms: [web, android, ios]
+preconditions:
+  - An account with the Telegram bot linked
+  - The trial AI is allowed for Telegram, or an own AI key is set
+  - A medicine with a daily time has a dose due, and its stock is tracked
+steps:
+  - Tap Take on the Telegram reminder, then send the bot "took my pill"; open the app
+  - On another day, send "took my pill" first and tap Take right after it; open the app
+  - Send "took another one" about the same medicine
+  - Send "BP 120/80 and took another one" after the planned dose was taken
+  - Send "took an ibuprofen" about an as-needed medicine
+  - Send "took my pill" while the AI cannot be reached, and tap Take before opening the app
+invariants:
+  - In either order the planned dose is in the timeline once and the stock went down once
+  - "\"Took another one\" is stored as an extra dose next to the planned one, also while the planned one is still due"
+  - "After the reading and \"another one\", either the extra dose is stored or the answer says that one dose was recorded once and to log another in the app; never only \"Done\""
+  - Every reported dose of an as-needed medicine is stored
+  - "The answer is never \"Not saved. Try again\" when the planned dose was taken since the message was sent; it says to check the app first"
+  - "When nothing was taken and the assistant could not store the dose, the answer is \"Not saved. …\""
+covered_by:
+  web: web/cloud/js/tests/inbox-apply.test.js
+  android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+  ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+source: [med-r30u]

@@ -1769,6 +1769,53 @@
         return section;
     }
 
+    // ---- "Your records are back" (kit DL17, bd med-4kmt.14.6) ----------------
+    //
+    // After a rebuild from the app's own log: above Next up until the person
+    // closes it, over restarts too. CloudVault.recordsBack() answers
+    // { partial, behind, changed } or null (sync.js readRecordsBack); it only
+    // changes with a rebuild, which reloads, so it is read once per page.
+    let recordsBack; // undefined: not read yet
+    let recordsBackRead = null;
+
+    function paintRecordsBack(note = doc().querySelector('[data-section="records-back"]')) {
+        if (!note) return;
+        note.classList.toggle('hidden', !recordsBack);
+        if (!recordsBack) return;
+        const { partial, behind, changed } = recordsBack;
+        const [lead, text] = partial ? ['Some of your records are back.', ' Entries can be missing or old. Check your medicines, doses and stock.']
+            : behind ? ['Your records are back, but some may be missing or old.', ' Check your medicines, doses and stock.']
+                : ['Your records are back.', ' Check your last entry, it may be missing.'];
+        note.querySelector('.wg-note__body > span').replaceChildren(
+            el('b', '', lead),
+            text + (changed ? ' If you changed a setting or plan just now, change it again.' : ''),
+        );
+    }
+
+    function renderRecordsBack() {
+        if (recordsBack === null || !isLocalVault()) return null;
+        const note = el('div', 'wg-note wg-note--info hidden');
+        note.setAttribute('data-section', 'records-back');
+        note.setAttribute('role', 'status');
+        const body = el('div', 'wg-note__body');
+        body.appendChild(el('span'));
+        note.append(ico('info'), body, btn(null, {
+            ghost: true, iconOnly: true, sm: true, icon: 'x', aria: 'Close', action: 'records-back-close',
+            onClick: () => {
+                recordsBack = null;
+                paintRecordsBack();
+                // Not stored: the note is there again at the next start.
+                window.CloudVault.closeRecordsBack().catch(() => {});
+            },
+        }));
+        paintRecordsBack(note);
+        recordsBackRead ??= Promise.resolve(window.MedTrackerCloudReady)
+            .then(() => window.CloudVault.recordsBack())
+            .then((answer) => { recordsBack = answer || null; paintRecordsBack(); })
+            .catch(() => { recordsBackRead = null; }); // the next render asks again
+        return note;
+    }
+
     // ---- Protect-your-data card (W4, bd med-ta2n.4) -------------------------
     //
     // Local mode only: the records live on this device alone until a backup
@@ -3117,7 +3164,7 @@
                     const names = doses.filter((d) => occIds.includes(d.occId)).map((d) => d.name).filter(Boolean);
                     win.safeToast(`${names.join(', ') || 'Medication'} taken`, 'success', {
                         detail: `${fmtTimeHM(v.scheduledAt)} dose · logged ${fmtTimeHM(new Date(Date.now()).toISOString())}`,
-                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
+                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }], doses) },
                         duration: 8000, tapPause: true,
                     });
                 });
@@ -3143,7 +3190,7 @@
                     const n = occIds.length;
                     win.safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
                         ...(action === 'take' ? { detail: 'At their planned times' } : {}),
-                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
+                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }], doses) },
                         duration: 8000, tapPause: true,
                     });
                 });
@@ -3266,6 +3313,8 @@
 
         const startKeys = startHereKeys(state && state.startHere);
         const next = renderNextUp(state, h, nowMs, startKeys.length > 0, !tzSun);
+        const back = renderRecordsBack();
+        if (back) { root.appendChild(back); }
         if (next.node) { root.appendChild(next.node); }
         // A running tap pause outlives this redraw (meds.js, bd med-jr5c).
         if (typeof window !== 'undefined' && typeof window._paintDosePause === 'function') window._paintDosePause(root);

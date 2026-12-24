@@ -1286,7 +1286,12 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await settle();
             await settle();
             expect(env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${occId}"]`).dataset.state).toBe('due');
-            expect(env.window.safeAlert).toHaveBeenCalledWith("Couldn't update: Allopurinol. Please try again.");
+            expect(env.window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 08:20( AM)?\. Please try again\.$/));
+
+            // A caller's own row goes before the timeline's: the time in the zone that page shows (bd med-jza7).
+            const row = fixture.find((r) => r.occId === occId);
+            await env.window._tlAct('skip', [{ occIds: [occId] }], [{ occId, medId: row.medId, plannedAt: row.plannedAt, tz: 'UTC' }]);
+            expect(env.window.safeAlert).toHaveBeenLastCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 06:20( AM)?\. /));
         });
 
         // bd med-2l38: one refused id used to roll the whole batch back, so the
@@ -1303,7 +1308,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             env.window.apiCall = vi.fn(async (p, m, b) => (m === 'POST' ? answer(p, m, b) : null));
             button(yesterday(), 'Mark all taken').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(2));
-            await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalledWith("Couldn't update: Lercanidipin. Please try again."));
+            await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't update: Lercanidipin 08:20( AM)?\. Please try again\.$/)));
             await settle();
             const state = (id) => env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${id}"]`).dataset.state;
             expect(state(refused)).toBe('due');

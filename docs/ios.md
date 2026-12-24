@@ -1812,10 +1812,11 @@ mode, gated on the bridge platform being `ios` or `android`
   confirm) first asks our server to delete this phone's anonymous install
   record and trial budget (bd med-egb3: the signed `POST /api/attest/delete`
   through `base.post`; a failure asks *Erase anyway?*, Cancel keeps
-  everything), then deletes this origin's databases, caches and local/session storage
-  (`clearLocalVault`, so only `wgapp://local`), then `local.reset` makes the
-  shell drop local mode's pending and delivered reminders and the BYOK host
-  mirror, and the app reloads empty. Only after a `204` does the page send
+  everything), then `local.reset` makes the shell drop local mode's pending
+  and delivered reminders and the BYOK host mirror (not confirmed: nothing
+  more is erased and the page says so), then this origin's databases, caches
+  and local/session storage are deleted (`clearLocalVault`, so only
+  `wgapp://local`), and the app reloads empty. Only after a `204` does the page send
   `local.reset {dropAttest: true}` (a JSON `true` only,
   `LocalOrigin.resetAttest`): the shell also drops `wgAttestKeyId` and
   `wgAttestAttested`, so the next enroll mints a key the server cannot link

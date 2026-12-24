@@ -457,8 +457,9 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
   workout moved to later the same day, in those seconds still rings for its old time;
   a dose taken within about 2 s before the late ring rings briefly and clears itself
-  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
-  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  (med-ldz3); a page that gets no `shell.ops` answer within 3 s sends no `openTags`:
+  the due dose is dropped and nothing is cleared, so the reminder of a taken dose stays
+  until the next complete list (med-409x); after the clock is set back, reminders stay silent
   until the time of the last ring is reached again (med-wxc5). A list that names a dose only
   as a passed item was built before its time: a reminder that has rung by then stays in the
   shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
@@ -1362,6 +1363,13 @@ for a list before the ring, the script holds the open page's list back and hands
 at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
 `ORDERS` in the script says which order a case needs; a try in another order is made
 again (`results.reminderDueStart.tries`).
+
+**`extra-dose-not-taken`** (bd med-25pa; dispatch alone): an extra dose, logged by
+hand, is set to "Not taken" on the Meds timeline before or after a planned dose of the
+same medication rings. The extra one never rings, has no row in the shell and is not due
+on Today; the planned one rings once and stays in the shade
+(`results.extraDose.tries`). In the same second both share one row and one notification:
+there it checks only one ring, and that the extra one is skipped and not due.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -2925,4 +2933,10 @@ means installing the newer release over the old one.
   services and a passkey provider (Google Password Manager or another).
   Devices without them (some de-Googled and Huawei phones) cannot create or
   unlock an account in the app.
+- **Another database after a WebView update, without an account** (very rare). A
+  backup with SQLite records was restored on WebView 146 or older, which doesn't
+  read them, and the database written since is damaged at the first start after
+  the update to WebView 159 or later. The app then shows the older restored
+  records as current, without a message. With the app's own log on, the newer
+  ones are kept in it, but not offered yet (med-4kmt.14.8). A stopgap only.
 - Minimum Android 12 (API 31); Health Connect needs Android 14 (see the top of this doc).
