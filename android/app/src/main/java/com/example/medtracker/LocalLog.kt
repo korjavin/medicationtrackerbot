@@ -269,7 +269,7 @@ class LogFile(
      */
     fun erase(): Boolean {
         known = null
-        dir.listFiles()?.sortedBy { it == file }?.all { it.delete() }
+        dir.listFiles()?.sortedBy { listOf(file, replaced).indexOf(it) }?.all { it.delete() }
         // Only an empty directory can be deleted, so this is also the check that no file is left.
         if (dir.exists() && !dir.delete()) return false
         dir.parentFile!!.let { if (it.exists()) sync(it) }

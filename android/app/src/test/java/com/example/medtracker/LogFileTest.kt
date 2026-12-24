@@ -282,7 +282,13 @@ class LogFileTest {
         replaced.writeBytes(old) // the new one is there, not yet confirmed
         assertEquals(GEN to listOf("kept"), log().read())
         assertEquals(listOf("active"), dir.list()!!.toList())
+        // An erase that fails leaves the one that counts.
         replaced.writeBytes(old)
+        file.delete()
+        File(dir, "stuck/x").mkdirs()
+        assertFalse(log().erase())
+        assertArrayEquals(old, replaced.readBytes())
+        File(dir, "stuck").deleteRecursively()
         assertTrue(log().erase())
         assertFalse(dir.exists())
     }
