@@ -53,7 +53,7 @@ import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-t
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { RELOAD_NOTE_KEY, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
 import { logIsOld, markLogOld, clearLogOld, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
-import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
+import { lostLog, restarted, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
@@ -866,7 +866,7 @@ export const LOCAL_VAULT = {
       own = (await readLogGen()).gen;
       if (own !== null && !logIsOld(win)) {
         marked = true;
-        markLogOld(win);
+        markLogOld(win, own);
       }
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.
@@ -1090,8 +1090,8 @@ async function afterReplace(win) {
 // `auto`, without a tap, is once per app session: a store that is lost again
 // right after must not go round forever. The mark is in sessionStorage, set
 // before the run; one that cannot be set counts as set. An app that was stopped
-// starts without it.
-export { lostLog };
+// starts without it, so the screen asks restarted() first.
+export { lostLog, restarted };
 const REBUILD_TRIED_KEY = 'wg-rebuild-tried';
 export async function rebuildLost({ win = globalThis.window, auto = false, damagedOk = false } = {}) {
   const kind = await lostLog({ win });

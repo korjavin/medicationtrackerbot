@@ -1577,28 +1577,31 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await expectNeverRebuilt(gen);
             });
 
-            it('stopped between the mark and the replace: a loss is not rebuilt; without one the next start begins a new log and takes the mark back', async () => {
+            // Rule B12b, acceptance 15: a full phone refuses the replace and the
+            // app restarts, or it is killed there.
+            it('stopped at the replace, nothing replaced: the next start takes the mark back and goes on in the same log, and a later loss is rebuilt; lost right there it is not (L15)', async () => {
                 const before = await withLog();
                 const { gen } = shell.log.active;
-                // Killed there: nothing of the page runs on, so the mark stays.
+                // Nothing of the page runs on, so the mark stays as it was set.
                 const stop = async () => {
                     let atReplace;
-                    vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { atReplace = marked(); throw new Error('stopped'); });
+                    vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { atReplace = env.window.localStorage.getItem(MARK); throw new Error('stopped'); });
                     await expect(restore()).rejects.toThrow('stopped');
-                    expect(atReplace).toBe(true);
-                    env.window.localStorage.setItem(MARK, '1');
+                    env.window.localStorage.setItem(MARK, atReplace);
                 };
                 await stop();
                 expect(await stored()).toEqual(before);
                 await logged();
                 expect(marked()).toBe(false);
-                expect(logCalls('log.begin').map((c) => c.args.old)).toEqual(['aside']);
+                expect(logCalls('log.begin')).toEqual([]);
+                expect(shell.log.active.gen).toBe(gen);
                 await expectLogEqualsStore();
-                const next = shell.log.active.gen;
-                expect(next).not.toBe(gen);
+                await loseAndStart();
+                expect(await rebuild({ auto: true })).toBe('done');
+                await expectBack(before);
                 await stop();
                 await loseAndStart();
-                await expectNeverRebuilt(next);
+                await expectNeverRebuilt(gen);
             });
 
             it.each([['log.info', 'on'], ['log.begin', 'on']])('stopped between the replace and the begin (%s): a loss is not rebuilt; without one the next start begins it', async (op, when) => {

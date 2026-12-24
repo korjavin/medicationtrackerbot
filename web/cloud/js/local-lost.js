@@ -10,7 +10,7 @@
 // the layer those two open on (--z-confirm). Back closes them as anywhere
 // (app-back.js); with nothing open it leaves the app. Nothing here writes
 // before the person chose, but DL12, which needs no question.
-import { restoreLost, startNewAfterLoss, lostLog, rebuildLost, remindersGone, checkStore, deviceName } from './local-policy.js';
+import { restoreLost, startNewAfterLoss, lostLog, restarted, rebuildLost, remindersGone, checkStore, deviceName } from './local-policy.js';
 import { vaultToRecords } from '../../domain/vault.js';
 
 const ACCEPT = '.gz,.age,.json,application/gzip,application/json,application/octet-stream';
@@ -240,9 +240,11 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
 
     // Nothing is drawn before the app knows what it can bring back: neither
     // "gone" nor "the app kept your records" may turn out wrong a second later.
-    lostLog({ win }).then((kind) => {
-      if (kind === 'ready') bringBack({ auto: true });
-      else if (kind === 'done') win.location.reload();
+    lostLog({ win }).then(async (kind) => {
+      if (kind === 'ready') {
+        if (await restarted({ win })) show('failed'); // DL13: only by a tap
+        else bringBack({ auto: true });
+      } else if (kind === 'done') win.location.reload();
       else if (kind !== 'locked') show(kind);
     });
 

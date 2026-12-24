@@ -76,14 +76,18 @@ const STOPPED = Symbol('stopped'); // the page is erasing or leaving: no failure
 // "The log is older than a restore" (rule B12): over a lost store it must not
 // pass for the records. In local storage, since the database is what gets lost;
 // where that takes nothing the restore goes on without it (limit L12). Set
-// before a replace, and taken back only by a begin that went through, so after
-// a replace that failed the next start begins a new log.
+// before a replace, with the generation of the store it was set over; taken back
+// by a begin that went through, or by a start that finds that same generation:
+// every replace writes a new one, so nothing was replaced (rule B12b: a page
+// stopped by the full phone cannot take it back itself). Set over a store
+// without one it says so, and only a begin takes it back.
 const OLD_KEY = 'wg-log-older-than-restore';
-export const logIsOld = (win) => {
-  try { return win.localStorage.getItem(OLD_KEY) !== null; } catch { return false; }
+const oldOver = (win) => {
+  try { return win.localStorage.getItem(OLD_KEY); } catch { return null; }
 };
-export function markLogOld(win) {
-  try { win.localStorage.setItem(OLD_KEY, '1'); } catch { /* L12 */ }
+export const logIsOld = (win) => oldOver(win) !== null;
+export function markLogOld(win, gen) {
+  try { win.localStorage.setItem(OLD_KEY, gen ?? 'no generation'); } catch { /* L12 */ }
 }
 export function clearLogOld(win) {
   try { win.localStorage.removeItem(OLD_KEY); } catch { /* it took none */ }
@@ -192,10 +196,14 @@ export function startLog({ win }) {
     }
   };
 
+  let first = true;
   // Resolves true when sends may follow.
   const handshake = async () => {
     const at = await readLogGen();
     if (at.gen || at.keep) check(); // no loss, whatever the log says
+    // Rule B12b. Not when asked again after the lock: a restore may be running.
+    if (first && at.gen && oldOver(win) === at.gen) clearLogOld(win);
+    first = false;
     // The keep mark without the other one: stopped between a replace over a lost
     // store and its mark (rule B12a), or the begin already went through (below).
     const healed = at.keep && !logIsOld(win);

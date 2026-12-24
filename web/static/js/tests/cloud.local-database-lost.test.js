@@ -93,7 +93,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     if (!['none', 'has-data', 'lost'].includes(args.set)) throw new Error('invalid state');
                     s.state = args.set;
                 }
-                return { state: s.state ?? 'none' };
+                return { state: s.state ?? 'none', ...(s.restarts !== undefined && { restarts: s.restarts }) };
             }
             return true;
         });
@@ -877,6 +877,14 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 log.answer = (asked, args) => { if (asked === op) throw new Error(error); return real(asked, args); };
                 return () => { log.answer = real; };
             }
+            // How often the log was read; shell.calls does not see the log's ops.
+            function reads() {
+                const { log } = appLog;
+                const real = log.answer;
+                let count = 0;
+                log.answer = (asked, args) => { if (asked === 'log.read') count += 1; return real(asked, args); };
+                return () => count;
+            }
             const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight);
             async function expectBack() {
                 await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
@@ -926,6 +934,33 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 await expectBack();
             });
 
+            // Rule B1b, acceptance 16.
+            it('the app restarted itself before the loss: DL13, nothing by itself; Try again brings them back', async () => {
+                shell.restarts = 1;
+                let read;
+                await lostWithLog(() => { read = reads(); });
+                await comes(DL13);
+                expect(seen).toEqual([DL13]);
+                expect(read()).toBe(0);
+                expect(await rows()).toEqual([]);
+                press('Try again');
+                await expectBack();
+            });
+
+            it('refused by itself once, then the app restarts itself again and again: no second try without a tap', async () => {
+                shell.restarts = 0;
+                let read;
+                await lostWithLog(() => { failing('log.read'); read = reads(); });
+                await comes(DL13);
+                expect(read()).toBe(1);
+                for (shell.restarts = 1; shell.restarts <= 3; shell.restarts += 1) {
+                    await boot();
+                    await comes(DL13);
+                    expect(read()).toBe(1);
+                }
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
             it('the phone does not say what it has: DL13, never "gone"', async () => {
                 let works;
                 await lostWithLog(() => { works = failing('log.info'); });
@@ -936,11 +971,12 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             });
 
             it('what the app kept is from before a restore: DL1, no try, by itself or by a tap', async () => {
-                await lostWithLog(() => {}, { 'wg-log-older-than-restore': '1' });
+                let read;
+                await lostWithLog(() => { read = reads(); }, { 'wg-log-older-than-restore': '1' });
                 await comes('Your records on this phone are gone');
                 expect(seen).toEqual(['Your records on this phone are gone']);
                 expect(buttons()).toEqual(DL1);
-                expect(shell.calls).not.toContain('log.read');
+                expect(read()).toBe(0);
                 expect(reload).not.toHaveBeenCalled();
                 appLog.lost(); // still held: nothing to compare after the test
             });
