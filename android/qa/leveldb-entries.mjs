@@ -3,6 +3,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert';
+import { createHash } from 'node:crypto';
 import { decide, parseLog, crc32c, mask } from './leveldb-log.mjs';
 const BLOCK = 32768;
 const varint = (b, p) => { let v = 0, s = 0, x; do { x = b[p.at++]; v += (x & 127) * 2 ** s; s += 7; } while (x & 128); return v; };
@@ -72,16 +73,26 @@ const marker = (v) => { const m = /dbl-(\d+)-/.exec(v.toString('latin1').replace
 // files: { name: bytes } of one database folder. Which confirmed saves are whole in it, and where?
 export function folder(files, confirmed = []) {
   const rec = new Map(); const ex = new Map(); const unread = []; const damage = {};
-  const take = (op, where) => { const x = part(op.k); if (!x) return; const m = x.exists ? ex : rec; const old = m.get(x.id); if (!old || op.seq >= old.seq) m.set(x.id, { seq: op.seq, put: op.put, where, n: op.put && !x.exists ? marker(op.v) : null }); };
+  const take = (op, where) => { const x = part(op.k); if (!x) return; const m = x.exists ? ex : rec; const old = m.get(x.id); if (!old || op.seq >= old.seq) m.set(x.id, { seq: op.seq, put: op.put, where, n: op.put && !x.exists ? marker(op.v) : null, hash: op.put && !x.exists ? createHash('sha1').update(op.v).digest('hex') : null }); };
   for (const [name, b] of Object.entries(files)) {
     if (/\.ldb$/.test(name)) { try { for (const op of table(b)) take(op, 'table'); } catch (e) { unread.push(`${name}: ${e.message}`); } }
     if (/\.log$/.test(name)) { const r = parseLog(b); if (r.bad || r.tail === 'unfinished') damage[name] = `${r.bad ? `bad: ${r.bad.why}` : 'unfinished'} at ${r.good} of ${b.length}`; for (const x of batches(b)) for (const op of x.ops) take(op, r.bad && x.end > r.good ? 'behind' : 'log'); }
   }
+  const whole = new Map(); for (const [id, x] of rec) if (x.put && ex.get(id)?.put) whole.set(id, { n: x.n, hash: x.hash }); // every whole record with its content
   const found = new Map(); const uncommitted = []; const ids = new Set(); // ids: every whole record's key, also without a number
   for (const [id, x] of rec) { if (!x.put) continue; const e = ex.get(id); if (e?.put) { try { ids.add(String(JSON.parse(idbKey(Buffer.from(id.split('/')[1], 'hex'), { at: 0 })))); } catch { /* not a text key */ } } if (x.n === null) continue; if (e?.put) found.set(x.n, [x.where, e.where].includes('behind') ? 'behind' : x.where); else uncommitted.push(x.n); }
   const count = {}; for (const w of found.values()) count[w] = (count[w] || 0) + 1;
   const absent = confirmed.filter((n) => !found.has(n)); const behind = confirmed.filter((n) => found.get(n) === 'behind');
-  return { found, ids, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
+  return { found, ids, whole, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
+}
+/** Two states of one database, record by record: a save (it has a number) that is gone, changed or new; `confirmed` ones the first state lacks. */
+export function compare(a, b, confirmed = []) {
+  const out = { savesBefore: 0, savesAfter: 0, same: 0, gone: [], changed: [], added: [], othersGone: 0, othersChanged: 0, othersAdded: 0, confirmedMissing: confirmed.filter((n) => !a.found.has(n)), unread: [...a.unread, ...b.unread], damage: { ...a.damage, ...b.damage } };
+  for (const [id, x] of a.whole) { const y = b.whole.get(id); if (x.n !== null) out.savesBefore++;
+    if (y?.hash === x.hash) { if (x.n !== null) out.same++; } else if (x.n !== null) (y ? out.changed : out.gone).push(x.n); else out[y ? 'othersChanged' : 'othersGone']++; }
+  for (const [id, y] of b.whole) { if (y.n !== null) out.savesAfter++; if (!a.whole.has(id)) { if (y.n !== null) out.added.push(y.n); else out.othersAdded++; } }
+  out.ok = out.savesBefore > 0 && !out.gone.length && !out.changed.length && !out.added.length && !out.confirmedMissing.length && !out.unread.length && !Object.keys(out.damage).length;
+  return out;
 }
 /** What a try counts as when the app is empty: the names of the set-aside folders, what is in none of them, what could not be read. */
 export const gate = (names, absent, seedAbsent, unread) => (!names.length ? 'FAILED: nothing set aside' : !absent.length && !seedAbsent.length ? 'set aside' : unread.length ? 'unknown' : 'FAILED: a confirmed save is nowhere');
