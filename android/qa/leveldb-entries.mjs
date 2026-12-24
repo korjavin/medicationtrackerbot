@@ -86,11 +86,11 @@ export function folder(files, confirmed = []) {
 /** What a try counts as when the app is empty: the names of the set-aside folders, what is in none of them, what could not be read. */
 export const gate = (names, absent, seedAbsent, unread) => (!names.length ? 'FAILED: nothing set aside' : !absent.length && !seedAbsent.length ? 'set aside' : unread.length ? 'unknown' : 'FAILED: a confirmed save is nowhere');
 /** This log with a refused write behind it, as a full phone leaves one: half an entry up to a multiple of 4,096, then the engine's clean-up. */
-export function refusedShape(b) {
-  const of = (x) => b.subarray(x.from + 7, x.end); const one = batches(b).filter((x) => b[x.from + 6] === 1);
+export function refusedShape(b, like = b) { // `like`: the log a save and a clean-up are taken from; a new engine starts each run with an empty one
+  const of = (x) => like.subarray(x.from + 7, x.end); const one = batches(like).filter((x) => like[x.from + 6] === 1);
   const clean = one.findLast((x) => x.ops.length && x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(Buffer.from([0, 0, 0, 0, 50])))); const save = one.findLast((x) => x.end - x.from > 300 && x.ops.some((o) => o.put));
   if (!clean || !save || parseLog(b).tail !== 'clean' || parseLog(b).bad) throw new Error('not counted: no clean log with a save and a clean-up');
-  const last = batches(b).at(-1); let seq = last.ops.at(-1) ? BigInt(last.ops.at(-1).seq) + 1n : 0n; let out = b;
+  const last = batches(b).at(-1); let seq = last?.ops.at(-1) ? BigInt(last.ops.at(-1).seq) + 1n : 0n; let out = b;
   const piece = (type, p) => { const x = Buffer.alloc(7 + p.length); p.copy(x, 7); x.writeUInt16LE(p.length, 4); x[6] = type; x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0); return x; };
   const fresh = () => { const p = Buffer.from(of(clean)); p.writeBigUInt64LE(seq); seq += BigInt(clean.ops.length); return p; };
   const append = (p) => { // as LevelDB's writer splits an entry
