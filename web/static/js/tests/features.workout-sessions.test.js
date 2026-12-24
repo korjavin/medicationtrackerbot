@@ -3453,6 +3453,39 @@ describe('features/workout/sessions.js — plate-loading chip (med-v75c.2)', () 
       expect(firstCard(document).querySelector('.wg-plates__src').textContent).toBe('Short bar');
     });
 
+    // bd med-xvi3: adding an exercise reads the session again with its cards
+    // still on screen, and the gear is dropped until that read lands.
+    it.each([
+      ['opens the sheet once the gear is there, and it stays open', false],
+      ['opens nothing when the session closes meanwhile', true],
+    ])('a tap while the session is read again: %s', async (_name, closes) => {
+      const { window, document } = env;
+      await openSwapSession(window, {});
+      const answer = window.apiCall;
+      const release = {};
+      const held = Object.fromEntries(['details', 'exercise-library'].map((k) => [k, new Promise((r) => { release[k] = r; })]));
+      window.apiCall = vi.fn(async (url, ...rest) => {
+        await Object.entries(held).find(([k]) => String(url).includes(k))?.[1];
+        return answer(url, ...rest);
+      });
+
+      const reading = window.showWorkoutSessionModal(window.WorkoutSessionsState.data.id);
+      firstCard(document).querySelector('.wg-plates__swap').click();
+      await drainSwap();
+      expect(sheetOf(document)).toBeNull();
+      release.details();
+      await reading;
+      if (closes) await window.closeWorkoutSessionModal();
+      release['exercise-library']();
+      await drainSwap();
+
+      if (closes) expect(sheetOf(document)).toBeNull();
+      else {
+        expect(sheetOf(document).classList.contains('hidden')).toBe(false);
+        expect(choiceNamed(document, 'Loadable KB')).toBeTruthy();
+      }
+    });
+
     it('Undo still writes the previous id back after the session view closed', async () => {
       const { window, document } = env;
       const world = await openSwapSession(window, {});

@@ -2080,7 +2080,17 @@ async function _refreshSessionEquipSheets() {
 // current choice is pressed and one tap picks + closes. `refreshOnly`: a
 // repaint of the open sheet, never a (re)open.
 async function _openSessionEquipPicker(log, refreshOnly) {
-    const gear = _sessionPlateGearSync();
+    const st = window.WorkoutSessionsState;
+    const sessionId = st.data ? st.data.id : null;
+    const sessionOpen = () => !!st.data && st.data.id === sessionId;
+    // The cards, with this button, stay on screen while the session is read
+    // again (an exercise was added), and the gear is dropped meanwhile: the tap
+    // waits for it (bd med-xvi3).
+    let gear = _sessionPlateGearSync();
+    while (!gear && sessionOpen()) {
+        await _sessionPlateGear();
+        gear = _sessionPlateGearSync();
+    }
     const target = _sessionEquipTarget(log, gear);
     if (!target) return;
     const loc = gear.location || null;
@@ -2107,7 +2117,7 @@ async function _openSessionEquipPicker(log, refreshOnly) {
     const el = _sessionEl;
     // Re-checked after the gym read: the session (or the sheet, for a
     // refresh) may have closed meanwhile.
-    if (!window.WorkoutSessionsState.data) return;
+    if (!sessionOpen()) return;
     let sheet = doc.getElementById(SESSION_EQUIP_PICKER_ID);
     // Already open: a gear refresh repaints it in place (med-i7kw), never
     // re-stacking it above the Manage sheet or the editor.
