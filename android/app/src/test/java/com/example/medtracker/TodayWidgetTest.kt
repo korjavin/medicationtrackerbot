@@ -602,7 +602,7 @@ class TodayWidgetTest {
         assertEquals("the oldest is still there", (1..50L).toList(), queue().map { it.getLong("slotUnix") })
         assertTrue(presses.readText().contains("${noon * 1000}"))
         assertTrue(row().waiting)
-        assertEquals("the phone is not full", "not saved yet, open the app", TodayWidget.note(c, "a.test"))
+        assertEquals("the phone is not full", "open the app to save it", TodayWidget.note(c, "a.test"))
         // The page replayed one: there is room now.
         Notifications.ack(c, "a.test", JSONArray().put(queue().first().getString("id")))
         assertEquals((2..50L) + noon, queue().map { it.getLong("slotUnix") })

@@ -406,9 +406,9 @@ class TodayWidget : AppWidgetProvider() {
             setColor(R.id.wd_time, "setTextColor", if (r.missed) R.color.wd_danger else if (r.take != null) R.color.wd_ok else R.color.wd_fg_2)
 
         /** Why a Take waits: a full phone, or a full queue, which the app empties. */
-        internal fun note(c: Context, host: String) = if (roomFor(c, host)) "phone full, not saved yet" else "not saved yet, open the app"
+        internal fun note(c: Context, host: String) = if (roomFor(c, host)) "phone full, not saved yet" else "open the app to save it"
         private fun spoken(c: Context, host: String, r: WidgetList.Row) = "${r.names}, taken at ${r.time}. " +
-            (if (roomFor(c, host)) "Your phone is full, so this isn't saved yet." else "This isn't saved yet.") + " Opens the app."
+            if (roomFor(c, host)) "Your phone is full, so this isn't saved yet. Opens the app." else "Open the app to save it."
 
         /** Only the [first] Take is sun. */
         private fun RemoteViews.button(c: Context, host: String, r: WidgetList.Row, first: Boolean, room: Boolean) {

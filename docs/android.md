@@ -567,8 +567,8 @@ tap beside the button opens the app on Today.
   newer list arrives the widget counts the dose as taken. A reminder of exactly those doses does not ring in the minute.
 - **Phone full at the end of the minute:** the press stays with its time, the row says "phone full, not
   saved yet" (past midnight too, and never "All done today" with it), and every later hand-over tries
-  again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "not saved
-  yet, open the app", and the next acknowledged press makes room. It ends when a hand-over works, a new list has the dose taken or skipped, or the vault is
+  again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "open the
+  app to save it", and the next acknowledged press makes room. It ends when a hand-over works, a new list has the dose taken or skipped, or the vault is
   closed or another one opened; never by age. **Full at the tap:** nothing is saved, the dose stays open and the app opens on it.
 - **Log** (four hours after the dose's time, or from 40 waiting presses on: the queue drops its oldest at 50)
   opens the app at the dose's link and writes nothing.

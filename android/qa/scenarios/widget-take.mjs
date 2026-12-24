@@ -3,6 +3,7 @@
 // 2. Take again: after its minute it is in the reminder queue on the disk, still without the app;
 // 3. the app opens (offline): one TAKEN record at the time of the tap, the stock down by one;
 // 4. a dose taken in the app, tapped again on the widget (an older list): still one record, the stock unchanged;
+//    then 50 presses of other buttons fill the queue in a Take's minute: it waits, and is stored with its own time;
 // 5. four hours late: Log opens the app and records nothing;
 // 6. erase, 7. switch to an account: a list accepted right before the clearing and a Take still in its minute.
 //    No name in the file or on the home screen, and the Take never reaches the queue or the next vault.
@@ -209,6 +210,47 @@ export default async function widgetTake(ctx) {
       await until('the second Take replayed', async () => !(await queue()).includes(TAKE));
       r.magnesium = await state(page, 'Magnesium');
       expect(JSON.stringify(r.magnesium) === JSON.stringify(r.takenInApp), `after the widget's Take ${JSON.stringify(r.magnesium)}`);
+    });
+
+    await ctx.step('4b. the queue is full at the end of the minute: the Take waits and the app stores it', async () => {
+      await addMed(page, 'Lisinopril', '12:20');
+      await listHas('Lisinopril');
+      await setClock(t1200 + 1260);
+      await closeApp();
+      await ctx.waitFor({ text: 'Take' }, 30_000);
+      const pressedAt = await deviceNow();
+      await device.tap({ text: 'Take' });
+      await ctx.waitFor({ text: 'Undo' }, 15_000);
+      // Long expired snoozes: the page replays them without a write.
+      const others = JSON.stringify(Array.from({ length: 50 }, (_, i) => (
+        { id: `qa-${i}`, action: 'snooze', tag: `s:${i + 1}`, slotUnix: i + 1, medIds: ['qa'], atUnix: pressedAt - 7200 }))).replaceAll('"', '&quot;');
+      const file = `/data/user_de/0/${pkg}/shared_prefs/reminders.xml`;
+      const xml = await shell(`run-as ${pkg} cat ${file}`);
+      const full = xml.replace(/(<string name="actions@[^"]*">)[^<]*/, `$1${others}`);
+      expect(full.includes('qa-49'), 'no queue in the file to fill');
+      await shell('input keyevent KEYCODE_HOME');
+      await sleep(1000);
+      await shell(`kill -9 $(pidof ${pkg}); echo ${Buffer.from(full).toString('base64')} | base64 -d | run-as ${pkg} sh -c 'cat > ${file}'`);
+      await home();
+      const waits = /.*[Oo]pen the app to save it/;
+      await until('the waiting row', () => shows(waits, 1000), 240_000);
+      const both = async () => (await presses()).includes('atMs') && !(await queue()).includes(TAKE) && (await queue()).includes('qa-0&quot;');
+      expect(await both(), 'the Take or the oldest press is gone');
+      await ctx.shot('queue-full');
+      const scale = await shell('settings get system font_scale');
+      await shell('settings put system font_scale 2.0');
+      await closeApp();
+      expect(await shows(waits, 15_000), 'no waiting row in large text');
+      await sleep(2000);
+      await ctx.shot('queue-full-large');
+      await shell(`settings put system font_scale ${scale}`);
+      expect(await both(), 'the Take or the oldest press is gone after a restart');
+      page = await open();
+      await until('the waiting Take stored', async () => (await state(page, 'Lisinopril')).taken.length);
+      await until('an empty queue', async () => !/&quot;id&quot;/.test((/<string name="actions@[^"]*">([^<]*)/.exec(await queue()) || [])[1] || '') && !(await presses()).includes('atMs'));
+      r.lisinopril = await state(page, 'Lisinopril');
+      expect(r.lisinopril.taken.length === 1 && Math.abs(r.lisinopril.taken[0] - pressedAt) <= 10 && r.lisinopril.stock === START_STOCK - 1,
+        `pressed ${pressedAt}, stored ${JSON.stringify(r.lisinopril)}`);
     });
 
     await ctx.step('5. four hours late: Log opens the app and records nothing', async () => {
