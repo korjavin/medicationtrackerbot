@@ -1,0 +1,26 @@
+id: workout-snooze-silent-until-end
+title: A snoozed workout does not ring until the snooze ends, then reminds once
+platforms: [web, android, ios]
+preconditions:
+  - A workout plan with a session today; its reminder has just arrived and the workout is not started
+  - Reminder repeats for workouts are on
+  - For the Telegram steps, an account with Telegram linked
+steps:
+  - In the app, or through a connected AI assistant, snooze the workout for 1 hour and leave the phone alone
+  - Wait for the snooze to end, and 30 minutes more
+  - On another day press Snooze 1h on the Telegram reminder, open the app before the hour is over, and wait for the end
+  - On another day press Snooze 1h on the Telegram reminder, then snooze the same workout for 2 hours in the app
+  - Snooze once more, then start or skip the workout before the snooze ends
+invariants:
+  - No workout reminder arrives on any channel before the snooze ends
+  - At the snooze end the reminder comes back once on each channel in use (browser push, phone notification, Telegram)
+  - Telegram shows exactly one message at the snooze end, whether the snooze came from its button, the app or an assistant
+  - After a second, longer snooze nothing arrives at the first snooze's end
+  - Phone repeats start 30 minutes after the snooze end and stop 2 hours after the workout's start; a snooze past that has none
+  - A workout started, finished, skipped or deleted during the snooze does not come back
+  - A workout that is not snoozed reminds exactly as before
+covered_by:
+  web: web/static/js/tests/reminders.domain.test.js  # Telegram: internal/cloudserver/workout_snooze_test.go
+  android: manual  # partial: web/static/js/tests/reminders.domain.test.js builds the rows; posting them needs a device
+  ios: manual  # partial: web/static/js/tests/reminders.domain.test.js builds the rows; posting them needs a device
+source: [med-iiqb]

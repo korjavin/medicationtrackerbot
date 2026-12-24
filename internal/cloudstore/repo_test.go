@@ -733,6 +733,143 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 	}
 }
 
+// med-iiqb: after a Telegram workout Snooze the relay's re-fire and the vault's
+// snooze end name the same second. Telegram gets the re-fire only, also when it
+// was already sent; Web Push keeps the client row. With no re-fire at that
+// second (an assistant snooze) the client row is the one Telegram message.
+func TestReplaceScheduleWorkoutSnoozeOneTelegramMessage(t *testing.T) {
+	const stem = "w:6:20260720"
+	for _, tc := range []struct {
+		name     string
+		delivery string
+		refireAt time.Duration // from the snooze end; <0 = no re-fire
+		sent     bool
+		stem     string
+		telegram int
+		webpush  int
+	}{
+		{"telegram, re-fire pending", DeliveryTelegram, 0, false, stem, 1, 0},
+		{"both, re-fire pending", DeliveryBoth, 0, false, stem, 1, 1},
+		{"telegram, re-fire sent", DeliveryTelegram, 0, true, stem, 0, 0},
+		{"web push", DeliveryWebPush, 0, false, "", 1, 1},
+		{"telegram, assistant snooze", DeliveryTelegram, -1, false, stem, 1, 0},
+		{"both, assistant snooze", DeliveryBoth, -1, false, stem, 1, 1},
+		{"telegram, next day's reminder", DeliveryTelegram, 0, false, "w:6:20260721", 2, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := setupRepo(t)
+			ctx := context.Background()
+			now := time.Now().UTC().Truncate(time.Second)
+			acc, err := r.CreateAccount(ctx, "acc-iiqb", "keen-heron-iiq019", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+			if err != nil {
+				t.Fatalf("CreateAccount: %v", err)
+			}
+			linkTestBot(t, r, acc.ID)
+			end := now.Add(time.Hour)
+			if tc.refireAt >= 0 {
+				if err := r.RescheduleRelayRefire(ctx, acc.ID, end.Add(tc.refireAt), "re-fire", stem, "", 7); err != nil {
+					t.Fatalf("RescheduleRelayRefire: %v", err)
+				}
+			}
+			if tc.sent {
+				due, err := r.DueScheduledPushes(ctx, end)
+				if err != nil || len(due) != 1 {
+					t.Fatalf("due = %+v, %v", due, err)
+				}
+				if err := r.MarkPushSent(ctx, due[0].ID, end, 8); err != nil {
+					t.Fatalf("MarkPushSent: %v", err)
+				}
+			}
+			entry := ScheduledPushInput{FireAt: end, Delivery: tc.delivery, TGCallback: tc.stem}
+			if tc.delivery != DeliveryTelegram {
+				entry.CT = []byte("ct")
+			}
+			if tc.delivery != DeliveryWebPush {
+				entry.TGText = "client"
+			}
+			// Twice: a later upload changes nothing.
+			for range 2 {
+				if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{entry}, now); err != nil {
+					t.Fatalf("ReplaceSchedule: %v", err)
+				}
+			}
+			due, err := r.DueScheduledPushes(ctx, end)
+			if err != nil {
+				t.Fatalf("DueScheduledPushes: %v", err)
+			}
+			telegram, webpush := 0, 0
+			for _, p := range due {
+				if p.Delivery != DeliveryWebPush {
+					telegram++
+				} else if p.TGText != "" {
+					t.Errorf("web push row kept its Telegram text: %+v", p)
+				}
+				if p.Delivery != DeliveryTelegram {
+					webpush++
+				}
+			}
+			if telegram != tc.telegram || webpush != tc.webpush {
+				t.Errorf("telegram = %d, web push = %d, want %d and %d: %+v", telegram, webpush, tc.telegram, tc.webpush, due)
+			}
+		})
+	}
+}
+
+// med-iiqb: the re-fire lookup is one indexed query per upload, not a table scan
+// per workout row inside the write transaction (that took seconds here).
+func TestReplaceScheduleWorkoutLookupIsOneQuery(t *testing.T) {
+	r := setupRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	acc, err := r.CreateAccount(ctx, "acc-iiqb-load", "keen-heron-iiq020", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	linkTestBot(t, r, acc.ID)
+	if _, err := r.db.ExecContext(ctx,
+		`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+		 INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, sent_at_unix) SELECT ?, ? - i, x'', ? - i FROM n`,
+		acc.ID, now.Unix(), now.Unix()); err != nil {
+		t.Fatalf("seed sent rows: %v", err)
+	}
+	upload := func(stem string) time.Duration {
+		entries := make([]ScheduledPushInput, 2000)
+		for i := range entries {
+			entries[i] = ScheduledPushInput{FireAt: now.Add(time.Duration(i+1) * time.Minute), Delivery: DeliveryTelegram, TGText: "x", TGCallback: stem}
+		}
+		start := time.Now()
+		if err := r.ReplaceSchedule(ctx, acc.ID, entries, now); err != nil {
+			t.Fatalf("ReplaceSchedule: %v", err)
+		}
+		return time.Since(start)
+	}
+	bp, workout := upload("bp:100"), upload("w:6:20260720")
+	t.Logf("2000 rows over 20000 sent ones: bp %v, workout %v", bp, workout)
+	if workout > 5*bp+time.Second {
+		t.Errorf("workout upload took %v, a bp one %v: is the lookup per row again?", workout, bp)
+	}
+
+	rows, err := r.db.QueryContext(ctx, `EXPLAIN QUERY PLAN `+workoutRefiresQuery, now.Unix(), acc.ID, PushOriginRelayRefire)
+	if err != nil {
+		t.Fatalf("explain: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, parent, unused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+			t.Fatalf("scan plan: %v", err)
+		}
+		t.Log(detail)
+		if strings.HasPrefix(detail, "SCAN") {
+			t.Errorf("the lookup scans the table: %s", detail)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("plan rows: %v", err)
+	}
+}
+
 // TestReplaceScheduleKeepsDueStemRows pins med-dmd9: a fenced replace keeps an
 // unsent client row that is already due and carries a stem (the client leaves a
 // due dose out of its horizon), unless the batch plans the same instant again.

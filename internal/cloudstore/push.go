@@ -390,10 +390,23 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 				res.DeleteMessageIDs = ids
 			}
 		}
+		refires, err := workoutRefires(ctx, tx, accountID, entries)
+		if err != nil {
+			return err
+		}
 		for _, e := range entries {
 			delivery := e.Delivery
 			if delivery == "" {
 				delivery = DeliveryWebPush
+			}
+			// A Telegram workout Snooze armed a relay re-fire, and the vault then
+			// plans the same snooze end (med-iiqb): Telegram gets the re-fire
+			// only, also when it was sent moments ago; Web Push has just this row.
+			if delivery != DeliveryWebPush && refires[stemAt{e.TGCallback, storedb.TimeToUnix(e.FireAt)}] {
+				if delivery == DeliveryTelegram {
+					continue
+				}
+				delivery, e.TGText = DeliveryWebPush, ""
 			}
 			// ct is NOT NULL, and a telegram-only entry has no ciphertext: a nil
 			// []byte binds as NULL, an empty one as a zero-length blob.
@@ -415,6 +428,54 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 // medSlotPrefix is tgclient.CallbackSlotPrefix (cloudstore does not import
 // tgclient): the med dose stem "s:<slotUnix>".
 const medSlotPrefix = "s:"
+
+// workoutPrefix is the workout stem's, "w:<groupId>:<YYYYMMDD>" (tgclient).
+const workoutPrefix = "w:"
+
+// stemAt is one reminder: its callback stem and its fire second.
+type stemAt struct {
+	stem     string
+	fireUnix int64
+}
+
+// workoutRefires returns the account's relay re-fires, pending or sent, that an
+// upload's workout entries can match (med-iiqb). One query for the whole batch:
+// scheduled_pushes keeps its sent rows, so a lookup per entry would hold the
+// write transaction for seconds. A row is never sent before its fire time, so
+// the earliest entry bounds the sent ones and both halves use
+// idx_scheduled_pushes_due.
+func workoutRefires(ctx context.Context, tx storedb.TX, accountID string, entries []ScheduledPushInput) (map[stemAt]bool, error) {
+	var earliest int64
+	found := false
+	for _, e := range entries {
+		if !strings.HasPrefix(e.TGCallback, workoutPrefix) {
+			continue
+		}
+		if at := storedb.TimeToUnix(e.FireAt); !found || at < earliest {
+			earliest, found = at, true
+		}
+	}
+	if !found {
+		return nil, nil
+	}
+	rows, err := tx.QueryContext(ctx, workoutRefiresQuery, earliest, accountID, PushOriginRelayRefire)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[stemAt]bool{}
+	for rows.Next() {
+		var k stemAt
+		if err := rows.Scan(&k.stem, &k.fireUnix); err != nil {
+			return nil, err
+		}
+		out[k] = true
+	}
+	return out, rows.Err()
+}
+
+const workoutRefiresQuery = `SELECT tg_callback, fire_at_unix FROM scheduled_pushes
+	WHERE (sent_at_unix IS NULL OR sent_at_unix >= ?) AND account_id = ? AND origin = ? AND tg_callback LIKE 'w:%'`
 
 // inChainWindow reports whether stem is a med slot stem whose slot is at most
 // window in the past (a future slot counts as inside).

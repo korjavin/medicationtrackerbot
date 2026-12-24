@@ -402,7 +402,8 @@ export function measureReminderStem(prefix, status, timeZone, now, measuredAtMs 
 //   groupOccurrences — every matching-weekday occurrence of an ACTIVE group with
 //     a parseable days_of_week + scheduled_time and a resolvable variant, for the
 //     local days today+fromDay … today+fromDay+days-1, each carrying the
-//     materialized session's status (undefined when not materialized yet).
+//     materialized session's status and snoozed_until (undefined when not
+//     materialized yet).
 //   adhoc — planned ad-hoc sessions (status pending, parseable date + time).
 //   scheduleGroups — how many groups produced a schedule (0 = no weekly plan).
 export function workoutScheduleOccurrences({
@@ -447,9 +448,12 @@ export function workoutScheduleOccurrences({
   // session (workout.go step 9), and getNext skips completed/skipped ones. Key
   // by `group_id|YYYY-MM-DD` — the scheduled_date prefix IS the local day.
   const sessionStatusByKey = new Map();
+  const snoozedUntilByKey = new Map();
   for (const s of workoutSessions.filter((x) => !x.deleted && x.group_id !== WORKOUT_ADHOC_GROUP_ID)) {
     const p = /^(\d{4}-\d{2}-\d{2})/.exec(String(s.scheduled_date));
-    if (p) sessionStatusByKey.set(`${s.group_id}|${p[1]}`, s.status);
+    if (!p) continue;
+    sessionStatusByKey.set(`${s.group_id}|${p[1]}`, s.status);
+    snoozedUntilByKey.set(`${s.group_id}|${p[1]}`, s.snoozed_until);
   }
   // A day deleted via deleteSession leaves a TOMBSTONE at the deterministic
   // slot, and getNext treats that as occupied — the card skips the day. This
@@ -495,6 +499,7 @@ export function workoutScheduleOccurrences({
       groupOccurrences.push({
         group, variant, variantId, dateStr, scheduledMs, hhmm,
         status: sessionStatusByKey.get(`${group.id}|${dateStr}`),
+        snoozedUntil: snoozedUntilByKey.get(`${group.id}|${dateStr}`),
       });
     }
   }
@@ -668,6 +673,13 @@ function workoutOccurrenceOpen(o) {
   return o.status === undefined || o.status === 'pending';
 }
 
+// When a workout reminder fires (bd med-iiqb): at its own time, or at the snooze
+// end when that is later. An end that has passed still counts, so the repeats
+// keep their grid; a snooze over before the reminder's time changes nothing.
+function workoutFireMs(reminderMs, snoozedUntil) {
+  return Math.max(reminderMs, muteMs(snoozedUntil));
+}
+
 function workoutStem(o) {
   return `w:${o.group.id}:${o.dateStr.replaceAll('-', '')}`;
 }
@@ -796,6 +808,9 @@ export function computeReminderHorizon({
   // stale-90min state machine needs server-observed session state a blind relay
   // can't see, so we emit only the single "workout starting" push — the same
   // accepted limitation as the medication re-reminders above (see the plan).
+  // A snoozed session's one push moves to its snooze end (bd med-iiqb). After a
+  // Telegram Snooze the relay has its own re-fire at that same second and sends
+  // only that one to Telegram (cloudstore ReplaceScheduleChains).
   if (workoutStatus.enabled) {
     const exercisesByVariant = groupExercisesByVariant(workoutExercises);
 
@@ -808,8 +823,14 @@ export function computeReminderHorizon({
       entries.push(entry);
     };
 
+    // The walk reaches back to the oldest session whose snooze is still ahead,
+    // however long ago its day was (the dose window above does the same).
+    const oldestMs = workoutSessions.reduce((min, s) => (!s.deleted && muteMs(s.snoozed_until) > now
+      ? Math.min(min, Date.parse(s.scheduled_date) || min) : min), now);
+    const backDays = oldestMs < now ? Math.ceil((now - oldestMs) / 86400000) + 1 : 0;
     const { groupOccurrences, adhoc } = workoutScheduleOccurrences({
       workoutGroups, workoutVariants, workoutRotations, workoutSessions, timeZone, now,
+      fromDay: -backDays, days: FORECAST_DAYS + backDays,
     });
     // Recurring groups: every matching-weekday occurrence within the horizon,
     // fired at scheduledInstant - notification_advance_minutes. Schedule-
@@ -817,12 +838,14 @@ export function computeReminderHorizon({
     // (the bot only notifies a 'pending' session, workout.go step 9) — and a
     // tombstoned day ('deleted') never fires (bd med-w0fe).
     for (const o of groupOccurrences) {
-      if (!workoutOccurrenceOpen(o)) continue;
+      // 'notified' is a Telegram Snooze on a day not materialized yet: open for
+      // the snooze end only.
+      if (!workoutOccurrenceOpen(o) && !(o.status === 'notified' && muteMs(o.snoozedUntil) > now)) continue;
       const advance = o.group.notification_advance_minutes || 0;
       const text = workoutRecurringText(advance, o.group.name, o.variant.name, exercisesByVariant.get(o.variantId) || []);
-      pushWorkout(o.scheduledMs - advance * 60 * 1000, text, workoutStem(o));
+      pushWorkout(workoutFireMs(o.scheduledMs - advance * 60 * 1000, o.snoozedUntil), text, workoutStem(o));
     }
-    for (const a of adhoc) pushWorkout(a.scheduledMs, WORKOUT_ADHOC_TEXT);
+    for (const a of adhoc) pushWorkout(workoutFireMs(a.scheduledMs, a.session.snoozed_until), WORKOUT_ADHOC_TEXT);
   }
 
   // User-tracker reminders (med-1vy5.5): at reminder.time local, only while
@@ -959,16 +982,18 @@ export function computeReminderRepeats({
     }
   }
 
-  // Workout: every 30 min after the primary's fire instant until the scheduled
-  // start + 2 h, while the session is open by the primary's own predicate.
+  // Workout: every 30 min after the primary's fire instant (a snoozed one's:
+  // its snooze end) until the scheduled start + 2 h, while the session is open
+  // by the primary's own predicate. The tag is open from the reminder's own
+  // time, snoozed or not, as a snoozed dose's is.
   if (workoutStatus.enabled) {
     const step = off('workout') ? 0 : S.workout * MIN;
     const exercisesByVariant = groupExercisesByVariant(workoutExercises);
-    const repeatWorkout = (fireMs, startMs, text, tag) => {
+    const repeatWorkout = (fireMs, startMs, snoozedUntil, text, tag) => {
       if (fireMs > ahead || fireMs <= now - S.open * MIN) return;
       if (fireMs <= now) openTags.add(tag);
       if (!step) return;
-      for (let t = fireMs + step; t <= startMs + S.workoutWindow * MIN; t += step) {
+      for (let t = workoutFireMs(fireMs, snoozedUntil) + step; t <= startMs + S.workoutWindow * MIN; t += step) {
         if (t > now) repeats.push({ fireAtUnix: unix(t), kind: 'workout', text, genericText: GENERIC_WORKOUT_TEXT, tag });
       }
     };
@@ -982,12 +1007,12 @@ export function computeReminderRepeats({
       if (!workoutOccurrenceOpen(o)) continue;
       const advance = o.group.notification_advance_minutes || 0;
       const text = workoutRecurringText(advance, o.group.name, o.variant.name, exercisesByVariant.get(o.variantId) || []);
-      repeatWorkout(o.scheduledMs - advance * MIN, o.scheduledMs, text, workoutStem(o));
+      repeatWorkout(o.scheduledMs - advance * MIN, o.scheduledMs, o.snoozedUntil, text, workoutStem(o));
     }
     for (const a of adhoc) {
       const tag = `w:adhoc:${a.session.recordId ?? a.session.id}`;
-      (adhocTags[unix(a.scheduledMs)] ||= []).push(tag);
-      repeatWorkout(a.scheduledMs, a.scheduledMs, WORKOUT_ADHOC_TEXT, tag);
+      (adhocTags[unix(workoutFireMs(a.scheduledMs, a.session.snoozed_until))] ||= []).push(tag);
+      repeatWorkout(a.scheduledMs, a.scheduledMs, a.session.snoozed_until, WORKOUT_ADHOC_TEXT, tag);
     }
   }
 

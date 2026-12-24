@@ -743,6 +743,123 @@ describe('computeReminderRepeats — device repeat rows', () => {
             expect(rows([{ recordId: 'session-1-2026-07-07', clientTs: 1, deleted: true }])).toEqual([]);
         });
 
+        // bd med-iiqb: start 18:00 (reminder 17:45), "snooze my workout for two
+        // hours" said at 18:05.
+        describe('a snoozed session (med-iiqb)', () => {
+            const AT = DAY + 18 * H + 5 * M;
+            const iso = (ms) => new Date(ms).toISOString();
+            const input = (workoutSessions, now = AT, extra = {}) => ({
+                timeZone: 'UTC', now, workoutGroups: [group], workoutVariants: [variant], workoutSessions, workoutStatus: { enabled: true }, ...extra,
+            });
+            const snoozed = (untilMs, fields = {}) => session({ status: 'pending', snoozed_until: iso(untilMs), snooze_count: 1, ...fields });
+            const fires = (list, key, stem = 'w:1:20260707') => list.filter((e) => e[key] === stem).map((e) => hhmm(e.fireAtUnix * 1000));
+            const horizon = (...args) => fires(computeReminderHorizon(input(...args)), 'callback');
+            const repeats = (...args) => fires(computeReminderRepeats(input(...args)).repeats, 'tag');
+
+            it('is silent until 20:05, then comes back once under its own stem', () => {
+                const s = [snoozed(DAY + 20 * H + 5 * M)];
+                expect({ horizon: horizon(s), repeats: repeats(s) }).toEqual({ horizon: ['20:05'], repeats: [] });
+                // The reminder's tag stays open through the snooze, as a snoozed dose's does.
+                expect(computeReminderRepeats(input(s)).openTags).toContain('w:1:20260707');
+            });
+
+            it('repeats run from the snooze end to start + 2 h, and keep that grid once it has passed', () => {
+                const s = [snoozed(DAY + 18 * H + 50 * M)];
+                expect({ horizon: horizon(s), repeats: repeats(s) }).toEqual({ horizon: ['18:50'], repeats: ['19:20', '19:50'] });
+                const later = DAY + 19 * H;
+                expect({ horizon: horizon(s, later), repeats: repeats(s, later) }).toEqual({ horizon: [], repeats: ['19:20', '19:50'] });
+                expect(repeats(s, AT, { repeatPref: { workout: 'off' } })).toEqual([]);
+            });
+
+            it('snoozed before the reminder: the later of the two times fires, once', () => {
+                const at = DAY + 17 * H;
+                expect(horizon([snoozed(DAY + 19 * H)], at)).toEqual(['19:00']);
+                expect(horizon([snoozed(DAY + 17 * H + 20 * M)], at)).toEqual(['17:45']);
+            });
+
+            it('nothing comes back once the session is started, finished, skipped or deleted', () => {
+                const until = DAY + 20 * H + 5 * M;
+                for (const status of ['in_progress', 'completed', 'skipped', 'pre_skipped']) {
+                    expect(horizon([snoozed(until, { status })])).toEqual([]);
+                    expect(repeats([snoozed(until, { status })])).toEqual([]);
+                }
+                expect(horizon([{ recordId: 'session-1-2026-07-07', clientTs: 1, deleted: true }])).toEqual([]);
+            });
+
+            it('a plan moved past the snooze end, or a zone change that does the same, fires at the new time only', () => {
+                const s = [snoozed(DAY + 20 * H + 5 * M)];
+                expect(horizon(s, AT, { workoutGroups: [{ ...group, scheduled_time: '21:00' }] })).toEqual(['20:45']);
+                // 18:00 in New York is 22:00 UTC, the reminder 21:45.
+                expect(horizon(s, AT, { timeZone: 'America/New_York' })).toEqual(['21:45']);
+                // In Berlin the start (16:00 UTC) has passed: the snooze end is the same instant.
+                expect(horizon(s, AT, { timeZone: 'Europe/Berlin' })).toEqual(['20:05']);
+            });
+
+            it("a snooze across midnight comes back under the old day's stem; the next day keeps its own", () => {
+                const s = [snoozed(DAY + 24.5 * H)];
+                expect(horizon(s, DAY + 24.25 * H)).toEqual(['00:30']);
+                const next = computeReminderHorizon(input(s, DAY + 24.25 * H));
+                expect(fires(next, 'callback', 'w:1:20260708')).toEqual(['17:45']);
+            });
+
+            it('a snooze of many days still comes back when its day is over a week ago', () => {
+                const s = [snoozed(DAY + 10 * 24 * H + 20 * H)];
+                expect(horizon(s)).toEqual(['20:00']);
+                expect(horizon(s, DAY + 10 * 24 * H)).toEqual(['20:00']);
+            });
+
+            // A Telegram Snooze tapped before the app stored the day writes 'notified'.
+            it("a 'notified' session comes back at its snooze end only", () => {
+                const s = [snoozed(DAY + 19 * H + 5 * M, { status: 'notified' })];
+                expect({ horizon: horizon(s), repeats: repeats(s) }).toEqual({ horizon: ['19:05'], repeats: [] });
+                expect(horizon(s, DAY + 19.5 * H)).toEqual([]);
+                expect(horizon([session({ status: 'notified' })], DAY + 12 * H)).toEqual([]);
+            });
+
+            it('an ad-hoc session comes back at its snooze end and hands the shell its tag there', () => {
+                const s = [{ recordId: 'wk-abc', id: 9, group_id: -1, status: 'pending', scheduled_date: '2026-07-07T00:00:00Z', scheduled_time: '18:00', deleted: false, snoozed_until: iso(DAY + 19 * H) }];
+                const extra = { workoutGroups: [] };
+                expect(computeReminderHorizon(input(s, AT, extra)).map((e) => hhmm(e.fireAtUnix * 1000))).toEqual(['19:00']);
+                const res = computeReminderRepeats(input(s, AT, extra));
+                expect(res.adhocTags).toEqual({ [(DAY + 19 * H) / 1000]: ['w:adhoc:wk-abc'] });
+                expect(res.repeats.map((r) => hhmm(r.fireAtUnix * 1000))).toEqual(['19:30', '20:00']);
+            });
+
+            // The exact rows master gave before med-iiqb: no snooze, no change.
+            it('without a snooze the horizon and the repeats are exactly as before', () => {
+                const plan = {
+                    timeZone: 'UTC', now: AT, workoutVariants: [variant], workoutStatus: { enabled: true },
+                    workoutGroups: [{ ...group, days_of_week: '[1,2]' }],
+                    workoutSessions: [
+                        session({ status: 'pending', snoozed_until: null }),
+                        session({ recordId: 'session-1-2026-07-06', id: 2, scheduled_date: '2026-07-06T00:00:00Z', status: 'notified' }),
+                        { recordId: 'wk-abc', id: 9, group_id: -1, status: 'pending', scheduled_date: '2026-07-07T00:00:00Z', scheduled_time: '19:00', deleted: false, snoozed_until: null },
+                    ],
+                };
+                const genericText = '\u{1F3CB}\u{FE0F} Time for your workout';
+                const text = computeReminderHorizon(plan).find((e) => e.callback).text;
+                expect(text).toContain('Push - A');
+                const adhocText = '\u{1F3CB}\u{FE0F} **Workout starting now**';
+                const at = (h) => (DAY + h * H) / 1000;
+                expect(computeReminderHorizon(plan)).toEqual([
+                    { fireAtUnix: at(19), kind: 'workout', text: adhocText, genericText },
+                    { fireAtUnix: at(6 * 24 + 17.75), kind: 'workout', text, genericText, callback: 'w:1:20260713' },
+                ]);
+                const row = (h, tag, body) => ({ fireAtUnix: at(h), kind: 'workout', text: body, genericText, tag });
+                expect(computeReminderRepeats(plan)).toEqual({
+                    repeats: [
+                        row(18.25, 'w:1:20260707', text), row(18.75, 'w:1:20260707', text), row(19.25, 'w:1:20260707', text),
+                        row(19.5, 'w:adhoc:wk-abc', adhocText),
+                        row(19.75, 'w:1:20260707', text),
+                        row(20, 'w:adhoc:wk-abc', adhocText), row(20.5, 'w:adhoc:wk-abc', adhocText), row(21, 'w:adhoc:wk-abc', adhocText),
+                    ],
+                    snoozeEnds: [],
+                    openTags: ['w:1:20260707'],
+                    adhocTags: { [at(19)]: ['w:adhoc:wk-abc'] },
+                });
+            });
+        });
+
         it('an ad-hoc session repeats under w:adhoc:<recordId>; a fired open workout is in openTags', () => {
             const res = computeReminderRepeats({
                 timeZone: 'UTC', now: DAY + 18 * H, workoutGroups: [group], workoutVariants: [variant], workoutStatus: { enabled: true },
