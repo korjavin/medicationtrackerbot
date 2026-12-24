@@ -746,10 +746,14 @@ if (typeof document !== 'undefined') {
         // An older WebView's click has no pointerType: it follows its pointer's lift.
         const type = e.pointerType ?? _tap.lifted;
         const down = _tap.down[type];
-        // ponytail: until then a click with no finger-down of its own (assistive tech)
+        // A busy page gets the click late, so its own time counts; one with no usable
+        // time (0, missing, another clock) counts as made now.
+        const now = performance.now();
+        const made = down && e.timeStamp >= down.at ? Math.min(e.timeStamp, now) : now;
+        // ponytail: up to `until` a click with no finger-down of its own (assistive tech)
         // is taken for this pointer's and ignored once; nothing tells it from the click
         // of a held press, and a second tap costs less than a second dose.
-        if (down && performance.now() <= down.until) _tap.clickDownAt = down.at;
+        if (down && made <= down.until) _tap.clickDownAt = down.at;
         delete _tap.down[type];
         _tap.lifted = '';
     }, true);
