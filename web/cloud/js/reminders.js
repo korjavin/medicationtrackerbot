@@ -525,7 +525,7 @@ function scheduleLocalNotifications(entries, pref, opts, repeats) {
     .then(async () => {
       const device = await deviceSchedule(local, pref, repeats);
       items = localNotificationItems(entries, pref, undefined, { ...opts, device });
-      if (localScheduleGate && !(await localScheduleGate())) return;
+      if (localScheduleGate && !(await localScheduleGate(items))) return;
       // An old shell gets exactly today's call: schedule(items).
       const scheduled = await withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
       recordLocalSchedule({ ok: true, items: items.length, scheduled });

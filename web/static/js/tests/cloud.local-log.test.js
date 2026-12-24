@@ -111,7 +111,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
     const pageMocks = () => ({ reload: vi.fn(), schedule: vi.fn(async (items) => items.length), permission: vi.fn(async () => 'granted') });
 
     // One app open; resolves once it is ready, or held by the start check.
-    async function boot({ patience = 1000 } = {}) {
+    // quiet: the page sets no reminders.
+    async function boot({ patience = 1000, quiet = false } = {}) {
         closePage();
         shell.calls.length = 0;
         const { schedule, permission, reload } = pageMocks();
@@ -148,7 +149,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         if (verdict !== 'start') return;
         await window.MedTrackerCloudReady;
         // Reminders set, or the page left: the log told of a loss, or a test killed it.
-        await vi.waitFor(() => expect(schedule.mock.calls.length + reload.mock.calls.length > 0 || page !== mine).toBe(true), { timeout: patience });
+        if (!quiet) await vi.waitFor(() => expect(schedule.mock.calls.length + reload.mock.calls.length > 0 || page !== mine).toBe(true), { timeout: patience });
         if (reload.mock.calls.length === 0) await materializationSettled();
     }
 
@@ -1067,7 +1068,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await loseDatabase();
             shell.state = 'none';
             shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
-            await boot();
+            await boot({ quiet: true });
             expect(verdict).toBe('start');
             await wait();
             if (has) env.window.LocalNotifications.__native.has = has;
@@ -1185,7 +1186,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.state = 'none';
             shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
             const log = structuredClone(shell.log.active);
-            await boot();
+            await boot({ quiet: true });
             await wait();
             await put(90);
             await put(91, 'w-80'); // a row of the log
@@ -1542,6 +1543,29 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(bodyOf('w-80')).toBeUndefined();
                 await expectLogEqualsStore();
             });
+        });
+
+        it('the phone cannot store the loss: the old reminders ring on until the person has added a medicine', async () => {
+            await withLog();
+            await loseDatabase();
+            shell.state = 'none';
+            shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
+            await boot({ quiet: true });
+            const { schedule } = env.window.LocalNotifications;
+            const front = () => env.window.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
+            const gone = () => env.window.localStorage.getItem('wg-reminders-gone');
+            front();
+            await wait(200);
+            expect(schedule).not.toHaveBeenCalled();
+            expect(gone()).toBeNull(); // the loss screen: the ones already set still ring
+            const med = await env.window.apiCall('/api/medications', 'POST', { name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'daily', times: ['09:00'] }) });
+            front();
+            await vi.waitFor(() => expect(schedule.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0));
+            await vi.waitFor(() => expect(gone()).toBe('yes'));
+            // From here on they are this store's: the last one goes as usual.
+            await env.window.apiCall(`/api/medications/${med.id}`, 'POST', { name: med.name, dosage: med.dosage, schedule: med.schedule, archived: true });
+            front();
+            await vi.waitFor(() => expect(schedule.mock.calls.at(-1)[0]).toEqual([]));
         });
 
         it('a slow shell: no reminder is touched before the log told of the loss', async () => {

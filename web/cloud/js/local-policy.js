@@ -137,10 +137,10 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
   // (the shell did not answer in time): what is set there replaces the lost
   // records' reminders.
   let maybeLost = false;
-  gateLocalSchedule(async () => {
-    if (!(await maySetReminders())) return false;
+  gateLocalSchedule(async (items) => {
+    if (!(await maySetReminders(items))) return false;
     maybeLost = await shellNative(win)?.has?.('log.append') === true && (await readLogGen()).gen === null;
-    if (!(await maySetReminders())) return false; // an erase began meanwhile
+    if (!(await maySetReminders(items))) return false; // an erase began meanwhile
     noteRemindersGone(win, 'maybe');
     return true;
   });

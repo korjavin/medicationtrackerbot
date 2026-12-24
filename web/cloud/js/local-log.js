@@ -120,15 +120,21 @@ export async function beginLogAfterReplace(native, win) {
 // store has no reminders, and setting none would stop those that still ring.
 let checked = Promise.resolve();
 let check = () => {};
-export async function maySetReminders() {
+// The log told of a loss, and the page may run on over it (a full phone cannot
+// store that): until this store has reminders of its own to set, an empty list
+// is not set, since the old ones are all the person has left.
+let lostHere = false;
+export async function maySetReminders(items) {
   await within(checked, LOG_ANSWER_MS);
-  return mayLog();
+  if (items.length) lostHere = false;
+  return mayLog() && !lostHere;
 }
 
 // Once per page, after the start check let the app go and before anything
 // writes. Neither the store nor the shell is waited for.
 export function startLog({ win }) {
   check(); // a real page starts once; in the tests nobody waits on for the last one
+  lostHere = false;
   const native = win.LocalNotifications?.__native;
   if (typeof native?.has !== 'function') return;
 
@@ -201,6 +207,7 @@ export function startLog({ win }) {
     if (!own && !keep && !mayGo(info)) {
       over = true;
       say('store without a generation');
+      lostHere = true;
       await foundLostLog();
       return false;
     }
