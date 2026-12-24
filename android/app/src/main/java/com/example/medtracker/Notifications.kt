@@ -456,9 +456,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         internal fun isTake(a: JSONObject): Boolean {
             fun unix(key: String) = (a.opt(key) as? Number)?.toDouble()?.let { it > 0 && it % 1.0 == 0.0 } == true
             val meds = a.opt("medIds") as? JSONArray ?: return false
-            return a.opt("action") == "take" && (a.opt("id") as? String)?.let(ID::matches) == true &&
-                (a.opt("tag") as? String)?.let(MEASURE_TAG::matches) != true && unix("slotUnix") && unix("atUnix") &&
-                meds.length() in 1..50 && (0 until meds.length()).all { (meds.opt(it) as? String)?.length in 1..64 }
+            return a.optString("action") == "take" && a.optLong("slotUnix") > 0 && meds.length() > 0 && (0 until meds.length()).all { meds.opt(it) is String }
         }
 
         /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
