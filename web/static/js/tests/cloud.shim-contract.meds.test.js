@@ -4446,7 +4446,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         const failing = (p) => broken && /next-intake|\/api\/doses\?/.test(p);
         window.apiCall = async (p, method, ...rest) => {
             if (failing(p)) return null;
-            if (p === '/api/doses/act') { acts.push(p); await gate?.promise; }
+            if (p === '/api/doses/act') { acts.push(p); await gate; }
             return realApiCall(p, method, ...rest);
         };
         window.apiCallDirect = async (p, ...rest) => {
@@ -4472,14 +4472,15 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(takes()).toHaveLength(1);
         // Evicted by the first write's own invalidation; the second starts before a reload.
         await window.DataStore.invalidateKey('next_intake');
-        gate = Promise.withResolvers();
+        let release;
+        gate = new Promise((resolve) => { release = resolve; });
         tapPause.end();
         takes()[0].click();
         await vi.waitFor(() => expect(acts).toHaveLength(2));
         expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(true);
         expect(await window.DataStore.getCached('next_intake')).toBeNull();
         await window.loadToday(); // the optimistic change's own refresh
-        gate.resolve();
+        release();
         await vi.waitFor(() => expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(false));
         await materializationSettled();
         await window.loadToday();

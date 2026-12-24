@@ -301,7 +301,7 @@ function asNeededMeds() {
 // group (MedicationUtils.groupMyMeds) — Needs a refill, Scheduled, When
 // needed, Not in use, the Archived fold — then a neutral Add medication.
 // Taking scheduled doses lives on the Timeline.
-let _medsUnread = false; // the list's last read failed with nothing cached: empty is not "none"
+let _medsUnread = false; // module-state: the list's last read failed with nothing cached: empty is not "none"
 
 function renderMeds() {
     _medsUnread = false;
