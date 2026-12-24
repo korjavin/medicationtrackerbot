@@ -3,7 +3,7 @@
 // 1. A fresh install: listed, no log, no directory; the ops and a restart.
 // 2. Measured (results.ownLog): what an append's sync costs with 1 and 50 rows; the first log.info
 //    after a start and log.read at 50,000 entries / 5,000,000 characters, and whether the main
-//    thread stays free meanwhile.
+//    thread stays free meanwhile; one row of 5,000,000 characters in one message, with the app's memory.
 // 3. kill -9 during appends, KILLS times: every answered append is there, whole; the next one works.
 // 4. A full phone: an append that has no room leaves the log as it was, the next one works.
 // 5. Behind the real app lock: append is answered, nothing else is.
@@ -19,15 +19,15 @@ const KILLS = 25;
 const GEN = 'qa-generation-1';
 
 /**
- * A raw bridge round trip timed in the page. args.make = [tag, rows, chars] builds the rows there;
+ * A raw bridge round trip timed in the page. args.make = [tag, rows, chars, fill] builds the rows there;
  * log.read comes back as { gen, count, tags: {tag: rows}, chars }.
  */
 const call = (page, op, args, timeout = 60_000) => page.evaluate(([o, a, ms]) => new Promise((resolve) => {
   const b = window.wgNative;
   if (!b) return resolve({ ok: false, error: 'no bridge' });
   if (a?.make) {
-    const [tag, n, chars] = a.make;
-    a = { gen: a.gen, rows: Array.from({ length: n }, (_, i) => ({ id: `${tag}/${i}`, type: 'qa', ts: 1, del: false, body: `${tag}:`.padEnd(chars, 'x') })) };
+    const [tag, n, chars, fill = 'x'] = a.make;
+    a = { gen: a.gen, rows: Array.from({ length: n }, (_, i) => ({ id: `${tag}/${i}`, type: 'qa', ts: 1, del: false, body: `${tag}:`.padEnd(chars, fill) })) };
   }
   const id = Math.floor(Math.random() * 1e12);
   const msg = JSON.stringify({ op: o, args: a, id });
@@ -143,27 +143,69 @@ export default async function ownLog(ctx) {
     log('big', JSON.stringify(r.big));
   });
 
-  await ctx.step(`kill -9 during appends, ${KILLS} times`, async () => {
-    r.kills = { unanswered: 0, cut: 0 };
-    let next = 0;
+  // One row of the largest size in one message, there and back: plain text, and text that JSON escapes
+  // and that is not Latin. Memory: the app process (not the page's), its peak reset before each message.
+  await ctx.step('measured: one row of 5,000,000 characters in one message', async () => {
+    r.one = { ram: (await shell('grep MemTotal /proc/meminfo')).trim(), heap: await shell('getprop dalvik.vm.heapgrowthlimit') };
+    for (const [name, fill] of [['plain', 'x'], ['escaped', '"я']]) {
+      const m = (r.one[name] = { appendMs: [], pingMeanwhileMs: [], appendPeakMb: [], openAndCheckMs: [], readMs: [], readPingMs: [], readPeakMb: [] });
+      for (let i = 0; i < 3; i++) {
+        page = await restart();
+        await begin(page);
+        const pid = await shell(`pidof ${pkg}`);
+        /** [the answer, a ping sent right behind it, how far the app's memory rose] */
+        const watched = async (op, args) => {
+          await shell(`echo 5 > /proc/${pid}/clear_refs`);
+          const mb = async (key) => Number(/(\d+)/.exec(await shell(`grep ${key} /proc/${pid}/status`))[1]) / 1024;
+          const from = await mb('VmRSS');
+          const [a, ping] = await Promise.all([call(page, op, args), call(page, 'ping')]);
+          return [a, ping, Math.round((await mb('VmHWM')) - from)];
+        };
+        const [a, ping, peak] = await watched('log.append', { gen: GEN, make: ['one', 1, 5_000_000, fill] });
+        expect(a.ok && a.result.done === 1, `${name}: ${JSON.stringify(a)}`);
+        m.appendMs.push(a.ms);
+        m.pingMeanwhileMs.push(ping.ms);
+        m.appendPeakMb.push(peak);
+        const [read, readPing, readPeak] = await watched('log.read');
+        expect(read.ok && read.result.count === 1 && read.result.chars === 5_000_000, `${name}: read: ${JSON.stringify(read).slice(0, 300)}`);
+        m.readMs.push(read.ms);
+        m.readPingMs.push(readPing.ms);
+        m.readPeakMb.push(readPeak);
+        expect((await shell(`pidof ${pkg}`)) === pid, `${name}: the app was restarted`);
+        page = await restart();
+        const info = await call(page, 'log.info');
+        expect(info.ok && info.result.chars === 5_000_000, `${name}: info: ${JSON.stringify(info)}`);
+        m.openAndCheckMs.push(info.ms);
+      }
+    }
+    log('one', JSON.stringify(r.one));
     await begin(page);
+    const before = await size();
+    await refused(page, 'log.append', { gen: GEN, make: ['one', 1, 5_000_001] }, 'too large');
+    await refused(page, 'log.append', { gen: GEN, make: ['two', 2, r.maxAppend / 2 + 1] }, 'too large');
+    expect((await size()) === before, 'a refused append changed the file');
+  });
+
+  await ctx.step(`kill -9 during appends, ${KILLS} times`, async () => {
+    r.kills = { appends: 0, unanswered: 0, cut: 0 };
     for (let i = 0; i < KILLS; i++) {
+      await begin(page); // each round its own log: a second of appends stays far below max
       const pid = await shell(`pidof ${pkg}`);
       // Appends one after the other, the answered ones told to the test as they come.
       const answered = [];
       const name = `qaDone${i}`;
       await page.exposeFunction(name, (n) => { answered.push(n); });
-      const running = page.evaluate(([gen, from, tell]) => {
+      const running = page.evaluate(([gen, tell]) => {
         const b = window.wgNative;
-        let n = from;
-        const send = () => b.postMessage(JSON.stringify({ op: 'log.append', args: { gen, rows: Array.from({ length: 50 }, (_, k) => ({ id: `${n}/${k}`, type: 'qa', ts: 1, del: false, body: `${n}:`.padEnd(400, 'x') })) }, id: n }));
+        let n = 0;
+        const send = () => b.postMessage(JSON.stringify({ op: 'log.append', args: { gen, rows: Array.from({ length: 50 }, (_, k) => ({ id: `${n}/${k}`, type: 'qa', ts: 1, del: false, body: `${n}:`.padEnd(100, 'x') })) }, id: n }));
         b.addEventListener('message', (e) => {
           const m = JSON.parse(e.data);
           if (m.id === n && m.result?.done === 50) { window[tell](n); n++; send(); }
         });
         send();
         return new Promise(() => {});
-      }, [GEN, next, name]).catch(() => {});
+      }, [GEN, name]).catch(() => {});
       await sleep(400 + Math.random() * 600);
       await shell(`kill -9 ${pid}`);
       await running;
@@ -174,12 +216,11 @@ export default async function ownLog(ctx) {
       expect(Object.values(got.tags).every((n) => n === 50), `kill ${i}: an append in parts: ${JSON.stringify(got.tags)}`);
       const lost = answered.filter((n) => !tags.includes(n));
       expect(answered.length && !lost.length, `kill ${i}: answered ${answered.length}, missing ${lost}`);
-      next = Math.max(...tags) + 1;
-      r.kills.unanswered += next - 1 - Math.max(...answered);
-      expect((await append(page, String(next), 50, 400)).ok, `kill ${i}: the next append`);
-      if ((await size()) - before < 50 * 400) r.kills.cut++;
-      next++;
-      if (next > 150) { await begin(page); next = 0; }
+      r.kills.appends += answered.length;
+      r.kills.unanswered += Math.max(...tags) - Math.max(...answered);
+      expect((await append(page, 'next', 50, 100)).ok, `kill ${i}: the next append`);
+      if ((await size()) - before < 50 * 100) r.kills.cut++;
+      expect((await must(page, 'log.read')).count === got.count + 50, `kill ${i}: the next append is not all there`);
     }
     log('kills', JSON.stringify(r.kills));
   });
@@ -254,8 +295,10 @@ export default async function ownLog(ctx) {
       await nothingLeft('local.reset with appends in the queue');
     }
     await begin(page);
+    const whole = await size();
     await refused(page, 'local.reset', { keepLog: true }, 'unsupported: keepLog');
-    expect((await size()) > 0, 'a refused reset deleted the log');
+    await refused(page, 'log.begin', { gen: 'qa-generation-2', old: 'keep' }, 'unsupported: old');
+    expect(whole > 0 && (await size()) === whole && (await must(page, 'log.info')).gen === GEN, 'a refused op changed the log');
     const p = await ctx.launchLocal('today');
     await begin(p);
     await p.evaluate(() => { window.CloudVault.eraseDevice(); }); // ends in its own reload

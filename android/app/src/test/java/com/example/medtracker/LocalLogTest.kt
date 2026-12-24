@@ -94,7 +94,7 @@ class LocalLogTest {
         assertEquals(listOf(LocalOrigin.HOST), root.list()!!.toList())
         assertEquals("""{"done":2}""", ok("log.append", rows(row("a", 2, "a2"), row("b"))).toString())
         assertEquals("wrong generation", error("log.append", rows(row("c"), g = "another-gen")))
-        assertEquals("too large", error("log.append", rows(row("c", 1, "x".repeat(LogFile.MAX_APPEND + 1)))))
+        assertEquals("too large", error("log.append", rows(row("c", 1, "x".repeat(LogFile.MAX_APPEND)), row("d", 1, "x"))))
         assertEquals("not complete", error("log.read"))
         assertEquals("{}", ok("log.complete", gen).toString())
         ok("log.append", rows(row("a", 1, "a1")))
@@ -330,15 +330,69 @@ class LocalLogTest {
         assertEquals(emptyList<String>(), bodies())
     }
 
+    /** What med-4kmt.14.2 adds is refused, never ignored: the log stays byte for byte, nothing is reset. */
     @Test
-    fun keepLogIsNotPromised() {
+    fun theArgumentsOfTheNextHalfAreRefused() {
         start()
         LocalState.set(c, LocalState.HAS_DATA)
-        assertEquals("unsupported: keepLog", error("local.reset", JSONObject().put("keepLog", true)))
+        val before = File(dir, "active").readBytes().toList()
+        fun begin(old: Any) = JSONObject().put("gen", "generation-2").put("old", old)
+        for (old in listOf("keep", "aside", "other", "", "Drop", true, JSONObject.NULL)) assertEquals("$old", "unsupported: old", error("log.begin", begin(old)))
+        for (v in listOf(true, "true", 1)) {
+            assertEquals("$v", "unsupported: damaged", error("log.read", JSONObject().put("damaged", v)))
+            assertEquals("$v", "unsupported: keepLog", error("local.reset", JSONObject().put("keepLog", v)))
+        }
         assertEquals("nothing was reset", LocalState.HAS_DATA, LocalState.get(c))
-        assertEquals(listOf("body of a"), bodies())
-        assertEquals("only a JSON true", true, ask("local.reset", JSONObject().put("keepLog", "true")).get("result"))
+        assertEquals(before, File(dir, "active").readBytes().toList())
+        assertEquals(listOf("active"), dir.list()!!.toList())
+
+        assertEquals(1, ok("log.read", JSONObject().put("damaged", false)).getJSONArray("rows").length())
+        ok("log.begin", begin("drop"))
+        assertEquals("generation-2", ok("log.info").getString("gen"))
+        assertEquals(true, ask("local.reset", JSONObject().put("keepLog", false)).get("result"))
         assertFalse(dir.exists())
+    }
+
+    /** An id is opaque text: as JSON text, 1 and "1" are two rows. */
+    @Test
+    fun anyTextIsAnId() {
+        start()
+        val ids = listOf("1", "\"1\"", "'1'", "", " 1", "1\u0000", "\\\"1\\\"", "{\"id\":1}", "ä\n🙂")
+        ok("log.append", rows(*ids.map { row(it, 1, "first") }.toTypedArray()))
+        ok("log.append", rows(*ids.map { row(it, 2, "body of $it") }.toTypedArray()))
+        assertEquals(listOf("body of a") + ids.map { "body of $it" }, bodies())
+        // The same id under another type is another entry.
+        ok("log.append", rows(row("1", 1, "other type").put("type", "other"), row("1", 0, "older").put("type", "secret-typ").put("id", "e1")))
+        assertEquals(ids.size + 3, ok("log.info").getInt("entries"))
+        assertEquals(listOf("body of 1", "other type"), bodies().filter { it == "body of 1" || it == "other type" })
+    }
+
+    /** The page's own message order: the rows are not parsed on the main thread, the answers are the same. */
+    @Test
+    fun anAppendAsThePageSendsIt() {
+        start()
+        fun raw(args: String, id: Int, a: MainActivity = activity(), origin: String = LocalOrigin.HOME): String {
+            val out = mutableListOf<String>()
+            val reply = { s: String -> out += s; Unit }
+            MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
+                .invoke(a, """{"op":"log.append","args":$args,"id":$id}""", Uri.parse(origin), true, reply)
+            drain()
+            return out.single()
+        }
+        val args = rows(row("b", 1, """{"a":"b","id":7}""")).toString() // looks like a message's end
+        assertEquals(12L, LocalLog.appendId("""{"op":"log.append","args":$args,"id":12}"""))
+        for (other in listOf(null, "", """{"op":"log.append","args":$args}""", """{"op":"log.read","args":{},"id":3}""", """{"id":3,"op":"log.append"}"""))
+            assertEquals("$other", null, LocalLog.appendId(other))
+        assertEquals("""{"id":12,"result":{"done":1}}""", raw(args, 12))
+        assertEquals("""{"id":13,"result":{"done":1}}""", raw(args, 13, activity(locked = true)))
+        assertEquals("""{"id":14,"error":"wrong generation"}""", raw("{}", 14))
+        assertEquals("not JSON", """{"id":15,"error":"write failed"}""", raw("{oops", 15))
+        assertEquals("""{"id":16,"error":"forbidden"}""", raw(args, 16, origin = "https://foreign.example.net/"))
+        assertEquals("""{"id":17,"error":"unsupported: log.append"}""", raw(args, 17, activity(local = false), "https://$ACCOUNT/"))
+        LocalLog.on = false
+        assertEquals("""{"id":18,"error":"unsupported: log.append"}""", raw(args, 18))
+        LocalLog.on = true
+        assertEquals(listOf("body of a", """{"a":"b","id":7}"""), bodies())
     }
 
     /** Acceptance 3, and S8: one line per failure kind, with nothing of the content. */
@@ -358,7 +412,7 @@ class LocalLogTest {
         val lines = mutableListOf<String>()
         val answers = mutableListOf<Any?>()
         repeat(3) {
-            LocalLog.handle(c, LocalOrigin.HOST, "log.append", rows(row("secret-d"), row("secret-e")), { lines += it }) { r, e -> answers += r to e }
+            LocalLog.handle(c, LocalOrigin.HOST, "log.append", { rows(row("secret-d"), row("secret-e")) }, { lines += it }) { r, e -> answers += r to e }
         }
         drain()
         assertEquals(List(3) { null to "write failed" }, answers)

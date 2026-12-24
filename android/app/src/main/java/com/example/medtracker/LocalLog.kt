@@ -6,9 +6,7 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
-import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -54,11 +52,21 @@ object LocalLog {
 
     private fun log(c: Context, address: String) = dir(c, address).let { d -> logs.getOrPut(d) { LogFile(d) } }
 
-    /** [address]: the host of the calling page. [diag] and [reply] run on [worker]. */
-    fun handle(c: Context, address: String, op: String, args: JSONObject?, diag: (String) -> Unit, reply: (Any?, String?) -> Unit) {
+    /**
+     * The id of a log.append message as the page writes it, {op, args, id} (native/index.js call), read
+     * without parsing the rows in between: up to [LogFile.MAX] characters must not hold the main thread.
+     * Null for any other message, which is parsed as usual, so another order only costs time.
+     */
+    fun appendId(data: String?): Long? =
+        if (data?.startsWith("{\"op\":\"$APPEND\",") == true) APPEND_END.find(data.takeLast(32))?.groupValues?.get(1)?.toLong() else null
+    private val APPEND_END = Regex(",\"id\":(\\d{1,15})\\}$")
+
+    /** [address]: the host of the calling page. [read], [diag] and [reply] run on [worker]. */
+    fun handle(c: Context, address: String, op: String, read: () -> JSONObject?, diag: (String) -> Unit, reply: (Any?, String?) -> Unit) {
         worker.execute {
+            var args: JSONObject? = null
             // Throwable: a log too big for the heap is an OutOfMemoryError, which must not end the app.
-            runCatching { answer(log(c, address), op, args) }.fold({ reply(it, null) }) { e ->
+            runCatching { args = read(); answer(log(c, address), op, args) }.fold({ reply(it, null) }) { e ->
                 val error = (e as? LogFile.Refused)?.message ?: when (op) {
                     "log.info", "log.read" -> "read failed"
                     "log.erase" -> "erase failed"
@@ -71,7 +79,19 @@ object LocalLog {
         }
     }
 
+    /**
+     * An argument of shell half 2 (med-4kmt.14.2), refused until it is built: ignoring it would drop a log
+     * the page asked to keep, or pass one answer off as another. Null: absent or [plain], what this shell does.
+     */
+    fun unbuilt(args: JSONObject?, name: String, plain: Any): String? =
+        args?.opt(name)?.takeIf { it != plain }?.let { "unsupported: $name" }
+
     private fun answer(log: LogFile, op: String, args: JSONObject?): JSONObject {
+        when (op) {
+            "log.begin" -> unbuilt(args, "old", "drop")
+            "log.read" -> unbuilt(args, "damaged", false)
+            else -> null
+        }?.let { throw LogFile.Refused(it) }
         val gen = args?.opt("gen")
         val out = JSONObject()
         when (op) {
@@ -140,7 +160,7 @@ class LogFile(
 
     class Entry(val id: String, val type: String, val ts: Double, val del: Boolean, val body: String)
 
-    /** [entries] and [chars]: one per id, the highest stamp. [end]: behind the last whole append. */
+    /** [entries] and [chars]: one per type and id, the highest stamp. [end]: behind the last whole append. */
     data class State(val gen: String?, val complete: Boolean, val damaged: Boolean, val end: Long, val entries: Int, val chars: Long)
 
     private class Row(val ts: Double, val chars: Int, val body: String?)
@@ -169,7 +189,7 @@ class LogFile(
         known = null
         val tmp = File(dir, "active.tmp")
         try {
-            FileOutputStream(tmp).use { it.write(record(GEN, mark(gen))); it.fd.sync() }
+            FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark(gen)))); it.fd.sync() }
             if (!tmp.renameTo(file)) throw IOException()
         } catch (e: Throwable) {
             tmp.delete()
@@ -183,24 +203,24 @@ class LogFile(
     fun append(gen: Any?, rows: List<Entry>?): Int {
         val s = of(gen)
         if (rows == null) throw Refused("invalid rows")
-        if (rows.sumOf { it.body.length.toLong() } > MAX_APPEND) throw Refused("too large")
+        // One row alone may be as large as a whole log (S10): it can't be split.
+        if (rows.sumOf { it.body.length.toLong() } > if (rows.size == 1) MAX else MAX_APPEND) throw Refused("too large")
         if (rows.isEmpty()) return 0
-        val out = ByteArrayOutputStream()
-        try {
-            rows.forEachIndexed { i, e -> out.write(record(if (i == rows.lastIndex) LAST else MORE, payload(e))) }
+        val bytes = try {
+            records(rows.mapIndexed { i, e -> (if (i == rows.lastIndex) LAST else MORE) to payload(e) })
         } catch (e: CharacterCodingException) {
             throw Refused("invalid rows") // half a surrogate pair: UTF-8 would change it silently
         }
-        add(s, out.toByteArray()) { it.copy(entries = -1) }
+        add(s, bytes) { it.copy(entries = -1) }
         return rows.size
     }
 
     fun complete(gen: Any?) {
         val s = of(gen)
-        if (!s.complete) add(s, record(COMPLETE, mark(s.gen!!))) { it.copy(complete = true) }
+        if (!s.complete) add(s, records(listOf(COMPLETE to mark(s.gen!!)))) { it.copy(complete = true) }
     }
 
-    /** The generation and one body per id. */
+    /** The generation and one body per type and id. */
     fun read(): Pair<String, List<String>> {
         val s = info()
         val gen = s.gen ?: throw Refused("no log")
@@ -248,7 +268,7 @@ class LogFile(
         var broken = false
         var damaged = false
         var end = 0L
-        val rows = LinkedHashMap<String, Row>()
+        val rows = LinkedHashMap<Pair<String, String>, Row>()
         val append = ArrayList<ByteArray>()
         RandomAccessFile(file, "r").use { f ->
             val size = minOf(f.length(), limit)
@@ -287,11 +307,12 @@ class LogFile(
                     val chars = b.int
                     val idSize = b.int
                     val typeSize = b.int
-                    val id = String(p, FIXED, idSize)
-                    val old = rows[id]
+                    // An entry's key is its type and its id, both as text (S10): 1 and "1" are two rows.
+                    val key = String(p, FIXED + idSize, typeSize) to String(p, FIXED, idSize)
+                    val old = rows[key]
                     if (old != null && old.ts > ts) continue
                     val from = FIXED + idSize + typeSize
-                    rows[id] = Row(ts, chars, if (bodies) String(p, from, p.size - from) else null)
+                    rows[key] = Row(ts, chars, if (bodies) String(p, from, p.size - from) else null)
                 }
                 append.clear()
             }
@@ -300,10 +321,7 @@ class LogFile(
     }
 
     companion object {
-        /**
-         * log.read's largest answer and log.append's largest message, in characters of bodies.
-         * ponytail: an append's message is parsed on the main thread, which caps MAX_APPEND; parse it on the worker to raise it.
-         */
+        /** In characters of bodies: log.read's largest answer and the largest single row; the largest append of several rows. */
         const val MAX = 5_000_000
         const val MAX_APPEND = 500_000
 
@@ -336,15 +354,10 @@ class LogFile(
             value.toInt()
         }
 
-        private fun record(kind: Byte, payload: ByteArray): ByteArray = ByteArrayOutputStream(HEAD + payload.size).also {
-            DataOutputStream(it).run {
-                writeInt(MAGIC)
-                writeByte(kind.toInt())
-                writeInt(payload.size)
-                writeInt(check(kind, payload))
-                write(payload)
-            }
-        }.toByteArray()
+        private fun records(all: List<Pair<Byte, ByteArray>>): ByteArray = ByteBuffer.allocate(all.sumOf { HEAD + it.second.size }).run {
+            for ((kind, payload) in all) putInt(MAGIC).put(kind).putInt(payload.size).putInt(check(kind, payload)).put(payload)
+            array()
+        }
 
         /** The record that starts here, or null: incomplete, or its check number is wrong. */
         private fun next(input: DataInputStream, left: Long): Pair<Byte, ByteArray>? {

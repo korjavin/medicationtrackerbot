@@ -941,8 +941,10 @@ class MainActivity : Activity() {
     }
 
     private fun onBridge(data: String?, origin: Uri, isMainFrame: Boolean, reply: (String) -> Unit) {
-        val msg = runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
-        val id = msg.opt("id")
+        // log.append can carry megabytes: only its id is read here, the rest is parsed on LocalLog's worker.
+        val appendId = LocalLog.appendId(data)
+        val msg = if (appendId != null) JSONObject().put("op", LocalLog.APPEND) else runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
+        val id = appendId ?: msg.opt("id")
         fun text(result: Any?, error: String?) =
             JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString()
         fun answer(result: Any?, error: String? = null) {
@@ -1024,7 +1026,7 @@ class MainActivity : Activity() {
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
                 // Never a page that believes its log was kept: that comes with shell half 2 (med-4kmt.14.2).
-                if (msg.optJSONObject("args")?.opt("keepLog") == true) return answer(null, "unsupported: keepLog")
+                LocalLog.unbuilt(msg.optJSONObject("args"), "keepLog", false)?.let { return answer(null, it) }
                 // The log before anything else (bd med-4kmt.14.1, S9): left over an emptied store it would
                 // count as a loss and bring the erased records back. Not deleted: nothing is reset.
                 LocalLog.erase(this, LocalOrigin.HOST) { gone ->
@@ -1159,7 +1161,11 @@ class MainActivity : Activity() {
                 attest.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
             // The app's own log of the records (bd med-4kmt.14.1): the address is the calling page's host.
             "log.info", "log.begin", LocalLog.APPEND, "log.complete", "log.read", "log.erase" ->
-                LocalLog.handle(this, origin.host!!.lowercase(), op, msg.optJSONObject("args"), { runOnUiThread { diag(it) } }) { r, e ->
+                LocalLog.handle(
+                    this, origin.host!!.lowercase(), op,
+                    { (if (appendId != null) JSONObject(data!!) else msg).optJSONObject("args") },
+                    { runOnUiThread { diag(it) } },
+                ) { r, e ->
                     // Here, not on the main thread: a whole log is megabytes, and may not fit the heap.
                     val out = runCatching { text(r, e) }.getOrElse { text(null, "read failed") }
                     runOnUiThread {

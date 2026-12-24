@@ -81,6 +81,22 @@ class LogFileTest {
         refused("too large") { l.read() }
     }
 
+    /** maxAppend caps several rows together; one row alone may be as large as a whole log. */
+    @Test
+    fun oneRowMayBeLargerThanABatch() {
+        val l = started()
+        assertEquals(2, l.append(GEN, listOf(entry("a", 1, "x".repeat(LogFile.MAX_APPEND - 1)), entry("b", 1, "x"))))
+        val before = file.length()
+        refused("too large") { l.append(GEN, listOf(entry("a", 2, "x".repeat(LogFile.MAX_APPEND)), entry("b", 2, "x"))) }
+        refused("too large") { l.append(GEN, listOf(entry("a", 2, "x".repeat(LogFile.MAX + 1)))) }
+        assertEquals("nothing appended", before, file.length())
+        assertEquals(LogFile.MAX_APPEND.toLong(), l.info().chars)
+        assertEquals(1, l.append(GEN, listOf(entry("a", 2, "x".repeat(LogFile.MAX_APPEND + 1)))))
+        assertEquals(2, log().read().second.size)
+        assertEquals(1, l.append(GEN, listOf(entry("a", 3, "x".repeat(LogFile.MAX - 1)))))
+        assertEquals(LogFile.MAX.toLong(), log().read().second.sumOf { it.length.toLong() })
+    }
+
     /** Whatever length a stop leaves the last append at, none of its rows count, and the next one works. */
     @Test
     fun anAppendCutAnywhereIsGoneAsAWhole() {
