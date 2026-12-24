@@ -1,7 +1,8 @@
 // own-log's parts with the real page (bd med-4kmt.14.3, web/cloud/js/local-log.js) on the real shell
 // (bd med-4kmt.14.1): the records are saved through the app's own API, never sent to the log by the test.
 import { execFileSync } from 'node:child_process';
-import { readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { call, expect, makePhone } from './local-state-lib.mjs';
 
@@ -230,17 +231,18 @@ export function makePair(ctx) {
     log('pair', JSON.stringify(r));
   }
 
-  /** The workflow's own release build, signed with the debug key: no op, no directory, and the page keeps no list. Replaces the app. */
+  /** The workflow's own release build, signed with a throwaway key: no op, no directory, and the page keeps no list. Replaces the app. */
   const release = () => ctx.step('the release build: the page starts and saves as before, no log, no directory, no waiting list', async () => {
     writeFileSync(join(ctx.out, 'diag-debug-build.xml'), await diag());
     const apks = 'android/app/build/outputs/apk/release';
     const tools = join(process.env.ANDROID_HOME, 'build-tools');
-    const signed = join(ctx.out, 'release-signed.apk');
-    execFileSync(join(tools, readdirSync(tools).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1), 'apksigner'), ['sign', '--ks', join(process.env.HOME, '.android/debug.keystore'), '--ks-pass', 'pass:android',
+    const tmp = mkdtempSync(join(tmpdir(), 'own-log-'));
+    const [key, signed] = [join(tmp, 'key'), join(tmp, 'release.apk')];
+    execFileSync('keytool', ['-genkeypair', '-keystore', key, '-storepass', 'android', '-keypass', 'android', '-alias', 'qa', '-keyalg', 'RSA', '-validity', '2', '-dname', 'CN=qa']);
+    execFileSync(join(tools, readdirSync(tools).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1), 'apksigner'), ['sign', '--ks', key, '--ks-pass', 'pass:android',
       '--out', signed, join(apks, readdirSync(apks).find((f) => f.endsWith('.apk')))]);
     execFileSync('adb', ['uninstall', pkg]);
     execFileSync('adb', ['install', signed]);
-    execFileSync('rm', [signed]);
     await phone.grant();
     for (let i = 0; i < 2; i++) {
       await phone.stop();

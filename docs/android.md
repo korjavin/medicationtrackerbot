@@ -1268,7 +1268,7 @@ invite, never claims it), three parts that run whatever the others did:
   rows, a check of the whole file and `log.read` at 50,000 entries / 5,000,000
   characters, and one row of that size in one message: time, main thread, the
   app's peak memory.
-- The release build of the same run, signed with the debug key: the page starts
+- The release build of the same run, signed with a throwaway key: the page starts
   and writes, and there is no log, no directory and no waiting list.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's

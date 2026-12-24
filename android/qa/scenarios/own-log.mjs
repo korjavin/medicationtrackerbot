@@ -56,7 +56,20 @@ const call = (page, op, args, timeout = 60_000) => page.evaluate(([o, a, ms]) =>
 export default async function ownLog(ctx) {
   const { pair, release } = makePair(ctx);
   const failed = [];
-  for (const part of [pair, () => shellAlone(ctx), release]) await part().catch((e) => { ctx.log('own-log part failed:', e?.stack || e); failed.push(e); });
+  for (const part of [pair, () => shellAlone(ctx), release]) {
+    for (let attempt = 1; ; attempt++) {
+      const from = await ctx.shell("date '+%m-%d %H:%M:%S.000'");
+      try { await part(); break; } catch (e) {
+        ctx.log('own-log part failed:', e?.stack || e);
+        // Play services died and Android killed the app with it (run.mjs, `retry`): the part runs once more.
+        // Only with that line in the log; any other failure counts at once.
+        const killed = await ctx.shell(`logcat -d -b all -T '${from}' | grep 'Killing.*${ctx.pkg}.*depends on provider com.google.android.gms'; true`);
+        if (attempt > 1 || !killed) { failed.push(e); break; }
+        ctx.log('own-log part runs again:', killed);
+        (ctx.results.ownLogRetried ||= []).push(killed);
+      }
+    }
+  }
   if (failed.length) throw failed[0];
 }
 
@@ -91,6 +104,8 @@ async function shellAlone(ctx) {
   await shell(`pm clear ${pkg}`);
 
   let page = await ctx.step('the ops are listed, no log, no directory; the ops, a restart', async () => {
+    await phone.openTo('app', 'a new install'); // the app has made its database
+    await phone.stop();
     let p = await phone.open();
     // Every start runs the app's page first, which would begin its own log over the test's. It leaves a
     // complete log alone when its store has no generation (local-log.js): so that is taken away, once.
