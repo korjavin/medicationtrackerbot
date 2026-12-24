@@ -189,6 +189,8 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
     let frame;
     let restore;
     let startNew;
+    let late = null; // the Start new whose late answer still opens the app: none once another button is tapped
+    foot.addEventListener('click', () => { late = null; }, true);
     screen.append(picker);
     const sheet = doc.getElementById('importexport-import-sheet');
     if (sheet) win.WGIcons?.hydrate(sheet); // the app's start does it otherwise
@@ -312,6 +314,8 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         console.error('[local-lost] start new failed', e);
         choice('phone');
         startNew.focus();
+        late = e;
+        e?.openLater?.then((open) => { if (late === e) open(); }, () => {});
       }
     }
   }
