@@ -68,7 +68,11 @@ export default async function sqliteBackup(ctx) {
     expect(/restoreFinished: 0/.test(said), `restore: ${said}`);
     await phone.grant();
   };
-  const row = (name, fn) => ctx.step(name, async () => { r[name] = await fn(); log(`ROW ${name}`, JSON.stringify(r[name])); return r[name]; });
+  const row = (name, fn) => ctx.step(name, async () => {
+    try { r[name] = await fn(); } catch (e) { await ctx.shot('failed').catch(() => {}); throw e; } // before the finally below ends the app
+    log(`ROW ${name}`, JSON.stringify(r[name]));
+    return r[name];
+  });
   const back = async (set, engine) => {
     await restore();
     const res = await look(set.name);
@@ -98,7 +102,9 @@ export default async function sqliteBackup(ctx) {
       const second = await look(set.name);
       expect(second.outcome === 'app' && / both webview=1[123]\d\./.test(second.engine), `second start: ${JSON.stringify(second)}`);
       await webView('com.android.webview');
-      return { first, second, updated: await look(set.name) };
+      const updated = await look(set.name);
+      expect(updated.outcome === 'app' && !updated.inApp && updated.folders.join() === FOLDER.leveldb, `after the update to 161: ${JSON.stringify(updated)}`);
+      return { first, second, updated };
     });
     // Records this WebView never showed go with an erase, and are in no later backup.
     const unread = async () => {
@@ -124,6 +130,14 @@ export default async function sqliteBackup(ctx) {
     };
     await row('unread SQLite, Erase', async () => {
       const page = await unread();
+      // An app that found no records starts with its first-run screens.
+      const over = page.locator('#wg-firstrun-overlay');
+      if (await over.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)) {
+        await page.locator('[data-firstrun-action="skip-all"]').click();
+        await page.waitForFunction(() => !document.getElementById('wg-firstrun-overlay') || !!document.querySelector('[data-firstrun-action="not-now"]'), null, { timeout: 15_000 });
+        if (await page.locator('[data-firstrun-action="not-now"]').isVisible()) await page.locator('[data-firstrun-action="not-now"]').click();
+        await over.waitFor({ state: 'hidden' });
+      }
       await backupPage(page);
       await page.click('#importexport-local-erase-btn');
       await page.locator('.mt-confirm-modal__input').fill('ERASE');

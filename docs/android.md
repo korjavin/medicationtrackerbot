@@ -1706,7 +1706,8 @@ the cloud backup may be skipped for a while.
 not finish. "Start new" keeps it. **Limit:** from 140 on the shell can't tell
 whether it is the open database, and leaves it alone. On 140 to 146 an unread
 folder therefore stays after an Erase that says it is done. Updating Android System
-WebView or uninstalling the app removes those records too; after uninstalling,
+WebView (to 147 or later, in every stage but `UseSqliteOnly`) or uninstalling the app
+removes those records too; after uninstalling,
 Google's backup copy can bring them back on a reinstall until a later backup
 replaces it, as for LevelDB. From 147 on the WebView deletes the unread folder
 itself; in the stage `UseSqliteOnly` that is the LevelDB one.
