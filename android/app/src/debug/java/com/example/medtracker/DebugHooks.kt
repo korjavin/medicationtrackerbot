@@ -1,6 +1,12 @@
 package com.example.medtracker
 
 import android.app.Activity
+import android.app.Application
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -60,5 +66,52 @@ internal object DebugHooks {
     fun qaFailLoads(activity: Activity): Int =
         if (qa()) activity.intent?.getIntExtra("wgQAFailLoads", 0) ?: 0 else 0
 
+    /**
+     * `--ez wgQALateAnswer true` (bd med-ntfw, android-qa lock-race): a lock prompt's answer reaches the app
+     * 0.5 s after onStop, or after 6 s without one. Android may call the two in either order.
+     */
+    fun qaLateAnswer(activity: Activity, answer: () -> Unit) {
+        if (!qa() || activity.intent?.getBooleanExtra("wgQALateAnswer", false) != true) return answer()
+        val main = Handler(Looper.getMainLooper())
+        val once = object : Runnable, ActivityLifecycleAdapter() {
+            private var stopped = false
+
+            override fun run() {
+                Log.i("WGLOCK", "answer after ${if (stopped) "onStop" else "waiting"}")
+                activity.unregisterActivityLifecycleCallbacks(this)
+                main.removeCallbacks(this)
+                answer()
+            }
+            override fun onActivityStopped(a: Activity) {
+                stopped = true
+                main.removeCallbacks(this)
+                main.postDelayed(this, 500)
+            }
+        }
+        activity.registerActivityLifecycleCallbacks(once)
+        main.postDelayed(once, 6000)
+    }
+
+    /** `--ez wgQAPinScreen true`: [QaPinScreen] in place of the system's prompt, as a phone with a PIN screen of its own. */
+    fun qaPinScreen(activity: Activity, answer: (Boolean, Boolean) -> Unit): Boolean {
+        if (!qa() || activity.intent?.getBooleanExtra("wgQAPinScreen", false) != true) return false
+        QaPinScreen.answer = answer
+        // From the application: the activity's own launches are exempt from the lock (outbound).
+        activity.applicationContext.startActivity(
+            Intent(activity, QaPinScreen::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        return true
+    }
+
     fun qa() = BuildConfig.DEBUG && BuildConfig.BASE_DOMAIN == QA_BASE
+}
+
+private open class ActivityLifecycleAdapter : Application.ActivityLifecycleCallbacks {
+    override fun onActivityCreated(a: Activity, b: Bundle?) = Unit
+    override fun onActivityStarted(a: Activity) = Unit
+    override fun onActivityResumed(a: Activity) = Unit
+    override fun onActivityPaused(a: Activity) = Unit
+    override fun onActivityStopped(a: Activity) = Unit
+    override fun onActivitySaveInstanceState(a: Activity, b: Bundle) = Unit
+    override fun onActivityDestroyed(a: Activity) = Unit
 }

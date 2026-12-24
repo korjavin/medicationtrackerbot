@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -157,8 +158,6 @@ class MainActivity : Activity() {
     private var deferredPath: String? = null
     /** This app's own screen is up (a picker, print, Settings): its onStop is not a background. */
     private var outbound = false
-    /** The phone's check is up; its screen-lock screen stops this activity too. */
-    private var prompting = false
     /**
      * The screen went off: locks even while one of this app's own screens is up, when this
      * activity is already stopped and gets no second onStop. Registered only while the lock is on.
@@ -445,7 +444,7 @@ class MainActivity : Activity() {
     /**
      * The lock closes on every stop (bd med-nt9p.32.9) — Home, Recents, a call, another app, the
      * screen going off — except for this app's own file picker, share, print and Settings screens
-     * and the phone's screen-lock check, while the screen is on.
+     * while the screen is on. With one of the lock's own prompts open: LocalLock.stopped.
      * The screen going off on one of them locks through [screenOff].
      * ponytail: leaving the app from one of those screens locks only at the next stop; telling
      * that apart needs tracking other apps' activities. Permission screens (requestPermissions is
@@ -453,10 +452,15 @@ class MainActivity : Activity() {
      */
     override fun onStop() {
         super.onStop()
-        if (!getSystemService(PowerManager::class.java).isInteractive || !(outbound || prompting)) {
-            lock.background()
-            applyLock()
-        }
+        if (!getSystemService(PowerManager::class.java).isInteractive) lock.background()
+        if (!outbound) lock.stopped()
+        applyLock()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lock.started(SystemClock.elapsedRealtime())
+        applyLock()
     }
 
     /**
@@ -1416,7 +1420,7 @@ class MainActivity : Activity() {
     private fun authenticate(attempt: Int) {
         applyLock() // the Unlock button waits for this prompt
         deviceCheck("Unlock Med Tracker") { ok, cancelled ->
-            lock.finish(attempt, ok, cancelled)
+            lock.finish(attempt, ok, cancelled, SystemClock.elapsedRealtime())
             applyLock()
         }
     }
@@ -1428,8 +1432,9 @@ class MainActivity : Activity() {
     private fun setLock(on: Boolean, done: (String?) -> Unit) {
         if (!on && !lock.on) return done(null)
         if (on && !deviceSecure()) return done("Set a screen lock in Android Settings first, or switch the lock off.")
+        val asked = lock.attempt
         deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _ ->
-            if (!ok) {
+            if (!ok || !lock.confirmed(on, asked)) {
                 done(
                     if (lock.on) "The lock is on from before, and changing it or opening Med Tracker needs your fingerprint, face or screen lock. Try again."
                     else "The lock was not turned on. Try again, or switch it off to continue without it."
@@ -1437,7 +1442,6 @@ class MainActivity : Activity() {
                 return@deviceCheck
             }
             prefs.edit().putBoolean(LocalLock.KEY, on).apply()
-            lock.confirmed(on)
             applyLock()
             done(null)
         }
@@ -1453,17 +1457,16 @@ class MainActivity : Activity() {
      */
     private fun deviceCheck(title: String, done: (Boolean, Boolean) -> Unit) {
         if (!deviceSecure()) return done(true, false)
+        val answer = { ok: Boolean, cancelled: Boolean -> DebugHooks.qaLateAnswer(this) { done(ok, cancelled) } }
+        if (DebugHooks.qaPinScreen(this, answer)) return
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                prompting = false
-                done(true, false)
+                answer(true, false)
             }
             override fun onAuthenticationError(code: Int, message: CharSequence) {
-                prompting = false
-                done(code == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL, code in CANCELS)
+                answer(code == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL, code in CANCELS)
             }
         }
-        prompting = true
         runCatching {
             BiometricPrompt.Builder(this)
                 .setTitle(title)
@@ -1472,8 +1475,7 @@ class MainActivity : Activity() {
                 .authenticate(CancellationSignal(), mainExecutor, callback)
         }.onFailure {
             diag("shell lock prompt failed ${it.javaClass.simpleName}")
-            prompting = false
-            done(false, false)
+            answer(false, false)
         }
     }
 

@@ -10,9 +10,11 @@ steps:
 invariants:
   - Coming back from the background shows the lock screen, not the data
   - After a return the system's prompt opens by itself at most once, when the app is in front with the window focus, and stays until it is answered or cancelled; when it does not open, the lock screen with Unlock stays
+  - Leaving the app with one of the lock's prompts open locks it, whether the system stops the app before or after that prompt's answer; the next return asks
+  - The lock is off only after an uninterrupted check; the Settings switch shows the true state after a return
   - The device credential unlocks it
   - A failed or cancelled unlock stays locked, with no prompt loop; Unlock tries again
 covered_by:
-  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded; android/qa/scenarios/lock-prompt.mjs: the prompt on 60 returns, a late focus, split screen, screen off, rotation, a notification tap, Home over the prompt
+  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded; android/qa/scenarios/lock-prompt.mjs: the prompt on 60 returns, a late focus, split screen, screen off, rotation, a notification tap, Home over the prompt; android/qa/scenarios/lock-race.mjs: the answer after the stop for off, unlock and on, and a PIN screen of its own
   ios: ios/UITests/FlowQALockTests.swift#testLocalLock
-source: [med-5yht]
+source: [med-5yht, med-ntfw]

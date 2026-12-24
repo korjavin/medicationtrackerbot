@@ -1265,6 +1265,11 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
 
+**`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
+forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
+(`wgQAPinScreen`). Both hooks are in `src/debug` only. API 31's WebView can't run
+the app, so there it checks the unlock prompt only.
+
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
 app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
 from Home by the app's icon and 30 by `am start`; then a few times each: a cancel
@@ -1830,7 +1835,7 @@ account has its passkey, and cloud mode never shows or checks it.
   call, another app, the browser, the screen going off) except, while the
   screen is on, the app's own screens — what it starts through
   `startActivityForResult` / `startIntentSender` (file picker, save, share,
-  print, the exact-alarm Settings page) — and the phone's screen-lock check.
+  print, the exact-alarm Settings page).
   Permission screens are not exempt (`requestPermissions` is final): the
   return from Health Connect's asks to unlock. The next return prompts
   **once**, when the activity is resumed **and** its window has the focus (bd
@@ -1841,6 +1846,14 @@ account has its passkey, and cloud mode never shows or checks it.
   is locked* → *Unlock*), no prompt loop; a failed check (any prompt error but
   a cancel) adds the warn note "Not recognised. Try again, or use your screen
   lock."; a result from before a background is dropped.
+- **Leaving with one of the lock's prompts open** (bd med-ntfw): Android stops
+  the app before or after that prompt's answer, so both orders must lock.
+  *Turn off*: the stop locks and a later answer, a yes too, changes nothing; the
+  lock stays on. *Turn on*: a later yes leaves it on and locked, as on iOS.
+  *Unlock*: covered already, so its prompt stays valid — a phone may show the PIN
+  as a screen of its own, which stops the app too — but its answer counts only
+  if the app is back within 5 s (`LocalLock.AWAY_MS`); later the return locks and
+  asks. On such a phone the lock can't be switched off; it always opens.
 - **While locked:** the WebView is detached from the window (the page is
   hidden, so `visibilitychange` work waits), every load is deferred, a
   reminder tap is kept and opened after the unlock, Files' bridge ignores

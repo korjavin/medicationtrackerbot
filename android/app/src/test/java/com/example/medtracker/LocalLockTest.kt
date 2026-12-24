@@ -81,6 +81,58 @@ class LocalLockTest {
         assertNotNull("the next return asks", lock.activate(true, true))
     }
 
+    /** bd med-ntfw: Home over the switch-off prompt, the stop before and after the prompt's answer. */
+    @Test
+    fun homeOverTheSwitchOffPromptLocks() {
+        for (answer in listOf("cancel first", "stop first", "stop first, confirmed")) {
+            val lock = LocalLock(true)
+            lock.finish(lock.activate(true, true)!!, true)
+            val asked = lock.attempt // the prompt opens; a cancel only tells the page
+            lock.stopped()
+            assertTrue("$answer: locked", lock.holds(true))
+            if (answer.endsWith("confirmed")) assertFalse("a late yes changes nothing", lock.confirmed(false, asked))
+            lock.started(200)
+            assertTrue("$answer: still on", lock.on)
+            assertTrue("$answer: covered", lock.holds(true))
+            assertNotNull("$answer: the return asks", lock.activate(true, true))
+        }
+    }
+
+    /** The unlock prompt open at the stop: Home, or a phone whose PIN is a screen of its own. */
+    @Test
+    fun stopOverTheUnlockPrompt() {
+        fun answered(ok: Boolean, back: Long) = LocalLock(true).apply {
+            val attempt = activate(true, true)!!
+            stopped()
+            assertTrue("covered", holds(true))
+            finish(attempt, ok, cancelled = !ok, now = 1000)
+            started(1000 + back)
+        }
+        assertFalse("the PIN screen hands back: open, no second PIN", answered(true, LocalLock.AWAY_MS).holds(true))
+        answered(false, LocalLock.AWAY_MS).let {
+            assertTrue(it.holds(true))
+            assertNull("its cancel is final", it.activate(true, true))
+        }
+        for (ok in listOf(true, false)) answered(ok, LocalLock.AWAY_MS + 1).let {
+            assertTrue("later: locked, whatever the answer was", it.holds(true))
+            assertNotNull("and the return asks", it.activate(true, true))
+        }
+    }
+
+    /** As iOS: the person did confirm, so the lock is on, and closed. */
+    @Test
+    fun turnedOnWhileAwayIsOnAndLocked() {
+        val lock = LocalLock(false)
+        val asked = lock.attempt
+        lock.stopped()
+        assertTrue(lock.confirmed(true, asked))
+        lock.started(200)
+        assertTrue(lock.on)
+        assertTrue(lock.holds(true))
+        lock.finish(lock.activate(true, true)!!, true)
+        assertFalse("the return's check opens it", lock.holds(true))
+    }
+
     @Test
     fun confirmedTurnsOnOrOffAndUnlocks() {
         val lock = LocalLock(false)

@@ -1,0 +1,186 @@
+// Leaving the app with one of the app lock's prompts open (bd med-ntfw). Android may stop the app before
+// that prompt's answer; wgQALateAnswer forces it. wgQAPinScreen: a phone whose PIN is a screen of its own.
+// Every try is recorded before the scenario fails, so an unfixed build shows all its forms in one run.
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CREDENTIAL_FIELD } from './local-lock.mjs';
+
+export const retry = false;
+const PIN = '1234';
+const TIMES = 3;
+const AWAY = 8000; // longer than LocalLock.AWAY_MS
+
+export default async function lockRace(ctx) {
+  const { shell, pkg, device, sleep } = ctx;
+  const main = `${pkg}/com.example.medtracker.MainActivity`;
+  const api = Number(await shell('getprop ro.build.version.sdk'));
+  const web = api > 31; // API 31's stock WebView can't run the app: no Settings there
+  const r = (ctx.results.lockRace = { api, tries: [] });
+  const QA = { text: 'QA confirm' };
+  let prompt = CREDENTIAL_FIELD;
+  let page;
+  const has = (sel, timeout) => device.wait(sel, { timeout }).then(() => true, () => false);
+  const pageIn = async () => /^\s*android\.webkit\.WebView\{/m.test(await shell(`dumpsys activity ${main}`));
+  const answers = async () => (await shell('logcat -d -s WGLOCK:I | grep "answer after onStop" || true')).split('\n').filter(Boolean).length;
+  const yes = async () => {
+    if (prompt === QA) return device.tap(QA);
+    await device.fill(CREDENTIAL_FIELD, PIN);
+    await shell('input keyevent KEYCODE_ENTER');
+  };
+  const start = () => shell(`am start -W -n ${main}`);
+  /** Opens a locked app; how many confirmations that took. */
+  const open = async () => {
+    let n = 0;
+    for (let i = 0; i < 6; i++) {
+      if (await has(prompt, 4000)) { await yes(); n++; await sleep(prompt === QA ? 2000 : 8000); }
+      if (await pageIn()) return n;
+      if (!(await has(prompt, 500))) await device.tap({ text: 'Unlock' }, { timeout: 2000 }).catch(() => {});
+    }
+    throw new Error('the app stays locked');
+  };
+  const launch = async (extra) => {
+    await shell(`am force-stop ${pkg}`);
+    await sleep(1500);
+    await shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${main}${extra}`);
+  };
+  const attach = async () => { if (web) { page = await ctx.attachPage(); await ctx.waitLocalReady(page); } };
+  const status = () => page.evaluate(() => window.LocalNotifications.__native.call('lock.status'));
+  const toggle = async () => {
+    await page.evaluate(() => document.querySelector('[data-nav-to="settings"]').click());
+    await page.locator('#settings-local-lock-toggle').waitFor({ state: 'attached', timeout: 20_000 });
+    await page.evaluate(() => document.querySelector('#settings-local-lock-toggle').click());
+    if (!(await has(prompt, 20_000))) throw new Error('no prompt for the switch');
+    await sleep(1500);
+  };
+  const setting = async () => {
+    await sleep(1500);
+    return { on: (await status()).on, shown: await page.evaluate(() => { const t = document.querySelector('#settings-local-lock-toggle'); return t.disabled ? 'waiting' : t.checked; }) };
+  };
+  const look = async () => await pageIn() ? 'RECORDS OPEN, not asked' : await has(prompt, 4000) ? 'asked' : await has({ text: 'Unlock' }, 1000) ? 'only Unlock' : 'nothing known';
+  const record = async (form, i, want, run) => {
+    const row = { form, i, want };
+    r.tries.push(row);
+    try { await run(row); } catch (e) { row.error = String(e.message).split('\n')[0]; }
+    row.ok = !row.error && Object.entries(want).every(([k, v]) => row[k] === v);
+    ctx.log('RACE', JSON.stringify(row));
+  };
+
+  await shell('logcat -G 16M');
+  await shell('settings put global hide_error_dialogs 1');
+  await shell(`pm clear ${pkg}`);
+  await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  if (await has({ text: /.*isn['’]t responding.*/ }, 2000)) await device.tap({ text: 'Wait' });
+  await shell(`locksettings set-pin ${PIN}`);
+  try {
+    await ctx.step('app lock on', async () => {
+      if (!web) {
+        await launch(' --ez wgLocalMode true');
+        await sleep(5000);
+        await shell(`am force-stop ${pkg}`);
+        await shell(`run-as ${pkg} sed -i 's#</map>#<boolean name="wgLocalLock" value="true" /></map>#' shared_prefs/shell.xml`);
+        return;
+      }
+      page = await ctx.launchLocal('today');
+      await page.goto(`${ctx.LOCAL_ORIGIN}/`, { waitUntil: 'load' });
+      await ctx.waitLocalReady(page);
+      for (let i = 0; i < 20 && !(await status()).available; i++) await sleep(500);
+      await page.reload({ waitUntil: 'load' });
+      await ctx.waitLocalReady(page);
+      await toggle();
+      await yes();
+      await sleep(2500);
+      if (!(await status()).on) throw new Error('the app lock is not on');
+    });
+
+    await ctx.step('the answer after the stop', async () => {
+      await launch(' --ez wgQALateAnswer true');
+      if (await has(CREDENTIAL_FIELD, 10_000)) r.promptPackage = (await device.info(CREDENTIAL_FIELD)).pkg;
+      await open();
+      await attach();
+      /** Home over the open prompt, back after AWAY. */
+      const leave = async (row, answer) => {
+        const n = await answers();
+        if (answer === 'yes') { await yes(); await sleep(1200); }
+        await shell('input keyevent KEYCODE_HOME');
+        await sleep(AWAY);
+        row.late = (await answers()) - n === 1;
+        await start();
+        await sleep(3000);
+        row.got = await look();
+        if (row.i === 0) await ctx.shot(row.form.replace(/\W+/g, '-'));
+        await open();
+        if (web) Object.assign(row, await setting());
+      };
+      for (let i = 0; i < TIMES; i++) for (const answer of ['cancel', 'yes']) {
+        const want = { late: true, got: 'asked', ...(web && { on: true, shown: true }) };
+        await record(`unlock, ${answer}`, i, want, async (row) => {
+          await shell('input keyevent KEYCODE_HOME');
+          await sleep(AWAY);
+          await start();
+          if (!(await has(prompt, 8000))) throw new Error('no prompt to leave');
+          await sleep(1500);
+          await leave(row, answer);
+        });
+        if (!web) continue;
+        await record(`off, ${answer}`, i, want, async (row) => { await toggle(); await leave(row, answer); });
+        await record(`on, ${answer}`, i, answer === 'yes' ? want : { late: true, got: 'RECORDS OPEN, not asked', on: false, shown: false }, async (row) => {
+          if ((await status()).on) { await toggle(); await yes(); await sleep(8000); }
+          if ((await status()).on) throw new Error('the lock did not switch off');
+          await toggle();
+          await leave(row, answer);
+        });
+        if (!(await status()).on) { await toggle(); await yes(); await sleep(8000); }
+      }
+    });
+
+    await ctx.step('a PIN screen of its own', async () => {
+      if (web) { await toggle(); await yes(); await sleep(8000); } // off, to turn it on below
+      prompt = QA;
+      await launch(' --ez wgQAPinScreen true');
+      if (web) {
+        await sleep(3000);
+        await attach();
+        await record('own screen: on, yes', 0, { asks: 1, on: true, shown: true }, async (row) => {
+          await toggle(); await yes(); await sleep(2500);
+          row.asks = await open();
+          Object.assign(row, await setting());
+        });
+        await record('own screen: off, yes', 0, { asks: 1, on: true, shown: true }, async (row) => {
+          await toggle(); await yes(); await sleep(2500);
+          row.asks = await open();
+          Object.assign(row, await setting());
+        });
+      } else await open();
+      for (let i = 0; i < TIMES; i++) {
+        await record('own screen: unlock, yes', i, { asks: 1 }, async (row) => {
+          await shell('input keyevent KEYCODE_HOME');
+          await sleep(AWAY);
+          await start();
+          row.asks = await open();
+        });
+        await record('own screen: unlock, cancel', i, { got: 'only Unlock' }, async (row) => {
+          await shell('input keyevent KEYCODE_HOME');
+          await sleep(AWAY);
+          await start();
+          await device.wait(QA, { timeout: 8000 });
+          await device.tap({ text: 'QA cancel' });
+          await sleep(4000);
+          row.got = await look();
+          await open();
+        });
+      }
+    });
+
+    r.count = {};
+    for (const t of r.tries) {
+      const k = `${t.form}: ${t.error ? `error ${t.error}` : Object.keys(t.want).map((w) => `${w} ${t[w]}`).join(', ')}${t.ok ? '' : ' — WRONG'}`;
+      r.count[k] = (r.count[k] || 0) + 1;
+    }
+    ctx.log('COUNT', JSON.stringify(r.count, null, 1));
+    const wrong = r.tries.filter((t) => !t.ok).length;
+    if (wrong) throw new Error(`${wrong} of ${r.tries.length} tries wrong, see results.lockRace.count`);
+  } finally {
+    writeFileSync(join(ctx.out, 'lock-race-events.txt'), await shell("logcat -d -v time | grep -E 'WGLOCK|AuthController|Killing [0-9]*:com.example.medtracker' || true"));
+    await shell(`locksettings clear --old ${PIN}`);
+  }
+}
