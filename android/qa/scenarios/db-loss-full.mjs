@@ -37,12 +37,16 @@ const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
 export default (ctx) => run(ctx, 'main');
-/** The app's last process, if Android ended it because an app whose provider it used had died; else nothing. Any sign that it crashed or hung by itself: nothing. */
-export function endedByAndroid(text, pkg) {
-  const lines = text.split('\n'); const from = lines.findLastIndex((l) => l.includes(`:${pkg}/`) && / Start proc \d+:/.test(l)); const life = lines.slice(from); const pid = from >= 0 && / Start proc (\d+):/.exec(life[0])[1];
-  const ended = pid && life.find((l) => l.includes(`Killing ${pid}:${pkg}/`)); if (!ended || !/: depends on provider \S+ in dying proc /.test(ended)) return {};
-  const own = life.some((l, k) => l.includes(`ANR in ${pkg}`) || (k < life.indexOf(ended) && l.includes(`Process ${pkg} (pid ${pid}) has died`)) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
-  return own ? {} : { pid, ended: ended.trim() };
+/** The app's last process (`any`: the latest such one), if Android ended it because an app whose provider it used had died; else nothing. Any sign that it crashed or hung by itself: nothing. */
+export function endedByAndroid(text, pkg, any = false) {
+  const lines = text.split('\n'); const starts = lines.flatMap((l, k) => (l.includes(`:${pkg}/`) && / Start proc \d+:/.test(l) ? [k] : []));
+  for (let n = starts.length - 1; n >= 0; n--) {
+    const life = lines.slice(starts[n], starts[n + 1]); const pid = / Start proc (\d+):/.exec(life[0])[1]; const at = life.findIndex((l) => l.includes(`Killing ${pid}:${pkg}/`));
+    const own = life.some((l, k) => l.includes(`ANR in ${pkg}`) || (k < at && l.includes(`Process ${pkg} (pid ${pid}) has died`)) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
+    if (at >= 0 && !own && /: depends on provider \S+ in dying proc /.test(life[at])) return { pid, ended: life[at].trim() };
+    if (!any) break;
+  }
+  return {};
 }
 /** Was a save refused? The page says so, or the process that was saving asked for its restart; one that only opened doesn't count. */
 export const refusedIn = (text) => { const by = (re) => [...text.matchAll(re)].map((m) => m[1]); const saving = by(/^\s*[\d.]+\s+(\d+) .*"dbl saved \d{6,}"/gm); return /"dbl error refused \d/.test(text) || by(/^\s*[\d.]+\s+(\d+) .*"dbl restart asked/gm).some((p) => saving.includes(p)); };
@@ -646,7 +650,9 @@ export async function run(ctx, part, product = false) {
       }
       if (!Object.keys(row.openings.asked).length) throw new Error('not counted: no opening seen at all, so the spy did not run');
       // No save refused, so the phone was not full (Android freed room): a spare try takes its place. A loss always counts.
-      if (gated && !row.lost && !row.doneMissing && /none refused/.test(row.burst?.end || '')) { s.notFull = (s.notFull || 0) + 1; lab.record(row); log('NOT FULL', JSON.stringify(row)); continue; }
+      if (gated && !row.lost && !row.doneMissing && /none refused/.test(row.burst?.end || '')) { s.notFull = (s.notFull || 0) + 1; row.endedByAndroid = endedByAndroid(await lab.raw(tTry), pkg, true).ended; lab.record(row); log('NOT FULL', JSON.stringify(row));
+        if (row.endedByAndroid && (s.noPageBeforeRefusal = (s.noPageBeforeRefusal || 0) + 1) > 2) { r.void = 'more than two tries ended by Android before the first refused save'; await empty(); await halt(); throw Object.assign(new Error(`FOR MILES, STOP ALL ROWS: ${r.void}`), { stopAll: true }); }
+        continue; }
       if (part === 'catch' && (i < 2 || row.lost || row.burst?.disk.log === 'damaged')) { // the bytes themselves
         const dest = join(ctx.out, 'damaged', `${row.lost ? 'lost' : row.burst.disk.log}-${i}`); mkdirSync(dest, { recursive: true });
         for (const f of (await shell(`ls ${KEPT}`)).trim().split(/\s+/)) writeFileSync(join(dest, f), lab.bytes(`${KEPT}/${f}`));
@@ -709,23 +715,26 @@ export async function run(ctx, part, product = false) {
         }
         // No process any more: only when Android says that it ended this one because another app it used had died (51639754988:
         // Play Services crashed on the full phone). The app gone by itself stays "unknown".
-        const { pid, ended } = alive ? { pid: alive } : endedByAndroid(text, pkg); if (ended) row.endedByAndroid = ended;
+        const { pid, ended } = noPageTry && alive ? { pid: alive } : endedByAndroid(text, pkg, !noPageTry); if (ended) row.endedByAndroid = ended;
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
         const refused = refusedIn(text); let g = row.fromFiles.gate;
-        if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' ? `unknown: the app is not shown to have opened: ${shown}` : g;
+        if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' && !(ended && shown === 'nothing') ? `unknown: the app is not shown to have opened: ${shown}` : g;
         const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted && !ended) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
         log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, ended, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
         const stop = (why) => { row.aside = { gate: why, folders: moved.folders }; row.done = done.length; row.broken = String(e?.message).split('\n')[0]; lab.record(row); r.void = why; throw Object.assign(new Error(`FOR MILES, STOP ALL ROWS: ${why}: "${row.broken}" in try ${i} at ${level} KB`), { stopAll: true }); };
         if (g !== 'passed') stop(g);
-        if (noPageTry && refused && done.length) {
+        // Miles 117292: Android ending the app on a full phone is what is tested. After a refused save such a try counts, whatever the
+        // test tool said about it and even with no save confirmed; before one it is run again and listed.
+        const listed = noPageTry || ended;
+        if (listed && refused) {
           await empty(); row.done = done.length; row.doneMissing = 0;
           row.aside = { gate: g, folders: [], how: 'counted from the files', app: { shown, records: null, missing: 0, confirmedMissing: 0 } };
-          s.gate ||= {}; s.gate[g] = (s.gate[g] || 0) + 1; s.countedFromTheFiles = (s.countedFromTheFiles || 0) + 1; s.tries++; if (blocked) s.blocked = (s.blocked || 0) + 1;
+          s.gate ||= {}; s.gate[g] = (s.gate[g] || 0) + 1; s.countedFromTheFiles = (s.countedFromTheFiles || 0) + 1; s.tries++; if (blocked && done.length) s.blocked = (s.blocked || 0) + 1;
           lab.record(row); continue;
         }
         // Miles 116358: before the first refused save nothing was tested, so it is run again and listed; a third one stops the row.
-        if (noPageTry) { s.noPageBeforeRefusal = (s.noPageBeforeRefusal || 0) + 1; row.beforeRefusal = s.noPageBeforeRefusal; if (s.noPageBeforeRefusal > 2) stop('more than two "no page" before the first refused save'); }
+        if (listed) { s.noPageBeforeRefusal = (s.noPageBeforeRefusal || 0) + 1; row.beforeRefusal = s.noPageBeforeRefusal; if (s.noPageBeforeRefusal > 2) stop('more than two "no page" before the first refused save'); }
       }
       for (let j = 0; ; j++) { try { await empty(); await halt(); break; } catch (x) { if (j > 20) { lab.record({ ...row, broken: String(e?.message).split('\n')[0] }); throw x; } await sleep(5000); } }
       // Never left out in silence: a broken try is counted by itself, with its reason and with what had shown by then.
