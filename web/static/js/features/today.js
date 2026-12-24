@@ -3265,6 +3265,8 @@
         const startKeys = startHereKeys(state && state.startHere);
         const next = renderNextUp(state, h, nowMs, startKeys.length > 0, !tzSun);
         if (next.node) { root.appendChild(next.node); }
+        // A running tap pause outlives this redraw (meds.js, bd med-jr5c).
+        if (typeof window !== 'undefined' && typeof window._paintDosePause === 'function') window._paintDosePause(root);
 
         // W3: below Next up, above everything else (bd med-ta2n.3).
         const startSun = startKeys.length > 0 && !next.hasPrimary && !tzSun;

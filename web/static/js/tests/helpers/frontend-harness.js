@@ -194,6 +194,31 @@ export function pullToRefresh(window, dy = 100, { release = true, target = windo
 // withSync loads sync.js, i.e. the real SyncManager toast surface (safeToast
 // actions, deleteWithUndo's Undo toast, the food AI summary toast). Without it
 // safeToast falls back to safeAlert, which most suites rely on.
+// The tap pause after a dose write (features/meds.js _startDosePause) on the
+// test's own clock: end() lets its 1.5 s pass, starts() counts how often it
+// began. Every other timer stays real.
+export function holdTapPause(window) {
+  const { setTimeout: realSet, clearTimeout: realClear } = window;
+  let fire = null;
+  let starts = 0;
+  window.setTimeout = (fn, ms, ...args) => {
+    if (ms !== 1500) return realSet.call(window, fn, ms, ...args);
+    fire = fn;
+    starts += 1;
+    return 'tap-pause';
+  };
+  window.clearTimeout = (id) => (id === 'tap-pause' ? (fire = null) : realClear.call(window, id));
+  return {
+    starts: () => starts,
+    running: () => fire !== null,
+    end() {
+      const fn = fire;
+      fire = null;
+      if (fn) fn();
+    },
+  };
+}
+
 export function loadFrontendEnv({ withWorkout = false, withSync = false, url = 'https://example.test/' } = {}) {
   const html = readCached(INDEX_HTML);
   const dom = new JSDOM(html, {

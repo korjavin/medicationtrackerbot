@@ -11,7 +11,7 @@
 // Rows act on their own occIds through POST /api/doses/act.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
 import { installApiCache } from './helpers/cloud-shim-harness.js';
 
 // Fri 23.10.2026 12:49 UTC = 14:49 in Berlin (CEST), 08:49 in New York (EDT).
@@ -948,6 +948,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 ? dose({ med: 3, at: '2026-10-23T19:35:00.000Z', localDate: '2026-10-23', localTime: '21:35', state: 'upcoming' })
                 : r));
             const server = await serve(fixture);
+            const pause = holdTapPause(env.window);
             const nextRow = () => card(env.document).querySelectorAll('.wg-timeline__row')[0];
             button(nextRow(), 'Take').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(1));
@@ -958,6 +959,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             }));
             await settle();
             await vi.waitFor(() => expect(nextRow().dataset.occIds).toBe(fixture.find((r) => r.medId === '3' && r.plannedAt === '2026-10-23T19:35:00.000Z').occId));
+            pause.end();
             button(nextRow(), 'Take').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(2));
             await vi.waitFor(async () => expect(await env.window.DataStore.getCached('next_intake')).toEqual({
@@ -974,6 +976,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         it('"Next today" outside the window: a row tap opens the take sheet with "Due at 21:30. Mark taken now?", nothing posted until Take', async () => {
             const fixture = normalDay();
             const server = await serve(fixture);
+            const pause = holdTapPause(env.window);
             const next = card(env.document).querySelectorAll('.wg-timeline__row')[0];
             const occIds = next.dataset.occIds.split(' ');
             expect(next.querySelector('button')).toBeNull();
@@ -987,8 +990,126 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await env.window.confirmSelectedMedications();
             expect(server.posts).toEqual([{ action: 'take', occ_ids: occIds }]);
             // The note belongs to that sheet only.
+            pause.end();
             yesterday().querySelector('.wg-timeline__row[data-state="due"]').click();
             expect(env.document.querySelector('#med-confirm-hint [data-early-take]')).toBeNull();
+        });
+
+        // testscenarios/common/med-second-tap.yaml (bd med-jr5c): the next dose
+        // moves up under the finger, so a quick second tap took that one too.
+        describe('the tap pause after a Take or Skip', () => {
+            const threeSlots = () => [
+                berlin(1, '2026-10-22', '08:20', 'due'),
+                berlin(2, '2026-10-23', '08:20', 'due'),
+                berlin(3, '2026-10-23', '13:00', 'due'),
+            ];
+            const dueRow = () => card(env.document).querySelector('.wg-timeline__row[data-state="due"]');
+            const press = (label) => button(dueRow(), label);
+            const pausedButtons = () => [...env.document.querySelectorAll('#med-timeline-list .wg-btn')]
+                .filter((b) => b.closest('.wg-timeline__row, .wg-timeline__bulk'))
+                .map((b) => b.getAttribute('aria-disabled'));
+
+            it.each([
+                ['two taps on Take', 'Take', ['Take']],
+                ['three taps on Take', 'Take', ['Take', 'Take']],
+                ['two taps on Skip', 'Skip', ['Skip']],
+                ['Take, then Skip', 'Take', ['Skip']],
+            ])('%s write one dose; one tap after the pause writes the next', async (_name, first, then) => {
+                const fixture = threeSlots();
+                const [, morning, noon] = fixture.map((r) => r.occId);
+                const server = await serve(fixture);
+                const pause = holdTapPause(env.window);
+                press(first).click();
+                await vi.waitFor(() => expect(dueRow().dataset.occIds).toBe(morning));
+                then.forEach((label) => press(label).click());
+                await settle();
+                await settle();
+                then.forEach((label) => press(label).click()); // after the save's own reload too
+                const action = first.toLowerCase();
+                expect(server.posts).toEqual([{ action, occ_ids: [noon] }]);
+                const starts = pause.starts();
+                pause.end();
+                await settle();
+                // No tap was kept, none renewed the pause.
+                expect(server.posts).toHaveLength(1);
+                expect(pause.starts()).toBe(starts);
+                press(first).click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+                expect(server.posts[1]).toEqual({ action, occ_ids: [morning] });
+            });
+
+            it('every Take, Skip, bulk pair and row ignores taps, Enter and Space; a redraw neither ends nor renews it', async () => {
+                const server = await serve([...pileUp(), berlin(4, '2026-10-23', '13:00', 'due'), berlin(3, '2026-10-23', '12:00', 'due')]);
+                const pause = holdTapPause(env.window);
+                expect(pausedButtons().every((v) => v === null)).toBe(true); // opens without a pause
+                press('Take').click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+                await settle();
+                await settle();
+                const starts = pause.starts();
+                await env.window.loadTimeline(); // as a sync or the dose clock does
+                expect(pausedButtons().length).toBeGreaterThan(4);
+                expect(pausedButtons().every((v) => v === 'true')).toBe(true);
+                env.document.querySelectorAll('#med-timeline-list .wg-timeline__row, #med-timeline-list .wg-timeline__row .wg-btn, #med-timeline-list .wg-timeline__bulk .wg-btn').forEach((el) => {
+                    el.click();
+                    ['Enter', ' '].forEach((key) => el.dispatchEvent(new env.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+                });
+                await settle();
+                expect(server.posts).toHaveLength(1);
+                expect(modalOpen()).toBe(false);
+                expect(pause.starts()).toBe(starts);
+                // The focus stays where it was, and Tab is not swallowed.
+                const kept = press('Take');
+                kept.focus();
+                const tab = new env.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+                kept.dispatchEvent(tab);
+                expect(tab.defaultPrevented).toBe(false);
+                pause.end();
+                expect(env.document.activeElement).toBe(kept);
+                expect(pausedButtons().every((v) => v === null)).toBe(true);
+                dueRow().click();
+                expect(modalOpen()).toBe(true);
+            });
+
+            it('a refused Take comes back paused, and takes again after the pause', async () => {
+                const fixture = threeSlots();
+                const noon = fixture[2].occId;
+                const server = await serve(fixture, { fail: true });
+                env.window.safeAlert = vi.fn();
+                const pause = holdTapPause(env.window);
+                press('Take').click();
+                await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalled());
+                await vi.waitFor(() => expect(dueRow().dataset.occIds).toBe(noon));
+                press('Take').click();
+                await settle();
+                expect(server.posts).toHaveLength(1);
+                pause.end();
+                press('Take').click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+                expect(server.posts[1].occ_ids).toEqual([noon]);
+            });
+
+            it.each([
+                ['Take', () => env.window.confirmSelectedMedications()],
+                ['Skip', () => env.window.skipSelectedMedications()],
+            ])('%s in the dose sheet: the page behind is paused when a slow save closes it', async (_name, act) => {
+                const server = await serve(threeSlots());
+                const pause = holdTapPause(env.window);
+                dueRow().click();
+                expect(modalOpen()).toBe(true);
+                const release = server.hold();
+                const done = act();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+                pause.end(); // the save outlasts the first pause
+                release();
+                await done;
+                expect(modalOpen()).toBe(false);
+                press('Take').click();
+                dueRow().click();
+                await settle();
+                expect(server.posts).toHaveLength(1);
+                expect(modalOpen()).toBe(false);
+            });
         });
 
         it('row Skip on a History day\'s pending dose skips that dose, and a failed write rolls the row back', async () => {

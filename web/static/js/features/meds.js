@@ -725,6 +725,43 @@ function _tlManualRow(medId, takenAt) {
     };
 }
 
+// After a dose write the next dose moves up under the finger, so a quick second
+// tap would take or skip that one unseen (bd med-jr5c). For a moment the
+// Timeline's rows and bulk pairs and Today's whole Next up (a workout's Start
+// moves up there too) ignore taps; a tap meanwhile does nothing, is not kept
+// and does not extend it. Only a dose write starts it (its redraw, its
+// roll-back, its sheet closing); any other redraw repaints it as it stands
+// (_paintDosePause).
+const MEDS_TAP_PAUSE_MS = 1500;
+const MEDS_TAP_PAUSE_AREAS = ['#med-timeline-list .wg-timeline__row', '#med-timeline-list .wg-timeline__bulk', '[data-section="next-up"]'];
+let _dosePauseTimer = null; // module-state: the running tap pause, null = none
+
+function _startDosePause() {
+    clearTimeout(_dosePauseTimer);
+    _dosePauseTimer = setTimeout(() => {
+        _dosePauseTimer = null;
+        _paintDosePause(document);
+    }, MEDS_TAP_PAUSE_MS);
+    _paintDosePause(document);
+}
+
+// aria-disabled, not disabled: the look is the same and the focus stays.
+function _paintDosePause(root) {
+    root.querySelectorAll(MEDS_TAP_PAUSE_AREAS.map((s) => `${s} .wg-btn`).join(',')).forEach((btn) => {
+        if (_dosePauseTimer) btn.setAttribute('aria-disabled', 'true');
+        else btn.removeAttribute('aria-disabled');
+    });
+}
+
+// Capture: a tap on a paused button falls through to the row behind it
+// (pointer-events: none), which would open that dose's sheet.
+['click', 'keydown'].forEach((type) => document.addEventListener(type, (e) => {
+    if (!_dosePauseTimer || (type === 'keydown' && e.key !== 'Enter' && e.key !== ' ')) return;
+    if (!e.target.closest || !e.target.closest(MEDS_TAP_PAUSE_AREAS.join(','))) return;
+    e.preventDefault();
+    e.stopPropagation();
+}, true));
+
 // Optimistic timeline write: the cached projection rows (MEDS_TIMELINE_KEY and
 // the pending-only MEDS_TIMELINE_PENDING_KEY, what loadTimeline reads while
 // the write is pending) and the rows on screen all take mutator(rows) at once.
@@ -733,6 +770,7 @@ async function _applyOptimisticTimeline(mutator) {
     const state = _medsTimelineState;
     const prior = { rows: state.rows, pending: state.pending };
     const apply = (rows) => (Array.isArray(rows) ? mutator(rows) : rows);
+    _startDosePause();
     // The pending set first: the first key's datastore:changed already
     // repaints the Meds badge and Today, which read only that key — flipped
     // first, they read it from cache instead of re-fetching the pre-write set.
@@ -749,6 +787,7 @@ async function _applyOptimisticTimeline(mutator) {
         state.pending = apply(prior.pending);
         renderTimeline();
     }
+    _startDosePause(); // counted from here: the next dose is on screen now
     return {
         commit: (payload) => Promise.all(handles.map((h) => h.commit(payload))),
         async rollback() {
@@ -758,6 +797,7 @@ async function _applyOptimisticTimeline(mutator) {
                 state.pending = prior.pending;
                 renderTimeline();
             }
+            _startDosePause(); // the refused dose is back under the finger
         },
     };
 }
@@ -1161,6 +1201,8 @@ function renderTimeline({ anchor = false } = {}) {
     // Until the intake floor is read (undefined) nothing is hidden.
     const floor = state.intakeFloor === undefined ? null : _tlFloor(meds, state.pending, tz, state.intakeFloor);
     if (lastDay && !(floor &&_tlShiftDate(ctx.todayDate, -(state.back + 1)) < floor)) lastDay.appendChild(_tlMoreButton('Show 3 earlier days', 'chev-d', () => _tlPage((s) => { s.back += MEDS_TIMELINE_PAGE_DAYS; })));
+
+    _paintDosePause(list);
 
     // A visit opens at the page's top — or, under an MT6 note, on that med's
     // first pending row in Today, else its first row there (nothing selected).

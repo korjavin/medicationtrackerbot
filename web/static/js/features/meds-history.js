@@ -1007,6 +1007,7 @@ async function confirmSelectedMedications() {
             if (window.DataStore) await window.DataStore.invalidateTags(['gamification']).catch(() => {});
         }
         refreshMedsAfterMutation();
+        _startDosePause(); // the page behind comes under the finger
         closeMedicationConfirmModal();
     });
 }
@@ -1070,6 +1071,7 @@ async function skipSelectedMedications() {
         }
 
         refreshMedsAfterMutation();
+        _startDosePause();
         closeMedicationConfirmModal();
     });
 }
@@ -1180,6 +1182,7 @@ async function confirmLogPast() {
     const btn = document.getElementById('med-confirm-action-btn');
     await withSubmit(btn, async () => {
         await logPastIntake(medId, takenAt, () => safeToast("Intake logged!", 'info'));
+        _startDosePause();
         closeMedicationConfirmModal();
     });
 }
