@@ -84,9 +84,11 @@ export default async function lockPrompt(ctx) {
   const back = {
     icon: async () => {
       const n = await iconStarts();
-      await shell('input swipe 540 1900 540 500 300');
-      await sleep(1500);
-      await device.tap({ text: 'Med Tracker', pkg: /.*launcher.*/ }); // the pattern must match the whole name
+      const icon = { text: 'Med Tracker', pkg: /.*launcher.*/ }; // the pattern must match the whole name
+      let shown = false; // the drawer does not open on every swipe
+      for (let i = 0; i < 4 && !shown; i++) { await shell('input swipe 540 1350 540 300 250'); shown = await has(icon, 2500); }
+      expect(shown, 'the app drawer did not open: no return was made');
+      await device.tap(icon);
       await sleep(500);
       expect((await iconStarts()) === n + 1, 'the tap on the icon did not start the app');
     },
@@ -219,7 +221,7 @@ export default async function lockPrompt(ctx) {
       await held(n);
     });
 
-    await tries('split screen without the focus: Unlock works, its cancel is final', TIMES, async () => {
+    await tries('split screen: a cancel is final, Unlock works without the focus', TIMES, async () => {
       const task = (await shell('dumpsys activity activities')).match(new RegExp(`Task\\{[^\\n]*#(\\d+)[^\\n]*${pkg}`))?.[1];
       expect(task, 'no task id');
       const split = (cmd) => shell(`dumpsys activity service SystemUIService WMShell splitscreen ${cmd}`);
@@ -228,15 +230,13 @@ export default async function lockPrompt(ctx) {
       try {
         await shell('am start -W -a android.settings.SETTINGS');
         await split(`moveToSideStage ${task} 1`);
-        await sleep(3000);
+        await held(n); // the half that was just put there has the focus
+        await cancel();
+        await shell('input swipe 540 900 540 800'); // the upper half, the other app, takes the focus
+        await sleep(HOLD);
         r.split = { focused: await focused(), unlock: await has({ text: 'Unlock' }, 3000), page: await pageIn(), asked: (await asks()) - n };
         await ctx.shot('split');
-        expect(!r.split.focused && r.split.unlock && !r.split.page && !r.split.asked, `not locked beside the other app without the focus: ${JSON.stringify(r.split)}`);
-        await device.tap({ text: 'Unlock' });
-        await held(n);
-        await cancel();
-        await sleep(HOLD);
-        expect((await asks()) === n + 1, 'a cancel was followed by another prompt');
+        expect(!r.split.focused && r.split.unlock && !r.split.page && r.split.asked === 1, `not locked beside the other app without the focus: ${JSON.stringify(r.split)}`);
         await device.tap({ text: 'Unlock' });
         await held(n + 1);
         await type();
@@ -301,17 +301,20 @@ export default async function lockPrompt(ctx) {
       // The app is portrait only: without this the display would not turn at all.
       await shell('wm set-ignore-orientation-request true');
       const turn = async (to) => { await shell(`settings put system user_rotation ${to}`); await sleep(2500); };
+      // In the results: Android 14 kept the display upright all the same (run 51468433191), 15 turned it.
+      const turned = async () => (await shell('dumpsys window displays')).match(/mCurrentRotation=\w+/)?.[0];
       try {
         await home();
         await back.command();
         await held(n);
         await turn(1);
-        r.rotated = (await shell('dumpsys window displays')).match(/mCurrentRotation=\w+|\brotation=\d/)?.[0];
+        r.rotated = { prompt: await turned() };
         expect(await promptWindow(), 'the prompt closed on rotation');
         await turn(0);
         expect(await promptWindow(), 'the prompt closed on rotation back');
         await cancel();
         await turn(1);
+        r.rotated.afterCancel = await turned();
         await turn(0);
         expect((await asks()) === n + 1, 'a rotation asked again');
         expect(!(await pageIn()), 'the page shows after a rotation');
@@ -333,6 +336,7 @@ export default async function lockPrompt(ctx) {
 
     page = await ctx.attachPage();
     await tries('return by a notification tap', TIMES, async () => {
+      if (!page || page.isClosed()) page = await ctx.attachPage(); // Android killed the app in the last try
       expect(page, 'no page to post the notification from');
       await page.evaluate(() => window.LocalNotifications.__native.call('notifications.test'));
       const n = await asks();
