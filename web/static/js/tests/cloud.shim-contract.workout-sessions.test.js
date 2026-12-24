@@ -3630,6 +3630,29 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
             expect(await dips(session)).toEqual(['left knee']);
         });
 
+        it('typed on an exercise just added, Back before its create is even sent: one log, with the note', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            const store = env.window.DataStore;
+            const real = store.applyOptimistic.bind(store);
+            let go;
+            const held = new Promise((r) => { go = r; });
+            vi.spyOn(store, 'applyOptimistic').mockImplementationOnce(async (...args) => { await held; return real(...args); });
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            const input = await vi.waitFor(() => {
+                const el = env.document.querySelector(`#exercise-log-2 ${NOTE}`);
+                expect(el).not.toBeNull();
+                return el;
+            });
+            input.focus();
+            input.value = 'left knee';
+            const leaving = LEAVE.Back();
+            await idle();
+            go();
+            await Promise.all([adding, leaving]);
+            expect(await dips(session)).toEqual(['left knee']);
+        });
+
         it('a note changed elsewhere, the field focused but not typed in: the re-read one stays', async () => {
             const { session } = await startWorkout();
             await open(session);

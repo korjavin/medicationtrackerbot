@@ -3389,7 +3389,7 @@ async function saveWorkoutSessionDetails(opts) {
         for (const log of logs) {
             // An exercise just added: update it once it has its id, never create it
             // twice. Its add failed: nothing to save, and the add says so.
-            if (log._dirty && log._creating && !(await log._creating.catch(() => null))) continue;
+            if (log._dirty && log._creating && !(await log._creating)) continue;
             let logResult;
             let attempted = false;
             // Claim the dirty flags BEFORE the await, and snapshot the per-set
@@ -3878,7 +3878,11 @@ async function _addSessionExercise(item) {
     // as completed (history, stats, 1RM/PR, gamification all read 'completed').
     // Not _dirty: the create below is its whole persistence; a dirty id:0 row
     // would make a racing autosave POST a second (conflicting) create.
+    // A save with edits of this row waits for _creating (saveWorkoutSessionDetails):
+    // the stored log, or null when the add failed.
+    let created;
     const optimisticLog = {
+        _creating: new Promise((resolve) => { created = resolve; }),
         id: 0,
         exercise_id: parseInt(exerciseId),
         exercise_name: name,
@@ -3906,23 +3910,9 @@ async function _addSessionExercise(item) {
     if (logsContainer) renderWorkoutSessionLogs(logsContainer);
     closeAddExerciseToSessionModal();
 
-    // Optimistic cache: bump the affected session's exercise count in the
-    // cached workout_history payload so the History sub-tab repaints with
-    // the new total before the POST resolves. Not exercises_completed — the
-    // new exercise isn't done yet.
-    const historyHandle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
-        ? await window.DataStore.applyOptimistic('workout_history', (prev) => {
-            if (!prev || !Array.isArray(prev.sessions)) return prev;
-            const next = { ...prev };
-            next.sessions = prev.sessions.map((s) => {
-                if (s?.session?.id !== sessionData.id) return s;
-                return { ...s, exercises_count: (s.exercises_count || 0) + 1 };
-            });
-            return next;
-        }, ['workout'])
-        : null;
-
+    let historyHandle = null;
     function restoreOptimistic() {
+        created(null);
         const current = window.WorkoutSessionsState.logs;
         optimisticLog._addFailed = true;
         window.WorkoutSessionsState.logs = current.filter((l) => l !== optimisticLog);
@@ -3932,8 +3922,22 @@ async function _addSessionExercise(item) {
     }
 
     try {
-        // A save with edits of this row waits for _creating (saveWorkoutSessionDetails).
-        optimisticLog._creating = apiCall('/api/workout/sessions/logs/create', 'POST', {
+        // Optimistic cache: bump the affected session's exercise count in the
+        // cached workout_history payload so the History sub-tab repaints with
+        // the new total before the POST resolves. Not exercises_completed — the
+        // new exercise isn't done yet.
+        if (window.DataStore && typeof window.DataStore.applyOptimistic === 'function') {
+            historyHandle = await window.DataStore.applyOptimistic('workout_history', (prev) => {
+                if (!prev || !Array.isArray(prev.sessions)) return prev;
+                const next = { ...prev };
+                next.sessions = prev.sessions.map((s) => {
+                    if (s?.session?.id !== sessionData.id) return s;
+                    return { ...s, exercises_count: (s.exercises_count || 0) + 1 };
+                });
+                return next;
+            }, ['workout']);
+        }
+        const result = await apiCall('/api/workout/sessions/logs/create', 'POST', {
             session_id: sessionData.id,
             exercise_id: parseInt(exerciseId),
             exercise_name: name,
@@ -3946,16 +3950,14 @@ async function _addSessionExercise(item) {
             status: '',
             notes: '',
             source: 'library'
-        }).then((created) => {
-            if (created) optimisticLog.id = created.id;
-            return created;
         });
-        const result = await optimisticLog._creating;
         if (result === null) {
             restoreOptimistic();
             if (historyHandle) await historyHandle.rollback();
             return;
         }
+        if (result.id) optimisticLog.id = result.id;
+        created(result);
 
         if (historyHandle) await historyHandle.commit(null);
         await invalidateWorkoutCache();
