@@ -2314,21 +2314,28 @@ export function saveFailure(err, { deleting = false } = {}) {
 // the memos would hand to the reminders. So on a closed one, once the store is
 // gone, or without an answer in a second, nothing is read and nothing is
 // dropped. The rows go into the memos, so the screen's own read needs no
-// connection either. Not for the day batches: years of them take most of that
-// second and tens of MB inside the lock, and no form saves one.
+// connection either. Of the day batches only the failed day is read: years of
+// them take most of that second and tens of MB inside the lock. A day stored
+// all the same must be in the memo, or the next import overwrites its samples.
 const DAY_BATCHES = ['hrsample', 'spo2sample'];
 async function rereadOpenStore(db, recordType, recordId) {
-  if (localStoreGone || DAY_BATCHES.includes(recordType)) return;
+  if (localStoreGone) return;
   const gen = recordsChangeCount;
+  const oneDay = DAY_BATCHES.includes(recordType);
   try {
-    const rows = await Promise.race([
-      reqToPromise(db.transaction('records', 'readonly').objectStore('records').index('recordType').getAll(recordType)),
+    const store = db.transaction('records', 'readonly').objectStore('records');
+    const found = await Promise.race([
+      reqToPromise(oneDay ? store.get(recordId) : store.index('recordType').getAll(recordType)),
       new Promise((done) => { setTimeout(done, 1_000); }),
     ]);
-    if (!rows || localStoreGone || recordsChangeCount !== gen) return;
+    if (!found || localStoreGone || recordsChangeCount !== gen) return;
+    // Without a memo the next read takes all the days from the store.
+    const known = oneDay ? recordsMemo.get(recordType) : [];
     afterPut({ recordType, recordId });
+    if (!known) return;
+    const rows = oneDay ? [found, ...known.filter((r) => r.recordId !== recordId)] : found;
     rows.sort((a, b) => b.clientTs - a.clientTs);
-    rawMemo.set(recordType, rows);
+    if (!oneDay) rawMemo.set(recordType, rows);
     recordsMemo.set(recordType, rows.filter((r) => !r.deleted));
   } catch { /* closed */ }
 }

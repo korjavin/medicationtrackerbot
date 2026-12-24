@@ -24,6 +24,7 @@ import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { useShellLog } from './helpers/shell-log.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
+import { createVitalsDomain } from '../../../domain/vitals.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 const LOCAL_BOOT_SRC = readFileSync(
@@ -512,6 +513,40 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             expect((await rows('foodproduct')).map((r) => r.name).sort()).toEqual(['Beans', 'Fish', 'Rice']);
         });
 
+        it.each(['disk full', 'refused'])('a meal changed after a failed Log (%s): the second one stores what the person sees', async (how) => {
+            const { CloudFoodAI } = env.window;
+            const items = ['Rice', 'Beans', 'Fish'].map((name, i) => ({ name, weight: 100, carbs_100g: 28, recordId: `foodlog_1_b-${i}` }));
+            failNextSave(how, 'foodlog', 2);
+            await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true });
+            const seen = [{ ...items[0], name: 'Basmati', weight: 150 }, { ...items[1], name: 'Lentils' }];
+            for (let tap = 0; tap < 2; tap += 1) {
+                await CloudFoodAI.logParsedItems(seen, { removedIds: [items[2].recordId, 'foodlog_1_b-9'] });
+                expect((await rows('foodlog')).map((r) => [r.name, r.weight]).sort()).toEqual([['Basmati', 150], ['Lentils', 100]]);
+                expect((await rows('foodproduct')).filter((r) => ['Basmati', 'Lentils'].includes(r.name))).toHaveLength(2);
+            }
+        });
+
+        it.each([
+            ['the workout itself, not stored', 'refused', 'workoutsession', 1],
+            ['the workout itself, stored all the same', 'disk full', 'workoutsession', 1],
+            ['the second exercise', 'refused', 'exerciselog', 2],
+            ['the last save, which finishes it', 'refused', 'workoutsession', 2],
+        ])('a scanned sheet logged again after a failed save (%s): one workout with the corrected values', async (_name, how, type, nth) => {
+            const { CloudWorkoutSheetAI } = env.window;
+            const log = (reps) => CloudWorkoutSheetAI.logSheetAsSession({
+                planContext: { groupId: 1 },
+                scanId: 'a',
+                sets: ['Curl', 'Row'].map((exerciseName, i) => ({ variantId: 1, exerciseId: i + 1, exerciseName, setIndex: 0, reps, weightKg: 10 })),
+            });
+            failNextSave(how, type, nth);
+            await expect(log(8)).rejects.toMatchObject({ saveUnsure: true });
+            expect(await log(9)).toMatchObject({ logged: 2, failed: 0 });
+            const sessions = await rows('workoutsession');
+            expect(sessions.map((s) => s.status)).toEqual(['completed']);
+            expect((await rows('exerciselog')).map((l) => [l.session_id, l.exercise_name, l.reps_completed]).sort())
+                .toEqual([[sessions[0].id, 'Curl', 9], [sessions[0].id, 'Row', 9]]);
+        });
+
         it('several items at once (a meal, a scanned sheet): one that the store failed is told, not only counted', async () => {
             const { CloudFoodAI, CloudWorkoutSheetAI } = env.window;
             const items = ['Rice', 'Beans'].map((name) => ({ name, weight: 100, carbs_100g: 28 }));
@@ -548,6 +583,18 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             await expect(port.put('hrsample', { recordId: 'hrsample-2026-07-09', clientTs: 2, deleted: false, samples: [] })).rejects.toThrow();
             expect(getAll).not.toHaveBeenCalled();
             getAll.mockRestore();
+        });
+
+        it('a day of heart-rate samples stored though its save failed: the next import adds to it', async () => {
+            const vitals = createVitalsDomain({ records: localRecordsPort(), now: Date.now, timeZone: 'UTC' });
+            const at = (time) => ({ hr: [{ date_time: `2026-07-09T${time}:00Z`, tz_offset: 0, value: 60 }] });
+            await vitals.importSamples({ hr: [{ date_time: '2026-07-08T10:00:00Z', tz_offset: 0, value: 60 }] });
+            await rows('hrsample'); // the memo from before
+            failNextSave('disk full', 'hrsample');
+            await expect(vitals.importSamples(at('10:00'))).rejects.toThrow();
+            await vitals.importSamples(at('11:00'));
+            const days = Object.fromEntries((await rows('hrsample')).map((r) => [r.recordId, r.samples.length]));
+            expect(days).toEqual({ 'hrsample-2026-07-08': 1, 'hrsample-2026-07-09': 2 });
         });
 
         // "delete it again" is safe advice only while the second one changes nothing.

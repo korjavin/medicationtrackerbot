@@ -15,7 +15,9 @@ invariants:
   - Deleting a dose again after that message gives its unit back to the stock only once
   - Saving a plan without one of its days, or un-ticking a tracker, is a save and gets the text of a save
   - When Take for several doses fails on a later one, the doses already saved do not ring again, on the phone or in Telegram; a dose that was not saved goes on ringing
-  - A meal read by the AI that is logged again after the message has every item once; the sheet of a scanned workout closes with the message
+  - A meal read by the AI that is logged again after the message has every item once, as the review shows it then; an item renamed, changed or removed after the message is stored that way
+  - The sheet of a scanned workout stays open with the corrections; logged again, there is one workout with the values it shows then
+  - Heart-rate or oxygen readings that were saved after all are still there after the next import of the same day
   - The weight sheet stays open and the note stays in its field, with what was typed
   - Behind the message the app shows what is stored, so an entry that was saved after all is there
   - If the connection to the database is closed, the app does not open the database for this

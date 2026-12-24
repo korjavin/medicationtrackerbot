@@ -331,6 +331,12 @@ describe('Food Add sheet — Describe → review → Log (med-xso6.17)', () => {
         const [first, second] = ai.logParsedItems.mock.calls.map(([items]) => items.map((it) => it.recordId));
         expect(second).toEqual(first);
         expect(new Set(first.filter(Boolean)).size).toBe(PREVIEW.length);
+        // An item removed meanwhile is named, in case the first Log stored it.
+        env.window.FoodLog.addSheet.state.review.splice(0, 1);
+        await logReviewed();
+        const [items, opts] = ai.logParsedItems.mock.calls[2];
+        expect(items.map((it) => it.recordId)).toEqual(first.slice(1));
+        expect(opts.removedIds).toEqual(first.slice(0, 1));
     });
 
     // bd med-yor.2 Task 4: the trial gate can refuse the parse with

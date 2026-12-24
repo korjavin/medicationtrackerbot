@@ -259,7 +259,9 @@ async function scanWorkoutSheet(group) {
         return;
     }
 
-    window.WorkoutScan._pending = { group: g, planContext, sets, skipped, unit };
+    // The id: Log again after a save the storage failed replaces the first workout.
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.WorkoutScan._pending = { id, group: g, planContext, sets, skipped, unit };
     setScanStatus('');
     renderScanReview();
     const title = document.getElementById('workout-scan-modal-title');
@@ -292,6 +294,7 @@ async function confirmWorkoutScan() {
         const res = await window.CloudWorkoutSheetAI.logSheetAsSession({
             planContext: pending.planContext,
             sets,
+            scanId: pending.id,
         });
         await invalidateWorkoutCache();
         if (typeof loadWorkoutGroups === 'function') loadWorkoutGroups();
@@ -301,9 +304,7 @@ async function confirmWorkoutScan() {
     } catch (e) {
         console.error('Sheet log failed:', e);
         setScanStatus('');
-        // Part of it may be stored: a second Log would add a second workout.
-        if (e && e.saveUnsure) closeWorkoutScanModal();
-        tellWriteFailed(e,() => safeToast('Failed to log the scan: ' + (e.message || e), 'error'));
+        tellWriteFailed(e, () => safeToast('Failed to log the scan: ' + (e.message || e), 'error'));
     } finally {
         pending.saving = false;
         if (confirmBtn) confirmBtn.disabled = false;

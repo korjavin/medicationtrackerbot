@@ -166,13 +166,14 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
   // item's per-100 g estimate (none for impossible macros). A re-drain keeps
   // its log's link. No alias is learnt here: an exact or alias hit already
   // carries the key.
-  async function saveParsedItems(parsedMeal, eatenAt, recordIdFor) {
+  // reviewed: the names are the person's (see foodDomain.create).
+  async function saveParsedItems(parsedMeal, eatenAt, recordIdFor, reviewed = false) {
     const items = convertParsedMeal(parsedMeal);
     const saved = [];
     let failed = 0;
     let error;
     for (let i = 0; i < items.length; i++) {
-      const opts = { recordId: recordIdFor ? recordIdFor(i) : undefined, per100g: per100gOf(parsedMeal.items[i]), typo: false };
+      const opts = { recordId: recordIdFor ? recordIdFor(i) : undefined, per100g: per100gOf(parsedMeal.items[i]), typo: false, reviewed };
       const input = { ...items[i], eaten_at: eatenAt };
       // A reviewed item keeps the product its preview matched (med-5jq.9: a
       // re-resolve of the canonical name could pick a same-key sibling); a
@@ -240,9 +241,13 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
   // logParsedItems commits a reviewed dry-run list ({name, weight, *_100g})
   // through the same write path as a direct parse: re-validated, macros
   // recomputed from per-100g, reconciled against the catalog. An item's own
-  // recordId makes a second commit of the list overwrite its rows (bd med-e20g).
-  async function logParsedItems(items, { eatenAt } = {}) {
+  // recordId makes a second commit of the list overwrite its rows (bd med-e20g);
+  // `removedIds`: items taken out of the list, which a first commit may have stored.
+  async function logParsedItems(items, { eatenAt, removedIds = [] } = {}) {
     const list = Array.isArray(items) ? items : [];
+    for (const id of removedIds) {
+      await foodDomain.remove(id).catch((e) => { if (e.code !== 'not_found') throw e; });
+    }
     const parsed = {
       items: list.map((it) => ({
         name: it && it.name,
@@ -253,7 +258,7 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
         product_id: (it && it.product_id) || undefined,
       })),
     };
-    return saveParsedItems(parsed, eatenAt ?? now(), (i) => (list[i] && list[i].recordId) || undefined);
+    return saveParsedItems(parsed, eatenAt ?? now(), (i) => (list[i] && list[i].recordId) || undefined, true);
   }
 
   return { parseMealFromDescription, parseMealFromPhoto, logParsedItems };

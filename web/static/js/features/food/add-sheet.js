@@ -992,6 +992,8 @@
     async function commitReview() {
         const items = st.review ? st.review.slice() : [];
         if (!items.length) return;
+        // An item removed after a failed Log may be stored already.
+        const removedIds = st.answer.map((it) => it.recordId).filter((id) => !items.some((it) => it.recordId === id));
         const eatenAt = when();
         const source = st.reviewSource;
         await withSubmit($('food-add-primary-btn'), async () => {
@@ -1024,7 +1026,7 @@
             try {
                 // The description / photo never leave the device via /api:
                 // CloudFoodAI is the browser-direct domain (web/domain/foodai.js).
-                res = await window.CloudFoodAI.logParsedItems(items, { eatenAt: eatenAt.getTime() });
+                res = await window.CloudFoodAI.logParsedItems(items, { eatenAt: eatenAt.getTime(), removedIds });
             } catch (e) {
                 await settle('rollback');
                 console.error('Food AI log failed:', e);
