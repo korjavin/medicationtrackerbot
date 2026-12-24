@@ -31,6 +31,10 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.file.AccessDeniedException
+import java.nio.file.OpenOption
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
@@ -52,7 +56,7 @@ class LogCutTest {
 
     private fun put(name: String, bytes: ByteArray) = File(dir, name).apply { writeBytes(bytes); setLastModified(1_600_000_000_000) }
     /** Every file with its bytes and time: what the cut may not change. */
-    private fun state() = dir.listFiles()!!.associate { it.name to (it.readBytes().toList() to it.lastModified()) }
+    private fun state() = dir.listFiles()!!.associate { it.name to ((if (it.isDirectory) it.list()!!.toList() else it.readBytes().toList()) to it.lastModified()) }
     private fun lines() = (c.getSharedPreferences("diag", Context.MODE_PRIVATE).getString("log", "") ?: "").lines().filter { "shell log cut" in it }
     private fun webView(version: String?) = ShadowWebView.setCurrentWebViewPackage(version?.let { PackageInfo().apply { packageName = "w"; versionName = it } })
 
@@ -163,7 +167,9 @@ class LogCutTest {
         assertEquals("no-folder", LogCut.cutIn(File(dir, "gone")))
         assertFalse("nothing is made", File(dir, "gone").exists())
         File(dir, "000009.log").mkdir() // can't be read
+        val unreadable = state()
         assertTrue(LogCut.cutIn(dir).startsWith("error "))
+        assertEquals(unreadable, state())
     }
 
     /** Built, and off until acceptance 10 of the bead has shown the loss. */
@@ -315,15 +321,21 @@ class LogCutTest {
         fun size(ch: FileChannel): Long { log.appendBytes(byteArrayOf(1, 2, 3)); return ch.size() }
         @JvmStatic
         fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { throw IOException("no space") }
+        @JvmStatic
+        fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
+        /** The log can be read, but not opened for writing. */
+        @JvmStatic
+        fun open(path: Path, vararg how: OpenOption): FileChannel =
+            if (StandardOpenOption.WRITE in how) throw AccessDeniedException("the log") else FileChannel.open(path, *how)
     }
 
     private val classes = File("build/tmp/kotlin-classes/debug/com/example/medtracker")
 
     /**
-     * A new process with the app's own compiled LogCut, in which only the call to FileChannel.[method] goes to
+     * A new process with the app's own compiled LogCut, in which only the [calls] of FileChannel.[method] go to
      * [Faults]. So the cut needs no opening for tests.
      */
-    private fun withFault(method: String, log: File) {
+    private fun withFault(method: String, log: File, calls: Int = 1) {
         Faults.log = log
         var changed = 0
         val loader = object : ClassLoader(LogCut::class.java.classLoader) {
@@ -338,7 +350,8 @@ class LogCutTest {
                             override fun visitMethodInsn(op: Int, owner: String, called: String, desc: String, itf: Boolean) {
                                 if (owner != CHANNEL || called != method) return super.visitMethodInsn(op, owner, called, desc, itf)
                                 changed++
-                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "com/example/medtracker/LogCutTest\$Faults", called, "(L$CHANNEL;" + desc.drop(1), false)
+                                val static = if (op == Opcodes.INVOKESTATIC) desc else "(L$CHANNEL;" + desc.drop(1)
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "com/example/medtracker/LogCutTest\$Faults", called, static, false)
                             }
                         }
                 }, 0)
@@ -348,7 +361,20 @@ class LogCutTest {
         }
         val cut = loader.loadClass("com.example.medtracker.LogCut")
         cut.getMethod("beforeWebView", Context::class.java).invoke(cut.getField("INSTANCE").get(null), c)
-        assertEquals("calls of $method replaced", 1, changed)
+        assertEquals("calls of $method replaced", calls, changed)
+    }
+
+    @Test
+    fun aLogThatCanNotBeOpenedForWritingOrShortenedIsLeftAlone() {
+        val log = put("000007.log", half)
+        put("000006.log", half)
+        val before = state()
+        withFault("truncate", log) // returns, so the start goes on
+        assertEquals(before, state())
+        assertTrue(lines().single(), Regex("shell log cut error IOException ms=\\d+$").containsMatchIn(lines().single()))
+        withFault("open", log, calls = 2) // to read, to write
+        assertEquals(before, state())
+        assertTrue(lines().last(), Regex("shell log cut error AccessDeniedException ms=\\d+$").containsMatchIn(lines().last()))
     }
 
     @Test
