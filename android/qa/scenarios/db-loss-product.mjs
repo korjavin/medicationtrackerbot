@@ -122,7 +122,8 @@ export async function run(ctx, TRIES) {
       const kind = l[0]?.kind || 'no line';
       // "changed" must have left the file alone; after a cut the writer's later bytes stand behind the clean end.
       const ok = clean.equals(now.subarray(0, clean.length)) && (kind !== 'changed' || now.length === clean.length + head.length + 7000);
-      count('race', `${kind}${ok ? '' : ' WRONG'}`); if (!ok || i < 3) log('RACE', JSON.stringify(l), clean.length, now.length);
+      const behind = kind === 'cut' ? now.length - clean.length : 0; // what the other writer put behind the cut
+      count('race', `${kind}${behind ? ', written behind it' : ''}${ok ? '' : ' WRONG'}`); log('RACE', i, JSON.stringify(l), clean.length, now.length, 'behind the cut', behind);
     });
     log('RACE TOTAL', JSON.stringify(r.rows.race));
   });
