@@ -86,6 +86,23 @@ export default async function appRestart(ctx) {
     page = await inFront(page, { fresh: true }, 2, false);
   });
 
+  // By hand within a minute, so the row goes on from the 2 above: 3, then the end with Android's own message.
+  await ctx.step('a fourth within a minute: ended, not started, the system message is still shown', async () => {
+    page = await inFront(page, { full: true }, 3, true);
+    expect((await state(page)).full === true, 'full did not come back');
+    await restart(page, {});
+    await sleep(700);
+    const toast = await shell('dumpsys window windows | grep -iE "Window\\{.*Toast|ty=TOAST"; true');
+    await ctx.device.screenshot({ path: `${ctx.out}/toast.png` });
+    r.toast = { window: toast.slice(0, 400), pid: (await pid()) || 'none' };
+    await sleep(5000);
+    expect(!(await ctx.inForeground()), 'started a fourth time');
+    expect(/toast/i.test(toast), 'no system message on the screen');
+    await byHand();
+    page = await attach();
+    is(await state(page), 0, true, 'opened by hand after the end at 3');
+  });
+
   await ctx.step('in the background: ended, nothing started; opened by hand 0 and the message owed', async () => {
     await shell('input keyevent KEYCODE_HOME');
     await until(async () => !(await ctx.inForeground()), 'still in front');

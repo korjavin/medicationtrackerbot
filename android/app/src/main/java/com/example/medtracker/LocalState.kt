@@ -44,7 +44,11 @@ object LocalState {
 
     fun owed(c: Context): Boolean = AppRestart.note || prefs(c).getBoolean(NOTE, false)
     fun owe(c: Context) = storeOwed(c, true)
-    fun shown(c: Context) = storeOwed(c, false).also { if (it) AppRestart.note = false }
+    fun shown(c: Context) = storeOwed(c, false).also {
+        if (!it) return@also
+        AppRestart.note = false
+        AppRestart.full = false
+    }
 
     /** As [set]: false when it did not reach the disk, nothing written when it is so already. */
     private fun storeOwed(c: Context, on: Boolean): Boolean {
@@ -56,7 +60,7 @@ object LocalState {
     }
 
     /**
-     * {} → {state, restarts, note}; {set} → stored, then the same; any other set is an error and stores nothing.
+     * {} → {state, restarts, note, full}; {set} → stored, then the same; any other set is an error and stores nothing.
      * {noted: true}: the message was shown, [owed] ends. restarts: [AppRestart.count].
      * Every [LOST] answer arms the reminder alarm again from the stored rows: a force-stop dropped it,
      * and behind the loss screen no page sends a new list. A failure there never hides the state.
@@ -72,6 +76,6 @@ object LocalState {
         if (args?.opt("noted") == true && !shown(c)) return reply(null, "write failed")
         val state = get(c)
         if (state == LOST) runCatching { arm(c) }.onFailure { diag("shell local state arm failed ${it.javaClass.simpleName}") }
-        reply(JSONObject().put("state", state).put("restarts", AppRestart.count).put("note", owed(c)), null)
+        reply(JSONObject().put("state", state).put("restarts", AppRestart.count).put("note", owed(c)).put("full", AppRestart.full), null)
     }
 }

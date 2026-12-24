@@ -7,6 +7,7 @@ import android.content.SharedPreferences
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.widget.Toast
 
 /**
  * app.restart (bd med-4kmt.19): on a full phone the engine closes the database, and opening it again in
@@ -21,6 +22,7 @@ object AppRestart {
     private const val COUNT = "wgRestarts"
     private const val AT = "wgRestartAt"
     private const val NOTE = "wgRestartNote"
+    private const val FULL = "wgRestartFull"
     /** A process younger than this at the call continues the row, an older one starts it again. */
     private const val ROW_MS = 60_000L
     private const val STAMP_MS = 10_000L
@@ -30,6 +32,8 @@ object AppRestart {
     val count get() = carried ?: 0
     /** The launch says the message is still owed: a full phone may not have stored it ([LocalState.owed]). */
     internal var note = false
+    /** What the owed message may add: the page said the phone had no room. Only in the launch, so false after a mere end. */
+    internal var full = false
 
     /** Every MainActivity.onCreate, before the page loads. [rebuilt]: Android made the activity again from its saved state. */
     fun atCreate(c: Context, intent: Intent?, rebuilt: Boolean) {
@@ -37,6 +41,7 @@ object AppRestart {
         val n = read(intent, rebuilt, Process.getStartElapsedRealtime())
         carried = n ?: 0
         note = n != null && intent?.getBooleanExtra(NOTE, false) == true
+        full = note && intent?.getBooleanExtra(FULL, false) == true
         // An alarm that went off while the last process ended is lost, and with it the next one. Here, not in
         // local.state: the app may stay locked, or stop at "can't be opened", where no page sends a new list.
         if (count > 0 || LocalState.owed(c)) runCatching { Notifications.arm(c) }
@@ -65,7 +70,10 @@ object AppRestart {
      * refuse it, and it would close a picker on top. Nor after the last of a row: the page does not ask then,
      * unless it never learned the number, and that must not go on forever. From [stopPage] on nothing may stop the end.
      */
-    fun run(a: Activity, fresh: Boolean, inFront: Boolean, shell: SharedPreferences, log: SharedPreferences, diag: (String) -> Unit, stopPage: () -> Unit) {
+    fun run(
+        a: Activity, fresh: Boolean, full: Boolean, inFront: Boolean,
+        shell: SharedPreferences, log: SharedPreferences, diag: (String) -> Unit, stopPage: () -> Unit,
+    ) {
         val age = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
         val n = next(count, age, fresh)
         val start = inFront && (fresh || count < LIMIT || age >= ROW_MS)
@@ -80,9 +88,11 @@ object AppRestart {
         if (start) runCatching {
             a.startActivity(
                 Intent.makeRestartActivityTask(a.componentName).putExtra(COUNT, n)
-                    .putExtra(NOTE, !fresh || LocalState.owed(a)).putExtra(AT, SystemClock.elapsedRealtime())
+                    .putExtra(NOTE, !fresh || LocalState.owed(a)).putExtra(FULL, full || this.full).putExtra(AT, SystemClock.elapsedRealtime())
             )
         }.onFailure { Log.w("AppRestart", "not started again: ${it.javaClass.simpleName}") }
+        // The app disappears in front of the person. Android itself draws this, also once our process is gone.
+        else if (inFront) runCatching { Toast.makeText(a, "Your phone may be full. Free some space.", Toast.LENGTH_LONG).show() }
         Process.killProcess(Process.myPid())
     }
 }

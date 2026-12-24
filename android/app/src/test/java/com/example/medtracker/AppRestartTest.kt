@@ -28,6 +28,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowProcess
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.shadows.ShadowToast
 import java.io.File
 import java.time.Duration
 
@@ -42,6 +43,8 @@ class AppRestartTest {
     @Before @After fun aNewProcess() {
         AppRestart.carried = null
         AppRestart.note = false
+        AppRestart.full = false
+        ShadowToast.reset()
     }
 
     private fun field(a: MainActivity, name: String, v: Boolean) =
@@ -89,7 +92,12 @@ class AppRestartTest {
             assertEquals(want, AppRestart.count)
             assertEquals(want, state().getJSONObject("result").getInt("restarts"))
         }
+        assertNull("no system message while the app comes back", ShadowToast.getTextOfLatestToast())
         assertNull("a fourth within a minute only ends the app", restart())
+        assertEquals("Your phone may be full. Free some space.", ShadowToast.getTextOfLatestToast())
+        ShadowToast.reset()
+        assertNull(restart(activity(resumed = false)))
+        assertNull("nothing over another app", ShadowToast.getTextOfLatestToast())
         assertNull("only a true counts as fresh", restart(args = JSONObject().put("fresh", "true")))
         assertEquals("the person's own try", 2, start(restart(args = fresh)))
         assertEquals("59.9 s", 3, AppRestart.next(2, 59_999, false))
@@ -175,7 +183,7 @@ class AppRestartTest {
             override fun edit(): SharedPreferences.Editor = throw OutOfMemoryError("x")
         }
         ShadowProcess.clearKilledProcesses()
-        AppRestart.run(noStart, false, true, broken, broken, { throw IllegalStateException("x") }) { throw IllegalStateException("x") }
+        AppRestart.run(noStart, false, false, true, broken, broken, { throw IllegalStateException("x") }) { throw IllegalStateException("x") }
         assertTrue(ShadowProcess.wasKilled(Process.myPid()))
     }
 
@@ -232,6 +240,27 @@ class AppRestartTest {
         restart()
         assertTrue(File(dir, "shell.xml").readText().contains(LocalLock.KEY))
         assertTrue(File(dir, "diag.xml").readText().contains("shell restart n=1"))
+    }
+
+    @Test
+    fun fullComesBackWithTheMessageAndEndsWithIt() {
+        fun full(args: JSONObject? = null) = state(args = args).getJSONObject("result").getBoolean("full")
+        assertFalse(full())
+        nextProcess(restart()!!)
+        assertFalse("not said", full())
+        nextProcess(restart(args = JSONObject().put("full", "true"))!!)
+        assertFalse("only a true counts", full())
+        nextProcess(restart(args = JSONObject().put("full", true))!!)
+        assertTrue(full())
+        nextProcess(restart(args = fresh)!!)
+        assertTrue("the message is still owed", full())
+        assertFalse("shown", full(JSONObject().put("noted", true)))
+        nextProcess(restart(args = fresh)!!)
+        assertFalse(full())
+        restart(activity(resumed = false), JSONObject().put("full", true))
+        nextProcess(Intent())
+        assertTrue(LocalState.owed(c))
+        assertFalse("only ended: the launch did not bring it", full())
     }
 
     /** The alarm that went off while the old process ended is gone; the next start sets it again, page or not. */
