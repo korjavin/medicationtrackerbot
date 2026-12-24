@@ -448,7 +448,13 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   posts every row now due and arms the next. Doze rate-limits allow-while-idle
   alarms per app, so same-time reminders share one wake and a late wake still
   posts what it missed (rows missed by over an hour, e.g. while the phone was
-  off, are dropped). Without notifications it stores the rows and arms
+  off, are dropped). A new list keeps a stored row that came due at most 5
+  minutes ago, has not rung and whose tag the page still names, in `openTags` or
+  among its items (bd med-9chj): Android fires an alarm set again some 5 s later
+  at the earliest, or once a starting app's main thread is free, and a list in
+  between used to drop the dose. Limits: a full
+  phone that refused the "has rung" mark rings the dose again at each start
+  within those 5 minutes; tracker reminders are not in `openTags`. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
@@ -1307,6 +1313,15 @@ try in which Android killed the app as not responding (the software GPU can need
 The reminder stays and nothing is stored, also after the process ended; with room
 the same press counts once (Take: one dose, stock down by one, also one open later;
 Snooze: one alarm, 30 min after the second press).
+
+**`reminder-due-start`** (bd med-9chj; dispatch alone): a real medication falls
+due while the app starts. A start sends up to three lists; each sets the alarm
+again, which Android then fires about 5 s later at the earliest, and an alarm also
+waits while the starting app keeps its main thread busy. So a list can come after
+the dose's time and before its alarm. The closed app is opened some seconds before
+the time, with repeats on and off: the reminder rings once. Taken just
+before its time: it stays quiet. The order is read from the shell's log; a try in
+which it did not come about is made again (`results.reminderDueStart.tries`).
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's

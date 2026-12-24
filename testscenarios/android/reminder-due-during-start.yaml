@@ -1,0 +1,18 @@
+id: reminder-due-during-start
+title: A dose that falls due while the app starts still rings, once
+platforms: [android]
+preconditions:
+  - Reminders are allowed and a dose is due at the next full minute
+  - The app is closed
+steps:
+  - Open the app a few seconds before the dose is due, so that it falls due while the app starts
+  - Wait half a minute, then close the app and open it again
+  - Do the same with "Repeat until done" off
+  - Do the same with the app open and take the dose just before it is due
+invariants:
+  - A dose that is still open rings once, late by some seconds at most, with repeats on or off
+  - A dose taken or skipped before its reminder rang stays quiet
+  - A reminder that has rung does not ring again when the app is opened
+covered_by:
+  android: manual  # partial: NotificationsTest scheduleCarriesADueDoseThatHasNotRung... covers the shell's rule; android/qa/scenarios/reminder-due-start.mjs does the steps with a real medication on an emulator; not covered: a real phone
+source: [med-9chj]
