@@ -3458,7 +3458,8 @@ describe('features/workout/sessions.js — plate-loading chip (med-v75c.2)', () 
     it.each([
       ['opens the sheet once the gear is there, and it stays open', false],
       ['opens nothing when the session closes meanwhile', true],
-    ])('a tap while the session is read again: %s', async (_name, closes) => {
+      ['opens nothing when the session closes and opens again meanwhile', true, true],
+    ])('a tap while the session is read again: %s', async (_name, closes, reopens) => {
       const { window, document } = env;
       await openSwapSession(window, {});
       const answer = window.apiCall;
@@ -3475,7 +3476,9 @@ describe('features/workout/sessions.js — plate-loading chip (med-v75c.2)', () 
       expect(sheetOf(document)).toBeNull();
       release.details();
       await reading;
+      const { id } = window.WorkoutSessionsState.data;
       if (closes) await window.closeWorkoutSessionModal();
+      if (reopens) await window.showWorkoutSessionModal(id);
       release['exercise-library']();
       await drainSwap();
 
