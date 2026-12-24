@@ -66,7 +66,9 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
             for (const e of of?.file ?? []) if (!(newest.get(keyOf(e))?.ts > e.ts)) newest.set(keyOf(e), e);
             return [...newest.values()];
         },
-        // The log's part of local.reset, before anything else is reset.
+        // The log's part of local.reset. An erase: before anything else is reset.
+        // With keepLog the shell stores "none" first (MainActivity.kt since b9245de95,
+        // bd med-4kmt.14.2): "write failed" then means that nothing has changed.
         reset(args) {
             if (![undefined, false, ...(log.keeps ? [true] : [])].includes(args?.keepLog)) refuse('unsupported: keepLog');
             if (args?.keepLog !== true) return void log.answer('log.erase');
@@ -228,8 +230,10 @@ function attach(log, native) {
     native.has = async (op) => (log.ops.includes(op) ? true : (await has?.call(native, op)) ?? false);
     native.call = async (op, ...args) => {
         if (log.ops.includes(op)) return log.answer(op, ...args);
-        if (op === 'local.reset') log.reset(...args);
+        const keepsLog = op === 'local.reset' && args[0]?.keepLog === true && log.keeps;
+        if (op === 'local.reset' && !keepsLog) log.reset(...args);
         const reply = await call?.call(native, op, ...args);
+        if (keepsLog) log.reset(...args); // ponytail: a refusal here leaves "none"; the shell puts the old state back
         return op === 'shell.ops' && Array.isArray(reply) ? [...reply, ...log.ops] : reply;
     };
 }

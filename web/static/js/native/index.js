@@ -1,7 +1,7 @@
 // Device-capability abstraction layer.
 //
 // Exposes window globals — MediaCapture, Barcode, LocalNotifications,
-// Health, Attest, Clipboard, NativePush and NativeBack — as the seam between feature code (web/static/js/features/*) and
+// Health, Attest, Clipboard, NativePush, NativeBack and HomeWidget — as the seam between feature code (web/static/js/features/*) and
 // device APIs. Each global
 // is initially populated with stubs that throw NotImplementedError so a caller
 // that loads before the impls is loud rather than silently no-op; the impl
@@ -189,6 +189,7 @@
     window.Clipboard = makeStub('Clipboard', ['readText']);
     window.NativePush = makeStub('NativePush', ['isSupported']);
     window.NativeBack = makeStub('NativeBack', ['onStep', 'setState']);
+    window.HomeWidget = makeStub('HomeWidget', ['isSupported', 'set']);
 
     // Stash the foundation helpers under a namespaced property on each global
     // so tests and impls can reach registerImpl without another window global.
@@ -200,4 +201,5 @@
     window.Clipboard.__native = foundation;
     window.NativePush.__native = foundation;
     window.NativeBack.__native = foundation;
+    window.HomeWidget.__native = foundation;
 })();
