@@ -838,33 +838,56 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
   });
 
   // The real native/index.js and native/local-notifications.js over a bridge
-  // that refuses as both shells do behind the app lock.
-  it('shell.ops refused once ("locked"), then answered: the next schedule in the same page has tags, buttons and openTags (med-mzcr)', async () => {
-    let locked = true;
-    const schedules = [];
+  // that refuses every op while `locked`, as both shells do behind the app lock.
+  const realShell = (locked) => {
+    const page = { locked, asked: [], schedules: [] };
     const postMessage = async ({ op, args }) => {
-      if (locked) throw new Error('locked');
+      page.asked.push(op);
+      if (page.locked) throw new Error('locked');
       if (op === 'shell.ops') return ['shell.ops', 'notifications.schedule', 'notifications.actions', 'notifications.ackActions'];
       if (op === 'notifications.actions') return [];
-      if (op === 'notifications.schedule') { schedules.push(args); return args.items.length; }
+      if (op === 'notifications.schedule') { page.schedules.push(args); return args.items.length; }
       throw new Error('unknown op');
     };
     const window = { webkit: { messageHandlers: { wgNative: { postMessage } } } };
     for (const file of ['index.js', 'local-notifications.js']) {
       new Function('window', readFileSync(new URL(`../../../static/js/native/${file}`, import.meta.url), 'utf8'))(window);
     }
+    page.recompute = () => {
+      globalThis.LocalNotifications = window.LocalNotifications;
+      vi.setSystemTime(REPEAT_NOW);
+      return recomputeAndPush(ctx, { records: fakeRecords(repeatVault('webpush')), timeZone: 'UTC' });
+    };
+    return page;
+  };
+  const refusedThenUnlocked = async () => {
+    const page = realShell(true);
     const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
-    globalThis.LocalNotifications = window.LocalNotifications;
-    const recompute = () => recomputeAndPush(ctx, { records: fakeRecords(repeatVault('webpush')), timeZone: 'UTC' });
-    await recompute();
+    await page.recompute();
     expect(failed).toHaveBeenCalledWith('[reminders] local notification schedule failed', expect.objectContaining({ message: 'locked' }));
-    locked = false;
-    await recompute();
+    page.locked = false;
+    await page.recompute();
+    return page;
+  };
+
+  it('shell.ops refused once ("locked"), then answered: the next schedule in the same page has tags, buttons and openTags (med-mzcr)', async () => {
+    const { schedules } = await refusedThenUnlocked();
     expect(schedules).toHaveLength(1);
     const [{ items, openTags }] = schedules;
     expect(openTags).toContain(`s:${SLOT_0800}`);
     expect(slotTagged(items).length).toBeGreaterThan(0);
     expect(slotTagged(items).every((i) => i.actions.join() === 'take,snooze')).toBe(true);
+  });
+
+  it('without an app lock: the same list as after a refusal and the unlock, and shell.ops is asked once for two schedules (med-mzcr)', async () => {
+    const page = realShell(false);
+    await page.recompute();
+    await page.recompute();
+    expect(page.schedules).toHaveLength(2);
+    expect(page.asked.filter((op) => op === 'shell.ops')).toHaveLength(1);
+    const { schedules: [unlocked] } = await refusedThenUnlocked();
+    expect(unlocked.items.length).toBeGreaterThan(0);
+    expect(page.schedules).toEqual([unlocked, unlocked]);
   });
 
   it('webpush: tagged primaries, repeats for the open 08:00 slot, openTags beside the items', async () => {

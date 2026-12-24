@@ -1,5 +1,5 @@
 id: reminder-buttons-after-lock-while-loading
-title: When the app locks while its page is still loading, reminders keep their buttons and repeats after the unlock
+title: Reminders keep buttons and repeats when the app locked while its page was loading
 platforms: [android, ios]
 preconditions:
   - Phone app with the app lock on, reminder repeats on and a medication due later today
@@ -12,6 +12,6 @@ invariants:
   - The reminder carries Take and Snooze 30 min and repeats until the dose is logged, as after a normal start
   - No restart or reload is needed for that
 covered_by:
-  android: web/cloud/js/tests/reminders.local-notifications.test.js  # the page over a bridge that refuses as the lock does, with the real native/index.js and native/local-notifications.js; not on a phone
-  ios: web/cloud/js/tests/reminders.local-notifications.test.js  # same page code
+  android: manual  # partial: web/cloud/js/tests/reminders.local-notifications.test.js checks the list the page sends after a refusal and the unlock; the lock, the delivery and the repeats need a phone
+  ios: manual  # partial: same page test
 source: [med-mzcr]
