@@ -23,8 +23,17 @@ if [ -n "${QA_CA:-}" ]; then
   adb shell mkdir -p /data/misc/user/0/cacerts-added
   adb push "$QA_CA" "/data/misc/user/0/cacerts-added/$hash.0"
   adb shell "chown system:system /data/misc/user/0/cacerts-added/$hash.0 && chmod 644 /data/misc/user/0/cacerts-added/$hash.0 && restorecon -R /data/misc/user/0/cacerts-added"
-  adb shell "echo '_ --host-resolver-rules=\"MAP *.${CLOUD_BASE_DOMAIN:-qa.test} 10.0.2.2\"' > /data/local/tmp/webview-command-line"
+  # A Chromium snapshot build turns on trials from its source tree, among them SQLite instead of LevelDB for a new IndexedDB: off, as in the release build.
+  flags=''; [ -n "${QA_WEBVIEW_APK:-}" ] && flags='--disable-field-trial-config --enable-features=LevelDbDisableReuseLogs --disable-features=IdbSqliteOnDiskRollout,IdbSqliteBackingStore '
+  adb shell "echo '_ $flags--host-resolver-rules=\"MAP *.${CLOUD_BASE_DOMAIN:-qa.test} 10.0.2.2\"' > /data/local/tmp/webview-command-line"
   adb shell cat /data/local/tmp/webview-command-line
+fi
+
+# Another WebView (a Chromium snapshot's com.android.webview; userdebug images take it unsigned by Google). No silent fallback to the stock one.
+if [ -n "${QA_WEBVIEW_APK:-}" ]; then
+  timeout 300 adb install -r "$QA_WEBVIEW_APK" && timeout 60 adb shell cmd webviewupdate set-webview-implementation com.android.webview || exit 1
+  timeout 30 adb shell dumpsys webviewupdate | tee "$out/webview.txt"
+  grep -q "Current WebView package.*(com.android.webview, $QA_WEBVIEW_VERSION)" "$out/webview.txt" || { echo "WebView is not $QA_WEBVIEW_VERSION"; exit 1; }
 fi
 
 adb install -r "$apk" || { sleep 10; adb wait-for-device; adb install -r "$apk"; } || { echo "the app could not be installed: no scenario ran"; exit 1; }
