@@ -235,7 +235,7 @@ export function createWorkoutSheetAIDomain({ aiClient, workoutDomain, now }) {
     }
     // `errors`: the caller tells a failed store from a refused exercise.
     if (logged === 0) throw Object.assign(invalid('Failed to save any scanned sets', 'save_failed'), { errors });
-    await workoutDomain.setSessionStatus(sessionId, 'completed');
+    await workoutDomain.setSessionStatus(sessionId, 'completed').catch((e) => { throw Object.assign(e, { errors }); });
     return { sessionId, logged, failed, ...(failed ? { errors } : {}) };
   }
 
