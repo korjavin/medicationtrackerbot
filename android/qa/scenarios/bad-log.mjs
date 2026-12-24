@@ -1,18 +1,22 @@
 // A damaged database is set aside before the engine can delete it (bd med-4kmt.22, docs/android.md → The cut of the
 // database log; testscenarios/android/damaged-records-kept.yaml). Dispatch alone, on API 34 (WebView 113) and 35 (124).
 // 1. The shapes that only look damaged (leveldb-log-cases.mjs): nothing is set aside and the engine opens every record.
+//    A write refused on a full phone with only the engine's clean-ups behind it (bd med-4kmt.24): repaired, every record there.
+//    With a save behind an unfinished end: set aside.
 // 2. The move forced to fail: the start as before it, and its line.
 // 3. A full phone, 12 tries with 3.5 MB and with no room: the damaged folder is complete in no_backup before any WebView,
 //    the loss screen shows (without room perhaps first "can't be opened"), the line is in the diagnostics.
 // 4. Start new keeps what was set aside. An erase that can't delete it says so; after a restart, in the empty app, the
 //    next one from Settings deletes it.
+// 5. The same with an account in between: joined with the run's invite, left again on this phone, then Erase.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeDisk } from '../full-disk.mjs';
 import { backup } from './file-backup.mjs';
-import { crc32c, mask, parseLog, repairSize } from '../leveldb-log.mjs';
+import { crc32c, decide, entriesBehind, mask, parseLog, repairSize } from '../leveldb-log.mjs';
 import { call, expect, makePhone } from '../local-state-lib.mjs';
+import { claimAccount } from './smoke.mjs';
 
 export const retry = false;
 const BLOCK = 32768;
@@ -49,7 +53,9 @@ export function valid(x, file) {
     const end = off + 7 + x.readUInt16LE(off + 4);
     const intact = x[off + 6] >= 1 && x[off + 6] <= 6 && end <= x.length && mask(crc32c(x, off + 6, end)) === x.readUInt32LE(off);
     if (!intact) { off++; continue; } // behind a half piece the next one starts anywhere
-    if (x[off + 6] === 1) {
+    // A real write batch (the clean-ups of med-4kmt.24) stays as it is.
+    const batch = file === 'log' && entriesBehind(Buffer.concat([Buffer.alloc(1), x.subarray(off, end)]), 0).length > 0;
+    if (x[off + 6] === 1 && !batch) {
       nothing[file](end - off - 7, i++).copy(out, off + 7);
       out.writeUInt32LE(mask(crc32c(out, off + 6, end)), off);
     }
@@ -105,7 +111,7 @@ export default async function badLog(ctx) {
     await shell(`cat /data/local/tmp/case.bin | run-as ${pkg} sh -c 'cat > ${phone.leveldb}/${target[file]}'`);
     expect(pull(`${phone.leveldb}/${target[file]}`).equals(all), 'the file did not land');
     await shell('logcat -c');
-    return parseLog(all);
+    return file === 'log' ? { ...parseLog(all), ...decide(all) } : parseLog(all);
   };
   /** From the page, as Copy diagnostics has it: on a full phone the line may only be in memory. */
   const line = async (file) => ((await call(page, 'diag.read')).result ?? '').split('\n').filter((l) => l.includes(`shell ${file} cut `)).at(-1)?.replace(/^\S+ /, '') ?? 'no line';
@@ -125,6 +131,29 @@ export default async function badLog(ctx) {
       expect(!(await aside()).length, `set aside: ${await aside()}`);
     });
   }
+
+  for (const name of ['refused-clean-ups', 'refused-empty-clean-up', 'refused-bare-header', 'refused-over-two-blocks', 'refused-second-part-1']) {
+    await ctx.step(`log ${name}: repaired, opened with every record, the end kept`, async () => {
+      const p = await place('log', name);
+      expect(p.kind === 'repaired', `the rule says ${p.kind} ${p.why}`);
+      page = await phone.openTo('app', name);
+      const said = await line('log');
+      expect(said.includes(` cut repaired bytes=${p.size - p.keep} cleanups=${p.cleanUps} size=${p.size} `), said);
+      const now = new Set(await phone.stored(page));
+      const error = await engineError(shell);
+      r.opened.push({ file: 'log', name, said, records: now.size, expected: kept.length, error });
+      expect(now.size === kept.length && kept.every((x) => now.has(x)) && !error, `${now.size} records, not the ${kept.length} from before; ${error}`);
+      expect((await aside()).join() === 'wg-aside-1.end', `kept: ${await aside()}`);
+      expect((await shell(`stat -c %s ${ASIDE}/wg-aside-1.end`)) === String(p.size - p.keep), 'the kept end has another size');
+    });
+  }
+  await ctx.step('a save behind an unfinished end: set aside', async () => {
+    const p = await place('log', 'behind-save');
+    expect(p.kind === 'behind', `the rule says ${p.kind}`);
+    page = await phone.openTo('lost', 'behind-save');
+    expect(/ cut behind size=\d+ aside bytes=\d+ ms=/.test(await line('log')), await line('log'));
+    expect((await aside()).join() === 'wg-aside-1.leveldb', `set aside: ${await aside()}`);
+  });
 
   await ctx.step('the move fails: the start as before it, with its line', async () => {
     await place('log', 'hand-bad-middle');
@@ -163,9 +192,17 @@ export default async function badLog(ctx) {
         // A MANIFEST alone damaged: the log before it may have lost its unfinished end; here it has none (base).
         expect(await whole(), 'not the same files as before');
         page = await phone.open(false);
-        t.first = await phone.outcome(page);
+        // Without room the engine can't make a new database, and the page then restarts the app (bd med-4kmt.20).
+        for (t.restarts = 0; !t.first; t.restarts++) {
+          t.first = await phone.outcome(page).catch((e) => { if (t.restarts > 3 || !/closed|destroyed/.test(e.message)) throw e; });
+          if (t.first) break;
+          await sleep(3000);
+          page = await ctx.attachPage();
+          expect(page, 'no page after the restart');
+        }
         t.line = await line(file);
-        expect(/ cut bad size=\d+ aside ms=\d+$/.test(t.line), t.line);
+        // The process that wrote it may be gone, and on a disk without room it was never stored.
+        if (roomKb || !t.restarts) expect(/ cut bad size=\d+ aside bytes=\d+ ms=\d+$/.test(t.line), t.line);
         if (!phone.isLost(t.first)) {
           expect(!roomKb && /can.t be opened/.test(t.first), `"${t.first}" instead of the loss screen`);
           await disk.room();
@@ -178,12 +215,15 @@ export default async function badLog(ctx) {
     }
     await disk.room();
 
-    await ctx.step('Start new keeps it', async () => {
+    const startNew = async () => {
       await page.locator('.wg-held button', { hasText: 'Start new' }).click();
       const again = page.waitForEvent('framenavigated', { timeout: 60_000 });
       await page.locator('.mt-confirm-modal__confirm').click();
       await again;
       await phone.waitDisk('none');
+    };
+    await ctx.step('Start new keeps it', async () => {
+      await startNew();
       expect((await aside()).length === 2, `after Start new: ${await aside()}`);
     });
 
@@ -218,11 +258,38 @@ export default async function badLog(ctx) {
       await as('chmod 700 no_backup/wg-aside-1.leveldb');
       page = await phone.openTo('app', 'after the erase that did not finish');
       expect((await aside()).includes('wg-aside-1.leveldb'), 'a start deleted it');
-      const again = page.waitForEvent('framenavigated', { timeout: 60_000 });
+      const again = page.waitForEvent('load', { timeout: 120_000 }); // the reload that ends the erase; Settings itself navigates too
       await eraseFromSettings();
       await again;
       expect((await phone.outcome(page)) === 'app', 'no app after the erase');
       expect(!(await aside()).length, `after the erase: ${await aside()}`);
+    });
+    await ctx.step('with an account in between: joined, left on this phone, then Settings → Erase deletes it', async () => {
+      const set = async (when) => expect((await aside()).join() === 'wg-aside-1.end,wg-aside-1.leveldb', `${when}: ${await aside()}`);
+      await place('log', 'hand-bad-middle');
+      await as('echo end > no_backup/wg-aside-1.end'); // as a repair leaves it
+      page = await phone.openTo('lost', 'damaged again');
+      await startNew();
+      await phone.stop();
+      page = await ctx.launchLocal(null, { softAuthn: true });
+      await call(page, 'local.leave', { url: ctx.claimUrl }).catch(() => {});
+      await sleep(3000);
+      page = await ctx.attachPage();
+      await page.locator('#create-passkey').waitFor({ timeout: 60_000 });
+      await sleep(3000);
+      await claimAccount(ctx, page);
+      await set('in the account');
+      await call(page, 'account.leave', { then: 'local' }).catch(() => {});
+      await sleep(3000);
+      page = await ctx.attachPage();
+      expect((await phone.outcome(page)) === 'app', 'no app after leaving the account');
+      await set('after leaving it');
+      const again = page.waitForEvent('load', { timeout: 120_000 });
+      await eraseFromSettings();
+      await again;
+      expect((await phone.outcome(page)) === 'app', 'no app after the erase');
+      expect(!(await aside()).length, `after the erase: ${await aside()}`);
+      r.account = true;
     });
   } finally {
     await disk.room();

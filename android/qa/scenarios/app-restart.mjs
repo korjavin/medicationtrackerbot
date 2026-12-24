@@ -5,8 +5,10 @@
 // 2. At 3 within a minute: ended, not started, Android's own message on the screen, also without the permission
 //    to send notifications.
 // 3. In the background: the process ends, nothing starts; opened by hand 0, the message owed until {noted}.
-// 4. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
-// 5. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
+// 4. With 30 reminders stored, one due while the app restarts: measured (results.appRestart.dueInRestart), it never rings
+//    twice. The app's page sends its own list at the start and drops one that is due and has not rung yet (bd med-9chj).
+// 5. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
+// 6. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
 //    then, and after the window is answered?
 import { PLAIN, call, expect, makePhone } from '../local-state-lib.mjs';
 
@@ -21,8 +23,18 @@ export default async function appRestart(ctx) {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(300)) if (await fn()) return;
     throw new Error(what);
   };
-  const attach = () => ctx.localPage(async (p) => {
+  // The app's own page starts first and says the owed message as soon as it can (bd med-4kmt.20); then the shell owes it no more.
+  let said = ''; // the message, where the page said it before we left it
+  let owed = false; // whether the shell still had one at the last look, or was asked for one since
+  const attach = () => (said = '') || ctx.localPage(async (p) => {
     await p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 60_000 });
+    said ||= await p.evaluate(() => {
+      // The page shows the same banner after its own reload; that one is not the shell's (see restart for a stored one).
+      const reloaded = performance.getEntriesByType('navigation')[0]?.type === 'reload';
+      const text = (!reloaded && document.getElementById('store-reload-banner')?.textContent) || '';
+      document.getElementById('app-banners')?.remove(); // on the way out it can't say it any more
+      return text;
+    });
     await p.goto(LOCAL_ORIGIN + PLAIN, { waitUntil: 'load', timeout: 30_000 });
   });
   const state = async (page, args) => {
@@ -30,12 +42,18 @@ export default async function appRestart(ctx) {
     expect(res.ok, `local.state: ${JSON.stringify(res)}`);
     return res.result;
   };
-  const is = (got, restarts, note, where) => expect(got.restarts === restarts && got.note === note, `${where}: wanted ${restarts} ${note}, got ${JSON.stringify(got)}`);
+  const is = (got, restarts, note, where) => {
+    const want = note && owed;
+    expect(got.restarts === restarts && (got.note === want || (want && said)), `${where}: wanted ${restarts} ${want}, got ${JSON.stringify(got)}, the page said "${said}"`);
+    owed = got.note;
+  };
   /** The op and a ping right behind it: no answer to either, the old process gone. */
   const restart = async (page, args) => {
     const old = await pid();
+    if (!args.fresh && !args.quiet) owed = true;
     const answered = await Promise.race([
       page.evaluate((a) => new Promise((resolve) => {
+        sessionStorage.clear(); // no message of a page's own reload may pass for the shell's
         window.wgNative.addEventListener('message', (e) => resolve(e.data));
         window.wgNative.postMessage(JSON.stringify({ op: 'app.restart', args: a, id: 'r' }));
         window.wgNative.postMessage(JSON.stringify({ op: 'ping', id: 'p' }));
@@ -70,9 +88,11 @@ export default async function appRestart(ctx) {
     const now = await pid();
     expect(now !== old, 'the same process');
     const next = await attach();
+    expect((note && owed) || !said, `a message although none is owed: ${said}`);
+    const before = owed;
     is(await state(next), want, note, `after ${JSON.stringify(args)}`);
     expect((await pid()) === now, 'the process changed on the way');
-    r.restarts.push({ want, ...(await cutFirst(now, since)) });
+    r.restarts.push({ args, want, message: said ? 'said by the page' : owed ? 'owed' : 'none', kept: Boolean((args.fresh || args.quiet) && before && owed), ...(await cutFirst(now, since)) });
     return next;
   };
   const byHand = () => shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/com.example.medtracker.MainActivity`);
@@ -92,8 +112,9 @@ export default async function appRestart(ctx) {
   await ctx.step('in front: 1, 2, 3 in a row, 2 with fresh, the cut first, no answer', async () => {
     is(await state(page), 0, false, 'a fresh install');
     for (const n of [1, 2, 3]) page = await inFront(page, {}, n, true);
+    // An owed message stays through these, unless the page has said it (`kept` in the results tells).
     page = await inFront(page, { fresh: true }, 2, true);
-    page = await inFront(page, { quiet: true }, 3, true); // the owed message stays
+    page = await inFront(page, { quiet: true }, 3, true);
     page = await inFront(page, { fresh: true }, 2, true);
     is(await state(page, { noted: true }), 2, false, 'noted');
     page = await inFront(page, { fresh: true }, 2, false);
@@ -113,7 +134,7 @@ export default async function appRestart(ctx) {
   // By hand within a minute, so the row goes on from the 2 above: 3, then the end with Android's own message.
   await ctx.step('a fourth within a minute: ended, not started, the system message is still shown', async () => {
     page = await inFront(page, { full: true }, 3, true);
-    expect((await state(page)).full === true, 'full did not come back');
+    expect(said ? /may be full/.test(said) : (await state(page)).full === true, `full did not come back, the page said "${said}"`);
     await endsAtThree(page, 'toast');
     await byHand();
     page = await attach();
@@ -130,6 +151,38 @@ export default async function appRestart(ctx) {
     await byHand();
     page = await attach();
     is(await state(page), 0, true, 'opened by hand');
+  });
+
+  await ctx.step('measured: 30 reminders stored, one due while the app restarts; never twice', async () => {
+    const now = async () => Number(await shell('date +%s%3N'));
+    r.dueInRestart = [];
+    for (const before of [900, 600, 300]) { // ms ahead of the due second; adb takes some of it, the log lines tell where the end fell
+      const at = Math.ceil((await now()) / 1000) + 6;
+      const tag = `s:${at}`;
+      const row = (fireAtUnix, t) => ({ title: 'Med Tracker', url: '/?section=meds', tag: t, slotUnix: at, medIds: ['m1', 'm2'], actions: ['take', 'snooze'], fireAtUnix, body: `QA ${t}` });
+      const items = [row(at, tag), ...Array.from({ length: 29 }, (_, i) => row(at + 1200 * (i + 1), `s:${at + 1200 * (i + 1)}`))];
+      const res = await call(page, 'notifications.schedule', { openTags: [tag], items });
+      expect(res.ok && res.result === 30, `schedule: ${JSON.stringify(res)}`);
+      await page.waitForFunction((t) => Date.now() >= t, at * 1000 - before, { polling: 10 });
+      const old = await pid();
+      page = await inFront(page, { fresh: true }, 2, true);
+      // Android runs an alarm set again 5 s later at the earliest; the rest is for a second ring.
+      while (await now() < at * 1000 + 20_000) await sleep(500);
+      const lines = (await shell('logcat -d -v epoch -s Notifications:I ActivityManager:I')).split('\n')
+        .filter((l) => l.includes(`through=${at} `) || l.includes(`next=${at} `) || l.includes(`Process ${pkg} (pid ${old}) has died`)).map((l) => l.trim());
+      const time = (l) => Math.round(parseFloat(l) * 1000);
+      const died = lines.findLastIndex((l) => l.includes('has died'));
+      const [ended, armed] = died < 0 ? [] : [lines[died], lines.slice(died).find((l) => l.includes('arm '))].map((l) => l && time(l) - at * 1000);
+      const whileEnded = ended === undefined || armed === undefined ? 'unknown' : ended <= 0 && armed >= 0;
+      const rang = lines.filter((l) => /fire posted 1 of/.test(l)).length;
+      const listed = (await phone.rows()).includes(tag);
+      // ended, armed: ms from the due second to the old process's death, as Android logs it, and to the new one's alarm; before it: negative.
+      r.dueInRestart.push({ before, at, ended, armed, whileEnded, rang, listed, lines: lines.slice(-4) });
+      expect(rang <= 1, `${tag} rang ${rang} times: ${lines.join(' | ')}`);
+      expect(rang || !listed, `${tag} did not ring although it is still in the list: ${lines.join(' | ')}`);
+    }
+    const none = await call(page, 'notifications.schedule', { openTags: [], items: [] });
+    expect(none.ok, `cleared: ${JSON.stringify(none)}`);
   });
 
   /** What storing and setting the reminders adds to the end. */

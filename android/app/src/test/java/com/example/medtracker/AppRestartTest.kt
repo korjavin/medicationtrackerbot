@@ -429,18 +429,20 @@ class AppRestartTest {
         assertFalse(after.getBoolean("note") || after.getBoolean("full"))
     }
 
-    private fun setAside() = File(c.noBackupFilesDir, "wg-aside-1.leveldb").apply { mkdirs(); File(this, "000007.log").writeText("x") }
+    /** The end of a repaired log, kept beside it (bd med-4kmt.24). */
+    private val end = File(c.noBackupFilesDir, "wg-aside-1.end")
+    private fun setAside() = File(c.noBackupFilesDir, "wg-aside-1.leveldb").apply { mkdirs(); File(this, "000007.log").writeText("x"); end.writeText("x") }
 
     /** bd med-4kmt.22: only Start new after a loss keeps the damaged database, and only by saying so. */
     @Test
     fun aResetDeletesADatabaseSetAsideUnlessToldToKeepIt() {
         val f = setAside()
         assertTrue(bridge(activity(), "local.reset", JSONObject().put("keep", true))!!.getBoolean("result"))
-        assertTrue(File(f, "000007.log").exists())
+        assertTrue(File(f, "000007.log").exists() && end.exists())
         for (args in listOf(null, JSONObject(), JSONObject().put("dropAttest", true), JSONObject().put("keep", "true"), JSONObject().put("keep", 1), JSONObject().put("keep", false))) {
             setAside()
             assertTrue(bridge(activity(), "local.reset", args)!!.getBoolean("result"))
-            assertFalse("$args", f.exists())
+            assertFalse("$args", f.exists() || end.exists())
         }
     }
 
@@ -475,7 +477,7 @@ class AppRestartTest {
         shell.edit().putString(Invite.ERASE_HOST_KEY, "a.example.com").putLong(Invite.ERASE_AT_KEY, System.currentTimeMillis()).commit()
         assertNull("answers after the wipe", bridge(a, "local.erase", JSONObject().put("enrolled", true), "https://a.example.com/"))
         LocalStateTest.WipeView.wiped(c)
-        assertFalse(f.exists())
+        assertFalse(f.exists() || end.exists())
         assertNull("spent", shell.getString(Invite.ERASE_HOST_KEY, null))
     }
 

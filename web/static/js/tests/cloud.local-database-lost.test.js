@@ -10,7 +10,9 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, onLocalStoreGone, readAllLocalRecords } from '../../../cloud/js/sync.js';
+import {
+    localRecordsPort, onLocalStoreGone, readAllLocalRecords, saveFailure
+} from '../../../cloud/js/sync.js';
 import { allowStores, cachedDb, dropCachedDb, openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
@@ -642,7 +644,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         });
 
         // bd med-4kmt.22: the shell could not store the state, or delete a damaged database it had set aside.
-        const NOT_FINISHED = 'some of your data may still be on this phone. If the phone is full, free up some space.';
+        const NOT_FINISHED = 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.';
         const eraseFromSettings = async () => {
             const { window } = env;
             window.safeConfirm = vi.fn(async () => true);
@@ -656,12 +658,20 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             await eraseFromSettings();
             const error = env.document.getElementById('importexport-local-erase-error');
             await vi.waitFor(() => expect(error.hidden).toBe(false));
-            expect(error.textContent).toBe(`The erase did not finish: ${NOT_FINISHED} Try again.`);
+            expect(error.textContent).toBe(NOT_FINISHED);
             expect(await rawRows()).toEqual([]);
 
             writes.length = 0;
             shell.calls.length = 0;
+            env.window.safeAlert = vi.fn();
+            env.window.safeToast.mockClear();
             await addWeight();
+            expect([...env.window.safeAlert.mock.calls, ...env.window.safeToast.mock.calls].map(([text]) => text)).toEqual([NOT_FINISHED]);
+            // A save or delete the full disk refused while the erase failed: this text, nothing added.
+            const full = new DOMException('Quota exceeded', 'QuotaExceededError');
+            for (const opts of [{}, { deleting: true }]) {
+                expect(saveFailure(full, opts)).toMatchObject({ message: NOT_FINISHED, saveUnsure: true, phoneFull: true });
+            }
             env.document.dispatchEvent(new env.window.Event('visibilitychange')); // reminders and the dose writers behind them
             env.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
             await new Promise((r) => { setTimeout(r, 50); });
@@ -669,6 +679,17 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(await rawRows()).toEqual([]);
             expect(shell.calls.filter((c) => c === 'notifications.schedule' || c.startsWith('local.state:') || c.startsWith('log.'))).toEqual([]);
 
+            await expect(env.window.CloudVault.exportAll()).rejects.toThrow(NOT_FINISHED);
+            await expect(env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE))).rejects.toThrow(NOT_FINISHED);
+            expect(await rawRows()).toEqual([]);
+
+            // Also when the phone takes no state either: "nothing was erased" would be false by now.
+            shell.on['local.state'] = () => { throw new Error('locked'); };
+            shell.on['local.reset'] = () => { throw new Error('locked'); };
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin() })).rejects.toThrow(NOT_FINISHED);
+            expect(await rawRows()).toEqual([]);
+
+            delete shell.on['local.state'];
             delete shell.on['local.reset'];
             const win = eraseWin();
             expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
@@ -1468,6 +1489,15 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 const others = ['databases', 'deleteDatabase'].map((name) => vi.spyOn(factory, name));
                 await boot();
                 expect(verdict).toBe('start');
+                // db.js with the real Dexie: what the page can reach is not one.
+                const dexie = { exports: {} };
+                new Function('module', 'exports', readFileSync(fileURLToPath(new URL('../../vendor/dexie.min.js', import.meta.url)), 'utf8'))(dexie, dexie.exports); // eslint-disable-line no-new-func
+                env.window.Dexie = dexie.exports;
+                env.window.eval(readFileSync(fileURLToPath(new URL('../db.js', import.meta.url)), 'utf8'));
+                expect(env.window.MedTrackerDB.db.api_cache).toBeDefined();
+                expect(env.window.MedTrackerDB.db).not.toBeInstanceOf(dexie.exports);
+                await env.window.MedTrackerDB.ApiCache.set('bp', 1);
+                expect(await env.window.MedTrackerDB.ApiCache.get('bp')).toBe(1);
                 await put(82);
                 const feedback = await import('../../../cloud/js/feedback-submit.js');
                 const send = vi.fn(async () => { throw new Error('network'); });
@@ -1545,10 +1575,10 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     await vi.waitFor(() => expect(restarts()).toEqual([{ fresh: true }]));
                 });
 
-                it.each(failures)('%s, already restarted once: held at once, not opened again, no restart by itself', async (_, fail) => {
+                it.each([1, 2].flatMap((n) => failures.map(([name, fail]) => [name, n, fail])))('%s, already restarted (%i): held at once, not opened again, no restart by itself', async (_, before, fail) => {
                     canRestart();
                     const opens = await firstFails(fail);
-                    shell.restarts = 1;
+                    shell.restarts = before;
                     await boot();
                     await expectHeld('unreadable');
                     expect(opens()).toBe(1);
@@ -1791,6 +1821,19 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 await expectRestart(opens, undefined);
             });
 
+            it('no answer for a minute: nothing opened, no reload, one line in the log', async () => {
+                const { db, opens } = await running();
+                const lines = diag();
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                forceCloseDatabase(db);
+                await vi.waitFor(() => expect(restarts()).toHaveLength(1));
+                await vi.advanceTimersByTimeAsync(60_000);
+                vi.useRealTimers();
+                expect(lines()).toHaveLength(1);
+                expect(lines()[0]).toContain('no answer yet');
+                await expectRestart(opens, undefined); // no opening, no reload
+            });
+
             it.each([['no room', quota, { full: true }], ['no error object', () => null, undefined]])('a refused write, %s: a restart before any close', async (_, error, args) => {
                 const { opens } = await running();
                 failPut(error());
@@ -1800,6 +1843,41 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 await bootRestarted();
                 const text = env.window.document.querySelector('#store-reload-banner .wg-banner__text').textContent;
                 expect(text.endsWith(' Your phone may be full. Free some space.')).toBe(Boolean(args));
+            });
+
+            // bd med-e20g: after the message the open tab reads again. The close comes
+            // at the first read after the refused save, before the browser's event.
+            it.each([
+                ['the shell can restart', true, 0],
+                ['no app.restart: only the guard opens it, once, to count the rows', false, 1],
+            ])('a refused save, and the connection closes as the store is read back; %s', async (_, restartable, opened) => {
+                if (restartable) canRestart();
+                await withRecords();
+                const db = await handle();
+                const opens = countOpens();
+                const real = db.transaction.bind(db);
+                let wrote = false;
+                let closed = 0;
+                db.transaction = (names, mode, ...rest) => {
+                    if (mode === 'readwrite') wrote = true;
+                    else if (wrote) { closed += 1; db.close(); }
+                    return real(names, mode, ...rest);
+                };
+                const { window } = env;
+                const refresh = vi.spyOn(window.DataStore, 'requestTabRefresh');
+                failPut(quota());
+                const err = await window.apiCall('/api/weight', 'POST', { weight: 81 }, { throwUnsure: true }).catch((e) => e);
+                expect(err.saveUnsure).toBe(true);
+                expect(closed).toBe(restartable ? 0 : 1); // the guard is there before the store is read back
+                window.tellWriteFailed(err, () => { throw new Error('the own text'); });
+                expect(refresh).toHaveBeenCalled();
+                for (const type of ['weight', 'bp', 'intake']) await outcome(localRecordsPort().list(type));
+                expect(await outcome(localRecordsPort().list('sleep'))).toBe(GONE); // no memo
+                expect(await outcome(put(82))).toBe(GONE);
+                if (restartable) await expectRestart(opens, { full: true });
+                else await reloaded();
+                await pause(100);
+                expect(opens()).toBe(opened);
             });
 
             it.each([

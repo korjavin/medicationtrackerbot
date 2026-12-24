@@ -1094,7 +1094,7 @@ function deleteNote(id) {
 }
 
 // The delete itself. Resolves true on success.
-async function _deleteNoteApi(id) {
+async function _deleteNoteApi(id, opts) {
     // Optimistic: drop the matching row from the cached diary_notes list
     // so it vanishes from the Notes list before DELETE resolves.
     const handle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
@@ -1128,7 +1128,7 @@ async function _deleteNoteApi(id) {
 
     let res;
     try {
-        res = await apiCall(`/api/notes/${id}`, 'DELETE');
+        res = await apiCall(`/api/notes/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

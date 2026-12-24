@@ -2295,15 +2295,18 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
 // other error is returned as it is: a refusal by the domain layer or the server.
 // Never "not saved, try again": a disk that fills up during the commit can leave
 // the row in the browser's log, and one tap can be several saves, the first of
-// them stored. `saveUnsure`: shown without "Error: " (core/api.js).
+// them stored. `saveUnsure`: shown without "Error: " (core/api.js). A delete may
+// say "again": the second one changes nothing (bd med-e20g).
 const STORE_ERRORS = ['InvalidStateError', 'QuotaExceededError', 'UnknownError'];
-export function saveFailure(err) {
+export function saveFailure(err, { deleting = false } = {}) {
   const byStore = err instanceof TxError || err instanceof LocalStoreGoneError
     || (err instanceof DOMException && STORE_ERRORS.includes(err.name));
   if (!byStore) return err;
-  const full = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
-  const text = `This may not have been saved. Check that it's there before you save it again.${full ? ' Your phone may be full.' : ''}`;
-  return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true });
+  const phoneFull = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
+  const text = goneText ?? ((deleting ? "This may not have been deleted. If it's still there, delete it again."
+    : "This may not have been saved. Check that it's there before you save it again.")
+    + (phoneFull ? ' Your phone may be full.' : ''));
+  return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true, phoneFull });
 }
 
 // So that "check that it's there" shows the store and not the memo from before
@@ -2313,19 +2316,28 @@ export function saveFailure(err) {
 // the memos would hand to the reminders. So on a closed one, once the store is
 // gone, or without an answer in a second, nothing is read and nothing is
 // dropped. The rows go into the memos, so the screen's own read needs no
-// connection either.
+// connection either. Of the day batches only the failed day is read: years of
+// them take most of that second and tens of MB inside the lock. A day stored
+// all the same must be in the memo, or the next import overwrites its samples.
+const DAY_BATCHES = ['hrsample', 'spo2sample'];
 async function rereadOpenStore(db, recordType, recordId) {
   if (localStoreGone) return;
   const gen = recordsChangeCount;
+  const oneDay = DAY_BATCHES.includes(recordType);
   try {
-    const rows = await Promise.race([
-      reqToPromise(db.transaction('records', 'readonly').objectStore('records').index('recordType').getAll(recordType)),
+    const store = db.transaction('records', 'readonly').objectStore('records');
+    const found = await Promise.race([
+      reqToPromise(oneDay ? store.get(recordId) : store.index('recordType').getAll(recordType)),
       new Promise((done) => { setTimeout(done, 1_000); }),
     ]);
-    if (!rows || localStoreGone || recordsChangeCount !== gen) return;
+    if (!found || localStoreGone || recordsChangeCount !== gen) return;
+    // Without a memo the next read takes all the days from the store.
+    const known = oneDay ? recordsMemo.get(recordType) : [];
     afterPut({ recordType, recordId });
+    if (!known) return;
+    const rows = oneDay ? [found, ...known.filter((r) => r.recordId !== recordId)] : found;
     rows.sort((a, b) => b.clientTs - a.clientTs);
-    rawMemo.set(recordType, rows);
+    if (!oneDay) rawMemo.set(recordType, rows);
     recordsMemo.set(recordType, rows.filter((r) => !r.deleted));
   } catch { /* closed */ }
 }
@@ -2724,18 +2736,24 @@ export function probeLocalRecords(types, { live = true, pageOpen = false } = {})
 // orphan's (localdb.js dropCache), so both report here.
 let localGoneHook = null;
 let localStoreGone = false;
+let goneText = null; // what a refusal says instead, a save's too (saveFailure)
 export class LocalStoreGoneError extends Error {
   constructor() {
-    super('The app lost its connection to your records and is reloading. This was not saved.');
+    super(goneText ?? 'The app lost its connection to your records and is reloading. This was not saved.');
     this.name = 'LocalStoreGoneError';
   }
 }
 export function onLocalStoreGone(fn) {
   localGoneHook = fn;
   localStoreGone = false;
+  goneText = null;
 }
-// The same refusal, asked for by local-state.js itself.
-export function refuseLocalStore() { localStoreGone = true; }
+// The same refusal, asked for by local-state.js itself, or by an erase that did
+// not finish, with its own message (local-policy.js eraseDevice).
+export function refuseLocalStore(text = null) {
+  localStoreGone = true;
+  goneText = text;
+}
 function localStoreDropped(how) {
   if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook(how) === true;
 }

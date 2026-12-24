@@ -650,7 +650,7 @@ function deleteBPReading(id) {
     });
 }
 
-async function _deleteBPApi(id) {
+async function _deleteBPApi(id, opts) {
     // Local-only ids (DataStore optimistic rows) never reach the server —
     // just re-render from the cache.
     if (typeof id === 'string' && id.startsWith('local_')) {
@@ -669,7 +669,7 @@ async function _deleteBPApi(id) {
 
     let res;
     try {
-        res = await apiCall(`/api/bp/${id}`, 'DELETE');
+        res = await apiCall(`/api/bp/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

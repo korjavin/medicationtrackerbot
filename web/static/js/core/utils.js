@@ -35,6 +35,17 @@ function safeToast(msg, type, opts) {
     return null;
 }
 
+// The one message after a failed write whose screen has a text of its own
+// (`own` shows it). When the storage failed it, the entry may be stored all the
+// same: its text comes instead, never a "try again", and the open tab reads
+// again what is stored (bd med-e20g). `e` is what apiCall threw with
+// { throwUnsure: true }, or null after a null answer.
+function tellWriteFailed(e, own) {
+    if (!e || !e.saveUnsure) { own(); return; }
+    safeAlert(e.message);
+    if (window.DataStore) window.DataStore.requestTabRefresh([], 'save-unsure');
+}
+
 // deleteWithUndo — the one row-delete path (kit rule 3: a row delete never
 // asks first; it undoes from a toast). The row leaves the cached payloads at
 // once through DataStore.applyOptimistic; the server delete runs only when
@@ -186,9 +197,11 @@ const PENDING_DELETE_GRACE_MS = 10000;
 // Boot: run deletes a page owed but never finished. A replay that already
 // landed is a harmless repeat (delete/archive are idempotent). Each entry
 // leaves the journal only once its delete succeeds; a failing one is retried
-// on later boots, three tries at most.
+// on later boots, three tries at most. Those the storage failed (saveUnsure)
+// get one message together.
 async function replayPendingDeletes() {
     let waiting = false;
+    const unsure = [];
     for (const e of _pendingDeletesRead()) {
         const fn = e && PENDING_DELETE_REPLAY.includes(e.fn) ? window[e.fn] : null;
         if (typeof fn !== 'function') { _pendingDeletesDrop(e && e.id); continue; }
@@ -197,10 +210,18 @@ async function replayPendingDeletes() {
             continue;
         }
         let ok = false;
-        try { ok = !!(await fn(e.arg)); } catch (err) { console.error('replayPendingDeletes failed', e.fn, err); }
+        try { ok = !!(await fn(e.arg, { throwUnsure: true })); } catch (err) {
+            console.error('replayPendingDeletes failed', e.fn, err);
+            if (err && err.saveUnsure) unsure.push(err);
+        }
         const tries = (Number(e.tries) || 0) + 1;
         if (ok || tries >= 3) _pendingDeletesDrop(e.id);
         else _pendingDeletesWrite(_pendingDeletesRead().map((x) => (x && x.id === e.id ? { ...x, tries } : x)));
+    }
+    if (unsure.length === 1) safeAlert(unsure[0].message);
+    else if (unsure.length) {
+        safeAlert('Some entries you deleted may still be there. Check your lists and delete them again if needed.'
+            + (unsure.some((err) => err.phoneFull) ? ' Your phone may be full.' : ''));
     }
     // Young entries: their tab finishes (or Undoes) them; if it died, take over.
     if (waiting) setTimeout(replayPendingDeletes, PENDING_DELETE_GRACE_MS);
