@@ -35,7 +35,7 @@ class DiagTest {
         assertTrue(Diag.append("", "x".repeat(10_000), base, "T").length <= 2000)
     }
 
-    /** bd med-4kmt.13: of the log cut's clean, not-needed and no-folder lines each keeps its latest, every other kind stays. */
+    /** bd med-4kmt.13: of the log cut's clean, unfinished and no-folder lines each keeps its latest, every other kind stays. */
     @Test
     fun onlyTheQuietLinesOfTheLogCutReplaceTheirPredecessor() {
         val others = listOf(
@@ -50,15 +50,15 @@ class DiagTest {
         for (round in 1..2) for (o in others) {
             log = Diag.append(log, "shell log cut clean size=$round ms=1", base, "T")
             log = Diag.append(log, "shell manifest cut clean size=$round ms=1", base, "T")
-            log = Diag.append(log, "shell log cut not-needed ms=$round", base, "T")
+            log = Diag.append(log, "shell log cut unfinished size=$round ms=1", base, "T")
             log = Diag.append(log, "shell log cut no-folder ms=$round", base, "T")
             log = Diag.append(log, o, base, "T")
         }
         log = Diag.append(log, "shell log cut clean size=7 ms=2", base, "T8")
-        log = Diag.append(log, "shell log cut not-needed ms=0", base, "T9")
+        log = Diag.append(log, "shell log cut unfinished size=6 ms=0", base, "T9")
         log = Diag.append(log, "shell manifest cut clean size=5 ms=1", base, "T10")
         log = Diag.append(log, "shell log cut no-folder ms=0", base, "T11")
-        val quiet = listOf("T8 shell log cut clean size=7 ms=2", "T9 shell log cut not-needed ms=0", "T10 shell manifest cut clean size=5 ms=1", "T11 shell log cut no-folder ms=0")
+        val quiet = listOf("T8 shell log cut clean size=7 ms=2", "T9 shell log cut unfinished size=6 ms=0", "T10 shell manifest cut clean size=5 ms=1", "T11 shell log cut no-folder ms=0")
         assertEquals((others + others).map { "T $it" } + quiet, log.lines())
     }
 

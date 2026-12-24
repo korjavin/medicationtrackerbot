@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, refuseLocalStore, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -144,6 +144,9 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
 // success the page reloads and a fresh importer starts).
 let stopHealthImport = async () => {};
 let resumeHealthImport = () => {};
+// eraseDevice's installRecord, once the records are erased and only the shell's
+// part is missing. One page's: the next start clears it.
+let unfinished = null;
 
 // Apple Health import (bd med-o7zq.9): the cloud's Settings row and run loop,
 // writing into the on-device store with nothing to flush, then rescheduling
@@ -1003,36 +1006,52 @@ export const LOCAL_VAULT = {
   // open nothing is begun: a database lost meanwhile is a loss.
   // Resolves { erased, installRecord } with installRecord 'deleted' |
   // 'unknown' | 'none' (no shell key, nothing sent) | 'failed'.
+  // A next try in this page after the shell's part failed does only that part
+  // again: the records are gone, the state is none and our server was asked.
   async eraseDevice({ win = globalThis.window } = {}) {
     await stopHealthImport();
-    let installRecord;
-    let keepEverything = () => {};
-    try {
-      keepEverything = await beginErase();
-      installRecord = await eraseInstallRecord(win);
-      if (installRecord === 'failed') {
-        keepEverything();
-        const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
-          title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
-        });
-        if (!anyway) {
-          resumeHealthImport();
-          return { erased: false, installRecord };
-        }
-        keepEverything = () => {};
+    let installRecord = unfinished;
+    if (installRecord === null) {
+      let keepEverything = () => {};
+      try {
         keepEverything = await beginErase();
+        installRecord = await eraseInstallRecord(win);
+        if (installRecord === 'failed') {
+          keepEverything();
+          const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
+            title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
+          });
+          if (!anyway) {
+            resumeHealthImport();
+            return { erased: false, installRecord };
+          }
+          keepEverything = () => {};
+          keepEverything = await beginErase();
+        }
+        await clearLocalVault(); // holds the dose writers off itself
+      } catch (e) {
+        keepEverything();
+        resumeHealthImport();
+        throw e;
       }
-      await clearLocalVault(); // holds the dose writers off itself
-    } catch (e) {
-      keepEverything();
-      resumeHealthImport();
-      throw e;
     }
     try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
     try { win.sessionStorage.clear(); } catch { /* same */ }
     const native = shellNative(win);
     if (native) {
-      await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset')).catch(() => {});
+      try {
+        await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset'));
+      } catch (e) {
+        // An old shell without the op: erased as far as it can be. Else (bd med-4kmt.22) the shell's part is not
+        // done, perhaps with a damaged database it had set aside still on the phone: not erased, and the next try, or
+        // one after a restart, ends it. Until then this page writes nothing into the emptied store: still "erasing",
+        // the health import stopped, the store refused.
+        if (!/^unsupported/.test(e?.message ?? e)) {
+          unfinished = installRecord;
+          refuseLocalStore(ERASE_NOT_FINISHED_COPY); // a save, a restore and an export say the same
+          throw Object.assign(new Error(ERASE_NOT_FINISHED_COPY, { cause: e }), { whole: true });
+        }
+      }
     }
     win.location.replace('/');
     return { erased: true, installRecord };
@@ -1042,7 +1061,10 @@ export const LOCAL_VAULT = {
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
 // else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
 // 'leaving'. Its screen is local-lost.js.
-export const checkStore = ({ win, onSlow }) => checkLocalStore(shellNative(win), win, onSlow);
+export const checkStore = ({ win, onSlow }) => {
+  unfinished = null;
+  return checkLocalStore(shellNative(win), win, onSlow);
+};
 // The app's own log of every save (bd med-4kmt.14.3).
 export { startLog } from './local-log.js';
 export { holdReads, restart };
@@ -1068,17 +1090,21 @@ export async function restoreLost(json, { win = globalThis.window } = {}) {
 // notification taps and the state, which it sets to none). The store itself is
 // not touched: it is empty, or holds what a restore cut short brought back.
 // localStorage goes first: its Health bookmarks describe the lost records.
+// keep: a damaged database the shell set aside stays (bd med-4kmt.22); every
+// other local.reset deletes it.
 export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
   try { win.sessionStorage.clear(); } catch { /* same */ }
   let timer;
   await Promise.race([
-    shellNative(win).call('local.reset'),
+    shellNative(win).call('local.reset', { keep: true }),
     new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The phone did not answer. Try again.')), STORE_ANSWER_MS); }),
   ]).finally(() => clearTimeout(timer));
   win.location.replace('/');
 }
 
+// `whole` on its error: settings.js shows it as it is.
+const ERASE_NOT_FINISHED_COPY = 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.';
 export const ERASE_RECORD_FAILED_COPY = 'The anonymous install record on the server could not be deleted (offline, or the app needs an update). Erase this device anyway?';
 
 // eraseDevice's server step (bd med-egb3; server: attest.go eraseInstall):
