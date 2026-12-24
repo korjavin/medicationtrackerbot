@@ -309,7 +309,7 @@ export async function run(ctx, part, product = false) {
   const cases = PLAN[part].cases.filter((x) => !product || x.includes(has ? '| cut' : '| today'));
   for (let i = 0; i < tries + spare; i++) for (const level of levels) for (const name of cases) {
     if (r.sum[`${level} KB | ${name}`]?.tries >= tries) continue;
-    if (!lab.mine(i)) continue;
+    if (!lab.mine(i) || r.caught !== undefined) continue; // `catch` ends by itself after its first loss
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     const c = CASES[name];
     const key = `${level} KB | ${name}`;
@@ -522,6 +522,7 @@ export async function run(ctx, part, product = false) {
       if (row.cuts.some((x) => x.log?.cut) || row.starts.some((x) => /^cut /.test(x.line || '') || /^cut /.test(x.manifestLine || ''))) s.cut++;
       if (row.cuts.some((x) => !x.log?.ok)) s.cutWrong++;
       lab.record(row);
+      if (part === 'catch' && row.lost) r.caught = i;
       log('FULL', JSON.stringify(row));
     } catch (e) {
       if (e?.stopAll) throw e;
