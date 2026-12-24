@@ -4025,6 +4025,33 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(named.replies()).toEqual([`✅ ${SAID.replaceAll('20:00', '08:00')}`]);
             });
 
+            it.each([
+                ['doses.act', call('medications.doses.act', { action: 'skip', occ_ids: [at(EVENING)] })],
+                ['intake.update', call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'SKIPPED' }] })],
+            ])('skipping it needs no word (%s)', async (_name, skip) => {
+                const records = await vaultAt();
+                const domain = createIntakeDomain({ records, now: () => DRAIN_MS - 1000, timeZone: 'UTC', via: 'app' });
+                for (const action of ['skip', 'undo']) await domain.act({ occIds: [at(EVENING)], action }); // an open row for intake.update
+                const p = await run([skip], { records });
+                expect((await records.list('intake')).map((r) => [r.recordId, r.status])).toEqual([[at(EVENING), 'SKIPPED']]);
+                expect(p.replies()).toEqual([DONE_TEXT]);
+            });
+
+            it('a message handled late: the hour counts from when it was sent', async () => {
+                const SOON = SLOT_UNIX + 4.5 * 3600; // sent 01:00, handled 04:00
+                const p = await run([early(at(SOON), {})], { records: await vaultAt({ times: '{"type":"daily","times":["00:00","04:30"]}' }) });
+                expect(await ids(p)).toEqual([]);
+                expect(p.replies()).toEqual([question('generic', '04:30')]);
+            });
+
+            it('"take the next dose" is refused within the hour as well', async () => {
+                const p = await run([call('medications.trigger_next_intake')], {
+                    records: await vaultAt({ times: '{"type":"daily","times":["00:00","04:30"]}' }), text: free('took my next pill', 3 * 3600),
+                });
+                expect(await ids(p)).toEqual([]);
+                expect(p.replies()).toEqual([question('generic', '04:30', '04:00')]);
+            });
+
             it('a later dose marked skipped is not turned into a taken one either', async () => {
                 const records = await vaultAt();
                 await createIntakeDomain({ records, now: () => DRAIN_MS, timeZone: 'UTC', via: 'app' }).act({ occIds: [at(EVENING)], action: 'skip' });
