@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-24. This policy covers the {{NAME}} web app at
+Effective 2026-12-31. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -91,7 +91,7 @@ list of categories; each is stored only as long as stated.
 | Telegram (if linked) | Your chat id and your bot's token, stored encrypted on the server under a server key (this is server-side encryption, not vault-grade) | Until you unlink |
 | Invite request | The email address and note you sent us, or your Telegram name and id, and our decision | Deleted within an hour after 90 days; the copy shown to the developer in their Telegram chat stays there (section 3h) |
 | Feedback | What is in the message box and what you attach, encrypted on your device to the developer; if you turn on "Attach the app log" in the iPhone or Android app, up to the last 200 lines of the app's diagnostic log and a short device header go the same way (app version, phone model and system version; on Android also the WebView version and the names of the phone's password and autofill services); the app version and feedback kind are readable. Feedback sent through the Telegram bot is handled differently (section 3h) | Until the developer collects it; the copy of Telegram feedback in the developer's chat stays there (section 3h) |
-| Logs | Structured application logs: account address, timestamps, request outcomes, fingerprints. Secrets, provider keys, tokens and request bodies are never logged (enforced by tests). The reverse proxy's access log is off | Bounded by size, not time: the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them |
+| Logs | Structured application logs: account address, timestamps, request outcomes, fingerprints. For voice calls, our server log also keeps the size and duration of each turn and, if you use the app without an account, whether a photo came with it. It never keeps what was said or shown. Secrets, provider keys, tokens and request bodies are never logged (enforced by tests). The reverse proxy's access log is off | Bounded by size, not time: the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them |
 
 We do not build profiles, do not correlate metadata with content (your
 records are encrypted; the few items we can read are listed above), and do not share this metadata with anyone except the service
@@ -432,6 +432,7 @@ create accounts for them.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
 - 2026-12-24: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data. The short version and sections 4, 5, 7 and 9 say where the optional features are an exception.
+- 2026-12-31: section 2 says what the server log keeps about a voice call.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

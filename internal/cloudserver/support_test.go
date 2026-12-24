@@ -138,7 +138,7 @@ func TestDeleteAccountPage_RetentionIsThePolicys(t *testing.T) {
 		"stay in it until it expires.",
 		"Deleted data is normally overwritten in our live database. For a while an earlier copy can remain in the database's own change file. In rare cases, and for data deleted before January 2027, a copy can stay in the database itself; we cannot say for how long.",
 		"the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them",
-		"account address, timestamps, request outcomes, fingerprints.",
+		"account address, timestamps, request outcomes, fingerprints. For voice calls, our server log also keeps the size and duration of each turn and, if you use the app without an account, whether a photo came with it. It never keeps what was said or shown.",
 		"Deleted within an hour after 90 days; the copy shown to the developer in their Telegram chat stays there",
 		"Another device you still have unlocked keeps its own copy until you erase it there.",
 		"Data already sent to a third party through a feature you used stays under that party's policy.",
