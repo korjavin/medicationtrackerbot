@@ -59,6 +59,7 @@ import java.io.IOException
 import java.time.Instant
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executor
 
 /**
  * The shell (bd med-nt9p.5), twin of ios/App/Shell.swift: one Android System
@@ -460,7 +461,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
-        lock.started(SystemClock.elapsedRealtime())
+        lock.started(SystemClock.elapsedRealtime(), prefs.getBoolean(LocalLock.KEY, false))
         applyLock()
     }
 
@@ -1421,9 +1422,10 @@ class MainActivity : Activity() {
 
     private fun authenticate(attempt: Int) {
         applyLock() // the Unlock button waits for this prompt
-        deviceCheck("Unlock Med Tracker") { ok, cancelled ->
-            lock.finish(attempt, ok, cancelled, SystemClock.elapsedRealtime())
+        deviceCheck("Unlock Med Tracker") { ok, cancelled, at ->
+            lock.finish(attempt, ok, cancelled, at)
             applyLock()
+            promptIfDue() // an answer too old to count, handled after the return
         }
     }
 
@@ -1435,8 +1437,8 @@ class MainActivity : Activity() {
         if (!on && !lock.on) return done(null)
         if (on && !deviceSecure()) return done("Set a screen lock in Android Settings first, or switch the lock off.")
         val asked = lock.attempt
-        deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _ ->
-            if (!ok || !lock.confirmed(on, asked)) {
+        deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _, at ->
+            if (!ok || !lock.confirmed(on, asked, at)) {
                 done(
                     if (lock.on) "The lock is on from before, and changing it or opening Med Tracker needs your fingerprint, face or screen lock. Try again."
                     else "The lock was not turned on. Try again, or switch it off to continue without it."
@@ -1455,12 +1457,21 @@ class MainActivity : Activity() {
     /**
      * BiometricPrompt with the screen lock as fallback. No screen lock (removed after the lock went
      * on) passes: the lock must never strand the only copy of the records.
-     * done(ok, cancelled): a cancel (the user, or the app leaving the screen) is not a failure (N3).
+     * done(ok, cancelled, at): a cancel (the user, or the app leaving the screen) is not a failure (N3);
+     * at: when the answer arrived (elapsedRealtime), not when a busy main thread got to it (bd med-ntfw).
+     * The answer to a destroyed activity counts for nothing: the one that replaced it has its own lock.
      */
-    private fun deviceCheck(title: String, done: (Boolean, Boolean) -> Unit) {
-        if (!deviceSecure()) return done(true, false)
-        val answer = { ok: Boolean, cancelled: Boolean -> DebugHooks.qaLateAnswer(this) { done(ok, cancelled) } }
-        if (DebugHooks.qaPinScreen(this, answer)) return
+    private fun deviceCheck(title: String, done: (Boolean, Boolean, Long) -> Unit) {
+        if (!deviceSecure()) return done(true, false, SystemClock.elapsedRealtime())
+        var at = 0L
+        val answer = { ok: Boolean, cancelled: Boolean -> if (!isDestroyed) done(ok, cancelled, at) }
+        val arrived = Executor { handle ->
+            DebugHooks.qaLateAnswer(this, false) {
+                val now = SystemClock.elapsedRealtime()
+                mainExecutor.execute { DebugHooks.qaLateAnswer(this, true) { at = now; handle.run() } }
+            }
+        }
+        if (DebugHooks.qaPinScreen(this) { ok, cancelled -> at = SystemClock.elapsedRealtime(); answer(ok, cancelled) }) return
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                 answer(true, false)
@@ -1474,9 +1485,10 @@ class MainActivity : Activity() {
                 .setTitle(title)
                 .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
                 .build()
-                .authenticate(CancellationSignal(), mainExecutor, callback)
+                .authenticate(CancellationSignal(), arrived, callback)
         }.onFailure {
             diag("shell lock prompt failed ${it.javaClass.simpleName}")
+            at = SystemClock.elapsedRealtime()
             answer(false, false)
         }
     }

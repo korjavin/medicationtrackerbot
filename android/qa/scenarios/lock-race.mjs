@@ -1,5 +1,7 @@
 // Leaving the app with one of the app lock's prompts open (bd med-ntfw). Android may stop the app before
-// that prompt's answer; wgQALateAnswer forces it. wgQAPinScreen: a phone whose PIN is a screen of its own.
+// that prompt's answer; wgQALateAnswer forces it, wgQALateHandling a busy app that handles it late. Then the
+// 5 s of a late yes (the clock moved, the process ended), the activity recreated under the prompt, and
+// wgQAPinScreen: a phone whose PIN is a screen of its own.
 // Every try is recorded before the scenario fails, so an unfixed build shows all its forms in one run.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -162,14 +164,9 @@ export default async function lockRace(ctx) {
     });
 
     // The 5 s of a late yes to unlocking (LocalLock.AWAY_MS), on a clock of their own.
-    await ctx.step('the time limit of a late yes', async () => {
-      await shell('settings put global auto_time 0');
-      const OPEN = 'RECORDS OPEN, not asked';
-      for (const [form, wait, got, meanwhile] of [
-        ['back in 3 s, clock an hour on', 2000, OPEN, () => shell('date @$(($(date +%s)+3600))')],
-        ['back after 6 s, clock an hour back', 6000, 'asked', () => shell('date @$(($(date +%s)-3600))')],
-        ['back in 3 s, process ended', 2000, 'asked', () => shell(`kill -9 $(pidof ${pkg})`)],
-      ]) await record(`unlock, yes: ${form}`, 0, { got }, async (row) => {
+    const OPEN = 'RECORDS OPEN, not asked';
+    const limit = async (cases) => {
+      for (const [form, wait, got, meanwhile] of cases) await record(`unlock, yes: ${form}`, 0, { got }, async (row) => {
         await shell('input keyevent KEYCODE_HOME');
         await sleep(AWAY);
         await start();
@@ -192,10 +189,60 @@ export default async function lockRace(ctx) {
         row.got = await look();
         await open();
       });
+    };
+    await ctx.step('the time limit of a late yes', async () => {
+      await shell('settings put global auto_time 0');
+      await limit([
+        ['back in 3 s, clock an hour on', 2000, OPEN, () => shell('date @$(($(date +%s)+3600))')],
+        ['back after 6 s, clock an hour back', 6000, 'asked', () => shell('date @$(($(date +%s)-3600))')],
+        ['back in 3 s, process ended', 2000, 'asked', () => shell(`kill -9 $(pidof ${pkg})`)],
+      ]);
+    });
+
+    await ctx.step('the yes came in time, a busy app handled it late', async () => {
+      await launch(' --ez wgQALateHandling true');
+      await open();
+      // About 3 s from the PIN to the handling, 3.5 s more to the return: over 5 s from the PIN, under 5 s from the handling.
+      await limit([['handled late, back over 5 s after the PIN', 3500, 'asked', () => {}]]);
+    });
+
+    if (web) await ctx.step('the activity recreated with the switch-on prompt open', async () => {
+      await launch('');
+      await open();
+      await attach();
+      await toggle(); await yes(); await sleep(3000); // off
+      const scale = (await shell('settings get system font_scale')).trim();
+      try {
+        await record('recreated: on, yes', 0, { before: false, agree: true }, async (row) => {
+          row.before = (await status()).on;
+          await toggle();
+          await shell('settings put system font_scale 1.15'); // not in configChanges
+          await sleep(4000);
+          row.promptKept = await has(prompt, 2000);
+          if (row.promptKept) await yes();
+          await sleep(3000);
+          await open();
+          await attach();
+          row.on = (await status()).on;
+          row.stored = (await shell(`grep -c 'wgLocalLock" value="true' /data/data/${pkg}/shared_prefs/shell.xml || true`)).trim() === '1';
+          await shell('input keyevent KEYCODE_HOME');
+          await sleep(AWAY);
+          await start();
+          await sleep(2500);
+          await calm();
+          row.got = await look();
+          row.agree = row.on === row.stored && (row.got === 'asked') === row.on;
+          await open();
+        });
+      } finally { await shell(`settings put system font_scale ${Number(scale) || 1}`); await sleep(4000); }
+      await open();
     });
 
     await ctx.step('a PIN screen of its own', async () => {
-      if (web) { await attach(); await toggle(); await yes(); await sleep(8000); } // a new page after the kill; off, to turn it on below
+      if (web) { // off, to turn it on below; a new page since the last step
+        await attach();
+        if ((await status()).on) { await toggle(); await yes(); await sleep(8000); }
+      }
       prompt = QA;
       await launch(' --ez wgQAPinScreen true');
       if (web) {

@@ -1277,8 +1277,10 @@ a forced throw and a forced out-of-memory do not stop the start;
 
 **`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
 forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
-(`wgQAPinScreen`). `results.lockRace.prompt` names the window and process that show
-the real PIN and the phone's sensors. Both hooks are in `src/debug` only. API 31's WebView can't run
+(`wgQAPinScreen`). In between: the 5 s of a late yes with the clock moved and with
+the process ended, a yes that a busy app handles late (`wgQALateHandling`), and the
+activity recreated under the prompt. `results.lockRace.prompt` names the window and process that show
+the real PIN and the phone's sensors. The hooks are in `src/debug` only. API 31's WebView can't run
 the app, so there it checks the unlock prompt only.
 
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
@@ -1960,7 +1962,11 @@ account has its passkey, and cloud mode never shows or checks it.
   *Unlock*: covered already, so its prompt stays valid — a phone may show the PIN
   as a screen of its own, which stops the app too — but its answer counts only
   if the app is back within 5 s (`LocalLock.AWAY_MS`); later the return locks and
-  asks. On such a phone the lock can't be switched off; it always opens.
+  asks. The 5 s run from the answer's arrival, not from its handling by a busy
+  app. The answer to a destroyed activity counts for nothing, and every start
+  takes over the stored setting. **Limits** on a phone with such a PIN screen
+  (none known): the lock can't be switched off, and if the way back from the PIN
+  took over 5 s every time, the app would ask again each time (slowest measured: 2 s).
 - **While locked:** the WebView is detached from the window (the page is
   hidden, so `visibilitychange` work waits), every load is deferred, a
   reminder tap is kept and opened after the unlock, Files' bridge ignores

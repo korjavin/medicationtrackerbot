@@ -101,11 +101,30 @@ class LocalLockTest {
     /** The unlock prompt open at the stop: Home, or a phone whose PIN is a screen of its own. */
     @Test
     fun stopOverTheUnlockPrompt() {
+        stopOverTheUnlockPrompt(handledFirst = true)
+    }
+
+    /** As above, but the app was busy: the return is handled first, then the answer that came long before it. */
+    @Test
+    fun answerHandledAfterTheReturn() {
+        stopOverTheUnlockPrompt(handledFirst = false)
+        val lock = LocalLock(false)
+        val asked = lock.attempt
+        lock.stopped()
+        lock.started(2000)
+        assertTrue(lock.confirmed(true, asked, 1000))
+        assertTrue("turned on by a yes from before the return: on and locked", lock.holds(true))
+        assertNotNull(lock.activate(true, true))
+    }
+
+    private fun stopOverTheUnlockPrompt(handledFirst: Boolean) {
         fun answered(ok: Boolean, back: Long) = LocalLock(true).apply {
             val attempt = activate(true, true)!!
             stopped()
             assertTrue("covered", holds(true))
-            finish(attempt, ok, cancelled = !ok, now = 1000)
+            if (!handledFirst) started(1000 + back)
+            finish(attempt, ok, cancelled = !ok, at = 1000)
+            if (!handledFirst) return@apply
             assertTrue("covered until the return, a yes too", holds(true))
             started(1000 + back)
         }
@@ -134,6 +153,20 @@ class LocalLockTest {
         assertTrue(lock.holds(true))
         lock.finish(lock.activate(true, true)!!, true)
         assertFalse("the return's check opens it", lock.holds(true))
+    }
+
+    /** Two activities of the app: the other one changed the setting. */
+    @Test
+    fun startTakesOverTheStoredChoice() {
+        val lock = LocalLock(false)
+        lock.started(100, stored = true)
+        assertTrue(lock.holds(true))
+        assertNotNull("turned on elsewhere: this one asks", lock.activate(true, true))
+        lock.started(200, stored = false)
+        assertFalse(lock.on)
+        assertFalse(lock.holds(true))
+        lock.started(300, stored = false)
+        assertEquals(State.UNLOCKED, lock.state)
     }
 
     @Test

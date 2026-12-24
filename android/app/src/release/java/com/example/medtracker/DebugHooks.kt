@@ -25,7 +25,7 @@ internal object DebugHooks {
     fun qaLocalError(activity: Activity) = false
 
     @Suppress("UNUSED_PARAMETER")
-    fun qaLateAnswer(activity: Activity, answer: () -> Unit) = answer()
+    fun qaLateAnswer(activity: Activity, arrived: Boolean, answer: () -> Unit) = answer()
 
     @Suppress("UNUSED_PARAMETER")
     fun qaPinScreen(activity: Activity, answer: (Boolean, Boolean) -> Unit) = false

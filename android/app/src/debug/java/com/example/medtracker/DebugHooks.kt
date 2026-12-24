@@ -71,9 +71,10 @@ internal object DebugHooks {
     /**
      * `--ez wgQALateAnswer true` (bd med-ntfw, android-qa lock-race): a lock prompt's answer reaches the app
      * 0.5 s after onStop, or after 6 s without one. Android may call the two in either order.
+     * `--ez wgQALateHandling true` ([arrived]): it arrives in time, and a busy app handles it that late.
      */
-    fun qaLateAnswer(activity: Activity, answer: () -> Unit) {
-        if (!qa() || activity.intent?.getBooleanExtra("wgQALateAnswer", false) != true) return answer()
+    fun qaLateAnswer(activity: Activity, arrived: Boolean, answer: () -> Unit) {
+        if (!qa() || activity.intent?.getBooleanExtra(if (arrived) "wgQALateHandling" else "wgQALateAnswer", false) != true) return answer()
         val main = Handler(Looper.getMainLooper())
         val once = object : Runnable, ActivityLifecycleAdapter() {
             private var stopped = false

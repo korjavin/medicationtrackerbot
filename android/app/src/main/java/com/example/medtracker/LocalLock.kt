@@ -43,6 +43,7 @@ class LocalLock(on: Boolean) {
 
     private var away = false
     private var answeredAway: Long? = null
+    private var startedAt = 0L
 
     /**
      * The activity stopped, whatever prompt is open (bd med-ntfw): Android may stop it before or after
@@ -56,13 +57,18 @@ class LocalLock(on: Boolean) {
     }
 
     /**
-     * The activity starts again; [now] as in [finish]. A PIN screen of its own hands back at once, so an
-     * older answer was given by someone who then left: lock and ask, whatever it was.
+     * The activity starts, on a monotonic clock in ms. A PIN screen of its own hands back at once, so an
+     * older answer was given by someone who then left: lock and ask, whatever it was. [stored]: the
+     * persisted choice, which another activity of the app may have changed.
      */
-    fun started(now: Long) {
+    fun started(now: Long, stored: Boolean = on) {
         away = false
+        startedAt = now
         answeredAway?.let { if (now - it > AWAY_MS) background() }
         answeredAway = null
+        if (stored == on) return
+        confirmed(stored)
+        background()
     }
 
     /**
@@ -86,10 +92,13 @@ class LocalLock(on: Boolean) {
         return ++attempt
     }
 
-    /** [cancelled]: the user dismissed the prompt, not an error — the plain locked state. [now]: a monotonic clock, ms. */
-    fun finish(attempt: Int, ok: Boolean, cancelled: Boolean = false, now: Long = 0) {
+    /**
+     * [cancelled]: the user dismissed the prompt, not an error — the plain locked state. [at]: when the
+     * answer arrived, on [started]'s clock; a busy app may handle it only after the return.
+     */
+    fun finish(attempt: Int, ok: Boolean, cancelled: Boolean = false, at: Long = Long.MAX_VALUE) {
         if (attempt != this.attempt || state != State.UNLOCKING) return
-        if (away) answeredAway = now
+        if (away) answeredAway = at else if (startedAt - at > AWAY_MS) return background()
         state = if (ok) State.UNLOCKED else State.LOCKED
         failed = !ok && !cancelled
     }
@@ -99,15 +108,15 @@ class LocalLock(on: Boolean) {
      * still on from an earlier stay in local mode, so it may turn it off.
      * [asked]: [attempt] when the check opened. False, and nothing changes, when the app locked since:
      * the lock is off only after an uninterrupted check (bd med-ntfw). Turned on by a yes that came while
-     * the activity was stopped: on and locked, as on iOS, the return asks.
+     * the activity was stopped ([at] as in [finish]): on and locked, as on iOS, the return asks.
      */
-    fun confirmed(on: Boolean, asked: Int = attempt): Boolean {
+    fun confirmed(on: Boolean, asked: Int = attempt, at: Long = Long.MAX_VALUE): Boolean {
         if (asked != attempt) return false
         this.on = on
         state = State.UNLOCKED
         failed = false
         attempt++
-        if (away) background()
+        if (away || at < startedAt) background()
         return true
     }
 
