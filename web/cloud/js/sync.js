@@ -670,13 +670,15 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
         if (newLog === undefined) return;
         const device = tx.objectStore('device');
+        // Without a generation too: the mark is what tells this store from one
+        // that lost its data. Never taken back here: the lost records' log may
+        // still be the active one.
+        if (afterLoss) device.put(true, LOG_KEEP_KEY);
         const had = device.get(LOG_GEN_KEY);
         had.onsuccess = guard(tx, () => {
           if (!newLog && had.result === undefined) return;
           device.delete(logWaitRange());
           device.put(crypto.randomUUID(), LOG_GEN_KEY);
-          // Never taken back here: the lost records' log may still be the active one.
-          if (afterLoss) device.put(true, LOG_KEEP_KEY);
         });
       });
     })).catch((err) => { throw thrown || err; });
@@ -2478,12 +2480,18 @@ export function onLocalCommit(fn) {
 //                    removed. It does not say that the shell has that log.
 //   'logKeep'        the loss screen's restore: the log of the lost records is
 //                    to be kept. Removed once the shell confirmed the new log.
+//                    A store with it never counts as one that lost its data,
+//                    also without a generation.
+//   'logFilled'      a generation: its log holds every row that does not wait,
+//                    but is not complete, as some row is refused. Removed
+//                    before every begin.
 //   ['logWait', id]  row `id` is not known to be in the log. Written in the
 //                    row's own transaction (stampAndPut); its value is the
 //                    row's stamp. An array: some ids are numbers (a medicine
 //                    from a backup file), and 1 and '1' are two rows.
 const LOG_GEN_KEY = 'logGen';
 const LOG_KEEP_KEY = 'logKeep';
+const LOG_FILLED_KEY = 'logFilled';
 const logWaitKey = (id) => ['logWait', id];
 const logWaitRange = () => IDBKeyRange.bound(['logWait'], ['logWait', []]); // an array sorts after every number and string
 
@@ -2495,23 +2503,25 @@ export function onLogWaiting(fn) {
 }
 
 export async function readLogGen() {
-  const [gen, keep] = await withStore('device', 'readonly', (store) => Promise.all([
-    reqToPromise(store.get(LOG_GEN_KEY)), reqToPromise(store.get(LOG_KEEP_KEY)),
+  const [gen, keep, filled] = await withStore('device', 'readonly', (store) => Promise.all([
+    reqToPromise(store.get(LOG_GEN_KEY)), reqToPromise(store.get(LOG_KEEP_KEY)), reqToPromise(store.get(LOG_FILLED_KEY)),
   ]));
-  return { gen: gen ?? null, keep: keep === true };
+  return { gen: gen ?? null, keep: keep === true, filled: gen !== undefined && filled === gen };
 }
 
 export function clearLogKeep() {
   return deleteDeviceValue(LOG_KEEP_KEY);
 }
 
-// The store's generation, a new one when it has none. Strict: the log is begun
-// under it next, and a power cut that took it out of the store again would
-// leave a log that belongs to no store.
+// The store's generation, a new one when it has none, for the begin that
+// follows. Strict: a power cut that took it out of the store again would leave
+// a log that belongs to no store, and one that brought 'logFilled' back would
+// let a cut-short fill pass for a whole one.
 export async function mintLogGen() {
   let gen;
   await withTx(['device'], (tx) => {
     const store = tx.objectStore('device');
+    store.delete(LOG_FILLED_KEY);
     const had = store.get(LOG_GEN_KEY);
     had.onsuccess = () => {
       gen = had.result ?? crypto.randomUUID();
@@ -2552,6 +2562,23 @@ export function readRowsForLog(gen, { limit, except, ...walk }) {
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
   }));
+}
+
+// The fill is through but for these ids. They wait from here on, so the next
+// start sends them and not the whole store again.
+export function markLogFilled(gen, ids) {
+  return withTx(['records', 'device'], (tx) => {
+    const device = tx.objectStore('device');
+    const own = device.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      device.put(gen, LOG_FILLED_KEY);
+      for (const id of ids) {
+        const row = tx.objectStore('records').get(id);
+        row.onsuccess = () => { if (row.result) device.put(row.result.clientTs, logWaitKey(id)); };
+      }
+    };
+  });
 }
 
 export function countLogWaiting() {

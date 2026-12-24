@@ -7,19 +7,26 @@
 // per saved record, written in the save's own transaction.
 //
 // The generation decides everything, once per page:
-//   store none, log none          mint one, commit it, begin, fill
-//   store none, log has one       this store lost its data: the log may be the
+//   store none, log complete      this store lost its data: the log may be the
 //                                 only good copy, so never begin, never append
+//   store none, any other log     mint one, commit it, begin, fill: from a log
+//                                 that never got complete nothing is rebuilt
 //   both the same, log complete   send what waits
-//   both the same, not complete   a fill was cut short: begin and fill again
-//   different, or no log          begin and fill (a restore from a file; one
-//                                 made after a loss keeps the old log aside)
-// No fill mark is stored: "not complete" in the log is the mark.
+//   both the same, not complete   a fill was cut short: begin and fill again;
+//                                 or, marked in the store, it is through but
+//                                 for refused rows: send what waits
+//   different, or no log          begin and fill (a restore from a file)
+// A restore made after a loss marks the store: its begin keeps the old log
+// aside, and it is never the first line, also without a generation.
+//
+// A call with one row may be as large as the log's `max`, one with several
+// `maxAppend`. A row over `max` keeps waiting and the log stays not complete:
+// it must not pass for a whole copy.
 //
 // Nothing here is awaited by a save or by the start, and a failure shows
 // nothing: one line in the diagnostic log.
 import {
-  onLogWaiting, readLogGen, mintLogGen, clearLogKeep, readRowsForLog, countLogWaiting, confirmLogged,
+  onLogWaiting, readLogGen, mintLogGen, clearLogKeep, markLogFilled, readRowsForLog, countLogWaiting, confirmLogged,
 } from './sync.js';
 import { mayLog } from './local-state.js';
 import { diagLine } from './passkey-diag.js';
@@ -35,8 +42,9 @@ const ENTRY_CHARS = 64;
 // Refused for what is in the call: smaller calls may pass.
 const REFUSED = new Set(['too large', 'invalid rows']);
 // Only these reach the diagnostic log as they are.
-const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'read failed', 'invalid gen', 'damaged',
-  'store without a generation, log complete', 'store without a generation, log not complete']);
+const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'read failed', 'invalid gen', 'unsupported: old']);
+// Asked again in this page they would only be answered the same.
+const FINAL = new Set(['wrong generation', 'unsupported: old']);
 
 // The log's ids are text and the store's are text or numbers: as JSON, 1 and '1'
 // stay two entries. The row's own id is in the body.
@@ -52,8 +60,10 @@ export async function startLog({ win }) {
   if (typeof native?.has !== 'function') return;
 
   let gen = null; // the log's and the store's, once they agreed
-  let maxAppend = 0;
+  let max = 0; // characters, of a call with one row
+  let maxAppend = 0; // of one with several
   let complete = false;
+  let marked = false; // the store says: filled but for what waits
   let filling = false;
   let filled; // the last id the fill sent
   let over = false; // nothing more is sent in this page
@@ -100,10 +110,10 @@ export async function startLog({ win }) {
       over = e !== STOPPED && e?.message !== 'locked';
       throw e;
     }
-    const { gen: own, keep } = await readLogGen();
-    if (!own && info.gen !== null) {
+    const { gen: own, keep, filled: through } = await readLogGen();
+    if (!own && !keep && info.gen !== null && info.complete !== false) {
       over = true;
-      say(`store without a generation, log ${info.complete ? '' : 'not '}complete`);
+      say('store without a generation');
       return false;
     }
     // The restore after a loss: the active log is the lost records' one until
@@ -115,13 +125,15 @@ export async function startLog({ win }) {
       say('damaged');
       return false;
     }
-    maxAppend = info.maxAppend;
-    complete = !!own && own === info.gen && info.complete === true;
-    if (!complete) {
+    ({ max, maxAppend } = info);
+    const same = !!own && own === info.gen;
+    complete = same && info.complete === true;
+    marked = same && through;
+    if (!complete && !marked) {
       if (!mayLog()) throw STOPPED;
-      const next = own ?? await mintLogGen();
+      const next = await mintLogGen();
       onLogWaiting(pump); // before the fill reads: a save it misses waits
-      await call('log.begin', keepOld ? { gen: next, old: 'keep' } : { gen: next });
+      await call('log.begin', { gen: next, old: keepOld ? 'keep' : 'drop' });
       if (keep) await clearLogKeep(); // only now that the old log is safe
       filling = true;
       filled = undefined;
@@ -135,6 +147,7 @@ export async function startLog({ win }) {
   const append = async (rows, entries, waiting) => {
     let reply;
     try {
+      if (rows.length === 1 && entries[0].body.length > max) throw new Error('too large'); // spares the message
       reply = await call(OP, { gen, rows: entries });
     } catch (e) {
       if (!REFUSED.has(e?.message)) throw e;
@@ -178,9 +191,13 @@ export async function startLog({ win }) {
       } else if (waiting) break;
       else filling = false;
     }
-    if (!complete && refused.size === 0) {
+    if (complete) return;
+    if (refused.size === 0) {
       await call('log.complete', { gen });
       complete = true;
+    } else if (!marked) {
+      await markLogFilled(gen, refused);
+      marked = true;
     }
   };
 
@@ -196,7 +213,7 @@ export async function startLog({ win }) {
       } catch (e) {
         if (e === STOPPED) break;
         const kind = KINDS.has(e?.message) ? e.message : 'failed';
-        if (kind === 'wrong generation') over = true;
+        if (FINAL.has(kind)) over = true;
         if (kind === 'locked') locked = true;
         say(kind);
       }

@@ -19,7 +19,8 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
     const log = {
         ops: ['log.info', 'log.begin', 'log.append', 'log.complete', 'log.read', 'log.erase'],
         max,
-        maxAppend,
+        maxAppend, // of a call with several rows; one row alone may be `max`
+        keeps: true, // false: a shell before bd med-4kmt.14.2
         active: null, // { gen, complete, file: [entry, ...] }, as appended
         kept: [], // logs set aside with old: "keep", never replaced
         // One entry per id, the highest stamp; the same stamp: the later one.
@@ -45,14 +46,14 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
                 };
             case 'log.begin':
                 if (!GEN.test(args.gen)) throw new Error('invalid gen');
-                if (![undefined, 'drop', 'keep'].includes(args.old)) throw new Error('fake: not built');
+                if (![undefined, 'drop', ...(log.keeps ? ['keep'] : [])].includes(args.old)) throw new Error('unsupported: old');
                 if (args.old === 'keep' && active) log.kept.push(active);
                 log.active = { gen: args.gen, complete: false, file: [] };
                 return {};
             case 'log.append':
                 own();
                 if (!Array.isArray(args.rows) || !args.rows.every(isEntry)) throw new Error('invalid rows');
-                if (args.rows.reduce((sum, e) => sum + e.body.length, 0) > log.maxAppend) throw new Error('too large');
+                if (args.rows.reduce((sum, e) => sum + e.body.length, 0) > (args.rows.length === 1 ? log.max : log.maxAppend)) throw new Error('too large');
                 active.file.push(...structuredClone(args.rows));
                 return { done: args.rows.length };
             case 'log.complete':

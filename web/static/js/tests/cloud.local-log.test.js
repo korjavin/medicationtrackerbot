@@ -298,16 +298,85 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
         });
 
-        it('one row the shell refuses holds up no other, and the others are not sent for ever', async () => {
+        const putLong = (id, chars) => port().put('weight', { recordId: id, clientTs: Date.now(), deleted: false, weight: 1, notes: 'x'.repeat(chars) });
+
+        it('a row over maxAppend goes alone, and the log takes it', async () => {
             await logged();
             shell.log.maxAppend = 2000;
             await logged();
-            await port().put('weight', { recordId: 'huge', clientTs: Date.now(), deleted: false, weight: 1, notes: 'x'.repeat(3000) });
+            await Promise.all([put(80), putLong('long', 3000), put(81)]);
+            await settled();
+            for (const { args } of logCalls('log.append')) if (args.rows.some((r) => r.body.length > 2000)) expect(args.rows).toHaveLength(1);
+            await expectLogEqualsStore();
+        });
+
+        it('a row over max is not sent and waits; it holds up no other', async () => {
+            await logged();
+            shell.log.max = 3000;
+            shell.log.maxAppend = 2000;
+            await logged();
+            await putLong('huge', 4000);
+            await vi.waitFor(() => expect(lines).toHaveLength(1));
             await put(80);
             await put(81);
             await vi.waitFor(async () => expect(await waitingIds()).toEqual(['huge']));
-            expect(logCalls('log.append').length).toBeLessThan(12);
+            expect(sentIds()).not.toContain('huge');
             expect(bodyOf('w-81').weight).toBe(81);
+            expect(lines).toEqual(['app log: too large, 1 waiting']);
+        });
+
+        // Refused by the page's own measure, and by the shell.
+        it.each([
+            ['over max', () => { shell.log.max = 3000; shell.log.maxAppend = 2000; }],
+            ['refused by the shell', () => { shell.on['log.append'] = ({ rows }) => { if (rows.some((r) => r.id === '"huge"')) throw new Error('invalid rows'); }; }],
+        ])('a fill with a row %s: never complete, but filled once only; complete when the row can go', async (_, refuse) => {
+            await boot();
+            await settled();
+            await putLong('huge', 4000);
+            await put(80);
+            await settled();
+            shell.log.active = null;
+            refuse();
+            await boot();
+            await vi.waitFor(async () => expect(await waitingIds()).toEqual(['huge']));
+            await wait();
+            expect(shell.log.active.complete).toBe(false);
+            const { gen } = shell.log.active;
+            await boot();
+            await put(81);
+            await vi.waitFor(() => expect(bodyOf('w-81')?.weight).toBe(81));
+            await wait();
+            expect(logCalls('log.begin')).toEqual([]);
+            expect(sentIds()).not.toContain('w-80'); // not filled again
+            expect(logCalls('log.complete')).toEqual([]);
+            expect(shell.log.active.complete).toBe(false); // a rebuild would miss the row
+            shell.on = {};
+            await port().del('weight', 'huge');
+            await logged();
+            expect(shell.log.active.gen).toBe(gen);
+            await expectLogEqualsStore();
+        });
+
+        it('filled but for one row, then the log is gone and its fill is killed: the next start fills again', async () => {
+            await boot();
+            await settled();
+            for (let i = 0; i < 20; i += 1) await put(i, `row-${i}`);
+            await putLong('huge', 4000);
+            await settled();
+            shell.log.active = null;
+            shell.log.max = 3000;
+            shell.log.maxAppend = 1500;
+            await boot();
+            await vi.waitFor(async () => expect(await waitingIds()).toEqual(['huge']));
+            await wait();
+            shell.log.active = null;
+            shell.after['log.append'] = () => DEAD;
+            await boot();
+            await wait();
+            shell.after = {};
+            shell.log.max = 5_000_000;
+            await logged();
+            await expectLogEqualsStore();
         });
     });
 
@@ -330,11 +399,37 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(logCalls('log.complete')).toEqual([]);
         });
 
-        it.each([['complete', true], ['not complete', false]])('a store without a generation beside a log (%s): nothing is written to the log', async (_, complete) => {
+        it('a store without a generation beside a log that never got complete: a new one, the old one dropped', async () => {
             await logged();
             await put(80);
             await settled();
+            shell.log.active.complete = false;
+            const { gen } = shell.log.active;
+            await loseDatabase();
+            shell.state = 'none';
+            await logged();
+            expect(shell.log.active.gen).not.toBe(gen);
+            expect(shell.log.kept).toEqual([]);
+            await expectLogEqualsStore();
+        });
+
+        it.each([['complete', true], ['not complete', false]])('a start held as a loss (log %s): no log call at all', async (_, complete) => {
+            await logged();
+            await put(80);
+            await settled();
+            await vi.waitFor(() => expect(shell.state).toBe('has-data'));
             shell.log.active.complete = complete;
+            await loseDatabase();
+            await boot();
+            await wait();
+            expect(verdict).toBe('lost');
+            expect(logCalls()).toEqual([]);
+        });
+
+        it('a store without a generation beside a complete log: nothing is written to the log', async () => {
+            await logged();
+            await put(80);
+            await settled();
             const before = structuredClone(shell.log.active);
             await loseDatabase();
             shell.state = 'none';
@@ -342,7 +437,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await put(81);
             await wait();
             expect(verdict).toBe('start');
-            expect(lines).toEqual([`app log: store without a generation, log ${complete ? '' : 'not '}complete, 0 waiting`]);
+            expect(lines).toEqual(['app log: store without a generation, 0 waiting']);
             expect(shell.log.active).toEqual(before);
             expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
             expect(await logKeys()).toEqual({});
@@ -375,7 +470,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await settled();
             shell.log.active.gen = 'somebody-elses';
             await logged();
-            expect(logCalls('log.begin').map((c) => c.args)).toEqual([{ gen: (await logKeys()).logGen }]);
+            expect(logCalls('log.begin').map((c) => c.args)).toEqual([{ gen: (await logKeys()).logGen, old: 'drop' }]);
             expect(shell.log.kept).toEqual([]);
             await expectLogEqualsStore();
         });
@@ -562,16 +657,20 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
         // The loss screen's restore. The log of the lost records is the only good
         // copy of what the file does not hold.
-        async function restoredAfterLoss() {
+        async function restoredAfterLoss({ opsFail = false } = {}) {
             await logged();
             await put(80, 'only-in-the-log');
             await settled();
             await vi.waitFor(() => expect(shell.state).toBe('has-data'));
             await loseDatabase();
+            if (opsFail) shell.on['shell.ops'] = () => { throw new Error('bridge'); };
             await boot();
             expect(verdict).toBe('lost');
             await (await policy()).restoreLost(VAULT_FIXTURE, { win: { LocalNotifications: env.window.LocalNotifications, localStorage: env.window.localStorage, location: { reload() {} } } });
-            expect((await logKeys()).logKeep).toBe(true);
+            const { logGen, logKeep } = await logKeys();
+            expect(logKeep).toBe(true);
+            expect(typeof logGen).toBe(opsFail ? 'undefined' : 'string');
+            shell.on = {};
         }
         function expectOldLogKept() {
             expect(shell.log.kept).toHaveLength(1);
@@ -592,8 +691,42 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expectOldLogKept();
         });
 
-        it.each([['log.info', 'on'], ...stops()])('after a loss, killed at %s (%s): the old log is kept, once', async (op, when) => {
+        it('after a loss with a failed shell.ops, and again at the next start: the start after that keeps the old log', async () => {
+            await restoredAfterLoss({ opsFail: true });
+            const restored = await readAllLocalRecords();
+            shell.on['shell.ops'] = () => { throw new Error('bridge'); };
+            await boot();
+            await put(81);
+            await wait();
+            expect(logCalls()).toEqual([]);
+            expect((await logKeys()).logKeep).toBe(true);
+            shell.on = {};
+            await logged();
+            expectOldLogKept();
+            expect((await logKeys()).logKeep).toBeUndefined();
+            expect((await readAllLocalRecords()).length).toBeGreaterThanOrEqual(restored.length);
+            await expectLogEqualsStore();
+        });
+
+        it('after a loss, a shell that cannot keep a log yet: the old one stays the active one until it can', async () => {
             await restoredAfterLoss();
+            shell.log.keeps = false;
+            await boot();
+            await put(81);
+            await wait();
+            expect(entry('only-in-the-log')).toBeTruthy();
+            expect(shell.log.active.complete).toBe(true);
+            expect((await logKeys()).logKeep).toBe(true);
+            expect(await waitingIds()).toContain('w-81');
+            shell.log.keeps = true;
+            await logged();
+            expectOldLogKept();
+            await expectLogEqualsStore();
+        });
+
+        const kills = [['log.info', 'on'], ...stops()].flatMap((stop) => [[...stop, 'answered', false], [...stop, 'failed', true]]);
+        it.each(kills)('after a loss, killed at %s (%s), shell.ops %s on the loss screen: the old log is kept, once', async (op, when, _, opsFail) => {
+            await restoredAfterLoss({ opsFail });
             shell[when][op] = () => DEAD;
             await boot();
             await vi.waitFor(() => expect(logCalls(op).length).toBeGreaterThan(0));
@@ -672,12 +805,12 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         await logged();
         shell.on['log.append'] = () => { throw new Error('write failed'); };
         await put(80);
-        await wait();
+        await vi.waitFor(() => expect(lines).toHaveLength(1));
         await put(81);
         await wait();
         shell.on['log.append'] = ({ rows }) => { throw new Error(`cannot store ${rows[0].id}`); };
         await put(82);
-        await wait();
+        await vi.waitFor(() => expect(lines).toHaveLength(2));
         expect(lines).toEqual(['app log: write failed, 1 waiting', 'app log: failed, 3 waiting']);
     });
 
