@@ -527,6 +527,60 @@ class LogFileTest {
         }
     }
 
+    /** S12: what a row with [LogFile.Entry.clean] replaced is gone at the next start; the mark survives that, and causes no second rewrite. */
+    @Test
+    fun whatACleanRowReplacesIsGoneAtTheNextStart() {
+        fun note(ts: Int, body: String, clean: Boolean = true) = LogFile.Entry("a", "note", ts.toDouble(), false, body, clean)
+        started(*Array(20) { entry("n$it", 1, "other") })
+        log().append(GEN, listOf(note(1, "SECRET-1")))
+        fun rests(what: String) { // no start rewrites it
+            val before = file.readBytes()
+            repeat(2) { log().info() }
+            assertArrayEquals(what, before, file.readBytes())
+        }
+        rests("nothing older")
+        log().append(GEN, listOf(note(3, "edited")))
+        log().info()
+        assertEquals(emptyList<String>(), onDisk("SECRET-1"))
+        rests("after the rewrite")
+        // Still clean after the rewrite: also what comes in later with an older stamp goes.
+        log().append(GEN, listOf(note(2, "SECRET-2", clean = false)))
+        log().info()
+        assertEquals(emptyList<String>(), onDisk("SECRET-2"))
+        // Sent again, the same stamp: one more rewrite, the entry stays once.
+        val size = file.length()
+        log().append(GEN, listOf(note(3, "edited")))
+        log().info()
+        assertEquals(size, file.length())
+        rests("sent again")
+        assertEquals(List(20) { "other" } + "edited", log().read().second.sortedByDescending { it })
+        // Replaced by a row without the mark: as every other edit.
+        log().append(GEN, listOf(note(4, "plain", clean = false)))
+        rests("no mark")
+        assertEquals(listOf("active"), onDisk("edited"))
+    }
+
+    /** A row with a flag this app does not know: a newer format, no damage; no op touches the file but an erase. */
+    @Test
+    fun anUnknownFlagIsANewerFormat() {
+        for (flags in listOf(4, 7, 128)) {
+            started(entry("a", 1, "x"))
+            val from = file.length().toInt()
+            log().append(GEN, listOf(entry("b", 1, "x")))
+            val bytes = file.readBytes()
+            val size = ByteBuffer.wrap(bytes).getInt(from + 5)
+            bytes[from + 13 + 8] = flags.toByte() // behind the stamp
+            val sum = CRC32().apply { update(bytes, from + 4, 5); update(bytes, from + 13, size) }.value.toInt()
+            ByteBuffer.wrap(bytes).putInt(from + 9, sum)
+            file.writeBytes(bytes)
+            val l = log()
+            for (op in listOf<() -> Unit>({ l.info() }, { l.read() }, { l.append(GEN, listOf(entry("c", 1, "x"))) }, { l.begin("generation-2") }))
+                assertEquals("$flags", IOException::class.java, assertThrows(IOException::class.java) { op() }.javaClass)
+            assertArrayEquals(bytes, file.readBytes())
+            assertTrue(l.erase())
+        }
+    }
+
     /** An older delete entry under a newer content entry is no reason; nor is what comes in with an older stamp, unless it's deleted. */
     @Test
     fun onlyADeletedEntryOrMoreThanHalfIsAReason() {
@@ -682,6 +736,42 @@ class LogFileTest {
             assertEquals(at, 1, hurt().size)
             assertTrue(at, log().erase())
             assertFalse(at, dir.exists())
+        }
+    }
+
+    /** Only one that works ends the damage, whether it was noticed before or not, and also when its mark had no room. */
+    @Test
+    fun aFailedBeginKeepOrEraseDoesNotForgetTheDamage() {
+        val ops = mapOf<String, (LogFile) -> Boolean>(
+            "begin drop" to { it.begin("generation-2"); true },
+            "begin aside" to { it.begin("generation-2", LogFile.ASIDE); true },
+            "begin keep" to { it.begin("generation-2", LogFile.KEEP); true },
+            "keep" to { it.keep(); true },
+            "erase" to { it.erase() },
+        )
+        for (fault in listOf("bad", "missing")) for (before in listOf("unnoticed", "noticed", "no room")) for ((op, run) in ops) {
+            if (op == "begin drop" && before != "unnoticed") continue // refused, see above
+            val at = "$fault, $before, $op"
+            var fail = false
+            val l = LogFile(dir, sync = { if (fail) throw IOException("EIO") })
+            spoil(l, fault)
+            val now = file.readBytes()
+            if (before != "unnoticed") {
+                assertTrue(dir.setWritable(before == "noticed"))
+                try { assertTrue(at, l.info().damaged) } finally { dir.setWritable(true) }
+            }
+            fail = true
+            assertFalse(at, runCatching { run(l) }.getOrDefault(false))
+            fail = false
+            for (at2 in listOf(l, log(), log())) {
+                assertTrue(at, at2.info().run { gen == GEN && complete && damaged })
+                damaged { at2.append(GEN, listOf(entry("c", 1, "x"))) }
+                assertEquals(at, GEN to listOf("kept"), at2.read(damagedToo = true))
+                assertArrayEquals(at, now, file.readBytes())
+            }
+            if (op != "begin drop") assertTrue(at, run(l)) else l.begin("generation-2", LogFile.ASIDE)
+            for (at2 in listOf(l, log())) assertFalse(at, at2.info().damaged)
+            assertTrue(at, l.erase())
         }
     }
 

@@ -116,6 +116,7 @@ class LocalLogTest {
         val bad = listOf(
             null, 1, "x", JSONObject(), row("x", "1"), row("x", 1, 5), row("x", 1, JSONObject()), row("x").put("id", 1),
             row("x").put("type", JSONObject.NULL), row("x").put("del", "true"), row("x").apply { remove("ts") },
+            row("x").put("clean", "true"), row("x").put("clean", 1), row("x").put("clean", JSONObject.NULL),
         )
         for (b in bad) assertEquals("$b", "invalid rows", error("log.append", rows(row("good"), b)))
         for (args in listOf(gen, JSONObject().put("gen", GEN).put("rows", "x"))) assertEquals("invalid rows", error("log.append", args))
@@ -556,6 +557,14 @@ class LocalLogTest {
         restart()
         assertEquals(setOf("tombstone", "body of b"), bodies().toSet())
         assertFalse(secret())
+        // S12: what a row with clean replaces goes too, not what one without it does.
+        fun held() = String(File(dir, "active").readBytes(), Charsets.ISO_8859_1).contains("body of b")
+        for (clean in listOf(false, null, true)) {
+            ok("log.append", rows(row("b", 2, "edited $clean").put("clean", clean)))
+            restart()
+            assertEquals(setOf("tombstone", "edited $clean"), bodies().toSet())
+            assertEquals("$clean", clean != true, held())
+        }
     }
 
     /** What this shell does not know is refused, never ignored: the log stays byte for byte, nothing is reset. */

@@ -130,7 +130,7 @@ object LocalLog {
         return out
     }
 
-    /** Null when any row is not {id, type, ts, del, body} of the right kinds. */
+    /** Null when any row is not {id, type, ts, del, body, clean?} of the right kinds. */
     private fun entries(rows: Any?): List<LogFile.Entry>? {
         if (rows !is JSONArray) return null
         return List(rows.length()) {
@@ -141,6 +141,7 @@ object LocalLog {
                 (r.opt("ts") as? Number)?.toDouble()?.takeIf { ts -> ts.isFinite() } ?: return null,
                 r.opt("del") as? Boolean ?: return null,
                 r.opt("body") as? String ?: return null,
+                (r.opt("clean") ?: false) as? Boolean ?: return null,
             )
         }
     }
@@ -184,13 +185,14 @@ class LogFile(
     /** Broken elsewhere than at an end a stop cut short (S2): nothing is cut, appended or thrown away. */
     class Damaged : Refused("damaged")
 
-    class Entry(val id: String, val type: String, val ts: Double, val del: Boolean, val body: String)
+    /** [clean]: like a deletion, what it replaces leaves the file at the next start (S12); the page says which rows. */
+    class Entry(val id: String, val type: String, val ts: Double, val del: Boolean, val body: String, val clean: Boolean = false)
 
     /** [entries] and [chars]: one per type and id, the highest stamp. [end]: behind the last whole append. */
     data class State(val gen: String?, val complete: Boolean, val damaged: Boolean, val end: Long, val entries: Int, val chars: Long)
 
     /** [at]: where its record starts. [again]: the file holds an older entry of it too. */
-    private class Row(val ts: Double, val del: Boolean, val chars: Int, val body: String?, val at: Long, val size: Int, var again: Boolean)
+    private class Row(val ts: Double, val flags: Int, val chars: Int, val body: String?, val at: Long, val size: Int, var again: Boolean)
     /** [stale]: the bytes of the entries another one of the same key replaces. */
     private class Seen(val state: State, val rows: Collection<Row>, val stale: Long)
 
@@ -211,6 +213,8 @@ class LogFile(
     private val hurt get() = File(dir, HURT + tag)
     /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
     private var known: State? = null
+    /** The log ([tag]) this process last found whole or wrote to, and up to where. Unlike [known] it outlives a begin, keep or erase that failed. */
+    private var answered = "" to 0L
     /** Whether the disk is known to have the names in [dir] as they are; asked before the first "done". */
     private var named = false
 
@@ -231,16 +235,18 @@ class LogFile(
         val seen = scan(Long.MAX_VALUE)
         var s = seen.state
         if (known != null) s = spoiled(s, its) // shorter than what this process answered
+        else if (answered.let { (log, end) -> log == tag && s.end < end }) s = spoiled(s, hurt)
         // A stop between the "complete" line and its file. Reading must work without room for it, so it is only tried.
         if (s.complete && !s.damaged) runCatching { if (completed.createNewFile()) sync(dir) }
         if (!swept) {
             tmp.delete() // a stopped rewrite's: it would outlive a deletion
             if (!s.damaged) {
                 if (s.complete) dropAside() // stopped before it
-                if (seen.stale * 2 > s.end || seen.rows.any { it.del && it.again }) s = rewrite(seen)
+                if (seen.stale * 2 > s.end || seen.rows.any { it.flags != 0 && it.again }) s = rewrite(seen)
             }
             swept = true
         }
+        if (!s.damaged) answered = tag to s.end
         known = s
         return s
     }
@@ -308,7 +314,7 @@ class LogFile(
     /**
      * Rows this process answered are bad or gone: no stop's end that may be cut, also not after a restart (S11),
      * so [its] mark is on the disk before anyone hears of it. [its]: [hurt] from before the scan, which may no
-     * longer find the tag. Without room for it the damage lasts as long as this process.
+     * longer find the tag. Without room for it the damage lasts as long as this process, see [answered].
      */
     private fun spoiled(s: State, its: File): State {
         try {
@@ -483,7 +489,7 @@ class LogFile(
                 throw e
             }
         }
-        known = then(s.copy(end = s.end + bytes.size))
+        known = then(s.copy(end = s.end + bytes.size)).also { answered = tag to it.end }
     }
 
     /** Reads the file up to [limit]. An IOException is not a broken record: it is thrown, nothing is judged. */
@@ -532,7 +538,8 @@ class LogFile(
                 for ((start, p) in append) {
                     val b = ByteBuffer.wrap(p)
                     val ts = b.double
-                    val del = b.get() != 0.toByte()
+                    val flags = b.get().toInt()
+                    if (flags and (DEL or CLEAN).inv() != 0) throw IOException() // a newer app's row: hands off
                     val chars = b.int
                     val idSize = b.int
                     val typeSize = b.int
@@ -546,7 +553,7 @@ class LogFile(
                     }
                     if (old != null) stale += old.size
                     val from = FIXED + idSize + typeSize
-                    rows[key] = Row(ts, del, chars, if (bodies) String(p, from, p.size - from) else null, start, HEAD + p.size, again = old != null)
+                    rows[key] = Row(ts, flags, chars, if (bodies) String(p, from, p.size - from) else null, start, HEAD + p.size, again = old != null)
                 }
                 append.clear()
             }
@@ -584,7 +591,10 @@ class LogFile(
         private const val COMPLETE: Byte = 2
         private const val MORE: Byte = 3
         private const val LAST: Byte = 4
-        /** ts, del, the body's characters, the bytes of id and type. */
+        /** The bits of a row's flag byte. */
+        private const val DEL = 1
+        private const val CLEAN = 2
+        /** ts, flags, the body's characters, the bytes of id and type. */
         private const val FIXED = 8 + 1 + 4 + 4 + 4
 
         private fun mark(tag: String) = byteArrayOf(VERSION) + tag.toByteArray()
@@ -594,7 +604,7 @@ class LogFile(
         private fun payload(e: Entry): ByteArray {
             val (id, type, body) = listOf(e.id, e.type, e.body).map(::utf8)
             return ByteBuffer.allocate(FIXED + id.remaining() + type.remaining() + body.remaining())
-                .putDouble(e.ts).put(if (e.del) 1 else 0).putInt(e.body.length).putInt(id.remaining()).putInt(type.remaining())
+                .putDouble(e.ts).put(((if (e.del) DEL else 0) or (if (e.clean) CLEAN else 0)).toByte()).putInt(e.body.length).putInt(id.remaining()).putInt(type.remaining())
                 .put(id).put(type).put(body).array()
         }
 
