@@ -1789,9 +1789,9 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 - **The person** sees the loss screen, as after a deletion: the page finds no records under
   `has-data`. The texts are the same. With less than about 100 KB free the engine can't make a
   new database either: then first "can't be opened right now", and the loss screen once there is room.
-- **A move that fails** loses nothing: the blobs go back (if that fails too, they stay in
-  `no_backup` until an erase), the start goes on and the engine
-  deletes the database, as before this. One line says so. No copy, no second try.
+- **A move that fails** is as bad as before this: the start goes on and the engine deletes the
+  database. The blobs go back; if that fails too, they stay in `no_backup` until an erase. One line
+  says so. No copy, no second try.
 - **Deleted by an erase only:** `local.reset` (Settings → Erase) and the wipe of "Join and
   erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
   that the erase did not finish. Until the next try or a restart that page saves nothing; the next
