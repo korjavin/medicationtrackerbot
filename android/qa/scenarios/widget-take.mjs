@@ -265,6 +265,7 @@ export default async function widgetTake(ctx) {
       const scale = await shell('settings get system font_scale');
       await shell('settings put system font_scale 2.0');
       await closeApp();
+      await setClock((await deviceNow()) + 1); // redraws: the layout is chosen by the text size at drawing
       expect(await shows(waits, 15_000), 'no waiting row in large text');
       await sleep(2000);
       await ctx.shot('queue-full-large');
