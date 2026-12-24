@@ -27,16 +27,17 @@ const inspect = (page) => page.evaluate(async (mark) => {
   const log = await raw('log.read');
   const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
   const get = (q) => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
-  let rows, gen, waiting;
+  let rows, gen, waiting, filled;
   try {
     const tx = db.transaction(['records', 'device']);
-    [rows, gen, waiting] = await Promise.all([
+    [rows, gen, waiting, filled] = await Promise.all([
       get(tx.objectStore('records').getAll()), get(tx.objectStore('device').get('logGen')),
       get(tx.objectStore('device').count(IDBKeyRange.bound(['logWait'], ['logWait', []]))),
+      get(tx.objectStore('device').get('logFilled')),
     ]);
   } finally { db.close(); }
   const store = new Set(rows.map((r) => JSON.stringify(r)));
-  const out = { rows: rows.length, waiting, gen, marked: rows.filter((r) => !r.deleted && String(r.notes).includes(mark)).map((r) => r.notes) };
+  const out = { rows: rows.length, waiting, gen, filled: filled === gen, marked: rows.filter((r) => !r.deleted && String(r.notes).includes(mark)).map((r) => r.notes) };
   if (log.error != null) return { ...out, same: false, why: log.error };
   const inLog = new Set(log.result.rows);
   const missing = [...store].filter((b) => !inLog.has(b)).length;
@@ -81,23 +82,29 @@ export function makePair(ctx) {
   });
   const calls = (page) => page.evaluate(() => window.__qaLogCalls);
   const start = async (where) => { await phone.stop(); return phone.openTo('app', where); };
-  /** The store's generation, the app's page held at its start; with `next`, that one is written over it. The app is stopped again. */
-  const heldGen = async (next) => {
+  /**
+   * The store's generation, read with the app's page held at its start; the app is stopped again. `next`: that
+   * generation is written over it. `large`: true puts a row in the store that is over the log's max, so a new log
+   * never gets complete (local-log.js); false makes the same row small, and the log can.
+   */
+  const heldStore = async ({ next, large } = {}) => {
     const held = makePhone(ctx);
     held.start = held.startHeld;
+    await phone.stop();
     const page = await held.open();
-    const gen = await page.evaluate(async (to) => {
+    const gen = await page.evaluate(async ([to, size]) => {
       const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
       try {
         return await new Promise((ok, no) => {
-          const tx = db.transaction('device', 'readwrite');
+          const tx = db.transaction(['records', 'device'], 'readwrite');
           const had = tx.objectStore('device').get('logGen');
           if (to) tx.objectStore('device').put(to, 'logGen');
+          if (size) tx.objectStore('records').put({ recordId: 'qa-large', recordType: 'qa-large', clientTs: 1_700_000_000_000, deleted: false, text: 'x'.repeat(size) });
           tx.oncomplete = () => ok(had.result);
           tx.onabort = () => no(tx.error);
         });
       } finally { db.close(); }
-    }, next);
+    }, [next, large === undefined ? 0 : large ? 5_000_001 : 10]);
     await phone.stop();
     return gen;
   };
@@ -189,31 +196,51 @@ export function makePair(ctx) {
       return now;
     };
 
-    await ctx.step('page and shell: the store\'s own log, damaged: set aside whole, gone only once the new one has everything', async () => {
+    /** With the large row in the store: every other row is in the new log, and it stays not complete. */
+    const allButLarge = async (where) => {
+      let got, info;
+      for (const end = Date.now() + 180_000; Date.now() < end; await sleep(500)) {
+        got = await inspect(page);
+        info = (await call(page, 'log.info')).result;
+        if (got.filled && got.waiting === 1 && info?.gen === got.gen && !info.complete && !info.damaged && info.entries === got.rows - 1) return got;
+      }
+      throw new Error(`${where}: not filled but for the large row: ${JSON.stringify({ ...got, marked: got.marked.length, info })}`);
+    };
+
+    await ctx.step('page and shell: the store\'s own log, damaged: set aside whole until the new one is complete', async () => {
       const before = await damage();
-      const gen = await heldGen();
+      const gen = await heldStore({ large: true });
+      const whole = async (where) => {
+        const [aside, ...more] = await names('aside-');
+        expect(aside && !more.length && (await sha(aside)) === before, `${where}: the damaged log is not set aside byte for byte: ${await shell(`ls ${dir}`)}`);
+      };
       await sleep(2000);
-      // Killed in the new log's fill, so what the old one is by then can be looked at.
-      const killed = shell(`for i in $(seq 1200); do a=$(ls ${dir} | grep '^aside-'); if [ -n "$a" ]; then kill -9 $(pidof ${pkg}); echo "$a"; exit; fi; sleep 0.05; done; echo timeout`);
+      // Killed as soon as it is set aside, in the new log's fill.
+      const killed = shell(`for i in $(seq 1200); do if ls ${dir} | grep -q '^aside-'; then kill -9 $(pidof ${pkg}); echo killed; exit; fi; sleep 0.05; done; echo timeout`);
       await Promise.all([killed, phone.start().catch(() => {})]);
-      const [aside, ...more] = await names('aside-');
-      expect(aside && !more.length && aside === await killed, `set aside: ${aside} ${more}, at the kill: ${await killed}`);
-      expect((await sha(aside)) === before, 'the log set aside is not the damaged one, byte for byte');
+      expect((await killed) === 'killed', 'nothing was set aside');
+      await whole('after the kill');
       page = await start('after the kill');
-      // Over an unfinished log a save must reach the store and, in the end, the new log.
+      // Meanwhile a save must reach the store and the new log.
       const { id } = await save(page, 'damaged');
       await api(page, `/api/bp/${id}`, 'PUT', { measured_at: new Date().toISOString(), systolic: 141, diastolic: 91, pulse: 61, notes: `${MARK} damaged edited` });
-      // Seen from the phone, beside the page: as long as the new log is not complete, the old one is there, whole.
-      const seen = (await shell(`for i in $(seq 2400); do set -- $(sha256sum ${dir}/${aside} 2>/dev/null); [ -z "$1" ] && break; echo "$1"; sleep 0.2; done`)).split(/\s+/).filter(Boolean);
-      expect(seen.length && seen.every((x) => x === before), `the log set aside meanwhile: ${[...new Set(seen)]}`);
-      const got = await settled(page, 'after the damaged log', 180_000);
-      expect(got.gen !== gen && got.rows > MANY && got.marked.includes(`${MARK} damaged edited`), `rows ${got.rows}, the same generation ${got.gen === gen}`);
-      expect(!(await names('aside-')).length && !(await names('keep-')).length && !(await names('damaged-')).length, `left beside the new log: ${await shell(`ls ${dir}`)}`);
+      for (const where of ['filled but for one row', 'the same after another start']) {
+        const got = await allButLarge(where);
+        expect(got.gen !== gen && got.rows > MANY && got.marked.includes(`${MARK} damaged edited`), `${where}: rows ${got.rows}, the same generation ${got.gen === gen}`);
+        await whole(where);
+        page = await start(where);
+      }
+      await allButLarge('before the last row');
+      await whole('before the last row');
+      await heldStore({ large: false });
+      page = await start('the last row fits');
+      await settled(page, 'the last row fits', 180_000);
+      expect(!(await names('aside-')).length && !(await names('keep-')).length && !(await names('damaged-')).length, `left beside the complete log: ${await shell(`ls ${dir}`)}`);
     });
 
     await ctx.step('page and shell: another store\'s log, damaged: kept whole beside the new one, for good', async () => {
       const before = await damage();
-      await heldGen('qa-another-store');
+      await heldStore({ next: 'qa-another-store' });
       page = await start('another store\'s damaged log');
       for (let i = 0; i < 2; i++) {
         const got = await settled(page, `beside a kept log, start ${i}`, 180_000);
@@ -238,9 +265,10 @@ export function makePair(ctx) {
       for (const what of ['damaged', 'whole']) {
         if (what === 'damaged') {
           await damage();
+          await heldStore({ large: true });
           page = await start('to be erased');
-          for (let i = 0; i < 40 && !(await names('aside-')).length; i++) await sleep(250);
-          expect((await names('aside-')).length && (await names('keep-')).length, 'the erase would not meet a kept log and one set aside');
+          await allButLarge('to be erased'); // so nothing but the erase can take the one set aside away
+          expect((await names('aside-')).length === 1 && (await names('keep-')).length === 1, `the erase would not meet both: ${await shell(`ls ${dir}`)}`);
         } else {
           await save(page, 'to be erased');
           await settled(page, 'before the erase');
