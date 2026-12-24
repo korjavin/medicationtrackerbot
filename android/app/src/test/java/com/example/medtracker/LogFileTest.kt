@@ -67,7 +67,8 @@ class LogFileTest {
         l.begin("generation-2")
         assertEquals(LogFile.State("generation-2", false, false, file.length(), 0, 0), log().info())
         refused("wrong generation") { l.append(GEN, listOf(entry("a", 1, "x"))) }
-        assertEquals(listOf("active"), dir.list()!!.toList())
+        l.append("generation-2", listOf(entry("a", 1, "x")))
+        assertEquals(listOf("active"), names())
     }
 
     @Test
@@ -169,7 +170,7 @@ class LogFileTest {
         }
         // The same ends without an answered "complete" are a stop's: cut, not complete.
         for ((i, left) in lost.withIndex()) {
-            assertTrue(File(dir, "complete-$GEN").delete())
+            assertTrue(marker().delete())
             file.writeBytes(left)
             assertFalse("$i", log().info().complete)
             log().complete(GEN)
@@ -184,20 +185,50 @@ class LogFileTest {
         for (gen in listOf(GEN, "generation-2", GEN)) {
             log().begin(gen)
             assertFalse(gen, log().info().complete)
-            assertEquals(gen, listOf("active"), dir.list()!!.toList())
             log().append(gen, listOf(entry("b", 1, "x")))
+            assertEquals(gen, listOf("active"), names())
             log().complete(gen)
             assertEquals(gen, gen to listOf("x"), log().read())
         }
-        // Not marked: not answered; the next try does it.
-        val marker = File(dir, "complete-$GEN")
-        marker.delete()
+        // Not marked: not answered; the next try does it, and so does the next open.
+        marker().delete()
         assertThrows(IOException::class.java) { LogFile(dir, sync = { throw IOException("EIO") }).complete(GEN) }
         log().complete(GEN)
-        assertTrue(marker.exists())
+        assertTrue(marker().delete())
+        assertTrue(log().info().complete)
+        assertTrue(marker().exists())
     }
 
-    private fun names() = dir.list()!!.sorted()
+    /** A begin (also of the same generation) or an erase that fails: the log that stays is still known as complete. */
+    @Test
+    fun whatStaysAfterAFailureIsStillKnownAsComplete() {
+        for (gen in listOf(GEN, "generation-2")) for (failing in 0..3) for (eraseToo in listOf(false, true)) {
+            val what = "$gen $failing $eraseToo"
+            started(entry("a", 1, "kept"))
+            val whole = file.readBytes()
+            val replaced = File(dir, "active.replaced")
+            if (failing == 0) { // stopped before the old log was gone
+                log().begin(gen)
+                replaced.writeBytes(whole)
+            } else {
+                var calls = 0
+                assertThrows(IOException::class.java) { LogFile(dir, sync = { if (++calls == failing) throw IOException("EIO") }).begin(gen) }
+            }
+            if (eraseToo) {
+                File(dir, "stuck/x").mkdirs()
+                assertFalse(what, log().erase())
+                File(dir, "stuck").deleteRecursively()
+            }
+            assertEquals(what, GEN to listOf("kept"), log().read())
+            assertArrayEquals(what, whole, file.readBytes())
+            stopped(what, whole.copyOf(whole.size - 1))
+            assertTrue(what, log().erase())
+        }
+    }
+
+    /** Without the random part of the names. */
+    private fun names() = dir.list()!!.map { if (it.startsWith("complete-")) it.substringBefore('.') else it }.sorted()
+    private fun marker() = dir.listFiles()!!.single { it.name.startsWith("complete-") }
     private fun stopped(what: String, broken: ByteArray) {
         file.writeBytes(broken)
         val names = names()
@@ -311,7 +342,7 @@ class LogFileTest {
         log().begin("generation-2")
         replaced.writeBytes(old) // the new one is there, not yet confirmed
         assertEquals(GEN to listOf("kept"), log().read())
-        assertEquals(listOf("active"), dir.list()!!.toList())
+        assertEquals(listOf("active", "complete-$GEN"), names())
         // An erase that fails leaves the one that counts.
         replaced.writeBytes(old)
         file.delete()

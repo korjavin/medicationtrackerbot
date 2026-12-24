@@ -17,6 +17,7 @@ import java.nio.CharBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.CharacterCodingException
 import java.nio.file.StandardOpenOption
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.zip.CRC32
 
@@ -145,7 +146,7 @@ object LocalLog {
 /**
  * One address's log: `active` in [dir], a run of records, each
  *   magic (4) · kind (1) · payload length (4) · CRC-32 over kind, length and payload (4) · payload
- * The first is [GEN]; [COMPLETE] marks the log complete (both: format version, generation). An entry is
+ * The first is [GEN]; [COMPLETE] marks the log complete (both: format version, [tag]). An entry is
  * [MORE], or [LAST] when it ends its append: an append whose LAST is not there is no part of the log, so
  * a stop in the middle leaves all of its rows or none. The magic starts with a byte UTF-8 never has: the
  * next record can be found behind a broken one. No Android types: LogFileTest runs it on the JVM.
@@ -173,8 +174,10 @@ class LogFile(
     private val file = File(dir, "active")
     /** The log a [begin] replaces, until the new one is on the disk: as long as it is there, it is the log. */
     private val replaced = File(dir, "active.replaced")
+    /** The generation, a dot and what tells this one log from every other, also of the same generation; [scan] reads it. */
+    private var tag = ""
     /** An empty file, there since [complete] answered: the "complete" line alone could be lost with the file's end. */
-    private fun completed(gen: String) = File(dir, "complete-$gen")
+    private val completed get() = File(dir, COMPLETED + tag)
     /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
     private var known: State? = null
     /** Whether the disk is known to have the names in [dir] as they are; asked before the first "done". */
@@ -193,7 +196,11 @@ class LogFile(
         takeBack()
         if (!file.isFile) return NONE.also { known = null }
         known?.let { if (file.length() >= it.end) return it }
-        return scan(Long.MAX_VALUE).first.also { known = it }
+        val s = scan(Long.MAX_VALUE).first
+        // A stop between the "complete" line and its file. Reading must work without room for it, so it is only tried.
+        if (s.complete && !s.damaged) runCatching { if (completed.createNewFile()) sync(dir) }
+        known = s
+        return s
     }
 
     /** [state] of a log that is whole up to its end; [Damaged] otherwise, so nobody takes it for one to throw away. */
@@ -214,28 +221,25 @@ class LogFile(
      */
     fun begin(gen: Any?) {
         if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
-        val old = whole().gen
-        // The new log is not complete. If this begin fails, the old one still has its line.
-        completed(gen).let { if (it.exists() && !it.delete()) throw IOException() }
+        val old = whole().gen != null
         dir.mkdirs()
         known = null
         named = false
         val tmp = File(dir, "active.tmp")
         try {
-            FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark(gen)))); it.fd.sync() }
-            if (old != null && !file.renameTo(replaced)) throw IOException()
+            FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark("$gen.${UUID.randomUUID()}")))); it.fd.sync() }
+            if (old && !file.renameTo(replaced)) throw IOException()
             if (!tmp.renameTo(file)) throw IOException()
             // The names are on the disk too: active, <address>, log.
             generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
             // From here on the new one is the log. A power loss may still undo this; [add] syncs it first.
-            if (old != null && !replaced.delete()) throw IOException()
+            if (old && !replaced.delete()) throw IOException()
         } catch (e: Throwable) {
             tmp.delete()
-            if (old == null) file.delete()
+            if (!old) file.delete()
             runCatching { takeBack() } // if it fails, the next op tries again
             throw e
         }
-        if (old != null) completed(old).delete() // left behind it says nothing about another generation
     }
 
     /** All [rows] or none; null = a row was not valid. */
@@ -256,8 +260,8 @@ class LogFile(
 
     fun complete(gen: Any?) {
         val s = of(gen)
-        if (!s.complete) add(s, records(listOf(COMPLETE to mark(s.gen!!)))) { it.copy(complete = true) }
-        completed(s.gen!!).createNewFile()
+        if (!s.complete) add(s, records(listOf(COMPLETE to mark(tag)))) { it.copy(complete = true) }
+        completed.createNewFile()
         sync(dir)
     }
 
@@ -271,12 +275,13 @@ class LogFile(
     }
 
     /**
-     * True only when nothing is left, also after a power loss. The log itself goes last: false mostly leaves
-     * it whole. Never reads the file: a damaged or unreadable log goes the same way.
+     * True only when nothing is left, also after a power loss. The log itself goes last, and only then what
+     * tells that it was complete: false mostly leaves it whole. Never reads the file: a damaged or unreadable
+     * log goes the same way.
      */
     fun erase(): Boolean {
         known = null
-        dir.listFiles()?.sortedBy { listOf(file, replaced).indexOf(it) }?.all { it.delete() }
+        dir.listFiles()?.sortedBy { if (it.name.startsWith(COMPLETED)) 2 else listOf(file, replaced).indexOf(it) }?.all { it.delete() }
         // Only an empty directory can be deleted, so this is also the check that no file is left.
         if (dir.exists() && !dir.delete()) return false
         dir.parentFile!!.let { if (it.exists()) sync(it) }
@@ -290,7 +295,11 @@ class LogFile(
      * write is taken back at once; if that fails too, [known] still ends before it and the next one cuts it.
      */
     private fun add(s: State, bytes: ByteArray, then: (State) -> State) {
-        if (!named) sync(dir)
+        if (!named) {
+            sync(dir)
+            // Only now no power loss brings a replaced log back: what told that it was complete can go.
+            dir.listFiles()?.forEach { if (it.name.startsWith(COMPLETED) && it != completed) it.delete() }
+        }
         named = true
         RandomAccessFile(file, "rw").use { f ->
             if (f.length() > s.end) f.setLength(s.end)
@@ -336,7 +345,8 @@ class LogFile(
                     MORE, LAST -> append += payload
                     GEN, COMPLETE -> {
                         if (payload[0] != VERSION) throw IOException() // a newer app's file: hands off
-                        gen = String(payload, 1, payload.size - 1)
+                        tag = String(payload, 1, payload.size - 1)
+                        gen = tag.substringBefore('.')
                         if (kind == COMPLETE) complete = true
                     }
                     else -> throw IOException()
@@ -364,8 +374,7 @@ class LogFile(
         // A broken end is a stop's and is cut (S2), but not these two lines: the first is there from the start
         // (begin renames a synced file), and [completed] tells of a "complete" line that can't be read any more.
         // Cut, a good log would pass for none, or for one that never got complete.
-        val g = gen
-        if (g == null || (!complete && completed(g).exists())) damaged = true
+        if (gen == null || (!complete && completed.exists())) damaged = true
         return State(gen, complete, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }) to rows.values
     }
 
@@ -374,6 +383,8 @@ class LogFile(
         const val MAX = 5_000_000
         const val MAX_APPEND = 500_000
 
+        private const val COMPLETED = "complete-"
+        /** No dot: [tag] ends the generation with one. */
         private val GEN_FORM = Regex("[A-Za-z0-9_-]{8,64}")
         private val NONE = State(null, complete = false, damaged = false, end = 0, entries = 0, chars = 0)
         private const val MAGIC = 0xFF574C67.toInt()
@@ -386,7 +397,7 @@ class LogFile(
         /** ts, del, the body's characters, the bytes of id and type. */
         private const val FIXED = 8 + 1 + 4 + 4 + 4
 
-        private fun mark(gen: String) = byteArrayOf(VERSION) + gen.toByteArray()
+        private fun mark(tag: String) = byteArrayOf(VERSION) + tag.toByteArray()
 
         private fun utf8(s: String): ByteBuffer = Charsets.UTF_8.newEncoder().encode(CharBuffer.wrap(s))
 
