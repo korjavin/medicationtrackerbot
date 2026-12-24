@@ -116,7 +116,8 @@ object LocalWipe {
 
 /**
  * The in-flight wipe flag (bd med-r1j2.12): while [busy], [after] queues its action until [end];
- * otherwise it runs it now. The wipe's own 10 s timeout caps the wait. Main thread only.
+ * otherwise it runs it now. The wipe page's 10 s timeout caps only
+ * its part of the wait: the deletion of [LocalLog] before it has no limit (bd med-4kmt.14.11). Main thread only.
  */
 class WipeGate {
     private var waiters: MutableList<() -> Unit>? = null

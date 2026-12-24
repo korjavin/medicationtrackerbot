@@ -604,7 +604,7 @@ class MainActivity : Activity() {
             deferredUrl = url // loaded after the unlock
             return
         }
-        // bd med-r1j2.12: the local origin waits for an in-flight local.erase wipe (max 10 s), so a
+        // bd med-r1j2.12: the local origin waits for an in-flight local.erase wipe (the page's part max 10 s), so a
         // switch to local mode, or its import/restore, can't write data the wipe then deletes.
         if (LocalWipe.gate.busy && Uri.parse(url).host == LocalOrigin.HOST) {
             LocalWipe.gate.after { if (!isDestroyed && lastUrl == url) load(url) }
