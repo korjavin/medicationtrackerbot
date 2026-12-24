@@ -86,7 +86,7 @@ async function shellAlone(ctx) {
     const left = await shell(`find ${root} -type f 2>/dev/null; true`);
     expect(left === '', `${why}: left on disk: ${left}`);
   };
-  /** Whether a file of the log holds `text`. Split at the zero bytes: as one line of 10 MB grep did not find it. */
+  /** Whether a file of the log holds `text`. Split at the zero bytes: in the whole file (7 MB) API 34's grep does not find text that is there (run 51513787517). */
   const has = async (text) => Number(await shell(`cat ${root}/*/* 2>/dev/null | tr '\\000' '\\n' | grep -ac ${text}; true`)) > 0;
   const must = async (page, op, args) => {
     const res = await call(page, op, args);

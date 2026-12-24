@@ -56,6 +56,9 @@ export function makePair(ctx) {
   /** How often `text` stands in the store's files. IndexedDB keeps keys as UTF-16. */
   const inStoreFiles = async (text) => Number(await shell(`cat ${phone.leveldb}/* 2>/dev/null | tr -d '\\000' | grep -ac ${text}; true`));
 
+  /** How often the mark stands in the log's files. Split at the zero bytes: own-log.mjs, `has`. */
+  const inLogFiles = async () => Number(await shell(`cat ${root}/*/* 2>/dev/null | tr '\\000' '\\n' | grep -ac ${MARK}; true`));
+
   /** The page has sent everything: log and store hold the same. The app still writes at a start, so it is asked until then. */
   const settled = async (page, where, ms = 90_000) => {
     const from = Date.now();
@@ -175,7 +178,7 @@ export function makePair(ctx) {
     });
 
     const nothingBack = async (where) => {
-      expect((await shell(`grep -rl ${MARK} ${root} 2>/dev/null; true`)) === '', `${where}: old records in the log's files`);
+      expect((await inLogFiles()) === 0,`${where}: old records in the log's files`);
       for (let i = 0; i < 2; i++) {
         page = await start(`${where}, start ${i}`);
         const got = await settled(page, `${where}, start ${i}`);
@@ -190,7 +193,7 @@ export function makePair(ctx) {
           await settled(page, 'before the erase');
         }
         await page.evaluate(() => { window.CloudVault.eraseDevice(); }); // ends in its own reload
-        for (let i = 0; i < 40 && (await shell(`grep -c ${MARK} ${file} 2>/dev/null; true`)) > 0; i++) await sleep(1000);
+        for (let i = 0; i < 40 && (await inLogFiles()) > 0; i++) await sleep(1000);
         await sleep(5000); // the rest of the erase and its reload
         await nothingBack(`erased over a ${what} log`);
       }
@@ -213,7 +216,7 @@ export function makePair(ctx) {
       page = await phone.open();
       await call(page, 'local.leave', { url: `https://${host}/claim#QaSlot_1-x.QaTk_2-y`, erase: true });
       let p = await on((u) => u.host === host);
-      expect(Number(await shell(`grep -c ${MARK} ${file}; true`)) > 0, 'leaving local mode deleted the log');
+      expect((await inLogFiles()) > 0,'leaving local mode deleted the log');
       const ops = await call(p, 'shell.ops');
       expect(ops.ok && !ops.result.some((o) => o.startsWith('log.')), `an account page lists a log op: ${JSON.stringify(ops)}`);
       for (const op of ['log.append', 'log.begin', 'log.complete', 'log.erase', 'log.info', 'log.read']) {
