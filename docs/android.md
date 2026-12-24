@@ -536,6 +536,40 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
 - **Not in v1:** Confirm/Snooze actions. The web copy around the toggle still
   says iPhone/iOS Settings.
 
+### Today widget (bd med-3p2h.2)
+
+A home-screen widget, 4 x 2 and resizable to 2 x 2 or taller, with today's open doses
+([`TodayWidget.kt`](../android/app/src/main/java/com/example/medtracker/TodayWidget.kt) stores, draws
+and re-arms; [`WidgetList.kt`](../android/app/src/main/java/com/example/medtracker/WidgetList.kt) is
+the grammar and the pure list → frame function; states WD1-WD16 in
+[`screens-meds-widget.html`](design/claude-design/ui_kits/app-v2/screens-meds-widget.html)). Display
+only so far: a tap opens the app on Today.
+
+- **`widget.set {v: 1, generatedAtUnix, timeZone, fixedZone?, rules, days}`** → `{stored}`. `stored: false`: no
+  widget on the home screen, or this vault has sent no `notifications.schedule` since the last
+  clear, or the phone has no room for the list; nothing is kept, the old list included, so a full
+  phone shows "Open Med Tracker" until a list fits (deleting needs no room; storage that refuses to
+  delete and to write alike can bring the old list back with the next process). Any breach of the grammar, or a list older than the stored one, answers
+  `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
+  (the clock was corrected since) refuses nothing: the next list is taken. Unknown item kinds are
+  skipped.
+- **Store:** `shared_prefs/widget.xml` holds medicine names in plaintext, so it is in
+  credential-encrypted storage (nothing opens it before the first unlock), outside the backup
+  rules, and exists only while a widget does. Removing the last widget deletes it, also at the next
+  app start when that broadcast was missed; `Notifications.clear` deletes it and redraws every
+  widget as "Open Med Tracker"; a widget that fails there never stops the wipe. Logs carry the state, counts and times only.
+- **Honest states:** a list that does not cover today or was made for another time zone shows "Open
+  the app to see today's doses", without names or a count. Zones compare by their rules: the page
+  and Android may name one zone differently.
+- **`fixedZone: true`** (the zone is the vault's own; nearly every list): the widget uses the list's
+  zone for everything, "Updated" included, and never compares it with the phone's. A zone Android
+  does not know reads as out of date. Absent or `false`: the phone's zone must match, as above. Any
+  other value, `null` included, refuses the list.
+- **Redraw without the app:** one inexact `setAndAllowWhileIdle` alarm at the next moment the frame
+  changes, `TIMEZONE_CHANGED`, `TIME_SET`, and every 30 minutes as a backstop.
+- **Colours** follow the phone's theme (`res/values*/widget.xml`); the app itself stays dark only.
+- **QA:** `android-qa` scenario `today-widget`, on the debug-only `QaWidgetHost` instead of a launcher.
+
 ### Native push (FCM) (bd med-erq1.5)
 
 The relay's content-free wakes (`inbox-wake`, `dry-queue`, `transfer_claimed`;
@@ -854,6 +888,7 @@ stays the acceptance device.
 gh workflow run android-qa.yml --ref <branch> -f scenario=all            # or firstrun, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, external-link, authn-probe, local-smoke, smoke, reminders-offline, local-visual, local-app, local-backup, local-spike, local-to-cloud, local-to-cloud-seamless, move-ops
 # Also: core-local, meds-focus (testscenarios meds-focus-whole-slot) and offline-account (in all; offline-account claims its own invite, no retry); degraded-boot, update-banner, update-resume, eu-register, notifications-no-ask (standalone, one invite, no retry).
 # B3: file-backup and local-lock (invite-free, in all); file-backup-age is standalone and adds encrypted export/restore. health-connect stays standalone.
+# today-widget is standalone and invite-free: it moves the clock and the time zone.
 # food-photo is standalone: it clears the app and checks the Food Photo and Gallery paths.
 gh workflow run android-qa.yml --ref <branch> -f scenario=firstrun -f font_scale=1.3 -f dark=true -f landscape=true
 gh run download <run-id> -n android-qa-<scenario> -D /tmp/qa             # then Read the PNGs
@@ -1678,7 +1713,7 @@ and `<device-transfer>`) and the same list in
 Everything else is **out**: every account origin's WebView data (decrypted
 records, the warm-unlock key — cloud mode's posture is unchanged), the shared
 `Local Storage` leveldb (all origins write it), every other prefs file
-(`shell` = account host, `diag` = PII log, `reminders`, `health` anchors,
+(`shell` = account host, `diag` = PII log, `reminders`, `widget` = medicine names, `health` anchors,
 `wg_local_state` = `local.state`, so a restored phone starts at `none`), and
 the local → cloud move stash (`no_backup/move/`, bd med-nt9p.32.17 — the
 platform never backs up `no_backup/` either). So
@@ -2252,6 +2287,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   (gates, stash, kept into local mode, take/clear, `local.reset`, `open()`).
 
   Both modes: `ping`, `chrome`, `diag.append`, `diag.read` (replies the same text Copy diagnostics copies: redacted device header plus the stored log, with legacy `health … error <Class>: <message>` text cut by `Diag.scrub`; bd med-vjxz.2), `notifications.*`, `health.*`,
+  `widget.set` ([Today widget](#today-widget-bd-med-3p2h2)),
   `invite.pending` / `invite.clear` / `clipboard.read` ([Invite links](#the-shell-bd-med-nt9p5)),
   `app.openSettings` (no args → `true` once launched; bd med-r1j2.19: the camera-denied
   *Allow camera in Settings*, `media-capture.js` `openSettings`) — this app's page in system
