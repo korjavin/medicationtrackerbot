@@ -6,16 +6,18 @@
      by all origins), and every other prefs file (shell = account host, diag = PII log, reminders,
      health anchors), and the local → cloud move stash (no_backup/move/vault.json, Move.kt,
      bd med-nt9p.32.17: plaintext records in transit, never backed up). Paths are relative to the data dir; the dir names come from the spike's
-     run-as listing (bd med-nt9p.32.1). Never widen this to app_webview or shared_prefs. -->
+     run-as listing (bd med-nt9p.32.1); the one without a suffix is where a newer WebView may keep the same database in SQLite (bd med-78aw). Never widen this to app_webview or shared_prefs. -->
 <data-extraction-rules>
     <cloud-backup disableIfNoEncryptionCapabilities="true">
         <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb" />
         <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.blob" />
+        <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0" />
         <include domain="sharedpref" path="wg_trial.xml" />
     </cloud-backup>
     <device-transfer>
         <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb" />
         <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.blob" />
+        <include domain="root" path="app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0" />
         <include domain="sharedpref" path="wg_trial.xml" />
     </device-transfer>
 </data-extraction-rules>
