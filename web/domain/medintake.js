@@ -53,13 +53,14 @@ const EARLY_DOSE_MS = 60 * 60 * 1000;
 // The open planned doses a "take" names, as [{ slot, medId, plannedMs, early }];
 // `early`: further ahead of atMs than that. `named` as the calls name doses:
 // { id } (a row or slot id) or { slot }. A dose taken or skipped before is not
-// listed: taking it again changes nothing.
-export function openNamedDoses(named, intakes, atMs) {
+// listed: taking it again changes nothing. updateIntakes does turn a skipped dose
+// into a taken one: with `skippedToo` it is.
+export function openNamedDoses(named, intakes, atMs, { skippedToo = false } = {}) {
   const out = new Map();
   for (const { id, slot } of named) {
     const row = intakes.find((i) => String(i.recordId) === id)
       || intakes.find((i) => !isUndoneManual(i) && slotId(i.medication_id, Date.parse(i.scheduled_at)) === slot);
-    if (row && !OPEN_STATUSES.has(row.status)) continue;
+    if (row && !OPEN_STATUSES.has(row.status) && !(skippedToo && row.status === 'SKIPPED')) continue;
     if (row && String(row.recordId).startsWith(MANUAL_ID_PREFIX)) continue;
     const m = /^intake-(.+)-(\d+)$/.exec(String(slot));
     if (!row && !m) continue;

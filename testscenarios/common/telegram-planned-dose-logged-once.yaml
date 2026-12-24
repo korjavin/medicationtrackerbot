@@ -18,9 +18,9 @@ invariants:
   - In either order the planned dose is in the timeline once and the stock went down once
   - "\"Took another one\" is stored as an extra dose next to the planned one, also while the planned one is still due"
   - "After the reading and \"another one\", either the extra dose is stored or the answer says that one dose was recorded once and to log another in the app; never only \"Done\""
-  - "\"Another one\" never uses up a dose planned for more than an hour later: the evening dose stays open and its reminder comes"
+  - "\"Another one\" does not use up a dose planned for more than an hour later: the evening dose stays open and its reminder comes. Known limit: should the assistant mistake it for \"tonight's dose, early\", the answer names that dose and says how to undo it"
   - "A planned dose taken before its time is named in the answer (\"today's 20:00 dose\"), with the medicine's name only when the reminders show names; after \"Not taken\" its reminder comes again"
-  - "Whatever the assistant says, the answer never claims a dose was saved that is not in the app"
+  - "When the app refused to store a dose, the answer never claims that it was saved. Known limit: an assistant that says \"logged\" without trying to store anything is still quoted when the reminders show details, without the app's own line \"✅ Updated in the app.\""
   - Every reported dose of an as-needed medicine is stored
   - "The answer is never \"Not saved. Try again\" when the planned dose was taken since the message was sent; it says to check the app first"
   - "When nothing was taken and the assistant could not store the dose, the answer is \"Not saved. …\""

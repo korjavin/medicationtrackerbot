@@ -1317,6 +1317,7 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
           openTags,
           tags: [...items.map((i) => i.tag), ...entries.map((e) => e.callback)],
           text: (tag) => items.filter((i) => i.tag === tag).map((i) => i.body).join(),
+          relay: (tag) => entries.filter((e) => e.callback === tag).map((e) => e.medicationIds),
           dueSlots: Object.fromEntries(dueSlots.map((s) => [s.slotMs, s.medicationIds])),
         };
       },
@@ -1463,18 +1464,32 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
     const ms = SLOT_MS + 24 * H;
     const ids = [1, 2].map((medId) => `intake-${medId}-${ms / 1000}`);
     const row = async (id) => (await v.api(`/api/doses?from=${at(ms)}&to=${at(ms)}`)).find((r) => r.occId === id);
+    const tag = `s:${ms / 1000}`;
+    const rings = (sent) => { // both medicines, on the phone and at the relay
+      expect(sent.text(tag)).toMatch(/Strict.*Flex/s);
+      expect(sent.relay(tag)).toEqual([[1, 2]]);
+    };
     const before = await v.sent();
+    rings(before);
     for (const id of ids) await v.act(id, 'take');
     const taken = await v.sent();
-    expect([taken.tags, taken.openTags, taken.dueSlots]).not.toEqual([before.tags, before.openTags, before.dueSlots]);
+    expect([taken.text(tag), taken.relay(tag)]).toEqual(['', []]);
 
     v.effects.cancelMedRefire.mockClear();
     for (const id of ids) await v.act(id, 'undo');
     const after = await v.sent();
+    rings(after);
     expect([after.tags, after.openTags, after.dueSlots]).toEqual([before.tags, before.openTags, before.dueSlots]);
     expect(v.effects.cancelMedRefire).not.toHaveBeenCalled(); // the relay's chain for that slot lives on
     for (const id of ids) expect((await row(id)).state).toBe('upcoming');
     expect(await v.stock(1)).toBe(10);
+
+    vi.setSystemTime(ms + 60_000);
+    expect(await v.due()).toEqual(expect.arrayContaining(ids));
+    const atTime = await v.sent();
+    expect(atTime.openTags).toContain(tag);
+    expect(atTime.text(tag)).toMatch(/Strict.*Flex/s);
+    expect(atTime.dueSlots[ms]).toEqual([1, 2]);
   });
 
   it.each([['after the planned dose', 5 * 60_000], ['at the planned second', 0]])('%s it is no missed or skipped dose in the brief or the gamification input', async (_k, offset) => {

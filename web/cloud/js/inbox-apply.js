@@ -768,7 +768,11 @@ function refusedDoses(calls, medId, from) {
   for (const c of refused.filter((r) => r.early)) {
     const same = !logs.some((l) => l.round === c.round)
       && logs.some((l) => !(Math.abs(Date.parse(l.takenAt) - Date.parse(c.takenAt)) > CLOCK_SLACK_MS));
-    c.early.filter((d) => d.medId === medId).forEach((d) => (same ? again : other).add(d.slot));
+    c.early.filter((d) => d.medId === medId).forEach((d) => {
+      const key = `${c.round} ${d.slot}`;
+      inRound.set(key, (inRound.get(key) || 0) + 1);
+      (same ? again : other).add(`${d.slot} ${inRound.get(key)}`);
+    });
   }
   return other.size + Math.max(logged.size, [...again].filter((slot) => !other.has(slot)).length);
 }
@@ -809,6 +813,9 @@ const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 // how "how many calories in 2 eggs?" is answered.
 function savedVerdict(run, verbosity, repeated) {
   const open = unsavedCalls(run.calls);
+  // A dose was refused, and one that was there already stood in for it: the
+  // model's "logged your extra dose" would be wrong, so only the app speaks.
+  const refused = run.calls.some((c) => c.refused || c.early);
   // Only taken against skipped, no write started and no other dose there as
   // asked: certainly nothing new. The fixed text speaks of private
   // notifications, so detailed gets the other one.
@@ -823,10 +830,10 @@ function savedVerdict(run, verbosity, repeated) {
     // the person to the app (Miles).
     // Out of rounds: the model may have had more to save.
     if (open.length > 0 || run.exhausted || repeated === 'more') return { fixed: true, text: TG_UNSURE_TEXT };
-    return { fixed: false, text: repeated === 'once' ? TG_DONE_TEXT + TG_ONCE : TG_DONE_TEXT };
+    return repeated === 'once' ? { fixed: refused, text: TG_DONE_TEXT + TG_ONCE } : { fixed: false, text: TG_DONE_TEXT };
   }
   if (!run.wroteFlag && !open.length && !run.exhausted && run.calls.some((c) => c.outcome === 'already')) {
-    return { fixed: false, text: TG_ALREADY_TEXT };
+    return { fixed: refused, text: TG_ALREADY_TEXT };
   }
   const unsure = mayBeSaved(run);
   return { fixed: unsure, text: unsure || open.some((c) => OP_RISK.has(c.op)) ? TG_UNSURE_TEXT : '' };
@@ -1456,7 +1463,15 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
   const guarded = async (path, method, body, ...rest) => {
     const route = method === 'POST' ? path.split('?')[0] : '';
     if (route === '/api/medications/log-past') await refusePlannedDose(records, body);
-    if (TAKE_ROUTES[route]) await refuseEarlyDose(records, body, TAKE_ROUTES[route], currentTGRun ? currentTGRun.sentMs : now());
+    const atMs = currentTGRun ? currentTGRun.sentMs : now();
+    if (TAKE_ROUTES[route]) await refuseEarlyDose(records, body, TAKE_ROUTES[route], atMs);
+    // It takes doses ahead without naming them, so the answer could not either:
+    // refused however soon they are (-Infinity), doses.act takes them.
+    if (route === '/api/medications/trigger-next-intake') {
+      const next = await router('/api/medications/next-intake', 'GET');
+      const ids = next ? next.medication_ids.map((id, i) => doseSlot(id, next.medication_scheduled_at[i])) : [];
+      await refuseEarlyDose(records, { intake_ids: ids }, 'medications.confirm_schedule', -Infinity, 'call medications.doses.act with action "take", these ids as occ_ids and');
+    }
     return router(path, method, body, ...rest);
   };
   return Object.assign(guarded, router); // the router's own methods (floorTimeZone, …)
@@ -1488,16 +1503,16 @@ const TAKE_ROUTES = {
   '/api/medications/confirm-schedule': 'medications.confirm_schedule',
   '/api/intakes/update': 'medications.intake.update',
 };
-async function refuseEarlyDose(records, body, op, atMs) {
+async function refuseEarlyDose(records, body, op, atMs, again = 'repeat this call') {
   const input = body || {};
   if (String(input.early) === 'true' || (op === 'medications.doses.act' && input.action !== 'take')) return;
   const taken = Array.isArray(input.updates) ? { ...input, updates: input.updates.filter((u) => u && u.status === 'TAKEN') } : input;
   const named = namedDoses(op, taken);
   if (!named.length) return;
-  const doses = openNamedDoses(named, await records.list('intake'), atMs);
+  const doses = openNamedDoses(named, await records.list('intake'), atMs, { skippedToo: op === 'medications.intake.update' });
   const early = doses.filter((d) => d.early);
   if (!early.length) return;
-  throw Object.assign(new Error(`Nothing was stored, for any dose of this call: ${early.map((d) => `${d.slot} is planned for ${new Date(d.plannedMs).toISOString()}`).join(', ')}, still ahead. If the user said "another one" or an extra dose, call medications.log_past with "extra": true and the time it was taken. Only if the user clearly means that planned dose, taken early, repeat this call with "early": true. If you cannot tell, store nothing and ask.`), { code: EARLY_DOSE, doses });
+  throw Object.assign(new Error(`Nothing was stored, for any dose of this call: ${early.map((d) => `${d.slot} is planned for ${new Date(d.plannedMs).toISOString()}`).join(', ')}, still ahead. If the user said "another one" or an extra dose, call medications.log_past with "extra": true and the time it was taken. Only if the user clearly means that planned dose, taken early, ${again} with "early": true. If you cannot tell, store nothing and ask.`), { code: EARLY_DOSE, doses });
 }
 
 // reconcileChains (a phone notification's Take / Snooze, bd med-inf4.5): called

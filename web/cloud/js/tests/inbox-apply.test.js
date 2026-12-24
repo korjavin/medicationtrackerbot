@@ -3902,7 +3902,9 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 const p = await run(script, { records: await planned({ verbosity }), events: [button(MSG_UNIX - 60)] });
                 expect(await p.taken()).toHaveLength(doses);
                 expect(await p.stock()).toBe(30 - doses);
-                expect(p.replies()).toEqual([verbosity === 'generic' ? text : `Noted\n\n${text.replace(DONE_TEXT, SAVED_LINE)}`]);
+                // The model's words only when every dose it was refused is stored (bd med-8mv2).
+                const said = text === DONE_TEXT ? 'Noted\n\n' : '';
+                expect(p.replies()).toEqual([verbosity === 'generic' ? text : said + text.replace(DONE_TEXT, SAVED_LINE)]);
             }
         });
 
@@ -3955,16 +3957,38 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(p.replies()).toEqual([DONE_TEXT]);
             });
 
+            it('"take the next dose" names none: refused, also when it says early, until the call names it', async () => {
+                const AHEAD = SLOT_UNIX + 8 * 3600;
+                const next = (body) => call('medications.trigger_next_intake', body);
+                const at8 = () => vaultAt({ times: '{"type":"daily","times":["00:00","08:00"]}' });
+                const other = await run([next(), next({ early: true }), logPast({ extra: true })], { records: await at8() });
+                expect(await ids(other)).toEqual([expect.stringMatching(/^intake-manual-/)]);
+                expect(other.replies()).toEqual([DONE_TEXT]);
+                const named = await run([next(), early(at(AHEAD))], { records: await at8() });
+                expect(await ids(named)).toEqual([at(AHEAD)]);
+                expect(named.replies()).toEqual([`✅ ${SAID.replaceAll('20:00', '08:00')}`]);
+            });
+
+            it('a later dose marked skipped is not turned into a taken one either', async () => {
+                const records = await vaultAt();
+                await createIntakeDomain({ records, now: () => DRAIN_MS, timeZone: 'UTC', via: 'app' }).act({ occIds: [at(EVENING)], action: 'skip' });
+                const update = call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN' }] });
+                const p = await run([update, logPast({ extra: true })], { records });
+                expect(await ids(p)).toEqual([expect.stringMatching(/^intake-manual-/)]);
+                expect(p.replies()).toEqual([DONE_TEXT]);
+            });
+
             // The answer says what is stored, whatever the model does or says after a refusal.
             it.each(['generic', 'detailed'])('a model that does not follow the refusal never leaves a "saved" behind (%s)', async (verbosity) => {
                 const claim = { content: 'Logged your extra dose!' };
-                const line = (text) => (verbosity === 'generic' ? text : `Logged your extra dose!\n\n${text.replace(DONE_TEXT, SAVED_LINE)}`);
+                const line = (text) => (verbosity === 'generic' ? text : text.replace(DONE_TEXT, SAVED_LINE)); // never the claim
                 const cases = [
                     ['it stops', [early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
                     ['it repeats the call', [early(at(EVENING), {}), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
                     ['it saves something else', [early(at(EVENING), {}), call('health.bp.create', { measured_at: iso(MSG_UNIX), systolic: 120, diastolic: 80 }), claim], UNSURE_TEXT, 0],
                     ['it takes only the due dose of the two', [early([PLANNED, at(EVENING)], {}), act(), claim], UNSURE_TEXT, 1],
                     ['two in one step, one extra dose', [both(early(at(EVENING), {}), logPast()), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
+                    ['the same dose twice in one step, one extra dose', [both(early(at(EVENING), {}), early(at(EVENING), {})), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                 ];
                 for (const [name, script, text, doses] of cases) {
                     const p = await run(script, { records: await vaultAt({ verbosity }) });
