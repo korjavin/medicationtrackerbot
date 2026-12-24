@@ -3941,9 +3941,11 @@ async function _addSessionExercise(item) {
         // timestamps, any AI-derived fields). Reopen reloads clean state and
         // cancels any pending timer — the exercise is already persisted above,
         // so there is nothing left to autosave here. Not when it was closed
-        // meanwhile; opened again, it is read once more, now with the exercise.
+        // meanwhile or another one was asked for; opened again, it is read once
+        // more, now with the exercise. `opening` is the last session asked for.
         const { data: shown, opening } = window.WorkoutSessionsState;
-        if ((shown ? shown.id : opening && opening.sessionId) !== sessionData.id) return;
+        const wanted = opening ? opening.sessionId : shown && shown.id;
+        if (String(wanted) !== String(sessionData.id)) return;
         await showWorkoutSessionModal(sessionData.id);
         const added = window.WorkoutSessionsState.logs.findIndex((l) => result && result.id && l.id === result.id);
         if (added >= 0 && window.WorkoutSessionsState.ui === ui) {
