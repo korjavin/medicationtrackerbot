@@ -155,7 +155,10 @@ export async function makeLab(ctx) {
           const set = (id, v) => { document.getElementById(id).value = v; };
           set('bp-systolic', '121'); set('bp-diastolic', '81'); set('bp-notes', `dbl-${x}-`);
           document.getElementById('bp-modal-save-btn').click();
+          let told = false; // the app's own message, read while it stands: its reload takes it away
           const look = () => {
+            const m = document.querySelector('.mt-confirm-modal');
+            if (m && !told) { told = true; console.log(`dbl message ${m.textContent.replace(/\s+/g, ' ').trim().slice(0, 160)}.`); }
             if (window.ModalManager._isVisible('bp-modal')) setTimeout(look, 5);
             else console.log(`dbl saved ${x}`);
           };

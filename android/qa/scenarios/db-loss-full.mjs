@@ -175,8 +175,9 @@ export async function run(ctx, part, product = false) {
             told(row.burst.message);
           }
         } else { 
+          const asked = await lab.now();
           row.save = await saveOne();
-          if (row.save === 'refused') { s.refused++; row.message = await (await page()).evaluate(() => document.querySelector('.mt-confirm-modal')?.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) || 'none').catch((e) => `not read: ${String(e).slice(0, 80)}`); told(row.message); }
+          if (row.save === 'refused') { s.refused++; row.message = /dbl message (.*?)\."/.exec(await shell(`logcat -d -v epoch -T ${asked} | grep "dbl message"; true`))?.[1] || 'none'; told(row.message); }
         }
         if (await lab.alive()) await picture('saved');
       }
