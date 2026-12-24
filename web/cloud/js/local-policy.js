@@ -53,7 +53,7 @@ import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { RELOAD_NOTE_KEY, restart, restartNoteFull, restartNoteOwed, restartNoteShown, wasRestarted, restartOver, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
-import { logIsOld, markLogOld, clearLogOld, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
+import { logIsOld, markLogOld, clearLogOld, logIsBehind, markLogBehind, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
 import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
@@ -714,7 +714,11 @@ export function showReloadNoteOnce(store, { win }) {
     due = win.sessionStorage.getItem(RELOAD_NOTE_KEY) === '1';
     if (due) win.sessionStorage.removeItem(RELOAD_NOTE_KEY);
   } catch { /* storage blocked */ }
-  if (store === 'lost') restartNoteShown();
+  if (store === 'lost') {
+    // Kept for the rebuild, which may come at a later start.
+    if (restartNoteOwed() || wasRestarted()) markLogBehind(win);
+    restartNoteShown();
+  }
   if (!(due || restartNoteOwed()) || store === 'lost') return;
   try {
     const doc = win.document;
@@ -949,7 +953,7 @@ export const LOCAL_VAULT = {
     await afterReplace(win);
   },
   // After a rebuild from the app's own log, for the note on Today (bd
-  // med-4kmt.14.6): null, or { partial, changed } (sync.js readRecordsBack)
+  // med-4kmt.14.6): null, or { partial, behind, changed } (sync.js readRecordsBack)
   // until the person closed it, over restarts too.
   recordsBack: readRecordsBack,
   closeRecordsBack: clearRecordsBack,
@@ -1167,6 +1171,7 @@ export async function rebuildLost({ win = globalThis.window, auto = false, damag
     }
   }
   const partial = kind === 'damaged';
+  const behind = logIsBehind(win) || wasRestarted(); // the second also where local storage took no mark
   const read = await readLostLog({ win, damaged: partial });
   if (typeof read === 'string') {
     // Locked in between: no try. The page reloads after the unlock.
@@ -1174,7 +1179,7 @@ export async function rebuildLost({ win = globalThis.window, auto = false, damag
     return read;
   }
   try {
-    if (await withMaterializationStopped(() => rebuildFromLog(read.gen, read.rows, { partial, note: partial || hasUserContent(read.rows) }))) await afterReplace(win);
+    if (await withMaterializationStopped(() => rebuildFromLog(read.gen, read.rows, { partial, behind, note: partial || behind || hasUserContent(read.rows) }))) await afterReplace(win);
   } catch (e) {
     console.error('[local] rebuild failed', e?.name);
   }

@@ -16,6 +16,7 @@ import { localRecordsPort, mintLogGen, onLocalStoreGone, readAllLocalRecords, re
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { LOG_ANSWER_MS, LOG_INFO_ANSWER_MS } from '../../../cloud/js/local-log.js';
+import { STATE_ANSWER_MS } from '../../../cloud/js/local-state.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
 const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
@@ -1836,7 +1837,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await vi.waitFor(() => expect(shell.state).toBe('has-data'));
             await loseDatabase();
             let first = true;
-            shell.on['local.state'] = async (args) => { if (!args?.set && first) { first = false; await wait(3300); } };
+            shell.on['local.state'] = async (args) => { if (!args?.set && first) { first = false; await wait(STATE_ANSWER_MS + 300); } };
             shell.on['log.begin'] = begin;
             await boot();
             expect(verdict).toBe('start');

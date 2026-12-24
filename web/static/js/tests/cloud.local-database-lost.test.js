@@ -217,7 +217,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 }
                 if (spec !== '/js/local-policy.js') return mod;
                 const win = {
-                    LocalNotifications: notifications, location: { reload }, document: window.document,
+                    LocalNotifications: notifications, location: { reload }, document: window.document, localStorage: window.localStorage,
                     sessionStorage: {
                         getItem: (k) => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: (k) => { session.delete(k); },
                     },
@@ -2226,6 +2226,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             // The app's own log on a full phone (bd med-4kmt.14.5).
             describe('with the app\'s own log', () => {
                 const OLD = 'wg-log-older-than-restore';
+                const BEHIND = 'wg-log-behind';
+                const missing = async () => (await env.window.CloudVault.recordsBack()).behind; // "some may be missing or old"
                 const DL13 = 'Your records aren’t back yet';
                 const comes = (heading) => vi.waitFor(() => expect(held()?.querySelector('h1').textContent).toBe(heading), { timeout: 3000 });
                 const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight);
@@ -2281,11 +2283,43 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     expect(read()).toBe(0); // rule B1b
                     expect(held().textContent).toContain('free up some space on it');
                     await tryAgainBringsBack();
+                    expect(await missing()).toBe(true); // nothing is, but the app can't know
                 });
 
-                // Known limit L16: the log lies on the same full phone. Nothing tells
-                // the next page that rows were still waiting for it.
-                it('the full phone took a save into the store but not into the log, then deleted the store: that save is missing', async () => {
+                it('killed instead of restarted, or opened again before the tap: the note says it all the same', async () => {
+                    const { opens } = await running();
+                    failPut(quota());
+                    await outcome(put(81));
+                    await expectRestart(opens, { full: true });
+                    await lose();
+                    shell.next = 0; // the person opened the app
+                    await bootRestarted();
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                    await boot();
+                    expect(await weights()).toEqual([80]);
+                    expect(await missing()).toBe(true);
+                });
+
+                it('no restart, only the log refused a save: the next start remembers; once the log has every row it forgets', async () => {
+                    await withRecords();
+                    const { log } = appLog;
+                    const real = log.answer;
+                    log.answer = (op, args) => { if (op === 'log.append') throw new Error('write failed'); return real(op, args); };
+                    expect(await outcome(put(81))).toBe('saved');
+                    await vi.waitFor(() => expect(env.window.localStorage.getItem(BEHIND)).toBe('1'));
+                    log.answer = real;
+                    await boot({ [BEHIND]: '1' }); // sends it
+                    await vi.waitFor(() => expect(env.window.localStorage.getItem(BEHIND)).toBeNull());
+                    await lose();
+                    await boot({ [BEHIND]: '1' }); // as if the loss had come before that
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                    await boot();
+                    expect(await missing()).toBe(true);
+                });
+
+                // Limit L16: the log lies on the same full phone. The app says that
+                // something can be missing, not what.
+                it('the full phone took a save into the store but not into the log, then deleted the store: that save is missing, and the note says so', async () => {
                     const { opens } = await running();
                     const { log } = appLog;
                     const real = log.answer;
@@ -2300,6 +2334,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     await bootRestarted();
                     await comes(DL13);
                     await tryAgainBringsBack(); // 80 alone
+                    expect(await missing()).toBe(true);
                 });
 
                 it('a rebuild the full phone refuses: one restart, then DL13 and no second one by itself', async () => {

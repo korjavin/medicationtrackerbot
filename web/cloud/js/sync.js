@@ -2676,7 +2676,7 @@ export function confirmLogged(gen, rows) {
 // get lost in between.
 // From here on the store belongs to that log: no begin and no fill follows.
 // note: false for an app nobody had entered anything in.
-export function rebuildFromLog(gen, rows, { partial = false, note = true } = {}) {
+export function rebuildFromLog(gen, rows, { partial = false, behind = false, note = true } = {}) {
   return withRecordsLock(async () => {
     const byId = new Map(rows.map((r) => [r.recordId, r]));
     let done;
@@ -2699,7 +2699,7 @@ export function rebuildFromLog(gen, rows, { partial = false, note = true } = {})
           }
           for (const r of rows) records.put(r);
           device.put(gen, LOG_GEN_KEY);
-          if (note) device.put({ partial, changed }, RECORDS_BACK_KEY);
+          if (note) device.put({ partial, ...(behind && { behind }), changed }, RECORDS_BACK_KEY);
           const meta = tx.objectStore('sync_meta');
           meta.put(true, RESTORED_KEY);
           meta.put(crypto.randomUUID(), IMPORT_GEN_KEY); // the store holds data, also without an entry (probeLocalRecords)
@@ -2720,6 +2720,7 @@ export function rebuildFromLog(gen, rows, { partial = false, note = true } = {})
 
 // For Today's note after a rebuild, until the person closes it:
 //   partial  the log was damaged
+//   behind   the log can lack saves (local-log.js logIsBehind)
 //   changed  a row the person saved over the empty store gave way to the log's
 const RECORDS_BACK_KEY = 'recordsBack';
 export const readRecordsBack = () => readDeviceValue(RECORDS_BACK_KEY);

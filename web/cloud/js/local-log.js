@@ -93,6 +93,21 @@ export function clearLogOld(win) {
   try { win.localStorage.removeItem(OLD_KEY); } catch { /* it took none */ }
 }
 
+// "Saves can be missing from the log": it did not take a row the store has, or
+// the app restarted itself before the loss, as on a full phone, where the log
+// lies too. A rebuild then says so (limit L16: not which save). Goes once the
+// log has every row. In local storage; where that takes nothing, no word of it.
+const BEHIND_KEY = 'wg-log-behind';
+export const logIsBehind = (win) => {
+  try { return win.localStorage.getItem(BEHIND_KEY) !== null; } catch { return false; }
+};
+export function markLogBehind(win) {
+  try { win.localStorage.setItem(BEHIND_KEY, '1'); } catch { /* L16 */ }
+}
+function clearLogBehind(win) {
+  try { win.localStorage.removeItem(BEHIND_KEY); } catch { /* it took none */ }
+}
+
 // Nothing is rebuilt from a log that never got complete, so it may go, whatever
 // the store holds (rule P12): the lost records' and our own, cut short before
 // the keep mark was removed. Nor from one without an entry.
@@ -266,6 +281,7 @@ export function startLog({ win }) {
     try {
       if (rows.length === 1 && entries[0].body.length > max) { // not even sent
         refused.set(rows[0].recordId, rows[0].clientTs);
+        markLogBehind(win);
         // The one line that names a record type (rule P13a): no record should
         // get this large, so it is a bug to find. The type is one of the app's
         // fixed list, never text from the store; never an id or content.
@@ -275,6 +291,7 @@ export function startLog({ win }) {
       }
       reply = await call(OP, { gen, rows: entries });
     } catch (e) {
+      if (e !== STOPPED) markLogBehind(win);
       if (!REFUSED.has(e?.message)) throw e;
       if (rows.length > 1) { // one row must not hold up the others
         const half = rows.length >> 1;
@@ -321,6 +338,7 @@ export function startLog({ win }) {
       await call('log.complete', { gen });
       complete = true;
     }
+    if (complete && refused.size === 0) clearLogBehind(win);
     if (complete && marked) await clearLogFilled();
     else if (!complete && !marked) await markLogFilled(gen, refused.keys());
     marked = !complete;

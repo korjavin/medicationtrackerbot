@@ -1775,6 +1775,9 @@ describe('DL17 "your records are back" note', () => {
         [{ partial: true, changed: false }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock.'],
         [{ partial: false, changed: true }, 'Your records are back. Check your last entry, it may be missing. If you changed a setting or plan just now, change it again.'],
         [{ partial: true, changed: true }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock. If you changed a setting or plan just now, change it again.'],
+        [{ partial: false, behind: true, changed: false }, 'Your records are back, but some may be missing or old. Check your medicines, doses and stock.'],
+        [{ partial: false, behind: true, changed: true }, 'Your records are back, but some may be missing or old. Check your medicines, doses and stock. If you changed a setting or plan just now, change it again.'],
+        [{ partial: true, behind: true, changed: false }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock.'],
     ])('%o: right above Next up, over re-renders, until it is closed', async (answer, text) => {
         await setup(answer);
         expect(shown()).toBe(true);

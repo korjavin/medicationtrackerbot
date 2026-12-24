@@ -1771,8 +1771,8 @@
     //
     // After a rebuild from the app's own log: above Next up until the person
     // closes it, over restarts too. CloudVault.recordsBack() answers
-    // { partial, changed } or null; it only changes with a rebuild, which
-    // reloads, so it is read once per page.
+    // { partial, behind, changed } or null (sync.js readRecordsBack); it only
+    // changes with a rebuild, which reloads, so it is read once per page.
     let recordsBack; // undefined: not read yet
     let recordsBackRead = null;
 
@@ -1780,11 +1780,13 @@
         if (!note) return;
         note.classList.toggle('hidden', !recordsBack);
         if (!recordsBack) return;
-        const { partial, changed } = recordsBack;
+        const { partial, behind, changed } = recordsBack;
+        const [lead, text] = partial ? ['Some of your records are back.', ' Entries can be missing or old. Check your medicines, doses and stock.']
+            : behind ? ['Your records are back, but some may be missing or old.', ' Check your medicines, doses and stock.']
+                : ['Your records are back.', ' Check your last entry, it may be missing.'];
         note.querySelector('.wg-note__body > span').replaceChildren(
-            el('b', '', partial ? 'Some of your records are back.' : 'Your records are back.'),
-            (partial ? ' Entries can be missing or old. Check your medicines, doses and stock.' : ' Check your last entry, it may be missing.')
-                + (changed ? ' If you changed a setting or plan just now, change it again.' : ''),
+            el('b', '', lead),
+            text + (changed ? ' If you changed a setting or plan just now, change it again.' : ''),
         );
     }
 
