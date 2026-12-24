@@ -1639,7 +1639,7 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
       return;
     }
     // Without that pull a merge does not start: nothing changed, here either.
-    expect(outcome.message).toBe('Could not load the latest records from your account. Check your connection.');
+    expect(outcome.message).toBe('Nothing was merged. The latest records from your account couldn\'t be loaded. Check your internet connection.');
     a.use();
     expect((await a.sync.getSyncStatus(ctx)).importPending).toBe(false);
     expect(await a.ids(IDS)).toEqual(['bp-1']);
@@ -1707,9 +1707,9 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     await vi.waitFor(() => expect(safeAlert).toHaveBeenCalledTimes(1));
     expect(await next.ids(IDS)).toEqual(['bp-1']);
     expect(safeAlert).toHaveBeenCalledWith(
-      'Your account changed on another device before the records you restored or moved here were uploaded. This device now shows your account without them.\n\n'
+      'Your account was changed on another device. This device now shows it as it is there, and the records you restored or moved here may not be in it.\n\n'
       + 'Check your records first. If something is missing, the backup file or copy they came from was not changed.',
-      { title: 'Records not uploaded', tone: 'info' },
+      { title: 'Records may be missing', tone: 'info' },
     );
 
     safeAlert = vi.fn(async () => {}); // OK

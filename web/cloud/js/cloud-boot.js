@@ -613,7 +613,7 @@ window.MedTrackerCloudReady = (async function boot() {
             // (bd med-y5xo). A replace takes the account's place, so it may run
             // offline.
             if (merge && !pulled) {
-                throw new Error('Could not load the latest records from your account. Check your connection.');
+                throw new Error('Nothing was merged. The latest records from your account couldn\'t be loaded. Check your internet connection.');
             }
             // Mark before the wipe: a crash between replaceAllRecords and the
             // marker would let the next open re-bootstrap the stale server
@@ -1072,9 +1072,9 @@ window.MedTrackerCloudReady = (async function boot() {
             try {
                 if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));
                 await window.safeAlert(
-                    'Your account changed on another device before the records you restored or moved here were uploaded. This device now shows your account without them.\n\n'
+                    'Your account was changed on another device. This device now shows it as it is there, and the records you restored or moved here may not be in it.\n\n'
                     + 'Check your records first. If something is missing, the backup file or copy they came from was not changed.',
-                    { title: 'Records not uploaded', tone: 'info' }
+                    { title: 'Records may be missing', tone: 'info' }
                 );
                 await clearImportOvertaken();
             } finally {
