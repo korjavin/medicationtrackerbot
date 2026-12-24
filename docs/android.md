@@ -1803,9 +1803,12 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
 itself end as a damaged database: it is set aside too, and each further try can take more room.
-Way out: "Start new", then Settings → Erase, or free room elsewhere.
+Way out: free room elsewhere on the phone first, then restore again. Only last "Start new", then
+Settings → Erase: that also deletes what was set aside, perhaps the person's only records.
 **Joining an account after a loss does not delete it:** "Start new" left no records, so the invite
 sheet offers no erase. Way out: back to the app without an account, Settings → Erase.
+**"Join and erase", Try again after more than 10 minutes** can say it is done with the old records still
+there (bd med-4kmt.25).
 **Not back below this version:** an older build doesn't know these folders, so its erase answers
 that all is deleted and leaves them. A database whose state was still
 `none` (LocalState) opens as a new install without a word, as before. With no room at all the
