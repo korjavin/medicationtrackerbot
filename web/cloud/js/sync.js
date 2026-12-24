@@ -884,8 +884,7 @@ async function deleteDeviceValue(key) {
 // still there (a re-bootstrap in another flight may have lowered it meanwhile).
 // Anything else must pull. Every caller must check first that
 // assigned[0] === from + 1; `moved` says whether the cursor went forward, and
-// `patch` is meta about the waiting import written with it, unless another tab's
-// flight has ended that import meanwhile: its outcome (a refusal, say) stands.
+// `patch` is meta written with it.
 function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } = {}) {
   if (assigned[0] !== from + 1) throw new Error('sync: ack of a push that is not next to the cursor');
   return withTx(['records', 'pending', 'sync_meta'], (tx) => {
@@ -905,10 +904,7 @@ function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } 
         if (cursor.result !== from) return;
         held.moved = true;
         meta.put(assigned[assigned.length - 1], 'localLastSeq');
-        const waits = meta.get('forceSnapshotPending');
-        waits.onsuccess = () => {
-          if (waits.result) for (const [key, value] of Object.entries(patch)) meta.put(value, key);
-        };
+        for (const [key, value] of Object.entries(patch)) meta.put(value, key);
       };
     });
     return held;
@@ -1880,9 +1876,8 @@ async function uploadImport(ctx) {
   // Advance our cursor to the bump so a subsequent pull sees our own snapshot as
   // the floor (no re-bootstrap) once the marker clears. Dropped after a reset or
   // wiping drop (bd med-w4nq): the wipe took the import and its marker with it,
-  // and a cursor in the emptied store would skip the re-bootstrap. A refusal of
-  // an earlier bump (the quota) is over once one is taken.
-  const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq, importRejected: false, snapshotError: null } });
+  // and a cursor in the emptied store would skip the re-bootstrap.
+  const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq } });
   if (!ack.ok) return false;
   // A flush of an entry made meanwhile pulled past the bump first, so
   // importSent was not noted: go round once more rather than upload without it.
@@ -3179,6 +3174,7 @@ export async function getSyncStatus(ctx) {
     // A full-vault import still stranded on this device (its records are not
     // in 'pending'): the delete flow warns on it too (bd med-kraa).
     importPending: meta.forceSnapshotPending,
+    importSent: meta.importSent !== null, // announced: its upload can have arrived, whatever came after
     // ...or one the server refused for good (the forced snapshot or its bump
     // got a permanent 4xx): those records exist only here and never upload.
     // Its own meta key, so a later maybeSnapshot error can't mask it; cleared
