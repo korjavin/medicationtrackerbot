@@ -1277,11 +1277,19 @@ a forced throw and a forced out-of-memory do not stop the start;
 
 **`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
 forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
-(`wgQAPinScreen`). In between: the 5 s of a late yes with the clock moved and with
+(`wgQAPinScreen`). In between: the 10 s of a late yes with the clock moved and with
 the process ended, a yes that a busy app handles late (`wgQALateHandling`), and the
 activity recreated under the prompt. `results.lockRace.prompt` names the window and process that show
 the real PIN and the phone's sensors. The hooks are in `src/debug` only. API 31's WebView can't run
 the app, so there it checks the unlock prompt only.
+
+**`lock-store`** (bd med-frxn): the lock turned on and off while every preferences
+write fails: the page's message, the switch, a return from Home, a new activity in
+the same process and a restart must all agree. Where the build has `app.restart`,
+one restart goes through it. Then a kill right after a stored change, the PIN
+cancelled or left (no message), a switch-on yes handled after the return (both
+`lock-race` hooks: it must ask by itself), and once each way a really full disk
+(`full-disk.mjs`), then room again.
 
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
 app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
@@ -1946,6 +1954,8 @@ account has its passkey, and cloud mode never shows or checks it.
   dependency); turning on needs a screen lock. Stored as the `shell` pref
   `wgLocalLock`: absent on every install before it, so an upgrade never
   locks anyone out. Not in the backup rules, so a restored phone starts off.
+  Stored before it applies (bd med-frxn): when the write fails nothing changes
+  and `lock.set` rejects with `not stored`, as on iOS.
 - **Lifecycle:** locked at launch and on every `onStop` (Home, Recents, a
   call, another app, the browser, the screen going off) except, while the
   screen is on, the app's own screens — what it starts through
@@ -1967,12 +1977,12 @@ account has its passkey, and cloud mode never shows or checks it.
   lock stays on. *Turn on*: a later yes leaves it on and locked, as on iOS.
   *Unlock*: covered already, so its prompt stays valid — a phone may show the PIN
   as a screen of its own, which stops the app too — but its answer counts only
-  if the app is back within 5 s (`LocalLock.AWAY_MS`); later the return locks and
-  asks. The 5 s run from the answer's arrival, not from its handling by a busy
+  if the app is back within 10 s (`LocalLock.AWAY_MS`); later the return locks and
+  asks. The 10 s run from the answer's arrival, not from its handling by a busy
   app. The answer to a destroyed activity counts for nothing, and every start
   takes over the stored setting. **Limits** on a phone with such a PIN screen
   (none known): the lock can't be switched off, and if the way back from the PIN
-  took over 5 s every time, the app would ask again each time (slowest measured: 2 s).
+  took over 10 s every time, the app would ask again each time (slowest measured: 2 s).
 - **While locked:** the WebView is detached from the window (the page is
   hidden, so `visibilitychange` work waits), every load is deferred, a
   reminder tap is kept and opened after the unlock, Files' bridge ignores
