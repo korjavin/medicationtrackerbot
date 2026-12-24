@@ -11,6 +11,7 @@ final class FlowQAMealLossTests: XCTestCase {
     private struct Failed: Error, CustomStringConvertible { let description: String }
     private let names = ["Alfa", "Bravo", "Kilo", "Delta", "Juliett", "Foxtrot", "Golf", "Hotel", "India", "Sierra"]
     private let rounds = 9
+    private var formNow = 0
 
     nonisolated override func setUp() {
         super.setUp()
@@ -23,8 +24,8 @@ final class FlowQAMealLossTests: XCTestCase {
     func testHome() throws {
         try run("home") {
             XCUIDevice.shared.press(.home)
-            guard self.left() else { return "the app stayed in front after Home" }
-            Thread.sleep(forTimeInterval: 2)
+            self.spin(3)
+            self.picture("home")
             return self.back()
         }
     }
@@ -35,11 +36,11 @@ final class FlowQAMealLossTests: XCTestCase {
             let lock = NSSelectorFromString("pressLockButton")
             guard XCUIDevice.shared.responds(to: lock) else { return "XCUIDevice has no pressLockButton" }
             XCUIDevice.shared.perform(lock)
-            guard self.left() else { return "the app stayed in front after the lock button" }
-            Thread.sleep(forTimeInterval: 2)
+            self.spin(3)
             self.picture("locked")
             XCUIDevice.shared.press(.home) // wakes the screen; without a passcode activate() then unlocks
-            Thread.sleep(forTimeInterval: 1)
+            self.spin(1)
+            self.picture("woken")
             return self.back()
         }
     }
@@ -50,6 +51,7 @@ final class FlowQAMealLossTests: XCTestCase {
         for n in 1...rounds {
             if n == 1 || startEach { try launch() }
             _ = try page("form", n)
+            formNow = n
             let name = names[n - 1]
             let (focused, f) = QA.tapTarget(app, "name", until: { _ in app.keyboards.firstMatch.exists })
             try need(focused, "no keyboard for the name: \(QA.json(f))")
@@ -73,18 +75,25 @@ final class FlowQAMealLossTests: XCTestCase {
         }
     }
 
-    private func left() -> Bool {
-        let end = Date().addingTimeInterval(8)
-        while app.state == .runningForeground, Date() < end { Thread.sleep(forTimeInterval: 0.2) }
-        return app.state != .runningForeground
-    }
+    /// Waits with the run loop turning: under Thread.sleep app.state stays what it was.
+    private func spin(_ seconds: TimeInterval) { RunLoop.current.run(until: Date().addingTimeInterval(seconds)) }
 
+    /// Brings the app back. The page itself says whether it was hidden and is visible again;
+    /// app.state called the app running in front with the home screen up (run 51673466206).
     private func back() -> String? {
-        for _ in 0..<3 {
+        let away = app.state.rawValue
+        let icon = XCUIApplication(bundleIdentifier: "com.apple.springboard").icons["Med Tracker"]
+        for k in 1...3 {
             app.activate()
-            if app.wait(for: .runningForeground, timeout: 10) { return nil }
+            spin(2)
+            if k > 1, icon.exists, icon.isHittable { icon.tap() }
+            let end = Date().addingTimeInterval(10)
+            while Date() < end {
+                if let v = probe(), v["phase"] as? String == "form", v["meal"] as? Int == formNow, v["left"] as? Bool == true { return nil }
+                spin(0.3)
+            }
         }
-        return "the app did not come back to the front"
+        return "the page never said that it was hidden and visible again; app.state away \(away), now \(app.state.rawValue)"
     }
 
     /// FlowQACoreLocalTests' own start of the meal step.
@@ -98,23 +107,27 @@ final class FlowQAMealLossTests: XCTestCase {
         app.launch()
     }
 
+    /// What the probe's node says now. Through snapshot(): it throws when the page reloads
+    /// between the look and the read, where `label` fails the test.
+    private func probe() -> [String: Any]? {
+        let node = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "{\"meal\"")).firstMatch
+        guard node.exists, let label = (try? node.snapshot())?.label, let brace = label.lastIndex(of: "}") else { return nil } // WebKit appends the role
+        return (try? JSONSerialization.jsonObject(with: Data(label[...brace].utf8))) as? [String: Any]
+    }
+
     /// The probe's node once it says `phase` of round `n`.
     private func page(_ phase: String, _ n: Int) throws -> [String: Any] {
-        let node = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "{\"meal\"")).firstMatch
         let end = Date().addingTimeInterval(180)
-        var last = "none"
+        var last: [String: Any] = [:]
         repeat {
-            if node.exists {
-                last = node.label // WebKit appends the role
-                if let brace = last.lastIndex(of: "}"),
-                   let v = (try? JSONSerialization.jsonObject(with: Data(last[...brace].utf8))) as? [String: Any] {
-                    if v["phase"] as? String == phase, v["meal"] as? Int == n { return v }
-                    try need(v["phase"] as? String != "error", "the probe: \(last)")
-                }
+            if let v = probe() {
+                last = v
+                if v["phase"] as? String == phase, v["meal"] as? Int == n { return v }
+                try need(v["phase"] as? String != "error", "the probe: \(QA.json(v))")
             }
             Thread.sleep(forTimeInterval: 0.3)
         } while Date() < end
-        try need(false, "the page never said \(phase) \(n); last: \(last)")
+        try need(false, "the page never said \(phase) \(n); last: \(QA.json(last))")
         return [:]
     }
 

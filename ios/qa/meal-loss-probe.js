@@ -79,7 +79,14 @@
             }
             return p;
         };
-        put({ meal: n, phase: 'form', build, before, last: s.last });
+        const form = { meal: n, phase: 'form', build, before, last: s.last };
+        put(form);
+        // Tells the test that the page was hidden and is visible again.
+        let hidden = false;
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'hidden') hidden = true;
+            else if (hidden && !saved) put({ ...form, left: true });
+        });
         watch();
         while (!saved || open()) await sleep(50);
         const closed = now();
