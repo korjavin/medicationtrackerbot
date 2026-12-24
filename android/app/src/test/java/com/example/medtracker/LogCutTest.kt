@@ -160,7 +160,7 @@ class LogCutTest {
             assertEquals(what, blobsBefore, tree(File(aside, "wg-aside-1.blob")))
             val there = tree(File(aside, "wg-aside-1.leveldb"))
             assertEquals("$what: the other file's unfinished end is not cut either", before, there)
-            assertTrue("$what: $line", Regex("shell \\w+ cut bad size=\\d+ aside ms=\\d+$").containsMatchIn(line))
+            assertTrue("$what: $line", Regex("shell \\w+ cut bad size=\\d+ aside bytes=${(before.values + blobsBefore.values).sumOf { it.size }} ms=\\d+$").containsMatchIn(line))
             val other = lines(if (inLog) "manifest" else "log").single()
             assertTrue("$what: $other", " cut unfinished size=224 ms=" in other)
         }

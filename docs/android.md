@@ -1727,7 +1727,8 @@ WebView 113.
   the cut is not tried again in that process.
 - **Diagnostics:** one line per file and process, `shell log cut <kind> …ms=<n>`
   and `shell manifest cut <kind> …ms=<n>`: `cut
-  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad … aside` or
+  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad … aside bytes=<n>` (what was set
+  aside, blobs included; left out if it can't be read) or
   `bad … aside failed <class>` (next section), `unfinished` (the MANIFEST beside a bad log, not cut), `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`;
   for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
@@ -1802,6 +1803,7 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
 itself end as a damaged database: it is set aside too, and each further try can take more room.
+Way out: "Start new", then Settings → Erase, or free room elsewhere.
 **Joining an account after a loss does not delete it:** "Start new" left no records, so the invite
 sheet offers no erase. Way out: back to the app without an account, Settings → Erase.
 **Not back below this version:** an older build doesn't know these folders, so its erase answers
