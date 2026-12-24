@@ -331,7 +331,7 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
     // viewport, and the foot then sits behind the bar. An inputmode change on
     // the focused field makes WebKit measure again. jsdom has no keyboard; this
     // pins when the dock asks and that the field keeps its own mode.
-    it('iOS WebKit only: asks for a fresh keyboard measure once per settled height, inputmode restored', () => {
+    it('iOS WebKit only: asks for a fresh keyboard measure at each height not known to be right, inputmode restored', () => {
         const { window, document } = env;
         vi.useFakeTimers();
         const realSet = window.setTimeout;
@@ -353,8 +353,20 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
             expect(document.activeElement).toBe(input);
             const modes = [];
             const set = input.setAttribute.bind(input);
-            input.setAttribute = (n, v) => { if (n === 'inputmode') modes.push(v); set(n, v); };
-            const asks = () => { vi.advanceTimersByTime(1000); return modes.splice(0).length; };
+            // WebKit's answer to an ask: the bad height becomes the right one.
+            let answer = null;
+            let count = 0;
+            const flip = (n, v) => {
+                if (n !== 'inputmode') return;
+                modes.push(v);
+                if (modes.length === 1) { count += 1; if (answer) setTimeout(() => keyboard(answer), 500); }
+            };
+            input.setAttribute = (n, v) => { flip(n, v); set(n, v); };
+            const asks = () => {
+                count = 0;
+                for (let i = 0; i < 100; i += 1) { modes.length = 0; vi.advanceTimersByTime(100); }
+                return count;
+            };
 
             // Android, desktop: never.
             keyboard(401);
@@ -364,17 +376,27 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
                 value: { supports: (prop, value) => prop === '-webkit-touch-callout' && value === 'none' },
                 configurable: true, writable: true,
             });
-            // Heights that follow each other quickly are one ask, for the last.
+            answer = 401;
+            // Heights that follow each other quickly are one ask, for the last;
+            // the corrected height is asked about once more, then it is quiet.
             keyboard(428);
             keyboard(469);
-            expect(asks()).toBeGreaterThan(0);
+            expect(asks()).toBe(2);
+            expect(window.visualViewport.height).toBe(401);
             expect(input.getAttribute('inputmode')).toBe(before);
-            // The corrected height is asked about once, then it stays quiet —
-            // also if the two heights keep alternating.
             keyboard(401);
-            expect(asks()).toBeGreaterThan(0);
-            keyboard(401);
-            keyboard(469);
+            expect(asks()).toBe(0);
+            // The bad frame again in the same focus is corrected each time.
+            for (let i = 0; i < 2; i += 1) {
+                keyboard(469);
+                expect(asks()).toBe(1);
+                expect(window.visualViewport.height).toBe(401);
+            }
+            // A height iOS insists on is right: one ask, no loop.
+            answer = null;
+            keyboard(500);
+            expect(asks()).toBe(1);
+            keyboard(500);
             expect(asks()).toBe(0);
 
             // The next keyboard starts over; a closed one is left alone.
@@ -392,7 +414,7 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
             input.setAttribute('inputmode', 'decimal');
             modes.length = 0;
             keyboard(427);
-            vi.advanceTimersByTime(1000);
+            vi.advanceTimersByTime(400);
             expect(modes).toEqual(['numeric', 'decimal']);
         } finally {
             window.setTimeout = realSet;

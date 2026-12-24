@@ -121,30 +121,46 @@
     // bar (med-ip52). Nothing the page can read tells the two states apart, but
     // an inputmode change on the focused field makes WebKit reload the input
     // views, and iOS then announces the real frame. So once the height settles
-    // the mode is flipped and put straight back — once per height and field,
-    // which also bounds it. Already right: iOS repeats the same frame; on a
-    // password field its suggestions row can blink and move the sheet with it.
+    // the mode is flipped and put straight back.
+    // A height the answer does not shorten is right, and is not asked about
+    // again in this focus; a bad one is, each time it comes back. It cannot
+    // loop by itself: every ask settles a height or lands on a shorter one.
+    // Already right: iOS repeats the same frame; on a password field its
+    // suggestions row can blink and move the sheet with it.
     const SETTLE_MS = 300;
-    let settle = 0;
+    // Judge the answer only once it and that blink are over (up to 1.2 s on a
+    // loaded Simulator).
+    const ANSWER_MS = 2000;
+    let timer = 0;
+    let waiting = false;
     let field = null;
-    const asked = new Set();
+    const right = new Set();
 
     function remeasure(kb) {
-        clearTimeout(settle);
         const el = document.activeElement;
-        if (!kb || el !== field) asked.clear();
+        if (!kb || el !== field) {
+            right.clear();
+            waiting = false;
+        }
         field = kb ? el : null;
+        if (waiting) return;
+        clearTimeout(timer);
         if (!kb || !isIOS() || !el.matches('input, textarea') || !el.closest('.wg-sheet, .wg-page, .mt-confirm-modal')) return;
         const height = Math.round(window.visualViewport.height);
-        if (asked.has(height)) return;
-        settle = setTimeout(() => {
+        if (right.has(height)) return;
+        timer = setTimeout(() => {
             if (document.activeElement !== el) return;
-            asked.add(height);
             const mode = el.getAttribute('inputmode');
             // The nearest other mode: a number pad must not flash letters.
             el.setAttribute('inputmode', { text: 'search', decimal: 'numeric', numeric: 'decimal' }[mode] || 'text');
             if (mode === null) el.removeAttribute('inputmode');
             else el.setAttribute('inputmode', mode);
+            waiting = true;
+            timer = setTimeout(() => {
+                waiting = false;
+                if (Math.round(window.visualViewport.height) >= height) right.add(height);
+                dock();
+            }, ANSWER_MS);
         }, SETTLE_MS);
     }
 
