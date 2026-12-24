@@ -2481,7 +2481,8 @@ export function onLocalCommit(fn) {
 //                    begin and by every replace of the whole store, never
 //                    removed. It does not say that the shell has that log.
 //   'logKeep'        a restore from the loss screen, or over a store without a
-//                    generation, or its first generation: the log there is may be the lost records' and
+//                    generation (true), or its first generation ('first',
+//                    which is no sign of a restore, probeLocalRecords): the log there is may be the lost records' and
 //                    is to be kept. Removed once the shell confirmed the new
 //                    log. A store with it never counts as one that lost its
 //                    data, also without a generation.
@@ -2510,7 +2511,7 @@ export async function readLogGen() {
   const [gen, keep, filled] = await withStore('device', 'readonly', (store) => Promise.all([
     reqToPromise(store.get(LOG_GEN_KEY)), reqToPromise(store.get(LOG_KEEP_KEY)), reqToPromise(store.get(LOG_FILLED_KEY)),
   ]));
-  return { gen: gen ?? null, keep: keep === true, filled: gen !== undefined && filled === gen };
+  return { gen: gen ?? null, keep: keep !== undefined, filled: gen !== undefined && filled === gen };
 }
 
 export function clearLogKeep() {
@@ -2530,9 +2531,11 @@ export async function mintLogGen() {
   await withTx(['device'], (tx) => {
     const store = tx.objectStore('device');
     // The first one: the shell's log may be that of lost records. Here, since a
-    // start after a stop before the begin finds a generation.
+    // start after a stop before the begin finds a generation. Not `true`: this
+    // store was not restored, and its loss is still to be told.
     const had = store.get(LOG_GEN_KEY);
-    had.onsuccess = () => { if (had.result === undefined) store.put(true, LOG_KEEP_KEY); };
+    const keep = store.get(LOG_KEEP_KEY);
+    keep.onsuccess = () => { if (had.result === undefined && keep.result === undefined) store.put('first', LOG_KEEP_KEY); };
     store.delete(LOG_FILLED_KEY);
     store.put(gen, LOG_GEN_KEY);
   }, { durability: 'strict' });
@@ -2692,8 +2695,8 @@ export function clearRestoredMark() {
 //             Every start writes rows of its own, the ledger cut, so `any`
 //             alone is also true over a store that lost everything.
 //   content   a live row of `types`; not looked for when `live` is false
-//   restored  the mark above, or 'logKeep', which every replace over a store
-//             without a generation leaves: that store is no loss either
+//   restored  the mark above, or 'logKeep' as true, which every replace over a
+//             store without a generation leaves: that store is no loss either
 // pageOpen: the app runs, so a closed connection is reported like any other
 // read's, and the store is not reopened behind its back.
 export function probeLocalRecords(types, { live = true, pageOpen = false } = {}) {

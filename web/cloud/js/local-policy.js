@@ -52,15 +52,11 @@ import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { RELOAD_NOTE_KEY, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
-import { logIsOld, markLogOld, clearLogOld, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
+import { logIsOld, markLogOld, clearLogOld, beginLogAfterReplace, lossChecked, maySetReminders, RESCHEDULE_EVENT } from './local-log.js';
 import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
-// Settings → Notifications fires this on the document once iOS permission is
-// granted, so the schedule lands now instead of on the next open. settings.js
-// is a classic script and spells the name out; the integration test pins both.
-const RESCHEDULE_EVENT = 'wg:local-reminders-reschedule';
 // Fired on the document after every device schedule attempt (detail: the
 // result, as lastReminderSchedule returns it); settings.js spells it out too.
 const SCHEDULED_EVENT = 'wg:local-reminders-scheduled';

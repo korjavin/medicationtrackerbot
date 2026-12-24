@@ -1160,6 +1160,12 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(typeof logGen).toBe(has ? 'undefined' : 'string');
         }
 
+        it('a first generation leaves the keep mark of a restore as it is', async () => {
+            await restoredOverEmptyStart(async () => false);
+            await mintLogGen();
+            expect((await logKeys()).logKeep).toBe(true);
+        });
+
         it.each([
             ['lists the op', undefined],
             ['does not answer which ops it has', never],
@@ -1774,12 +1780,14 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shortLimit([LOG_ANSWER_MS]);
             let answer;
             shell.on['log.info'] = () => new Promise((resolve) => { answer = resolve; });
-            await boot();
-            expect(env.window.LocalNotifications.schedule).toHaveBeenCalled();
+            await boot({ quiet: true });
+            await wait(200); // past the limit: an empty list would stop the old reminders
+            expect(env.window.LocalNotifications.schedule).not.toHaveBeenCalled();
             const added = await put(90);
             shell.on = {};
             answer();
             await vi.waitFor(() => expect(shell.state).toBe('lost'));
+            expect(env.window.LocalNotifications.schedule).not.toHaveBeenCalled();
             vi.restoreAllMocks();
             await boot();
             expect(verdict).toBe('lost');
@@ -1787,18 +1795,68 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(await stored()).toEqual(expect.arrayContaining([...before, expect.objectContaining({ recordId: added.recordId })]));
         });
 
-        it('a silent shell stops the reminders of an empty app for 15 s only, and the loss screen will not say that the old ones ring', async () => {
+        // The empty list waits for log.info or its limit (here 700 ms for 60 s).
+        it.each([
+            ['no answer at all', null],
+            ['the answer, a log that never got complete', 300],
+        ])('an empty app, and log.info is late: its empty list goes out after %s, and the loss screen will not say that the old ones ring', async (_, late) => {
+            await withLog();
+            shell.log.active.complete = false;
+            await loseDatabase();
+            shell.state = 'none';
+            const real = globalThis.setTimeout;
+            vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, { [LOG_ANSWER_MS]: 30, [LOG_INFO_ANSWER_MS]: 700 }[ms] ?? ms, ...rest));
+            let answer;
+            shell.on['log.info'] = () => new Promise((resolve) => { answer = resolve; });
+            await boot({ quiet: true });
+            const { schedule } = env.window.LocalNotifications;
+            await wait(late ?? 300);
+            expect(schedule).not.toHaveBeenCalled();
+            if (late) answer();
+            await vi.waitFor(() => expect(schedule).toHaveBeenCalled(), { timeout: 3000 });
+            await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'));
+        });
+
+        it('log.info is late: a medicine added meanwhile sets its reminders, and with the last one deleted they are cleared', async () => {
             await withLog();
             await loseDatabase();
             shell.state = 'none';
-            shell.on['log.info'] = () => new Promise(() => {});
-            const from = Date.now();
-            await boot({ patience: 20000 });
-            expect(env.window.LocalNotifications.schedule).toHaveBeenCalled();
-            expect(Date.now() - from).toBeGreaterThan(14000);
-            await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'));
-        }, 40000);
+            shortLimit([LOG_ANSWER_MS]);
+            shell.on['log.info'] = never;
+            await boot({ quiet: true });
+            await wait(200);
+            const { schedule } = env.window.LocalNotifications;
+            expect(schedule).not.toHaveBeenCalled();
+            const medicine = { name: 'Aspirin', dosage: '100mg', schedule: '{"type":"daily","times":["09:00"]}' };
+            const { id } = await env.window.apiCall('/api/medications', 'POST', medicine);
+            await vi.waitFor(() => expect(schedule.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0), { timeout: 5000 });
+            await env.window.apiCall(`/api/medications/${id}`, 'POST', { ...medicine, archived: true });
+            await vi.waitFor(() => expect(schedule.mock.calls.at(-1)[0]).toEqual([]), { timeout: 5000 });
+        }, 15000);
 
+        // The first generation's keep mark is no sign of a restore (S12).
+        it.each([
+            ['fails', () => { throw new Error('write failed'); }],
+            ['is not answered', never],
+            ['ends the page', () => DEAD],
+        ])('no log, the state comes late, and the first begin %s: the loss screen still comes, at every start', async (how, begin) => {
+            await withLog();
+            shell.log.answer('log.erase');
+            await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+            await loseDatabase();
+            let first = true;
+            shell.on['local.state'] = async (args) => { if (!args?.set && first) { first = false; await wait(3300); } };
+            shell.on['log.begin'] = begin;
+            await boot();
+            expect(verdict).toBe('start');
+            await vi.waitFor(() => expect(logCalls('log.begin')).toHaveLength(1));
+            await wait(1000);
+            if (how !== 'ends the page') expect(shell.state).toBe('lost');
+            for (let start = 0; start < 2; start += 1) {
+                await boot();
+                expect(verdict).toBe('lost');
+            }
+        }, 15000);
         it('killed right after the records are in: the Health bookmarks are gone already', async () => {
             await lost();
             const win = lostWin();
