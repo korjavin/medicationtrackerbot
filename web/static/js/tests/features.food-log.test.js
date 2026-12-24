@@ -507,6 +507,44 @@ describe('Food list: an older load never replaces a newer one', () => {
         expect(rows()).toEqual(['Toast', 'Soup']);
     });
 
+    // The order traced on an iPhone: the list answers come old, old, new, new, new,
+    // but a run that got an old one ends last, on a step between answer and drawing.
+    it.each(['week totals', 'cache write'])('old answers first, new ones after, the old run\'s %s ends last: the new list stays', async (step) => {
+        const gate = deferred();
+        const answers = [];
+        let slow = true;
+        let held = 0;
+        const wait = async () => { held += 1; await gate.promise; };
+        const inner = window.apiCall;
+        window.apiCall = async (url, ...rest) => {
+            const v = await inner(url, ...rest);
+            if (url.startsWith('/api/food/log?')) answers.push(v.length === 1 ? 'old' : 'new');
+            if (url.startsWith('/api/food/stats') && slow && step === 'week totals') await wait();
+            return v;
+        };
+        const api = window.MedTrackerDB.ApiCache;
+        const set = api.set;
+        api.set = async (key, v) => {
+            await set(key, v);
+            if (key === KEY && slow && step === 'cache write') await wait();
+        };
+        const old = [window.loadFoodLogs(), window.loadFoodLogs()];
+        await vi.waitFor(() => expect(held).toBeGreaterThan(0));
+        await settle(); // both runs, or the one read they share, stand at the slow step
+        slow = false;
+        await save('Soup', 321);
+        await Promise.all([window.loadFoodLogs(), window.loadFoodLogs(), window.loadFoodLogs()]);
+        await settle();
+        expect(rows()).toEqual(['Toast', 'Soup']);
+        gate.resolve();
+        await Promise.all(old);
+        await settle();
+        expect(answers.join(' ')).toMatch(/^(old )+new( new)*$/);
+        expect.soft(rows()).toEqual(['Toast', 'Soup']);
+        expect.soft(kcal()).toBe('451');
+        expect.soft(cachedNames()).toEqual(['Toast', 'Soup']);
+    });
+
     it('two quick saves: the read of the first, answered last, does not drop the second', async () => {
         const first = holdNextRead();
         await save('Soup', 321);
