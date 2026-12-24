@@ -96,7 +96,7 @@ export async function run(ctx, part, product = false) {
       const b = lab.bytes(`${ASIDE}/${name}`); mkdirSync(dest, { recursive: true }); writeFileSync(join(dest, name), b); const behind = batches(b);
       return { name, bytes: b.length, behind: behind.length, onlyCleanUps: behind.length > 0 && behind.at(-1).end === b.length && behind.every((x) => x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(NOTE))) };
     });
-    const said = [...new Set(lines.filter((l) => /\brepaired\b/.test(l || '')))];
+    const said = [...new Set(lines.map((l) => /\brepaired\b.*/.exec(l || '')?.[0]).filter(Boolean))]; // the same line comes with and without its time
     return { said, ends, repaired: said.length > 0 || ends.length > 0, agree: said.filter((l) => !/\bunkept\b/.test(l)).length === ends.length && ends.every((x) => x.onlyCleanUps) };
   };
   // The words of med-4kmt.24 L7, line by line and in order: repaired, almost + its reason, behind, or a plain bad.
@@ -451,7 +451,13 @@ export async function run(ctx, part, product = false) {
       };
       row.starts.push(await open());
       await picture('start');
-      if (part === 'repair' && i === 1 && !r.cutOff) { r.cutOff = row.cutOff = true; log('ADB CUT OFF BY THE TEST'); execFileSync('adb', ['reconnect'], { timeout: 60_000 }); await sleep(3000); }
+      if (part === 'repair' && i === 1 && !r.cutOff) { r.cutOff = row.cutOff = true; log('ADB CUT OFF BY THE TEST'); // As in 51606815702: adb's server stays, the device is gone for a moment.
+        // Playwright gives its device up for good only when its look (every half second) falls into that moment, so until it does.
+        let gone = 0; ctx.device.once('close', () => { gone = Date.now(); }); let tries = 0;
+        for (; tries < 20 && !gone; tries++) { try { execFileSync('adb', tries % 2 ? ['reconnect'] : ['shell', 'setprop ctl.restart adbd'], { timeout: 60_000 }); } catch { /* cut off is the point */ } await sleep(1500); }
+        execFileSync('adb', ['wait-for-device'], { timeout: 120_000 }); if (!gone) await ctx.device.close();
+        log('PLAYWRIGHT LOST ITS DEVICE', gone ? `after ${tries} breaks` : 'only by hand');
+      }
       if (part === 'nocache' && i === 0) { // the change must leave Today whole, else the row says nothing about the app
         const doses = await (await page()).waitForFunction(() => /Lisinopril/.test(document.getElementById('today-content')?.textContent), null, { timeout: 30_000 }).then(() => true, () => false);
         if (!doses) { r.void = 'Today does not show its doses'; await picture('no-doses'); await empty(); await halt(); throw Object.assign(new Error(r.void), { stopAll: true }); }
@@ -520,7 +526,7 @@ export async function run(ctx, part, product = false) {
         row.forced = { log: l.name, at, reads: (await look()).log };
         if (row.forced.reads !== 'damaged') throw new Error(`not counted: the hand damage does not read as damaged: ${JSON.stringify(row.forced)}`);
       }
-      if (part === 'repair' && !s.forced) {
+      if (part === 'repair' && !s.forced && !/none refused/.test(row.burst?.end || '')) {
         const { log: l } = await lab.inspect(app); const old = await lab.topLog(app); const now = shaped(old); const d = decide(now);
         if (d.kind !== 'repaired' || d.keep < old.length) throw new Error(`not counted: the shape is not the one that is repaired: ${JSON.stringify(d)}`);
         await lab.putFile(app, l.name, now);
