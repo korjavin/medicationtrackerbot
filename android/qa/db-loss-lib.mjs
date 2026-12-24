@@ -59,12 +59,37 @@ export async function makeLab(ctx) {
       let page;
       for (let i = 0; i < 3 && !page; i++) page = await ctx.attachPage();
       if (!page) throw new Error('no page');
+      if (s.name === 'app' && lab.local) await lab.checkLocal(page);
       if (s.name === 'app') {
         await ctx.waitLocalReady(page);
         await page.waitForFunction(() => window.MedTrackerCloudReady, null, { timeout: 60_000 });
         await page.evaluate(() => window.MedTrackerCloudReady);
       } else await page.waitForFunction(() => window.bare?.ready || window.bare?.failed, null, { timeout: 60_000 });
       return page;
+    },
+    /**
+     * localStorage beside the database (med-4kmt.14.5 O1, med-4kmt.15): a fixed value and a counter, read and written
+     * at every start once a row sets `lab.local = {}`. The stores put back never touch it, so it lives through every
+     * stop of the run. The engine writes it seconds later, so the last number may be missing after a stop; one that
+     * an earlier start has already read back may not.
+     */
+    local: null,
+    async checkLocal(page) {
+      const o = lab.local;
+      try {
+        await page.waitForURL((u) => u.href.startsWith(`${ctx.LOCAL_ORIGIN}/`), { timeout: 30_000 });
+        o.n = (o.n || 0) + 1;
+        const got = await page.evaluate((n) => {
+          const g = { fixed: localStorage.getItem('dblFixed'), n: Number(localStorage.getItem('dblN') || 0) };
+          localStorage.setItem('dblFixed', 'yes'); localStorage.setItem('dblN', String(n));
+          return g;
+        }, o.n);
+        o.last = got; o.starts = (o.starts || 0) + 1;
+        if (o.starts === 1) { o.seen = 0; return; }
+        if (got.n < o.n - 1) o.lastNumberMissing = (o.lastNumberMissing || 0) + 1;
+        if ((o.seen > 0 && got.fixed !== 'yes') || got.n < o.seen) { o.gone = (o.gone || 0) + 1; ctx.log('LOCAL STORAGE GONE', JSON.stringify(o)); }
+        o.seen = got.n;
+      } catch (e) { o.unread = (o.unread || 0) + 1; ctx.log('local storage not read', String(e?.message).split('\n')[0]); }
     },
     /** What the store holds: seed rows as id → hash, our saves as numbers. */
     state(s, page) {
@@ -375,6 +400,7 @@ export async function makeLab(ctx) {
         st = await lab.state(s, page);
       } catch (e) { if (!lossOf(await lab.logs(t))) throw e; }
       const loss = lossOf(await lab.logs(t));
+      if (loss && lab.local) { const k = lab.local.last?.fixed === 'yes' ? 'lossAndStillThere' : 'lossAndNotThere'; lab.local[k] = (lab.local[k] || 0) + 1; }
       await lab.stop(); await lab.gone();
       return { loss, ids: Object.keys(st.seed), ns: st.ns };
     },

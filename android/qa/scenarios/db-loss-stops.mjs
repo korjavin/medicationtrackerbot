@@ -39,6 +39,7 @@ export async function run(ctx, part) {
     for (const d of reals) { await lab.load(app, FIXTURES + d); await lab.keep(app, d); }
   });
   const arm = (await lab.hasCut()) ? 'with' : 'without';
+  r.localStorage = lab.local = {}; // read and written at every start from here on
   const base = {}; const slotLogs = {};
   for (const slot of ['whole', 'hand', ...reals]) {
     await place(slot); slotLogs[slot] = await lab.topLog(app);
