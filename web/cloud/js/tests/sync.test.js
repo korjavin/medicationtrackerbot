@@ -5909,7 +5909,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     await saveOnB('bp-3');
     const b = await device(server, ctx);
     await b.sync.pullOnOpen(ctx);
-    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
     vi.stubGlobal('indexedDB', idb);
     server.snapshotGarbled = true;
     await healed.sync.pullOnOpen(ctx);
