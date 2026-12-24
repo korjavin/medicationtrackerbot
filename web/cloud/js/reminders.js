@@ -523,9 +523,12 @@ function scheduleLocalNotifications(entries, pref, opts, repeats) {
   let items = [];
   localChain = localChain
     .then(async () => {
+      // Read before the gate waits and before openTags is built: a dose that falls due in between is then still
+      // among the items, else no list names it and the Android shell drops it before it rang (bd med-9chj).
+      const nowUnix = Math.floor(Date.now() / 1000);
       const allowed = await localScheduleGate?.(); // may wait: what is open now is read after it
       const device = await deviceSchedule(local, pref, repeats);
-      items = localNotificationItems(entries, pref, undefined, { ...opts, device });
+      items = localNotificationItems(entries, pref, nowUnix, { ...opts, device });
       if (allowed && !allowed(items)) return;
       // An old shell gets exactly today's call: schedule(items).
       const scheduled = await withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);

@@ -2783,7 +2783,7 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             return createMockResponse({ status: 503, json: {} });
         });
         vi.stubGlobal('fetch', recorder);
-        env = loadFrontendEnv();
+        env = loadFrontendEnv({ withWorkout: true });
         env.window.fetch = recorder;
         // The shell: setEgressHosts {hosts} → {changed} (Shell.swift); no
         // device reminders here. window.Attest is native/attest.js's ios impl,
@@ -2842,8 +2842,8 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             expect(el).not.toBeNull();
             return el;
         });
-        // Local copy: through our server, what it keeps, per iPhone, and a
-        // reinstall continues the same allowance (bd med-o7zq.26).
+        // Local copy: through our server, what it keeps on this iPhone's
+        // trial, and that a reinstall is linked to it (bd med-o7zq.26).
         expect(modal.textContent).toMatch(/through our server/i);
         expect(modal.textContent).toMatch(/App Attest/);
         // med-ckm5.11: four facts, the iOS Device check among them; the rest under Full details.
@@ -2851,16 +2851,17 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             .toEqual(['What’s sent', 'Where it goes', 'Device check', 'Rather use your own key?']);
         expect(modal.querySelector('.wg-facts').textContent).toMatch(/Apple App Attest confirms this is the real app/);
         expect(modal.querySelector('details.wg-disc').open).toBe(false);
-        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/reinstalling the app continues the same allowance/i);
-        expect(modal.textContent).toMatch(/free AI requests on this iPhone/i);
-        expect(modal.textContent).toMatch(/reinstalling the app continues the same allowance/i);
-        expect(modal.textContent).not.toMatch(/gives up the rest/i);
+        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/a code that links a reinstall to the same trial/);
+        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/this iPhone’s trial has used/);
+        expect(modal.textContent).toMatch(/Don’t count on a new trial after reinstalling the app/);
+        expect(modal.textContent).toMatch(/imported from Apple Health\./);
+        expect(modal.textContent).not.toMatch(/Android|Google|Health Connect/);
         // Voice (bd med-o7zq.23): what goes where, and the minutes.
         expect(modal.textContent).toMatch(/voice calls/i);
         expect(modal.textContent).toMatch(/ElevenLabs account/);
         // Shown before the grant, so no numbers: the limits are the server's
         // (bd med-o7zq.28), shown in Settings once granted.
-        expect(modal.textContent).toMatch(/free minutes of voice calls on this iPhone, with a daily limit/);
+        expect(modal.textContent).toMatch(/free minutes of voice calls with a daily limit and a total limit/);
         expect(modal.textContent).toMatch(/comes back after the call ends/);
         expect(modal.textContent).not.toMatch(/\d+ (free )?minutes/);
         modal.querySelector('[data-trial-consent-choice="allow"]').click();
@@ -2963,6 +2964,61 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining('Add an OpenAI key'));
             expect(lastHosts()).toEqual([]);
             expect(toBase()).toEqual([]);
+        });
+
+        // The stats card's button for one exercise the catalog doesn't know.
+        async function tagButton({ outdated = true } = {}) {
+            const { window, document } = env;
+            const local = window.fetch;
+            window.fetch = async (url, init) => (String(url).includes('exercises-catalog.json')
+                ? { ok: true, status: 200, json: async () => ({ exercises: [{ name: 'Bench Press', body_part: 'chest' }] }) }
+                : local(url, init));
+            window.safeToast = vi.fn();
+            if (outdated) await outdatedYes(window);
+            window.WorkoutStats.setView('balance');
+            const stats = document.getElementById('workout-stats-display');
+            window._renderWorkoutStats(stats, { total_sessions: 1, exercise_totals: [{ exercise_name: 'Mystery Move', session_count: 1, sets: 2, total_volume_kg: 50 }] });
+            return vi.waitFor(() => {
+                const btn = stats.querySelector('.wg-workouts-stats__auto-tag');
+                expect(btn).not.toBeNull();
+                return btn;
+            });
+        }
+
+        it('"Tag with AI" in the workout stats asks too; Not now sends no exercise name and is not asked again', async () => {
+            const { window, document } = env;
+            const tag = await tagButton();
+            tag.click();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'deny');
+            await vi.waitFor(() => expect(tag.disabled).toBe(false));
+            expect(await storedConsent()).toMatchObject({ anon: false });
+
+            tag.click(); // a no is not asked again
+            await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledTimes(2));
+            expect(anonSheet(document)).toBeNull();
+            expect(toBase()).toEqual([]);
+        });
+
+        it('"Tag with AI": nothing goes out before Allow; after it the button reaches our server', async () => {
+            const { window, document } = env;
+            const tag = await tagButton();
+            bridge.mockImplementation(async (op, args) => (op === 'setEgressHosts' ? { changed: args.hosts.length > 0 } : null));
+            tag.click();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'allow');
+            await vi.waitFor(async () => expect(await storedConsent()).toMatchObject({ anon: true, agreed: { anon: SHIPPED_ANON + 1 } }));
+            await new Promise((r) => setTimeout(r, 20));
+            expect(toBase()).toEqual([]);
+
+            // The reloaded page, as in the meal test above.
+            bridge.mockImplementation(async (op) => (op === 'setEgressHosts' ? { changed: false } : null));
+            await window.CloudVault.trial.apply();
+            (await tagButton({ outdated: false })).click();
+            await vi.waitFor(() => expect(toBase().length).toBeGreaterThan(0));
+            expect(anonSheet(document)).toBeNull();
         });
 
         it.each([[null], [false]])('stored %s: the add-a-key message, no sheet', async (anon) => {
@@ -3710,8 +3766,7 @@ describe('local-only mode trial pass across reinstalls (med-o7zq.26)', () => {
 describe('local-only mode trial in the Android shell (med-nt9p.32.8.4)', () => {
     const TRIAL_BASE = 'trial-base.example.test';
     const ENROLL = `https://${TRIAL_BASE}/api/attest/enroll`;
-    const TRANSIT = 'Android transit: an install id from a Keystore key, confirmed by Google Play Integrity.';
-    const TRANSIT_2 = 'Android allowance: Google Play keeps a mark, so reinstalling does not reset it.';
+    const TRIAL_COUNT = 'Android trial count: an install id confirmed by Google Play Integrity.';
     const DEVICE_CHECK = 'Android device check: Play Integrity confirms the real app.';
     const settle = async (n = 5) => {
         for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -3756,7 +3811,7 @@ describe('local-only mode trial in the Android shell (med-nt9p.32.8.4)', () => {
             enroll: vi.fn(async () => ({ kind: 'android', keyId: 'akey-1', publicKey: 'UEs=', integrityToken: 'play.token' })),
             assert: vi.fn(async (challenge, digest) => ({ keyId: 'akey-1', assertion: `sig:${challenge}:${digest}` })),
             setPass: vi.fn(async () => null),
-            copy: { trialTransit: [TRANSIT, TRANSIT_2], deviceCheck: DEVICE_CHECK },
+            copy: { health: 'Health Connect', trialCount: TRIAL_COUNT, deviceCheck: DEVICE_CHECK },
         };
         const run = new Function('window', '__imp', LOCAL_BOOT_SRC); // eslint-disable-line no-new-func
         run(env.window, (spec) => MODULES[spec]());
@@ -3788,18 +3843,19 @@ describe('local-only mode trial in the Android shell (med-nt9p.32.8.4)', () => {
             expect(el).not.toBeNull();
             return el;
         });
-        expect(modal.textContent).toContain(TRANSIT);
-        // The variants differ only in the Device check fact and the details text (med-ckm5.11).
+        // The variants differ only in the Device check fact, one details
+        // paragraph and the health store's name (bd med-w6gx.43).
         const details = [...modal.querySelectorAll('.wg-disc__body p')].map((p) => p.textContent);
-        expect(details).toContain(TRANSIT);
-        expect(details).toContain(TRANSIT_2);
+        expect(details).toContain(TRIAL_COUNT);
+        expect(modal.querySelector('.wg-facts').textContent).toMatch(/imported from Health Connect\./);
+        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/If you import from Health Connect,/);
         const facts = [...modal.querySelectorAll('.wg-facts > li')];
         expect(facts.map((li) => li.querySelector('b').textContent))
             .toEqual(['What’s sent', 'Where it goes', 'Device check', 'Rather use your own key?']);
         expect(facts[2].textContent).toContain(DEVICE_CHECK);
         expect(facts[2].querySelector('.wg-ico').getAttribute('data-icon')).toBe('device');
         expect(modal.textContent).toMatch(/through our server/i);
-        expect(modal.textContent).not.toMatch(/iPhone|App Attest|DeviceCheck|keychain/i);
+        expect(modal.textContent).not.toMatch(/iPhone|Apple|App Attest|DeviceCheck|keychain/i);
         modal.querySelector('[data-trial-consent-choice="allow"]').click();
         await turningOn;
         expect(bridge).toHaveBeenLastCalledWith('setEgressHosts', { hosts: [TRIAL_BASE, 'api.elevenlabs.io'] });

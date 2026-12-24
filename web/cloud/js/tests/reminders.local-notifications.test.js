@@ -845,7 +845,7 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(items[items.length - 1].tag).toBeUndefined();
   });
 
-  it('local mode\'s gate: what is open is read after the wait, and the gate may still refuse the list', async () => {
+  it('local mode\'s gate: a dose that falls due during its wait is an item and named open, and the gate may still refuse the list', async () => {
     const shell = shellFake(true);
     let refuse = false;
     vi.setSystemTime(SLOT_0800 * 1000 - 60_000);
@@ -854,7 +854,8 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
       return (items) => { expect(items.length).toBeGreaterThan(0); return !refuse; };
     });
     try {
-      const [, openTags] = await scheduleWith(shell, 'webpush');
+      const [items, openTags] = await scheduleWith(shell, 'webpush');
+      expect(slotTagged(items)[0].fireAtUnix).toBe(SLOT_0800);
       expect(openTags).toContain(`s:${SLOT_0800}`);
       refuse = true;
       await scheduleWith(shell, 'webpush');
