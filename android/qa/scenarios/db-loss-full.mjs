@@ -16,7 +16,8 @@ const CASES = {
   'saves until refused, then stopped | cut, nothing reopens': { burst: true, cut: true, hold: true },
 };
 const names = Object.keys(CASES);
-const PLAN = { zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: names.slice(4) }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+// now: today's master with the cut (after #1892): what the person sees after the reload, and who opens in which order.
+const PLAN = { now: { tries: 3, spare: 2, levels: [0], fullStarts: 2, cases: ['one save | cut', 'saves until refused, then stopped | cut'] }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: names.slice(4) }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -189,7 +190,9 @@ export async function run(ctx, part, product = false) {
       const before = await lab.topLog(app);
       for (let k = 0; k < fullStarts; k++) {
         // `zero`: no reading here, it would be one more opening, by the test.
-        const o = await open(); row.starts.push(part === 'zero' ? o : await read(o, base)); await halt();
+        const o = await open();
+        if (part === 'now') await picture(`next-start-${k}`);
+        row.starts.push(['zero', 'now'].includes(part) ? o : await read(o, base)); await halt();
       }
       await empty();
       const end = await read(await open(false), base); await halt();
