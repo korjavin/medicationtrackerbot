@@ -453,7 +453,8 @@
     // Restore button) gets the backup-file copy. Unless the receiving side is
     // provably empty, a file asks the typed replace confirm and a move/leave
     // asks Merge / Replace / Cancel; then CloudVault.importAll(json, { mode }), says when it is not uploaded yet, then awaits
-    // `beforeReload` (optional async hook; a throw is logged and the reload
+    // `beforeReload` (optional async hook, gets importAll's `upload`; a throw is
+    // logged and the reload
     // still happens, the import already did) and reloads the page.
     // { imported: true } = replaced and reloading. { imported: false,
     // cancelled: true } = the user cancelled: nothing shown after, nothing
@@ -531,6 +532,7 @@
         }
 
         setImportBusy(true);
+        let upload;
         try {
             const importOpts = { ...(mode && { mode }), ...(move && { source: 'move' }) };
             const result = await window.CloudVault.importAll(json, importOpts);
@@ -544,7 +546,9 @@
             // Cloud: applied here, but not on the server yet. Say why and what
             // happens next, so a user moving from another device keeps that
             // copy and the file for now (bd med-o7zq.6).
-            const why = result && NOT_UPLOADED[result.upload];
+            // 'overtaken' (bd med-y5xo) says it after the reload, over the account.
+            upload = result && result.upload;
+            const why = NOT_UPLOADED[upload];
             if (why) {
                 await safeAlert(
                     move
@@ -569,7 +573,7 @@
             return { imported: false };
         }
         if (beforeReload) {
-            try { await beforeReload(); } catch (e) { console.error('restoreVault: beforeReload failed', e); }
+            try { await beforeReload(upload); } catch (e) { console.error('restoreVault: beforeReload failed', e); }
         }
         // Full refresh so every section re-renders from the restored vault
         // (simplest correct path — same as post-bootstrap reload).
