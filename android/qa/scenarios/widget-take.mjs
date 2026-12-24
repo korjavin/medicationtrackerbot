@@ -229,11 +229,13 @@ export default async function widgetTake(ctx) {
     });
 
     await ctx.step('6. erase right behind an accepted list, a Take in its minute', async () => {
+      const before = await takenAnywhere(page);
       await clearBehindAList(page, 'Erasemed', 'local.reset', {});
+      // Only the shell's half of an erase ran: the page's vault is still there, and a Take that survived would be in it.
       page = await open();
       await sleep(5000);
       r.takenAfterErase = await takenAnywhere(page);
-      expect(r.takenAfterErase === 0, `${r.takenAfterErase} taken in the new vault`);
+      expect(r.takenAfterErase === before, `${r.takenAfterErase} taken after the erase, ${before} before it`);
     });
 
     await ctx.step('7. account switch right behind an accepted list, a Take in its minute', async () => {
