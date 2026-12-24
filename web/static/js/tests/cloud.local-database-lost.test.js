@@ -1260,10 +1260,13 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         });
 
         it.each([
-                ['the app opens empty', () => {}, true],
-                ['a restore began meanwhile: that goes on', () => { pick(JSON.stringify(VAULT_FIXTURE)); }, false, true],
-                ['a second try began meanwhile: its own answer counts', () => { press('Start new'); press('Start new'); }, false],
-            ])('Start new, the phone answers after 16 s: %s', async (_, meanwhile, opens, restores) => {
+                ['the app opens empty', () => {}, 'opens'],
+                ['the file picker is open: it stays', () => { press('Restore from a backup file'); }, 'waits'],
+                ['the question is open again: it stays', () => { press('Start new'); }, 'waits'],
+                ['a restore began meanwhile: that goes on', () => { press('Restore from a backup file'); pick(JSON.stringify(VAULT_FIXTURE)); }, 'restores'],
+                ['a second try began meanwhile: its own answer counts', () => { press('Start new'); press('Start new'); }, 'tries'],
+            ])('Start new, the phone answers after 16 s: %s', async (_, meanwhile, then) => {
+            const opens = then === 'opens';
             await lost();
             const answers = [];
             shell.on['local.reset'] = () => new Promise((resolve) => { answers.push(resolve); });
@@ -1277,13 +1280,13 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.calls).not.toContain('replace');
             env.window.localStorage.setItem('wg-probe', '1');
             meanwhile();
-            if (!opens) await vi.waitFor(() => expect(alert()).toBeUndefined());
+            if (then === 'restores' || then === 'tries') await vi.waitFor(() => expect(alert()).toBeUndefined());
             answers[0]();
             if (opens) await vi.waitFor(() => expect(shell.calls).toContain('replace'));
             else await new Promise((r) => { setTimeout(r, 50); });
             expect(shell.calls.includes('replace')).toBe(opens);
             expect(env.window.localStorage.getItem('wg-probe')).toBe(opens ? null : '1');
-            if (!restores) return;
+            if (then !== 'restores') return;
             await vi.waitFor(() => expect(reload).toHaveBeenCalled());
             await boot();
             expect((await env.window.apiCall('/api/weight?days=0&limit=1000')).length).toBe(VAULT_FIXTURE.data.weight.logs.length);
