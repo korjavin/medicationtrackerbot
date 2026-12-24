@@ -15,6 +15,7 @@ invariants:
   - A vault with its own time zone reads the same whatever zone the phone is in, "Updated" included
   - When the list does not cover today, or follows the phone and is for another time zone, it says so, with no medicine name and no count, never "All done"
   - After erase, sign-out or an account switch every widget reads "Open Med Tracker" and the phone keeps no list
+  - After signing in it reads "Open Med Tracker" until the app has set up this phone's reminders, then "Open the app to see today's doses" until the first list comes, never "Nothing planned today"
   - Without a widget on the home screen the phone keeps no list
   - A full phone that cannot store a new list, but can delete, shows "Open the app to see today's doses", also after a restart, never the old list and never "No doses on this phone"
 covered_by:

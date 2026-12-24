@@ -72,9 +72,9 @@ class TodayWidgetTest {
     @Before
     fun placed() {
         Widgets.ids = intArrayOf(4, 9)
-        Widgets.drawn.clear()
         Widgets.broken = false
         Notifications.schedule(c, "a.test", JSONArray()) // reminders off: still the vault's host
+        Widgets.drawn.clear()
     }
 
     @After
@@ -121,6 +121,19 @@ class TodayWidgetTest {
         assertFalse(file.exists())
         assertEquals("even an invalid list answers stored: false", false, TodayWidget.set(c, "a.test", null))
         assertTrue(Widgets.drawn.isEmpty() && alarms.isEmpty())
+    }
+
+    /** Between sign-in and the first list the phone is set up: not "No doses on this phone". */
+    @Test
+    fun signingInRedrawsBeforeTheFirstList() {
+        Notifications.clear(c)
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        Widgets.drawn.clear()
+        Notifications.schedule(c, "a.test", JSONArray())
+        assertEquals(listOf(listOf(4, 9)), Widgets.drawn)
+        assertEquals(WidgetList.Frame(Kind.NO_LIST, "Open the app to see today's doses"), TodayWidget.frame(c))
+        Notifications.schedule(c, "a.test", JSONArray())
+        assertEquals("only when the vault is new", 1, Widgets.drawn.size)
     }
 
     /** Without a widget the reminders are what they were before there was one: rows, mark, shade and alarm. */

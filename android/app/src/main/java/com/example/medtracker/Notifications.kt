@@ -383,7 +383,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // tag the page still has (read before the edits): a dose logged since must not ring again.
             val open = openTags?.let { tags(it) + rowTags(keep) }
             val rows = queued(s, host).fold(keep) { list, a -> edit(list, a, open) }
+            val before = s.getString(HOST, null)
             s.edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
+            // Signed in: the widget asks to open the app, until its first list comes (kit WD9, WD10).
+            if (before != host) TodayWidget.refresh(c)
             if (openTags != null) {
                 // A list built before a dose's time that arrives after its ring names it only as a past item (bd med-yrpo).
                 val past = objects(items).filter { it.optLong("fireAtUnix") <= now }.mapNotNull { tag(it.opt("tag")) }
