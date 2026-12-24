@@ -82,12 +82,18 @@ export function makePhone(ctx) {
       expect((await phone.rows()) === stored, 'am force-stop changed the stored rows');
     },
     /** With the app stopped and has-data stored: the origin's database directory goes. */
-    async lose() {
+    async lose({ keepLog = false } = {}) {
       expect((await phone.onDisk()) === 'has-data', `before the loss: ${await phone.onDisk()}`);
       const dirs = `${idb}/https_appassets.androidplatform.net_0.indexeddb.*`;
       expect((await shell(`ls -d ${dirs}`)).includes('.leveldb'), 'no database directory to delete');
       await shell(`rm -rf ${dirs}`);
+      if (!keepLog) await phone.noLog();
     },
+    /**
+     * With the app stopped: the app's own log goes (bd med-4kmt.14.1), from which the page would bring the lost records
+     * back by itself. `block`: and no new one can be begun.
+     */
+    noLog: ({ block = false } = {}) => shell(`run-as ${pkg} sh -c 'rm -rf no_backup/log${block ? ' && mkdir -p no_backup/log && chmod 500 no_backup/log' : ''}'`),
     /** What the start ended in: 'app' (its boot is done), else the title of the screen shown instead. Survives its reloads. */
     async outcome(page, timeout = 60_000) {
       const h = await page.waitForFunction(() => {

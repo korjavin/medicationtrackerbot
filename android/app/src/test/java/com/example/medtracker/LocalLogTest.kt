@@ -562,6 +562,8 @@ class LocalLogTest {
             assertTrue(rows!!.contains("fireAt"))
             val log = active.readBytes().toList()
             val a = activity()
+            val widget = { c.getSharedPreferences(TodayWidget.PREFS, Context.MODE_PRIVATE) }
+            widget().edit().putString("list", "x").commit()
             fault()
             try {
                 repeat(2) {
@@ -571,13 +573,15 @@ class LocalLogTest {
                     assertEquals(what, log, active.readBytes().toList())
                     assertEquals(what, 0, dir.list()!!.count { it.startsWith("keep-") })
                     assertEquals(what, rows, reminders.getString("rows", null))
+                    assertEquals(what, "x", widget().getString("list", null))
                 }
             } finally {
                 LocalLog.sync = LogFile.SYNC
                 if (prefs.isFile) prefs.delete()
             }
             assertEquals(what, listOf("body of a"), bodies())
-            assertEquals(what, true, ask("local.reset", startNew).get("result"))
+            assertEquals(what, true, ask("local.reset", startNew, a).get("result"))
+            assertFalse(what, widget().contains("list"))
             assertEquals(what, LocalState.NONE, LocalState.get(c))
             assertEquals(what, log, dir.listFiles()!!.single { it.name.startsWith("keep-") }.readBytes().toList())
             assertFalse(what, reminders.getString("rows", null).orEmpty().contains("fireAt"))

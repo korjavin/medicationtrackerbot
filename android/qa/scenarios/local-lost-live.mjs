@@ -158,6 +158,7 @@ export default async function localLostLive(ctx) {
     await phone.stop();
     await sleep(1000);
     r.tables = (await tables()).length;
+    await phone.noLog({ block: true }); // else the page brings the records back from it instead of the loss screen
     await as(`rm -rf ${kept}; cp -r ${phone.leveldb} ${kept}`);
     const again = await phone.openTo('app', 'after filling');
     await phone.expectAllBack(again, vault, 'after filling');
