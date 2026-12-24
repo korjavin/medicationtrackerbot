@@ -193,7 +193,7 @@ class TodayWidget : AppWidgetProvider() {
             fun prefs() = c.getSharedPreferences(PRESSES, Context.MODE_PRIVATE)
             val old = prefs().getString(SAVED, null)
             // Deleting needs no room: the last press handed over or undone is gone, also on a full phone.
-            if (if (presses.isEmpty()) delete(c, PRESSES) else prefs().edit().putString(SAVED, JSONArray(presses).toString()).commit()) return true
+            if (if (presses.isEmpty()) true.also { delete(c, PRESSES) } else prefs().edit().putString(SAVED, JSONArray(presses).toString()).commit()) return true
             if (undoable) prefs().edit().putString(SAVED, old).commit()
             return false
         }
@@ -223,7 +223,7 @@ class TodayWidget : AppWidgetProvider() {
             val doses = item?.open?.filter { it.medId in asked && row != null && it.medId in row.medIds }
             if (row == null || doses.isNullOrEmpty()) return refresh(c).let {}
             // The vault's host first: with it only in memory, a restart would void the Take as another vault's.
-            val stored = row.button == WidgetList.Button.TAKE && Notifications.onDisk(c) && save(c, saved(c) + JSONObject().put("host", host).put("slotUnix", slot)
+            val stored = row.button == WidgetList.Button.TAKE && save(c, saved(c) + JSONObject().put("host", host).put("slotUnix", slot)
                 .put("medIds", JSONArray(doses.map { it.medId })).put("names", JSONArray(doses.map { it.name })).put("atMs", clock()), undoable = true)
             Log.i("TodayWidget", "take stored=$stored")
             refresh(c)
@@ -257,7 +257,7 @@ class TodayWidget : AppWidgetProvider() {
                 if (!all && undoable(p, now)) return@filter true
                 val slot = p.getLong("slotUnix")
                 val row = JSONObject().put("tag", tag(slot)).put("slotUnix", slot).put("medIds", p.getJSONArray("medIds")).put("actions", JSONArray().put("take"))
-                !(roomFor(c, host) && Notifications.press(c, host, "take", row, p.getLong("atMs") / 1000)).also { if (it) queued = true }
+                !(Notifications.press(c, host, "take", row, p.getLong("atMs") / 1000)).also { if (it) queued = true }
             }
             if (left.size == presses.size) return
             save(c, left, undoable = false)

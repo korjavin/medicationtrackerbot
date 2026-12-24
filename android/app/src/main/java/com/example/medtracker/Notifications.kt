@@ -477,7 +477,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val all = queued(s, host)
             val takes = all.filter { it.optString("id") in drop && it.optString("action") == "take" }
             // Not covered on the widget's disk: these stay, and the page's next replay of them writes nothing.
-            val stay = if (TodayWidget.acked(c, host, takes)) emptyList() else takes
+            val stay = emptyList<JSONObject>().also { TodayWidget.acked(c, host, takes) }
             s.edit().putString(QUEUE + host, JSONArray(all.filter { it.optString("id") !in drop || it in stay }).toString()).commit()
             TodayWidget.commit(c, all = false) // a Take that found the queue full
         }
