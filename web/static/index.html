@@ -2039,7 +2039,7 @@
                 <div class="wg-sheethead__title" id="food-add-title">Log food</div>
             </div>
             <div class="wg-sheethead__acts">
-                <button type="button" id="food-add-time-btn" class="wg-btn wg-btn--sm" aria-label="When did you eat this?"><i class="wg-ico wg-ico--sm" data-icon="clock"></i><span id="food-add-time-label">Now</span></button>
+                <button type="button" id="food-add-time-btn" class="wg-btn wg-btn--sm" aria-label="Change day and time"><i class="wg-ico wg-ico--sm" data-icon="clock"></i><span id="food-add-time-label">Now</span></button>
                 <input type="datetime-local" id="food-add-datetime" class="hidden" aria-hidden="true" tabindex="-1">
                 <button type="button" id="food-add-close-btn" class="wg-btn wg-btn--ghost wg-btn--icon" aria-label="Close"><i class="wg-ico" data-icon="x"></i></button>
             </div>
@@ -2059,6 +2059,14 @@
                     <button type="button" id="food-add-photo-btn" class="wg-action"><span class="wg-action__icon"><i class="wg-ico" data-icon="camera"></i></span><span class="wg-action__label">Photo</span></button>
                     <button type="button" id="food-add-gallery-btn" class="wg-action" aria-label="Pick food photo from gallery" title="Pick food photo from gallery"><span class="wg-action__icon"><i class="wg-ico" data-icon="image"></i></span><span class="wg-action__label">Gallery</span></button>
                     <button type="button" id="food-add-describe-btn" class="wg-action"><span class="wg-action__icon"><i class="wg-ico" data-icon="sparkle"></i></span><span class="wg-action__label">Describe</span></button>
+                </div>
+                <!-- Kit FD2 (med-26wb): Describe's meal row, shown when the sheet
+                     names another day than today. -->
+                <div class="wg-picks hidden" id="food-add-day-picks" role="group" aria-label="Meal">
+                    <button type="button" class="wg-pick" data-meal="Breakfast" aria-pressed="false">Breakfast</button>
+                    <button type="button" class="wg-pick" data-meal="Lunch" aria-pressed="false">Lunch</button>
+                    <button type="button" class="wg-pick" data-meal="Dinner" aria-pressed="false">Dinner</button>
+                    <button type="button" class="wg-pick" data-meal="Snack" aria-pressed="false">Snack</button>
                 </div>
                 <!-- One Log sheet (kit LS1/LS3): opened from Today's Log, the
                      other kinds — a row under the food paths, or the tiles
@@ -2122,7 +2130,7 @@
         <header class="wg-sheethead">
             <div class="wg-sheethead__titles">
                 <div class="wg-eyebrow" id="food-modal-title">Manual entry</div>
-                <div class="wg-sheethead__title">Food</div>
+                <div class="wg-sheethead__title" id="food-modal-day">Food</div>
             </div>
             <div class="wg-sheethead__acts">
                 <button type="button" id="food-modal-save-btn" class="wg-btn wg-btn--primary wg-btn--sm">Save</button>

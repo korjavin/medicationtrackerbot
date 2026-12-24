@@ -259,13 +259,86 @@ function formatFoodDateSubtitle(dateStr) {
     return `${parts[2]}.${parts[1]}.${parts[0]}`;
 }
 
+// "Mon 21.12"
+function foodShortDay(dateStr) {
+    const weekday = new Date(`${dateStr}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short' });
+    return `${weekday} ${formatFoodDateSubtitle(dateStr).slice(0, 5)}`;
+}
+
+// A day as the sheets and messages name it (kit FD2): "Yesterday", "Mon 21.12".
+function foodDayName(dateStr) {
+    return foodRelativeDay(dateStr) || foodShortDay(dateStr);
+}
+
+// Same buckets as web/domain/food.js mealNameForHour (the log's groups).
+function foodMealName(d) {
+    const h = d.getHours();
+    if (h >= 5 && h < 11) return 'Breakfast';
+    if (h >= 11 && h < 16) return 'Lunch';
+    if (h >= 16 && h < 22) return 'Dinner';
+    return 'Snack';
+}
+
+// Add on an earlier day (kit FD1–FD7, med-26wb). The time last used per
+// earlier day, day → [hour, minute]: in this page only, gone on reload.
+const foodLastTimes = new Map();
+
+function rememberFoodTime(eatenAt) {
+    const day = toISODateLocal(eatenAt);
+    if (day < toISODateLocal(new Date())) foodLastTimes.set(day, [eatenAt.getHours(), eatenAt.getMinutes()]);
+}
+
+// The time Add starts with on `day`: null (now) for today and later; on an
+// earlier day the time last used there, else the clock's, else 22:00 while
+// the clock is before 05:00 (00:30 would be the start of that day).
+function foodStartTime(day) {
+    const now = new Date();
+    if (!day || day >= toISODateLocal(now)) return null;
+    const [h, min] = foodLastTimes.get(day) || (now.getHours() < 5 ? [22, 0] : [now.getHours(), now.getMinutes()]);
+    const [y, m, d] = day.split('-').map(Number);
+    const at = new Date(y, m - 1, d, h, min);
+    // A clock change late in the evening can push a missing time past midnight.
+    return toISODateLocal(at) === day ? at : new Date(y, m - 1, d, 22, 0);
+}
+
+// What the Food page's own ways to add pass to the sheet: the day on screen
+// and the time to start with. The sheet never reads the page (Today's Log
+// opens the same sheet and means now).
+function foodPageStart() {
+    const pageDay = document.getElementById('food-date-filter').value || toISODateLocal(new Date());
+    return { pageDay, eatenAt: foodStartTime(pageDay) };
+}
+
+// A save's second line, "Mon 21.12 · Dinner" (kit FD4): for an entry on
+// another day than today, or than the Food page shows. '' otherwise.
+function foodSavedLine(eatenAt, pageDay) {
+    const day = toISODateLocal(eatenAt);
+    const today = toISODateLocal(new Date());
+    return day === today && (!pageDay || pageDay === today) ? '' : `${foodDayName(day)} · ${foodMealName(eatenAt)}`;
+}
+
+// The message after one food is saved; plain toasts keep the 2-arg call.
+function toastFoodSaved(label, eatenAt, pageDay) {
+    const detail = foodSavedLine(eatenAt, pageDay);
+    if (detail) safeToast(`Logged ${label}`, 'success', { detail });
+    else safeToast(`Logged ${label}`, 'success');
+}
+
+// A time button shows a calendar while its form names a day (kit FD2, FD6).
+function setFoodTimeIcon(btnId, name) {
+    const ico = document.querySelector(`#${btnId} .wg-ico`);
+    if (!ico || ico.dataset.icon === name) return;
+    ico.dataset.icon = name;
+    ico.replaceChildren(window.WGIcons.iconSvg(name));
+}
+
 // Day-navigator date (kit F1/F2): a relative day sits as a chip beside the
 // short "Thu 08.10"; any other day spells out "Wednesday · 07.10.2026".
 function formatFoodDayNavDate(dateStr) {
     const date = new Date(`${dateStr}T00:00:00`);
     const full = formatFoodDateSubtitle(dateStr);
     if (foodRelativeDay(dateStr)) {
-        return `${date.toLocaleDateString(undefined, { weekday: 'short' })} ${full.slice(0, 5)}`;
+        return foodShortDay(dateStr);
     }
     return `${date.toLocaleDateString(undefined, { weekday: 'long' })} · ${full}`;
 }
@@ -414,7 +487,7 @@ function bindFoodDayStrip() {
 }
 
 // Add (app bar, Today, empty-day shortcuts) opens the Add sheet (kit F4,
-// features/food/add-sheet.js); opts: { view: 'describe', focusSearch, eatenAt }.
+// features/food/add-sheet.js); opts: { view: 'describe', focusSearch, eatenAt, pageDay }.
 function showAddFoodModal(opts) {
     window.FoodLog.addSheet.open(opts);
 }
@@ -434,19 +507,23 @@ function syncFoodPer100gSeg() {
     });
 }
 
-// The When chip over the hidden #food-datetime input.
+// The When chip over the hidden #food-datetime input. A new entry on another
+// day than today also has the day as the form's title (kit FD6).
 function syncFoodDatetimeLabel() {
     const input = document.getElementById('food-datetime');
     const label = document.getElementById('food-datetime-label');
     if (!input || !label) return;
     const d = input.value ? new Date(input.value) : null;
-    if (!d || Number.isNaN(d.getTime())) {
+    const day = d && !Number.isNaN(d.getTime()) ? toISODateLocal(d) : '';
+    const named = day && day !== toISODateLocal(new Date()) && !document.getElementById('food-id').value;
+    document.getElementById('food-modal-day').textContent = named ? foodDayName(day) : 'Food';
+    setFoodTimeIcon('food-datetime-btn', named ? 'calendar' : 'clock');
+    if (!day) {
         label.textContent = 'Pick a time';
         return;
     }
-    const day = toISODateLocal(d);
     const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    label.textContent = `${foodRelativeDay(day) || formatFoodDateSubtitle(day).slice(0, 5)} ${hm}`;
+    label.textContent = `${foodDayName(day)} ${hm}`;
 }
 
 // A time chip's hidden datetime-local input: the native picker, or — with no
@@ -477,9 +554,11 @@ function openFoodDatetimePicker() {
 }
 
 // Manual entry (kit F8) — the Add sheet's fallback. prefill: { name,
-// barcode, eatenAt } carried over from the sheet (search text, scanned code).
+// barcode, eatenAt, pageDay } carried over from the sheet (search text,
+// scanned code, the Food page's day).
 function showManualFoodModal(prefill) {
     const p = prefill || {};
+    window.FoodLog.manualPageDay = p.pageDay || '';
     window.ModalManager.food.open();
     document.getElementById('food-modal-title').innerText = 'Manual entry';
 
@@ -487,10 +566,10 @@ function showManualFoodModal(prefill) {
     const given = p.eatenAt && typeof p.eatenAt.getTime === 'function' ? new Date(p.eatenAt.getTime()) : null;
     const eatenAt = given && !Number.isNaN(given.getTime()) ? given : new Date();
     resetFoodTimeInput(document.getElementById('food-datetime'));
+    document.getElementById('food-id').value = '';
     document.getElementById('food-datetime').value = formatDateTimeLocalForInput(eatenAt);
     syncFoodDatetimeLabel();
 
-    document.getElementById('food-id').value = '';
     const pidEl = document.getElementById('food-log-product-id');
     if (pidEl) pidEl.value = '';
     const isMealEl = document.getElementById('food-log-is-meal');
@@ -602,9 +681,9 @@ async function saveFoodLog() {
         return;
     }
 
-    const eatenAtIso = new Date(dateStr).toISOString();
+    const eatenAt = new Date(dateStr);
     const payload = {
-        eaten_at: eatenAtIso,
+        eaten_at: eatenAt.toISOString(),
         weight: totals.weight,
         carbs: totals.carbs,
         protein: totals.protein,
@@ -627,7 +706,15 @@ async function saveFoodLog() {
     const btn = document.getElementById('food-modal-save-btn');
     await withSubmit(btn, async () => {
         const res = await writeFoodLog(payload, id);
-        if (res) closeFoodModal();
+        if (!res) return;
+        closeFoodModal();
+        if (id) return;
+        rememberFoodTime(eatenAt);
+        // Saved to the day on screen today: the row says it, no message.
+        const pageDay = window.FoodLog.manualPageDay;
+        if (foodSavedLine(eatenAt, pageDay)) {
+            toastFoodSaved([name || 'food', totals.weight > 0 ? `${totals.weight} g` : ''].filter(Boolean).join(' · '), eatenAt, pageDay);
+        }
     });
 }
 
@@ -981,10 +1068,10 @@ function renderFoodEmptyDay(dateStr) {
         title: foodRelativeDay(dateStr) === 'Today' ? 'No food logged today' : 'No food logged this day',
         body: 'Snap a photo, scan a barcode or just describe the meal. Totals and macros fill in here.',
         actions: [
-            { label: 'Search', icon: 'search', onClick: () => showAddFoodModal({ focusSearch: true }) },
-            { label: 'Scan', icon: 'barcode', onClick: () => { showAddFoodModal(); window.ModalManager.foodScanner.open(); } },
-            { label: 'Photo', icon: 'camera', onClick: () => triggerFoodPhotoPicker() },
-            { label: 'Describe', icon: 'sparkle', onClick: () => showAddFoodModal({ view: 'describe' }) },
+            { label: 'Search', icon: 'search', onClick: () => showAddFoodModal({ ...foodPageStart(), focusSearch: true }) },
+            { label: 'Scan', icon: 'barcode', onClick: () => { showAddFoodModal(foodPageStart()); window.ModalManager.foodScanner.open(); } },
+            { label: 'Photo', icon: 'camera', onClick: () => triggerFoodPhotoPicker(foodPageStart()) },
+            { label: 'Describe', icon: 'sparkle', onClick: () => showAddFoodModal({ ...foodPageStart(), view: 'describe' }) },
         ],
     }));
     return card;

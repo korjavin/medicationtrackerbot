@@ -7,7 +7,7 @@
 // The Photo / Describe review flow is covered by food.ai-mode.test.js.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { loadFrontendEnv, setPageClock } from './helpers/frontend-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
 async function settle(n = 5) {
@@ -688,6 +688,276 @@ describe('Food Add sheet', () => {
             expect(title()).toBe('Log a med');
             expect(hidden('food-add-back-btn')).toBe(true);
             expect(env.document.querySelectorAll('#food-add-med-list .wg-row')).toHaveLength(2);
+        });
+    });
+
+    // Add on the day on screen (kit FD1–FD7, med-26wb). Today is Wednesday 23.12.2026, 12:58.
+    describe('an earlier day on the Food page', () => {
+        const MON = '2026-12-21';
+        const byId = (id) => env.document.getElementById(id);
+        const text = (id) => byId(id).textContent;
+        const hidden = (id) => byId(id).classList.contains('hidden');
+        const iconOf = (id) => byId(id).querySelector('.wg-ico').dataset.icon;
+        const clock = (at, opts) => setPageClock(env.window, at, opts);
+        const add = () => byId('add-food-inline-btn').click();
+        const show = (day) => { byId('food-date-filter').value = day; };
+        const on = async (day) => { show(day); add(); await settle(); };
+        const meal = (name, row = 'food-add-day-picks') => byId(row).querySelector(`[data-meal="${name}"]`);
+        const local = (iso) => {
+            const d = new Date(iso);
+            const two = (n) => String(n).padStart(2, '0');
+            return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
+        };
+        const saved = () => posts().map(([, , body]) => local(body.eaten_at));
+        const relogYogurt = async () => {
+            env.document.querySelector('#food-add-recent button[aria-label="Add Greek yogurt 170 g"]').click();
+            await settle(10);
+        };
+        const lastToast = () => env.window.safeToast.mock.calls.at(-1);
+        const setSheetTime = (value) => {
+            byId('food-add-datetime').value = value;
+            byId('food-add-datetime').dispatchEvent(new env.window.Event('change'));
+        };
+        const emptyDay = async (label) => {
+            const card = env.window.renderFoodEmptyDay(byId('food-date-filter').value);
+            env.document.body.appendChild(card);
+            Array.from(card.querySelectorAll('button')).find((b) => b.textContent.trim() === label).click();
+            await settle();
+        };
+
+        beforeEach(() => clock('2026-12-23T12:58'));
+
+        it('FD2/FD4: Add names Monday with the clock time and the meal row, saves there, and the page stays', async () => {
+            await on(MON);
+            expect(text('food-add-eyebrow')).toBe('Log food');
+            expect(text('food-add-title')).toBe('Mon 21.12');
+            expect(text('food-add-time-label')).toBe('12:58');
+            expect(iconOf('food-add-time-btn')).toBe('calendar');
+            expect(hidden('food-add-day-picks')).toBe(false);
+            expect(meal('Lunch').getAttribute('aria-pressed')).toBe('true');
+
+            await relogYogurt();
+            expect(saved()).toEqual(['2026-12-21 12:58']);
+            expect(byId('food-date-filter').value).toBe(MON);
+            expect(lastToast()).toEqual(['Logged Greek yogurt · 170 g', 'success', { detail: 'Mon 21.12 · Lunch' }]);
+        });
+
+        it('FD3: Dinner is 19:00; the next Add on that day starts there, another day and a reload start at the clock', async () => {
+            await on(MON);
+            meal('Dinner').click();
+            expect(text('food-add-time-label')).toBe('19:00');
+            expect(meal('Dinner').getAttribute('aria-pressed')).toBe('true');
+            await relogYogurt();
+            expect(saved()).toEqual(['2026-12-21 19:00']);
+
+            await on(MON);
+            expect(text('food-add-time-label')).toBe('19:00');
+            env.window.FoodLog.addSheet.close();
+            await on('2026-12-22');
+            expect(text('food-add-title')).toBe('Yesterday');
+            expect(text('food-add-time-label')).toBe('12:58');
+
+            env.cleanup();
+            env = loadFrontendEnv();
+            clock('2026-12-23T12:58');
+            env.window.apiCall = vi.fn(async () => []);
+            await on(MON);
+            expect(text('food-add-time-label')).toBe('12:58');
+        });
+
+        it('a time is remembered only once the save went through', async () => {
+            await on(MON);
+            meal('Dinner').click();
+            apiCall.mockImplementation(async () => null);
+            await env.window.FoodLog.addSheet.relog({ name: 'Banana', weight: 120 });
+            env.window.FoodLog.addSheet.close();
+            await on(MON);
+            expect(text('food-add-time-label')).toBe('12:58');
+        });
+
+        it('between 00:00 and 05:00 an earlier day starts at 22:00', async () => {
+            for (const [now, time] of [['00:00', '22:00'], ['00:30', '22:00'], ['04:59', '22:00'], ['05:00', '05:00']]) {
+                clock(`2026-12-23T${now}`);
+                await on('2026-12-22');
+                expect([text('food-add-title'), text('food-add-time-label')]).toEqual(['Yesterday', time]);
+                env.window.FoodLog.addSheet.close();
+            }
+        });
+
+        it('a clock change that removes the time never moves the entry to the day after', async () => {
+            clock('2026-12-23T23:30', { skippedHour: 23 });
+            await on(MON);
+            expect(text('food-add-title')).toBe('Mon 21.12');
+            await relogYogurt();
+            expect(saved()).toEqual(['2026-12-21 22:00']);
+            // Removed in the middle of the day it only moves on by the hour.
+            env.window.FoodLog.addSheet.close();
+            clock('2026-12-23T12:58', { skippedHour: 12 });
+            await on('2026-12-20');
+            expect(text('food-add-time-label')).toBe('13:58');
+        });
+
+        it('FD7: today, and Log on Today with an earlier day in Food, open as now without the meal row', async () => {
+            for (const open of [() => on('2026-12-23'), () => on(''), async () => {
+                show(MON);
+                env.window.showAddFoodModal({ from: 'today' });
+                await settle();
+            }]) {
+                await open();
+                expect(text('food-add-eyebrow')).toBe('Lunch');
+                expect(text('food-add-title')).toMatch(/^Log( food)?$/);
+                expect(text('food-add-time-label')).toBe('Now 12:58');
+                expect(iconOf('food-add-time-btn')).toBe('clock');
+                expect(hidden('food-add-day-picks')).toBe(true);
+                await relogYogurt();
+                expect(lastToast()).toEqual(['Logged Greek yogurt · 170 g', 'success']);
+            }
+            expect(saved()).toEqual(Array(3).fill('2026-12-23 12:58'));
+        });
+
+        it('a day changed inside the sheet: the look follows it both ways, the page stays, the message names the day', async () => {
+            await on('2026-12-23');
+            setSheetTime('2026-12-21T08:15');
+            expect(text('food-add-title')).toBe('Mon 21.12');
+            expect(hidden('food-add-day-picks')).toBe(false);
+            setSheetTime('2026-12-23T09:00');
+            expect(text('food-add-title')).toBe('Log food');
+            expect(text('food-add-time-label')).toBe('Today 09:00');
+            expect(iconOf('food-add-time-btn')).toBe('clock');
+            expect(hidden('food-add-day-picks')).toBe(true);
+            setSheetTime('2026-12-21T08:15');
+            await relogYogurt();
+            expect(saved()).toEqual(['2026-12-21 08:15']);
+            expect(byId('food-date-filter').value).toBe('2026-12-23');
+            expect(lastToast()[2]).toEqual({ detail: 'Mon 21.12 · Breakfast' });
+        });
+
+        it('a sheet opened on Monday and set to today says so in the message', async () => {
+            await on(MON);
+            setSheetTime('2026-12-23T12:30');
+            await relogYogurt();
+            expect(lastToast()[2]).toEqual({ detail: 'Today · Lunch' });
+        });
+
+        it('a day after today on screen: Add means now, and the message says Today', async () => {
+            await on('2026-12-24');
+            expect(text('food-add-title')).toBe('Log food');
+            expect(text('food-add-time-label')).toBe('Now 12:58');
+            expect(hidden('food-add-day-picks')).toBe(true);
+            await relogYogurt();
+            expect(saved()).toEqual(['2026-12-23 12:58']);
+            expect(byId('food-date-filter').value).toBe('2026-12-24');
+            expect(lastToast()[2]).toEqual({ detail: 'Today · Lunch' });
+        });
+
+        it('midnight: a sheet that names a day keeps it, a Now sheet means the new now', async () => {
+            clock('2026-12-23T23:58');
+            await on(MON);
+            clock('2026-12-24T00:03');
+            await relogYogurt();
+            await on('2026-12-24');
+            env.window.FoodLog.addSheet.close();
+            clock('2026-12-23T23:58');
+            await on('2026-12-23');
+            clock('2026-12-24T00:03');
+            await relogYogurt();
+            expect(saved()).toEqual(['2026-12-21 23:58', '2026-12-24 00:03']);
+        });
+
+        it('the page left open overnight: Add names Yesterday and saves to the day on screen', async () => {
+            show('2026-12-23');
+            clock('2026-12-24T12:58');
+            add();
+            await settle();
+            expect(text('food-add-title')).toBe('Yesterday');
+            await relogYogurt();
+            expect(saved()).toEqual(['2026-12-23 12:58']);
+        });
+
+        it('empty day: Search and Scan keep the day through results and a scanned product', async () => {
+            show(MON);
+            env.window.CloudFoodSearch.search = vi.fn(async () => [{ ...OAT, barcode: '4600000000001' }]);
+            await emptyDay('Search');
+            byId('food-add-search').value = 'oat';
+            await env.window.FoodLog.addSheet.runSearch('oat', false);
+            expect(text('food-add-title')).toBe('Mon 21.12');
+            env.document.querySelector('#food-add-results button[aria-label="Add Oat flakes 60 g"]').click();
+            await settle(10);
+
+            const scanner = vi.spyOn(env.window.ModalManager.foodScanner, 'open').mockImplementation(() => {});
+            await emptyDay('Scan');
+            expect(scanner).toHaveBeenCalledTimes(1);
+            await env.window.FoodLog.addSheet.onScan('4600000000001', '4600000000001');
+            expect(text('food-add-title')).toBe('Mon 21.12');
+            byId('food-add-primary-btn').click();
+            await settle(10);
+            expect(saved()).toEqual(['2026-12-21 12:58', '2026-12-21 12:58']);
+        });
+
+        it('FD5: Describe keeps the day in describe and review; the summary names day and meal', async () => {
+            const items = [{ name: 'Rice', weight: 100, carbs: 28, protein: 3, fat: 0, calories: 130, carbs_100g: 28, protein_100g: 3, fat_100g: 0 }];
+            const ai = {
+                parseMealFromDescription: vi.fn(async () => ({ items })),
+                logParsedItems: vi.fn(async () => ({ items: [{ id: 1, ...items[0] }], failed: 0 })),
+            };
+            env.window.CloudFoodAI = ai;
+            const summary = vi.fn();
+            env.window.showFoodPhotoSummary = summary;
+            show(MON);
+            await emptyDay('Describe');
+            expect([text('food-add-eyebrow'), text('food-add-title')]).toEqual(['Describe · AI', 'Mon 21.12']);
+            meal('Dinner', 'food-add-meal-picks').click();
+            byId('food-add-describe-text').value = 'rice';
+            byId('food-add-primary-btn').click();
+            await settle(10);
+            expect([text('food-add-eyebrow'), text('food-add-title'), text('food-add-time-label')]).toEqual(['Review · 1 item', 'Mon 21.12', '19:00']);
+            byId('food-add-primary-btn').click();
+            await vi.waitFor(() => expect(summary).toHaveBeenCalledTimes(1));
+            expect(local(ai.logParsedItems.mock.calls[0][1].eatenAt)).toBe('2026-12-21 19:00');
+            expect(summary.mock.calls[0][0].day).toBe('Mon 21.12 · Dinner');
+            await on(MON);
+            expect(text('food-add-time-label')).toBe('19:00');
+        });
+
+        const saveManual = async () => {
+            byId('food-name').value = 'Goulash';
+            byId('food-weight').value = '350';
+            byId('food-modal-save-btn').click();
+            await settle(10);
+        };
+
+        it('FD6: the manual form from a Monday sheet has the day as title and in When, and saves there', async () => {
+            await on(MON);
+            meal('Dinner').click();
+            byId('food-add-manual-btn').click();
+            expect(byId('food-modal-title').innerText).toBe('Manual entry');
+            expect(text('food-modal-day')).toBe('Mon 21.12');
+            expect(text('food-datetime-label')).toBe('Mon 21.12 19:00');
+            expect(iconOf('food-datetime-btn')).toBe('calendar');
+            await saveManual();
+            expect(saved()).toEqual(['2026-12-21 19:00']);
+            expect(lastToast()).toEqual(['Logged Goulash · 350 g', 'success', { detail: 'Mon 21.12 · Dinner' }]);
+            await on(MON);
+            expect(text('food-add-time-label')).toBe('19:00');
+        });
+
+        it('the manual form on today is as before, without a message', async () => {
+            await on('2026-12-23');
+            byId('food-add-manual-btn').click();
+            expect(text('food-modal-day')).toBe('Food');
+            expect(text('food-datetime-label')).toBe('Today 12:58');
+            expect(iconOf('food-datetime-btn')).toBe('clock');
+            await saveManual();
+            expect(saved()).toEqual(['2026-12-23 12:58']);
+            expect(env.window.safeToast).not.toHaveBeenCalled();
+        });
+
+        it('Edit entry gets the weekday in When and nothing else', () => {
+            env.window.FoodLog.setCurrent({ 7: { id: 7, name: 'Oatmeal', weight: 200, eaten_at: new Date('2026-12-21T08:15').toISOString() } });
+            env.window.editFoodLog(7);
+            expect(text('food-datetime-label')).toBe('Mon 21.12 08:15');
+            expect(text('food-modal-day')).toBe('Food');
+            expect(iconOf('food-datetime-btn')).toBe('clock');
         });
     });
 });

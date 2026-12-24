@@ -2131,9 +2131,10 @@
                         el('food-add-datetime').value = `${localDate(at)}T12:30`;
                         el('food-add-datetime').dispatchEvent(new window.Event('change', { bubbles: true }));
                     }
-                    const label = el('food-add-time-label').textContent;
+                    const sheetDay = () => `${el('food-add-title').textContent} ${el('food-add-time-label').textContent.replace(/\d\d:\d\d/, '')}`; // another day is the title (med-26wb)
+                    const label = sheetDay();
                     await sleep(6000); // the test swipes over the open sheet
-                    if (el('food-add-time-label').textContent.replace(/\d\d:\d\d/, '') !== label.replace(/\d\d:\d\d/, '')) bad('the sheet changed its day');
+                    if (sheetDay() !== label) bad('the sheet changed its day');
                     el('food-add-manual-btn').click();
                 }
                 await sleep(1000);

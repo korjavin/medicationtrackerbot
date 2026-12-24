@@ -124,7 +124,7 @@ export default async function foodSwipeEntries(ctx) {
       at: d.getHours() * 60 + d.getMinutes(),
     };
   }, line.split(' ').at(-1));
-  // What a sheet's own text says: "Now 23:00", "Yesterday 12:30", "21.12 12:30".
+  // What a sheet's own text says: "Now 23:00", "Yesterday 12:30", "Mon 21.12 12:30".
   const sheetSays = (label) => page.evaluate((t) => {
     const hm = /(\d\d):(\d\d)/.exec(t);
     const day = /Now|Today/.test(t) ? 0 : /Yesterday/.test(t) ? 1 : window.__gate.daysBack(t);
@@ -240,12 +240,13 @@ export default async function foodSwipeEntries(ctx) {
     if (swipeOpen) {
       await settled();
       const before = await screen();
-      const label = await text('food-add-time-label');
+      const day = async () => `${await text('food-add-title')} ${(await text('food-add-time-label')).replace(/\d\d:\d\d/, '')}`; // another day is the title (med-26wb)
+      const label = await day();
       await shell(`${moves.back}; sleep 0.4; ${moves.on}; sleep 0.4; ${moves.back}`);
       const after = await settled();
       row.swipedUnder = [before.day, after.day];
       if (after.day !== before.day) await mismatch('a swipe over the open sheet changed the day', row);
-      if ((await text('food-add-time-label')).replace(/\d\d:\d\d/, '') !== label.replace(/\d\d:\d\d/, '')) await mismatch('a swipe over the open sheet changed its day', row);
+      if ((await day()) !== label) await mismatch('a swipe over the open sheet changed its day', row);
     }
     if ((await open()) !== 'food-add-sheet') throw new Error(`the Add sheet is gone: ${await open()}`);
     await press('#food-add-manual-btn');
