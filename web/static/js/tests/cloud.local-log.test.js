@@ -304,6 +304,24 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             });
         });
 
+        it('the check itself: it waits for a log begun anew, and a row missing from a settled one fails it at once', async () => {
+            await logged();
+            await put(80);
+            await settled();
+            const { file } = shell.log.active;
+            const gen = await mintLogGen();
+            shell.log.answer('log.begin', { gen, old: 'drop' });
+            const checked = expectLogEqualsStore();
+            await wait(100);
+            shell.log.answer('log.append', { gen, rows: file });
+            shell.log.answer('log.complete', { gen });
+            await checked;
+            shell.log.active.file = [];
+            const from = Date.now();
+            await expect(expectLogEqualsStore()).rejects.toThrow('the log equals the store');
+            expect(Date.now() - from).toBeLessThan(2000);
+        });
+
         it('no answer in time counts as failed; the next save sends both', async () => {
             await logged();
             shortLimit();

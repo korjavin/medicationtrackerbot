@@ -108,24 +108,27 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
 
 // Rule E1: every stored row, tombstones included and read raw, is in the log
 // with its stamp and body, and the log has nothing else.
-// A start may still write a derived row of its own (ledgercut), so while the
-// store says that a row waits, a difference is looked at again, for 5 s.
+// Only a complete log of this store with nothing waiting must hold every row;
+// until then a difference is looked at again, for 5 s. A start may still write a
+// derived row (ledgercut), and one that found the page before it still filling
+// begins the log anew, just after that page completed it: no row of a first fill
+// is marked as waiting.
 export async function expectLogEqualsStore(log, tries = 250) {
-    const { rows, waiting } = await storeAtOnce();
+    const { rows, waiting, gen } = await storeAtOnce();
+    const settled = waiting === 0 && log.active?.complete === true && log.active.gen === gen;
     const byKey = (list) => Object.fromEntries(list.map((e) => [keyOf(e), e]));
     try {
         expect(byKey(log.entries().map(({ body, ...e }) => ({ ...e, body: JSON.parse(body) }))), 'the log equals the store').toEqual(
             byKey(rows.map(overBridge).map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, body: r }))),
         );
     } catch (err) {
-        if (waiting === 0 || tries === 0) throw err;
+        if (settled || tries === 0) throw err;
         await new Promise((done) => { setTimeout(done, 20); });
         await expectLogEqualsStore(log, tries - 1);
     }
 }
 
-// The rows and how many of them wait, in one transaction: a row that does not
-// wait there is in the log already.
+// The rows, how many of them wait and whose log it is, in one transaction.
 const storeAtOnce = () => new Promise((resolve, reject) => {
     const req = indexedDB.open('medtracker-cloud');
     req.onerror = () => reject(req.error);
@@ -134,7 +137,8 @@ const storeAtOnce = () => new Promise((resolve, reject) => {
         const tx = db.transaction(['records', 'device']);
         const rows = tx.objectStore('records').getAll();
         const waiting = tx.objectStore('device').count(IDBKeyRange.bound(['logWait'], ['logWait', []]));
-        tx.oncomplete = () => { db.close(); resolve({ rows: rows.result, waiting: waiting.result }); };
+        const gen = tx.objectStore('device').get('logGen');
+        tx.oncomplete = () => { db.close(); resolve({ rows: rows.result, waiting: waiting.result, gen: gen.result }); };
         tx.onabort = () => { db.close(); reject(tx.error); };
     };
 });
