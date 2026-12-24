@@ -5,6 +5,8 @@
 // and the filler are put back. Tries fixed here. `product`: acceptance 4, run on
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { parseLog } from '../leveldb-log.mjs';
 export const retry = false;
 const LEVELS = [0, 200, 3584, 5120]; // KB the app can still write; 0 came out of run 51523564674
@@ -23,7 +25,7 @@ const names = Object.keys(CASES);
 // WATCHED tries per level the log's length is followed, for the state at the moment of a refusal (Archie 111035).
 const WATCHED = 4;
 // `nocache`: `hold` with Webb's trial (no MedTrackerDB without an account), 113 at 0.2 MB. `near`: the same level, today's way.
-const PLAN = { nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+const PLAN = { catch: { tries: 80, levels: [3584], fullStarts: 0, cases: names.slice(6, 7) }, nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -37,6 +39,7 @@ export async function run(ctx, part, product = false) {
   log('PART', `full ${part}`, await shell('dumpsys webviewupdate | grep -i "current webview package"'));
   const halt = async () => { await lab.stop(); await lab.gone(); };
   const free = async () => Number(await shell('sync; df -k /data | tail -1 | awk \'{print $4}\''));
+  const KEPT = `/data/data/${pkg}/dbl-kept`;
   const REST = `/data/data/${pkg}/dbl-rest`;
   const empty = () => shell(`rm -f ${FILL} ${REST}; sync`);
   let reserve = 0; // KB that df calls free although no write gets them
@@ -63,7 +66,7 @@ export async function run(ctx, part, product = false) {
   const look = async () => {
     const d = await lab.inspect(app);
     const of = (x) => (!x ? 'none' : x.bad ? 'damaged' : x.tail === 'unfinished' ? 'half' : 'clean');
-    return { log: of(d.log), manifest: of(d.manifest), files: d.files, why: d.log?.why };
+    return { log: of(d.log), manifest: of(d.manifest), files: d.files, why: d.log?.why, bad: d.log?.bad, good: d.log?.good };
   };
   /** Wait for what the person sees (dbl-spy.js), then say it with what the engine said. */
   /** Everything about opening from the first close on: who asked (the call chain) and what came of it. */
@@ -294,6 +297,7 @@ export async function run(ctx, part, product = false) {
     const row = { level, name, i, cuts: [], starts: [] };
     const done = [];
     try {
+      if (part === 'catch') await shell(`mkdir -p ${KEPT}; rm -f ${KEPT}/*`);
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
       const tTry = await lab.now();
       row.freeBefore = await fill(level); row.dfReserveKB = reserve; // df's own numbers below are higher by this
@@ -366,6 +370,8 @@ export async function run(ctx, part, product = false) {
           await lab.stream(app, p0, from + 1);
           let end = '';
           for (let j = 0; j < 200 && !end; j++) { await sleep(300); end = (await shell(`logcat -d -v epoch -T ${t} | grep -E "dbl (error|restart asked)" | head -1; true`)).trim(); }
+          // Linked, not copied: no room needed, and the files stay although the engine deletes the database.
+          if (part === 'catch') row.linked = await shell(`for f in ${lab.subjects.app.dir}/*; do ln $f ${KEPT}/; done 2>&1; date +%s.%N`);
           n += 50_000;
           const stopped = c.hold && end ? await stopAtClose(t, 5000) : undefined;
           row.burst = { end: end.slice(0, 260) || 'none refused in 60 s', saves: 0, free: await free(), disk: await look() };
@@ -472,6 +478,10 @@ export async function run(ctx, part, product = false) {
       if (!Object.keys(row.openings.asked).length) throw new Error('not counted: no opening seen at all, so the spy did not run');
       // No save refused, so the phone was not full (Android freed room): a spare try takes its place. A loss always counts.
       if (part === 'done' && !row.lost && !row.doneMissing && /none refused/.test(row.burst?.end || '')) { s.notFull = (s.notFull || 0) + 1; lab.record(row); log('NOT FULL', JSON.stringify(row)); continue; }
+      if (part === 'catch' && (i < 2 || row.lost || row.burst?.disk.log === 'damaged')) { // the bytes themselves
+        const dest = join(ctx.out, 'damaged', `${row.lost ? 'lost' : row.burst.disk.log}-${i}`); mkdirSync(dest, { recursive: true });
+        for (const f of (await shell(`ls ${KEPT}`)).trim().split(/\s+/)) writeFileSync(join(dest, f), lab.bytes(`${KEPT}/${f}`));
+      }
       s.tries++;
       if (row.lost) s.lost++;
       if (row.starts.slice(0, -1).some((x) => !['today', 'stopped at the close'].includes(x.shown) && !x.loss && x.shown !== 'lost')) s.notOpened++;
