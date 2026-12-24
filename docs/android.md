@@ -455,7 +455,13 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   between used to drop the dose. Limits: a full
   phone that refused the "has rung" mark rings the dose again at each start
   within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
-  workout moved to later the same day, in those seconds still rings for its old time. Without notifications it stores the rows and arms
+  workout moved to later the same day, in those seconds still rings for its old time;
+  a dose taken within about 2 s before the late ring rings briefly and clears itself
+  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
+  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  until the time of the last ring is reached again (med-wxc5); with repeats off or delivery
+  "both", a list built across the dose's time can take a reminder that has just rung out
+  of the shade. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
@@ -1334,8 +1340,10 @@ the dose's time and before its alarm. The closed app is opened some seconds befo
 the time, with repeats on and off: the reminder rings once; so does the
 repeat, reached by setting the clock forward, and a dose due during an
 `app.restart`. A dose taken just before its time, or after it and before the
-ring, stays quiet; one snoozed then comes back at the end of the snooze. The order is read from the shell's log; a try in
-which it did not come about is made again (`results.reminderDueStart.tries`).
+ring and before `app.restart`, stays quiet; one snoozed then comes back at the end of
+the snooze. Each try is one line of events from the shell's log in clock order, and
+`ORDERS` in the script says which order a case needs; a try in another order is made
+again (`results.reminderDueStart.tries`).
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's

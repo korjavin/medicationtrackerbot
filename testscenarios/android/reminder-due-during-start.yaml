@@ -9,10 +9,11 @@ steps:
   - Wait half a minute, then close the app and open it again
   - Do the same with "Repeat until done" off
   - Do the same with the app open and take the dose just before it is due
+  - Do the same with the app open and snooze the dose just after it is due, before it rings
 invariants:
   - A dose that is still open rings once, late by some seconds at most, with repeats on or off
   - With repeats on, the repeat comes at its planned time, once, also after a late first ring
-  - A dose taken or skipped before its reminder rang stays quiet
+  - A dose taken or skipped before its reminder rang stays quiet; taken within about 2 s before the ring it may ring briefly and clear itself (med-ldz3)
   - A dose snoozed in those seconds may still ring for its time, and comes back at the end of the snooze, once
   - A reminder that has rung does not ring again when the app is opened
 covered_by:
