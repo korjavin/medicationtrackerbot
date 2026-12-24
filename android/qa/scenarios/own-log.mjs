@@ -110,15 +110,11 @@ async function shellAlone(ctx) {
   let page = await ctx.step('the ops are listed, no log, no directory; the ops, a restart', async () => {
     await phone.openTo('app', 'a new install'); // the app has made its database
     await phone.stop();
+    // Every start runs the app's page first, which would begin its own log over the test's (local-log.js), or
+    // take the test's for that of lost records. So from here on each start stops before the page does anything.
+    phone.start = phone.startHeld;
     let p = await phone.open();
-    // Every start runs the app's page first, which would begin its own log over the test's. It leaves a
-    // complete log alone when its store has no generation (local-log.js): so that is taken away, once.
     await must(p, 'log.erase');
-    await p.evaluate(async () => {
-      const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
-      await new Promise((ok, no) => { const tx = db.transaction('device', 'readwrite'); tx.objectStore('device').delete('logGen'); tx.oncomplete = ok; tx.onabort = () => no(tx.error); });
-      db.close();
-    });
     const ops = await must(p, 'shell.ops');
     expect(ops.filter((o) => o.startsWith('log.')).join() === OPS.join(), `shell.ops: ${ops}`);
     const info = await must(p, 'log.info');
@@ -166,8 +162,8 @@ async function shellAlone(ctx) {
     r.big = { bytes: await size(), fullAppendMs: fill, openAndCheckMs: [], pingMeanwhileMs: [], infoAgainMs: [], readMs: [] };
     page = await restart();
     for (let i = 0; i < 5; i++) {
-      // The app's page has asked at the start already. After an append log.info reads and checks the whole
-      // file again, as at a start: here an entry that is there already, and nothing of the file in memory.
+      // After an append log.info reads and checks the whole file again, as at a start: here an entry that is
+      // there already, and nothing of the file in memory.
       await must(page, 'log.append', { gen: GEN, make: ['f0', 1, 100] });
       await shell('sync; echo 3 > /proc/sys/vm/drop_caches');
       const [info, ping] = await Promise.all([call(page, 'log.info'), sleep(20).then(() => call(page, 'ping'))]);
@@ -203,13 +199,10 @@ async function shellAlone(ctx) {
       expect(!(await has('QA-SECRET')), 'the content of a deleted entry is still there');
       expect(await has(`tombstone-${i}`), 'the delete entry is gone');
     }
-    // What the person notices meanwhile. The app's page asks for the log at every start, so the rewrite would be
-    // over before this page is here; only on the loss screen it does not ask, so the database goes first.
+    // What the person notices meanwhile.
     await must(page, 'log.append', one(7, false, 'QA-SECRET-3'));
     await must(page, 'log.append', one(8, true, 'tombstone-3'));
-    await phone.state(page, { set: 'has-data' });
     await phone.stop();
-    await phone.lose();
     await shell('sync; echo 3 > /proc/sys/vm/drop_caches');
     page = await phone.open();
     expect(await has('QA-SECRET-3'), 'the rewrite was over before it could be watched');
@@ -242,7 +235,6 @@ async function shellAlone(ctx) {
     log('rewrite watched', JSON.stringify(r.rewrite.watched));
     expect(pings.length > 2 && r.rewrite.watched.pingMaxMs < 500 && r.rewrite.watched.saveMaxMs < 1000, 'the app stood still during the rewrite');
     await page.evaluate(() => { window.__qaSave.close(); indexedDB.deleteDatabase('qa-save'); });
-    await phone.state(page, { set: 'none' });
 
     const inode = () => shell(`stat -c %i ${file}`);
     const before = await inode();

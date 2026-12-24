@@ -1290,9 +1290,11 @@ invite, never claims it), three parts that run whatever the others did:
 
 - The real page with the real shell (`own-log-pair.mjs`): log and store hold the
   same after saves, edits, deletes and each start; a store from before, its fill
-  killed; a damaged log is left alone while saves go on; after Erase data on this
-  phone and Join and erase nothing comes back.
-- The `log.*` ops and the file they write, from a page without app code: a
+  killed; the store's own log, damaged: set aside byte for byte, there until the new
+  one has every record; another store's, damaged: kept beside the new one; after
+  Erase data on this phone and Join and erase nothing comes back.
+- The `log.*` ops and the file they write, from a page without app code (each start as
+  after a third restart in a row, so the app's own page leaves the log alone): a
   restart, `kill -9` during appends, a full phone, the real app lock, the rewrite
   that removes a deleted entry's content, kept logs, `log.erase` and
   `local.reset`. `results.ownLog` holds what an append costs with 1 and 50 rows,

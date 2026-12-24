@@ -32,6 +32,11 @@ export function makePhone(ctx) {
   const phone = {
     leveldb: `${idb}/https_appassets.androidplatform.net_0.indexeddb.leveldb`,
     start: () => shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity --ez wgLocalMode true`),
+    /**
+     * As after the third automatic restart in a row (AppRestart.kt): the app's page stops at "can't be opened"
+     * before it opens the store, so it neither reads nor changes the app's log.
+     */
+    startHeld: () => shell(`read up rest < /proc/uptime; am start -W -n ${pkg}/com.example.medtracker.MainActivity --ez wgLocalMode true --ei wgRestarts 3 --el wgRestartAt $(echo $up | tr -d .)0`),
     stop: () => shell(`am force-stop ${pkg}`),
     /** The app started on the local home; with `plain`, moved on to the document without app code. */
     async open(plain = true) {

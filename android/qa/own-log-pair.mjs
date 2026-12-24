@@ -81,6 +81,26 @@ export function makePair(ctx) {
   });
   const calls = (page) => page.evaluate(() => window.__qaLogCalls);
   const start = async (where) => { await phone.stop(); return phone.openTo('app', where); };
+  /** The store's generation, the app's page held at its start; with `next`, that one is written over it. The app is stopped again. */
+  const heldGen = async (next) => {
+    const held = makePhone(ctx);
+    held.start = held.startHeld;
+    const page = await held.open();
+    const gen = await page.evaluate(async (to) => {
+      const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+      try {
+        return await new Promise((ok, no) => {
+          const tx = db.transaction('device', 'readwrite');
+          const had = tx.objectStore('device').get('logGen');
+          if (to) tx.objectStore('device').put(to, 'logGen');
+          tx.oncomplete = () => ok(had.result);
+          tx.onabort = () => no(tx.error);
+        });
+      } finally { db.close(); }
+    }, next);
+    await phone.stop();
+    return gen;
+  };
   const kill = async () => shell(`kill -9 $(pidof ${pkg})`);
 
   async function pair() {
@@ -156,23 +176,51 @@ export function makePair(ctx) {
       return p;
     });
 
-    await ctx.step('page and shell: a damaged log is left alone, saves go on', async () => {
+    const sha = async (name) => (await shell(`sha256sum ${dir}/${name}`)).split(' ')[0];
+    const names = async (start) => (await shell(`ls ${dir}`)).split(/\s+/).filter((n) => n.startsWith(start));
+    /** Eight zero bytes in the middle of the log, the app stopped. Resolves to what the file is now. */
+    const damage = async () => {
       await phone.stop();
       const half = Math.floor(Number(await shell(`stat -c %s ${file}`)) / 2);
+      const whole = await sha('active');
       await shell(`dd if=/dev/zero of=${file} bs=1 seek=${half} count=8 conv=notrunc 2>/dev/null`);
-      const state = () => shell(`sha256sum ${file}; ls ${dir}`);
-      const before = await state();
+      const now = await sha('active');
+      expect(now !== whole, 'the log was not damaged (nothing would be tested)');
+      return now;
+    };
+
+    await ctx.step('page and shell: the store\'s own log, damaged: set aside whole, gone only once the new one has everything', async () => {
+      const before = await damage();
+      const gen = await heldGen();
+      await sleep(2000);
+      // Killed in the new log's fill, so what the old one is by then can be looked at.
+      const killed = shell(`for i in $(seq 1200); do a=$(ls ${dir} | grep '^aside-'); if [ -n "$a" ]; then kill -9 $(pidof ${pkg}); echo "$a"; exit; fi; sleep 0.05; done; echo timeout`);
+      await Promise.all([killed, phone.start().catch(() => {})]);
+      const [aside, ...more] = await names('aside-');
+      expect(aside && !more.length && aside === await killed, `set aside: ${aside} ${more}, at the kill: ${await killed}`);
+      expect((await sha(aside)) === before, 'the log set aside is not the damaged one, byte for byte');
+      page = await start('after the kill');
+      // Over an unfinished log a save must reach the store and, in the end, the new log.
+      const { id } = await save(page, 'damaged');
+      await api(page, `/api/bp/${id}`, 'PUT', { measured_at: new Date().toISOString(), systolic: 141, diastolic: 91, pulse: 61, notes: `${MARK} damaged edited` });
+      // Seen from the phone, beside the page: as long as the new log is not complete, the old one is there, whole.
+      const seen = (await shell(`for i in $(seq 2400); do set -- $(sha256sum ${dir}/${aside} 2>/dev/null); [ -z "$1" ] && break; echo "$1"; sleep 0.2; done`)).split(/\s+/).filter(Boolean);
+      expect(seen.length && seen.every((x) => x === before), `the log set aside meanwhile: ${[...new Set(seen)]}`);
+      const got = await settled(page, 'after the damaged log', 180_000);
+      expect(got.gen !== gen && got.rows > MANY && got.marked.includes(`${MARK} damaged edited`), `rows ${got.rows}, the same generation ${got.gen === gen}`);
+      expect(!(await names('aside-')).length && !(await names('keep-')).length && !(await names('damaged-')).length, `left beside the new log: ${await shell(`ls ${dir}`)}`);
+    });
+
+    await ctx.step('page and shell: another store\'s log, damaged: kept whole beside the new one, for good', async () => {
+      const before = await damage();
+      await heldGen('qa-another-store');
+      page = await start('another store\'s damaged log');
       for (let i = 0; i < 2; i++) {
-        page = await start(`damaged log, start ${i}`);
-        const info = await call(page, 'log.info');
-        expect(info.result?.damaged === true && info.result.complete,`log.info of a damaged log: ${JSON.stringify(info)}`);
-        await watch(page);
-        const { id } = await save(page, `damaged ${i}`);
-        await api(page, `/api/bp/${id}`, 'PUT', { measured_at: new Date().toISOString(), systolic: 141, diastolic: 91, pulse: 61, notes: `${MARK} damaged ${i} edited` });
-        await sleep(4000);
-        expect((await inspect(page)).marked.includes(`${MARK} damaged ${i} edited`), 'a save over a damaged log is not in the store');
-        expect(!(await calls(page)).length, `log calls after the damage was found: ${await calls(page)}`);
-        expect((await state()) === before, 'the damaged log was changed');
+        const got = await settled(page, `beside a kept log, start ${i}`, 180_000);
+        expect(got.rows > MANY && got.marked.includes(`${MARK} damaged edited`), `rows ${got.rows}`);
+        const [kept, ...more] = await names('keep-');
+        expect(kept && !more.length && (await sha(kept)) === before, `start ${i}: the damaged log is not kept as it was: ${kept} ${more}`);
+        page = await start('beside a kept log');
       }
       expect((await diag()).includes('app log: damaged'), 'no line in the diagnostic log');
     });
@@ -186,9 +234,14 @@ export function makePair(ctx) {
       }
     };
 
-    await ctx.step('page and shell: Erase data on this phone, over a damaged and over a whole log: nothing comes back', async () => {
+    await ctx.step('page and shell: Erase data on this phone, over a kept log and one set aside, and over a whole one: nothing comes back', async () => {
       for (const what of ['damaged', 'whole']) {
-        if (what === 'whole') {
+        if (what === 'damaged') {
+          await damage();
+          page = await start('to be erased');
+          for (let i = 0; i < 40 && !(await names('aside-')).length; i++) await sleep(250);
+          expect((await names('aside-')).length && (await names('keep-')).length, 'the erase would not meet a kept log and one set aside');
+        } else {
           await save(page, 'to be erased');
           await settled(page, 'before the erase');
         }
