@@ -3329,8 +3329,10 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
             const real = records.put.bind(records);
             let running = 0;
             let most = 0;
+            const writes = [];
             vi.spyOn(records, 'put').mockImplementation(async (recordType, row) => {
                 if (recordType !== 'exerciselog') return real(recordType, row);
+                writes.push([row.sets_completed, row.notes || '']);
                 running++;
                 most = Math.max(most, running);
                 await new Promise((r) => { setTimeout(r, 20); });
@@ -3338,11 +3340,14 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
             });
             await tap(0, 1, { save: false });
             const first = env.window.flushPendingAutosave();
+            await vi.waitFor(() => expect(running).toBe(1), { interval: 1 });
             type('left knee');
             LEAVE.hide();
+            expect(running).toBe(1); // still the first one
             expect(await first).toBe(true);
             expect(await env.window.flushPendingAutosave()).toBe(true);
             expect(most).toBe(1);
+            expect(writes).toEqual([[2, ''], [2, 'left knee']]);
             expect(await stored(session)).toMatchObject({ notes: 'left knee', sets_completed: 2 });
         });
 
