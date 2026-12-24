@@ -2174,6 +2174,102 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
         expect(cursorAfterSecond.current_variant_id).toBe(variants[1].id);
     });
 
+    // bd med-909d: one workout moves the plan on once, however it was closed.
+    describe('one workout, one step of the plan', () => {
+        const cursor = async (group) => (await env.window.apiCall(`/api/workout/rotation/state?group_id=${group.id}`)).current_variant_id;
+        // The stored row of the session the card shows.
+        const today = async () => {
+            const { id } = (await env.window.apiCallDirect('/api/workout/sessions/next')).session;
+            return (await env.records.list('workoutsession')).find((s) => s.id === id);
+        };
+        const domain = () => createWorkoutDomain({ records: env.records, now: () => Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+        const act = {
+            // The Telegram reminder's Skip, found by plan and day.
+            tapSkip: (s) => domain().skipScheduledSession({ groupId: s.group_id, date: s.scheduled_date.slice(0, 10) }),
+            appSkip: (s) => env.window.apiCall(`/api/workout/sessions/${s.id}/skip`, 'POST'),
+            start: (s) => env.window.apiCall(`/api/workout/sessions/${s.id}/start`, 'POST'),
+            // The app's Finish and the assistant's workouts.sessions.status.
+            reopen: (s) => env.window.apiCall(`/api/workout/sessions/status?id=${s.id}`, 'PUT', { status: 'in_progress' }),
+            skipped: (s) => env.window.apiCall(`/api/workout/sessions/status?id=${s.id}`, 'PUT', { status: 'skipped' }),
+            done: (s) => env.window.apiCall(`/api/workout/sessions/status?id=${s.id}`, 'PUT', { status: 'completed' })
+        };
+
+        it.each([
+            [['tapSkip', 'done'], 'completed'],
+            [['appSkip', 'done'], 'completed'],
+            [['done', 'tapSkip'], 'completed'],
+            [['done', 'skipped'], 'skipped'],
+            [['appSkip', 'appSkip'], 'skipped'],
+            [['tapSkip', 'start', 'done'], 'completed'],
+            [['tapSkip', 'reopen', 'done'], 'completed'],
+            [['start', 'done', 'reopen', 'done'], 'completed'],
+            [['tapSkip', 'start', 'tapSkip', 'done'], 'completed']
+        ])('%j moves the plan on by one day', async (steps, status) => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            for (const step of steps) await act[step](session);
+            const row = (await env.records.list('workoutsession')).find((s) => s.id === session.id);
+            expect(row).toMatchObject({ status, variant_id: variants[0].id });
+            expect(await cursor(group)).toBe(variants[1].id);
+            expect((await env.window.apiCallDirect('/api/workout/sessions/next')).variant_id).toBe(variants[1].id);
+        });
+
+        it('a session closed by an older app, without the mark, is not counted again', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await act.appSkip(session);
+            const row = (await env.records.list('workoutsession')).find((s) => s.id === session.id);
+            const { plan_moved_variant_id: mark, ...old } = row;
+            expect(mark).toBe(variants[0].id);
+            await env.records.put('workoutsession', old);
+            await act.done(session);
+            expect(await cursor(group)).toBe(variants[1].id);
+        });
+
+        it('two devices closing the same workout offline agree on one step', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            const other = createInMemoryRecordsPort(Object.fromEntries(await Promise.all(
+                ['workoutgroup', 'workoutvariant', 'workoutrotation', 'workoutsession'].map(async (t) => [t, await env.records.list(t)])
+            )));
+            await act.tapSkip(session);
+            await createWorkoutDomain({ records: other, now: () => Date.now() + 1000, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).setSessionStatus(session.id, 'completed');
+            for (const t of ['workoutrotation', 'workoutsession']) for (const r of await other.list(t)) await env.records.put(t, r);
+            expect(await cursor(group)).toBe(variants[1].id);
+            await act.done(session);
+            expect(await cursor(group)).toBe(variants[1].id);
+        });
+
+        it('a day the user put back on the plan counts again: another variant picked for the slot', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await act.appSkip(session);
+            await domain().cancelPreSkipSession(session.id); // open again
+            await env.window.apiCall(`/api/workout/sessions/${session.id}/set-variant`, 'POST', { variant_id: variants[0].id });
+            expect(await cursor(group)).toBe(variants[0].id);
+            await act.done(session);
+            expect(await cursor(group)).toBe(variants[1].id);
+        });
+
+        it('a second workout still counts: another day\'s session of the plan, and a second plan on the same day', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const first = await today();
+            await act.tapSkip(first);
+            await act.done(first);
+            const next = await today();
+            expect(next.id).not.toBe(first.id);
+            await act.done(next);
+            expect(await cursor(group)).toBe(variants[2].id);
+
+            const second = await makeRotatingGroup(env.window, ['A', 'B'], '23:58');
+            const other = await today();
+            expect(other.group_id).toBe(second.group.id);
+            await act.done(other);
+            expect(await cursor(second.group)).toBe(second.variants[1].id);
+            expect(await cursor(group)).toBe(variants[2].id);
+        });
+    });
+
     it('finishing a genuinely in-progress session still completes, advances rotation, and snapshots the plan', async () => {
         const { window } = env;
         const { group, variants } = await makeRotatingGroup(window, ['Push', 'Pull']);

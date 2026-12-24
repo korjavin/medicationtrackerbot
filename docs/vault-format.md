@@ -429,7 +429,9 @@ Workout entities carry a numeric body `id` (FK glue; `-1` is the ad-hoc sentinel
   `in_progress`|`pre_skipped`|`completed`|`skipped`), `started_at`, `completed_at`,
   `snoozed_until` (RFC3339|null), `snooze_count` (int), `notification_message_id`
   (num|null), `notes` (str), and once stamped (med-8j5w.1) `location_id`
-  (num|null) + `location_name` (str|null). Scheduled sessions re-mint deterministically as
+  (num|null) + `location_name` (str|null), and once skipped or completed (med-909d)
+  `plan_moved_variant_id` (num|null, the plan day this session already moved the plan on
+  from; absent in older files). Scheduled sessions re-mint deterministically as
   `session-<groupId>-<YYYY-MM-DD>` (local date prefix); ad-hoc keep/mint a random id.
 - **exercise_log** (leaf, no `id`) — `session_id` (num → session.id), `exercise_id`
   (num → exercise.id), `exercise_name`, `sets_completed` (int|null), `reps_completed`

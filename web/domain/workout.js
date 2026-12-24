@@ -1757,6 +1757,23 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     }
   }
 
+  // closeSession is the one write of a skip or completion: it stores the row and
+  // moves the plan on, once per workout (bd med-909d). A session is one workout
+  // however often it is closed: skipped by button, then done after all by text;
+  // started again and finished again. Closed before = the plan has moved.
+  // plan_moved_variant_id remembers that across a re-open to in_progress; it
+  // names the plan day, so a slot put on another day (repointSlot,
+  // replaceSlotVariant) counts again. Rows closed by an app without the mark
+  // are known by their status or completed_at.
+  async function closeSession(session, fields) {
+    const moved = session.status === 'skipped' || session.status === 'completed' || !!session.completed_at
+      || session.plan_moved_variant_id === session.variant_id;
+    await records.put(WORKOUT_RECORD_TYPES.SESSION, {
+      ...session, ...fields, plan_moved_variant_id: session.variant_id,
+    });
+    if (!moved) await tryAdvanceRotation(session);
+  }
+
   // resolveVariantId ports next.go's resolveVariantID: the rotation cursor for
   // rotating groups (whatever it is, even if stale — matches Go, which does
   // not validate it here), else the first variant. Returns 0 (no variants).
@@ -2077,8 +2094,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   async function skipSession(id) {
     const session = await findSession(id);
     if (!session) return;
-    await records.put(WORKOUT_RECORD_TYPES.SESSION, { ...session, status: 'skipped', clientTs: now() });
-    await tryAdvanceRotation(session);
+    await closeSession(session, { status: 'skipped', clientTs: now() });
   }
 
   // findOrCreateScheduledSession resolves the deterministic slot for a recurring
@@ -2169,14 +2185,11 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     // Deleted day: already "not happening", and re-creating it to mark it
     // skipped would also advance the rotation (bd med-w0fe).
     if (!session) return;
-    // Same at-least-once re-apply guard: advanceRotation is NOT idempotent, so
-    // only advance on a real transition into a terminal state. A redelivery — or
-    // a session already terminal (skipped OR completed elsewhere) — must no-op:
-    // a stale/re-delivered Skip must not overwrite a completed session to skipped
-    // nor advance rotation a second time on top of the completion.
+    // Same at-least-once re-apply guard. A redelivery — or a session already
+    // terminal (skipped OR completed elsewhere) — must no-op: a stale/re-delivered
+    // Skip must not overwrite a completed session to skipped.
     if (session.status === 'skipped' || session.status === 'completed') return;
-    await records.put(WORKOUT_RECORD_TYPES.SESSION, { ...session, status: 'skipped', clientTs: now() });
-    await tryAdvanceRotation(session);
+    await closeSession(session, { status: 'skipped', clientTs: now() });
   }
 
   async function completeSession(id) {
@@ -2184,15 +2197,13 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     if (!session) return;
     // Already completed: no-op, mirroring skipSession's guard above. A second
     // completion is not cosmetic — it re-stamps completed_at with a fresh
-    // clientTs (so the rewrite wins LWW across devices) and re-runs
-    // tryAdvanceRotation, which is NOT idempotent: a rotating group would skip
-    // a variant (Push -> Legs). Only `completed` bails; pending / notified /
-    // pre_skipped / in_progress -> completed all stay live transitions, and so
-    // does skipped -> completed (a genuine correction).
+    // clientTs (so the rewrite wins LWW across devices). Only `completed` bails;
+    // pending / notified / pre_skipped / in_progress -> completed all stay live
+    // transitions, and so does skipped -> completed (a genuine correction, which
+    // closeSession does not count as a second workout).
     if (session.status === 'completed') return;
     const nowMs = now();
-    const updated = {
-      ...session,
+    const fields = {
       ...(await locationStamp(session)),
       status: 'completed',
       completed_at: await completionInstant(session, nowMs),
@@ -2205,13 +2216,12 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     // library, or targets don't retroactively rewrite this completed session.
     // Ad-hoc sessions render exclusively from logs, so skip them. The snapshot
     // is immutable "plan as performed": once a session carries one (already
-    // spread into `updated`), a repeat/retry completed-status call must not
+    // kept by closeSession), a repeat/retry completed-status call must not
     // rebuild it against a now-changed variant.
-    if (session.variant_id !== ADHOC_ID && !updated.exercise_snapshot) {
-      updated.exercise_snapshot = await buildExerciseSnapshot(session.variant_id);
+    if (session.variant_id !== ADHOC_ID && !session.exercise_snapshot) {
+      fields.exercise_snapshot = await buildExerciseSnapshot(session.variant_id);
     }
-    await records.put(WORKOUT_RECORD_TYPES.SESSION, updated);
-    await tryAdvanceRotation(session);
+    await closeSession(session, fields);
   }
 
   // completionInstant derives completed_at for completeSession. A session
@@ -2440,6 +2450,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       snooze_count: 0,
       notification_message_id: null,
       exercise_snapshot: null,
+      plan_moved_variant_id: null, // the user put the plan on this day: closing it counts (closeSession)
       notes: '',
       clientTs: now(),
     });
