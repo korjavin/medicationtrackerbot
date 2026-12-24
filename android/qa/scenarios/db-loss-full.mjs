@@ -700,7 +700,7 @@ export async function run(ctx, part, product = false) {
         }
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
-        const refused = /"dbl (error|restart asked)/.test(text) || Boolean(row.burst && !/none refused/.test(row.burst.end)); let g = row.fromFiles.gate;
+        const refused = /"dbl (error refused \d|restart asked)/.test(text); let g = row.fromFiles.gate;
         if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' ? `unknown: the app is not shown to have opened: ${shown}` : g;
         const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
         log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
