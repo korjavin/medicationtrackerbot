@@ -218,6 +218,23 @@ export function holdTapPause(window) {
   };
 }
 
+// The page's clock stands at `at` (a local time); call again to move it.
+// `skippedHour`: a clock change removes that hour of every day, so a time in
+// it lands an hour later, as the engine does.
+export function setPageClock(window, at, { skippedHour } = {}) {
+  const Real = window.__realDate || (window.__realDate = window.Date);
+  const now = new Date(at).getTime();
+  window.Date = class extends Real {
+    constructor(...args) {
+      if (args.length > 3 && args[3] === skippedHour) args[3] += 1;
+      if (args.length) super(...args);
+      else super(now);
+    }
+
+    static now() { return now; }
+  };
+}
+
 // withSync loads sync.js, i.e. the real SyncManager toast surface (safeToast
 // actions, deleteWithUndo's Undo toast, the food AI summary toast). Without it
 // safeToast falls back to safeAlert, which most suites rely on.

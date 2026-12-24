@@ -309,4 +309,10 @@ describe('uploadFoodPhoto → review → Log + Undo (kit F6)', () => {
         // user sees a row that no longer exists in the DB.
         expect(window.loadFoodLogs).toHaveBeenCalled();
     });
+
+    it('the summary of a save on another day starts with day and meal (kit FD4)', async () => {
+        const { document, window } = env;
+        window.showFoodPhotoSummary({ items: SAMPLE_ITEMS, day: 'Mon 21.12 · Dinner' });
+        expect(document.querySelector('.wg-food-photo-summary').textContent).toContain('Mon 21.12 · Dinner · 385 kcal · from photo');
+    });
 });

@@ -223,7 +223,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
     /**
      * A Take / Snooze 30 min / Skip press (med-inf4.6, med-inf4.19). Not exported: only our own immutable
      * PendingIntents reach it. The press is complete here — queued for the page, the tag's notification
-     * gone, the rows edited and re-armed; never the vault, the WebView, an activity (Android 12+ forbids
+     * gone, the rows edited and re-armed, or, when it cannot be stored, nothing changed ([press]); never the vault, the WebView, an activity (Android 12+ forbids
      * trampolines) or the network. Direct-boot aware: Snooze and Skip work before the first unlock;
      * Take asks for the unlock first (setAuthenticationRequired).
      */
@@ -484,7 +484,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         /**
          * A button press ([Act]): queue it for the vault the row came from, take the tag's notification
          * out of the shade, edit the rows and re-arm. False (nothing done) for another vault's row
-         * (switched since it posted) or an action the row has no button for. medIds is [] on a measure row.
+         * (switched since it posted), an action the row has no button for, or a press that did not reach the
+         * disk (a full phone, bd med-5zu8): the reminder and the alarm then stay as they were, so the person
+         * can press again. medIds is [] on a measure row.
          */
         internal fun press(c: Context, host: String, action: String, row: JSONObject, now: Long): Boolean {
             val s = store(c)
@@ -494,8 +496,15 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 .put("slotUnix", row.getLong("slotUnix")).put("medIds", JSONArray(strings(row.optJSONArray("medIds"))))
                 .put("atUnix", now)
             if (action == "snooze") a.put("row", row)
-            s.edit().putString(QUEUE + host, JSONArray(enqueue(queued(s, host), a)).toString())
-                .putString(ROWS, edit(rows(c), a).toString()).commit()
+            val oldQueue = s.getString(QUEUE + host, null)
+            val oldRows = s.getString(ROWS, null)
+            if (!s.edit().putString(QUEUE + host, JSONArray(enqueue(queued(s, host), a)).toString())
+                    .putString(ROWS, edit(rows(c), a).toString()).commit()) {
+                // A failed commit still changed the in-memory copy (as [LocalState]); null removes the key.
+                s.edit().putString(QUEUE + host, oldQueue).putString(ROWS, oldRows).apply()
+                Log.w("Notifications", "button $action not stored; the reminder stays")
+                return false
+            }
             manager(c).cancel(tag, 0)
             arm(c)
             return true
