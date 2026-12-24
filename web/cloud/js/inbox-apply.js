@@ -763,19 +763,20 @@ function refusedDoses(calls, medId, from) {
   const logs = refused.filter((c) => c.refused);
   const inRound = new Map();
   const minute = (c) => Math.floor((c.takenAt ? Date.parse(c.takenAt) : c.sentMs) / 60_000);
-  const add = (doses, round, slot, min) => {
+  // `apart`: refused next to a log in one round, so no log is the same dose, also
+  // when it is refused again on its own. Stored as NaN, which Math.max keeps.
+  const add = (doses, round, slot, min, apart = false) => {
     const name = `${slot} ${min}`;
     const n = (inRound.get(`${round} ${name}`) || 0) + 1;
     inRound.set(`${round} ${name}`, n);
-    doses.set(`${name} ${n}`, min);
+    doses.set(`${name} ${n}`, Math.max(apart ? NaN : min, doses.get(`${name} ${n}`) ?? min));
   };
   const logged = new Map();
   for (const l of logs) add(logged, l.round, '', minute(l));
   const planned = new Map();
   for (const c of refused.filter((r) => r.early)) {
-    // NaN, next to a log in one round: no log is the same dose.
-    const min = logs.some((l) => l.round === c.round) ? NaN : minute(c);
-    for (const d of c.early) if (d.medId === medId) add(planned, c.round, d.slot, min);
+    const apart = logs.some((l) => l.round === c.round);
+    for (const d of c.early) if (d.medId === medId) add(planned, c.round, d.slot, minute(c), apart);
   }
   const free = [...logged.values()];
   const others = [...planned.values()].filter((min) => {
