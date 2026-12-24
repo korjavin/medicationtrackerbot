@@ -1122,7 +1122,7 @@ async function _deleteWorkoutGroupApi(groupId, opts) {
     let result;
     try {
         const url = `/api/workout/groups/delete?id=${groupId}${cancelSessions ? '&cancel_sessions=true' : ''}`;
-        result = await apiCall(url, 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true });
+        result = await apiCall(url, 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true, deleting: true });
     } catch (e) {
         const openCount = e && e.code === 'precondition_failed' ? e.openSessionCount : 0;
         if (!cancelSessions && Number.isInteger(openCount) && openCount > 0) {

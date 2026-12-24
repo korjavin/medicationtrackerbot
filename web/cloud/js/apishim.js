@@ -1133,7 +1133,20 @@ export function createApiRouter(ctx, {
       const res = await intake.act(args).catch((err) => {
         if (err && err.code === 'bad_request') err.status = 400;
         // The doses before the one the store failed are saved: they must not ring again.
-        if (saveFailure(err)?.saveUnsure) scheduleReminderRecompute(ctx, { records, timeZone });
+        if (saveFailure(err)?.saveUnsure) {
+          scheduleReminderRecompute(ctx, { records, timeZone });
+          // Telegram's chain too (an account only). Only for slots with a dose the
+          // store shows as acted on, so an empty store ends no chain; a dose still
+          // due there keeps ringing. Not awaited: the message comes first.
+          if (!portFactory && ['take', 'skip'].includes(args.action)) {
+            const ids = new Set(args.occIds.map(String));
+            records.listRaw('intake')
+              .then((rows) => reconcileChains(rows
+                .filter((r) => !r.deleted && ids.has(String(r.recordId)) && ['TAKEN', 'SKIPPED'].includes(r.status))
+                .map((r) => Date.parse(r.scheduled_at))))
+              .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
+          }
+        }
         throw err;
       });
       // A snooze uploads its snooze-end reminder at once, alongside the chain
@@ -1969,8 +1982,9 @@ export function createApiRouter(ctx, {
       return result;
     } catch (err) {
       if (method === 'GET') throw err;
-      const deleting = method === 'DELETE' || /\/delete$/.test(String(endpoint).split('?')[0]);
-      throw saveFailure(err, { deleting }); // the whole tap, all its reads and saves
+      // opts.deleting: the person pressed Delete. Not the method: saving a plan
+      // or un-ticking a tracker sends a DELETE too.
+      throw saveFailure(err, { deleting: opts.deleting }); // the whole tap, all its reads and saves
     }
   }
 

@@ -1285,7 +1285,7 @@ async function _deleteWeightApi(id, opts) {
 
     let res;
     try {
-        res = await apiCall(`/api/weight/${id}`, 'DELETE', null, opts);
+        res = await apiCall(`/api/weight/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

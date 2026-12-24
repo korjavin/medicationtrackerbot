@@ -591,7 +591,7 @@ async function deleteExerciseLibraryItem(id, event) {
 }
 
 async function _deleteExerciseLibraryApi(id) {
-    const result = await apiCall(`/api/workout/exercise-library/delete?id=${id}`, 'DELETE');
+    const result = await apiCall(`/api/workout/exercise-library/delete?id=${id}`, 'DELETE', null, { deleting: true });
     if (result || result === true) {
         loadExerciseLibrary();
     }
@@ -1346,7 +1346,8 @@ function _wgExerciseIco(name) {
 // Create-new half of the shared picker: resolve a typed name to a library
 // exercise id, upserting a new library row when the name is unknown (the
 // server INSERTs without dedup, so match by trimmed, case-insensitive name
-// first). Returns null on empty name or failure.
+// first). Returns null on empty name or failure; throws what the storage failed
+// (saveUnsure).
 // Domain module for the name lookup. Same convention as groups.js
 // loadWorkoutEquipmentDomain: the indirection is the test seam.
 function loadWorkoutLibraryDomain() { return import('/domain/workout.js'); }
@@ -1369,7 +1370,7 @@ async function resolveOrCreateLibraryId(name, defaults = {}) {
         default_reps_max: defaults.repsMax ?? null,
         default_weight_kg: defaults.weight ?? null,
         notes: ''
-    });
+    }, { throwUnsure: true });
     if (created && created.id) return created.id;
     // Create failed. The UNIQUE (user_id, name) index means a concurrent
     // tab/client may have just created this exact name in the gap since our

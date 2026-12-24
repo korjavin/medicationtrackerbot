@@ -301,7 +301,9 @@ async function confirmWorkoutScan() {
     } catch (e) {
         console.error('Sheet log failed:', e);
         setScanStatus('');
-        tellWriteFailed(e, () => safeToast('Failed to log the scan: ' + (e.message || e), 'error'));
+        // Part of it may be stored: a second Log would add a second workout.
+        if (e && e.saveUnsure) closeWorkoutScanModal();
+        tellWriteFailed(e,() => safeToast('Failed to log the scan: ' + (e.message || e), 'error'));
     } finally {
         pending.saving = false;
         if (confirmBtn) confirmBtn.disabled = false;

@@ -217,7 +217,7 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         let seen = 0;
         globalThis.IDBObjectStore.prototype.put = function (...args) {
             const req = put.apply(this, args);
-            if (args[0]?.recordType !== type) return req;
+            if (this.name !== 'records' || args[0]?.recordType !== type) return req;
             seen += 1;
             if (seen < nth) return req;
             globalThis.IDBObjectStore.prototype.put = put;
@@ -325,6 +325,35 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             expect(open.mock.calls.filter(([name]) => name === 'medtracker-cloud')).toEqual([]);
         });
 
+        // Telegram's repeat for a slot runs on the relay, for an account only.
+        if (mode === 'account') it.each([
+            ['A is taken, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+        ])('Take for A and B, a save fails; %s', async (_name, how, nth, left, cancels) => {
+            const cancelMedRefire = vi.fn();
+            const rearmMedRefire = vi.fn();
+            let nowMs = Date.now();
+            const call = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
+                timeZone: 'UTC', origin: 'ui', now: () => nowMs,
+                effects: { scheduleReminderRecompute: () => {}, cancelMedRefire, rearmMedRefire, openMedSlots: async () => new Set() },
+            });
+            const slot = Math.ceil(nowMs / 60_000) * 60 + 3600;
+            const times = [new Date(slot * 1000).toISOString().slice(11, 16)];
+            const ids = {};
+            for (const name of ['A', 'B']) {
+                ids[name] = (await call('/api/medications', 'POST', { name, dosage: '1', schedule: JSON.stringify({ type: 'daily', times }) })).id;
+            }
+            nowMs = slot * 1000 + 60_000;
+            const occIds = ['A', 'B'].map((name) => `intake-${ids[name]}-${slot}`);
+            failNextSave(how, 'intake', nth);
+            await expect(call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' })).rejects.toMatchObject({ saveUnsure: true });
+            await new Promise((done) => { setTimeout(done, 300); });
+            expect(cancelMedRefire.mock.calls).toEqual(cancels ? [[slot * 1000]] : []);
+            expect(rearmMedRefire.mock.calls.map(([ms, meds]) => [ms, meds.map(String)]))
+                .toEqual(left && left.length ? [[slot * 1000, left.map((n) => String(ids[n]))]] : []);
+        });
+
         it('a refusal that is not the store\'s keeps its own text', async () => {
             expect(await env.window.apiCall('/api/doses/act', 'POST', { occ_ids: [], action: 'nothing' })).toBeNull();
             expect(alerts()).toHaveLength(1);
@@ -407,6 +436,12 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             ['import a plan', 'workoutgroup', (w) => async () => w.receiveSharedPlan(await w.WorkoutShare.encode(plan))],
             ['import a gym', 'location', (w) => () => w.receiveSharedGym(gym)],
             ['add an exercise', 'exerciselibrary', (w) => () => w._writeExerciseLibraryItem({ payload: curl, name: 'Curl', bodyPart: 'arms' })],
+            ['start an ad-hoc workout', 'workoutsession', (w) => () => w.startAdHocWorkout()],
+            ['a new exercise in a workout', 'exerciselibrary', async (w) => {
+                const { session } = await api('/api/workout/sessions/adhoc', 'POST');
+                await w.showWorkoutSessionModal(session.id);
+                return () => w.saveNewSessionExercise({ name: 'Curl' });
+            }],
         ];
 
         it.each(SCREENS)('%s: that text once and no "try again"; the screen reads the row that was stored', async (_name, type, prepare) => {
@@ -430,7 +465,43 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
                 return offlineAwareApiCall(url, method, ...rest);
             };
             await act();
-            expect([...alertTexts(), ...errorToasts].join(' ')).toMatch(/try again/i);
+            expect([...alertTexts(), ...errorToasts].join(' ')).toMatch(/try again|Failed to (start|add)/i);
+        });
+
+        it('start a planned workout: that text once', async () => {
+            const { window } = env;
+            const { session } = await api('/api/workout/sessions/adhoc', 'POST');
+            failNextSave('disk full', 'workoutsession');
+            await window.startWorkoutSession(session.id);
+            expect(alertTexts()).toEqual([UNSURE_FULL]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a plan saved without one of its days: the text of a save, though a DELETE carries it', async () => {
+            const { window } = env;
+            const { id } = await api('/api/workout/groups/create', 'POST', {
+                name: 'Push', description: '', is_rotating: false, days_of_week: '[1]', scheduled_time: '18:00', notification_advance_minutes: 15,
+            });
+            const day = await api('/api/workout/variants/create', 'POST', { group_id: id, name: 'Main', rotation_order: null, description: '' });
+            await window.openWorkoutPlanPage(id);
+            window.WorkoutEdit.planDraft.removedDays.push(day.id);
+            window.WorkoutEdit.planDraft.days = [];
+            failNextSave('refused', 'workoutvariant');
+            await window.saveWorkoutGroup();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a meal logged again after one item failed: every item is there once', async () => {
+            const { CloudFoodAI } = env.window;
+            const items = ['Rice', 'Beans', 'Fish'].map((name, i) => ({ name, weight: 100, carbs_100g: 28, recordId: `foodlog_1_a-${i}` }));
+            for (const how of ['disk full', 'refused']) {
+                failNextSave(how, 'foodlog', 2);
+                await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true });
+            }
+            await CloudFoodAI.logParsedItems(items);
+            expect((await rows('foodlog')).map((r) => r.name).sort()).toEqual(['Beans', 'Fish', 'Rice']);
+            expect((await rows('foodproduct')).map((r) => r.name).sort()).toEqual(['Beans', 'Fish', 'Rice']);
         });
 
         it('several items at once (a meal, a scanned sheet): one that the store failed is told, not only counted', async () => {
@@ -476,7 +547,7 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             await addMed();
             const log = await api('/api/medications/log-past', 'POST', { medication_id: (await api('/api/medications'))[0].id, taken_at: new Date(Date.now() + 1000).toISOString() });
             expect(await count()).toBe(4);
-            const del = () => api(`/api/medications/log-past/${encodeURIComponent(log.id)}`, 'DELETE');
+            const del = () => env.window.unlogPastIntake(log.id);
             failNextSave(how, 'intake');
             expect(await del()).toBeNull();
             expect(alertTexts()).toEqual([how === 'refused' ? GONE : `${GONE} Your phone may be full.`]);

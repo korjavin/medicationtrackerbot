@@ -251,7 +251,7 @@ describe('Workouts groups (Phase 7, Task 5)', () => {
         expect(window.safeConfirm).toHaveBeenCalledTimes(1);
         expect(window.WorkoutEdit.planDraft).toBeNull();
         expect(apiSpy).toHaveBeenCalledWith(
-            '/api/workout/groups/delete?id=99', 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true });
+            '/api/workout/groups/delete?id=99', 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true, deleting: true });
         expect(apiSpy.mock.calls.some((c) => String(c[0]).includes('cancel_sessions'))).toBe(false);
         expect(commit).toHaveBeenCalled();
         expect(rollback).not.toHaveBeenCalled();
@@ -282,9 +282,9 @@ describe('Workouts groups (Phase 7, Task 5)', () => {
         expect(messages[0]).toBe('Delete this plan?');
         expect(messages[1]).toBe('This plan has 2 pending/active sessions. Cancel them and delete the plan?');
         expect(apiSpy).toHaveBeenCalledWith(
-            '/api/workout/groups/delete?id=99', 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true });
+            '/api/workout/groups/delete?id=99', 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true, deleting: true });
         expect(apiSpy).toHaveBeenCalledWith(
-            '/api/workout/groups/delete?id=99&cancel_sessions=true', 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true });
+            '/api/workout/groups/delete?id=99&cancel_sessions=true', 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true, deleting: true });
         expect(rollback).toHaveBeenCalled();
         expect(commit).toHaveBeenCalled();
         expect(window.loadWorkoutGroups).toHaveBeenCalled();

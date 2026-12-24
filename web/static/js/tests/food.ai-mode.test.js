@@ -321,11 +321,16 @@ describe('Food Add sheet — Describe → review → Log (med-xso6.17)', () => {
         vi.spyOn(console, 'error').mockImplementation(() => {});
         env.window.requestTabRefresh = vi.fn();
         const text ="This may not have been saved. Check that it's there before you save it again.";
-        stubAI({ logParsedItems: vi.fn(async () => { throw Object.assign(new Error(text), { saveUnsure: true }); }) });
+        const ai = stubAI({ logParsedItems: vi.fn(async () => { throw Object.assign(new Error(text), { saveUnsure: true }); }) });
         await estimate();
         await logReviewed();
         expect(env.window.safeAlert.mock.calls).toEqual([[text]]);
         expect(env.document.querySelector('.wg-toast--danger')).toBeNull();
+        // Log again sends the same ids, one per item: the rows are overwritten, not added.
+        await logReviewed();
+        const [first, second] = ai.logParsedItems.mock.calls.map(([items]) => items.map((it) => it.recordId));
+        expect(second).toEqual(first);
+        expect(new Set(first.filter(Boolean)).size).toBe(PREVIEW.length);
     });
 
     // bd med-yor.2 Task 4: the trial gate can refuse the parse with

@@ -240,6 +240,24 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     delete window.CloudWorkoutSheetAI;
   });
 
+  it('a Log the storage failed closes the sheet: a second one would add a second workout (bd med-e20g)', async () => {
+    const { window, document } = env;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.WorkoutScan._pending = { group: GROUP, planContext: { groupId: 5 }, sets: SETS, skipped: [], unit: 'kg' };
+    window.WorkoutScan.renderReview();
+    window.ModalManager.workoutScan.open();
+    const log = vi.fn(async () => { throw Object.assign(new Error('may not have been saved'), { saveUnsure: true }); });
+    window.CloudWorkoutSheetAI = { logSheetAsSession: log };
+
+    await window.WorkoutScan.confirm();
+    await window.WorkoutScan.confirm();
+
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(document.getElementById('workout-scan-modal').classList.contains('hidden')).toBe(true);
+    expect(window.safeAlert.mock.calls).toEqual([['may not have been saved']]);
+    delete window.CloudWorkoutSheetAI;
+  });
+
   it('confirm with every row emptied alerts instead of writing', async () => {
     const { window, document } = env;
     window.WorkoutScan._pending = { group: GROUP, planContext: { groupId: 5 }, sets: SETS, skipped: [], unit: 'kg' };

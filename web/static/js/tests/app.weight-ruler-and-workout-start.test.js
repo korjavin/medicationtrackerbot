@@ -92,7 +92,7 @@ describe('app.js weight modal helpers and workout start modal flows', () => {
       expect(loadWeightSpy).toHaveBeenCalled();
 
       await window._deleteWeightApi(42);
-      expect(window.apiCall).toHaveBeenCalledWith('/api/weight/42', 'DELETE', null, undefined);
+      expect(window.apiCall).toHaveBeenCalledWith('/api/weight/42', 'DELETE', null, { deleting: true });
       expect(invalidateSpy).toHaveBeenCalledWith(['weight', 'gamification']);
     } finally {
       cleanup();

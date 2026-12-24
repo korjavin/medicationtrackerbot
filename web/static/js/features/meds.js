@@ -1914,7 +1914,7 @@ async function deleteMed(id) {
 
             let res;
             try {
-                res = await apiCall(`/api/medications/${id}`, 'DELETE');
+                res = await apiCall(`/api/medications/${id}`, 'DELETE', null, { deleting: true });
             } catch (e) {
                 if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
                 throw e;

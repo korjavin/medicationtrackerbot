@@ -319,10 +319,10 @@ describe('Workouts history (Phase 7, Task 4)', () => {
         expect(undo.textContent).toBe('Undo');
         undo.click();
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
-        expect(apiSpy).not.toHaveBeenCalledWith('/api/workout/sessions/delete?id=99', 'DELETE', null, undefined);
+        expect(apiSpy).not.toHaveBeenCalledWith('/api/workout/sessions/delete?id=99', 'DELETE', null, { deleting: true });
 
         expect(await window.deleteWorkoutSessionById(99).flush()).toBe('deleted');
-        expect(apiSpy).toHaveBeenCalledWith('/api/workout/sessions/delete?id=99', 'DELETE', null, undefined);
+        expect(apiSpy).toHaveBeenCalledWith('/api/workout/sessions/delete?id=99', 'DELETE', null, { deleting: true });
         expect(window.loadWorkoutHistoryTab).toHaveBeenCalled();
         expect(window.safeConfirm).not.toHaveBeenCalled();
     });

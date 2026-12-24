@@ -239,10 +239,12 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
 
   // logParsedItems commits a reviewed dry-run list ({name, weight, *_100g})
   // through the same write path as a direct parse: re-validated, macros
-  // recomputed from per-100g, reconciled against the catalog.
+  // recomputed from per-100g, reconciled against the catalog. An item's own
+  // recordId makes a second commit of the list overwrite its rows (bd med-e20g).
   async function logParsedItems(items, { eatenAt } = {}) {
+    const list = Array.isArray(items) ? items : [];
     const parsed = {
-      items: (Array.isArray(items) ? items : []).map((it) => ({
+      items: list.map((it) => ({
         name: it && it.name,
         weight_grams: Number(it && it.weight),
         carbs_100g: Number(it && it.carbs_100g) || 0,
@@ -251,7 +253,7 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
         product_id: (it && it.product_id) || undefined,
       })),
     };
-    return saveParsedItems(parsed, eatenAt ?? now());
+    return saveParsedItems(parsed, eatenAt ?? now(), (i) => (list[i] && list[i].recordId) || undefined);
   }
 
   return { parseMealFromDescription, parseMealFromPhoto, logParsedItems };

@@ -863,7 +863,7 @@ async function _deleteWorkoutEquipmentApi(id) {
         : null;
     let result = null;
     try {
-        result = await apiCall(`${WORKOUT_EQUIPMENT_URL}/${id}`, 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true });
+        result = await apiCall(`${WORKOUT_EQUIPMENT_URL}/${id}`, 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true, deleting: true });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));
@@ -893,7 +893,7 @@ async function _writeWorkoutLocations(mutator, method, url, body, failMessage) {
         : null;
     let result = null;
     try {
-        result = await apiCall(url, method, body, { suppressWriteAlert: true, throwUnsure: true });
+        result = await apiCall(url, method, body, { suppressWriteAlert: true, throwUnsure: true, deleting: method === 'DELETE' });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));

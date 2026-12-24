@@ -86,7 +86,7 @@ async function deleteMiBandWorkoutById(id) {
     await safeConfirm('Delete this workout?', async (ok) => {
         if (!ok) return;
         try {
-            const result = await apiCall(`/api/workout/miband/${id}`, 'DELETE', null, { throwUnsure: true });
+            const result = await apiCall(`/api/workout/miband/${id}`, 'DELETE', null, { throwUnsure: true, deleting: true });
             if (!(result || result === true)) throw new Error('API returned false/null');
             await invalidateWorkoutCache();
             loadWorkoutHistoryTab();

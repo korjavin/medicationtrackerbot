@@ -3037,12 +3037,12 @@ async function deleteExerciseLog(index) {
                     session_id: sessionData.id,
                     exercise_id: log.exercise_id || 0,
                     exercise_name: log.exercise_name,
-                });
+                }, { deleting: true });
                 // Network/5xx: restore the local row + cached count.
                 if (result === null) return await restore();
             }
             if (hadLog) {
-                const result = await apiCall(`/api/workout/sessions/logs/delete?id=${log.id}`, 'DELETE');
+                const result = await apiCall(`/api/workout/sessions/logs/delete?id=${log.id}`, 'DELETE', null, { deleting: true });
                 if (result === null) return await restore();
             }
             if (historyHandle) await historyHandle.commit(null);
@@ -3551,7 +3551,7 @@ async function startAdHocWorkout() {
 
     try {
         // Create ad-hoc workout session via API
-        const result = await apiCall('/api/workout/sessions/adhoc', 'POST');
+        const result = await apiCall('/api/workout/sessions/adhoc', 'POST', null, { throwUnsure: true });
 
         if (result && result.session) {
             // Immediately open the session modal to start logging exercises
@@ -3567,7 +3567,7 @@ async function startAdHocWorkout() {
     } catch (error) {
         if (nextHandle) await nextHandle.rollback();
         console.error('Error starting ad-hoc workout:', error);
-        safeToast('Error starting ad-hoc workout: ' + error.message, 'error');
+        tellWriteFailed(error, () => safeToast('Error starting ad-hoc workout: ' + error.message, 'error'));
     }
 }
 
@@ -3592,7 +3592,7 @@ async function startWorkoutSession(sessionId) {
         };
 
         try {
-            const result = await apiCall(`/api/workout/sessions/${sessionId}/start`, 'POST');
+            const result = await apiCall(`/api/workout/sessions/${sessionId}/start`, 'POST', null, { throwUnsure: true });
             if (result === null) {
                 if (nextHandle) await nextHandle.rollback();
                 toastError('Failed to start workout');
@@ -3611,7 +3611,7 @@ async function startWorkoutSession(sessionId) {
         } catch (error) {
             if (nextHandle) await nextHandle.rollback();
             console.error('Error starting workout:', error);
-            toastError('Error starting workout: ' + error.message);
+            tellWriteFailed(error, () => toastError('Error starting workout: ' + error.message));
         }
     });
 }
@@ -3828,9 +3828,15 @@ async function _addSessionExercise(item) {
         // A catalog name or a typed one. resolveOrCreateLibraryId matches the
         // library case-insensitively by name first and only INSERTs when the
         // name is genuinely new (med-prk.3) — with no defaults.
-        exerciseId = await window.WorkoutLibrary.resolveOrCreateLibraryId(name);
+        let failure = null;
+        try {
+            exerciseId = await window.WorkoutLibrary.resolveOrCreateLibraryId(name);
+        } catch (e) {
+            if (!e.saveUnsure) throw e;
+            failure = e;
+        }
         if (!exerciseId) {
-            safeToast('Failed to add exercise', 'error');
+            tellWriteFailed(failure, () => safeToast('Failed to add exercise', 'error'));
             return;
         }
     }

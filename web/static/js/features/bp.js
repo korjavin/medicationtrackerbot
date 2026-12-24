@@ -669,7 +669,7 @@ async function _deleteBPApi(id, opts) {
 
     let res;
     try {
-        res = await apiCall(`/api/bp/${id}`, 'DELETE', null, opts);
+        res = await apiCall(`/api/bp/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

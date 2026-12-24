@@ -873,7 +873,9 @@
             return;
         }
         if (seq !== st.reviewSeq) return;
-        st.review = (result && Array.isArray(result.items) ? result.items : []).map((it) => ({ ...it }));
+        // Fixed ids: after a save the storage failed, a second Log stores no item twice.
+        const id = `foodlog_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        st.review = (result && Array.isArray(result.items) ? result.items : []).map((it, i) => ({ ...it, recordId: `${id}-${i}` }));
         st.answer = st.review.slice(); // edits replace items, never change them
         renderReview();
     }

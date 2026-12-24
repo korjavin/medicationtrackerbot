@@ -496,7 +496,7 @@ function deleteWorkoutSessionById(sessionId) {
 
 // The session DELETE. Resolves true on success.
 async function _deleteWorkoutSessionApi(sessionId, opts) {
-    const result = await apiCall(`/api/workout/sessions/delete?id=${sessionId}`, 'DELETE', null, opts);
+    const result = await apiCall(`/api/workout/sessions/delete?id=${sessionId}`, 'DELETE', null, { ...opts, deleting: true });
     if (!result) return false;
     await invalidateWorkoutCache();
     loadWorkoutHistoryTab();

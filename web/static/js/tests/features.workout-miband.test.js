@@ -53,7 +53,7 @@ describe('features/workout/miband.js — split-file integration', () => {
     await window.deleteMiBandWorkoutById(42);
 
     expect(window.safeConfirm).toHaveBeenCalled();
-    expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/miband/42', 'DELETE', null, { throwUnsure: true });
+    expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/miband/42', 'DELETE', null, { throwUnsure: true, deleting: true });
     expect(window.loadWorkoutHistoryTab).toHaveBeenCalled();
   });
 

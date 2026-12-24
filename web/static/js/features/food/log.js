@@ -1257,7 +1257,7 @@ async function _deleteFoodLogApi(id, opts) {
 
     let res;
     try {
-        res = await apiCall(`/api/food/log/${id}`, 'DELETE', null, opts);
+        res = await apiCall(`/api/food/log/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         for (const h of handles) { try { await h.rollback(); } catch (_) { /* best-effort */ } }
         throw e;
