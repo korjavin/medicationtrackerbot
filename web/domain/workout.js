@@ -1699,7 +1699,9 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const todayStr = localDateStr(nowMs, timeZone);
     for (const s of await activeRecords(WORKOUT_RECORD_TYPES.SESSION)) {
       if (s.group_id !== groupId || s.variant_id === nextVariantId) continue;
-      if (s.id === closed) continue; // still open here, closed right after (closeSession): it keeps the day it was
+      // Moved the plan, so it was done or skipped on the day it holds: the one
+      // being closed now (closeSession stores it next) or one cut short there.
+      if (movedBy.includes(s.id)) continue;
       // Date prefix as a STRING, never via UTC parts: scheduled_date is local
       // midnight stamped with the minting device's offset, so re-rendering it in
       // another zone shifts the day (same rule reminders.js documents).
@@ -1751,6 +1753,9 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     if (!group || !group.is_rotating) return s;
     const variantId = await resolveVariantId(group);
     if (!variantId || s.variant_id === variantId) return s;
+    // It moved the plan and its own closing is not stored or synced yet: it
+    // keeps the day that was done (closeSession, bd med-909d).
+    if ((await movedBySessions(group.id)).includes(s.id)) return s;
     // deleteVariant leaves the cursor where it was, so the cursor can name a
     // dead day. Never move a row onto one.
     if (!(await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, variantId))) return s;
@@ -1758,19 +1763,18 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     return stored && !stored.deleted ? stored : s;
   }
 
-  // tryAdvanceRotation is the best-effort wrapper service.go's SkipSession/
-  // CompleteSession use: rotation-advance failures never fail the primary
-  // transition, they're swallowed (the Go side logs and moves on).
+  // tryAdvanceRotation moves the plan on for a session being closed, unless it
+  // did already. A session without a rotating plan, or whose plan has no days
+  // left, closes all the same. A failed write propagates, unlike service.go's
+  // best effort: closeSession then stores nothing, so the user's retry still
+  // moves the plan (bd med-909d).
   async function tryAdvanceRotation(session) {
     if (!session) return;
     const group = await findByNumericId(records, WORKOUT_RECORD_TYPES.GROUP, session.group_id);
     if (!group || !group.is_rotating) return;
-    try {
-      if ((await movedBySessions(group.id)).includes(session.id)) return;
-      await advanceRotation(group.id, { closed: session.id });
-    } catch {
-      // best-effort — matches service.go's tryAdvanceRotation swallowing the error.
-    }
+    if ((await movedBySessions(group.id)).includes(session.id)) return;
+    if ((await listVariants(group.id)).length === 0) return;
+    await advanceRotation(group.id, { closed: session.id });
   }
 
   // closeSession is the one write of a skip or completion: it moves the plan on,
@@ -2376,7 +2380,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
 
   // nextVariant ports transitions.go's NextVariant: advance the rotation and put
   // the day's slot on the new variant, so the card shows the swapped workout.
-  // Errors propagate (unlike tryAdvanceRotation).
+  // A plan without days is an error here (unlike tryAdvanceRotation).
   //
   // It is an explicit REPLACEMENT of the slot, not a delete (bd med-qhpu). The Go
   // original deleted the row and let the next resolution re-create it, and the

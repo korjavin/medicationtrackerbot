@@ -2231,20 +2231,25 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             expect(await cursor(group)).toBe(variants[1].id);
         });
 
-        it.each(['appSkip', 'done'])('%s cut short before the session is stored: doing it again closes it, one step in all', async (step) => {
+        it.each([
+            ['appSkip', 'workoutsession'], ['done', 'workoutsession'], ['appSkip', 'workoutrotation'], ['done', 'workoutrotation']
+        ])('%s, the write of the %s fails: nothing is closed, doing it again closes the same day, one step in all', async (step, failing) => {
             const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
             const session = await today();
             const put = env.records.put;
             env.records.put = async (type, r) => {
-                if (type === 'workoutsession' && r.id === session.id) throw new Error('stopped');
+                if (type === failing && (r.id === session.id || type === 'workoutrotation')) throw new Error('stopped');
                 return put(type, r);
             };
             const status = step === 'done' ? 'completed' : 'skipped';
             await expect(domain().setSessionStatus(session.id, status)).rejects.toThrow('stopped');
             env.records.put = put;
             expect((await env.records.list('workoutsession')).find((s) => s.id === session.id)).toMatchObject({ status: session.status, variant_id: variants[0].id });
+            // The card and the plans page are read before the retry: they re-point open slots.
+            await env.window.apiCallDirect('/api/workout/sessions/next');
+            await domain().listPlans();
             await act[step](session);
-            expect((await env.records.list('workoutsession')).find((s) => s.id === session.id).status).toBe(status);
+            expect((await env.records.list('workoutsession')).find((s) => s.id === session.id)).toMatchObject({ status, variant_id: variants[0].id });
             expect(await cursor(group)).toBe(variants[1].id);
         });
 
@@ -2254,7 +2259,10 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             const peer = await copyOf(env.records);
             await act.tapSkip(session);
             await peer.put('workoutrotation', await rotation(group));
-            await createWorkoutDomain({ records: peer, now: () => Date.now(), timeZone: zone }).setSessionStatus(session.id, 'completed');
+            const there = createWorkoutDomain({ records: peer, now: () => Date.now(), timeZone: zone });
+            await there.listPlans(); // re-points open slots, but not this one
+            await there.setSessionStatus(session.id, 'completed');
+            expect((await peer.list('workoutsession')).find((s) => s.id === session.id)).toMatchObject({ status: 'completed', variant_id: variants[0].id });
             expect((await peer.list('workoutrotation'))[0].current_variant_id).toBe(variants[1].id);
         });
 
