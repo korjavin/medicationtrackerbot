@@ -106,6 +106,22 @@ export function cachedDb() {
   return p;
 }
 
+// The cached connection as it is, null when there is none. Never opens one. It
+// may be closed already: its transaction() then throws.
+export const currentDb = () => dbPromise;
+
+// What a failed transaction rejects with. tx.error is null in tx.onerror (it is
+// set after that event) and may be null in onabort, when the browser closed the
+// connection (bd med-9h3o), so never reject with it directly. `cause` is the
+// browser's own error, the failed request's if the transaction has none.
+export class TxError extends Error {
+  constructor(tx, event) {
+    const cause = tx.error || event?.target?.error || null;
+    super(cause?.message || 'The connection to the app\'s storage was closed.', { cause });
+    this.name = tx.error?.name || 'UnknownError';
+  }
+}
+
 // Force the next cachedDb() to reopen (sync.js's InvalidStateError reopen guard).
 export function dropCachedDb() {
   dropCache();

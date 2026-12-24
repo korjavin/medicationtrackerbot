@@ -110,7 +110,7 @@ try {
 }
 ```
 
-`commit` / `rollback` are idempotent — calling either a second time is a no-op, so the handle can be threaded through try/catch without double-settle risk. A `null` / `undefined` payload from the mutator clears the cache entry (used by `workout_next` after the current session finishes).
+`commit` / `rollback` are idempotent — calling either a second time is a no-op, so the handle can be threaded through try/catch without double-settle risk. When the browser's own storage failed the save (`saveUnsure`, `web/cloud/js/sync.js` `saveFailure`, bd med-9h3o), the row may be stored all the same: the message says "may not have been saved", never "not saved" or "try again", and the rollback's refresh shows what the store holds, unless the database connection is closed (it is not reopened for this). A `null` / `undefined` payload from the mutator clears the cache entry (used by `workout_next` after the current session finishes).
 
 The optimistic write stamps the cache row with now, as a fetch would. A reader that trusts a payload for a window measured from its fetch passes a fourth argument `{ keepFetchedAt: true }`: the optimistic write and the rollback then keep the row's fetched-at time, and only `commit(serverPayload)` or a real fetch re-stamps it. `next_intake` uses it: Today trusts a "nothing next" card for 12 h from its fetch, and a dose write must not extend that (bd med-5igh).
 

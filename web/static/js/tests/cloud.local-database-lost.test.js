@@ -1021,6 +1021,9 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             shell.calls.length = 0;
             forceCloseDatabase(await handle());
             expect(await outcome(put(81))).toBe(GONE);
+            expect(await addWeight(83)).toBeNull(); // from the screen: bd med-9h3o's text
+            expect([...env.window.document.querySelectorAll('.mt-confirm-modal__message')].map((m) => m.textContent))
+                .toEqual(["This may not have been saved. Check that it's there before you save it again."]);
             await reloaded();
             expect(sets()).toEqual([]);
             expect(await rawCount()).toBe(count);
