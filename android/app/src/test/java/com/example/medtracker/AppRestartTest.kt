@@ -398,14 +398,16 @@ class AppRestartTest {
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         val alarms = c.getSystemService(AlarmManager::class.java)
         val at = System.currentTimeMillis() / 1000 + 3600
-        dir.deleteRecursively()
-        assertTrue(dir.createNewFile()) // every write fails
+        val stored = File(c.createDeviceProtectedStorageContext().dataDir, "shared_prefs") // a folder of its own
+        stored.deleteRecursively()
+        stored.parentFile!!.mkdirs()
+        assertTrue(stored.createNewFile()) // every write fails
         Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(JSONObject().put("fireAtUnix", at).put("body", "b")))
-        assertTrue(dir.delete())
+        assertTrue(stored.delete())
         shadowOf(alarms).scheduledAlarms.toList().forEach { a -> a.operation?.let { alarms.cancel(it) } }
         assertNull(restart(activity(resumed = false)))
         assertEquals(at * 1000, shadowOf(alarms).peekNextScheduledAlarm()?.triggerAtTime)
-        assertTrue(File(dir, "reminders.xml").readText().contains("$at"))
+        assertTrue(File(stored, "reminders.xml").readText().contains("$at"))
         Notifications.clear(c)
     }
 
