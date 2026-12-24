@@ -153,6 +153,8 @@ object LocalLog {
  */
 class LogFile(
     private val dir: File,
+    /** Returns only when a directory's names are on the disk. Tests: one that fails. */
+    private val sync: (File) -> Unit = { d -> FileChannel.open(d.toPath(), StandardOpenOption.READ).use { it.force(true) } },
     /** Returns only when the bytes are on the disk. Tests: a write that fails halfway. */
     private val write: (RandomAccessFile, ByteArray) -> Unit = { f, bytes -> f.write(bytes); f.fd.sync() },
 ) {
@@ -169,11 +171,15 @@ class LogFile(
     private class Row(val ts: Double, val chars: Int, val body: String?)
 
     private val file = File(dir, "active")
+    /** The log [begin] is replacing, until the new one is on the disk. Without an active file it is the log. */
+    private val replaced = File(dir, "active.replaced")
     /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
     private var known: State? = null
 
     /** The first call reads and checks the whole file; everything here waits for it. */
     private fun state(): State {
+        // A begin was stopped between its two renames.
+        if (!file.exists() && replaced.isFile && !replaced.renameTo(file)) throw IOException()
         if (!file.isFile) return NONE.also { known = null }
         known?.let { if (file.length() >= it.end) return it }
         return scan(Long.MAX_VALUE).first.also { known = it }
@@ -193,23 +199,29 @@ class LogFile(
 
     /**
      * Replaces a whole log or none; one that is damaged or can't be read stays, and only [erase] drops it.
-     * A stop leaves the old one or the new one.
+     * A stop leaves the old one or the new one, a failure the old one.
      */
     fun begin(gen: Any?) {
         if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
-        whole()
+        val old = whole().gen != null
+        // Left by a stop after an earlier begin was done: never to come back over the log of today.
+        if (replaced.exists() && !replaced.delete()) throw IOException()
         dir.mkdirs()
         known = null
         val tmp = File(dir, "active.tmp")
         try {
             FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark(gen)))); it.fd.sync() }
+            if (old && !file.renameTo(replaced)) throw IOException()
             if (!tmp.renameTo(file)) throw IOException()
+            // The names are on the disk too: active, <address>, log.
+            generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
         } catch (e: Throwable) {
             tmp.delete()
+            // Not renamed yet, there is nothing to take back: without an old log a new one goes, else the old one returns.
+            if (!old) file.delete() else if (replaced.isFile) replaced.renameTo(file)
             throw e
         }
-        // The names are on the disk too: active, <address>, log.
-        generateSequence(dir) { it.parentFile }.take(3).forEach(::sync)
+        replaced.delete()
     }
 
     /** All [rows] or none; null = a row was not valid. */
@@ -405,7 +417,5 @@ class LogFile(
             }
             return size
         }
-
-        private fun sync(dir: File) = FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
     }
 }

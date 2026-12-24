@@ -224,6 +224,48 @@ class LogFileTest {
         assertEquals(GEN to listOf("kept"), log().read())
     }
 
+    /** The new file is in place, but the disk does not confirm its name: the old log is back, or none if there was none. */
+    @Test
+    fun aBeginWhoseNamesAreNotSyncedPutsTheOldLogBack() {
+        for (failing in 1..3) {
+            var calls = 0
+            fun failingSync() = LogFile(dir, sync = { if (++calls == failing) throw IOException("EIO") })
+            assertThrows(IOException::class.java) { failingSync().begin(GEN) }
+            assertEquals("$failing", null, log().info().gen)
+            val whole = started(entry("a", 1, "kept")).let { file.readBytes() }
+            calls = 0
+            val l = failingSync()
+            assertThrows(IOException::class.java) { l.begin("generation-2") }
+            assertArrayEquals("$failing", whole, file.readBytes())
+            assertEquals("$failing", listOf("active"), dir.list()!!.toList())
+            assertEquals("$failing", 1, l.append(GEN, listOf(entry("b", 1, "next"))))
+            assertEquals("$failing", GEN to listOf("kept", "next"), log().read())
+            assertTrue(log().erase())
+        }
+    }
+
+    /** What a stop leaves between the steps of a begin. */
+    @Test
+    fun aBeginStoppedAnywhereLeavesTheOldLogOrTheNewOne() {
+        started(entry("a", 1, "kept"))
+        val replaced = File(dir, "active.replaced")
+        assertTrue(file.renameTo(replaced)) // between the two renames
+        assertEquals(GEN to listOf("kept"), log().read())
+        assertFalse(replaced.exists())
+        // After the second one: the new log counts, and the old one never comes back, not even when a later begin fails.
+        file.copyTo(replaced)
+        started(entry("b", 1, "new")) // its begin drops the leftover
+        assertFalse(replaced.exists())
+        replaced.writeText("stale")
+        File(dir, "active.tmp/x").mkdirs()
+        assertThrows(IOException::class.java) { log().begin("generation-2") }
+        assertEquals(GEN to listOf("new"), log().read())
+        File(dir, "active.tmp").deleteRecursively()
+        replaced.writeText("stale")
+        assertTrue(log().erase())
+        assertFalse(dir.exists())
+    }
+
     /** A begin replaces the active file only (med-4kmt.14.2 keeps old logs beside it); an erase takes them all. */
     @Test
     fun aBeginLeavesTheOtherFilesAlone() {
