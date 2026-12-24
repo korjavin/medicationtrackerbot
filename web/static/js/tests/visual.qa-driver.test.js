@@ -711,6 +711,18 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(await load('today')).toMatchObject({ ok: true, failed: [] });
     });
 
+    it('a scene\'s click never confirms a destructive dialog that is not its own (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        const answer = vi.fn();
+        window.safeConfirm('Everything will be erased.', null, { title: 'Join demo.qa.test?', destructive: true, confirmLabel: 'Join and erase' }).then(answer);
+        // Its press runs through import(), which this harness has no loader for.
+        const scene = QA_FILES['/qa/scenes.json'].scenes.find((s) => s.name === 'today-take-not-logged-open-meds');
+        window.__wgQAFiles = { ...QA_FILES, '/qa/scenes.json': { scenes: [{ ...scene, steps: scene.steps.filter((s) => !s.notificationMissed) }] } };
+        expect(await load(scene.name)).toMatchObject({ ok: false, error: expect.stringContaining('Join and erase') });
+        expect(answer).not.toHaveBeenCalled();
+    }, 20000);
+
     it.each(['sleep', 'steps', 'hr', 'spo2', 'missing'])('rejects incorrect rendered Health values (%s) while the API remains correct', async (defect) => {
         const { window } = env;
         expect(await load('today')).toBeNull();

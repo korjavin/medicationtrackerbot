@@ -506,7 +506,14 @@
                 if (step.optional) return;
                 throw e;
             }
-            firstVisible(step.click).click();
+            const target = firstVisible(step.click);
+            // No scene confirms a destructive dialog, so this one is not the
+            // scene's own: today-take-not-logged-open-meds pressed "Join and
+            // erase" of a leftover invite link (bd med-7hr6).
+            if (target.matches('.mt-confirm-modal__confirm:is(.wg-btn--danger, .wg-btn--danger-ghost)')) {
+                throw new Error(`click ${step.click}: refused the destructive "${target.textContent.trim()}"`);
+            }
+            target.click();
         } else if (step.api) {
             // Writes through the app's own API, e.g. PATCH /api/settings/body.
             // The write stays in the store for later scenes.
