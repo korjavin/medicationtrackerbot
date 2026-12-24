@@ -1328,7 +1328,7 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
             if (op === 'local.reset') throw new Error('write failed');
             return real(op, args);
         });
-        await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('some of your data may still be on this phone.');
+        await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
         const calls = window.Health.query.mock.calls.length;
         document.dispatchEvent(new window.Event('visibilitychange'));
         await new Promise((resolve) => { setTimeout(resolve, 50); });
@@ -4290,25 +4290,26 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(pageHitBase()).toBe(false);
         });
 
-        // Both shells drop the key before they answer "write failed" (MainActivity.kt, Shell.swift local.reset; AppRestartTest.kt).
-        it('204, then the shell\'s part fails: the key went with that try, the next one asks our server nothing', async () => {
-            const attest = attestedInstall();
-            await bootSettled(attest);
+        // The key goes with the first try that reaches the shell, also when it answers "write failed" (MainActivity.kt,
+        // Shell.swift local.reset; AppRestartTest.kt); a locked phone drops nothing, so the next try says it again.
+        it.each(['write failed', 'locked'])('204, then the shell answers "%s": the next try asks our server nothing and says dropAttest again', async (answer) => {
+            await bootSettled(attestedInstall());
             reply.erase = () => new Response(null, { status: 204 });
             const real = bridge.getMockImplementation();
             bridge.mockImplementation(async (op, args) => {
-                if (op !== 'local.reset') return real(op, args);
-                attest.status.mockImplementation(async () => ({ supported: true, base: TRIAL_BASE, attested: false }));
-                throw new Error('write failed');
+                if (op === 'local.reset') throw new Error(answer);
+                return real(op, args);
             });
-            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow('some of your data may still be on this phone.');
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
             expect(replace).not.toHaveBeenCalled();
             bridge.mockImplementation(real);
-            const win = eraseWin(true);
-            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'none' });
+            reply.erase = () => new Response('404 page not found\n', { status: 404 }); // would ask "Erase anyway?"
+            const win = eraseWin(false);
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
             expect(win.safeConfirm).not.toHaveBeenCalled();
+            expect(replace).toHaveBeenCalledWith('/');
             expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(1);
-            expect(resets()).toEqual([['local.reset', { dropAttest: true }], ['local.reset']]);
+            expect(resets()).toEqual([['local.reset', { dropAttest: true }], ['local.reset', { dropAttest: true }]]);
         });
 
         it('install_unknown erases silently but keeps the key and pass (local.reset without dropAttest); a stale challenge is re-signed once; never an enroll', async () => {

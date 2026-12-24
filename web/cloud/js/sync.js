@@ -2722,10 +2722,10 @@ export function probeLocalRecords(types, { live = true, pageOpen = false } = {})
 // orphan's (localdb.js dropCache), so both report here.
 let localGoneHook = null;
 let localStoreGone = false;
-let goneText = null; // what a refused save says instead (saveFailure)
+let goneText = null; // what a refusal says instead, a save's too (saveFailure)
 export class LocalStoreGoneError extends Error {
   constructor() {
-    super('The app lost its connection to your records and is reloading. This was not saved.');
+    super(goneText ?? 'The app lost its connection to your records and is reloading. This was not saved.');
     this.name = 'LocalStoreGoneError';
   }
 }

@@ -143,6 +143,9 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
 // success the page reloads and a fresh importer starts).
 let stopHealthImport = async () => {};
 let resumeHealthImport = () => {};
+// eraseDevice's installRecord, once the records are erased and only the shell's
+// part is missing. One page's: the next start clears it.
+let unfinished = null;
 
 // Apple Health import (bd med-o7zq.9): the cloud's Settings row and run loop,
 // writing into the on-device store with nothing to flush, then rescheduling
@@ -953,30 +956,34 @@ export const LOCAL_VAULT = {
   // open nothing is begun: a database lost meanwhile is a loss.
   // Resolves { erased, installRecord } with installRecord 'deleted' |
   // 'unknown' | 'none' (no shell key, nothing sent) | 'failed'.
+  // A next try in this page after the shell's part failed does only that part
+  // again: the records are gone, the state is none and our server was asked.
   async eraseDevice({ win = globalThis.window } = {}) {
     await stopHealthImport();
-    let installRecord;
-    let keepEverything = () => {};
-    try {
-      keepEverything = await beginErase();
-      installRecord = await eraseInstallRecord(win);
-      if (installRecord === 'failed') {
-        keepEverything();
-        const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
-          title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
-        });
-        if (!anyway) {
-          resumeHealthImport();
-          return { erased: false, installRecord };
-        }
-        keepEverything = () => {};
+    let installRecord = unfinished;
+    if (installRecord === null) {
+      let keepEverything = () => {};
+      try {
         keepEverything = await beginErase();
+        installRecord = await eraseInstallRecord(win);
+        if (installRecord === 'failed') {
+          keepEverything();
+          const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
+            title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
+          });
+          if (!anyway) {
+            resumeHealthImport();
+            return { erased: false, installRecord };
+          }
+          keepEverything = () => {};
+          keepEverything = await beginErase();
+        }
+        await clearLocalVault(); // holds the dose writers off itself
+      } catch (e) {
+        keepEverything();
+        resumeHealthImport();
+        throw e;
       }
-      await clearLocalVault(); // holds the dose writers off itself
-    } catch (e) {
-      keepEverything();
-      resumeHealthImport();
-      throw e;
     }
     try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
     try { win.sessionStorage.clear(); } catch { /* same */ }
@@ -990,7 +997,8 @@ export const LOCAL_VAULT = {
         // one after a restart, ends it. Until then this page writes nothing into the emptied store: still "erasing",
         // the health import stopped, the store refused.
         if (!/^unsupported/.test(e?.message ?? e)) {
-          refuseLocalStore(ERASE_NOT_FINISHED_COPY); // a save says the same
+          unfinished = installRecord;
+          refuseLocalStore(ERASE_NOT_FINISHED_COPY); // a save, a restore and an export say the same
           throw Object.assign(new Error(ERASE_NOT_FINISHED_COPY, { cause: e }), { whole: true });
         }
       }
@@ -1003,7 +1011,10 @@ export const LOCAL_VAULT = {
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
 // else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
 // 'leaving'. Its screen is local-lost.js.
-export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
+export const checkStore = ({ win }) => {
+  unfinished = null;
+  return checkLocalStore(shellNative(win), win);
+};
 // The app's own log of every save (bd med-4kmt.14.3).
 export { startLog } from './local-log.js';
 export { holdReads };

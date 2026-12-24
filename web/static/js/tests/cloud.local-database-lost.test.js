@@ -637,6 +637,17 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(await rawRows()).toEqual([]);
             expect(shell.calls.filter((c) => c === 'notifications.schedule' || c.startsWith('local.state:') || c.startsWith('log.'))).toEqual([]);
 
+            await expect(env.window.CloudVault.exportAll()).rejects.toThrow(NOT_FINISHED);
+            await expect(env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE))).rejects.toThrow(NOT_FINISHED);
+            expect(await rawRows()).toEqual([]);
+
+            // Also when the phone takes no state either: "nothing was erased" would be false by now.
+            shell.on['local.state'] = () => { throw new Error('locked'); };
+            shell.on['local.reset'] = () => { throw new Error('locked'); };
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin() })).rejects.toThrow(NOT_FINISHED);
+            expect(await rawRows()).toEqual([]);
+
+            delete shell.on['local.state'];
             delete shell.on['local.reset'];
             const win = eraseWin();
             expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
