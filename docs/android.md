@@ -1081,6 +1081,16 @@ the same way.
   right edge a left swipe still becomes Back. Known limit: that edge. Stops
   itself after 25 minutes and logs who hung. Run it on WebView 113 and 124
   (`api_level=35`). Twin of the iOS `swipe` part.
+- **`food-swipe`** (on its own; bd med-v7g8): the Food log's day strip under the
+  same kinds of swipes, DevTools' and adb's; `results.foodSwipe.table` has the day
+  in the data, the day of the rows and where the strip stands after each. When
+  WebView 113 stops answering DevTools touches (med-gu60) it is named in `hangs`,
+  the app restarted and the check repeated.
+- **`food-swipe-entries`** (on its own; bd med-v7g8): entries edited, deleted and
+  added right after a swipe, while the page slides, on a slow list, offline, at
+  today's edge and in the weekly range. All stored logs are compared before and
+  after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
+  WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
   be done, 10-20 rounds each; then coming straight back without a kill.
@@ -1605,6 +1615,10 @@ every save first. A stop can cut the last record in half. WebView below
 finds a damaged log and **deletes the whole database**, in local mode the
 person's only copy. So the shell takes the unfinished end off before the engine
 opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracker/LogCut.kt)).
+The folder's MANIFEST, the engine's list of its own files, has the same format
+and the same fault, and gets the same cut. No real stop has left half a record
+there so far (0 of 1,921); made by hand it cost the database 20 of 20 times on
+WebView 113.
 
 - **When:** once per process and finished before its first WebView: in
   `App.onCreate`, and again on the line before every `WebView(...)`, because
@@ -1622,27 +1636,50 @@ opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracke
   32 KB block in memory at a time, every piece's check number included. Only
   when nothing before the end is bad **and** the file ends inside a record, it
   is shortened to the end of the last complete record and synced. What goes is
-  what the engine's own reader drops at that place.
-- **Never touched:** a log with a clean end, with zeros at its end or with
-  anything bad in it; every other file in the folder; an account's folder; Local
+  what the engine's own reader drops at that place. Then the same for the one
+  MANIFEST that `CURRENT` names; an error at one file doesn't keep the other
+  from being checked. `CURRENT` is only read. When it is missing, is anything but
+  `MANIFEST-<number>` and a line end (a path counts as invalid), or names a file
+  that isn't there, no MANIFEST is touched.
+- **Never touched:** a file with a clean end, with zeros at its end or with
+  anything bad in it; every other file in the folder, a MANIFEST that `CURRENT`
+  doesn't name included; an account's folder; Local
   Storage. Nothing is written, renamed or copied. The engine's `LOCK` file is
   never opened, not even to look: closing it from our process drops the engine's
-  own lock. The same cut for the MANIFEST file is built but switched off
-  (`LogCut.MANIFEST`).
+  own lock.
 - **The rule** is [`android/qa/leveldb-log.mjs`](../android/qa/leveldb-log.mjs);
   the Kotlin copy must answer the same for every file in
   `android/app/src/test/resources/leveldb-log/` (written by
   `leveldb-log-cases.mjs`). Change the script first, never the copy alone.
 - **It can't stop a start:** everything is caught, out-of-memory included, and
   the cut is not tried again in that process.
-- **Diagnostics:** one line per process, `shell log cut <kind> …ms=<n>`: `cut
+- **Diagnostics:** one line per file and process, `shell log cut <kind> …ms=<n>`
+  and `shell manifest cut <kind> …ms=<n>`: `cut
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
-  new enough), `changed` (the file grew while it was read) or `error <class>`.
-  No path, no content.
+  new enough), `changed` (the file grew while it was read) or `error <class>`;
+  for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder` and
+  `not-needed` stand for both files, in the log's line.
+  No path, no content. `clean` and `not-needed` say that nothing was
+  wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
+  because every reminder's start writes one and they would push out the line
+  about a cut. Every other kind stays, each time.
 
-Not covered: a log that already has saves behind the half record, damage
-elsewhere in the files, and a full disk when the app goes on in the same process
-(those end on the loss screen, or with part of the records). QA scenario
+Limits:
+
+- **A log that already has saves behind the half record** when the cut first runs
+  (damage from before the update, or saving on after a full disk). Two outcomes.
+  The save behind it is long enough to end the half record wrongly: the log reads
+  as bad, is left alone, and the database is lost as before (loss screen). Or the
+  save is **short**: the log still reads as unfinished, and the cut removes that
+  save together with the half record. The older records stay, but an entry the
+  person had seen as saved is gone without a message. The engine drops that save
+  too, and without the cut everything is gone one start later.
+- **Damage elsewhere** in the files is not covered; it can end on the loss screen
+  or with part of the records.
+- **A full disk** when the app goes on saving in the same process is not covered:
+  the next save lands behind the half record, as above.
+
+QA scenario
 [`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
 
 ## Local mode: the bundled app (bd med-nt9p.32.2)

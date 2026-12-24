@@ -3,7 +3,7 @@
 // 35 (WebView 124). A broadcast to our boot receiver starts the process, and with it the cut, but no
 // WebView: what the cut does to the folder is seen before the engine touches it.
 // 1. A log with a clean end: no byte in the folder changes.
-// 2. Half a piece behind it, by hand: gone, the rest unchanged; a save and two more starts keep every record.
+// 2. Half a piece behind it and behind the MANIFEST, by hand: gone, the rest unchanged; a save and two more starts keep every record.
 // 3. The forced throw and out-of-memory (files/wgQALogCut): the app starts, one line each.
 // 4. results.logCut.ms: how long the cut took over a log of 4 and of 32 MB, the disk cache dropped.
 import { execFileSync } from 'node:child_process';
@@ -19,27 +19,39 @@ export default async function logCut(ctx) {
   const { shell, pkg, sleep } = ctx;
   const phone = makePhone(ctx);
   const r = (ctx.results.logCut = { api: await shell('getprop ro.build.version.sdk'), lines: [], ms: {} });
-  const lines = async () => (await shell(`cat /data/data/${pkg}/shared_prefs/diag.xml 2>/dev/null; true`)).split(/\n|&#10;/).filter((l) => l.includes('shell log cut')).map((l) => l.replace(/^.*(shell log cut [^<]*).*$/, '$1').trim());
+  /** With their times: a clean line replaces the one before it, so a new line is one with a new time. */
+  const lines = async (file = 'log') => (await shell(`cat /data/data/${pkg}/shared_prefs/diag.xml 2>/dev/null; true`)).split(/\n|&#10;/).map((l) => l.match(/[\dT:.-]+Z shell (log|manifest) cut [^<]*/)?.[0].trim()).filter((l) => l?.includes(`shell ${file} cut `));
+  /** The MANIFEST's part of the last start; its line is written after the log's. */
+  const manifestLine = async (want) => {
+    let line;
+    for (let i = 0; i < 20 && !want.test(line); i++) { if (i) await sleep(500); line = (await lines('manifest')).at(-1) ?? ''; }
+    expect(want.test(line), `MANIFEST: ${line}`);
+    r.lines.push(line.replace(/^\S+ /, ''));
+  };
   const folder = () => shell(`cd ${phone.leveldb} && md5sum * && stat -c '%n %s %Y' *`);
   /** `fn` starts the process: exactly one new line, and that line. */
   const oneLine = async (fn) => {
     await phone.stop();
     await sleep(1000);
-    // ponytail: counted in the last 200 lines; one scenario never writes that many.
-    const before = (await lines()).length;
+    const before = await lines();
+    const added = async () => (await lines()).filter((l) => !before.includes(l));
     await fn();
-    for (let i = 0; i < 40 && (await lines()).length === before; i++) await sleep(500);
-    const now = await lines();
-    expect(now.length === before + 1, `${now.length - before} lines from one start: ${JSON.stringify(now.slice(before))}`);
-    r.lines.push(now.at(-1));
-    ctx.log(now.at(-1));
-    return now.at(-1);
+    for (let i = 0; i < 40 && !(await added()).length; i++) await sleep(500);
+    const now = await added();
+    expect(now.length === 1, `${now.length} lines from one start: ${JSON.stringify(now)}`);
+    const line = now[0].replace(/^\S+ /, '');
+    r.lines.push(line);
+    ctx.log(line);
+    return line;
   };
   const cutOnly = () => oneLine(() => shell(`am broadcast --include-stopped-packages -n '${pkg}/com.example.medtracker.Notifications$Rearm'`));
   const newest = async () => (await shell(`ls ${phone.leveldb}`)).split(/\s+/).filter((n) => /^\d+\.log$/.test(n)).sort((a, b) => a - b).at(-1);
+  const manifest = async () => (await shell(`cat ${phone.leveldb}/CURRENT`)).trim();
   const size = async (n) => Number(await shell(`stat -c %s ${phone.leveldb}/${n}`));
   /** A header that wants 100 bytes and 3 of them, as a stop leaves it. */
-  const half = async () => shell(`printf '\\001\\002\\003\\004\\144\\000\\001abc' | run-as ${pkg} sh -c 'cat >> ${phone.leveldb}/${await newest()}'`);
+  const half = async () => {
+    for (const n of [await newest(), await manifest()]) await shell(`printf '\\001\\002\\003\\004\\144\\000\\001abc' | run-as ${pkg} sh -c 'cat >> ${phone.leveldb}/${n}'`);
+  };
 
   let page = await phone.seed();
   r.webview = await page.evaluate(() => navigator.userAgent.match(/Chrome\/\S+/)?.[0]);
@@ -56,17 +68,20 @@ export default async function logCut(ctx) {
     const before = await folder();
     const line = await cutOnly();
     expect(/cut clean size=\d+ ms=\d+$/.test(line), line);
+    await manifestLine(/ cut clean size=\d+ ms=\d+$/);
     expect((await folder()) === before, 'the folder changed');
   });
 
   await ctx.step('half a piece at the end: cut, and nothing else', async () => {
     const log = await newest();
     const was = await size(log);
+    const manifestWas = await size(await manifest());
     const before = (await shell(`cd ${phone.leveldb} && md5sum *`));
     await half();
-    expect((await size(log)) === was + 10, 'the half piece did not land');
+    expect((await size(log)) === was + 10 && (await size(await manifest())) === manifestWas + 10, 'the half pieces did not land');
     const line = await cutOnly();
     expect(line.includes(`cut cut bytes=10 size=${was + 10} `), line);
+    await manifestLine(new RegExp(` cut cut bytes=10 size=${manifestWas + 10} `));
     expect((await shell(`cd ${phone.leveldb} && md5sum *`)) === before, 'the folder is not what it was before the half piece');
   });
 
@@ -76,6 +91,7 @@ export default async function logCut(ctx) {
     page = undefined;
     const line = await oneLine(async () => { page = await phone.openTo('app', 'the start after the half piece'); });
     expect(line.includes('cut cut bytes='), line);
+    await manifestLine(/ cut cut bytes=/);
     await allThere('first start');
     await page.evaluate(() => window.apiCall('/api/medications', 'POST', { name: 'QA log cut', dosage: '1 mg', schedule: '{"type":"as_needed"}' }));
     await sleep(3000);
@@ -95,6 +111,7 @@ export default async function logCut(ctx) {
         await shell(`run-as ${pkg} sh -c 'mkdir -p files && echo ${how} > files/wgQALogCut'`);
         const line = await oneLine(async () => { page = await phone.openTo('app', how); });
         expect(line.includes(`cut error ${name} `), line);
+        await manifestLine(/ cut (clean|cut) /); // still checked
         await allThere(how);
       }
     } finally {

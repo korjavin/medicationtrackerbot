@@ -17,7 +17,8 @@ import java.time.Instant
  * record at the end of the local origin's LevelDB log. WebView below [Tables.FIXED] writes on behind it, and
  * the start after that finds a damaged log and deletes the whole database: the person's only copy.
  * So before the engine opens the file, the shell takes the unfinished end off, which the engine's own
- * reader would drop anyway. In every other case the file is not changed.
+ * reader would drop anyway. In every other case the file is not changed. The MANIFEST has the same format
+ * and the same fault, so the one that CURRENT names gets the same cut.
  *
  * Once per process and finished before its first WebView: an ordering, never a timer. Nothing else in
  * that folder is ever written, renamed or deleted, and the engine's LOCK file is never opened, not
@@ -30,7 +31,8 @@ internal object LogCut {
         val FIXED = longArrayOf(160, 0, 8195, 60)
         val VERSION = Regex("^(\\d+)\\.(\\d+)\\.(\\d+)\\.(\\d+)")
         val LOG = Regex("[0-9]+\\.log")
-        val MANIFEST_NAME = Regex("MANIFEST-[0-9]+")
+        /** All of CURRENT, as the engine wants it: a name with no path in it and the line's end. */
+        val CURRENT = Regex("(MANIFEST-[0-9]+)\n")
         val CRC = IntArray(256) { i ->
             var c = i
             repeat(8) { c = if (c and 1 != 0) (c ushr 1) xor 0x82f63b78.toInt() else c ushr 1 }
@@ -40,8 +42,6 @@ internal object LogCut {
 
     /** The local origin's database, as named in data_extraction_rules.xml; never an account's. */
     const val DIR = "app_webview/Default/IndexedDB/https_${LocalOrigin.HOST}_0.indexeddb.leveldb"
-    /** The same cut for the MANIFEST that CURRENT names: off until acceptance 10 of the bead shows the loss. */
-    private const val MANIFEST = false
 
     private var done = false
 
@@ -63,15 +63,21 @@ internal object LogCut {
         done = true
         // Every start runs this, so nothing in it may stop one: Throwable, out-of-memory included.
         try {
-            val t0 = SystemClock.elapsedRealtime()
-            val line = try {
+            val log = said(c, "log") {
                 if (!needed(webViewVersion())) "not-needed" else cutIn(File(c.dataDir, DIR)) { DebugHooks.logCut(c) }
-            } catch (e: Throwable) {
-                "error ${e.javaClass.simpleName}"
             }
-            diag(c, "shell log cut $line ms=${SystemClock.elapsedRealtime() - t0}")
+            // These two speak for the whole folder. An error at the log is no reason to leave the MANIFEST out.
+            if (log != "not-needed" && log != "no-folder") said(c, "manifest") { cutManifest(File(c.dataDir, DIR)) }
         } catch (_: Throwable) {
         }
+    }
+
+    /** One file's part and its own line. An error, also one while the line is stored, does not reach the other file. */
+    private fun said(c: Context, file: String, part: () -> String): String {
+        val t0 = SystemClock.elapsedRealtime()
+        val kind = guarded(part)
+        try { diag(c, "shell $file cut $kind ms=${SystemClock.elapsedRealtime() - t0}") } catch (_: Throwable) {}
+        return kind
     }
 
     /** From the package, which does not start the engine. */
@@ -87,8 +93,8 @@ internal object LogCut {
         return false
     }
 
-    /** The kind (never a path or content) for the diagnostics line. [hook] is acceptance 11's forced failure. */
-    fun cutIn(dir: File, manifest: Boolean = MANIFEST, hook: () -> Unit = {}): String {
+    /** The log. Answers the kind (never a path or content) for the diagnostics line. [hook] is acceptance 11's forced failure. */
+    fun cutIn(dir: File, hook: () -> Unit = {}): String {
         hook()
         if (!dir.isDirectory) return "no-folder"
         val names = dir.list() ?: return "error list"
@@ -96,12 +102,16 @@ internal object LogCut {
         val newest = names.filter { Tables.LOG.matches(it) }
             .mapNotNull { n -> n.removeSuffix(".log").toULongOrNull()?.let { it to n } }
             .maxByOrNull { it.first }?.second
-        val log = if (newest == null) "no-log" else guarded { cut(File(dir, newest)) }
-        if (!manifest) return log
-        return "$log manifest " + guarded {
-            val name = File(dir, "CURRENT").readText().trimEnd('\n')
-            if (Tables.MANIFEST_NAME.matches(name)) cut(File(dir, name)) else "no-name"
-        }
+        return if (newest == null) "no-log" else guarded { cut(File(dir, newest)) }
+    }
+
+    /** The MANIFEST that CURRENT names, and no other. CURRENT is only read. */
+    fun cutManifest(dir: File): String = guarded {
+        val current = File(dir, "CURRENT")
+        if (!current.exists()) return@guarded "no-current"
+        val name = Tables.CURRENT.matchEntire(current.readText())?.groupValues?.get(1) ?: return@guarded "no-name"
+        val file = File(dir, name)
+        if (file.exists()) cut(file) else "no-file"
     }
 
     private fun guarded(f: () -> String) = try { f() } catch (e: Throwable) { "error ${e.javaClass.simpleName}" }
