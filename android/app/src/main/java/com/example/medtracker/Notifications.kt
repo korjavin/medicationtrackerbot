@@ -500,10 +500,6 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val oldRows = s.getString(ROWS, null)
             if (!s.edit().putString(QUEUE + host, JSONArray(enqueue(queued(s, host), a)).toString())
                     .putString(ROWS, edit(rows(c), a).toString()).commit()) {
-                // A failed commit still changed the in-memory copy (as [LocalState]); null removes the key.
-                s.edit().putString(QUEUE + host, oldQueue).putString(ROWS, oldRows).apply()
-                Log.w("Notifications", "button $action not stored; the reminder stays")
-                return false
             }
             manager(c).cancel(tag, 0)
             arm(c)
