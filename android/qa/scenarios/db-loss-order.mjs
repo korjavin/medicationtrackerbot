@@ -67,14 +67,16 @@ export default async function dbLossOrder(ctx) {
   await halt();
   for (let i = 0; i < BACKUP; i++) await guard(`backup ${i}`, async () => {
     // In the background as a person leaves it, then ended by the system: never a force-stop, that blocks backups.
+    await halt(); // the last try's app; the start below takes the package out of the stopped state again
     await lab.start(app, '--ez dblNoWrite true'); await sleep(1500);
     await shell('input keyevent KEYCODE_HOME'); await sleep(1500);
     for (let j = 0; j < 20 && (await lab.alive()); j++) { await shell(`am kill ${pkg}`); await sleep(500); }
+    await lab.clearLines();
     const t = await lab.now();
     const wait = (i * 100) / 1000; // 0 to 2.9 s after the backup was asked for
     const out = await shell(`(bmgr backupnow ${pkg} > /data/local/tmp/dbl-bmgr 2>&1) & b=$!; sleep ${wait}; ${start}; wait $b; tail -3 /data/local/tmp/dbl-bmgr`);
     await sleep(5000);
     const lines = (await shell(`logcat -d -v epoch -T ${t} | grep -E "Start proc [0-9]+:${pkg}/|webview in|FATAL|Killing [0-9]+:${pkg}|ClassCast|bound to restricted|restricted mode"; true`)).split('\n').map((x) => x.trim().slice(0, 230)).filter(Boolean);
-    log('BACKUP', JSON.stringify({ i, wait, alive: Boolean(await lab.alive()), said: out.split('\n').slice(-3).join(' | ').slice(0, 200), classes: lines.filter((l) => /webview in/.test(l)).map((l) => l.split('webview in ')[1]), lines }));
+    log('BACKUP', JSON.stringify({ i, wait, alive: Boolean(await lab.alive()), cut: (await lab.cutLines()).flatMap((x) => [x.line, x.manifest?.line]), said: out.split('\n').slice(-3).join(' | ').slice(0, 200), classes: lines.filter((l) => /webview in/.test(l)).map((l) => l.split('webview in ')[1]), lines }));
   });
 }

@@ -59,7 +59,13 @@ export async function run(ctx, looksOnly = null) {
     const w = await said(t); const free = w.find((x) => x.is === 'free' && x.at > from);
     const after = await lab.alive();
     sum.looks++; if (free) sum.released++;
-    const row = { i, background: Boolean(i % 2), firstAnswer: w[0]?.is, freeAfterMs: free ? Math.round((free.at - from) * 1000) : null, backupMs: end ? Math.round((end - from) * 1000) : null, samePid: pid === after, pid, after, backupSaid: (await shell('tail -3 /data/local/tmp/dbl-bmgr; true')).replace(/\n/g, ' | ') };
+    // The lock may only have gone with the process: when did the backup open LOCK, when was the process told to die?
+    const text = (await shell(`logcat -d -b all -v epoch -T ${t} | grep -E "file_backup_helper.*indexeddb.leveldb/LOCK$|Sending signal. PID: ${pid} |Killing ${pid}:|watch free"; true`)).split('\n');
+    const when = (re) => Number(text.find((x) => re.test(x))?.trim().split(/\s+/)[0]) || null;
+    const [read, die, got] = [when(/leveldb\/LOCK$/), when(/Sending signal|Killing/), when(/watch free/)];
+    const ms = (a, b) => (a && b ? Math.round((a - b) * 1000) : null);
+    if (got && (!die || got < die)) sum.releasedWhileAlive = (sum.releasedWhileAlive || 0) + 1;
+    const row = { i, freeAfterLockReadMs: ms(got, read), diedAfterFreeMs: ms(die, got), background: Boolean(i % 2), firstAnswer: w[0]?.is, freeAfterMs: free ? Math.round((free.at - from) * 1000) : null, backupMs: end ? Math.round((end - from) * 1000) : null, samePid: pid === after, pid, after, backupSaid: (await shell('tail -3 /data/local/tmp/dbl-bmgr; true')).replace(/\n/g, ' | ') };
     // Free while the app's own process still ran, or only because Android ended it?
     row.trace = (await trace(t)).slice(-12);
     if (row.backupMs) spans.push(row.backupMs);
