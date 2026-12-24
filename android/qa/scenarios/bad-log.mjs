@@ -25,16 +25,19 @@ const piece = (content, type) => {
 // The hand files' records are letters, which the engine refuses as content and would delete the database for. So each
 // whole record before the damage is swapped for an empty one. A write batch of nothing (number 1, count 0); a MANIFEST edit of nothing.
 const EMPTY = { log: Buffer.concat([Buffer.from([1]), Buffer.alloc(11)]), manifest: Buffer.alloc(0) };
-/** Whole, intact records of the hand file become `empty`; one that fills its block becomes `empty` and zeros. */
+/**
+ * Whole, intact records of the hand file become `empty`; one that fills its block becomes `empty` and zeros. The intact
+ * pieces that the reader passes over (a first piece without content, type 6) stay, and what stands behind them counts too.
+ */
 const harmless = (x, empty) => {
   const out = [];
   for (let off = 0; off < x.length;) {
-    const len = x.length - off >= 7 ? x.readUInt16LE(off + 4) : 0;
-    const end = off + 7 + len;
-    const whole = x.length - off >= 7 && x[off + 6] === 1 && end <= x.length && mask(crc32c(x, off + 6, end)) === x.readUInt32LE(off);
-    if (!whole) { out.push(x.subarray(off)); break; }
-    out.push(piece(empty, 1));
-    if (end % BLOCK === 0) out.push(Buffer.alloc(BLOCK - (Buffer.concat(out).length % BLOCK)));
+    const end = off + 7 + (x.length - off >= 7 ? x.readUInt16LE(off + 4) : 0);
+    const intact = end <= x.length && mask(crc32c(x, off + 6, end)) === x.readUInt32LE(off);
+    const over = intact && (x[off + 6] === 6 || (x[off + 6] === 2 && end === off + 7));
+    if (!over && !(intact && x[off + 6] === 1)) { out.push(x.subarray(off)); break; }
+    out.push(over ? x.subarray(off, end) : piece(empty, 1));
+    if (!over && end % BLOCK === 0) out.push(Buffer.alloc((BLOCK - (Buffer.concat(out).length % BLOCK)) % BLOCK));
     off = end;
   }
   return Buffer.concat(out);
