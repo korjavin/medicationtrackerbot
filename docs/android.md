@@ -1251,7 +1251,9 @@ from Home by the app's icon and 30 by `am start`; then a few times each: a cance
 (no second prompt, also after the focus comes back), Home with the prompt open,
 screen off and on, rotation, a cold start, a notification tap. No page in the
 window before the PIN. `results.lockPrompt.count` holds the numbers,
-`lock-prompt-events.txt` the resume, focus and prompt times of each return.
+`lock-prompt-events.txt` the resume, focus and prompt times of each return. A
+try in which Android killed the app as not responding (the software GPU can need
+6 s for one page frame) is listed in `killed` and made again, at most 5 in all.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
