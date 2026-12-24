@@ -16,38 +16,54 @@ export const retry = false;
 const BLOCK = 32768;
 const CASES = new URL('../../app/src/test/resources/leveldb-log/', import.meta.url);
 
-const piece = (content, type) => {
-  const b = Buffer.concat([Buffer.alloc(7), content]);
-  b.writeUInt16LE(content.length, 4); b[6] = type;
-  b.writeUInt32LE(mask(crc32c(b, 6, b.length)), 0);
-  return b;
-};
-// The hand files' records are letters, which the engine refuses as content and would delete the database for. So each
-// whole record before the damage is swapped for an empty one. A write batch of nothing (number 1, count 0); a MANIFEST edit of nothing.
-const EMPTY = { log: Buffer.concat([Buffer.from([1]), Buffer.alloc(11)]), manifest: Buffer.alloc(0) };
-/**
- * Whole, intact records of the hand file become `empty`; one that fills its block becomes `empty` and zeros. The intact
- * pieces that the reader passes over (a first piece without content, type 6) stay, and what stands behind them counts too.
- */
-const harmless = (x, empty) => {
+const varint = (n, bytes = 1) => {
   const out = [];
-  for (let off = 0; off < x.length;) {
-    const end = off + 7 + (x.length - off >= 7 ? x.readUInt16LE(off + 4) : 0);
-    const intact = end <= x.length && mask(crc32c(x, off + 6, end)) === x.readUInt32LE(off);
-    const over = intact && (x[off + 6] === 6 || (x[off + 6] === 2 && end === off + 7));
-    if (!over && !(intact && x[off + 6] === 1)) { out.push(x.subarray(off)); break; }
-    out.push(over ? x.subarray(off, end) : piece(empty, 1));
-    if (!over && end % BLOCK === 0) out.push(Buffer.alloc((BLOCK - (Buffer.concat(out).length % BLOCK)) % BLOCK));
+  for (; n > 127 || out.length + 1 < bytes; n >>>= 7) out.push((n & 127) | 128);
+  return Buffer.from([...out, n]);
+};
+/** A valid content of `n` bytes that changes nothing. `i` keeps two of them apart. */
+const nothing = {
+  // A write batch: number i + 1, one deletion of a database name (IndexedDB's own key format) that no one has.
+  log(n, i) {
+    for (let chars = n >> 1; chars > 0; chars--) for (let wide = 1; wide <= 5; wide++) {
+      const name = Buffer.alloc(chars * 2);
+      for (let k = 0; k < chars; k++) name.writeUInt16BE(0x100 + i, k * 2);
+      const key = Buffer.concat([Buffer.from([0, 0, 0, 0, 201, 0]), varint(chars), name]);
+      const x = Buffer.concat([Buffer.from([i + 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0]), varint(key.length, wide), key]);
+      if (x.length === n) return x;
+    }
+    throw new Error(`no write batch of ${n} bytes`);
+  },
+  // A MANIFEST edit: "previous log number 0" (tag 9) over and over, one of them in a longer spelling if n is odd.
+  manifest: (n) => Buffer.concat([n % 2 ? Buffer.from([9, 0x80, 0]) : Buffer.alloc(0), Buffer.alloc((n - (n % 2) * 3), Buffer.from([9, 0]))]),
+};
+/**
+ * The hand files' records are letters, which the engine refuses as content, whatever the shape: it would delete the
+ * database for that. So every whole record, before and behind the odd piece, gets a valid content of the same length.
+ */
+export function valid(x, file) {
+  const out = Buffer.from(x); let i = 0;
+  for (let off = 0; off + 7 <= x.length;) {
+    const end = off + 7 + x.readUInt16LE(off + 4);
+    const intact = x[off + 6] >= 1 && x[off + 6] <= 6 && end <= x.length && mask(crc32c(x, off + 6, end)) === x.readUInt32LE(off);
+    if (!intact) { off++; continue; } // behind a half piece the next one starts anywhere
+    if (x[off + 6] === 1) {
+      nothing[file](end - off - 7, i++).copy(out, off + 7);
+      out.writeUInt32LE(mask(crc32c(out, off + 6, end)), off);
+    }
     off = end;
   }
-  return Buffer.concat(out);
-};
+  return out;
+}
+
+/** The engine's own words for why it can't open the database, since the last `logcat -c`; '' if it could. */
+export const engineError = async (shell) => (await shell('logcat -d | grep "Failed to open LevelDB database" | head -n 1; true')).match(/(Corruption|IO error|NotFound|Invalid argument|Not implemented): .*/)?.[0].slice(0, 160) ?? '';
 
 export default async function badLog(ctx) {
   const { shell, pkg, sleep } = ctx;
   const phone = makePhone(ctx);
   const disk = makeDisk(ctx);
-  const r = (ctx.results.badLog = { api: await shell('getprop ro.build.version.sdk'), tries: [] });
+  const r = (ctx.results.badLog = { api: await shell('getprop ro.build.version.sdk'), opened: [], tries: [] });
   const as = (cmd) => shell(`run-as ${pkg} sh -c '${cmd}'`);
   const pull = (path) => execFileSync('adb', ['exec-out', 'run-as', pkg, 'cat', path], { maxBuffer: 1 << 28 });
   const blobs = phone.leveldb.replace('.leveldb', '.blob');
@@ -80,12 +96,13 @@ export default async function badLog(ctx) {
     await phone.stop();
     await sleep(500);
     await as('rm -rf app_webview/Default/IndexedDB shared_prefs no_backup/wg-aside-* && tar xf files/qa.tar');
-    const all = Buffer.concat([base[file], harmless(readFileSync(new URL(`${name}.bin`, CASES)), EMPTY[file])]);
+    const all = Buffer.concat([base[file], valid(readFileSync(new URL(`${name}.bin`, CASES)), file)]);
     const local = join(ctx.out, 'case.bin');
     writeFileSync(local, all);
     execFileSync('adb', ['push', local, '/data/local/tmp/case.bin']);
     await shell(`cat /data/local/tmp/case.bin | run-as ${pkg} sh -c 'cat > ${phone.leveldb}/${target[file]}'`);
     expect(pull(`${phone.leveldb}/${target[file]}`).equals(all), 'the file did not land');
+    await shell('logcat -c');
     return parseLog(all);
   };
   /** From the page, as Copy diagnostics has it: on a full phone the line may only be in memory. */
@@ -99,7 +116,10 @@ export default async function badLog(ctx) {
       const said = await line(file);
       expect(said.includes(p.tail === 'unfinished' ? ' cut cut bytes=' : ' cut clean '), said);
       const now = new Set(await phone.stored(page));
-      expect(kept.every((x) => now.has(x)), `${kept.filter((x) => !now.has(x)).length} of ${kept.length} records gone`);
+      const error = await engineError(shell);
+      r.opened.push({ file, name, said, records: now.size, expected: kept.length, error });
+      expect(now.size === kept.length && kept.every((x) => now.has(x)), `${now.size} records, not the ${kept.length} from before`);
+      expect(!error, error);
       expect(!(await aside()).length, `set aside: ${await aside()}`);
     });
   }
@@ -110,6 +130,8 @@ export default async function badLog(ctx) {
     try {
       page = await phone.openTo('lost', 'the move failed');
       expect(/ cut bad size=\d+ aside failed IOException ms=/.test(await line('log')), await line('log'));
+      r.stay = await engineError(shell);
+      expect(r.stay.includes('checksum mismatch'), `not the log reader's report: ${r.stay}`);
       expect(!(await aside()).length, `set aside: ${await aside()}`);
     } finally {
       await as('rm -f files/wgQALogCut');
