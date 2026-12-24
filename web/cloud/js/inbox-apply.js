@@ -694,14 +694,17 @@ function namedDoses(op, input) {
 // '' no, 'once' one dose twice, 'more' anything the sentence for that would not
 // fit, also a dose that a later call reverted. A name is resolved like the
 // domain does it: the row with that id, else the row of that medication and time.
+// It keeps that row on the dose, for takenInstead.
 async function repeatedDoses(run, records) {
   const named = run.calls.flatMap((c) => c.doses);
-  if (!run.savedDoses.size || named.length < 2) return '';
+  if (!named.length) return '';
   const rows = await records.list('intake');
   const times = new Map();
-  for (const { id, slot } of named) {
+  for (const dose of named) {
+    const { id, slot } = dose;
     const row = rows.find((r) => String(r.recordId) === id)
       || rows.find((r) => doseSlot(r.medication_id, r.scheduled_at) === slot);
+    dose.row = row;
     const key = row ? String(row.recordId) : id;
     if (run.savedDoses.has(key)) times.set(key, { n: (times.get(key)?.n || 0) + 1, row });
   }
@@ -734,8 +737,8 @@ function takenInstead(calls, c) {
     wanted.add(`${r.takenAt} ${inRound.get(key)}`);
   }
   const later = calls.filter((o) => inPlace(o) && o.takes && o.round > c.round);
-  const planned = new Set(later.flatMap((o) => o.doses).map((d) => d.slot)
-    .filter((slot) => slot.replace(/-\d+(-tz_step)?$/, '') === `intake-${c.medId}`));
+  const planned = new Set(later.flatMap((o) => o.doses).map((d) => d.row)
+    .filter((row) => row && row.status === 'TAKEN' && String(row.medication_id) === c.medId).map((row) => String(row.recordId)));
   return planned.size + later.filter((o) => o.op === LOG_PAST && o.medId === c.medId).length >= wanted.size;
 }
 
@@ -799,8 +802,10 @@ const CLOCK_SLACK_MS = 5 * 60 * 1000;
 const SAME_DOSE_MS = 60 * 60 * 1000;
 // ponytail: the doses the assistant saved since this page loaded. The row does not
 // tell them from a button's, so after a reload they count by the time taken.
+// With acted_at in the key, a button that marks the same dose later is no match.
 const assistantDoses = new Set();
-const markedAt = (r) => (r.via === 'telegram' && !assistantDoses.has(String(r.recordId)) ? r.taken_at : r.acted_at || r.taken_at);
+const actKey = (r) => `${r.recordId} ${r.acted_at}`;
+const markedAt = (r) => (r.via === 'telegram' && !assistantDoses.has(actKey(r)) ? r.taken_at : r.acted_at || r.taken_at);
 async function plannedDoseTaken({ sentMs, calls }, { records, taps }) {
   const counts = (atMs, medIds) => atMs >= sentMs - CLOCK_SLACK_MS || calls.some((c) => c.refused
     && medIds.some((id) => String(id) === c.medId) && atMs >= Math.min(sentMs, Date.parse(c.takenAt) || sentMs) - SAME_DOSE_MS);
@@ -1320,7 +1325,7 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     const res = await records.put(type, record, ...rest);
     if (run && type === 'intake' && isMarked(record)) {
       run.savedDoses.add(String(record.recordId));
-      assistantDoses.add(String(record.recordId));
+      assistantDoses.add(actKey(record));
     }
     return res;
   };

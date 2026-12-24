@@ -3925,13 +3925,30 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             expect(p.replies()).toEqual([UNSURE_TEXT]);
         });
 
-        it('an imported dose with a time-zone id makes the refusal good as well', async () => {
+        it('the assistant saved the dose, it was undone and tapped long before a message that fails: Not saved', async () => {
             const records = await planned();
-            const id = `${PLANNED}-tz_step`;
-            await records.put('intake', { ...seed().intake[0], recordId: id, source: 'tz_step' });
-            const p = await run([logPast(), act(id)], { records });
+            const early = call('medications.doses.act', { action: 'take', occ_ids: [PLANNED], taken_at: SLOT_ISO });
+            await run([early], { records });
+            const row = (await records.list('intake')).find((r) => r.recordId === PLANNED);
+            await records.put('intake', { ...row, status: 'PENDING', taken_at: null, via: 'app', rev: row.rev + 1, acted_at: iso(MSG_UNIX + 60) });
+            const p = await run([new Error('offline')], { records, events: [button(MSG_UNIX + 1800)], text: free('BP 120 over 80', 3600), now: 10 });
+            expect(await p.taken()).toMatchObject([{ recordId: PLANNED, taken_at: iso(MSG_UNIX + 1800) }]);
+            expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+        });
+
+        it.each([`${PLANNED}-tz_step`, 'intake-med-a-step'])('a stored dose with another id makes the refusal good as well (%s)', async (id) => {
+            const stepped = async () => {
+                const records = await planned();
+                await records.put('intake', { ...seed().intake[0], recordId: id, source: 'tz_step' });
+                return records;
+            };
+            const p = await run([logPast(), act(id)], { records: await stepped() });
             expect((await p.taken()).map((r) => r.recordId)).toEqual([id]);
             expect(p.replies()).toEqual([DONE_TEXT]);
+            // Two doses told, one dose taken under both its names: one is missing.
+            const two = await run([both(logPast(), logPast()), act(id), act()], { records: await stepped() });
+            expect((await two.taken()).map((r) => r.recordId)).toEqual([id]);
+            expect(two.replies()).toEqual([UNSURE_TEXT]);
         });
 
         it('a mailbox that cannot be read may hold a button: check the app', async () => {
