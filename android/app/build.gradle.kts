@@ -79,7 +79,8 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            if (uploadKeystore != null) signingConfig = signingConfigs.getByName("upload")
+            // Throwaway branch (med-4kmt.13): the test key, so that the release build can replace the debug one.
+            signingConfig = signingConfigs.getByName(if (uploadKeystore != null) "upload" else "debug")
         }
     }
 

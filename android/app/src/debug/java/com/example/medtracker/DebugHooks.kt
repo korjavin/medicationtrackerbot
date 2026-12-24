@@ -27,6 +27,15 @@ internal object DebugHooks {
 
     fun onWebView(activity: Activity, w: WebView, rules: Set<String>, diag: (String) -> Unit) {
         if (!BuildConfig.DEBUG || BuildConfig.BASE_DOMAIN != QA_BASE) return
+        // med-4kmt.1, throwaway branch: log every IndexedDB open of the page. Read-only.
+        // Is this process our App, or the base class Android uses while it backs up (then App.onCreate never ran)?
+        android.util.Log.i("dbl", "webview in ${activity.application.javaClass.name}")
+        // The control arm: `--ez dblNoWrite true` refuses the scratch database of med-4kmt.13, nothing else.
+        val off = if (activity.intent?.getBooleanExtra("dblNoWrite", false) == true) "window.__dblNoWrite = true;\n" else ""
+        val hold = activity.intent?.getStringExtra("dblHold")?.takeIf { it.matches(Regex("\\w{1,20}")) }?.let { "window.__dblHold = '$it';\n" } ?: ""
+        // files/dblWrites: log every write of the page. A file, so that it holds over a restart by the app itself.
+        val writes = if (File(activity.filesDir, "dblWrites").exists()) "window.__dblWrites = true;\n" else ""
+        WebViewCompat.addDocumentStartJavaScript(w, off + hold + writes +activity.assets.open("dbl-spy.js").bufferedReader().use { it.readText() }, rules)
         if (activity.intent?.getBooleanExtra("qaSoftAuthn", false) != true) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         runCatching {

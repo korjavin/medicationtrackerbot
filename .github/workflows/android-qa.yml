@@ -12,7 +12,10 @@ on:
       scenario:
         description: "Scenario (android/qa/scenarios/<name>.mjs), or all of them"
         type: choice
-        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, bad-log, app-restart, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-race, lock-store, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-press-full, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap]
+        # both halves: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, app-restart, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap]
+        options: [db-loss-fkept, db-loss-fshort, db-loss-faside, db-loss-fcatch, db-loss-floop, db-loss-table, db-loss-fstarts, db-loss-frest, db-loss-fdone, db-loss-perrors, db-loss-inbackup, db-loss-bstart, all]
+        # was: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-restricted, switch-reminder, store-shots, workout-swipe, db-loss-proof, db-loss-rate, db-loss-backup, db-loss-account, db-loss-alarm, db-loss-live, db-loss-swipe, db-loss-repair, db-loss-exitinfo, db-loss-hide, db-loss-harvest, db-loss-cost, db-loss-after, db-loss-fixed, db-loss-early, db-loss-healthy, db-loss-size, db-loss-five, db-loss-pilot, db-loss-full, db-loss-aimed, db-loss-badaimed, db-loss-fullmore, db-loss-order, db-loss-manifest, db-loss-refused, db-loss-product, db-loss-stops, db-loss-stopsearly, db-loss-stopsbad, db-loss-pfull, db-loss-pfullmore, db-loss-ppilot, db-loss-pkills, db-loss-ptime, db-loss-restore, db-loss-perrors, db-loss-lock, db-loss-rtime, db-loss-fpilot, db-loss-fzero, db-loss-lockheld, db-loss-inbackup, db-loss-spilot, db-loss-bstart, db-loss-speed]
+        # master: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap]
         default: all
       font_scale:
         description: "System font scale applied before each scenario"
@@ -43,7 +46,7 @@ permissions:
 jobs:
   qa:
     runs-on: ubuntu-latest
-    timeout-minutes: 60 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
+    timeout-minutes: 210 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
     strategy:
       fail-fast: false
       matrix: # meds-second-tap is split over three emulators; every other scenario is one job
@@ -100,6 +103,23 @@ jobs:
           echo "release $rel: qa-softauthn entries=$assets, dex mentions=$dex"
           { echo "### Release APK QA-hook check"; echo; echo "\`$(basename "$rel")\`: qa-softauthn files **$assets**, dex mentions of qaSoftAuthn/qa-softauthn/wgQAScene/wgQALock/wgQALateAnswer/wgQALateHandling/QaPinScreen/wgQAPinScreen/wgQAFailLoads/wgQALogCut/wgQALocalError **$dex** (both must be 0)"; echo; } >> "$GITHUB_STEP_SUMMARY"
           [ "$assets" = 0 ] && [ "$dex" = 0 ]
+
+      # Throwaway (med-4kmt.13): the control's app beside this one, from the same web bundle, for db-loss-speed.
+      - name: Build the control APK too
+        if: inputs.scenario == 'db-loss-speed'
+        run: |
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          cp "$apk" "$RUNNER_TEMP/cut.apk"
+          git fetch --depth 1 origin med-4kmt1-ctl34-2of2
+          rm -rf android/app/src/main/java android/app/src/debug/java
+          git checkout FETCH_HEAD -- android/app/src/main/java android/app/src/debug/java
+          test ! -e android/app/src/main/java/com/example/medtracker/LogCut.kt
+          (cd android && gradle --no-daemon assembleDebug)
+          cp "$apk" "$RUNNER_TEMP/base.apk"
+          cp "$RUNNER_TEMP/cut.apk" "$apk"
+          ! cmp "$RUNNER_TEMP/cut.apk" "$RUNNER_TEMP/base.apk"
+          echo "QA_APK_CUT=$RUNNER_TEMP/cut.apk" >> "$GITHUB_ENV"
+          echo "QA_APK_BASE=$RUNNER_TEMP/base.apk" >> "$GITHUB_ENV"
 
       # The local cloud the emulator reaches (bd med-nt9p.24, docs/android.md → Agent QA harness):
       # cmd/cloud on :8080 ← tlsfront on :443 (throwaway CA) ← emulator via 10.0.2.2.
@@ -184,7 +204,7 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npx playwright install android
-          if [[ "${{ inputs.scenario }}" = update-banner || "${{ inputs.scenario }}" = update-resume || "${{ inputs.scenario }}" = degraded-boot || "${{ inputs.scenario }}" = workout-hide ]]; then node no-focus-emulation.mjs; fi
+          if [[ "${{ inputs.scenario }}" = update-banner || "${{ inputs.scenario }}" = update-resume || "${{ inputs.scenario }}" = degraded-boot ]]; then node no-focus-emulation.mjs; fi
 
       - name: Upload debug APK for device visibility check
         if: inputs.scenario == 'update-resume'
