@@ -454,6 +454,56 @@ describe('Food list: an older load never replaces a newer one', () => {
         expect.soft(cachedNames()).toEqual(['Toast', 'Soup']);
     });
 
+    // The cache is read first too, and its answer can come late (bd med-4g8q).
+    it.each([['the load\'s first', 1], ['the load\'s second', 2]])('%s cache read, answered after a newer load has drawn, draws nothing', async (_n, nth) => {
+        const api = window.MedTrackerDB.ApiCache;
+        const get = api.get;
+        const gate = deferred();
+        const begun = deferred();
+        let n = 0;
+        if (nth === 2) cache.delete(KEY); // the row comes up between the two
+        api.get = async (key) => {
+            if (key !== KEY || ++n !== nth) return get(key);
+            const old = nth === 2 ? { groups: groupsOf([meal(1, 'Toast', 130)]), weekStats: null, incomplete: false } : structuredClone(cache.get(KEY));
+            begun.resolve();
+            await gate.promise;
+            return old;
+        };
+        const old = window.loadFoodLogs();
+        await begun.promise;
+        await save('Soup', 321);
+        await vi.waitFor(() => expect(rows()).toEqual(['Toast', 'Soup']));
+        await settle();
+        hold = () => new Promise(() => {}); // no later read repairs the screen
+        gate.resolve();
+        await Promise.race([old, settle()]);
+        expect.soft(rows()).toEqual(['Toast', 'Soup']);
+        expect.soft(kcal()).toBe('451');
+    });
+
+    it('nothing cached: an older load puts neither skeleton nor error over what a newer one drew', async () => {
+        const api = window.MedTrackerDB.ApiCache;
+        const get = api.get;
+        const gate = deferred();
+        const begun = deferred();
+        let n = 0;
+        api.get = async (key) => {
+            if (key !== KEY || ++n > 1) return get(key);
+            begun.resolve();
+            await gate.promise;
+            return null;
+        };
+        const old = window.loadFoodLogs();
+        await begun.promise;
+        await save('Soup', 321);
+        await vi.waitFor(() => expect(rows()).toEqual(['Toast', 'Soup']));
+        await settle();
+        hold = () => new Promise(() => {});
+        gate.resolve();
+        await Promise.race([old, settle()]);
+        expect(rows()).toEqual(['Toast', 'Soup']);
+    });
+
     it('two quick saves: the read of the first, answered last, does not drop the second', async () => {
         const first = holdNextRead();
         await save('Soup', 321);
