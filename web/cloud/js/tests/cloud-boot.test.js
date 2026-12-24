@@ -1518,13 +1518,14 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
   afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
   const IDS = /^(bp-|inboxkey)/;
-  const boot = async (d, ctx, safeAlert) => (await runBoot({
+  const boot = async (d, ctx, safeAlert, modules = {}) => (await runBoot({
     setupWindow: safeAlert && ((win) => { win.safeAlert = safeAlert; vi.stubGlobal('document', { readyState: 'complete' }); }),
     modules: {
       'unlock.js': { warmUnlock: async () => ctx },
       'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
       'sync.js': d.sync,
       '/domain/vault.js': realVault,
+      ...modules,
     },
   })).window;
 
@@ -1604,7 +1605,9 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
       return;
     }
     // Without that pull a merge does not start: nothing changed, here either.
-    expect(outcome.message).toBe('Nothing was merged. The latest records from your account couldn\'t be loaded. Check your internet connection.');
+    expect(outcome.message).toBe(scenario === 'cannot-store'
+      ? 'Nothing was merged. This device doesn\'t have enough free space for the latest records from your account.'
+      : 'Nothing was merged. The latest records from your account couldn\'t be loaded. Check your internet connection.');
     a.use();
     expect((await a.sync.getSyncStatus(ctx)).importPending).toBe(false);
     expect(await a.ids(IDS)).toEqual(['bp-1']);
@@ -1644,6 +1647,73 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     expect(await window.CloudVault.importAll(backup(bp('bp-1', '2026-07-01', 121)), { mode })).toEqual({ upload: 'synced' });
     const rows = await (await fresh()).sync.readAllLiveRecords(ctx);
     expect(rows.filter((r) => r.recordId === 'bp-1').map((r) => r.systolic)).toEqual([199]);
+  });
+
+  // A merge needs a pull that counts, and none does while an earlier import
+  // waits. The refusal names what is known, and the connection only when that failed.
+  it.each([
+    ['the account is full', async (server) => {
+      vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 413 }) : server.fetch(url, init)));
+    }, 'An earlier restore isn\'t in your account yet because your account is full.'],
+    ['the session ended', async (server) => {
+      vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 401 }) : server.fetch(url, init)));
+    }, 'An earlier restore isn\'t in your account yet.'],
+    ['there is no connection', async () => { vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); }, 'An earlier restore isn\'t in your account yet. Check your internet connection.'],
+  ])('a merge after a restore that waits is refused and says why (%s)', async (_what, block, why) => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    const window = await boot(a, ctx);
+    await block(server);
+    await window.CloudVault.importAll(FILE, {});
+    const before = await a.ids(IDS);
+    await expect(window.CloudVault.importAll(FILE, { mode: 'merge' })).rejects.toThrow(new Error(`Nothing was merged. ${why}`));
+    expect(await a.ids(IDS)).toEqual(before);
+  });
+
+  // The session ended: no pull, and it isn't the connection.
+  it('a merge that can\'t load the account for another reason names no cause', async () => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    const window = await boot(a, ctx);
+    vi.stubGlobal('fetch', async () => new Response('', { status: 401 }));
+    await expect(window.CloudVault.importAll(FILE, { mode: 'merge' })).rejects.toThrow(new Error('Nothing was merged. The latest records from your account couldn\'t be loaded.'));
+  });
+
+  // A replace drops what was here before it began, also a row stamped by a fast
+  // clock, and keeps what another device saves from then on.
+  it('a replace keeps what another device saved after it began, not what was here before', async () => {
+    const { server, ctx, b, fresh } = await setup();
+    b.use();
+    await b.sync.writeRecord(ctx, 'bp', { ...bp('bp-fast', '2026-07-02', 122), clientTs: Date.now() + 3600_000 });
+    expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(IDS)).toEqual(['bp-1', 'bp-fast']);
+    const window = await boot({ sync: { ...a.sync, requestFreshDrain: async (...args) => {
+      b.use();
+      await b.sync.writeRecord(ctx, 'bp', { ...bp('bp-new', '2026-07-03', 123), clientTs: Date.now() + 1000 });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      a.use();
+      return a.sync.requestFreshDrain(...args);
+    } } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'synced' });
+    const ids = await (await fresh()).ids(IDS);
+    expect(ids).toHaveLength(2); // and the file's
+    expect(ids).toContain('bp-new');
+  });
+
+  // The conversion's rows go out as ordinary ops, which would reach the account
+  // even if the import never does.
+  it.each([[503, 'retrying', 0], [401, 'auth', 0], [0, 'synced', 1]])('converts legacy sleep only once the import is uploaded (%s → %s)', async (status, upload, times) => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    const unifyLegacy = vi.fn(async () => {});
+    const window = await boot(a, ctx, undefined, { '/domain/vitals.js': { createVitalsDomain: () => ({ unifyLegacy }) } });
+    server.snapshotStatus = status;
+    expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload });
+    expect(unifyLegacy).toHaveBeenCalledTimes(times);
   });
 
   // The page syncs while importAll waits between its replace and the upload (a

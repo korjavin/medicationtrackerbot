@@ -96,7 +96,7 @@ export function failRecordPut(id, times = Infinity) {
     const req = realPut.call(this, value, ...rest);
     if (left && this.name === 'records' && value?.recordId === id) {
       left -= 1;
-      this.transaction.abort();
+      this.transaction._abort('QuotaExceededError'); // sets tx.error, which abort() does not
     }
     return req;
   });

@@ -183,6 +183,57 @@ describe('an import that cannot pull', () => {
   });
 });
 
+// While it waits, its upload answers 503.
+describe('while an import waits', () => {
+  async function waiting() {
+    const all = await setup();
+    all.server.snapshotStatus = 503;
+    expect(await restore(all.a, all.ctx, 'bp-file')).toBe('retrying');
+    return all;
+  }
+
+  // The entry goes out at once, without the import.
+  it.each([
+    ['lands', async ({ server, ctx, a }) => { server.snapshotStatus = 0; await open(a, ctx); }, ['bp-1', 'bp-file', 'bp-mine'], false],
+    ['is overtaken', async ({ server, ctx, a, b }) => { server.snapshotStatus = 0; await restore(b, ctx, 'bp-b'); await open(a, ctx); }, ['bp-1', 'bp-b', 'bp-mine'], true],
+  ])('an entry made here is on the other devices at once, and stays when the import %s', async (_what, end, want, told) => {
+    const all = await waiting();
+    const { ctx, a, b, fresh } = all;
+    await save(a, ctx, 'bp-mine');
+    expect(await open(b, ctx)).toEqual(['bp-1', 'bp-mine']);
+    await end(all);
+    expect({ a: await open(a, ctx), fresh: await fresh() }).toEqual({ a: want, fresh: want });
+    expect(await a.sync.importWasOvertaken()).toBe(told);
+  });
+
+  // It would be a saved state above the bump, without the announcement.
+  it('ordinary compaction does not upload it', async () => {
+    const { server, ctx, a } = await waiting();
+    server.snapshotStatus = 0;
+    const had = [...server.snapshots];
+    await meta(a, { lastSnapshotAt: 0 });
+    for (let i = 0; i < 510; i += 1) {
+      await a.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 }, undefined, { flush: false });
+    }
+    expect(await a.sync.flushConfirmed(ctx)).toBe(true);
+    expect(server.snapshots).toEqual(had);
+    expect((await meta(a)).forceSnapshotPending).toBe(true);
+  });
+
+  it('its pulls do not count as having caught up', async () => {
+    const { server, ctx, a } = await waiting();
+    await meta(a, { tailCaughtUpAt: null });
+    const caughtUp = async () => {
+      const page = await device(server, ctx, a.idb);
+      await open(page, ctx);
+      return [await page.sync.hasCaughtUp(), page.sync.pulledThisSession()];
+    };
+    expect(await caughtUp()).toEqual([false, false]);
+    server.snapshotStatus = 0;
+    expect(await caughtUp()).toEqual([true, true]);
+  });
+});
+
 describe('an import that another device\'s import overtook', () => {
   it.each([
     ['the pull', async ({ server, ctx, a, b }) => {
@@ -251,6 +302,32 @@ describe('an import that another device\'s import overtook', () => {
     expect(await a.sync.importWasOvertaken()).toBe(true);
     expect(await fresh()).toEqual(['bp-1', 'bp-b', 'bp-mine']);
   });
+});
+
+// Dose rows are otherwise merged with the saved state row by row, which would
+// carry a piece of the dropped import into the account.
+it('leaves nothing of itself behind when an ordinary saved state overtakes it', async () => {
+  const { server, ctx, a, b } = await setup();
+  const dose = (patch) => ({ recordId: 'intake-1-1', recordType: 'intake', clientTs: 1751000000000, deleted: false, medication_id: 1, scheduled_at: '2026-07-02T08:00:00Z', status: 'PENDING', rev: 1, ...patch });
+  await b.sync.pullOnOpen(ctx);
+  b.use();
+  await b.sync.writeRecord(ctx, 'intake', dose());
+  expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+  await open(a, ctx);
+  server.opsDown = true;
+  await a.sync.replaceAllRecords((here) => ({
+    records: [...here.filter((r) => r.recordType !== 'intake'), dose({ status: 'TAKEN', rev: 2, via: 'user', acted_at: '2026-07-02T08:05:00Z', taken_at: '2026-07-02T08:05:00Z' })],
+  }), { armImport: true });
+  expect(await a.sync.forceSnapshot(ctx)).toBe('retrying');
+  server.opsDown = false;
+  await compact(b, ctx);
+  await open(a, ctx);
+  expect(await a.sync.importWasOvertaken()).toBe(true);
+  const status = async (d) => (await d.sync.readAllLiveRecords(ctx)).filter((r) => r.recordType === 'intake').map((r) => r.status);
+  expect(await status(a)).toEqual(['PENDING']);
+  const c = await device(server, ctx);
+  await open(c, ctx);
+  expect(await status(c)).toEqual(['PENDING']);
 });
 
 // The upload was stored and its answer never arrived.
@@ -370,6 +447,16 @@ describe('an import left waiting by the build before this one', () => {
     expect(count(server, 'POST snapshot')).toBe(1);
     expect((await meta(a)).forceSnapshotPending).toBe(false);
     expect(await fresh()).toEqual(onServer);
+  });
+
+  // The person restores again, offline, before that import was ever uploaded:
+  // the change A's cursor jumped over is still missing under the new one.
+  it('a new import over it gets the skipped change back too', async () => {
+    const { ctx, a, fresh } = await oldMarker();
+    await a.sync.replaceAllRecords((here) => ({ records: here }), { armImport: true });
+    await open(a, ctx);
+    expect(await a.sync.importWasOvertaken()).toBe(false);
+    expect(await fresh()).toEqual(['bp-1', 'bp-2', 'bp-file']);
   });
 
   it('on a store marked incomplete, loads the account in its place', async () => {

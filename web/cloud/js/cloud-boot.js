@@ -616,7 +616,18 @@ window.MedTrackerCloudReady = (async function boot() {
             // (bd med-y5xo). A replace takes the account's place, so it may run
             // offline.
             if (merge && !pulled) {
-                throw new Error('Nothing was merged. The latest records from your account couldn\'t be loaded. Check your internet connection.');
+                const s = await getSyncStatus(ctx);
+                const connection = s.offline ? ' Check your internet connection.' : '';
+                let why = `The latest records from your account couldn't be loaded.${connection}`;
+                if (s.storeFailed === 'QuotaExceededError' && !s.offline) {
+                    why = 'This device doesn\'t have enough free space for the latest records from your account.';
+                } else if (s.importPending) { // it keeps a pull from counting as one
+                    // 413 under a waiting import: its announcement, one tiny op, met the account's quota.
+                    why = s.importRejected && s.snapshotError?.status === 413 && !s.offline
+                        ? 'An earlier restore isn\'t in your account yet because your account is full.'
+                        : `An earlier restore isn't in your account yet.${connection}`;
+                }
+                throw new Error(`Nothing was merged. ${why}`);
             }
             // The replace below is where the import starts, in one transaction
             // (armImport). It replaces nothing and returns false when another

@@ -1331,7 +1331,9 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
   }
   offline = false;
   authExpired = false;
-  if (meta.forceSnapshotPending && snapRes.status === 204) return null; // no saved state to load over the import
+  // The pull was just told of a saved state and now there is none: nothing to
+  // load over the import. Cursor 0 would send that pull round in a loop.
+  if (meta.forceSnapshotPending && snapRes.status === 204) return null;
   // The cursor can move back (a heal, or another tab got further meanwhile), so
   // it starts a new generation: a pull or push still in flight, in any tab, must
   // not put its own cursor back over the replaced store.
@@ -1877,7 +1879,9 @@ async function uploadImport(ctx) {
   // and a cursor in the emptied store would skip the re-bootstrap.
   const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq } });
   if (!ack.ok) return false;
-  if (!ack.moved) return true; // another flight moved the cursor
+  // A flush of an entry made meanwhile pulled past the bump first, so
+  // importSent was not noted: go round once more rather than upload without it.
+  if (!ack.moved) return true;
   // The bump tombstone rides in the snapshot (and every later one, as a peer
   // that pulled the op already holds it): a peer bootstrapping from it whose
   // store lacks this bump knows the snapshot carries an import it never saw,
@@ -2189,9 +2193,11 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
   // A pending forced snapshot (a C2e full-vault import a prior session couldn't
   // upload): the imported records live only in 'records', never in 'pending'.
   // The tail is pulled on top of them, like on any other device (bd med-y5xo),
-  // then the import is uploaded; a wake only pulls. While it still waits,
-  // nothing else runs: the queue and compaction resume once it has landed, was
-  // refused for good or was overtaken.
+  // then the import is uploaded; a wake only pulls. While it still waits, the
+  // open ends here: the tail was just pulled, the heal and compaction don't run
+  // over a waiting import, and what stopped it (offline, the quota, the writer
+  // gate) mostly stops the queue too. A new entry is still sent when it is made
+  // (writeRecord), below the bump to come, so the import's snapshot holds it.
   if ((await readMeta()).forceSnapshotPending) {
     if (retryForcedSnapshot) await tryForceSnapshot(ctx);
     else await pullTail(ctx);
