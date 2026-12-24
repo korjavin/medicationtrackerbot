@@ -110,7 +110,7 @@ try {
 }
 ```
 
-`commit` / `rollback` are idempotent — calling either a second time is a no-op, so the handle can be threaded through try/catch without double-settle risk. When the browser's own storage failed the save (`saveUnsure`, `web/cloud/js/sync.js` `saveFailure`, bd med-9h3o), the row may be stored all the same: the message says "may not have been saved", never "not saved" or "try again", and the rollback's refresh shows what the store holds, unless the database connection is closed (it is not reopened for this). A `null` / `undefined` payload from the mutator clears the cache entry (used by `workout_next` after the current session finishes).
+`commit` / `rollback` are idempotent — calling either a second time is a no-op, so the handle can be threaded through try/catch without double-settle risk. When the browser's own storage failed the save (`saveUnsure`, `web/cloud/js/sync.js` `saveFailure`, bd med-9h3o), the row may be stored all the same: the message says "may not have been saved", never "not saved" or "try again", and the rollback's refresh shows what the store holds, unless the database connection is closed (it is not reopened for this). A handler with a failure text of its own passes `{ throwUnsure: true }` to `apiCall`, which then throws such an error without an alert, and shows either text through `tellWriteFailed(e, own)` (`core/utils.js`, bd med-e20g): never both. A delete button passes `{ deleting: true }` for the delete wording; a DELETE that is one step of a save does not. A `null` / `undefined` payload from the mutator clears the cache entry (used by `workout_next` after the current session finishes).
 
 The optimistic write stamps the cache row with now, as a fetch would. A reader that trusts a payload for a window measured from its fetch passes a fourth argument `{ keepFetchedAt: true }`: the optimistic write and the rollback then keep the row's fetched-at time, and only `commit(serverPayload)` or a real fetch re-stamps it. `next_intake` uses it: Today trusts a "nothing next" card for 12 h from its fetch, and a dose write must not extend that (bd med-5igh).
 
@@ -309,7 +309,7 @@ Loading order matters — there is no bundler; cross-file communication happens 
 7. `core/store.js` — `window.AppStore` pub/sub state
 8. `core/modal-controller.js` — `withSubmit` double-submit guard
 9. `core/chart-utils.js` — `window.ChartUtils` (splines, gradients, `aggregateToDaily`, `lttbDownsample`)
-10. `db.js` — sets up Dexie/IndexedDB stores (`window.MedTrackerDB`)
+10. `db.js` — sets up Dexie/IndexedDB stores (`window.MedTrackerDB`; in memory only without an account, bd med-4kmt.20)
 11. `sync.js` — `offlineAwareApiCall`, `SyncManager`
 12. `data-store.js` — uses `window.MedTrackerDB` for cache
 13. `app.js` — domain UI and `checkAuth`; then `features/app-nav.js` (`window.AppNav` — tab ↔ section mapping, app-bar actions, Meds badge)

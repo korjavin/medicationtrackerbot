@@ -240,6 +240,28 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     delete window.CloudWorkoutSheetAI;
   });
 
+  it('a Log the storage failed keeps the sheet open, and Log again names the same scan (bd med-e20g)', async () => {
+    const { window, document } = env;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.requestTabRefresh = vi.fn();
+    window.WorkoutScan._pending = { id: 'a', group: GROUP, planContext: { groupId: 5 }, sets: SETS, skipped: [], unit: 'kg' };
+    window.WorkoutScan.renderReview();
+    window.ModalManager.workoutScan.open();
+    const log = vi.fn(async () => { throw Object.assign(new Error('may not have been saved'), { saveUnsure: true }); });
+    window.CloudWorkoutSheetAI = { logSheetAsSession: log };
+
+    const reps = document.querySelector('[data-scan-set] [data-scan-reps]');
+    reps.value = '3';
+    await window.WorkoutScan.confirm();
+    expect(window.safeAlert.mock.calls).toEqual([['may not have been saved']]);
+    expect(document.getElementById('workout-scan-modal').classList.contains('hidden')).toBe(false);
+    expect(reps.value).toBe('3');
+
+    await window.WorkoutScan.confirm();
+    expect(log.mock.calls.map(([arg]) => arg.scanId)).toEqual(['a', 'a']);
+    delete window.CloudWorkoutSheetAI;
+  });
+
   it('confirm with every row emptied alerts instead of writing', async () => {
     const { window, document } = env;
     window.WorkoutScan._pending = { group: GROUP, planContext: { groupId: 5 }, sets: SETS, skipped: [], unit: 'kg' };

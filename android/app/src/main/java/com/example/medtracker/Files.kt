@@ -287,9 +287,16 @@ class Files(
     fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
         when (requestCode) {
             REQ_SAVE -> {
-                val file = pendingSave ?: return true
-                pendingSave = null
                 val uri = data?.data
+                val file = pendingSave ?: run {
+                    // The app's process ended behind the picker (bd med-4kmt.19), and the file to save with it. The
+                    // document stays, maybe empty: nothing proves that the picker made it, not the person's own file.
+                    if (resultCode == Activity.RESULT_OK && uri != null) {
+                        Toast.makeText(activity, "The file could not be saved.", Toast.LENGTH_LONG).show()
+                    }
+                    return true
+                }
+                pendingSave = null
                 if (resultCode == Activity.RESULT_OK && uri != null) {
                     runCatching {
                         activity.contentResolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }

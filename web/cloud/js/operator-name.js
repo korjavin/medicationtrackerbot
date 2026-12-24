@@ -15,7 +15,7 @@ export function operatorName(doc = globalThis.document) {
 
 // trialAIProvider names who gets trial AI requests: "X’s AI provider (Company)",
 // or both companies when photos go to another one than text. For the consent
-// text that replaces today's once approved; nothing shows it yet.
+// text (features/trial-consent.js).
 export function trialAIProvider(doc = globalThis.document) {
   const text = meta('ai-provider-name', doc);
   const photos = meta('ai-photo-provider-name', doc);

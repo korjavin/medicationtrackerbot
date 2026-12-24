@@ -13,7 +13,7 @@ import {
   timingSafeEqual,
   toBase64Url,
 } from './crypto.js';
-import { openDb, TxError } from './localdb.js';
+import { openDb, txFailed } from './localdb.js';
 import { getAssertion, passkeyCeremony } from './passkey-get.js';
 import { diagHttp } from './passkey-diag.js';
 
@@ -513,7 +513,7 @@ async function deviceTx(mode, fn) {
       const tx = db.transaction(STORE_NAME, mode);
       const req = fn(tx.objectStore(STORE_NAME));
       tx.oncomplete = () => resolve(req?.result);
-      tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+      tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
     });
   } finally {
     db.close();

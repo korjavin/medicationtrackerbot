@@ -2581,6 +2581,23 @@ describe('inbox-apply.js — self-refining tgprefs (med-vcv.3)', () => {
         expect((await chatRecord(records)).turns.map((t) => t.user)).toEqual(['older', 'newer']);
     });
 
+    // bd med-alco — an older message can be handled after a newer one. What was
+    // written later is not part of "the past hour" of that message.
+    it('an older message handled late sends the last 5 turns BEFORE it, none written after it, and keeps those stored', async () => {
+        const before = Array.from({ length: 6 }, (_, i) => ({ ts: TXT_MS - (6 - i) * 60_000, user: `before${i}`, assistant: 'a' }));
+        const after = { ts: TXT_MS + 5 * 3600_000, user: 'after', assistant: 'after answer' };
+        const records = fakeRecords({ tgchat: [{ recordId: 'tgchat', deleted: false, turns: [...before, after] }] });
+        const captured = [];
+        const chat = vi.fn(async ({ messages }) => { captured.push([...messages]); return { content: 'ok' }; });
+        const agent = createTGAgent({ chat, dispatcher: stubDispatcher, history: makeTGHistoryPort(records, now) });
+
+        await applyTGText(textEvent('late'), 66, { agent, records, editReply: vi.fn(), now });
+
+        expect(userTexts(captured[0])).toEqual(['before1', 'before2', 'before3', 'before4', 'before5', 'late']);
+        expect(JSON.stringify(captured[0])).not.toContain('after');
+        expect((await chatRecord(records)).turns.map((t) => t.user)).toEqual(['before3', 'before4', 'before5', 'late', 'after']);
+    });
+
     it('stores ONLY the final plain-text pair — a persisted tool_calls round would 400 the next request', async () => {
         const records = fakeRecords();
         const chat = vi.fn()

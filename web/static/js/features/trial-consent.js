@@ -25,80 +25,111 @@
 
     const CONSENT_URL = '/api/settings/trial-consent';
 
-    // Disclosure copy per scope. Must name: the data categories sent, that
-    // the content transits the OPERATOR's provider account, and the BYO
-    // alternative. Rendered via textContent only; renderBody fills {operator}.
+    // The consent text (bd med-w6gx.43), approved word for word: never reword
+    // it here. A change needs a new approval and a decision about the scope's
+    // version (TRIALCONSENT_VERSIONS, web/domain/settings.js). `sent` and
+    // `where` are the facts on top, `details` the paragraphs under "Full
+    // details". Rendered via textContent only; fill() puts the names in.
+    //
+    // What it says about ElevenLabs (no recording, transcript about 1 day) is
+    // a setting of the trial agent, not of this code.
     const COPY = {
         ai: {
-            title: 'Use the trial AI key?',
-            data: 'Your meal descriptions and meal photos will be sent to an AI model for parsing.',
-            transit: 'This content transits {operator}’s AI provider account (OpenAI or Anthropic, {operator}’s choice) — {operator}’s provider processes it on {operator}’s key.',
+            eyebrow: 'Food and workout AI',
+            icon: 'camera',
+            sent: 'The meal or activity you describe, the photo you take, and names from your food list and workout plan. Not your blood pressure, body weight, sleep or heart rate.',
+            where: 'Through our server to {AI provider}, encrypted in transit. Our server does not keep it after the reply.',
+            details: [
+                'When you log food by text or photo, we send that text or photo to an AI model, with the names of up to 150 foods from your food list so it can match them. This includes food messages and photos you send to the Telegram bot.',
+                'When you describe an activity or scan a workout sheet, we send the description, the photo, and the names in your workout plan. When you add an exercise and leave its muscle group on Auto, its name is sent automatically if the app can’t sort it by itself.',
+                'This permission does not send your readings, whether you typed them or imported them from Apple Health or Health Connect.',
+                'It goes through our server to {AI provider}. Our server passes it on and does not keep it after the reply. The AI provider handles it under its own terms and may keep it for a time.',
+                'If you send food to the Telegram bot while your app is closed, our server keeps your message sealed until the app picks it up; only your app can open it.',
+                'Alternative: add your own AI key in Settings → AI & integrations, and the AI part goes only to your own provider account. Food you send to the Telegram bot still passes through Telegram and our server.',
+            ],
         },
         voice: {
-            title: 'Use the trial voice agent?',
-            data: 'Your voice audio and the agent conversation (including transcripts) will be processed by the voice service, and the agent\u2019s answers are written by {operator}\u2019s AI provider, which receives each turn (the conversation so far) — AND the health data the agent reads from your vault to answer you: blood pressure, weight, workouts, medications, food, sleep, notes, whatever you ask it about.',
-            transit: 'This content transits {operator}’s ElevenLabs agent and then {operator}’s server (in transit only, not stored) on its way to {operator}’s AI provider account — {operator}’s providers process it on {operator}’s keys.',
+            // One text whatever own keys exist (either one still asks here): a
+            // text per case would let a yes outlive the key it was about.
+            eyebrow: 'Voice calls',
+            icon: 'mic',
+            sent: 'Your voice, the transcript, and the health records the agent reads to answer you, including data imported from Apple Health or Health Connect.',
+            where: 'To ElevenLabs, the voice service, then through our server to {AI provider}, encrypted in transit. Our server does not store it. ElevenLabs keeps the transcript for about 1 day in {operator}’s account, not the recording. With your own ElevenLabs key, the call runs in your own account instead.',
+            details: [
+                'During a call, ElevenLabs gets your voice and the transcript. The agent’s answers are written by {AI provider}, which gets the conversation so far each time you speak. If you added your own AI key, your own AI provider writes the answers instead.',
+                'To answer you, the agent looks up any of your records, such as blood pressure, weight, workouts, medications, food, sleep, heart rate, trackers or notes. Both ElevenLabs and the AI provider get what it looks up, even the parts it doesn’t say aloud. If you import from Apple Health or Health Connect, that data is part of your records and can be sent too.',
+                'The agent can also add, change or delete records when you ask it to. When the agent logs a meal from a description, that description and the names from your food list go to the AI provider, like a meal you type.',
+                'A photo you send during a call goes, with the conversation so far, through our server to the AI provider that handles photos, not to ElevenLabs.',
+                'Our server passes the conversation on and does not store it. On the free trial, calls run in {operator}’s ElevenLabs account. The recording is not saved. The transcript is kept there for about 1 day, and {operator} could open it in that time. If you added your own ElevenLabs key, the call runs in your own account instead, and its settings decide what is kept there. Beyond that, ElevenLabs and the AI provider handle it under their own terms and may keep it for a time.',
+                'Connecting Claude or ChatGPT is a separate switch and this permission does not turn it on. If you connect one, it can read the same records, including imported data.',
+                'Alternative: add your own ElevenLabs and AI keys in Settings → AI & integrations, and this data goes to your own accounts with those providers. The conversation still passes through our server on its way, and is not stored there.',
+            ],
         },
         tg: {
-            title: 'Let the Telegram assistant use the trial AI?',
-            data: 'Your Telegram messages AND the health data the assistant reads from your vault to answer them — blood pressure history, notes, and other records — will be sent to an AI model. The in-app story narrator shares this consent: it sends computed health summaries (weekly weight-goal progress, workout and blood-pressure stats) to the same model.',
-            transit: 'This content transits {operator}’s AI provider account (OpenAI or Anthropic, {operator}’s choice) — {operator}’s provider processes it on {operator}’s key.',
-        },
-    };
-    const ALTERNATIVE = 'Alternative: add your own key in Settings → Integrations, and this data goes only to your own provider account.';
-
-    // iOS local mode (bd med-o7zq.16): no account, so the trial is anonymous —
-    // it goes through our server and is counted per device trial bucket. One switch,
-    // the `anon` scope, covers the AI, the operator's food database and, from
-    // bd med-o7zq.23, voice calls. The copy must say what the server keeps and
-    // that a reinstall continues it (bd med-o7zq.26). The minutes are the operator's
-    // TRIAL_ANON_VOICE_LIFETIME / _DAILY / _CALL_MAX_SECONDS: this copy shows before
-    // the grant — before the app may reach our server at all — so it names no
-    // numbers; Settings shows them from the server once granted (bd med-o7zq.28).
-    const LOCAL_COPY = {
-        anon: {
-            title: 'Try the AI, food database and voice calls without your own keys?',
-            data: 'What you ask the AI to read — meal and activity descriptions, meal photos, workout-sheet photos with your plan’s exercise names, and exercise names to tag — and the barcodes and food names you look up will be sent through our server: AI requests to {operator}’s AI provider account (OpenAI or Anthropic, {operator}’s choice), lookups to {operator}’s food database. Our server keeps no prompts, photos or searches.',
-            voice: 'Voice calls: your voice audio and the transcript go to {operator}’s ElevenLabs account. The agent’s answers are written by {operator}’s AI provider through our server, which receives each turn AND the health data the agent reads from this phone to answer you — blood pressure, weight, workouts, medications, food, sleep, notes. Our server keeps no call content. Photos you choose to send during a call pass through our server to {operator}’s AI provider. Our server holds a photo in memory only for that turn, then discards it; it is not stored or logged.',
-            transit: [
-                'To count the trial without an account, our server stores an anonymous install id from Apple’s App Attest and how many requests and seconds of calls this iPhone’s trial has used, and Apple’s DeviceCheck keeps a mark that this iPhone had its trial.',
-                'You get a limited number of free AI requests on this iPhone, a daily allowance of food lookups, and a limited number of free minutes of voice calls on this iPhone, with a daily limit (the minutes left are shown in Settings), counted by our server as call time: each call reserves its full time limit when it starts, and the time you don’t use comes back after the call ends, once ElevenLabs reports how long it ran. Reinstalling the app continues the same allowance — a trial pass kept in this iPhone’s keychain links the new install to it — and the trial does not start again.',
+            eyebrow: 'Telegram assistant',
+            icon: 'message',
+            sent: 'Your Telegram messages, the recent conversation, and the records the assistant reads to answer them, including data imported from Apple Health or Health Connect.',
+            where: 'Through our server to {AI provider}, encrypted in transit. The answer comes back to you through our server and Telegram, and both can read it.',
+            details: [
+                'When you write to the assistant, we send an AI model your message, the last few messages and replies from the past hour, and short notes it saved about how you phrase things.',
+                'To answer you, the assistant looks up any of your records, such as blood pressure, weight, sleep, medications or notes, and sends them to the AI model. If you import from Apple Health or Health Connect, that data is part of your records and can be sent too.',
+                'The assistant can also add, change or delete records when you ask it to. When the assistant logs a meal from a description, that description and the names from your food list go to the AI provider, like a meal you type.',
+                'It goes through our server to {AI provider}. Our server passes it on and does not store what it can read. The AI provider handles it under its own terms and may keep it for a time.',
+                'If your app is closed, our server keeps your message sealed until the app picks it up; only your app can open it.',
+                'The answer is sent to your Telegram chat, so Telegram has it, with any health data in it.',
+                'Connecting Claude or ChatGPT is a separate switch and this permission does not turn it on. If you connect one, it can read the same records, including imported data.',
+                'Alternative: add your own AI key in Settings → AI & integrations, and the AI part goes only to your own provider account. Telegram still has the chat.',
             ],
-            deviceCheck: 'Apple App Attest confirms this is the real app on a real iPhone. No personal data is shared.',
-            deviceIcon: 'faceid',
-            alternative: 'Alternative: add your own keys in Settings → AI & integrations, and this data goes only to your own providers, never through our server.',
         },
     };
 
-    // The scannable layer (med-ckm5.11): an eyebrow and four facts with bold
-    // leads; the paragraphs above stay word for word under "Full details".
-    // Draft copy — owner/legal review before release.
-    const THROUGH_SERVER = 'Through our server to the AI provider, encrypted in transit. Our server keeps none of it after the reply.';
-    const FACTS = {
-        ai: { eyebrow: 'Food logging', icon: 'camera', sent: 'Only the meal text and photos you log, never the rest of your records.', where: THROUGH_SERVER },
-        voice: {
-            eyebrow: 'Voice calls', icon: 'mic',
-            sent: 'Your voice, the transcript, and the health data the agent reads from your vault to answer you.',
-            where: 'To the voice service, then through our server to the AI provider, encrypted in transit. Our server keeps none of it.',
-        },
-        tg: { eyebrow: 'Telegram agent', icon: 'message', sent: 'Your Telegram messages and the vault records the assistant reads to answer them.', where: THROUGH_SERVER },
-        anon: {
-            eyebrow: 'AI, food database and voice', icon: 'camera',
-            sent: 'What you ask the AI to read, the foods you look up, and your voice calls with the records the agent reads to answer.',
-            where: 'Through our server to the AI provider and the food database, encrypted in transit. Our server keeps none of it after the reply.',
-        },
+    // Without an account (bd med-o7zq.16) one permission, the `anon` scope,
+    // covers the AI, the food database and voice calls. It names no numbers:
+    // it shows before the app may reach our server at all, and Settings shows
+    // the limits once granted (bd med-o7zq.28). {health} and {trial count} are
+    // the platform's.
+    const LOCAL_COPY = {
+        eyebrow: 'AI, food database and voice',
+        icon: 'camera',
+        sent: 'What you ask the AI to read, the foods you look up, and your voice calls with the health records the agent reads to answer, including data imported from {health}.',
+        where: 'Through our server to {AI provider} and {operator}’s food database, encrypted in transit. Voice calls also go to ElevenLabs, the voice service. Our server does not store what you send. ElevenLabs keeps the transcript for about 1 day in {operator}’s account, not the recording.',
+        details: [
+            'AI: when you ask for it, we send your meal or activity description, your meal or workout-sheet photo, the names in your workout plan, and the names of up to 150 foods from your food list. When you add an exercise and leave its muscle group on Auto, its name is sent automatically if the app can’t sort it by itself. All of this goes through our server to {AI provider}.',
+            'Food lookups: the food names you search and the barcodes you scan go through our server to {operator}’s food database.',
+            'Voice calls: ElevenLabs gets your voice and the transcript. The agent’s answers are written by {AI provider}, which gets the conversation so far each time you speak. To answer you, the agent looks up any of the records on this phone, such as blood pressure, weight, workouts, medications, food, sleep, heart rate, trackers or notes. Both ElevenLabs and the AI provider get what it looks up, even the parts it doesn’t say aloud. If you import from {health}, that data is part of your records and can be sent too.',
+            'The agent can also add, change or delete records when you ask it to. When the agent logs a meal from a description, that description and the names from your food list go to the AI provider, like a meal you type.',
+            'A photo you send during a call goes, with the conversation so far, through our server to the AI provider that handles photos, not to ElevenLabs. Our server holds it in memory only until it is answered or the call ends.',
+            'Our server does not store your requests, photos, searches or calls. On the free trial, calls run in {operator}’s ElevenLabs account. The recording is not saved. The transcript is kept there for about 1 day, and {operator} could open it in that time. Beyond that, the AI provider and ElevenLabs handle them under their own terms and may keep them for a time.',
+            '{trial count}',
+            'You get a limited number of free AI requests, a daily allowance of food lookups, and free minutes of voice calls with a daily limit and a total limit (Settings shows the minutes left). Each call reserves its full time limit when it starts, and the time you don’t use comes back after the call ends. Don’t count on a new trial after reinstalling the app.',
+            'Alternative: add your own AI key or food database in Settings → AI & integrations, and those requests go only to your own provider, never through our server. Voice calls with your own key need an account.',
+        ],
+    };
+    // The iPhone's own lines. A shell that names its own attestation (Android,
+    // Attest.copy in native/attest.js, bd med-nt9p.32.8.4) replaces them as a
+    // unit, so no Apple wording survives there.
+    const IPHONE = {
+        health: 'Apple Health',
+        deviceCheck: 'Apple App Attest confirms this is the real app on a real iPhone. It gets no health data.',
+        deviceIcon: 'faceid',
+        trialCount: 'To count the trial without an account, our server stores a random install id from Apple’s App Attest, a code that links a reinstall to the same trial, and how many requests and seconds of calls this iPhone’s trial has used. Apple’s DeviceCheck keeps a mark that this iPhone had its trial.',
     };
     const OWN_KEY = 'Add it in Settings → AI & integrations instead.';
 
     function copyFor(scope) {
         const local = document.documentElement.classList.contains('wg-local-vault');
-        if (!local) return COPY[scope] && { ...COPY[scope], alternative: ALTERNATIVE };
-        // A shell that names its own attestation (Android, bd med-nt9p.32.8.4)
-        // replaces both platform texts as a unit, so no Apple wording survives;
-        // the iOS impl has no override.
-        const platform = window.Attest?.copy;
-        if (!LOCAL_COPY[scope] || !platform?.trialTransit) return LOCAL_COPY[scope];
-        return { ...LOCAL_COPY[scope], transit: platform.trialTransit, deviceCheck: platform.deviceCheck, deviceIcon: 'device' };
+        if (!local) return COPY[scope];
+        return scope === 'anon' ? { ...LOCAL_COPY, ...(window.Attest?.copy || IPHONE) } : undefined;
+    }
+
+    // One pass, so a name that looks like a placeholder stays a name.
+    function fill(text, copy) {
+        return text.replace(/\{(operator|AI provider|health|trial count)\}/g, (_, name) => ({
+            operator: window.operatorName,
+            'AI provider': window.trialAIProvider,
+            health: () => copy.health,
+            'trial count': () => copy.trialCount,
+        })[name]());
     }
 
     function icon(doc, name, extra) {
@@ -109,13 +140,12 @@
     }
 
     // Kit .wg-facts + a closed .wg-disc holding the full disclosure.
-    function renderBody(doc, scope, copy) {
-        const f = FACTS[scope];
+    function renderBody(doc, copy) {
         const facts = doc.createElement('ul');
         facts.className = 'wg-facts wg-facts--sm';
         const rows = [
-            [f.icon, 'What’s sent', f.sent],
-            ['shield', 'Where it goes', f.where],
+            [copy.icon, 'What’s sent', copy.sent],
+            ['shield', 'Where it goes', copy.where],
             // Web has no device check, so no fact for it.
             copy.deviceCheck && [copy.deviceIcon || 'device', 'Device check', copy.deviceCheck],
             ['key', 'Rather use your own key?', OWN_KEY],
@@ -125,7 +155,7 @@
             const span = doc.createElement('span');
             const b = doc.createElement('b');
             b.textContent = lead;
-            span.append(b, text);
+            span.append(b, fill(text, copy));
             li.append(icon(doc, name), span);
             facts.appendChild(li);
         }
@@ -140,15 +170,15 @@
         sumTitle.textContent = 'Full details';
         const sumDesc = doc.createElement('span');
         sumDesc.className = 'wg-setting__desc';
-        sumDesc.textContent = copy.deviceCheck ? 'How the device check works and what our server keeps' : 'Exactly what is sent and where';
+        sumDesc.textContent = 'Exactly what is sent and where';
         sumBody.append(sumTitle, sumDesc);
         summary.append(sumBody, icon(doc, 'chev-d', 'wg-disc__chev'));
         const discBody = doc.createElement('div');
         discBody.className = 'wg-disc__body';
-        for (const text of [copy.data, copy.voice, ...[].concat(copy.transit), copy.alternative].filter(Boolean)) {
+        for (const text of copy.details) {
             const p = doc.createElement('p');
             p.className = 'wg-trial-consent-modal__text';
-            p.textContent = text.replaceAll('{operator}', () => window.operatorName());
+            p.textContent = fill(text, copy);
             discBody.appendChild(p);
         }
         disc.append(summary, discBody);
@@ -195,7 +225,7 @@
             const grab = doc.createElement('div');
             grab.className = 'wg-sheet__grab';
             const head = window.WGSheet.header({
-                eyebrow: FACTS[scope].eyebrow,
+                eyebrow: copy.eyebrow,
                 title: 'Try AI for free',
                 actions: [{ label: 'Close', icon: 'x' }],
             });
@@ -204,7 +234,7 @@
 
             const body = doc.createElement('div');
             body.className = 'wg-sheet__body';
-            body.append(...renderBody(doc, scope, copy));
+            body.append(...renderBody(doc, copy));
             if (window.WGIcons && typeof window.WGIcons.hydrate === 'function') window.WGIcons.hydrate(body);
 
             const foot = doc.createElement('div');
@@ -273,10 +303,10 @@
             // On the ModalManager stack so Back / Esc dismiss it like any sheet.
             window.ModalManager.register(modal.id, () => settle(null));
             window.ModalManager.open(modal.id);
-            // `once` can open while the user types a food search: a Space or
-            // Enter meant for the field must not be an Allow (or a no).
-            if (once) modal.tabIndex = -1;
-            try { (once ? modal : allowBtn).focus(); } catch (_) { /* ignore */ }
+            // The sheet can open while the user types a meal or a food search: a
+            // Space or Enter meant for the field must not be an Allow (or a no).
+            modal.tabIndex = -1;
+            try { modal.focus(); } catch (_) { /* ignore */ }
         });
 
         _pending[scope] = promise;

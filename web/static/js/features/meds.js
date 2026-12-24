@@ -83,11 +83,22 @@ function _pad2(n) {
 // (features/today-loader.js, bd med-ry7b.7) all count it. While a write's
 // optimistic flip is pending fetchFresh yields null and the flipped rows are
 // read back instead of the pre-write projection.
-async function readPendingDoses(nowMs = Date.now()) {
-    const path = `/api/doses?status=due,snoozed&to=${new Date(nowMs).toISOString()}`;
+function readPendingDoses(nowMs = Date.now()) {
+    return _readDoseRows(MEDS_TIMELINE_PENDING_KEY, `/api/doses?status=due,snoozed&to=${new Date(nowMs).toISOString()}`);
+}
+
+// The rows, fresh or else cached; null = they could not be read. With neither
+// it reads once more: an invalidation meanwhile throws a good read away and
+// empties the cache (bd med-4kmt.20).
+async function _readDoseRows(key, path) {
     const fetchRows = () => Promise.resolve().then(() => apiCall(path)).catch(() => null);
-    const fresh = await window.DataStore.fetchFresh(MEDS_TIMELINE_PENDING_KEY, fetchRows, ['history']).catch(() => null);
-    return Array.isArray(fresh) ? fresh : readCachedPendingDoses();
+    for (let reads = 0; reads < 2; reads++) {
+        const fresh = await window.DataStore.fetchFresh(key, fetchRows, ['history']).catch(() => null);
+        if (Array.isArray(fresh)) return fresh;
+        const cached = await Promise.resolve().then(() => window.DataStore.getCached(key)).catch(() => null);
+        if (Array.isArray(cached)) return cached;
+    }
+    return null;
 }
 
 // The cached pending set, no fetch: Today's first paint.
@@ -290,7 +301,10 @@ function asNeededMeds() {
 // group (MedicationUtils.groupMyMeds) — Needs a refill, Scheduled, When
 // needed, Not in use, the Archived fold — then a neutral Add medication.
 // Taking scheduled doses lives on the Timeline.
+let _medsUnread = false; // module-state: the list's last read failed with nothing cached: empty is not "none"
+
 function renderMeds() {
+    _medsUnread = false;
     // A page torn down while loadMeds awaited its reads has nothing to paint.
     const list = document && document.getElementById('med-list');
     if (!list) return;
@@ -1154,6 +1168,11 @@ function renderTimeline({ anchor = false } = {}) {
     const meds = Array.isArray(medications) ? medications : [];
     const all = Array.isArray(state.rows) ? state.rows : [];
     if (meds.length === 0 && all.length === 0) {
+        if (_medsUnread) {
+            list.appendChild(createOfflineEmptyState());
+            syncMedsAddButton();
+            return;
+        }
         const card = _medsEl('div', 'wg-card wg-card--flush');
         card.appendChild(createEmptyState({
             icon: 'pill',
@@ -1334,14 +1353,9 @@ async function _tlRead(list, seq, anchor) {
     if (!Array.isArray(medications) || medications.length === 0) await loadMeds();
     const nowMs = Date.now();
     const iso = (days) => new Date(nowMs + days * 86400000).toISOString();
-    const read = async (key, path) => {
-        const fetchRows = () => Promise.resolve().then(() => apiCall(path)).catch(() => null);
-        const fresh = await window.DataStore.fetchFresh(key, fetchRows, ['history']).catch(() => null);
-        return Array.isArray(fresh) ? fresh : window.DataStore.getCached(key).catch(() => null);
-    };
     const [rows, pending] = await Promise.all([
         // Ahead: at least 8 days, so TL3's "Next:" finds a weekly dose too.
-        read(MEDS_TIMELINE_KEY, `/api/doses?from=${iso(-(state.back + MEDS_TIMELINE_PAGE_DAYS + 1))}&to=${iso(Math.max(state.ahead + MEDS_TIMELINE_PAGE_DAYS + 1, 8))}`),
+        _readDoseRows(MEDS_TIMELINE_KEY, `/api/doses?from=${iso(-(state.back + MEDS_TIMELINE_PAGE_DAYS + 1))}&to=${iso(Math.max(state.ahead + MEDS_TIMELINE_PAGE_DAYS + 1, 8))}`),
         readPendingDoses(nowMs),
     ]);
     // A newer read (a later tap or refresh) owns the screen; a page torn down
@@ -1436,7 +1450,7 @@ function _stockAfter(med, mode, value, count) {
 // Optimistic stock write (CLAUDE.md rule 9): patch the cached + in-memory med,
 // POST the ledger route (Added → /restock, Counted → /stock-audit), then
 // commit with the domain's derived count or roll back. Resolves the updated
-// med, or null when the write failed.
+// med, or null when the write failed; throws what the storage failed (saveUnsure).
 async function _writeStock(med, mode, value) {
     const before = (Array.isArray(medications) ? medications : []).find((m) => m && m.id === med.id) || med;
     const expected = mode === 'counted' ? value : before.inventory_count + value;
@@ -1446,15 +1460,17 @@ async function _writeStock(med, mode, value) {
         : null;
     medications = patch(medications, (m) => _stockAfter(m, mode, value, expected));
     let res = null;
+    let failure = null;
     try {
         res = mode === 'counted'
-            ? await apiCall(`/api/medications/${med.id}/stock-audit`, 'POST', { count: value })
-            : await apiCall(`/api/medications/${med.id}/restock`, 'POST', { quantity: value });
-    } catch (_) { res = null; }
+            ? await apiCall(`/api/medications/${med.id}/stock-audit`, 'POST', { count: value }, { throwUnsure: true })
+            : await apiCall(`/api/medications/${med.id}/restock`, 'POST', { quantity: value }, { throwUnsure: true });
+    } catch (e) { failure = e; }
     if (!res) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         medications = patch(medications, () => before);
         renderMeds();
+        if (failure && failure.saveUnsure) throw failure;
         return null;
     }
     if (typeof res.inventory_count === 'number' && res.inventory_count !== expected) {
@@ -1640,7 +1656,14 @@ function openStockSheet(med, opts = {}) {
     }
     primary.addEventListener('click', () => withSubmit(primary, async () => {
         if (!valid()) return;
-        const updated = await _writeStock(med, mode, value[mode]);
+        let updated;
+        try {
+            updated = await _writeStock(med, mode, value[mode]);
+        } catch (e) {
+            close(); // "App has 5" may be wrong now: the list behind it reads what is stored
+            tellWriteFailed(e, () => { throw e; });
+            return;
+        }
         if (!updated) {
             safeToast("Stock wasn't updated. Try again.", 'error');
             return;
@@ -1660,6 +1683,7 @@ function openStockSheet(med, opts = {}) {
 }
 
 function renderMedsEmptyState() {
+    _medsUnread = true;
     const list = document.getElementById('med-list');
     if (!list) return;
     list.replaceChildren(createOfflineEmptyState());
@@ -1905,7 +1929,7 @@ async function deleteMed(id) {
 
             let res;
             try {
-                res = await apiCall(`/api/medications/${id}`, 'DELETE');
+                res = await apiCall(`/api/medications/${id}`, 'DELETE', null, { deleting: true });
             } catch (e) {
                 if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
                 throw e;
@@ -1939,11 +1963,11 @@ function _medsArchived(prev, id) {
 
 // Boot replay of an archive the last page never sent: the journal keeps only
 // the id, so re-read the med (name/dosage stay inside the vault).
-async function _archiveMedById(id) {
+async function _archiveMedById(id, opts) {
     const list = await apiCall('/api/medications?archived=true');
     const med = Array.isArray(list) ? list.find((m) => m && m.id === id) : null;
     if (!med || med.archived) return true;
-    return _archiveMedApi(med);
+    return _archiveMedApi(med, opts);
 }
 
 // The FULL update body for POST /api/medications/:id, built from the med row
@@ -1998,7 +2022,7 @@ async function stopTrackingMed(id) {
 }
 
 // The archive POST. Resolves true on success.
-async function _archiveMedApi(med) {
+async function _archiveMedApi(med, opts) {
     const id = med.id;
     const payload = _medUpdatePayload(med, { archived: true });
 
@@ -2010,7 +2034,7 @@ async function _archiveMedApi(med) {
 
     let res;
     try {
-        res = await apiCall(`/api/medications/${id}`, 'POST', payload);
+        res = await apiCall(`/api/medications/${id}`, 'POST', payload, opts);
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

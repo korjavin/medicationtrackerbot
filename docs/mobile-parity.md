@@ -34,6 +34,7 @@ Re-audited 2026-10-23 for iOS (bd med-w6gx.26) over `1ff23578..ab598cd5`: two iO
 | `local.reset` forgets the remembered leave host | ✓ (med-w6gx.28, #1280) | ✓ (med-nt9p.43, #1217) | parity |
 | Erase deletes the install record (`base.post` `/api/attest/delete`; `local.reset {dropAttest: true}` drops the attest key, never the trial pass) | ✓ (med-egb3) | ✓ (med-egb3) | parity: one PR, allowlist identity in the parity test |
 | `local.state` (`none` / `has-data` / `lost` for the local origin, kept outside the WebView; `none` on `local.reset` and before the join-and-erase wipe) | ✓ (med-4kmt.6) | ✓ (med-4kmt.5) | parity. Android alone arms the reminders again on a `lost` answer: a force-stop drops its alarm, iOS keeps scheduled notifications itself |
+| `app.restart` (the page asks the shell to end the app and start it again after the engine closed the database on a full phone; `local.state` then answers `restarts` and `note`) | n/a | ✓ (med-4kmt.19) | Android only: the fault is Chromium's, iOS lost nothing in 200 forced stops (med-4kmt.4). Where the op is not in `shell.ops` the page keeps its path without it, and missing fields read as `0` and `false` |
 | Mode-switch restore: Replace / Merge / Cancel choice, silent pickup Cancel, orphan-intake guard | ✓ | ✓ | parity: shared web (med-o7zq.37, .38, .40, .41, .42) |
 | Page downloads (blob:/data:) | Files export picker (med-o7zq.43) | `ACTION_CREATE_DOCUMENT` picker, no shell dialog (med-nt9p.48) | parity: both go straight to the system picker; Share lives in the web sheet (hidden in the Android WebView) |
 | `window.print()` → native print (incl. the offscreen print-doc iframe) | ✓ (med-w6gx.11) | ✓ (med-nt9p.10) | parity |
@@ -54,7 +55,7 @@ Re-audited 2026-10-23 for iOS (bd med-w6gx.26) over `1ff23578..ab598cd5`: two iO
 | Account gone (`X-Account-Gone`) | ✓ → local mode, home `?invite=1` (med-ta2n.17) | ✓ → local mode, home `?invite=1` (med-ta2n.12, #1251) | parity |
 | Load-error screen (503 / 404 / local), Try again keeps the `#claim=` fragment, renderer-crash reload | ✓ (med-w6gx.3, med-ckm5.15) | ✓ (med-ckm5.16, med-nt9p.32.14) | parity |
 | Failed invite claim → native "Use another invite" exit | ✓ (med-w6gx.21) | ✓ (med-nt9p.20) | parity |
-| Local app lock (`lock.status` / `lock.set`; lifecycle: resume, taps deferred, snapshot cover, bridge says `locked`, screen-off) | ✓ Face ID (med-o7zq.8, .39) | ✓ BiometricPrompt (med-nt9p.32.9) | parity |
+| Local app lock (`lock.status` / `lock.set`; lifecycle: resume, taps deferred, snapshot cover, bridge says `locked`, screen-off) | ✓ Face ID (med-o7zq.8, .39); `lock.set` rejects with `not stored` when the phone could not keep the choice, and the shared row says so (med-o7zq.50) | ✓ BiometricPrompt (med-nt9p.32.9); `not stored` the same (med-frxn) | — |
 | Switch account entry | Settings.bundle | launcher long-press shortcut (`MainActivity.kt`) | divergent: platform convention |
 | Local-mode storage diagnostic (owner spike page) | removed for the App Store build (med-w6gx.40) | debug-only `LocalSpikeActivity` (med-nt9p.32.1) | divergent: Android debug builds only, not user-facing |
 | Native token mirror (N1 first run / N2 local intro deleted, kit v2.1) | ✓ mirror only (med-ta2n.17) | ✓ mirror only (med-ta2n.12) | parity |

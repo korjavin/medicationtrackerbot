@@ -255,6 +255,16 @@ backup (iCloud or a computer on iPhone; Google's encrypted backup and
 device-to-device transfer on Android) may include them under Apple's or
 Google's rules.
 
+**Damaged files on Android.** If the file with your records gets damaged, for
+example because the phone is full, the app may not be able to open it any more.
+Where it can, it then moves the file aside instead of deleting it, so that a
+later version may be able to recover your records. If it can repair the file,
+it keeps at most the damaged part that it cut off. Both can still hold your
+records, and both stay in the app's private storage on your phone until you use
+Erase in Settings or uninstall the app. "Start new" doesn't delete them, and
+neither does joining an account, unless you choose "Join and erase". They
+aren't part of Android's backups, and we don't receive them.
+
 In this mode three things can leave the phone, each your choice:
 
 - **Your own provider keys** (AI, food database): requests go directly from
@@ -432,6 +442,7 @@ create accounts for them.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
 - 2026-12-24: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data. The short version and sections 4, 5, 7 and 9 say where the optional features are an exception.
+- 2026-12-24: section 4: on Android, a damaged file with your records can stay on the phone; what deletes it.
 - 2026-12-31: section 2 says what the server log keeps about a voice call.
 
 Changes to this policy are published at this address: we update the

@@ -1,0 +1,25 @@
+id: full-phone-keeps-records
+title: On a full phone the app restarts instead of losing its records
+platforms: [android]
+preconditions:
+  - The app without an account, with records in it and reminders set
+  - The phone's storage is completely full; a second round with 0.2 MB free
+steps:
+  - Open the app and save an entry; repeat after each restart
+  - When the app says the records can't be opened, tap Try again
+  - Free up some space and tap Try again
+  - Lose the database, fill the phone again and restore from a backup file on the screen that says the records are gone
+invariants:
+  - Until the step that loses the database, every record from before is there once there is room, and the app never says they are gone; after that step the screen says they are gone and offers the backup file
+  - A save the phone refuses ends in a restart of the app, and nothing tapped while it waits looks saved
+  - 'After the restart a strip at the top says once, until it is closed: "The app had to reload. If you were saving something, check that it''s there before you save it again." When the phone reported that it has no room, it adds: "Your phone may be full. Free some space."'
+  - The third restart within a minute ends at "Your records can't be opened right now", which first says that the phone may be full
+  - Try again there restarts the app; the message about the last entry is not lost by it
+  - A start that cannot read the records on the full phone restarts the app once by itself, without a message, and then shows "Your records can't be opened right now"
+  - When only opening the records takes long, the screen "Your records can't be opened right now" goes away by itself once they are open
+  - A list that could not be read says so and offers Retry; it never says that nothing is there
+  - Leaving an account for this phone while it is full never restarts the app again and again; "Records not copied" appears and the account is unchanged
+  - A restore the phone refuses never looks finished; the app restarts and the screen offers it again
+covered_by:
+  android: manual  # partial: web/static/js/tests/cloud.local-database-lost.test.js#a shell that can restart the app (the shell is a fake); by hand: the full phone itself, on the real build
+source: [med-4kmt.16, med-4kmt.19, med-4kmt.20]

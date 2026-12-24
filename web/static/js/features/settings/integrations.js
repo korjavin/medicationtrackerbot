@@ -674,7 +674,9 @@
     const CONSENT_MOUNTS = [
         ['medtracker-trial-ai', 'integrations-openai-trial-hint', [
             ['ai', 'Trial AI — meal descriptions & photos'],
-            ['tg', 'Trial AI — Telegram assistant & narrator (reads vault data to answer)']
+            // The narrator shares this scope; name it here again with its
+            // hidden screen (gamification-narrator.js, bd med-w6gx.43).
+            ['tg', 'Trial AI — Telegram assistant (reads vault data to answer)']
         ]],
         ['medtracker-trial-voice', 'integrations-elevenlabs-trial-hint', [
             ['voice', 'Trial voice — {operator}’s ElevenLabs agent']
@@ -771,17 +773,18 @@
         renderTrialConsentRows();
 
         let fresh = null;
+        let failure = null;
         try {
             fresh = (typeof apiCall === 'function')
-                ? await apiCall('/api/settings/trial-consent', 'PATCH', { [scope]: allowed })
+                ? await apiCall('/api/settings/trial-consent', 'PATCH', { [scope]: allowed }, { throwUnsure: true })
                 : null;
-        } catch (_) { fresh = null; }
+        } catch (e) { failure = e; }
 
         if (!fresh) {
             if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
             _trialConsent = prev;
             renderTrialConsentRows();
-            if (typeof safeToast === 'function') safeToast('Failed to update trial consent', 'error');
+            tellWriteFailed(failure, () => safeToast('Failed to update trial consent', 'error'));
             return false;
         }
         if (handle) { try { await handle.commit(fresh); } catch (_) { /* best-effort */ } }
