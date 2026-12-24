@@ -425,14 +425,32 @@ class LogFileTest {
     /** The one failure that can't come first: the log is deleted and the disk does not confirm it. Never a success. */
     @Test
     fun anEraseTheDiskDoesNotConfirmIsNotDone() {
-        started(entry("a", 1, "x"))
-        var calls = 0
-        val l = LogFile(dir, sync = { if (++calls == 2) throw IOException("EIO") })
-        assertThrows(IOException::class.java) { l.erase() }
-        assertEquals(null, l.info().gen)
-        assertTrue("the next try confirms it", l.erase())
-        assertEquals(3, calls)
+        for (failing in 2..3) {
+            started(entry("a", 1, "x"))
+            var calls = 0
+            val l = LogFile(dir, sync = { if (++calls == failing) throw IOException("EIO") })
+            assertThrows(IOException::class.java) { l.erase() }
+            assertFalse(file.exists())
+            assertEquals(null, l.info().gen)
+            assertTrue("the next try confirms it", l.erase())
+            assertTrue(calls > failing)
+            assertFalse(dir.exists())
+        }
         started() // and a new log can start
+    }
+
+    /** A kill or a power loss anywhere in an erase: as long as the log can come back, its mark is there too. */
+    @Test
+    fun theMarkOutlivesTheLog() {
+        for (from in listOf("active", "active.replaced")) {
+            started(entry("a", 1, "x"))
+            val there = File(dir, from)
+            file.renameTo(there)
+            val seen = mutableListOf<List<Boolean>>()
+            val l = LogFile(dir, sync = { seen += listOf(there.exists(), dir.exists() && names().contains("complete-$GEN")) })
+            assertTrue(l.erase())
+            assertEquals(from, listOf(listOf(true, true), listOf(false, true), listOf(false, false)), seen)
+        }
     }
 
     /** The folder itself can't be deleted: no file is in it, so the erase is done. */

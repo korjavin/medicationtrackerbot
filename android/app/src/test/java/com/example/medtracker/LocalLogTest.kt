@@ -302,13 +302,14 @@ class LocalLogTest {
             LocalLog.sync = { if (!File(dir, "active").exists()) throw IOException("EIO") else LogFile.SYNC(it) }
             repeat(2) { // the second one finds no file any more
                 assertFalse(what, erase(::drain))
-                assertFalse(what, dir.exists())
+                assertFalse(what, File(dir, "active").exists())
                 assertEquals(what, LocalState.HAS_DATA, LocalState.get(c))
             }
             var confirmed = 0
             LocalLog.sync = { LogFile.SYNC(it); confirmed++ }
             assertTrue(what, erase(::drain))
-            assertEquals(what, 1, confirmed)
+            assertTrue(what, confirmed > 0)
+            assertFalse(what, dir.exists())
             assertEquals(what, if (name == "log.erase") LocalState.HAS_DATA else LocalState.NONE, LocalState.get(c))
             LocalLog.sync = LogFile.SYNC
         }

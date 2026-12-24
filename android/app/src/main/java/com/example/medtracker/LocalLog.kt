@@ -292,15 +292,13 @@ class LogFile(
             val (marks, others) = (dir.listFiles() ?: return false).partition { it.name.startsWith(COMPLETED) }
             if (!(others - log).all { it.delete() }) return false
             val gone = runCatching {
-                marks.all { it.delete() } && dir.list()!!.all { it == log.name } && run {
-                    sync(dir) // a disk that can't confirm says so before the log is touched
-                    !log.exists() || log.delete()
-                }
+                sync(dir) // a disk that can't confirm says so before the log is touched
+                !log.exists() || log.delete()
             }.getOrDefault(false)
-            if (!gone) {
-                marks.forEach { runCatching { it.createNewFile() } } // if not, the next open does it
-                return false
-            }
+            if (!gone) return false
+            // What tells that the log was complete goes only when no power loss can bring the log back without it.
+            if (marks.isNotEmpty()) sync(dir)
+            if (!marks.all { it.delete() }) throw IOException()
             if (!dir.delete()) sync(dir) // no file is in it any more
         }
         dir.parentFile!!.let { if (it.exists()) sync(it) }
