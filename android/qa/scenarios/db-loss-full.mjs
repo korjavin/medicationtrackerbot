@@ -6,7 +6,7 @@
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { folder } from '../leveldb-entries.mjs';
+import { batches, folder } from '../leveldb-entries.mjs';
 import { join } from 'node:path';
 import { parseLog } from '../leveldb-log.mjs';
 export const retry = false;
@@ -26,7 +26,8 @@ const names = Object.keys(CASES);
 // WATCHED tries per level the log's length is followed, for the state at the moment of a refusal (Archie 111035).
 const WATCHED = 4;
 // `nocache`: `hold` with Webb's trial (no MedTrackerDB without an account), 113 at 0.2 MB. `near`: the same level, today's way.
-const PLAN = { catch: { tries: 80, levels: [3584], fullStarts: 0, cases: names.slice(6, 7) }, nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+// `aside`: the short trial of `done` before the long rows; the first try of each level gets a log damaged by hand.
+const PLAN = { aside: { tries: 2, spare: 1, levels: [3584, 200], fullStarts: 3, cases: names.slice(6, 7) }, catch: { tries: 80, levels: [3584], fullStarts: 0, cases: names.slice(6, 7) }, nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -68,7 +69,7 @@ export async function run(ctx, part, product = false) {
   // in them, before or behind the damage; "confirmed" is this script's own list of what the page called complete.
   const ASIDE = `/data/data/${pkg}/no_backup`;
   const aside = async (dest, done, base) => {
-    const names = (await shell(`ls ${ASIDE} 2>/dev/null; true`)).split(/\s+/).filter((x) => /^aside-.*\.leveldb$/.test(x));
+    const names = (await shell(`ls ${ASIDE} 2>/dev/null; true`)).split(/\s+/).filter((x) => /^(wg-)?aside-.*\.leveldb$/.test(x));
     const read = [];
     for (const name of names) {
       const files = {}; mkdirSync(join(dest, name), { recursive: true });
@@ -302,6 +303,7 @@ export async function run(ctx, part, product = false) {
 
   let n = 100;
   const has = product && (await lab.hasCut());
+  const gated = part === 'done' || part === 'aside';
   const { tries, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
   // A branch named …-kb3584 runs that level alone, so that levels and copies of a row run side by side.
   const only = /-kb(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1];
@@ -318,7 +320,7 @@ export async function run(ctx, part, product = false) {
     const done = [];
     try {
       if (part === 'catch') await shell(`mkdir -p ${KEPT}; rm -f ${KEPT}/*`);
-      await shell(`rm -rf ${ASIDE}/aside-*; true`);
+      await shell(`rm -rf ${ASIDE}/aside-* ${ASIDE}/wg-aside-*; true`);
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
       const tTry = await lab.now();
       row.freeBefore = await fill(level); row.dfReserveKB = reserve; // df's own numbers below are higher by this
@@ -377,7 +379,7 @@ export async function run(ctx, part, product = false) {
         if (!doses) { r.void = 'Today does not show its doses'; await picture('no-doses'); await empty(); await halt(); throw Object.assign(new Error(r.void), { stopAll: true }); }
         log('TODAY SHOWS ITS DOSES');
       }
-      if (part === 'done' && row.starts[0].shown === 'today') { // does Today load on the finished version?
+      if (gated && row.starts[0].shown === 'today') { // does Today load on the finished version?
         row.doses = await (await page()).waitForFunction(() => /Lisinopril/.test(document.getElementById('today-content')?.textContent), null, { timeout: 30_000 }).then(() => true, () => false);
         if (!row.doses) { s.todayWithoutDoses = (s.todayWithoutDoses || 0) + 1; await picture('no-doses'); }
       }
@@ -427,6 +429,14 @@ export async function run(ctx, part, product = false) {
       // What a write of the app still gets, in KB, just after the stop: written until refused, then removed.
       row.writableAfter = await (async () => { const p = `/data/data/${pkg}/dbl-probe`; await lab.as(`dd if=/dev/zero of=${p} bs=4096 2>&1; sync; true`); const kb = (await lab.size(p)) / 1024; await shell(`rm -f ${p}; sync`); return kb; })();
       row.freeAfter = await free();
+      // In place, so it needs no room, and only in a clean-up entry of the engine: no confirmed save is touched by the test.
+      if (part === 'aside' && !s.forced) { // until one such try has been counted
+        const x = batches(await lab.topLog(app)).findLast((y) => y.ops.every((o) => !o.put));
+        if (!x) throw new Error('not counted: no clean-up entry to damage');
+        const { log: l } = await lab.inspect(app); await lab.flip(`${lab.subjects.app.dir}/${l.name}`, x.end - 10);
+        row.forced = { log: l.name, at: x.end - 10, reads: (await look()).log };
+        if (row.forced.reads !== 'damaged') throw new Error(`not counted: the hand damage does not read as damaged: ${JSON.stringify(row.forced)}`);
+      }
       row.disk = await look();
       const before = await lab.topLog(app);
       for (let k = 0; k < fullStarts; k++) {
@@ -476,7 +486,7 @@ export async function run(ctx, part, product = false) {
       }
       for (const x of row.starts) if (x.ns) x.ns = x.ns.length;
       if (has) { const without = row.starts.filter((x) => !x.line || !x.manifestLine).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
-      if (part === 'done') { // L10 on the full phone: the shell's answer to a page's first questions; the page waits 3 s
+      if (gated) { // L10 on the full phone: the shell's answer to a page's first questions; the page waits 3 s
         // "in-use" in a process the app itself started again: the old one still held the lock, so nothing was cut.
         row.cutsByProcess = await lab.processCuts(tTry); s.cutAfterRestart ||= {}; s.cutOtherStart ||= {};
         // A row must test the restart: a save refused and no restart seen yet in this run = stop, don't go on for hours.
@@ -490,7 +500,7 @@ export async function run(ctx, part, product = false) {
       }
       row.openings = await openings(tTry);
       s.lateOpenings ||= {}; for (const x of row.openings.late) { const k = `${x.db} ${x.ev} | asked before the close: ${x.askedBeforeClose} | ${x.by}`; s.lateOpenings[k] = (s.lateOpenings[k] || 0) + 1; }
-      if (part === 'done' && row.openings.extra.length) s.triesWithExtraOpening = (s.triesWithExtraOpening || 0) + 1;
+      if (gated && row.openings.extra.length) s.triesWithExtraOpening = (s.triesWithExtraOpening || 0) + 1;
       if (row.openings.late.length) s.triesWithLateOpening = (s.triesWithLateOpening || 0) + 1;
       if (part === 'nocache' && Object.keys(row.openings.asked).some((x) => x.startsWith('MedTrackerDB'))) {
         lab.record(row); r.void = 'MedTrackerDB was opened: the row does not count';
@@ -498,18 +508,23 @@ export async function run(ctx, part, product = false) {
       }
       if (!Object.keys(row.openings.asked).length) throw new Error('not counted: no opening seen at all, so the spy did not run');
       // No save refused, so the phone was not full (Android freed room): a spare try takes its place. A loss always counts.
-      if (part === 'done' && !row.lost && !row.doneMissing && /none refused/.test(row.burst?.end || '')) { s.notFull = (s.notFull || 0) + 1; lab.record(row); log('NOT FULL', JSON.stringify(row)); continue; }
+      if (gated && !row.lost && !row.doneMissing && /none refused/.test(row.burst?.end || '')) { s.notFull = (s.notFull || 0) + 1; lab.record(row); log('NOT FULL', JSON.stringify(row)); continue; }
       if (part === 'catch' && (i < 2 || row.lost || row.burst?.disk.log === 'damaged')) { // the bytes themselves
         const dest = join(ctx.out, 'damaged', `${row.lost ? 'lost' : row.burst.disk.log}-${i}`); mkdirSync(dest, { recursive: true });
         for (const f of (await shell(`ls ${KEPT}`)).trim().split(/\s+/)) writeFileSync(join(dest, f), lab.bytes(`${KEPT}/${f}`));
       }
-      if (part === 'done' && (row.lost || row.doneMissing || end.missing)) { // Miles's gate for the long rows
+      if (gated) { // Miles's gate for the long rows
+        // By the folder and the count, not by the screen: after a set-aside the app is empty and could look new.
         row.aside = await aside(join(ctx.out, 'aside', `${level}-${i}`), done, base);
+        const there = !row.lost && end.missing === 0 && end.records >= base.length && row.doneMissing === 0; const moved = row.aside.folders.length > 0;
+        if (there) row.aside.gate = moved ? 'FAILED: records there and yet a folder set aside' : row.forced ? 'FAILED: damaged by hand and nothing set aside' : 'passed';
+        row.aside.app = { shown: end.shown, records: end.records ?? null, missing: end.missing ?? null, confirmedMissing: row.doneMissing };
         s.gate ||= {}; s.gate[row.aside.gate] = (s.gate[row.aside.gate] || 0) + 1;
         log('ASIDE', level, i, JSON.stringify(row.aside));
         if (/^FAILED/.test(row.aside.gate)) { lab.record(row); r.void = row.aside.gate; await empty(); await halt(); throw Object.assign(new Error(`${r.void}: try ${i} at ${level} KB`), { stopAll: true }); }
         if (row.aside.gate === 'unknown') { lab.record(row); continue; } // no pass; a spare try takes its place
       }
+      if (row.forced) s.forced = row.aside.gate;
       s.tries++;
       if (row.lost) s.lost++;
       if (row.starts.slice(0, -1).some((x) => !['today', 'stopped at the close'].includes(x.shown) && !x.loss && x.shown !== 'lost')) s.notOpened++;
@@ -533,5 +548,6 @@ export async function run(ctx, part, product = false) {
   }
   await empty();
   log('FULL TOTAL', JSON.stringify(r));
+  if (part === 'aside' && !Object.values(r.sum).every((s) => s.forced === 'set aside')) throw new Error('NOT COMPLETE: no forced set-aside case at some level');
   if (r.errors || r.outOfTime) throw new Error(`NOT COMPLETE: ${r.errors} failed tries, ${r.outOfTime} not run`);
 }
