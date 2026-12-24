@@ -791,7 +791,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         // none | has-data | lost for the local origin (bd med-4kmt.6): the page decides, the shell stores.
         case "local.state" where local:
             let (reply, error) = LocalState.app.handle(body["args"] as? [String: Any] ?? [:])
-            if let error { diag("shell local.state \(error)") }
+            if error != nil { diag("shell local.state failed") }
             replyHandler(reply, error)
         // Settings → App lock (bd med-o7zq.39, local-policy.js mountLocalLockRow;
         // twin of Android med-nt9p.32.9). Same key as iPhone Settings → Lock, so
