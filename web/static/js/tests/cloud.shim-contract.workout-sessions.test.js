@@ -2306,12 +2306,42 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             expect(await cursor(group)).toBe(variants[2].id);
         });
 
-        it('the day of a skip cut short is deleted from the plan: the card shows the plan\'s position', async () => {
+        it('Next day on it after another workout moved the plan further: the plan does not go back', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await cutShort(() => domain().skipSession(session.id));
+            await domain().skipScheduledSession({ groupId: group.id, date: '2020-01-01' });
+            expect(await cursor(group)).toBe(variants[2].id);
+            await domain().nextVariant(session.id);
+            expect(await cursor(group)).toBe(variants[2].id);
+            expect((await card()).variant_name).toBe('Legs');
+        });
+
+        // A snoozed reminder leaves its row 'notified', which the card finds another way.
+        it.each(['pending', 'notified'])('the day of a skip cut short (%s) is deleted from the plan: card and row take the plan\'s position', async (status) => {
             const { variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
             const session = await today();
+            await env.records.put('workoutsession', { ...session, status });
             await cutShort(() => domain().skipSession(session.id));
             await domain().deleteVariant(variants[0].id);
             expect((await card()).variant_name).toBe('Pull');
+            expect((await today()).variant_id).toBe(variants[1].id);
+        });
+
+        it.each(['completed', 'deleted'])('a Telegram Skip does not write over a day another tab just %s', async (how) => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const { listRaw } = env.records;
+            const session = await today();
+            if (how === 'completed') await act.done(session);
+            else await domain().deleteSession(session.id);
+            const at = (await rotation(group))?.current_variant_id;
+            // The tap looked at the slot before the other tab's write.
+            env.records.listRaw = async (type) => (type === 'workoutsession' ? [] : listRaw(type));
+            await tapSkipToday(group);
+            env.records.listRaw = listRaw;
+            expect((await listRaw('workoutsession')).find((s) => s.recordId === session.recordId))
+                .toMatchObject(how === 'completed' ? { status: 'completed', variant_id: variants[0].id } : { deleted: true });
+            expect((await rotation(group))?.current_variant_id).toBe(at);
         });
 
         it('a plan without days left still closes its session', async () => {

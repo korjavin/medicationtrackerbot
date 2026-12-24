@@ -1623,16 +1623,15 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // C2d (see plan Overview), so nothing else in this file would ever call
   // initializeRotation. Auto-initializing here (to the first variant) keeps
   // rotation actually advancing in cloud mode instead of silently never
-  // starting. `by` goes to moveRotation: who moves it. `fromVariantId`: the day
-  // to go on from, when it is not the cursor's (nextVariant).
-  async function advanceRotation(groupId, by, fromVariantId = null) {
+  // starting. `by` goes to moveRotation: who moves it.
+  async function advanceRotation(groupId, by) {
     const variants = await listVariants(groupId);
     if (variants.length === 0) throw invalidRequest(`no variants found for group ${groupId}`);
 
     let state = await getRotationState(groupId);
     if (!state) state = await initializeRotation(groupId, variants[0].id);
 
-    let currentIndex = variants.findIndex((v) => v.id === (fromVariantId ?? state.current_variant_id));
+    let currentIndex = variants.findIndex((v) => v.id === state.current_variant_id);
     if (currentIndex === -1) currentIndex = 0;
     const nextVariantId = variants[(currentIndex + 1) % variants.length].id;
     await moveRotation(groupId, nextVariantId, by);
@@ -1752,11 +1751,10 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     if (String(s.scheduled_date).slice(0, 10) < localDateStr(now(), timeZone)) return s;
     const group = await findByNumericId(records, WORKOUT_RECORD_TYPES.GROUP, s.group_id);
     if (!group || !group.is_rotating) return s;
-    const variantId = await resolveVariantId(group);
+    // Its own day when it moved the plan and its closing is not stored or synced
+    // yet: it keeps the day that was done (closeSession, bd med-909d).
+    const variantId = await slotVariantId(group, s);
     if (!variantId || s.variant_id === variantId) return s;
-    // It moved the plan and its own closing is not stored or synced yet: it
-    // keeps the day that was done (closeSession, bd med-909d).
-    if ((await movedBySessions(group.id)).includes(s.id)) return s;
     // deleteVariant leaves the cursor where it was, so the cursor can name a
     // dead day. Never move a row onto one.
     if (!(await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, variantId))) return s;
@@ -2212,18 +2210,21 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   }
 
   async function skipScheduledSession({ groupId, date }) {
-    const session = await findOrCreateScheduledSession(groupId, date);
+    const slot = await findOrCreateScheduledSession(groupId, date);
     // Deleted day: already "not happening", and re-creating it to mark it
     // skipped would also advance the rotation (bd med-w0fe).
-    if (!session) return;
+    if (!slot) return;
+    // A day without a row is stored open first, as getNext would materialize it:
+    // closeSession moves the plan on before it stores the skip, and cut short
+    // there the row is what still knows which day this was (bd med-ulqa). The
+    // raw slot decides, so a row or tombstone that landed meanwhile stays. At
+    // the floor, so the skip below still gets its own corrected stamp.
+    const session = await records.putIfAbsent(WORKOUT_RECORD_TYPES.SESSION, { ...slot, status: 'pending', clientTs: 0 });
+    if (session.deleted) return;
     // Same at-least-once re-apply guard. A redelivery — or a session already
     // terminal (skipped OR completed elsewhere) — must no-op: a stale/re-delivered
     // Skip must not overwrite a completed session to skipped.
     if (session.status === 'skipped' || session.status === 'completed') return;
-    // A day without a row is stored open first: closeSession moves the plan on
-    // before it stores the skip, and cut short there the row is what still
-    // knows which day this was (bd med-ulqa).
-    if (!(await findSession(session.id))) await records.put(WORKOUT_RECORD_TYPES.SESSION, session);
     await closeSession(session, { status: 'skipped', clientTs: now() });
   }
 
@@ -2420,9 +2421,16 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // used to hand back.
   async function nextVariant(id) {
     const { session, group } = await swappableSlot(id);
-    // From the day the card shows, which is not the cursor's after a skip cut short.
-    const from = await slotVariantId(group, session);
-    await replaceSlotVariant(session, group, () => advanceRotation(group.id, { replanned: session.id }, from));
+    const by = { replanned: session.id };
+    const cursorId = await resolveVariantId(group);
+    // A skip cut short left the slot on its own day and the plan past it: the
+    // next day is where the plan stands, not one further.
+    const planIsPast = (await slotVariantId(group, session)) !== cursorId;
+    await replaceSlotVariant(session, group, async () => {
+      if (!planIsPast) return advanceRotation(group.id, by);
+      await moveRotation(group.id, cursorId, by);
+      return cursorId;
+    });
   }
 
   // setVariant is nextVariant with a picked plan day instead of the circular
