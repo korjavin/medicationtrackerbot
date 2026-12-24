@@ -37,8 +37,13 @@ const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
 export default (ctx) => run(ctx, 'main');
-/** The app's last process, if Android ended it because an app whose provider it used had died; else nothing. */
-export const endedByAndroid = (text, pkg) => { const last = [...text.matchAll(/Start proc (\d+):(\S+?)\/\S+ for /g)].filter((m) => m[2] === pkg).at(-1)?.[1]; const ended = last && text.split('\n').find((l) => l.includes(`Killing ${last}:${pkg}/`) && /: depends on provider \S+ in dying proc /.test(l)); return ended ? { pid: last, ended: ended.trim() } : {}; };
+/** The app's last process, if Android ended it because an app whose provider it used had died; else nothing. Any sign that it crashed or hung by itself: nothing. */
+export function endedByAndroid(text, pkg) {
+  const lines = text.split('\n'); const from = lines.findLastIndex((l) => l.includes(`:${pkg}/`) && / Start proc \d+:/.test(l)); const life = lines.slice(from); const pid = from >= 0 && / Start proc (\d+):/.exec(life[0])[1];
+  const ended = pid && life.find((l) => l.includes(`Killing ${pid}:${pkg}/`)); if (!ended || !/: depends on provider \S+ in dying proc /.test(ended)) return {};
+  const own = life.some((l) => l.includes(`ANR in ${pkg}`) || l.includes(`Process ${pkg} (pid ${pid}) has died`) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
+  return own ? {} : { pid, ended: ended.trim() };
+}
 /** Was a save refused? The page says so, or the process that was saving asked for its restart; one that only opened doesn't count. */
 export const refusedIn = (text) => { const by = (re) => [...text.matchAll(re)].map((m) => m[1]); const saving = by(/^\s*[\d.]+\s+(\d+) .*"dbl saved \d{6,}"/gm); return /"dbl error refused \d/.test(text) || by(/^\s*[\d.]+\s+(\d+) .*"dbl restart asked/gm).some((p) => saving.includes(p)); };
 export async function run(ctx, part, product = false) {
