@@ -73,6 +73,11 @@ record and its trial budget. If the server can't be reached (you're offline, or
 the app needs an update), you are told and can cancel. If you erase anyway, the
 install record stays on the server.
 
+On Android, damaged files with your records can stay on the phone after "Start
+new" or after you join an account without erasing. Erase in Settings deletes
+them, and so does uninstalling the app. If you've joined an account, leave it
+on this phone first; then Settings shows Erase again.
+
 ### What can remain, and for how long
 
 After a successful erase, the server still keeps:
