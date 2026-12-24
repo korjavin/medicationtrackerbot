@@ -19,6 +19,7 @@ const PLATFORM_ONLY = {
     chrome: 'Android system bars',
     'app.restart': 'Android: a new process repairs the database log before Chromium opens it again; iOS lost nothing in 200 forced stops (med-4kmt.19)',
     'clipboard.read': 'Android: WebView has no clipboard-read permission UI; iOS and the web read navigator.clipboard from the tap',
+    'widget.set': 'pending-ios: the Today widget ships on Android first; iOS twin med-3p2h.7 is not started',
     'notifications.restriction': 'Android battery use "Restricted" holds alarms; no iOS battery setting stops local notifications (med-nt9p.78)',
     'notifications.openRestriction': 'Android: opens the battery screen that lifts it (med-nt9p.78)',
     ...Object.fromEntries(['info', 'begin', 'append', 'complete', 'read', 'erase'].map((op) =>

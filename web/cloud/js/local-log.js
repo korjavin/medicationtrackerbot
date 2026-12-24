@@ -17,7 +17,10 @@
 //   both the same, not complete   a fill was cut short: begin and fill again;
 //                                 or, marked in the store, it is through but
 //                                 for refused rows: send what waits
-//   different, or no log          begin and fill (a restore from a file)
+//   different, log complete, no   begin and fill; the old log is kept: the engine
+//   restore mark                  opened another database, and that log can be the
+//                                 only copy of what the last one held (rule RA)
+//   any other, or no log          begin and fill
 //   older than a restore, by the  begin and fill, whatever the generations say
 //   mark in local storage
 //   log damaged, else             begin and fill; the old one is kept, or set
@@ -128,6 +131,7 @@ async function begin(call, info, { win, own, keep, next }) {
   if (keep) old = 'keep';
   else if (info.damaged) old = ours ? 'aside' : 'keep';
   else if (!mayGo(info) && ours) old = 'aside';
+  else if (!mayGo(info) && !logIsOld(win)) old = 'keep'; // another store's, and no restore replaced that one
   await call('log.begin', { gen: next, old });
   clearLogOld(win);
   if (keep) await clearLogKeep(); // only now that the old log is safe
@@ -222,6 +226,16 @@ export function startLog({ win }) {
     }
   };
 
+  const listed = async () => {
+    try {
+      const ops = await call('shell.ops');
+      return Array.isArray(ops) && ops.includes(OP);
+    } catch (e) {
+      if (/^unsupported/.test(e?.message)) return false; // a shell older than the op list
+      throw e;
+    }
+  };
+
   let first = true;
   // Resolves true when sends may follow.
   const handshake = async () => {
@@ -234,7 +248,9 @@ export function startLog({ win }) {
     // store and its mark (rule B12a), or the begin already went through (below).
     const healed = at.keep && !logIsOld(win);
     if (healed) markLogOld(win);
-    if (await native.has(OP) !== true) {
+    // has() says "no" for a refusal too: the app lock can close at that moment.
+    // Asked anew, that is a failure like any other, and the round comes again.
+    if (await native.has(OP) !== true && !(await listed())) {
       over = true;
       return false;
     }

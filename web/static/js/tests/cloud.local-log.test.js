@@ -155,7 +155,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         let listed = null;
         const notifications = {
             isSupported: () => true, copy: { device: 'phone' }, schedule, permission, onAction() {},
-            __native: { platform: 'android', call, has: async (op) => (await (listed ??= call('shell.ops').catch(() => []))).includes(op) },
+            __native: { platform: 'android', call, has: async (op) => (await (listed ??= call('shell.ops').catch(() => { listed = null; return []; }))).includes(op) }, // native/index.js has()
         };
         window.LocalNotifications = notifications;
         vi.stubGlobal('LocalNotifications', notifications);
@@ -820,14 +820,34 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(shell.log.active.gen).toBe((await logKeys()).logGen);
         });
 
-        it('another generation than the log has: a new log, filled',async () => {
+        // Rule RA (bd med-4kmt.14.13): the engine can open another database than
+        // the last time; the complete log is then the only copy of that one.
+        it.each([
+            ['complete: it is kept', 'keep', () => {}],
+            ['complete, and the page stops before its begin: the next start keeps it', 'keep', async () => {
+                shell.on['log.begin'] = () => DEAD;
+                const { logGen } = await logKeys();
+                await boot();
+                await vi.waitFor(() => expect(logCalls('log.begin')).toHaveLength(1));
+                expect((await logKeys()).logGen).not.toBe(logGen);
+                shell.on = {};
+            }],
+            ['older than a restore: it goes', 'drop', () => { env.window.localStorage.setItem('wg-log-older-than-restore', 'before-the-restore'); }],
+            ['not complete: it goes', 'drop', () => { shell.log.active.complete = false; }],
+            ['without an entry: it goes', 'drop', () => { shell.log.active.file = []; }],
+        ])('the log of another store, %s, and a new one is filled', async (_, old, change) => {
+            localStorageKept = {};
             await logged();
             await put(80);
             await settled();
             shell.log.active.gen = 'somebody-elses';
+            const other = structuredClone(shell.log.active);
+            await change();
             await logged();
-            expect(logCalls('log.begin').map((c) => c.args)).toEqual([{ gen: (await logKeys()).logGen, old: 'drop' }]);
-            expect(shell.log.kept).toEqual([]);
+            expect(logCalls('log.begin').map((c) => c.args)).toEqual([{ gen: (await logKeys()).logGen, old }]);
+            expect(shell.log.kept).toEqual(old === 'keep' ? [other] : []);
+            await put(81);
+            await settled();
             await expectLogEqualsStore();
         });
 
@@ -934,6 +954,20 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.locked = false;
             await put(80);
             env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            await settled();
+            await expectLogEqualsStore();
+        });
+
+        // LocalLock.kt refuses every op but log.append with "locked", shell.ops too.
+        it.each(['locked', 'bridge'])('shell.ops refused with "%s" as the log starts: asked again, and no save is missing', async (refusal) => {
+            shell.on['shell.ops'] = () => { throw new Error(checking ? 'bridge' : refusal); };
+            await boot();
+            await put(80);
+            await wait();
+            expect(logCalls()).toEqual([]);
+            shell.on = {};
+            if (refusal === 'locked') env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            else await put(81); // the next save asks
             await settled();
             await expectLogEqualsStore();
         });

@@ -1427,9 +1427,21 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
                 await window.apiCall('/api/doses/act', 'POST', { action: 'skip', occ_ids: [slotId(planned.getTime())] });
                 pick(modal, `Yes, the ${clockOf(planned)} dose`);
                 await done;
-                expect(window.safeToast.mock.calls).toEqual([[expect.stringContaining('Couldn\'t update'), 'error']]);
+                // The timeline is not loaded here: the name comes with the dose (bd med-jza7).
+                const named = `Couldn't update: Candecor ${clockOf(planned)}. Please try again.`;
+                expect(window.safeToast.mock.calls).toEqual([[named, 'error']]);
                 expect((await intakes()).map((r) => r.status)).toEqual(['SKIPPED']);
                 expect(sheetOpen(window)).toBe(true);
+
+                // The caller's row names an id of another form (Undo passes its rows on). Without
+                // rows the medicine list names a slot id, else the message is general.
+                window.safeToast.mockClear();
+                await window._tlAct('undo', [{ occIds: ['old-7'] }], [{ occId: 'old-7', medId: 7, name: 'Candecor', plannedAt: planned.toISOString() }]);
+                window.medications = [{ id: 1, name: 'Candecor' }];
+                await window._tlAct('take', [{ occIds: [slotId(planned.getTime())] }]);
+                window.medications = [];
+                await window._tlAct('take', [{ occIds: [slotId(planned.getTime())] }]);
+                expect(window.safeToast.mock.calls.map((c) => c[0])).toEqual([named, named, 'Couldn\'t update some medications. Please try again.']);
             });
 
             it.each([['with', 0, 8], ['without', -3, 8]])('sheet closed during a slow look-up, %s a dose near: no question, nothing saved, a sheet opened since stays', async (_, day, hour) => {

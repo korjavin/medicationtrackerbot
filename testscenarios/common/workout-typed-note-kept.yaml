@@ -8,8 +8,12 @@ steps:
   - Go Back out of the workout (on Android close the keyboard first with Back, then Back again), and open it again
   - Do it again, but lock the phone or go to the home screen, close the app fully, and open the workout again
   - Do it again, but open the overview and go back to the exercise
+  - Do it again, but delete the exercise after this one, or add one, and type the note while that request is still running and then fails
+  - Add an exercise, type a note on it at once and go Back
 invariants:
   - The note is there each time, also on an exercise with no set done
+  - After a failed delete or add, the text is still in the field, and no other exercise gets it
+  - The exercise just added is there once, with its note
   - After the home screen without closing the app, the text is still in the field
   - A number typed in the weight or reps dialog without Set is not saved
   - Known limit - an app that crashes, or is killed while it is still on screen, loses what was typed since the last save
@@ -17,4 +21,4 @@ covered_by:
   web: 'web/static/js/tests/cloud.shim-contract.workout-sessions.test.js#a note still being typed'
   android: android/qa/scenarios/workout-hide.mjs#workoutHide  # Home, screen off and Back; the overview and the weight dialog on the web only
   ios: manual
-source: [med-3i4z, med-f29p]
+source: [med-3i4z, med-f29p, med-h4m1]

@@ -457,8 +457,9 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
   workout moved to later the same day, in those seconds still rings for its old time;
   a dose taken within about 2 s before the late ring rings briefly and clears itself
-  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
-  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  (med-ldz3); a page that gets no `shell.ops` answer within 3 s sends no `openTags`:
+  the due dose is dropped and nothing is cleared, so the reminder of a taken dose stays
+  until the next complete list (med-409x); after the clock is set back, reminders stay silent
   until the time of the last ring is reached again (med-wxc5). A list that names a dose only
   as a passed item was built before its time: a reminder that has rung by then stays in the
   shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
@@ -534,6 +535,40 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   page schedules its own.
 - **Not in v1:** Confirm/Snooze actions. The web copy around the toggle still
   says iPhone/iOS Settings.
+
+### Today widget (bd med-3p2h.2)
+
+A home-screen widget, 4 x 2 and resizable to 2 x 2 or taller, with today's open doses
+([`TodayWidget.kt`](../android/app/src/main/java/com/example/medtracker/TodayWidget.kt) stores, draws
+and re-arms; [`WidgetList.kt`](../android/app/src/main/java/com/example/medtracker/WidgetList.kt) is
+the grammar and the pure list → frame function; states WD1-WD16 in
+[`screens-meds-widget.html`](design/claude-design/ui_kits/app-v2/screens-meds-widget.html)). Display
+only so far: a tap opens the app on Today.
+
+- **`widget.set {v: 1, generatedAtUnix, timeZone, fixedZone?, rules, days}`** → `{stored}`. `stored: false`: no
+  widget on the home screen, or this vault has sent no `notifications.schedule` since the last
+  clear, or the phone has no room for the list; nothing is kept, the old list included, so a full
+  phone shows "Open Med Tracker" until a list fits (deleting needs no room; storage that refuses to
+  delete and to write alike can bring the old list back with the next process). Any breach of the grammar, or a list older than the stored one, answers
+  `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
+  (the clock was corrected since) refuses nothing: the next list is taken. Unknown item kinds are
+  skipped.
+- **Store:** `shared_prefs/widget.xml` holds medicine names in plaintext, so it is in
+  credential-encrypted storage (nothing opens it before the first unlock), outside the backup
+  rules, and exists only while a widget does. Removing the last widget deletes it, also at the next
+  app start when that broadcast was missed; `Notifications.clear` deletes it and redraws every
+  widget as "Open Med Tracker"; a widget that fails there never stops the wipe. Logs carry the state, counts and times only.
+- **Honest states:** a list that does not cover today or was made for another time zone shows "Open
+  the app to see today's doses", without names or a count. Zones compare by their rules: the page
+  and Android may name one zone differently.
+- **`fixedZone: true`** (the zone is the vault's own; nearly every list): the widget uses the list's
+  zone for everything, "Updated" included, and never compares it with the phone's. A zone Android
+  does not know reads as out of date. Absent or `false`: the phone's zone must match, as above. Any
+  other value, `null` included, refuses the list.
+- **Redraw without the app:** one inexact `setAndAllowWhileIdle` alarm at the next moment the frame
+  changes, `TIMEZONE_CHANGED`, `TIME_SET`, and every 30 minutes as a backstop.
+- **Colours** follow the phone's theme (`res/values*/widget.xml`); the app itself stays dark only.
+- **QA:** `android-qa` scenario `today-widget`, on the debug-only `QaWidgetHost` instead of a launcher.
 
 ### Native push (FCM) (bd med-erq1.5)
 
@@ -853,6 +888,7 @@ stays the acceptance device.
 gh workflow run android-qa.yml --ref <branch> -f scenario=all            # or firstrun, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, external-link, authn-probe, local-smoke, smoke, reminders-offline, local-visual, local-app, local-backup, local-spike, local-to-cloud, local-to-cloud-seamless, move-ops
 # Also: core-local, meds-focus (testscenarios meds-focus-whole-slot) and offline-account (in all; offline-account claims its own invite, no retry); degraded-boot, update-banner, update-resume, eu-register, notifications-no-ask (standalone, one invite, no retry).
 # B3: file-backup and local-lock (invite-free, in all); file-backup-age is standalone and adds encrypted export/restore. health-connect stays standalone.
+# today-widget is standalone and invite-free: it moves the clock and the time zone.
 # food-photo is standalone: it clears the app and checks the Food Photo and Gallery paths.
 gh workflow run android-qa.yml --ref <branch> -f scenario=firstrun -f font_scale=1.3 -f dark=true -f landscape=true
 gh run download <run-id> -n android-qa-<scenario> -D /tmp/qa             # then Read the PNGs
@@ -1271,12 +1307,14 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
 124): the lost-database screen of med-4kmt.2 on a real database
 (`android/qa/local-state-lib.mjs` holds the shared parts).
 - `local-lost`: controls (a new install, only settings changed, every entry
-  deleted by hand, starts over records: no screen); a
+  deleted by hand, starts over records: no screen); the database deleted with
+  the app's own log still there: every record comes back by itself; a
   reminder set, `am force-stop`, the database directory deleted, opened: the
   screen, the reminder rings with the stored rows unchanged; how long the empty
   app shows before the screen (`results.localLost.emptyMs`, frames in
   `frames/`); Restore through the button and Android's picker, every record
-  compared; Start new, cancelled and confirmed.
+  compared; Start new, cancelled and confirmed. Wherever a scenario needs the
+  loss screen, it deletes the own log too (`noLog` in `local-state-lib.mjs`).
 - `local-lost-restore`: the app force-stopped as soon as Restore finished (10
   tries), and at set times around that moment (10 tries).
 - `local-lost-live`: table files overwritten under the running app, open and
@@ -1382,6 +1420,13 @@ for a list before the ring, the script holds the open page's list back and hands
 at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
 `ORDERS` in the script says which order a case needs; a try in another order is made
 again (`results.reminderDueStart.tries`).
+
+**`extra-dose-not-taken`** (bd med-25pa; dispatch alone): an extra dose, logged by
+hand, is set to "Not taken" on the Meds timeline before or after a planned dose of the
+same medication rings. The extra one never rings, has no row in the shell and is not due
+on Today; the planned one rings once and stays in the shade
+(`results.extraDose.tries`). In the same second both share one row and one notification:
+there it checks only one ring, and that the extra one is skipped and not due.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -1690,9 +1735,9 @@ and `<device-transfer>`) and the same list in
 Everything else is **out**: every account origin's WebView data (decrypted
 records, the warm-unlock key — cloud mode's posture is unchanged), the shared
 `Local Storage` leveldb (all origins write it), every other prefs file
-(`shell` = account host, `diag` = PII log, `reminders`, `health` anchors,
-`wg_local_state` = `local.state`, so a restored phone starts at `none`), the
-app's own log (`no_backup/log/`, bd med-4kmt.14.1, `BackupRulesTest`), and
+(`shell` = account host, `diag` = PII log, `reminders`, `widget` = medicine names,
+`health` anchors, `wg_local_state` = `local.state`, so a restored phone starts at
+`none`), the app's own log (`no_backup/log/`, bd med-4kmt.14.1, `BackupRulesTest`), and
 the local → cloud move stash (`no_backup/move/`, bd med-nt9p.32.17 — the
 platform never backs up `no_backup/` either). So
 a restore loses UI prefs and Health Connect anchors; the import re-reads from
@@ -1965,10 +2010,21 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 - **Deleted by an erase only,** the kept ends of repaired logs too: `local.reset` (Settings → Erase) and the wipe of "Join and
   erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
   that the erase did not finish. Until the next try or a restart that page saves nothing; the next
-  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
-  on the loss screen keep it: the page sends `local.reset {keep: true}` there, and only there.
+  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new"
+  on the loss screen keeps it: the page sends `local.reset {keep: true}` there, and only there. A restore there
+  keeps it too: it sends no `local.reset`.
   Uninstalling removes it.
 - **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
+
+**Known limit in 1.0: the loss screen although the records are still on the phone.** After a save that a
+full phone refused, the engine's own mark "undo finished" can stand behind the half entry. The mark is
+harmless, but it is a write, so the repair above counts it as `behind` and the folder is set aside.
+The person sees the loss screen, and in 1.0 it stays after there is room again, until a restore or "Start
+new": nothing opens the folder yet, and 1.0 has no log of its own to rebuild from (later versions with a
+usable one do: [cloud-mode.md](cloud-mode.md), *Rebuild*). Seen once in 75 tries on WebView 161, never in 180 on 113 and 124; every confirmed save was in the
+folder. It survives "Start new" and goes only with an erase (Settings, or "Join and erase"), with
+the app's data cleared in Android's settings, or with uninstalling. Planned for the first update: repair this shape
+(bd med-4kmt.28) and bring the folder back (bd med-4kmt.23).
 
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
@@ -2201,7 +2257,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it deletes the app's own log (`erase failed` when it can't, and nothing else is reset: see `log.erase`; with `keepLog: true` the order is another one, see there), then it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). It also deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22), with the same error if one stays; not with `{keep: true}` (a JSON `true` only), which only "Start new" on the loss screen sends. `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
   | `local.state {set?, noted?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state, restarts, note, full}`, `state` = `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. `restarts`, `note` and `full` belong to [`app.restart`](#the-restart-on-a-full-phone-bd-med-4kmt19); `{noted: true}` ends `note` (`write failed` when that does not reach the disk). Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
   | `app.restart {fresh?, quiet?, full?}` | ends the app and, when it is in front, starts it again (bd med-4kmt.19, [`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)): [the restart on a full phone](#the-restart-on-a-full-phone-bd-med-4kmt19). Never answered once accepted; refused with `forbidden` or `unsupported: app.restart`, before anything changed. Also accepted behind the app lock |
-  | `log.info`, `log.begin {gen}`, `log.append {gen, rows}`, `log.complete {gen}`, `log.read`, `log.erase` | the app's own log of the records (bd med-4kmt.14.1, [`LocalLog.kt`](../android/app/src/main/java/com/example/medtracker/LocalLog.kt)), from which a lost database is rebuilt. **Release gate:** `BuildConfig.LOCAL_LOG`, on in debug (and so in QA), off in release: not listed, `unsupported: …`, no directory. One append-only file, `no_backup/log/<host of the calling page>/active` (beside it an empty `complete-<gen>.<random id of this log>` once `log.complete` has answered, and `active.replaced` while a `log.begin` is under way), in no backup; it holds the records as plain text in the app's private storage, like the database itself. At the first call after a start the file is rewritten (bd med-4kmt.14.2) when it still holds an older entry of a deleted record or of one whose newest row came with `clean: true`, or when more than half of it is entries a newer one replaced: one entry per `type` and `id`, delete entries included, written beside it, synced, renamed over it. So the content of a deleted record is gone from the active log at one of the next starts, and so is the old text of an edited diary note, once the page sends notes with `clean` (med-4kmt.14.5); until then it is in the file. Usually that is the next start; a change that had not reached the log before the app stopped is appended after that start's rewrite and takes effect one start later. Other old versions stay until more than half of the file is outdated, or until one of those two causes a rewrite. A kept log (until an erase), one set aside (until the new log is complete) and a damaged one are never rewritten and keep all they hold. A rewrite that fails (a full phone) leaves the old file and one diagnostic line; the next start tries again. A row is `{id, type, ts, del, body, clean?}` (`clean`: what this row replaces goes at the next start after it is in the log; which rows carry it is the page's choice; anything but a boolean is `invalid rows`); the shell never parses `body` and logs only an error's kind and counts. `log.append` stores all rows or none and answers `{done}` once they are synced to the disk; errors `wrong generation`, `too large` (several rows over `maxAppend` characters of bodies together, or one row over `max`), `invalid rows`, `write failed`. It is the one op answered behind the app lock. `log.read` answers `{gen, rows}`, one body per `type` and `id`, both opaque text (highest `ts`, then the later one); errors `no log`, `not complete`, `too large` (over `max`), `read failed`. `log.info` → `{gen, complete, entries, chars, max, maxAppend, damaged, kept}`; `kept` is the number of kept logs. An append a stop cut short is cut off before the next one; any other damage (a broken entry with a readable one behind it, the generation line, the "complete" line even at the end) is never cut: `log.info` says `damaged: true` (`complete` also when only the `complete-…` file tells; `gen` null when it can't be read), `log.read`, `log.append`, `log.complete` and a `log.begin` that drops answer `damaged`, and the file stays as it is. An end that was answered and can't be read any more while the app runs is damage too, and stays it after a restart: an empty `damaged-<gen>.<random id of this log>-<length>` is written before the answer (without room for it: one diagnostic line, and the next start cuts that end). `log.read {damaged: true}` answers what can be read of one that was complete, also the whole rows of an answered append whose end went bad; the name of that file ends with the length up to which rows were answered, and nothing behind it counts (a failed append that could not be taken back). Rows of an append a stop cut short never count. A file that can't be opened, or of a newer format: `read failed`, `write failed`. An erase never reads the file first. `log.begin {old}`: `drop` (the default) deletes the active log, `aside` keeps it as `aside-<random id>` until the new one is complete, `keep` as `keep-<random id>` until an erase; a kept log is never replaced, and nothing reads one yet. Whatever keeps the active log also turns every `aside-…` into a `keep-…` first. A begin that fails or is stopped leaves the old log or the new one. Deleted by `log.erase` (else `erase failed`), `local.reset` (before anything else: not deleted, it answers `erase failed` and resets nothing, so no log is left over an emptied store; see `keepLog` below) and `LocalWipe.run`, which wipes nothing when the log can't be deleted. All three delete the kept logs too. `local.reset {keepLog: true}` makes the active log a kept one instead, whatever its state (without an active log or one set aside it just resets). Its order is another one: first `local.state` becomes `none` (`write failed` and nothing changed when it can't), then the log is kept (`erase failed` when it can't: the reset stops there, so the log is still the active one and neither the reminders nor anything else was cleared; the shell puts the old state back, but `none` may stay stored), then the rest. After a stop in between the log is still the active one over a store without a generation, which the page reports as a loss again. Any other value of these arguments is refused and nothing changes: `unsupported: old`, `unsupported: damaged`, `unsupported: keepLog` (the last also for `true` in a release build). Emulator proof: `own-log` |
+  | `log.info`, `log.begin {gen}`, `log.append {gen, rows}`, `log.complete {gen}`, `log.read`, `log.erase` | the app's own log of the records (bd med-4kmt.14.1, [`LocalLog.kt`](../android/app/src/main/java/com/example/medtracker/LocalLog.kt)), from which a lost database is rebuilt. **Release gate:** `BuildConfig.LOCAL_LOG`, on in debug (and so in QA), off in release: not listed, `unsupported: …`, no directory. One append-only file, `no_backup/log/<host of the calling page>/active` (beside it an empty `complete-<gen>.<random id of this log>` once `log.complete` has answered, and `active.replaced` while a `log.begin` is under way), in no backup; it holds the records as plain text in the app's private storage, like the database itself. At the first call after a start the file is rewritten (bd med-4kmt.14.2) when it still holds an older entry of a deleted record or of one whose newest row came with `clean: true`, or when more than half of it is entries a newer one replaced: one entry per `type` and `id`, delete entries included, written beside it, synced, renamed over it. So the content of a deleted record is gone from the active log at one of the next starts, and so is the old text of an edited diary note, once the page sends notes with `clean` (med-4kmt.14.5); until then it is in the file. Usually that is the next start; a change that had not reached the log before the app stopped is appended after that start's rewrite and takes effect one start later. Other old versions stay until more than half of the file is outdated, or until one of those two causes a rewrite. A kept log (until an erase), one set aside (until the new log is complete) and a damaged one are never rewritten and keep all they hold. A rewrite that fails (a full phone) leaves the old file and one diagnostic line; the next start tries again. A row is `{id, type, ts, del, body, clean?}` (`clean`: what this row replaces goes at the next start after it is in the log; which rows carry it is the page's choice; anything but a boolean is `invalid rows`); the shell never parses `body` and logs only an error's kind and counts. `log.append` stores all rows or none and answers `{done}` once they are synced to the disk; errors `wrong generation`, `too large` (several rows over `maxAppend` characters of bodies together, or one row over `max`), `invalid rows`, `write failed`. It is the one op answered behind the app lock. `log.read` answers `{gen, rows}`, one body per `type` and `id`, both opaque text (highest `ts`, then the later one); errors `no log`, `not complete`, `too large` (over `max`), `read failed`. `log.info` → `{gen, complete, entries, chars, max, maxAppend, damaged, kept}`; `kept` is the number of kept logs. An append a stop cut short is cut off before the next one; any other damage (a broken entry with a readable one behind it, the generation line, the "complete" line even at the end) is never cut: `log.info` says `damaged: true` (`complete` also when only the `complete-…` file tells; `gen` null when it can't be read), `log.read`, `log.append`, `log.complete` and a `log.begin` that drops answer `damaged`, and the file stays as it is. An end that was answered and can't be read any more while the app runs is damage too, and stays it after a restart: an empty `damaged-<gen>.<random id of this log>-<length>` is written before the answer (without room for it: one diagnostic line, and the next start cuts that end). `log.read {damaged: true}` answers what can be read of one that was complete, also the whole rows of an answered append whose end went bad; the name of that file ends with the length up to which rows were answered, and nothing behind it counts (a failed append that could not be taken back). Rows of an append a stop cut short never count. A file that can't be opened, or of a newer format: `read failed`, `write failed`. An erase never reads the file first. `log.begin {old}`: `drop` (the default) deletes the active log, `aside` keeps it as `aside-<random id>` until the new one is complete, `keep` as `keep-<random id>` until an erase; a kept log is never replaced, and nothing reads one yet. Whatever keeps the active log also turns every `aside-…` into a `keep-…` first. A begin that fails or is stopped leaves the old log or the new one. Deleted by `log.erase` (else `erase failed`), `local.reset` (before anything else: not deleted, it answers `erase failed` and resets nothing, so no log is left over an emptied store; see `keepLog` below) and `LocalWipe.run`, which wipes nothing when the log can't be deleted. All three delete the kept logs too. `local.reset {keepLog: true}` makes the active log a kept one instead, whatever its state (without an active log or one set aside it just resets). Its order is another one: first `local.state` becomes `none` (`write failed` and nothing changed when it can't), then the log is kept (`erase failed` when it can't: the reset stops there, so the log is still the active one and neither the reminders, the Today widget's list nor anything else was cleared; the shell puts the old state back, but `none` may stay stored), then the rest. After a stop in between the log is still the active one over a store without a generation, which the page reports as a loss again. Any other value of these arguments is refused and nothing changes: `unsupported: old`, `unsupported: damaged`, `unsupported: keepLog` (the last also for `true` in a release build). Emulator proof: `own-log` |
   | `local.leave {url?}` | without `url`: replies `true`, stays in local mode and reloads home with `?invite=1` (F1; nothing else changes, the move stash stays; bd med-ta2n.12). With `url` (bd med-ta2n.12.1): `AccountUrl.parse` or `invalid url` (nothing changes; a `null`/empty/non-string `url` too), else `true` and `enterAccount` — the account opens on that URL, the move stash is **kept** for it, the leave stash and the invite slot go. With `erase: true` too ("Join and erase", bd med-r1j2.8) **and a `/claim` path** (the add-device hand-off `https://<sub>.<base>/claim#<slot>.<TK>`; `Invite.armsErase`, bd med-r1j2.14, as iOS): the same open, nothing erased yet; the move stash is dropped (no merge) and the shell remembers the erase for that URL's host only (`wgJoinEraseHost` + `wgJoinEraseAt`) for 10 minutes, the add-device code's life — see `local.erase`. `erase: true` on any other URL (an invite) is a plain leave: nothing armed, the move stash kept |
   | `move.stash {vault}` | the local → cloud move (bd med-nt9p.32.17, [`Move.kt`](../android/app/src/main/java/com/example/medtracker/Move.kt)): writes the vault v1 JSON string to `no_backup/move/vault.json` (temp file + rename, one stash at a time, replaces the old one); `invalid vault` when missing, empty or not a string, `too large` above 64 MB (UTF-8 bytes); replies `true` |
   | `leave.take` | local pickup (bd med-o7zq.36.3): replies `{vault}` or `null`; does not delete (same as `move.take`) |
@@ -2255,6 +2311,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   (gates, stash, kept into local mode, take/clear, `local.reset`, `open()`).
 
   Both modes: `ping`, `chrome`, `diag.append`, `diag.read` (replies the same text Copy diagnostics copies: redacted device header plus the stored log, with legacy `health … error <Class>: <message>` text cut by `Diag.scrub`; bd med-vjxz.2), `notifications.*`, `health.*`,
+  `widget.set` ([Today widget](#today-widget-bd-med-3p2h2)),
   `invite.pending` / `invite.clear` / `clipboard.read` ([Invite links](#the-shell-bd-med-nt9p5)),
   `app.openSettings` (no args → `true` once launched; bd med-r1j2.19: the camera-denied
   *Allow camera in Settings*, `media-capture.js` `openSettings`) — this app's page in system
@@ -2948,4 +3005,10 @@ means installing the newer release over the old one.
   services and a passkey provider (Google Password Manager or another).
   Devices without them (some de-Googled and Huawei phones) cannot create or
   unlock an account in the app.
+- **Another database after a WebView update, without an account** (very rare). A
+  backup with SQLite records was restored on WebView 146 or older, which doesn't
+  read them, and the database written since is damaged at the first start after
+  the update to WebView 159 or later. The app then shows the older restored
+  records as current, without a message. With the app's own log on, the newer
+  ones are kept in it, but not offered yet (med-4kmt.14.8). A stopgap only.
 - Minimum Android 12 (API 31); Health Connect needs Android 14 (see the top of this doc).

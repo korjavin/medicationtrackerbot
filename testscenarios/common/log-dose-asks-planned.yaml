@@ -20,9 +20,10 @@ invariants:
   - At the largest text size the question opens at its top; both answers and Cancel can be reached and tapped, by scrolling when it is taller than the screen
   - An assistant's log is stored as an extra dose; its answer names the planned dose that is still open. When the person says it was that dose, the planned one is taken at the logged time, the extra is marked skipped and the stock is down by one
   - When the dose was taken elsewhere while the question was open, Yes says "Already taken" and the time recorded there stays
+  - When the dose was skipped elsewhere while the question was open, Yes saves nothing, the sheet stays open and the message names the medicine and the dose's time, never an internal id
   - A look-up that hangs holds the log up for 2 seconds at most; a sheet closed meanwhile asks and saves nothing
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds-history.test.js#Log a dose near an open planned dose
   android: manual  # web-rendered in every shell; logic: the web test above
   ios: manual  # web-rendered in every shell; logic: the web test above
-source: [bd med-qwkt]
+source: [bd med-qwkt, bd med-jza7]

@@ -79,6 +79,8 @@ object LocalOrigin {
         "local.erase",
         // The page's back stack (bd med-y7b4.5, native/back.js): Back goes to the page while it can step.
         "back.state",
+        // The Today widget's list (bd med-3p2h.2, TodayWidget.kt): its listing is the page's gate for sending it.
+        "widget.set",
     )
 
     /** The bridge op shell.ops (bd med-nt9p.32.13): what this shell answers in this mode, for the page's capability probe. */
