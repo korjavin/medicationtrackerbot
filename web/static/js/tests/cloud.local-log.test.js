@@ -1452,7 +1452,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             it('killed right after the log went: the records are still there, in a new log', async () => {
                 const before = await withLog();
                 shell.after['log.erase'] = () => DEAD;
-                erase();
+                erase().catch(() => {}); // the dead page's own time limit
                 await vi.waitFor(() => expect(logCalls('log.erase')).toHaveLength(1));
                 await wait();
                 shell.after = {};
@@ -1462,7 +1462,70 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await expectLogEqualsStore();
             });
 
-            it('the reset after it fails: nothing comes back', async () => {
+            // The shell's part (its reminders, the invite, the state) comes
+            // before the clear: "erase failed" means it did none of it.
+            it.each([
+                ['fails', () => { throw new Error('erase failed'); }],
+                ['is not answered', () => new Promise(() => {})],
+            ])('local.reset %s: the records stay, the reminders are set again, a second try goes through', async (_, answer) => {
+                const before = await withLog();
+                shell.on['local.reset'] = answer;
+                const schedule = vi.spyOn(env.window.LocalNotifications, 'schedule');
+                const win = lostWin();
+                env.window.localStorage.setItem('kept', '1');
+                const erased = env.window.CloudVault.eraseDevice({ win });
+                await expect(erased).rejects.toThrow('nothing was erased');
+                expect(win.location.replace).not.toHaveBeenCalled();
+                expect(await stored()).toEqual(before);
+                expect(env.window.localStorage.getItem('kept')).toBe('1');
+                await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
+                await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+                shell.on = {};
+                expect((await erase()).erased).toBe(true);
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toBeUndefined();
+            }, 30000);
+
+            it('killed right after the reset: the records are still there, in a new log, with their reminders', async () => {
+                const before = await withLog();
+                shell.after['local.reset'] = () => DEAD;
+                erase().catch(() => {});
+                await vi.waitFor(() => expect(shell.calls.at(-1).op).toBe('local.reset'));
+                await wait();
+                shell.after = {};
+                await logged();
+                expect(verdict).toBe('start');
+                expect(shell.state).toBe('has-data');
+                expect(await stored()).toEqual(expect.arrayContaining(before));
+                await expectLogEqualsStore();
+            });
+
+            it('the store cannot be cleared after the reset: said so, the reminders are set again', async () => {
+                const before = await withLog();
+                const schedule = vi.spyOn(env.window.LocalNotifications, 'schedule');
+                const real = indexedDB.deleteDatabase;
+                indexedDB.deleteDatabase = () => { const req = {}; queueMicrotask(() => req.onblocked()); return req; };
+                try {
+                    await expect(erase()).rejects.toThrow('Close other open tabs');
+                } finally {
+                    indexedDB.deleteDatabase = real;
+                }
+                expect(await stored()).toEqual(before);
+                await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
+            });
+
+            it('what the page set between the reset and the clear goes too', async () => {
+                await withLog();
+                expect((await erase()).erased).toBe(true);
+                const ops = shell.calls.map((c) => c.op);
+                expect(ops.filter((op) => op === 'local.reset')).toHaveLength(2);
+                expect(await stored()).toEqual([]);
+            });
+
+            // A full phone, with "none" stored already: LocalState.set answers
+            // "write failed" last, when all the rest is cleared (MainActivity.kt).
+            it('the reset cannot store the state: erased, nothing comes back', async () => {
                 await withLog();
                 shell.on['local.reset'] = () => { throw new Error('write failed'); };
                 expect((await erase()).erased).toBe(true);

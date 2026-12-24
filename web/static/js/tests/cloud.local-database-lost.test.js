@@ -585,13 +585,15 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('none');
         });
 
-        it('killed between the clear and local.reset: no loss', async () => {
+        it('killed after the clear, before the second local.reset: no loss', async () => {
             await withRecords();
             const killed = new Promise((resolve) => {
-                shell.on['local.reset'] = () => { resolve(); return new Promise(() => {}); };
+                let calls = 0;
+                shell.on['local.reset'] = () => { if (++calls === 2) { resolve(); return new Promise(() => {}); } return undefined; };
             });
             env.window.CloudVault.eraseDevice({ win: eraseWin() });
             await killed;
+            expect(await rows()).toEqual([]);
             delete shell.on['local.reset'];
             await boot();
             expect(verdict).toBe('start');

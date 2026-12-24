@@ -133,11 +133,16 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
   localNotifications().onAction?.(run);
   // Permission just granted: the outcome from before it no longer says
   // anything, so Settings shows "Scheduling…" until this one lands.
-  win.document.addEventListener(RESCHEDULE_EVENT, () => {
+  rearmReminders = () => {
     lastSchedule = null;
     run();
-  });
+  };
+  win.document.addEventListener(RESCHEDULE_EVENT, rearmReminders);
 }
+
+// Set by keepLocalRemindersFresh, for an erase that failed after the shell had
+// dropped the reminders.
+let rearmReminders = () => {};
 
 // Set by startLocalHealthImport. LOCAL_VAULT.eraseDevice awaits the stop;
 // importAll stops around its replace and resumes when the replace fails (on
@@ -874,10 +879,12 @@ export const LOCAL_VAULT = {
   // Settings → Backup → Erase data on this device (bd med-o7zq.9). Everything
   // here is this origin's own storage — the records, the frontend caches,
   // localStorage (Health anchors, UI state) — so no other origin, and no cloud
-  // account on this phone, is touched. Then the shell drops this vault's
-  // pending and delivered reminders and the BYOK host mirror, and the app
-  // starts over empty. Throws, before anything is reported done, when the
-  // records could not be erased.
+  // account on this phone, is touched. Before that the shell drops this vault's
+  // pending and delivered reminders and the BYOK host mirror (local.reset):
+  // after the clear a failure would leave old reminders ringing over an empty
+  // app, with no way back. Killed in between, the next start has the records
+  // and sets their reminders again. Throws, before anything is reported done,
+  // when the phone did not confirm or the records could not be erased.
   // First (bd med-egb3, contract points 3-4 in its topic), while the shell
   // still holds the attest key: our server deletes this device's anonymous
   // install record and trial budget. Best effort, never retried: when that
@@ -893,6 +900,8 @@ export const LOCAL_VAULT = {
   // 'unknown' | 'none' (no shell key, nothing sent) | 'failed'.
   async eraseDevice({ win = globalThis.window } = {}) {
     await stopHealthImport();
+    const native = shellNative(win);
+    let reset = false;
     let installRecord;
     let keepEverything = () => {};
     try {
@@ -910,25 +919,32 @@ export const LOCAL_VAULT = {
         keepEverything = () => {};
         keepEverything = await beginErase();
       }
-      const phone = shellNative(win);
-      if (phone) {
-        // Last before the clear: whoever chose Cancel above still has the log.
-        // Not confirmed = nothing on the phone is erased. The log may be gone
-        // even then; the next start fills a new one from the store.
-        await eraseLog(phone).catch(() => { throw new Error('nothing was erased, because the phone did not confirm it.'); });
+      if (native) {
+        // The phone's part before the store's: whoever chose Cancel above still
+        // has all of it, and what it does not confirm leaves the records here.
+        // The log may be gone even then; the next start fills a new one.
+        try {
+          await eraseLog(native);
+          reset = true;
+          await answered(native, 'local.reset', ...(installRecord === 'deleted' ? [{ dropAttest: true }] : []))
+            // The state alone, after all the rest was cleared, and "none" is
+            // stored already (beginErase): a full phone can still be erased.
+            .catch((e) => { if (e?.message !== 'write failed') throw e; });
+        } catch {
+          throw new Error('nothing was erased, because the phone did not confirm it.');
+        }
       }
       await clearLocalVault(); // holds the dose writers off itself
     } catch (e) {
       keepEverything();
       resumeHealthImport();
+      if (reset) rearmReminders(); // the records stay, so they ring on
       throw e;
     }
     try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
     try { win.sessionStorage.clear(); } catch { /* same */ }
-    const native = shellNative(win);
-    if (native) {
-      await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset')).catch(() => {});
-    }
+    // Once more, for a reminder or log row this page still sent before the clear.
+    if (native) await answered(native, 'local.reset').catch(() => {});
     win.location.replace('/');
     return { erased: true, installRecord };
   },

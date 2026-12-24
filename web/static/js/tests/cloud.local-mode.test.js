@@ -4099,7 +4099,12 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
                 location: { replace },
             };
         };
-        const resets = () => bridge.mock.calls.filter(([op]) => op === 'local.reset');
+        // Before the clear, and a plain one again after it.
+        const resets = () => {
+            const calls = bridge.mock.calls.filter(([op]) => op === 'local.reset');
+            if (calls.length) expect(calls.splice(1)).toEqual([['local.reset']]);
+            return calls;
+        };
         // The boot's egress registration finishes before the test ends: it
         // reads window.document, which afterEach unstubs.
         async function bootSettled(attest) {

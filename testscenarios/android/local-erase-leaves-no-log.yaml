@@ -9,7 +9,8 @@ steps:
   - Do it once more and kill the app in the middle
 invariants:
   - After the erase the app starts as a new install, at every later start too; no erased record comes back
-  - When the phone does not confirm the erase, nothing on it is erased and the app says so; a second try goes through
+  - When the phone does not confirm the erase, the records stay and the app says so; a second try goes through
+  - After the erase no old reminder rings; after an erase that failed they ring as before
   - Killed in the middle, the app opens with all records or with none, and never reports a loss
 covered_by:
   android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#an erase, over a fake of the shell's log; by hand: no file of the log is left in the app's storage
