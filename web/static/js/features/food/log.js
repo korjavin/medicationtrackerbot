@@ -332,106 +332,66 @@ function shiftFoodDate(deltaDays) {
 // Chromium sends a few swipes back (2 of 40 on the emulator, WebView 113 and 124):
 // too little of the finger's movement reached it. The lift's position is right
 // then too, so `missed` puts the strip on the neighbour the finger went for.
-const FOOD_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
 function bindFoodDayStrip() {
     const strip = document.getElementById('food-days');
     if (!strip) return;
     const middle = strip.children[1];
-    const held = new Set(); // the fingers on the strip; one resting elsewhere on the page doesn't count
     let drawing = false; // the day has stepped, its list is not on the page yet
-    let quiet = null;
     let swiped = false; // a finger moved the strip away from the middle: only then may the day step
-    let late = 5; // quiet times left for the engine's own snap: after a second finger it never comes
-    let tries = 3; // corrections left: the engine can override a position set while it still moves the page
     let from = null; // where a lone finger came down on the resting strip: x, y, the page's scroll, the day
     let missed = null; // the neighbour that finger swiped to, by the rows' rule, until the strip rests
     const day = document.getElementById('food-date-filter');
-    const boxes = () => Array.from(strip.children).filter((box) => box.offsetWidth);
-    const far = (box) => Math.abs(strip.scrollLeft - box.offsetLeft);
-    const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, FOOD_STRIP_QUIET_MS); };
-    const place = (box) => { strip.scrollLeft = box.offsetLeft; wait(); };
+    const resting = () => Math.abs(strip.scrollLeft - middle.offsetLeft) <= 1;
     // Back to the middle in the frame that has the new day's list, never before:
     // it would show the old day's rows, open to a tap, under the new date.
     const back = () => {
         drawn.disconnect();
         if (!drawing) return;
         drawing = false;
-        if (!held.size) place(middle);
+        if (!snap.held()) snap.place(middle);
     };
     const drawn = new MutationObserver(back);
-    // Two fresh frames must show it standing: on a busy page the quiet time can
-    // pass before the engine's own movement is known here.
-    const settle = () => {
-        clearTimeout(quiet);
-        const left = strip.scrollLeft;
-        requestAnimationFrame(() => requestAnimationFrame(() => rest(left)));
-    };
-    const rest = (left) => {
-        if (held.size || drawing || !strip.clientWidth) return; // the lift, back() or the ResizeObserver goes on from here
-        if (strip.scrollLeft !== left) { wait(); return; }
-        const nearest = boxes().sort((a, b) => far(a) - far(b))[0];
-        if (far(nearest) > 1) {
-            // Chromium 113 drops its snap when a vertical scroll starts during it. Later
-            // engines finish their own, and a correction would cancel one that starts late.
-            if (swiped && 'onscrollend' in window && late-- > 0) { wait(); return; }
-            if (tries-- > 0) place(swiped ? nearest : middle);
-        } else if (nearest === middle) {
+    const rest = (near, between) => {
+        if (between) return swiped ? near : middle;
+        if (near === middle) {
             const go = missed;
             missed = null;
-            tries = 3;
             swiped = !!go && go.day === day.value && go.box.offsetWidth > 0 && !window.ModalManager.hasClosable();
-            if (swiped) place(go.box); // and from there as if the engine had gone on
-        } else if (swiped) {
-            swiped = false;
-            missed = null;
-            strip.classList.remove('wg-food-days--cut');
-            tries = 3;
-            // Never under an open sheet (Add or a row tapped while the strip still slid): the day stays.
-            if (window.ModalManager.hasClosable()) { place(middle); return; }
-            drawing = true;
-            drawn.observe(document.getElementById('food-list'), { childList: true });
-            // A load that ends without drawing must not leave the strip on a date.
-            Promise.resolve(shiftFoodDate(nearest === strip.firstElementChild ? -1 : 1)).then(back, back);
-        } else if (tries-- > 0) place(middle);
-    };
-    const lift = (e) => {
-        for (const t of e.changedTouches) held.delete(t.identifier);
-        if (held.size) return;
-        tries = 3;
-        late = 5;
-        const { clientX, clientY } = e.changedTouches[0];
-        const way = from && e.type === 'touchend' && !e.touches.length && window.scrollY === from.top
-            && window.WGRowActions.swipeIntent(clientX - from.x, clientY - from.y);
-        if (way) missed = { box: way === 'open' ? strip.lastElementChild : strip.firstElementChild, day: from.day };
-        from = null;
-        wait();
-    };
-    // Chromium gives a finger just above the tab bar to the nearest tab, yet moves
-    // the strip under it: what counts is where the finger is.
-    const on = (e) => {
-        if (!strip.clientWidth) return false; // Food isn't open
-        const { clientX, clientY } = e.changedTouches[0];
-        return strip.contains(e.target) || strip.contains(document.elementFromPoint?.(clientX, clientY));
-    };
-    document.addEventListener('touchstart', (e) => {
-        if (!on(e)) return;
-        // A lift that never came is forgotten with the next touch.
-        const down = Array.from(e.touches, (t) => t.identifier);
-        held.forEach((id) => { if (!down.includes(id)) held.delete(id); });
-        for (const t of e.changedTouches) held.add(t.identifier);
-        const { clientX, clientY } = e.touches[0];
-        // Not a food row (its own swipe), nor a touch while the one before is undecided.
-        from = far(middle) <= 1 && !missed && e.touches.length === 1 && !e.target.closest('.wg-swipe')
-            ? { x: clientX, y: clientY, top: window.scrollY, day: day.value } : null;
+            if (swiped) snap.place(go.box); // and from there as if the engine had gone on
+            return null;
+        }
+        if (!swiped) return middle;
+        swiped = false;
         missed = null;
-        if (far(middle) <= 1) swiped = true;
-        // On the element itself: a list drawn anew takes it off the page, and its
-        // lift, still sent to it, would not bubble to the strip.
-        e.target.addEventListener('touchend', lift, { passive: true });
-        e.target.addEventListener('touchcancel', lift, { passive: true });
-    }, { passive: true, capture: true });
-    strip.addEventListener('scroll', wait, { passive: true });
-    strip.addEventListener('scrollend', settle);
+        strip.classList.remove('wg-food-days--cut');
+        // Never under an open sheet (Add or a row tapped while the strip still slid): the day stays.
+        if (window.ModalManager.hasClosable()) { snap.place(middle); return null; }
+        drawing = true;
+        drawn.observe(document.getElementById('food-list'), { childList: true });
+        // A load that ends without drawing must not leave the strip on a date.
+        Promise.resolve(shiftFoodDate(near === strip.firstElementChild ? -1 : 1)).then(back, back);
+        return null;
+    };
+    const snap = window.WGSnapStrip.bind(strip, {
+        rest,
+        paused: () => drawing,
+        patient: () => swiped,
+        down: (e) => {
+            const { clientX, clientY } = e.touches[0];
+            // Not a food row (its own swipe), nor a touch while the one before is undecided.
+            from = resting() && !missed && e.touches.length === 1 && !e.target.closest('.wg-swipe')
+                ? { x: clientX, y: clientY, top: window.scrollY, day: day.value } : null;
+            missed = null;
+            if (resting()) swiped = true;
+        },
+        up: (e) => {
+            const { clientX, clientY } = e.changedTouches[0];
+            const way = from && e.type === 'touchend' && !e.touches.length && window.scrollY === from.top
+                && window.WGRowActions.swipeIntent(clientX - from.x, clientY - from.y);
+            if (way) missed = { box: way === 'open' ? strip.lastElementChild : strip.firstElementChild, day: from.day };
+            from = null;
+        },
+    });
     // Left open past midnight: today has a next day now.
     document.addEventListener('visibilitychange', () => {
         if (document.hidden || drawing || !day.value) return;
@@ -448,9 +408,8 @@ function bindFoodDayStrip() {
         swiped = false;
         from = null;
         missed = null;
-        held.clear();
-        tries = 3;
-        if (width) place(middle);
+        snap.reset();
+        if (width) snap.place(middle);
     }).observe(strip);
 }
 
