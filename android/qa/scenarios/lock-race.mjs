@@ -20,6 +20,8 @@ export default async function lockRace(ctx) {
   let prompt = CREDENTIAL_FIELD;
   let page;
   const has = (sel, timeout) => device.wait(sel, { timeout }).then(() => true, () => false);
+  /** The launcher's "isn't responding" dialog takes the focus, and the app's prompt waits for that. */
+  const calm = async () => { if (await has({ text: /.*isn['’]t responding.*/ }, 300)) { r.dialogs = (r.dialogs || 0) + 1; await device.tap({ text: 'Wait' }).catch(() => {}); } };
   const pageIn = async () => /^\s*android\.webkit\.WebView\{/m.test(await shell(`dumpsys activity ${main}`));
   const answers = async () => (await shell('logcat -d -s WGLOCK:I | grep "answer after onStop" || true')).split('\n').filter(Boolean).length;
   const yes = async () => {
@@ -32,6 +34,7 @@ export default async function lockRace(ctx) {
   const open = async () => {
     let n = 0;
     for (let i = 0; i < 6; i++) {
+      await calm();
       if (await has(prompt, 4000)) { await yes(); n++; await sleep(prompt === QA ? 2000 : 8000); }
       if (await pageIn()) return n;
       if (!(await has(prompt, 500))) await device.tap({ text: 'Unlock' }, { timeout: 2000 }).catch(() => {});
@@ -69,7 +72,8 @@ export default async function lockRace(ctx) {
   await shell('settings put global hide_error_dialogs 1');
   await shell(`pm clear ${pkg}`);
   await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
-  if (await has({ text: /.*isn['’]t responding.*/ }, 2000)) await device.tap({ text: 'Wait' });
+  await sleep(2000);
+  await calm();
   await shell(`locksettings set-pin ${PIN}`);
   try {
     await ctx.step('app lock on', async () => {
@@ -94,6 +98,8 @@ export default async function lockRace(ctx) {
 
     await ctx.step('the answer after the stop', async () => {
       await launch(' --ez wgQALateAnswer true');
+      await sleep(3000);
+      await calm();
       if (await has(CREDENTIAL_FIELD, 10_000)) r.promptPackage = (await device.info(CREDENTIAL_FIELD)).pkg;
       await open();
       await attach();
@@ -105,7 +111,9 @@ export default async function lockRace(ctx) {
         await sleep(AWAY);
         row.late = (await answers()) - n === 1;
         await start();
-        await sleep(3000);
+        await sleep(2500);
+        await calm();
+        await sleep(500);
         row.got = await look();
         if (row.i === 0) await ctx.shot(row.form.replace(/\W+/g, '-'));
         await open();
@@ -117,6 +125,7 @@ export default async function lockRace(ctx) {
           await shell('input keyevent KEYCODE_HOME');
           await sleep(AWAY);
           await start();
+          await calm();
           if (!(await has(prompt, 8000))) throw new Error('no prompt to leave');
           await sleep(1500);
           await leave(row, answer);
@@ -156,12 +165,14 @@ export default async function lockRace(ctx) {
           await shell('input keyevent KEYCODE_HOME');
           await sleep(AWAY);
           await start();
+          await calm();
           row.asks = await open();
         });
         await record('own screen: unlock, cancel', i, { got: 'only Unlock' }, async (row) => {
           await shell('input keyevent KEYCODE_HOME');
           await sleep(AWAY);
           await start();
+          await calm();
           await device.wait(QA, { timeout: 8000 });
           await device.tap({ text: 'QA cancel' });
           await sleep(4000);
