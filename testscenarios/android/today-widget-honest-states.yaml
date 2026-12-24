@@ -17,5 +17,5 @@ invariants:
   - After erase, sign-out or an account switch every widget reads "Open Med Tracker" and the phone keeps no list
   - Without a widget on the home screen the phone keeps no list
 covered_by:
-  android: android/qa/scenarios/today-widget.mjs
+  android: manual  # partial: android/qa/scenarios/today-widget.mjs (emulator) does the redraws, both kinds of list in another time zone, erase and removing the last widget; TodayWidgetTest and WidgetListTest cover the exact minutes, every way out of a vault and what an out-of-date list shows; by hand: sign-out and account switch on a device, Due at exactly 20:00, no name and no count on screen in another time zone
 source: [med-3p2h.2]
