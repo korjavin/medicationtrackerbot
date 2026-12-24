@@ -400,15 +400,15 @@ class NotificationsTest {
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         val now = System.currentTimeMillis() / 1000
         val back = now + Notifications.SNOOZE
-        // action, the pressed row, its later repeats, the tag's rows once the press is stored
-        val cases = listOf<Pair<Triple<String, JSONObject, List<Long>>, List<Long>>>(
-            Triple("take", med(now), listOf(now + 600)) to emptyList(),
-            Triple("skip", measure(now), listOf(now + 600)) to emptyList(),
-            Triple("snooze", med(now), listOf(now + 600, now + 3600)) to listOf(now + 3600, back),
-            Triple("snooze", measure(now), emptyList()) to listOf(back), // the last repeat: only the shade has it
+        /** after: the tag's rows once the press is stored. */
+        data class Case(val action: String, val row: JSONObject, val repeats: List<Long>, val after: List<Long>)
+        val cases = listOf(
+            Case("take", med(now), listOf(now + 600), emptyList()),
+            Case("skip", measure(now), listOf(now + 600), emptyList()),
+            Case("snooze", med(now), listOf(now + 600, now + 3600), listOf(now + 3600, back)),
+            Case("snooze", measure(now), emptyList(), listOf(back)), // the last repeat: only the shade has it
         )
-        for ((case, after) in cases) {
-            val (action, row, repeats) = case
+        for ((action, row, repeats, after) in cases) {
             val tag = row.getString("tag")
             val name = "$action $tag"
             Notifications.clear(c)
@@ -440,7 +440,7 @@ class NotificationsTest {
             val stored = JSONArray(prefs.getString("rows", "[]"))
             assertEquals("$name: its rows", after, times(stored, tag))
             assertEquals("$name: another tag's row stays", listOf(now + 7200), times(stored, "s:900"))
-            assertEquals("$name: the next alarm", (after + (now + 7200)).min() * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+            assertEquals("$name: the next alarm", (after + listOf(now + 7200)).min() * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
         }
         prefs.edit().remove("qa").commit()
         Notifications.clear(c)
