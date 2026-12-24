@@ -66,6 +66,21 @@ class LocalLockTest {
         assertNull("the focus back after a cancel asks nothing", lock.activate(true, true))
     }
 
+    /** The focus never comes (split screen, a system dialog on top): Unlock works, and its cancel is final too. */
+    @Test
+    fun unlockWorksWithoutTheFocus() {
+        val lock = LocalLock(true)
+        assertNull(lock.activate(true, false))
+        assertTrue("covered while it waits", lock.holds(true))
+        lock.finish(lock.begin()!!, false, cancelled = true)
+        assertTrue("covered after the cancel", lock.holds(true))
+        assertNull("the late focus asks nothing after a cancel", lock.activate(true, true))
+        lock.finish(lock.begin()!!, true)
+        assertFalse(lock.holds(true))
+        lock.background()
+        assertNotNull("the next return asks", lock.activate(true, true))
+    }
+
     @Test
     fun confirmedTurnsOnOrOffAndUnlocks() {
         val lock = LocalLock(false)

@@ -48,13 +48,16 @@ class LocalLock(on: Boolean) {
      */
     fun activate(local: Boolean, inFront: Boolean): Int? {
         if (!inFront || !holds(local) || !promptDue || state != State.LOCKED) return null
-        promptDue = false
         return begin()
     }
 
-    /** The Unlock button (or activate): null while a prompt is already up or nothing is locked. */
+    /**
+     * The Unlock button (or activate): null while a prompt is already up or nothing is locked. Uses up
+     * the due prompt: Unlock pressed before the focus came, then a cancel, must not ask again.
+     */
     fun begin(): Int? {
         if (state != State.LOCKED) return null
+        promptDue = false
         state = State.UNLOCKING
         return ++attempt
     }

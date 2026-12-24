@@ -29,6 +29,7 @@ export default async function lockPrompt(ctx) {
   };
   const inFront = async () => (await shell('dumpsys activity activities')).split('\n')
     .some((l) => /topResumedActivity=/.test(l) && l.includes(`${pkg}/`));
+  const focused = async () => (await shell('dumpsys window')).split('\n').some((l) => /mCurrentFocus=/.test(l) && l.includes(`${pkg}/`));
   const opened = async (ms) => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(500)) if (await pageIn()) return true;
     return false;
@@ -111,8 +112,7 @@ export default async function lockPrompt(ctx) {
       };
       try {
         expect(await inFront() && await pageIn(), 'the app was not open in front before the try');
-        await fn(i);
-        await type();
+        if (!(await fn(i))) await type(); // true: fn unlocked by itself
         if (await voided('passed')) continue;
         ok++;
       } catch (e) {
@@ -203,6 +203,46 @@ export default async function lockPrompt(ctx) {
       expect(!(await pageIn()), 'the page shows after a cancel');
       await device.tap({ text: 'Unlock' });
       await held(n + 1);
+    });
+
+    await tries('the focus comes late: the shade over the return', TIMES, async () => {
+      const n = await asks();
+      await home();
+      await shell('cmd statusbar expand-notifications');
+      await sleep(1500);
+      await back.command();
+      await sleep(HOLD);
+      expect(await inFront() && !(await focused()), 'the shade did not keep the focus from the app');
+      expect((await asks()) === n, 'asked without the focus');
+      expect(!(await pageIn()), 'the page shows while the prompt waits');
+      await shell('cmd statusbar collapse');
+      await held(n);
+    });
+
+    await tries('split screen without the focus: Unlock works, its cancel is final', TIMES, async () => {
+      const task = (await shell('dumpsys activity activities')).match(new RegExp(`Task\\{[^\\n]*#(\\d+)[^\\n]*${pkg}`))?.[1];
+      expect(task, 'no task id');
+      const split = (cmd) => shell(`dumpsys activity service SystemUIService WMShell splitscreen ${cmd}`);
+      const n = await asks();
+      await home();
+      try {
+        await shell('am start -W -a android.settings.SETTINGS');
+        await split(`moveToSideStage ${task} 1`);
+        await sleep(3000);
+        r.split = { focused: await focused(), unlock: await has({ text: 'Unlock' }, 3000), page: await pageIn(), asked: (await asks()) - n };
+        await ctx.shot('split');
+        expect(!r.split.focused && r.split.unlock && !r.split.page && !r.split.asked, `not locked beside the other app without the focus: ${JSON.stringify(r.split)}`);
+        await device.tap({ text: 'Unlock' });
+        await held(n);
+        await cancel();
+        await sleep(HOLD);
+        expect((await asks()) === n + 1, 'a cancel was followed by another prompt');
+        await device.tap({ text: 'Unlock' });
+        await held(n + 1);
+        await type();
+      } finally { await split('exitSplitScreen -1'); }
+      await recover();
+      return true;
     });
 
     await tries('Home with the prompt open', TIMES * 2, async (i) => {
