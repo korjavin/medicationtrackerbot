@@ -45,6 +45,9 @@ once, in one transaction, and wipes this device's copy.
   Telegram, and that copy stays there too.
 - **Your other devices.** Another device you still have unlocked keeps its own
   copy until you erase it there.
+- **Damaged files on Android.** If you used the app on this phone without an
+  account before, damaged files from that time can still be there. How to
+  delete them is below, under "Without an account".
 - **Other companies.** Data already sent to a third party through a feature you
   used stays under that party's policy.
 - **Android installation id.** Google keeps the Android installation id until you
@@ -72,6 +75,11 @@ install record on the operator's server, it first asks the server to delete that
 record and its trial budget. If the server can't be reached (you're offline, or
 the app needs an update), you are told and can cancel. If you erase anyway, the
 install record stays on the server.
+
+On Android, damaged files with your records can stay on the phone after "Start
+new" or after you join an account without erasing. Erase in Settings deletes
+them, and so does uninstalling the app. If you've joined an account, leave it
+on this phone first; then Settings shows Erase again.
 
 ### What can remain, and for how long
 
