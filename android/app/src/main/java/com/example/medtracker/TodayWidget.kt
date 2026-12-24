@@ -338,7 +338,8 @@ class TodayWidget : AppWidgetProvider() {
             }
             val scale = c.resources.configuration.fontScale
             val host = Notifications.host(c)!! // else no rows
-            val roomy = 90 + 57 * scale
+            // Waiting: the name and up to two lines of the note, no button.
+            val roomy = if (f.rows.first().waiting) 34 + 93 * scale else 90 + 57 * scale
             val sizes = mutableMapOf(
                 SizeF(0f, 0f) to small(c, host, f, roomy = false).tappable(),
                 SizeF(0f, roomy) to small(c, host, f, roomy = true).tappable(),
@@ -372,6 +373,7 @@ class TodayWidget : AppWidgetProvider() {
         private fun small(c: Context, host: String, f: WidgetList.Frame, roomy: Boolean) = RemoteViews(c.packageName, R.layout.widget_small).apply {
             val r = f.rows.first()
             setTextViewText(R.id.wd_updated, f.updated)
+            show(R.id.wd_updated, roomy || !r.waiting) // in large text the note needs its line
             // "Missed Mon 23:30" does not fit: the colour and the spoken label keep "Missed" (WD16).
             setTextViewText(R.id.wd_time, if (' ' in r.time && (r.missed || r.take != null)) r.time else "${r.label} ${r.time}")
             setContentDescription(R.id.wd_time, "${r.label} ${r.time}")

@@ -112,6 +112,7 @@ export default async function widgetTake(ctx) {
 
   try {
     await shell('settings put global auto_time 0');
+    await shell('settings put global heads_up_notifications_enabled 0'); // a reminder's own Take over the widgets
     // Tomorrow: the seeded vault's dose history starts today (the scene's clock).
     const day = await shell(`date -d @${started.device + DAY} +%Y-%m-%d`);
     const [t1000, t1200] = await Promise.all(['10:00', '12:00'].map(async (t) => Number(await shell(`date -d '${day} ${t}' +%s`))));
@@ -306,6 +307,7 @@ export default async function widgetTake(ctx) {
     await shell('svc wifi enable').catch(() => '');
     await shell('svc data enable').catch(() => '');
     await realClock();
+    await shell('settings put global heads_up_notifications_enabled 1').catch(() => '');
     await shell(`settings put global auto_time ${autoTime === '0' ? 0 : 1}`).catch(() => '');
     ctx.log('widgetTake', JSON.stringify(r, null, 2));
   }
