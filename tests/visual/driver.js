@@ -40,6 +40,14 @@
         loads = Number(window.sessionStorage.getItem('wg-qa-loads') || 0) + 1;
         window.sessionStorage.setItem('wg-qa-loads', String(loads));
     } catch (_) { /* no storage: stays 1 */ }
+    // The iOS shell's invite slot as this launch found it, asked before the app
+    // can clear it. A link left by another scene opens its join dialog over this
+    // one, but only when the 10 minutes still hold at the pinned 23:00: run()
+    // fails on the link itself, at any hour (bd med-7hr6). ?invite=1 is a link
+    // opened during this launch (a flow test's).
+    const bridge = window.webkit?.messageHandlers?.wgNative;
+    const leftInvite = bridge && !new URLSearchParams(window.location.search).has('invite')
+        ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
     qa.done = run(scene).catch((e) => publish({ scene, ok: false, error: String((e && e.message) || e) }));
 
     // Time-dependent text ("Now 05:28", "in 3h 25m", past/future readings)
@@ -85,6 +93,7 @@
         const def = (Array.isArray(list) ? list : list.scenes || []).find((s) => s.name === name);
         const nativeOnly = def && (def.nativeOnly !== undefined ? def.nativeOnly : def.name.startsWith('native-'));
         if (!def || nativeOnly) throw new Error(`no in-page scene "${name}"`);
+        if (await leftInvite && !(def.args || []).includes('-wgQACapture')) throw new Error('an invite link from an earlier scene is still in the shell\'s slot');
         // checkAuth (bootstrap.js) awaits the local boot, then the first
         // switchTab sets currentTab and the same sync callback runs the deep
         // links: once currentTab is set and a task has passed, the app owns no
@@ -497,7 +506,14 @@
                 if (step.optional) return;
                 throw e;
             }
-            firstVisible(step.click).click();
+            const target = firstVisible(step.click);
+            // No scene confirms a destructive dialog, so this one is not the
+            // scene's own, e.g. "Join and erase" of a leftover invite link
+            // (bd med-7hr6).
+            if (target.matches('.mt-confirm-modal__confirm:is(.wg-btn--danger, .wg-btn--danger-ghost)')) {
+                throw new Error(`click ${step.click}: refused the destructive "${target.textContent.trim()}"`);
+            }
+            target.click();
         } else if (step.api) {
             // Writes through the app's own API, e.g. PATCH /api/settings/body.
             // The write stays in the store for later scenes.
@@ -744,6 +760,11 @@
             // "Re-run onboarding" does. Nothing is written until a tap.
             // firstrun: "trial" opens W2 (bd med-ta2n.2) the way a resumed
             // session does, skipping W1's gate.
+            // In an app shell, boot's own mount runs once the pending invite is
+            // answered (auth-bootstrap.js mountFirstRun) and, first run being
+            // done, takes an open overlay down: let it go first (bd med-7hr6).
+            // Memoized, so this is the same promise; null on the web.
+            await window.InviteSheet?.boot?.();
             window.WGFirstRun.state.clear();
             if (step.firstrun === 'trial') window.WGFirstRun.state.setStep('trial');
             // firstrun: "invite" answers a placeholder shell base first, so the
@@ -1123,6 +1144,10 @@
             window.apiCall = (endpoint, method, ...rest) => (String(endpoint).startsWith('/api/health/overview') && (!method || method === 'GET')
                 ? Promise.resolve({})
                 : call(endpoint, method, ...rest));
+            // Boot restores the previous scene's tab (Health here), so the real
+            // read may be running already, and the tab step would join it: drop
+            // it, so the next read asks the stub (bd med-7hr6).
+            await window.DataStore.clearCached(window.healthOverviewCacheKey());
         } else if (step.emptyRecords) {
             // Progress with no weighted set (TA2, bd med-u7er.3): answer the
             // records read (stats.js reads it through apiCallDirect) with no
@@ -1131,6 +1156,7 @@
             window.apiCallDirect = (endpoint, ...rest) => (endpoint === '/api/workout/records'
                 ? Promise.resolve({ records: [] })
                 : call(endpoint, ...rest));
+            await window.DataStore.clearCached('workout_records'); // as emptyOverview: workouts-stats runs before it
         } else if (step.kitNudge) {
             // The Emergency Kit nudge (bd med-ta2n.15) waits 2 days after
             // sign-in, and the cloud pass signs in fresh: answer the card's

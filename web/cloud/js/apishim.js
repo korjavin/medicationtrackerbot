@@ -1134,16 +1134,26 @@ export function createApiRouter(ctx, {
         if (err && err.code === 'bad_request') err.status = 400;
         // The doses before the one the store failed are saved: they must not ring again.
         if (saveFailure(err)?.saveUnsure) {
-          scheduleReminderRecompute(ctx, { records, timeZone });
+          scheduleReminderRecompute(ctx, { records, timeZone }, args.action === 'snooze' ? 0 : undefined);
           // Telegram's chain too (an account only). Only for slots with a dose the
           // store shows as acted on, so an empty store ends no chain; a dose still
           // due there keeps ringing. Not awaited: the message comes first.
-          if (!portFactory && ['take', 'skip'].includes(args.action)) {
+          const confirmed = (r) => ['TAKEN', 'SKIPPED'].includes(r.status);
+          const stored = {
+            take: confirmed,
+            skip: confirmed,
+            undo: (r) => r.status === 'UNTAKEN',
+            snooze: (r) => Date.parse(r.snoozed_until) > now(),
+          }[args.action];
+          if (!portFactory && stored) {
             const ids = new Set(args.occIds.map(String));
+            // act() also takes a row with an older id: same med, same planned time.
+            const named = (r) => ids.has(String(r.recordId))
+              || ids.has(`intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`);
             records.listRaw('intake')
               .then((rows) => reconcileChains(rows
-                .filter((r) => !r.deleted && ids.has(String(r.recordId)) && ['TAKEN', 'SKIPPED'].includes(r.status))
-                .map((r) => Date.parse(r.scheduled_at))))
+                .filter((r) => !r.deleted && named(r) && stored(r))
+                .map((r) => Date.parse(r.scheduled_at)), { ensure: args.action === 'undo' }))
               .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
           }
         }

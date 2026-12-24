@@ -324,7 +324,17 @@ lock.finish(lock.attempt, .ok, setting: false)
 precondition(!lock.on && !lock.holds(local: true), "off after the unlock")
 lock.background()
 precondition(!lock.holds(local: true), "off: the background does not lock")
-precondition(lock.activate(local: true, setting: true) == nil && lock.on, "turning on needs no prompt")
+// bd med-o7zq.51: unlocked, background, switched on in iPhone Settings, return.
+attempt = lock.activate(local: true, setting: true)!
+precondition(lock.on && lock.holds(local: true), "switched on in iPhone Settings: the return is closed and asks")
+precondition(lock.activate(local: true, setting: true) == nil, "one prompt")
+lock.finish(attempt, .cancelled, setting: true)
+precondition(lock.holds(local: true) && lock.activate(local: true, setting: true) == nil, "a cancel stays locked, no prompt loop")
+lock.finish(lock.begin()!, .ok, setting: true)
+precondition(lock.on && !lock.holds(local: true), "Unlock opens")
+precondition(lock.activate(local: true, setting: true) == nil, "inactive -> active without a background does not ask")
+var account = LocalLock(on: false)
+precondition(account.activate(local: false, setting: true) == nil && account.on && !account.holds(local: false), "an account never asks")
 lock.background()
 precondition(lock.activate(local: false, setting: false) == nil && lock.on, "no turning off from an account's mode")
 attempt = lock.activate(local: true, setting: true)!
@@ -889,13 +899,31 @@ let kept = lockStart()
 precondition(kept.asked && kept.lock.on && lockStart().asked)
 lockWritable(true)
 precondition(lockStart().asked && !lockStart().asked)
-// Switched on in iPhone Settings: at once, and at the next start; also without the file.
-lockPlaces(file: false, setting: true, on: false)
-precondition(lockStart().lock.on && lockFile && lockStart().asked)
-lockPlaces(file: false, setting: true, on: false)
-lockWritable(false)
-precondition(lockStart().lock.on && !lockFile && lockStart().asked)
-lockWritable(true)
+// Switched on in iPhone Settings while the app was closed (bd med-o7zq.51):
+// locked before the first activation, asked at this start and the next; also
+// without the file. Switched off there again: one more unlock, then off.
+for writable in [true, false] {
+    lockPlaces(file: false, setting: true, on: false)
+    lockWritable(writable)
+    precondition(LocalLock(on: lockStore.load()).holds(local: true), "closed before the first page loads")
+    precondition(lockFile == writable && lockKeys == [true, true])
+    lockPlaces(file: false, setting: true, on: false)
+    precondition(lockStart().asked && lockStart().asked)
+    lockWritable(true)
+    lockDefaults.set(false, forKey: LocalLock.settingKey)
+    precondition(lockStart().asked && !lockStart().asked && !lockFile)
+}
+// The same with the app in the background.
+for writable in [true, false] {
+    var (open, _) = lockStart()
+    open.background()
+    lockDefaults.set(true, forKey: LocalLock.settingKey)
+    lockWritable(writable)
+    precondition(open.activate(local: true, setting: true) != nil && open.holds(local: true))
+    precondition(lockFile == writable && lockKeys == [true, true] && lockStart().asked)
+    lockWritable(true)
+    lockPlaces(file: false, setting: nil, on: nil)
+}
 // A file that can't be read is still there: on, and the row turns it off.
 lockPlaces(file: true, setting: nil, on: nil)
 precondition(chmod(lockStore.file.path, 0) == 0)

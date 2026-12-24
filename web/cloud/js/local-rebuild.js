@@ -114,10 +114,10 @@ export function rowsFromLog(bodies, { damaged = false } = {}) {
 
 // Start new keeps the log: it holds the only good records, and a later version
 // may bring them back. Also one that never got complete, as a reset without
-// keepLog deletes the logs kept earlier too. Resolves to the argument of
-// local.reset; rejects when it is not known whether the shell has a log.
+// keepLog deletes the logs kept earlier too. Resolves to the log's part of
+// local.reset's argument; rejects when it is not known whether the shell has a log.
 export async function resetArgs(native) {
-  return (await lists(native, 'log.info')) ? [{ keepLog: true }] : [];
+  return (await lists(native, 'log.info')) ? { keepLog: true } : {};
 }
 
 // An erase, before the store is cleared: left over an emptied store, the log

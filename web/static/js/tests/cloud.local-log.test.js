@@ -2006,7 +2006,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await boot();
                 expect(verdict).toBe('lost');
                 await startNew();
-                expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: { keepLog: true } });
+                expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: { keep: true, keepLog: true } });
                 expect(shell.log.kept[0]).toEqual(first);
                 expect(shell.state).toBe('none');
             });
@@ -2039,7 +2039,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await expectLogEqualsStore();
             });
 
-            it('a shell without the log ops: the plain reset', async () => {
+            it('a shell without the log ops: the reset says nothing of a log', async () => {
                 shell = newShell({ logOps: false });
                 await boot();
                 await put(80);
@@ -2048,7 +2048,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await boot();
                 expect(verdict).toBe('lost');
                 await startNew();
-                expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: undefined });
+                expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: { keep: true } });
             });
 
             it.each([
@@ -2180,13 +2180,16 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(schedule).not.toHaveBeenCalled();
             });
 
-            // A full phone, with "none" stored already: LocalState.set answers
-            // "write failed" last, when all the rest is cleared (MainActivity.kt).
-            it('the reset cannot store the state: erased, nothing comes back', async () => {
+            // "write failed" comes last, when all the rest is cleared (MainActivity.kt):
+            // a full phone, or a damaged database set aside that it could not delete.
+            it('the reset ends with "write failed": the records go, but it says "did not finish"; the next try ends it, nothing comes back', async () => {
                 await withLog();
                 shell.on['local.reset'] = () => { throw new Error('write failed'); };
-                expect((await erase()).erased).toBe(true);
+                await expect(erase()).rejects.toThrow('The erase did not finish');
+                expect(await stored()).toEqual([]);
+                expect(shell.log.active).toBeNull();
                 shell.on = {};
+                expect((await erase()).erased).toBe(true);
                 await logged();
                 expect(verdict).toBe('start');
                 expect(bodyOf('w-80')).toBeUndefined();

@@ -328,17 +328,26 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
 
         // Telegram's repeat for a slot runs on the relay, for an account only.
         if (mode === 'account') it.each([
-            ['A is taken, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
-            ['the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
-            ['nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
-        ])('Take for A and B, a save fails; %s', async (_name, how, nth, left, cancels) => {
+            ['take', 'A is taken, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['take', 'the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['take', 'nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+            ['undo', 'A is open again, B is not: the repeat starts again for A alone', 'refused', 2, ['A'], 0],
+            ['undo', 'nothing is stored: no repeat starts', 'refused', 1, null, 0],
+            ['snooze', 'A is snoozed, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['snooze', 'the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['snooze', 'nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+            ['undo', 'A has an older id: the repeat starts again for A alone', 'refused', 2, ['A'], 0, 'TAKEN'],
+            ['snooze', 'A has an older id: the repeat goes on for B alone', 'refused', 2, ['B'], 0, 'PENDING'],
+        ])('%s for A and B, a save fails; %s', async (action, _name, how, nth, left, cancels, olderA) => {
             const cancelMedRefire = vi.fn();
             const rearmMedRefire = vi.fn();
+            const scheduleReminderRecompute = vi.fn();
             let nowMs = Date.now();
             const call = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
                 timeZone: 'UTC', origin: 'ui', now: () => nowMs,
-                effects: { scheduleReminderRecompute: () => {}, cancelMedRefire, rearmMedRefire, openMedSlots: async () => new Set() },
+                effects: { scheduleReminderRecompute, cancelMedRefire, rearmMedRefire, openMedSlots: async () => new Set() },
             });
+            await call('/api/settings/reminder-delivery', 'PUT', { delivery: 'telegram' });
             const slot = Math.ceil(nowMs / 60_000) * 60 + 3600;
             const times = [new Date(slot * 1000).toISOString().slice(11, 16)];
             const ids = {};
@@ -347,12 +356,24 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             }
             nowMs = slot * 1000 + 60_000;
             const occIds = ['A', 'B'].map((name) => `intake-${ids[name]}-${slot}`);
+            if (olderA) {
+                const { recordsPort } = await import('../../../cloud/js/sync.js');
+                await recordsPort({ accountId: 'amber-falcon-8k3q9x' }, 'ui').put('intake', {
+                    recordId: 'older-id-a', clientTs: nowMs, deleted: false, medication_id: ids.A, source: 'schedule',
+                    scheduled_at: new Date(slot * 1000).toISOString(), status: olderA, taken_at: olderA === 'TAKEN' ? new Date(nowMs).toISOString() : null, snoozed_until: null,
+                });
+            }
+            if (action === 'undo') await call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' });
+            for (const effect of [cancelMedRefire, rearmMedRefire, scheduleReminderRecompute]) effect.mockClear();
             failNextSave(how, 'intake', nth);
-            await expect(call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' })).rejects.toMatchObject({ saveUnsure: true });
+            await expect(call('/api/doses/act', 'POST', { occ_ids: occIds, action })).rejects.toMatchObject({ saveUnsure: true });
             await new Promise((done) => { setTimeout(done, 300); });
+            // A snooze plans its end at once: a closed app would drop a later plan.
+            expect(scheduleReminderRecompute.mock.calls.map((args) => args[2])).toEqual([action === 'snooze' ? 0 : undefined]);
             expect(cancelMedRefire.mock.calls).toEqual(cancels ? [[slot * 1000]] : []);
-            expect(rearmMedRefire.mock.calls.map(([ms, meds]) => [ms, meds.map(String)]))
-                .toEqual(left && left.length ? [[slot * 1000, left.map((n) => String(ids[n]))]] : []);
+            // `ensure`: the relay starts the repeat again, which the take had ended.
+            expect(rearmMedRefire.mock.calls.map(([ms, meds, { ensure }]) => [ms, meds.map(String), ensure]))
+                .toEqual(left && left.length ? [[slot * 1000, left.map((n) => String(ids[n])), action === 'undo']] : []);
         });
 
         it('a refusal that is not the store\'s keeps its own text', async () => {
@@ -1639,6 +1660,23 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
             expect(window.Health.query.mock.calls.length).toBeGreaterThan(calls);
         });
         expect(offDevice()).toEqual([]);
+    });
+
+    // bd med-4kmt.22: the records are gone, the shell's part is not.
+    it('an erase the shell does not finish leaves Apple Health stopped', async () => {
+        allowConsoleNoise(); // the reminders' recompute meets the refused store
+        const { window, document } = env;
+        await vi.waitFor(() => expect(JSON.parse(window.localStorage.getItem('wg.health.last'))?.total).toBe(1));
+        const real = bridge.getMockImplementation();
+        bridge.mockImplementation(async (op, args) => {
+            if (op === 'local.reset') throw new Error('write failed');
+            return real(op, args);
+        });
+        await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
+        const calls = window.Health.query.mock.calls.length;
+        document.dispatchEvent(new window.Event('visibilitychange'));
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+        expect(window.Health.query.mock.calls.length).toBe(calls);
     });
 
     // W5 (bd med-ta2n.5): the Settings Move row and the Backup page's Move
@@ -4649,6 +4687,28 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(resets()).toEqual([['local.reset', { dropAttest: true }]]);
             expect(replace).toHaveBeenCalledWith('/');
             expect(pageHitBase()).toBe(false);
+        });
+
+        // The key goes with the first try that reaches the shell, also when it answers "write failed" (MainActivity.kt,
+        // Shell.swift local.reset; AppRestartTest.kt); a locked phone drops nothing, so the next try says it again.
+        it.each(['write failed', 'locked'])('204, then the shell answers "%s": the next try asks our server nothing and says dropAttest again', async (answer) => {
+            await bootSettled(attestedInstall());
+            reply.erase = () => new Response(null, { status: 204 });
+            const real = bridge.getMockImplementation();
+            bridge.mockImplementation(async (op, args) => {
+                if (op === 'local.reset') throw new Error(answer);
+                return real(op, args);
+            });
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
+            expect(replace).not.toHaveBeenCalled();
+            bridge.mockImplementation(real);
+            reply.erase = () => new Response('404 page not found\n', { status: 404 }); // would ask "Erase anyway?"
+            const win = eraseWin(false);
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
+            expect(win.safeConfirm).not.toHaveBeenCalled();
+            expect(replace).toHaveBeenCalledWith('/');
+            expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(1);
+            expect(resets()).toEqual([['local.reset', { dropAttest: true }], ['local.reset', { dropAttest: true }]]);
         });
 
         it('install_unknown erases silently but keeps the key and pass (local.reset without dropAttest); a stale challenge is re-signed once; never an enroll', async () => {

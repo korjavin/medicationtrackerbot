@@ -310,6 +310,84 @@ final class FlowQALockTests: XCTestCase {
         }
     }
 
+    /// bd med-o7zq.51: Lock flipped on the real iOS Settings page (a stored
+    /// value, not a launch argument) closes the very next opening, from the
+    /// background and from a stopped app; flipped off, the app asks once more.
+    /// Starts with the lock off and leaves it off.
+    func testLocalLockFromSettings() {
+        continueAfterFailure = false
+        Biometry.enroll()
+        let app = XCUIApplication()
+        let locked = app.staticTexts["Med Tracker is locked"]
+        let unlock = app.buttons["Unlock"]
+        let row = app.webViews.switches["App lock"]
+        func value() -> String? { row.exists && row.isEnabled ? "\(row.value ?? "")" : nil }
+        /// iOS Settings → Apps → Med Tracker → Lock, left at `want`.
+        func flip(_ flow: String, to want: String) {
+            let toggle = IOSSettings.openAppPage().switches["Lock"].firstMatch
+            IOSSettings.scroll(to: toggle)
+            require(flow, IOSSettings.reachable(toggle), "no Lock switch on the app's Settings page")
+            require(flow, "\(toggle.value ?? "")" != want, "the Lock switch is already \(want)")
+            // The switch itself, at the row's right end: the row's middle may not flip it.
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            require(flow, wait { "\(toggle.value ?? "")" == want }, "the Lock switch did not go to \(want)")
+            shot(flow, "ios-settings")
+        }
+        /// The opening shows the lock screen and no page; a failed check holds
+        /// it with no second prompt; Unlock opens.
+        func closedThenUnlock(_ flow: String) {
+            require(flow, locked.waitForExistence(timeout: 60), "the opening after the switch showed no lock screen")
+            XCTAssertEqual(app.webViews.count, 0, "the web view is in the hierarchy behind the lock")
+            Thread.sleep(forTimeInterval: 2) // the prompt is up
+            shot(flow, "lock-screen")
+            failPrompt(app, flow: flow, until: { unlock.exists && unlock.isEnabled })
+            Thread.sleep(forTimeInterval: 3) // no re-prompt loop
+            require(flow, locked.exists && unlock.isEnabled, "a failed check did not leave the lock screen with Unlock")
+            shot(flow, "held")
+            unlock.tap()
+            require(flow, matchUntil(app, timeout: 60) { !locked.exists }, "Unlock's match did not unlock")
+        }
+
+        app.launchArguments = ["-wgAccountHost", "", "-wgQAScene", "settings-home"]
+        app.launch()
+        require("lock-settings", QA.readyNode(app).waitForExistence(timeout: 90), "settings-home never published #wg-qa-ready")
+        require("lock-settings", wait { value() == "0" }, "the App lock row does not start off")
+        _ = Biometry.waitEnrolled(timeout: 60)
+
+        XCTContext.runActivity(named: "on, the app in the background") { _ in
+            let flow = "lock-settings-warm"
+            flip(flow, to: "1")
+            app.activate()
+            closedThenUnlock(flow)
+            require(flow, wait { value() == "1" }, "the App lock row does not show the lock on")
+            shot(flow, "row-on")
+        }
+
+        XCTContext.runActivity(named: "off, asked once more") { _ in
+            let flow = "lock-settings-off"
+            flip(flow, to: "0")
+            app.activate()
+            closedThenUnlock(flow)
+            require(flow, wait { value() == "0" }, "the App lock row does not show the lock off")
+            shot(flow, "row-off")
+        }
+
+        XCTContext.runActivity(named: "on, the app stopped") { _ in
+            let flow = "lock-settings-cold"
+            app.terminate()
+            flip(flow, to: "1")
+            app.launch()
+            closedThenUnlock(flow)
+            require(flow, QA.readyNode(app).waitForExistence(timeout: 90), "settings-home never published #wg-qa-ready")
+            require(flow, wait { value() == "1" }, "the App lock row does not show the lock on")
+            shot(flow, "row-on")
+            row.tap()
+            Thread.sleep(forTimeInterval: 1)
+            require(flow, matchUntil(app, timeout: 60) { value() == "0" }, "the App lock row did not turn off")
+            app.terminate()
+        }
+    }
+
     /// Up to 60 s for `done`, without answering any check.
     private func wait(_ done: () -> Bool) -> Bool {
         let end = Date().addingTimeInterval(60)
