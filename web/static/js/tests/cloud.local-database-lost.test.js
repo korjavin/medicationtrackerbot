@@ -32,6 +32,11 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
     'utf8',
 ));
 
+// vi.waitFor gives up after 1 s, too short for a boot or a reload on a busy CI
+// runner. 5 s for this file; a wait that names its own limit keeps it.
+const { waitFor } = vi;
+vi.waitFor = (check, options) => waitFor(check, { timeout: 5000, ...options });
+
 // Every boot runs with the app's own log, checked after each test; its calls
 // are not in shell.calls.
 const appLog = useShellLog();
