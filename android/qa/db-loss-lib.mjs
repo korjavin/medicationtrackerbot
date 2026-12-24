@@ -132,10 +132,12 @@ export async function makeLab(ctx) {
       return page.evaluate((first) => {
         (async () => {
           for (let n = first; ; n++) {
-            await window.apiCall('/api/bp', 'POST', {
+            const res = await window.apiCall('/api/bp', 'POST', {
               measured_at: new Date(Date.now() - 86400000 - (n % 1000000) * 1000).toISOString(),
               systolic: 120, diastolic: 80, pulse: 60, site: 'right_arm', position: 'seated', notes: `dbl-${n}-`,
             });
+            // A refused save comes back as null, with the app's own error message (run 51526427864).
+            if (!res) { console.log(`dbl error refused ${n}`); return; }
             console.log(`dbl saved ${n}`);
           }
         })().catch((e) => console.log(`dbl error ${e}`));

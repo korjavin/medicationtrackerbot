@@ -67,13 +67,16 @@ export async function run(ctx, part, product = false) {
       // Not lab's lossLine: "Failed to open" can be the full disk alone.
       loss: l.opens.some((o) => o.dataLoss === 'total') || l.chromium.some((x) => /corrupted \(and deleted\)/.test(x)),
       openErrors: [...new Set(l.opens.filter((o) => o.ev === 'error').map((o) => `${o.db}: ${o.error}`))],
-      engine: l.chromium.slice(0, 4).map((x) => x.slice(0, 240)),
+      // The engine found damage, with or without an app start in between.
+      damageFound: l.chromium.some((x) => /Corruption/.test(x)),
+      engine: [...new Set(l.chromium.map((x) => x.replace(/^.*?chromium: /, '').replace(/\/data\/user\S+leveldb,/, '').slice(0, 240)))].slice(0, 6),
     };
   };
   const page = async () => { for (let i = 0; i < 4; i++) { const p = await ctx.attachPage(); if (p) return p; } throw new Error('no page'); };
   const read = async (one, base) => {
     if (one.shown !== 'today') return one;
-    const st = await lab.state(app, await page());
+    let st;
+    try { st = await lab.state(app, await page()); } catch (e) { if (/no page/.test(e?.message)) throw e; return { ...one, unread: String(e?.message).split('\n')[0] }; } // the disk is full for a reader too
     return { ...one, records: Object.keys(st.seed).length, missing: base.filter((x) => !(x in st.seed)).length, ns: st.ns };
   };
   const estimate = (p) => p.evaluate(async () => { const e = await navigator.storage.estimate(); return { usageKB: Math.round(e.usage / 1024), quotaKB: Math.round(e.quota / 1024) }; }).catch((e) => String(e).slice(0, 120));
@@ -163,7 +166,10 @@ export async function run(ctx, part, product = false) {
       await empty();
       const end = await read(await open(), base); await halt();
       row.starts.push(end);
-      row.lost = row.starts.some((x) => x.loss) || end.shown === 'lost' || end.missing > 0;
+      if (end.shown !== 'lost' && !end.ns) throw new Error(`not counted: with room again the store was not read: ${JSON.stringify(end)}`);
+      row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0;
+      // Lost inside one running app, with no app start (so no cut) between the refused write and the loss: limit C5.
+      row.damageFoundAtStart = row.starts.findIndex((x) => x.damageFound) + 1 || null;
       // Every save the app had shown as done must be there at the end.
       row.done = done.length; row.doneMissing = end.ns ? done.filter((x) => !end.ns.includes(x)).length : null;
       if (!row.lost && row.doneMissing) { // by cause: on a full disk an entry can stand behind an earlier refused save
