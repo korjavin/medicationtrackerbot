@@ -364,6 +364,7 @@ describe('Offline UI indicators', () => {
         fire('pointerdown', 10050, { isPrimary: false });
         fire('pointercancel', 10060, { isPrimary: false });
         for (const name of ['pointerdown', 'pointerup', 'click']) fire(name, 10070, { pointerType: 'mouse' }, window.document.body);
+        fire('pointerup', 10100);
         fire('click', 10100);
         expect(onClick).not.toHaveBeenCalled();
         // Down in the pause, held long after it.

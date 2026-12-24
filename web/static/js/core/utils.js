@@ -742,8 +742,11 @@ if (typeof document !== 'undefined') {
         // An older WebView's click has no pointerType: it follows its pointer's lift.
         const type = e.pointerType ?? _tap.lifted;
         const down = _tap.down[type];
-        // A click comes right after the lift; later it is not this pointer's.
-        if (down && !(performance.now() - down.liftedAt > 1000)) _tap.clickDownAt = down.at;
+        // A click comes right after the lift; later, or with no lift seen (Android's
+        // long press can take it), it is not this pointer's.
+        // ponytail: a click that names no pointer (older WebViews), within 1 s of a
+        // lift that made none, still counts as that pointer's: nothing tells them apart.
+        if (down && performance.now() - down.liftedAt <= 1000) _tap.clickDownAt = down.at;
         delete _tap.down[type];
         _tap.lifted = '';
     }, true);
