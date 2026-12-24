@@ -126,6 +126,7 @@ export function growLog(b, size) {
   return out.subarray(0, at);
 }
 
+/**
  * A write batch, whole and with nothing left over: does it only delete, and only under the engine's own prefix (IndexedDB's
  * notes for undoing a save, 00 00 00 00 32)? Then it is a clean-up: it confirms nothing, and the engine does it again. null: no batch.
  */
