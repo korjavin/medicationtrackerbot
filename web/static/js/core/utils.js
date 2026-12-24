@@ -52,7 +52,7 @@ function tellWriteFailed(e, own) {
 // the Undo window closes (or the page is being hidden, so closing the app
 // still deletes). Undo rolls the snapshots back and sends nothing.
 //   opts.message    — toast text ("Reading deleted")
-//   opts.optimistic — [{ key, mutator, tags }] applied via applyOptimistic
+//   opts.optimistic — [{ key, mutator, tags, opts }] applied via applyOptimistic
 //   opts.remove()   — performs the delete; resolve truthy on success. Falsy
 //                     or a throw rolls the snapshots back (the row returns).
 // One Undo window at a time: a new delete flushes the previous one first, so
@@ -76,7 +76,7 @@ function deleteWithUndo(opts) {
         const hs = [];
         if (!ds || typeof ds.applyOptimistic !== 'function') return hs;
         for (const x of optimistic) {
-            try { hs.push(await ds.applyOptimistic(x.key, x.mutator, x.tags || [])); }
+            try { hs.push(await ds.applyOptimistic(x.key, x.mutator, x.tags || [], x.opts)); }
             catch (e) { console.error('deleteWithUndo: optimistic remove failed', e); }
         }
         return hs;

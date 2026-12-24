@@ -57,20 +57,23 @@ export async function computeReminderEntries(ctx, opts = {}) {
 async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOverride } = {}) {
   const records = recordsOverride || recordsPort(ctx);
   const now = () => Date.now();
+  // Both before the first read: the widget list is never newer than its records.
+  const readAt = now();
+  const run = ++widgetRuns;
   const remindersDomain = createRemindersDomain({ records, now });
   // A manually pinned settings.timezone beats both the caller's zone and the
   // device's — same precedence apishim's router applies (bd med-7ujt). This is
   // resolved HERE rather than trusted from opts because cloud-boot.js and the
   // inbox drain both call recomputeAndPush(ctx) with no zone at all, and the
-  // horizon they push is exactly the wall-clock-sensitive output. getGeneral()
-  // falls back to the injected zone when no record pins one, so this is a
-  // no-op for an account that never set it.
-  const settingsDomain = createSettingsDomain({ records, now, timeZone: tzOverride || defaultTimeZone() });
+  // horizon they push is exactly the wall-clock-sensitive output. An account
+  // that never stored one gets the caller's zone.
+  const settingsDomain = createSettingsDomain({ records, now, timeZone: null });
   const [features, general] = await Promise.all([
     settingsDomain.getFeatures(),
     settingsDomain.getGeneral(),
   ]);
-  const timeZone = general.timezone;
+  // null: neither a pin nor a floor this engine can read, so the caller's zone.
+  const timeZone = general.timezone || tzOverride || defaultTimeZone();
 
   const [
     medications, intakes, tzplans, bps, weights,
@@ -136,6 +139,15 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     entries,
     // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
     repeats: { readPref: () => remindersDomain.getRepeatPref(), build: plan.repeats },
+    // The home-screen widget's list, built only for a shell that takes one.
+    widget: {
+      run,
+      build: () => plan.widget({
+        readAt,
+        fixedZone: !!general.timezone,
+        doseUrl: ({ slotUnix, medicationIds }) => reminderDeeplink({ kind: 'medication', slotUnix, fireAtUnix: slotUnix, medicationIds }),
+      }),
+    },
     // What a fenced relay PUT carries: the horizon and the med slots still due
     // (med-acmu). The relay drops and sends by its own clock, so both are cut at
     // the server's time (med-zhrx): on a fast device clock a slot the relay
@@ -274,11 +286,16 @@ export async function recomputeAndPush(ctx, opts = {}) {
   const domain = remindersDomain(ctx, opts);
   if (opts.relay !== false) await floorExistingAccountPref(ctx, opts, domain);
   const records = opts.records || recordsPort(ctx);
+  widgetHeld = opts.relay !== false; // a pull that ends during the read below must not be missed
   const basis = opts.relay !== false && typeof records.horizonBasis === 'function'
     ? await records.horizonBasis()
     : null;
+  // Read before the records: until the first pull is through they may be none or
+  // only some, and the widget would say "nothing planned" over real doses.
+  widgetHeld = basis?.caughtUp === false;
+  const held = widgetHeld;
   const written = writtenToken(); // before the build: a write during it counts as newer
-  const [{ entries, repeats, upload }, pref] = await Promise.all([
+  const [{ entries, repeats, widget, upload }, pref] = await Promise.all([
     computeReminders(ctx, opts),
     domain.getDeliveryPref(),
   ]);
@@ -288,12 +305,14 @@ export async function recomputeAndPush(ctx, opts = {}) {
   repeats.again = !!opts.prefAgain;
   repeats.replan = () => recomputeOnArrival(ctx, { arrived: true }, { ...rest, prefAgain: true });
   if (opts.relay === false) {
-    await scheduleLocalNotifications(entries, { delivery: 'webpush' }, { generic: pref.lockscreen === 'generic' }, repeats);
+    await scheduleLocalNotifications(entries, { delivery: 'webpush' }, { generic: pref.lockscreen === 'generic' }, repeats, widget);
     return;
   }
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
-  const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats);
+  // Asked again before the list goes: a reset during the build empties the store.
+  if (basis?.caughtUp) widget.stillWhole = async () => (await records.horizonBasis()).caughtUp;
+  const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats, held ? null : widget);
   if (opts.deviceOnly) {
     await local;
     return;
@@ -564,13 +583,40 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-function scheduleLocalNotifications(entries, pref, opts, repeats) {
+let widgetChain = Promise.resolve(); // apart from localChain: no schedule ever waits for the widget
+let widgetRuns = 0;
+let widgetHeld = false; // a run kept its list back (or is finding out): the first pull was not through
+let widgetSent = 0; // generatedAtUnix is whole seconds: of two runs in one second only this tells the older
+
+// The home-screen widget's list (epic med-3p2h), after the schedule of the same
+// records: the one place every run reaches, whatever the delivery and the
+// reminder switches. Nothing is built for a shell without widget.set. Never
+// rejects, and says nothing about the schedule.
+async function sendWidgetList({ run, build, stillWhole }) {
+  try {
+    const native = globalThis.HomeWidget;
+    if (typeof native?.isSupported !== 'function') return;
+    if ((await withTimeout(Promise.resolve(native.isSupported()), GATE_TIMEOUT_MS)) !== true) return;
+    if (stillWhole && (await withTimeout(stillWhole(), GATE_TIMEOUT_MS)) !== true) {
+      widgetHeld = true;
+      return;
+    }
+    if (run < widgetSent) return;
+    widgetSent = run;
+    await withTimeout(Promise.resolve(native.set(build())), LOCAL_SCHEDULE_TIMEOUT_MS);
+  } catch (e) {
+    console.error('[reminders] widget list not handed over', e);
+  }
+}
+
+function scheduleLocalNotifications(entries, pref, opts, repeats, widget) {
   const local = globalThis.LocalNotifications;
   let supported = false;
   try { supported = local?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
   if (!supported) return Promise.resolve();
   let items = [];
-  localChain = localChain
+  let refused = false;
+  const scheduling = localChain
     .then(async () => {
       // Read before the gate waits and before openTags is built: a dose that falls due in between is then still
       // among the items, else no list names it and the Android shell drops it before it rang (bd med-9chj).
@@ -578,7 +624,10 @@ function scheduleLocalNotifications(entries, pref, opts, repeats) {
       const allowed = await localScheduleGate?.(); // may wait: what is open now is read after it
       const device = await deviceSchedule(local, pref, repeats);
       items = localNotificationItems(entries, pref, nowUnix, { ...opts, device });
-      if (allowed && !allowed(items)) return;
+      if (allowed && !allowed(items)) {
+        refused = true;
+        return;
+      }
       // An old shell gets exactly today's call: schedule(items).
       const scheduled = await withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
       recordLocalSchedule({ ok: true, items: items.length, scheduled });
@@ -587,7 +636,11 @@ function scheduleLocalNotifications(entries, pref, opts, repeats) {
       recordLocalSchedule({ ok: false, items: items.length, error: (e && e.message) || String(e) });
       console.error('[reminders] local notification schedule failed', e);
     });
-  return localChain;
+  // A refused list means these records may be all that is left of a lost
+  // database: the widget must not say "nothing planned" from them either.
+  widgetChain = Promise.all([widgetChain, scheduling]).then(() => (refused || !widget ? undefined : sendWidgetList(widget)));
+  localChain = scheduling;
+  return scheduling;
 }
 
 // The outcome of the last device schedule, for local mode's Settings card
@@ -635,8 +688,10 @@ export function scheduleReminderRecompute(ctx, opts = {}, debounceMs = DEBOUNCE_
 // recompute is never reset or replaced: it reads the arrived records when it
 // runs, so a stream of arrivals neither delays a take's recompute nor turns a
 // UI write's full one into device-only. A later write replaces this one.
+// A pull that reached the tail and brought nothing counts too while the widget's
+// list is held back for it (bd med-3p2h.1).
 export function recomputeOnArrival(ctx, info, opts = {}) {
-  if (!info?.arrived) return;
+  if (!info?.arrived && !(info?.tail && widgetHeld)) return;
   let supported = false;
   try { supported = globalThis.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub: not registered */ }
   if (!supported || timers.has((ctx && ctx.accountId) || ctx)) return;

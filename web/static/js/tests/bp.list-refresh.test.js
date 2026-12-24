@@ -93,6 +93,53 @@ describe('BP list refresh after add + delete (Round-2 Task 5, #7a/#7b)', () => {
         expect(rows[0].getAttribute('data-reading-id')).toBe('777');
     });
 
+    // Pins what DataStore already does: a write with nothing cached holds reads
+    // back, so its row is never laid over a read that has it too (bd med-4g8q).
+    it.each(['before', 'after'])('nothing cached, saved while the first load runs, read %s the write: the reading is there once', async (when) => {
+        const { window, document } = env;
+        const map = new Map();
+        window.MedTrackerDB = {
+            ApiCache: {
+                get: async (k) => map.get(k) ?? null,
+                set: async (k, v) => { map.set(k, v); },
+                clear: async (k) => { map.delete(k); },
+                keys: async (p) => [...map.keys()].filter((k) => k.startsWith(p || ''))
+            },
+            BPStore: { getPending: async () => [], getRejected: async () => [] }
+        };
+        const ids = () => Array.from(document.querySelectorAll('#bp-list .wg-bp-reading-row')).map((r) => r.getAttribute('data-reading-id'));
+        const settle = () => new Promise((r) => { setTimeout(r, 30); });
+        let stored = [];
+        let release;
+        window.apiCall = async (url, method, body) => {
+            if (url === '/api/bp' && method === 'POST') {
+                stored = [{ ...body, id: 777 }];
+                release(); // stored, the save not answered yet
+                await settle();
+                await window.loadBPReadings();
+                expect(ids()).toHaveLength(1);
+                return stored[0];
+            }
+            if (url.startsWith('/api/bp?days=')) {
+                const early = stored;
+                if (!release) await new Promise((r) => { release = r; });
+                return when === 'after' ? stored : early;
+            }
+            return {};
+        };
+        const loading = window.loadBPReadings();
+        await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+        window.showBPRecordModal();
+        document.getElementById('bp-datetime').value = window.formatDateTimeLocalForInput(new Date());
+        document.getElementById('bp-systolic').value = '128';
+        document.getElementById('bp-diastolic').value = '82';
+        await window.handleBPSubmit({ preventDefault() {} });
+        await loading;
+        await settle();
+        expect(ids()).toEqual(['777']);
+        expect(map.get('bp').readingsRes.map((r) => r.id)).toEqual([777]);
+    });
+
     it('list removes the deleted reading after _deleteBPApi (no page reload)', async () => {
         const { window, document } = env;
 

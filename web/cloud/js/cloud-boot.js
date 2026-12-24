@@ -1063,7 +1063,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // The return-to-front recompute below starts with the resume pull and
         // usually builds from the mirror before that pull lands.
         const recomputeOnArrival = (info) => {
-            if (!info?.arrived) return;
+            if (!info?.arrived && !info?.tail) return; // tail: the widget list may wait for it (bd med-3p2h.1)
             import('/js/reminders.js')
                 .then((m) => m.recomputeOnArrival(ctx, info))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
