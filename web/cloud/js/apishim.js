@@ -1147,9 +1147,12 @@ export function createApiRouter(ctx, {
           }[args.action];
           if (!portFactory && stored) {
             const ids = new Set(args.occIds.map(String));
+            // act() also takes a row with an older id: same med, same planned time.
+            const named = (r) => ids.has(String(r.recordId))
+              || ids.has(`intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`);
             records.listRaw('intake')
               .then((rows) => reconcileChains(rows
-                .filter((r) => !r.deleted && ids.has(String(r.recordId)) && stored(r))
+                .filter((r) => !r.deleted && named(r) && stored(r))
                 .map((r) => Date.parse(r.scheduled_at)), { ensure: args.action === 'undo' }))
               .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
           }

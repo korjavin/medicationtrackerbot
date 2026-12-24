@@ -336,7 +336,9 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             ['snooze', 'A is snoozed, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
             ['snooze', 'the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
             ['snooze', 'nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
-        ])('%s for A and B, a save fails; %s', async (action, _name, how, nth, left, cancels) => {
+            ['undo', 'A has an older id: the repeat starts again for A alone', 'refused', 2, ['A'], 0, 'TAKEN'],
+            ['snooze', 'A has an older id: the repeat goes on for B alone', 'refused', 2, ['B'], 0, 'PENDING'],
+        ])('%s for A and B, a save fails; %s', async (action, _name, how, nth, left, cancels, olderA) => {
             const cancelMedRefire = vi.fn();
             const rearmMedRefire = vi.fn();
             const scheduleReminderRecompute = vi.fn();
@@ -354,6 +356,13 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             }
             nowMs = slot * 1000 + 60_000;
             const occIds = ['A', 'B'].map((name) => `intake-${ids[name]}-${slot}`);
+            if (olderA) {
+                const { recordsPort } = await import('../../../cloud/js/sync.js');
+                await recordsPort({ accountId: 'amber-falcon-8k3q9x' }, 'ui').put('intake', {
+                    recordId: 'older-id-a', clientTs: nowMs, deleted: false, medication_id: ids.A, source: 'schedule',
+                    scheduled_at: new Date(slot * 1000).toISOString(), status: olderA, taken_at: olderA === 'TAKEN' ? new Date(nowMs).toISOString() : null, snoozed_until: null,
+                });
+            }
             if (action === 'undo') await call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' });
             for (const effect of [cancelMedRefire, rearmMedRefire, scheduleReminderRecompute]) effect.mockClear();
             failNextSave(how, 'intake', nth);

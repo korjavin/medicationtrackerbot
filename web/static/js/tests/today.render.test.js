@@ -1313,6 +1313,19 @@ describe('Trackers card', () => {
         await vi.waitFor(() => expect(cached('tracker-w').todayLogs.map((l) => l.id).sort()).toEqual(['trackerlog-p1', 'trackerlog-p2']));
     });
 
+    it('log sheet: the Delete button of a done check is a delete, not an un-tick (med-vbx2)', async () => {
+        setup([{
+            id: 'tracker-v', name: 'Vitamins', emoji: '', kind: 'check', unit: null, step: 1,
+            target: { op: 'atLeast', value: 1, period: 'day' }, progress: { total: 1, target: 1, met: true },
+            todayLogs: [{ id: 'trackerlog-v', trackerId: 'tracker-v', done: true }], earlierLogs: [],
+        }]);
+        env.window.apiCall = vi.fn(async (url, method) => (method === 'GET' ? [] : true));
+        tile('tracker-v').querySelector('[data-action="tracker-more"]').click();
+        env.window.document.querySelector('#today-tracker-sheet [data-log-id="trackerlog-v"] [data-action="tracker-delete-log"]').click();
+        await vi.waitFor(() => expect(env.window.apiCall)
+            .toHaveBeenCalledWith('/api/trackers/tracker-v/log/trackerlog-v', 'DELETE', null, { deleting: true }));
+    });
+
     it('log sheet: a mis-tap from an earlier day is removable later; the tile takes the server row; Undo re-logs it (med-s00k)', async () => {
         const Y = { id: 'trackerlog-y', trackerId: 'tracker-r', at: at(21, 40, -1), amount: 1 };
         const X = { id: 'trackerlog-x', trackerId: 'tracker-r', at: at(8, 0, -3), amount: 1 };

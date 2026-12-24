@@ -1351,7 +1351,9 @@
     }
 
     // Count: delete that one log. Check: write done:false for its day.
-    async function unlogTracker(t, log, quiet) {
+    // An un-ticked check is a save to the person and keeps the save's message;
+    // the sheet's Delete button passes `deleting`.
+    async function unlogTracker(t, log, quiet, deleting = t.kind !== 'check') {
         const api = trackersApi();
         if (!api) return null;
         // Undoing the slip the domain already counted (cleanDays 0 from the
@@ -1359,8 +1361,7 @@
         // A streak's bestDays / goal come along (that slip may have cut the best run).
         const refetchClean = trackerIsLimit(t) && Number((t.progress || {}).cleanDays) === 0;
         const res = await trackerWrite(patchTracker(t.id, dropLog(log.id)), patchTracker(t.id, addLog(log)),
-            // An un-ticked check is a save to the person: it keeps the save's message.
-            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting: t.kind !== 'check' }),
+            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting }),
             refetchClean ? async () => {
                 const fp = (await serverTrackerRow(api, t.id) || {}).progress || {};
                 if (fp.cleanDays === undefined) return null;
@@ -2086,7 +2087,7 @@
             for (const log of logs) {
                 list.appendChild(trackerLogRow(t, log,
                     t.kind === 'check' ? (trackerIsLimit(t) ? 'Slip' : 'Done') : fmtTimeHM(log.at),
-                    () => unlogTracker(t, log)));
+                    () => unlogTracker(t, log, false, true)));
             }
             section.appendChild(list);
         }
