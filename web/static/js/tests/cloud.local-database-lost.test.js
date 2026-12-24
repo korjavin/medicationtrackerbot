@@ -684,10 +684,13 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('lost');
         });
 
-        it('a full phone whose state is none already: erases', async () => {
+        it('a full phone whose state is none already: the shell\'s part fails, so not erased; with space it is', async () => {
             await boot();
             phoneFull();
             const win = eraseWin();
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow('write failed');
+            expect(win.location.replace).not.toHaveBeenCalled();
+            phoneHasSpace();
             await env.window.CloudVault.eraseDevice({ win });
             expect(win.location.replace).toHaveBeenCalledWith('/');
         });
