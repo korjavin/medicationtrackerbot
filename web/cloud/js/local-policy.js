@@ -768,10 +768,11 @@ export const LOCAL_VAULT = {
     const records = vaultToRecords(vault, { now: Date.now(), guessed });
     const managed = managedTypesForImport(vault);
     await stopHealthImport();
-    // Unknown counts as yes: a store without a generation next to a log is never
-    // logged again, and a generation nobody reads harms nothing.
+    // No answer counts as no: an iPhone or an older shell would get waiting keys
+    // nobody ever sends. The replace leaves its keep mark either way, and with
+    // it the next start that has the op begins a log.
     const native = shellNative(win);
-    const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) !== false;
+    const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) === true;
     try {
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.

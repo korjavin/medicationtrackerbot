@@ -21,6 +21,8 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         max,
         maxAppend, // of a call with several rows; one row alone may be `max`
         keeps: true, // false: a shell before bd med-4kmt.14.2
+        damaged: false, // only what log.info answers
+        broken: false, // damage in the middle of the file
         active: null, // { gen, complete, file: [entry, ...] }, as appended
         kept: [], // logs set aside with old: "keep", never replaced
         // One entry per id, the highest stamp; the same stamp: the later one.
@@ -37,12 +39,15 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         answer(op, args = {}) {
             const { active } = log;
             const chars = () => [...log.entries().values()].reduce((sum, e) => sum + e.body.length, 0);
+            // Damage in the middle: the file stays as it is, whatever is asked.
+            if (log.broken && ['log.info', 'log.read'].includes(op)) throw new Error('read failed');
+            if (log.broken && ['log.begin', 'log.append', 'log.complete'].includes(op)) throw new Error('write failed');
             const own = () => { if (!active || args.gen !== active.gen) throw new Error('wrong generation'); };
             switch (op) {
             case 'log.info':
                 return {
                     gen: active?.gen ?? null, complete: active?.complete ?? false, entries: log.entries().size, chars: chars(),
-                    max: log.max, maxAppend: log.maxAppend, damaged: false, kept: log.kept.length,
+                    max: log.max, maxAppend: log.maxAppend, damaged: log.damaged, kept: log.kept.length,
                 };
             case 'log.begin':
                 if (!GEN.test(args.gen)) throw new Error('invalid gen');

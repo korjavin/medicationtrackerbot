@@ -670,12 +670,13 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
         if (newLog === undefined) return;
         const device = tx.objectStore('device');
-        // Without a generation too: the mark is what tells this store from one
-        // that lost its data. Never taken back here: the lost records' log may
-        // still be the active one.
-        if (afterLoss) device.put(true, LOG_KEEP_KEY);
         const had = device.get(LOG_GEN_KEY);
         had.onsuccess = guard(tx, () => {
+          // A store without a generation may be one that lost its data and
+          // started empty, so what log there is may be the lost records'. The
+          // mark is written whether a generation is or not, and never taken
+          // back here: that log may still be the active one.
+          if (afterLoss || had.result === undefined) device.put(true, LOG_KEEP_KEY);
           if (!newLog && had.result === undefined) return;
           device.delete(logWaitRange());
           device.put(crypto.randomUUID(), LOG_GEN_KEY);
@@ -2475,16 +2476,17 @@ export function onLocalCommit(fn) {
 
 // --- The app's own log, the store's half (bd med-4kmt.14.3; local-log.js) ---
 // Keys in the 'device' store, local mode only:
-//   'logGen'         which log belongs to this store. Written before the first
+//   'logGen'         which log belongs to this store. A new one before every
 //                    begin and by every replace of the whole store, never
 //                    removed. It does not say that the shell has that log.
-//   'logKeep'        the loss screen's restore: the log of the lost records is
-//                    to be kept. Removed once the shell confirmed the new log.
-//                    A store with it never counts as one that lost its data,
-//                    also without a generation.
+//   'logKeep'        a restore from the loss screen, or over a store without a
+//                    generation: the log there is may be the lost records' and
+//                    is to be kept. Removed once the shell confirmed the new
+//                    log. A store with it never counts as one that lost its
+//                    data, also without a generation.
 //   'logFilled'      a generation: its log holds every row that does not wait,
 //                    but is not complete, as some row is refused. Removed
-//                    before every begin.
+//                    before every begin and once the log is complete.
 //   ['logWait', id]  row `id` is not known to be in the log. Written in the
 //                    row's own transaction (stampAndPut); its value is the
 //                    row's stamp. An array: some ids are numbers (a medicine
@@ -2513,26 +2515,26 @@ export function clearLogKeep() {
   return deleteDeviceValue(LOG_KEEP_KEY);
 }
 
-// The store's generation, a new one when it has none, for the begin that
-// follows. Strict: a power cut that took it out of the store again would leave
-// a log that belongs to no store, and one that brought 'logFilled' back would
-// let a cut-short fill pass for a whole one.
+export function clearLogFilled() {
+  return deleteDeviceValue(LOG_FILLED_KEY);
+}
+
+// The store's new generation, for the begin that follows. New at every begin:
+// a second page that still fills the log before this one must not be able to
+// go on in the new one and call it complete. Strict: a power cut that took it
+// out of the store again would leave a log that belongs to no store.
 export async function mintLogGen() {
-  let gen;
+  const gen = crypto.randomUUID();
   await withTx(['device'], (tx) => {
     const store = tx.objectStore('device');
     store.delete(LOG_FILLED_KEY);
-    const had = store.get(LOG_GEN_KEY);
-    had.onsuccess = () => {
-      gen = had.result ?? crypto.randomUUID();
-      if (had.result === undefined) store.put(gen, LOG_GEN_KEY);
-    };
+    store.put(gen, LOG_GEN_KEY);
   }, { durability: 'strict' });
   return gen;
 }
 
 // Up to `limit` stored rows, tombstones included: those that wait (but for the
-// ids in `except`), or with `after` in the options every row past that id
+// ones in `except`, id → stamp, unless saved again since), or with `after` in the options every row past that id
 // (undefined: from the first). null: the store carries another generation.
 export function readRowsForLog(gen, { limit, except, ...walk }) {
   return withDb((db) => new Promise((resolve, reject) => {
@@ -2549,9 +2551,12 @@ export function readRowsForLog(gen, { limit, except, ...walk }) {
         all.onsuccess = () => { rows = all.result; };
         return;
       }
-      const keys = device.getAllKeys(logWaitRange());
-      keys.onsuccess = () => {
-        const ids = keys.result.map(([, id]) => id).filter((id) => !except.has(id));
+      // Never the whole list: it can be as long as the store.
+      const most = limit + except.size;
+      const keys = device.getAllKeys(logWaitRange(), most);
+      const stamps = device.getAll(logWaitRange(), most);
+      stamps.onsuccess = () => {
+        const ids = keys.result.map(([, id]) => id).filter((id, i) => except.get(id) !== stamps.result[i]);
         for (const id of ids.slice(0, limit)) {
           const row = records.get(id);
           row.onsuccess = () => { if (row.result) rows.push(row.result); };
@@ -2585,16 +2590,21 @@ export function countLogWaiting() {
   return withStore('device', 'readonly', (store) => reqToPromise(store.count(logWaitRange())));
 }
 
-// These rows are in the log now. Each stops waiting, unless it was saved again
-// since: that left a newer stamp under the key.
-export function confirmLogged(rows) {
+// These rows are in the log of `gen` now. Each stops waiting, unless it was
+// saved again since: that left a newer stamp under the key. Nothing does when
+// the store has moved on to another log.
+export function confirmLogged(gen, rows) {
   return withTx(['device'], (tx) => {
     const store = tx.objectStore('device');
-    for (const { recordId, clientTs } of rows) {
-      const key = logWaitKey(recordId);
-      const req = store.get(key);
-      req.onsuccess = () => { if (req.result === clientTs) store.delete(key); };
-    }
+    const own = store.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      for (const { recordId, clientTs } of rows) {
+        const key = logWaitKey(recordId);
+        const req = store.get(key);
+        req.onsuccess = () => { if (req.result === clientTs) store.delete(key); };
+      }
+    };
   });
 }
 

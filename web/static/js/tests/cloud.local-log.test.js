@@ -12,7 +12,7 @@ import {
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
 import { createShellLog } from './helpers/shell-log.js';
-import { localRecordsPort, onLocalStoreGone, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
+import { localRecordsPort, mintLogGen, onLocalStoreGone, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { LOG_ANSWER_MS } from '../../../cloud/js/local-log.js';
@@ -118,7 +118,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         const written = lines;
         window.wgNative = { // the diagnostic log (passkey-diag.js)
             addEventListener() {},
-            postMessage(m) { const { line } = JSON.parse(JSON.parse(m).args.entry); if (line?.startsWith('app log')) written.push(line); },
+            // "no answer" comes from a page killed 15 s ago, in an earlier test.
+            postMessage(m) { const { line } = JSON.parse(JSON.parse(m).args.entry); if (line?.startsWith('app log') && !line.includes('no answer')) written.push(line); },
         };
         vi.stubGlobal('window', window);
         const call = shell.callFrom(page);
@@ -244,7 +245,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
         it('a refused send stays waiting; saved again meanwhile, it is sent once, with the newest stamp', async () => {
             await logged();
-            shell.on['log.append'] = () => { throw new Error('write failed'); };
+            shell.on['log.append'] = () => { throw new Error('bridge'); };
             await put(80, 'w');
             await put(81, 'w');
             await wait();
@@ -353,6 +354,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await wait();
             expect(shell.log.active.complete).toBe(false);
             const { gen } = shell.log.active;
+            expect((await logKeys()).logFilled).toBe(gen);
             await boot();
             await put(81);
             await vi.waitFor(() => expect(bodyOf('w-81')?.weight).toBe(81));
@@ -363,10 +365,57 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(shell.log.active.complete).toBe(false); // a rebuild would miss the row
             shell.on = {};
             await port().del('weight', 'huge');
+            shell.after['log.complete'] = () => DEAD;
+            await boot();
+            await vi.waitFor(() => expect(shell.log.active.complete).toBe(true));
+            await wait();
+            shell.after = {};
             await logged();
+            // Left behind it would let a later cut-short fill pass for a whole one.
+            await vi.waitFor(async () => expect((await logKeys()).logFilled).toBeUndefined());
             expect(shell.log.active.gen).toBe(gen);
             await expectLogEqualsStore();
         });
+
+        it('a refused row that became small again goes in the same page, and the log gets complete', async () => {
+            await logged();
+            shell.log.active = null;
+            shell.log.max = 3000;
+            shell.log.maxAppend = 2000;
+            await putLong('huge', 4000);
+            await boot();
+            await vi.waitFor(async () => expect((await logKeys()).logFilled).toBeTruthy());
+            await putLong('huge', 4100); // still too large: refused again, not for ever
+            await put(80);
+            await vi.waitFor(async () => expect(await waitingIds()).toEqual(['huge']));
+            await putLong('huge', 10);
+            await settled();
+            await vi.waitFor(async () => expect((await logKeys()).logFilled).toBeUndefined());
+            await expectLogEqualsStore();
+        });
+
+        it('a long waiting list is read in parts, past refused rows too', async () => {
+            await logged();
+            shell.on['shell.ops'] = () => { throw new Error('bridge'); };
+            await boot();
+            for (let i = 0; i < 3; i += 1) await putLong(`a-${i}`, 4000);
+            await Promise.all(Array.from({ length: 1100 }, (_, i) => put(i, `row-${i}`)));
+            shell.on = {};
+            shell.log.max = 3000;
+            shell.log.maxAppend = 2000;
+            const read = [];
+            for (const name of ['getAllKeys', 'getAll']) {
+                const real = globalThis.IDBObjectStore.prototype[name];
+                vi.spyOn(globalThis.IDBObjectStore.prototype, name).mockImplementation(function spied(...args) {
+                    const req = real.apply(this, args);
+                    if (this.name === 'device') req.addEventListener('success', () => read.push(req.result.length));
+                    return req;
+                });
+            }
+            await boot();
+            await vi.waitFor(async () => expect(await waitingIds()).toEqual(['a-0', 'a-1', 'a-2']), { timeout: 8000 });
+            expect(Math.max(...read)).toBeLessThanOrEqual(503);
+        }, 20_000);
 
         it('filled but for one row, then the log is gone and its fill is killed: the next start fills again', async () => {
             await boot();
@@ -473,6 +522,76 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(await waitingIds()).toContain('w-80');
             await logged();
             await expectLogEqualsStore();
+        });
+
+        it.each([
+            ['of this store, not complete', false, async () => { shell.log.active.complete = false; }],
+            ['of this store, complete', true, async () => {}],
+            ['of another store, not complete', false, async () => { shell.log.active.complete = false; shell.log.active.gen = 'somebody-elses'; }],
+            ['beside a store without a generation, not complete', false, async () => { shell.log.active.complete = false; await loseDatabase(); shell.state = 'none'; }],
+        ])('a damaged log %s: no begin, no append', async (_, complete, change) => {
+            for (const damaged of [true, undefined]) { // undefined: the shell does not say
+                shell = newShell();
+                await logged();
+                await put(80);
+                await settled();
+                await change();
+                shell.log.damaged = damaged;
+                const before = structuredClone(shell.log.active);
+                await boot();
+                await put(81);
+                await wait();
+                expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+                expect(shell.log.active).toEqual(before);
+                expect(before.complete).toBe(complete);
+            }
+        });
+
+        // A second page of the same app (Android can open a second activity).
+        const secondPageBegins = async () => {
+            const gen = await mintLogGen();
+            shell.log.answer('log.begin', { gen, old: 'drop' });
+        };
+
+        it('a second page begins while the first one fills: the first cannot complete the log', async () => {
+            for (let i = 0; i < 40; i += 1) await put(i, `row-${i}`);
+            shell.log.maxAppend = 1500;
+            let n = 0;
+            shell.on['log.append'] = async () => { n += 1; if (n === 3) await secondPageBegins(); };
+            await boot();
+            await vi.waitFor(() => expect(n).toBeGreaterThanOrEqual(3));
+            await wait(150);
+            expect(shell.log.active.complete).toBe(false);
+            shell.on = {};
+            await logged();
+            await expectLogEqualsStore();
+        });
+
+        it('an append under the old generation, confirmed after a second page began: the row keeps waiting', async () => {
+            await logged();
+            shell.after['log.append'] = secondPageBegins;
+            await put(80);
+            await vi.waitFor(() => expect(shell.log.active.file).toEqual([]));
+            await wait();
+            expect(await waitingIds()).toEqual(['w-80']);
+            shell.after = {};
+            await put(81); // late, into a page whose generation is gone
+            await wait();
+            expect(await waitingIds()).toEqual(['w-80', 'w-81']);
+            await logged();
+            await expectLogEqualsStore();
+        });
+
+        it('every begin has a generation of its own, also over a fill that was cut short', async () => {
+            shell.on['log.append'] = () => DEAD;
+            await boot();
+            await vi.waitFor(() => expect(logCalls('log.append')).toHaveLength(1));
+            await wait();
+            const { gen } = shell.log.active;
+            shell.on = {};
+            await logged();
+            expect(shell.log.active.gen).not.toBe(gen);
+            expect(shell.log.active.gen).toBe((await logKeys()).logGen);
         });
 
         it('another generation than the log has: a new log, filled',async () => {
@@ -615,7 +734,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             for (let i = 0; i < 40; i += 1) await put(i, `row-${i}`);
             shell.log.maxAppend = 1500;
             let n = 0;
-            shell.on['log.append'] = () => { n += 1; if (n > 2) throw new Error('write failed'); };
+            shell.on['log.append'] = () => { n += 1; if (n > 2) throw new Error('bridge'); };
             await boot();
             await wait();
             expect(shell.log.entries().size).toBeGreaterThan(0);
@@ -640,7 +759,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(after.logGen).not.toBe(before);
             expect(after.logKeep).toBeUndefined();
             await logged();
-            expect(shell.log.active.gen).toBe(after.logGen);
+            expect(shell.log.active.gen).toBe((await logKeys()).logGen);
+            expect(shell.log.active.gen).not.toBe(before);
             expect(shell.log.kept).toEqual([]);
             await expectLogEqualsStore();
         });
@@ -767,6 +887,100 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expectOldLogKept();
         });
 
+        it('after a loss, the old log is reported damaged: no begin, the mark and the list stay', async () => {
+            await restoredAfterLoss();
+            shell.log.damaged = true;
+            await boot();
+            await put(81);
+            await wait();
+            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+            expect(entry('only-in-the-log')).toBeTruthy();
+            expect((await logKeys()).logKeep).toBe(true);
+            expect(await waitingIds()).toContain('w-81');
+        });
+
+        // Damage in the middle of the log, found by the first of these calls.
+        it.each(['log.info', 'log.begin', 'log.append', 'log.complete'])('a broken log, noticed at %s: no log call after it in this page, nothing is lost, and the next start asks again', async (op) => {
+            await restoredAfterLoss();
+            shell.on[op] = () => { shell.log.broken = true; };
+            await boot();
+            await vi.waitFor(() => expect(shell.log.broken).toBe(true));
+            await wait();
+            const before = structuredClone(shell.log.active);
+            await put(81);
+            await put(82);
+            env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            await wait();
+            expect(logCalls().at(-1).op).toBe(op);
+            expect(logCalls(op)).toHaveLength(1);
+            expect(lines).toHaveLength(1);
+            shell.on = {};
+            await boot(); // still broken
+            await put(83);
+            await wait();
+            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+            expect(shell.log.active).toEqual(before);
+            const keys = await logKeys();
+            for (const n of [81, 82, 83]) expect(keys).toHaveProperty([`logWait,w-${n}`]);
+            expect(keys.logKeep).toBe(['log.info', 'log.begin'].includes(op) ? true : undefined);
+            shell.log.broken = false;
+            await logged();
+            expectOldLogKept();
+            await expectLogEqualsStore();
+        });
+
+        // Stopped before the generation is committed, after it, and after the
+        // begin; then once more, right before the next begin.
+        const twice = ['nothing', 'a loss-screen restore', 'a Settings restore'].flatMap((from) => [['log.info', 'after'], ['log.begin', 'on'], ['log.begin', 'after']].map((stop) => [...stop, from]));
+        it.each(twice)('killed at %s (%s) and again before the next begin, after %s: begun again, the old log kept once', async (op, when, from) => {
+            if (from === 'a loss-screen restore') await restoredAfterLoss();
+            if (from === 'a Settings restore') await restoredOverEmptyStart();
+            for (const [at, order] of [[op, when], ['log.begin', 'on']]) {
+                shell[order][at] = () => DEAD;
+                await boot();
+                await vi.waitFor(() => expect(logCalls(at).length).toBeGreaterThan(0));
+                await wait();
+                shell[order] = {};
+            }
+            await logged();
+            if (from === 'nothing') expect(shell.log.kept).toEqual([]);
+            else expectOldLogKept();
+            expect((await logKeys()).logKeep).toBeUndefined();
+            expect(shell.log.active.gen).toBe((await logKeys()).logGen);
+            await expectLogEqualsStore();
+        });
+
+        // The database is gone and the shell's state says nothing of it: the app
+        // runs empty, and the person restores their file in Settings.
+        async function restoredOverEmptyStart(has) {
+            await logged();
+            await put(80, 'only-in-the-log');
+            await settled();
+            await loseDatabase();
+            shell.state = 'none';
+            await boot();
+            expect(verdict).toBe('start');
+            await wait();
+            if (has) env.window.LocalNotifications.__native.has = has;
+            await env.window.CloudVault.importAll(VAULT_FIXTURE);
+            const { logKeep, logGen } = await logKeys();
+            expect(logKeep).toBe(true);
+            // Only a shell that says it has the op: an unanswered one may be an iPhone.
+            expect(typeof logGen).toBe(has ? 'undefined' : 'string');
+        }
+
+        it.each([
+            ['lists the op', undefined],
+            ['does not answer which ops it has', never],
+            ['fails to answer that', async () => { throw new Error('bridge'); }],
+        ])('from a file in Settings over a store without a generation, a shell that %s: the old log is kept', async (_, has) => {
+            await restoredOverEmptyStart(has);
+            await logged();
+            expectOldLogKept();
+            expect((await logKeys()).logKeep).toBeUndefined();
+            await expectLogEqualsStore();
+        }, 15_000);
+
         it('after a loss, a second restore in Settings before the log was begun: the mark stays', async () => {
             await restoredAfterLoss();
             shell.on['log.info'] = never;
@@ -814,28 +1028,28 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
     it('a failing log: one diagnostic line per kind, with the count and nothing of the person', async () => {
         await logged();
-        shell.on['log.append'] = () => { throw new Error('write failed'); };
+        shell.on['log.append'] = ({ rows }) => { throw new Error(`cannot store ${rows[0].id}`); };
         await put(80);
         await vi.waitFor(() => expect(lines).toHaveLength(1));
         await put(81);
         await wait();
-        shell.on['log.append'] = ({ rows }) => { throw new Error(`cannot store ${rows[0].id}`); };
+        shell.on['log.append'] = () => { throw new Error('write failed'); };
         await put(82);
         await vi.waitFor(() => expect(lines).toHaveLength(2));
-        expect(lines).toEqual(['app log: write failed, 1 waiting', 'app log: failed, 3 waiting']);
+        expect(lines).toEqual(['app log: failed, 1 waiting', 'app log: write failed, 3 waiting']);
     });
 
-    it('a shell without the op: no key and no call, over saves, a restore and a second start', async () => {
+    it('a shell without the op: no call and no waiting key, over saves, a restore and a second start; a restore leaves its mark', async () => {
         shell = newShell({ logOps: false });
         await boot();
         await put(80);
         await port().del('weight', 'w-80');
-        await env.window.CloudVault.importAll(VAULT_FIXTURE);
         expect(await logKeys()).toEqual({});
+        await env.window.CloudVault.importAll(VAULT_FIXTURE);
         await boot();
         await put(81);
         await wait();
-        expect(await logKeys()).toEqual({});
+        expect(await logKeys()).toEqual({ logKeep: true });
         expect(logCalls()).toEqual([]);
     });
 });

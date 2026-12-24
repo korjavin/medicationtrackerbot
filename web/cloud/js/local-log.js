@@ -16,8 +16,10 @@
 //                                 or, marked in the store, it is through but
 //                                 for refused rows: send what waits
 //   different, or no log          begin and fill (a restore from a file)
-// A restore made after a loss marks the store: its begin keeps the old log
-// aside, and it is never the first line, also without a generation.
+//   any, log damaged or unread    nothing is begun or appended in this page
+// Every begin has a new generation, committed before it. A restore made after a
+// loss, or over a store without a generation, marks the store: its begin keeps
+// the old log aside, and it is never the first line, also without a generation.
 //
 // A call with one row may be as large as the log's `max`, one with several
 // `maxAppend`. A row over `max` keeps waiting and the log stays not complete:
@@ -26,7 +28,7 @@
 // Nothing here is awaited by a save or by the start, and a failure shows
 // nothing: one line in the diagnostic log.
 import {
-  onLogWaiting, readLogGen, mintLogGen, clearLogKeep, markLogFilled, readRowsForLog, countLogWaiting, confirmLogged,
+  onLogWaiting, readLogGen, mintLogGen, clearLogKeep, markLogFilled, clearLogFilled, readRowsForLog, countLogWaiting, confirmLogged,
 } from './sync.js';
 import { mayLog } from './local-state.js';
 import { diagLine } from './passkey-diag.js';
@@ -44,8 +46,9 @@ const ENTRY_CHARS = 64;
 const REFUSED = new Set(['too large', 'invalid rows']);
 // Only these reach the diagnostic log as they are.
 const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'read failed', 'invalid gen', 'unsupported: old']);
-// Asked again in this page they would only be answered the same.
-const FINAL = new Set(['wrong generation', 'unsupported: old']);
+// Nothing more is sent in this page: the shell also answers "read failed" and
+// "write failed" for a log that is damaged in the middle, and leaves it as it is.
+const FINAL = new Set(['wrong generation', 'unsupported: old', 'read failed', 'write failed']);
 
 // The log's ids are text and the store's are text or numbers: as JSON, 1 and '1'
 // stay two entries. The row's own id is in the body.
@@ -71,7 +74,7 @@ export async function startLog({ win }) {
   let locked = false;
   let running = false;
   let again = false;
-  const refused = new Set(); // ids the shell does not take, in this page
+  const refused = new Map(); // id → stamp of rows the shell does not take, in this page
   const said = new Set();
 
   const say = async (kind) => {
@@ -112,18 +115,18 @@ export async function startLog({ win }) {
       throw e;
     }
     const { gen: own, keep, filled: through } = await readLogGen();
-    if (!own && !keep && info.gen !== null && info.complete !== false) {
-      over = true;
-      say('store without a generation');
-      return false;
-    }
-    // The restore after a loss: the active log is the lost records' one until
-    // the shell has begun ours. Once it has, the mark is only left over from a
-    // stop, and what would be kept is our own cut-short fill.
-    const keepOld = keep && info.gen !== own && (info.gen !== null || info.damaged === true);
-    if (info.damaged && !keepOld) { // bd med-4kmt.14.5
+    if (info.damaged !== false) { // it may have been complete; bd med-4kmt.14.5
       over = true;
       say('damaged');
+      return false;
+    }
+    // Nothing is rebuilt from a log that never got complete, so it may go,
+    // whatever the store holds (rule P12): the lost records' and our own, cut
+    // short before the keep mark was removed.
+    const mayGo = info.gen === null || info.complete === false;
+    if (!own && !keep && !mayGo) {
+      over = true;
+      say('store without a generation');
       return false;
     }
     ({ max, maxAppend } = info);
@@ -134,7 +137,7 @@ export async function startLog({ win }) {
       if (!mayLog()) throw STOPPED;
       const next = await mintLogGen();
       onLogWaiting(pump); // before the fill reads: a save it misses waits
-      await call('log.begin', { gen: next, old: keepOld ? 'keep' : 'drop' });
+      await call('log.begin', { gen: next, old: keep && !mayGo ? 'keep' : 'drop' });
       if (keep) await clearLogKeep(); // only now that the old log is safe
       filling = true;
       filled = undefined;
@@ -149,7 +152,7 @@ export async function startLog({ win }) {
     let reply;
     try {
       if (rows.length === 1 && entries[0].body.length > max) { // not even sent
-        refused.add(rows[0].recordId);
+        refused.set(rows[0].recordId, rows[0].clientTs);
         // The one line that names a record type (rule P13a): no record should
         // get this large, so it is a bug to find. The type is one of the app's
         // fixed list, never text from the store; never an id or content.
@@ -166,12 +169,13 @@ export async function startLog({ win }) {
         await append(rows.slice(half), entries.slice(half), waiting);
         return;
       }
-      refused.add(rows[0].recordId);
+      refused.set(rows[0].recordId, rows[0].clientTs);
       say(e.message);
       return;
     }
     if (reply?.done !== rows.length) throw new Error('odd answer');
-    if (waiting) await confirmLogged(rows);
+    for (const { recordId } of rows) refused.delete(recordId); // saved again, and taken now
+    if (waiting) await confirmLogged(gen, rows);
   };
 
   const send = async (rows, waiting) => {
@@ -200,14 +204,13 @@ export async function startLog({ win }) {
       } else if (waiting) break;
       else filling = false;
     }
-    if (complete) return;
-    if (refused.size === 0) {
+    if (!complete && refused.size === 0) {
       await call('log.complete', { gen });
       complete = true;
-    } else if (!marked) {
-      await markLogFilled(gen, refused);
-      marked = true;
     }
+    if (complete && marked) await clearLogFilled();
+    else if (!complete && !marked) await markLogFilled(gen, refused.keys());
+    marked = !complete;
   };
 
   // One at a time; asked meanwhile, it goes round once more, after a failure too.
