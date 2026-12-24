@@ -506,6 +506,7 @@ class LogFile(
         var broken = false
         var damaged = false
         var end = 0L
+        var upTo: Long? = null
         val rows = LinkedHashMap<Pair<String, String>, Row>()
         val append = ArrayList<Pair<Long, ByteArray>>()
         fun take() {
@@ -532,7 +533,7 @@ class LogFile(
             append.clear()
         }
         RandomAccessFile(file, "r").use { f ->
-            val size = minOf(f.length(), limit)
+            var size = minOf(f.length(), limit)
             fun from(pos: Long): DataInputStream {
                 f.seek(pos)
                 return DataInputStream(BufferedInputStream(FileInputStream(f.fd), 1 shl 16))
@@ -557,6 +558,10 @@ class LogFile(
                         itsTag = String(payload, 1, payload.size - 1)
                         gen = itsTag.substringBefore('.')
                         if (kind == COMPLETE) complete = true
+                        // What this log's rows are known to end with. Behind it is what a failed append left, whole or
+                        // not, when it could not be taken back: never looked at.
+                        upTo = hurt(itsTag)?.name?.substringAfterLast('-')?.toLong() ?: answered.second.takeIf { answered.first == itsTag }
+                        upTo?.let { size = minOf(size, it) }
                     }
                     else -> throw IOException()
                 }
@@ -571,13 +576,9 @@ class LogFile(
         // Cut, a good log would pass for none, or for one that never got complete.
         tag = itsTag // only now: a read that failed halfway must not leave [complete] another one
         val was = gen != null && completed.exists()
-        val sign = hurt(tag)
-        if (gen == null || (!complete && was) || sign != null) damaged = true
-        // An append without its last row is a stop's and was never answered. Where answered rows went bad, those
-        // still whole count, but none behind the answered end: a failed append that could not be taken back.
-        val to = sign?.name?.substringAfterLast('-')?.toLongOrNull() ?: if (answered.first == tag) answered.second else 0L
-        append.removeAll { (start, _) -> start >= to }
-        take()
+        if (gen == null || (!complete && was) || hurt(tag) != null) damaged = true
+        // An append without its last row is a stop's and was never answered. Before a known end it was: that row went bad, the others count.
+        if (upTo != null) take()
         return Seen(State(gen, complete || was, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }), rows.values, stale)
     }
 

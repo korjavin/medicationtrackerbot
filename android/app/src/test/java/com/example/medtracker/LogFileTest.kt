@@ -774,11 +774,12 @@ class LogFileTest {
     /** What a failed append left behind an answered end that went bad was never answered: not read, in this run and later. */
     @Test
     fun rowsOfAFailedAppendBehindADamagedEndAreNeverRead() {
-        for (room in listOf(true, false)) {
-            val at = "room: $room"
+        // 1: its last row is torn; 0: all of it is in the file, only the sync failed.
+        for (torn in listOf(1, 0)) for (room in listOf(true, false)) {
+            val at = "torn: $torn, room: $room"
             var fail = false
             val l = LogFile(dir, write = { f, bytes ->
-                if (fail) { f.write(bytes, 0, bytes.size - 1); f.close(); throw IOException("ENOSPC") } // now setLength fails as well
+                if (fail) { f.write(bytes, 0, bytes.size - torn); f.close(); throw IOException("ENOSPC") } // now setLength fails as well
                 f.write(bytes)
             })
             l.begin(GEN)
