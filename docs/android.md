@@ -567,12 +567,15 @@ tap beside the button opens the app on Today.
   newer list arrives the widget counts the dose as taken. A reminder of exactly those doses does not ring in the minute.
 - **Phone full at the end of the minute:** the press stays with its time, the row says "phone full, not
   saved yet" (past midnight too, and never "All done today" with it), and every later hand-over tries
-  again. It ends when a hand-over works, a new list has the dose taken or skipped, or the vault is
+  again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "not saved
+  yet, open the app", and the next acknowledged press makes room. It ends when a hand-over works, a new list has the dose taken or skipped, or the vault is
   closed or another one opened; never by age. **Full at the tap:** nothing is saved, the dose stays open and the app opens on it.
 - **Log** (four hours after the dose's time, or from 40 waiting presses on: the queue drops its oldest at 50)
   opens the app at the dose's link and writes nothing.
 - **Store of the presses:** same storage and backup rules as the list. Only `Notifications.clear` deletes a
   press that is still waiting; dropping the list, a full phone and removing the last widget do not.
+- **Acknowledged Takes:** noted beside the list before they leave the queue. A note that cannot be written leaves
+  them there; the page's next replay of the same press writes nothing.
 - **Honest states:** a list that does not cover today or was made for another time zone shows "Open
   the app to see today's doses", without names or a count. Zones compare by their rules: the page
   and Android may name one zone differently.

@@ -175,10 +175,10 @@ class TodayWidget : AppWidgetProvider() {
             arm(c, null)
         }
 
-        /** A file that cannot be deleted is emptied instead; that also empties the copy in memory if the write fails. */
-        private fun delete(c: Context, prefs: String) {
-            if (!c.deleteSharedPreferences(prefs) && !c.getSharedPreferences(prefs, Context.MODE_PRIVATE).edit().clear().commit()) Log.e("TodayWidget", "$prefs is still on the phone")
-        }
+        /** A file that cannot be deleted is emptied instead; that also empties the copy in memory if the write fails. False: still there. */
+        private fun delete(c: Context, prefs: String): Boolean =
+            (c.deleteSharedPreferences(prefs) || c.getSharedPreferences(prefs, Context.MODE_PRIVATE).edit().clear().commit())
+                .also { if (!it) Log.e("TodayWidget", "$prefs is still on the phone") }
 
         // MARK: Take and Undo
 
@@ -190,12 +190,11 @@ class TodayWidget : AppWidgetProvider() {
 
         /** False: not on the disk. With [undoable] the copy in memory is then as it was too (as [Notifications.press]). */
         private fun save(c: Context, presses: List<JSONObject>, undoable: Boolean): Boolean {
+            fun prefs() = c.getSharedPreferences(PRESSES, Context.MODE_PRIVATE)
+            val old = prefs().getString(SAVED, null)
             // Deleting needs no room: the last press handed over or undone is gone, also on a full phone.
-            if (presses.isEmpty()) return true.also { delete(c, PRESSES) }
-            val p = c.getSharedPreferences(PRESSES, Context.MODE_PRIVATE)
-            val old = p.getString(SAVED, null)
-            if (p.edit().putString(SAVED, JSONArray(presses).toString()).commit()) return true
-            if (undoable) p.edit().putString(SAVED, old).apply()
+            if (if (presses.isEmpty()) delete(c, PRESSES) else prefs().edit().putString(SAVED, JSONArray(presses).toString()).commit()) return true
+            if (undoable) prefs().edit().putString(SAVED, old).commit()
             return false
         }
 
@@ -223,7 +222,8 @@ class TodayWidget : AppWidgetProvider() {
             val item = plan(c)?.days?.flatMap { it.items }?.firstOrNull { it.slotUnix == slot }
             val doses = item?.open?.filter { it.medId in asked && row != null && it.medId in row.medIds }
             if (row == null || doses.isNullOrEmpty()) return refresh(c).let {}
-            val stored = row.button == WidgetList.Button.TAKE && save(c, saved(c) + JSONObject().put("host", host).put("slotUnix", slot)
+            // The vault's host first: with it only in memory, a restart would void the Take as another vault's.
+            val stored = row.button == WidgetList.Button.TAKE && Notifications.onDisk(c) && save(c, saved(c) + JSONObject().put("host", host).put("slotUnix", slot)
                 .put("medIds", JSONArray(doses.map { it.medId })).put("names", JSONArray(doses.map { it.name })).put("atMs", clock()), undoable = true)
             Log.i("TodayWidget", "take stored=$stored")
             refresh(c)
@@ -245,8 +245,8 @@ class TodayWidget : AppWidgetProvider() {
 
         /**
          * The one way out: [Notifications.press] with the press's own time, then the live page is told, as
-         * [Notifications.Act] does. A press of another vault is void. Not stored (a full phone): it stays for the
-         * next time. Ended between the two writes it is handed over twice, and the queue keeps one.
+         * [Notifications.Act] does. A press of another vault is void. Not stored (a full phone), or no room in the
+         * queue but by dropping another press: it stays for the next time. Ended between the two writes it is handed over twice, and the queue keeps one.
          */
         private fun hand(c: Context, all: Boolean, now: Long = now()) {
             val host = Notifications.host(c)
@@ -257,13 +257,16 @@ class TodayWidget : AppWidgetProvider() {
                 if (!all && undoable(p, now)) return@filter true
                 val slot = p.getLong("slotUnix")
                 val row = JSONObject().put("tag", tag(slot)).put("slotUnix", slot).put("medIds", p.getJSONArray("medIds")).put("actions", JSONArray().put("take"))
-                !Notifications.press(c, host, "take", row, p.getLong("atMs") / 1000).also { if (it) queued = true }
+                !(roomFor(c, host) && Notifications.press(c, host, "take", row, p.getLong("atMs") / 1000)).also { if (it) queued = true }
             }
             if (left.size == presses.size) return
             save(c, left, undoable = false)
             Log.i("TodayWidget", "handed over ${presses.size - left.size}, left ${left.size}")
             if (queued && host != null) Push.live?.get()?.notificationAction(host)
         }
+
+        /** The queue takes one more without dropping its oldest. Everything that queues runs on the main thread. */
+        private fun roomFor(c: Context, host: String) = Notifications.queued(c, host).size < Notifications.QUEUE_CAP
 
         /** A newer list has these doses taken or skipped: a saved Take of them is over and is not sent. */
         private fun settle(c: Context, plan: WidgetList.Plan) {
@@ -276,12 +279,20 @@ class TodayWidget : AppWidgetProvider() {
             if (left.map { it.toString() } != presses.map { it.toString() }) save(c, left, undoable = false)
         }
 
-        /** The page replayed these Takes: still taken here until its next list, which decides. */
-        internal fun acked(c: Context, host: String, takes: List<JSONObject>) { guarded {
-            if (takes.isEmpty() || !unlocked(c) || ids(c).isEmpty() || store(c).getString(HOST, null) != host) return@guarded
-            val all = acked(c) + takes.map { JSONObject().put("slotUnix", it.getLong("slotUnix")).put("medIds", it.getJSONArray("medIds")).put("ackUnix", now()) }
-            store(c).edit().putString(ACKED, JSONArray(all).toString()).commit()
-        } }
+        /**
+         * The page replayed these Takes: still taken here until its next list, which decides. False: not on the disk,
+         * and after a restart the stored list would offer them again; they must stay in the queue.
+         */
+        internal fun acked(c: Context, host: String, takes: List<JSONObject>): Boolean {
+            if (takes.isEmpty()) return true
+            var safe = false
+            guarded {
+                safe = unlocked(c) && (ids(c).isEmpty() || store(c).getString(HOST, null) != host || store(c).edit().putString(ACKED, JSONArray(
+                    acked(c) + takes.map { JSONObject().put("slotUnix", it.getLong("slotUnix")).put("medIds", it.getJSONArray("medIds")).put("ackUnix", now()) }
+                ).toString()).commit())
+            }
+            return safe
+        }
 
         /** A saved Take has every dose of this reminder: it is not to ring again. Never opens the store while locked. */
         internal fun covers(c: Context, host: String, row: JSONObject): Boolean = runCatching {
@@ -369,8 +380,9 @@ class TodayWidget : AppWidgetProvider() {
             setTextViewText(R.id.wd_name, r.names)
             show(R.id.wd_name, roomy || !r.waiting)
             show(R.id.wd_note, r.waiting)
+            setTextViewText(R.id.wd_note, note(c, host).replaceFirstChar(Char::uppercase))
             // The whole small widget is one row and one tap target.
-            if (r.waiting) setContentDescription(android.R.id.background, spoken(r))
+            if (r.waiting) setContentDescription(android.R.id.background, spoken(c, host, r))
             button(c, host, r, first = true, room = roomy)
         }
 
@@ -384,7 +396,8 @@ class TodayWidget : AppWidgetProvider() {
                 setTextViewText(R.id.wd_time, "${r.label} ${r.time}" + if (r.meds > 1 && r.take == null) " · ${r.meds} meds" else "")
                 colour(r)
                 show(R.id.wd_note, r.waiting)
-                if (r.waiting) setContentDescription(R.id.wd_row, spoken(r))
+                setTextViewText(R.id.wd_note, "· ${note(c, host)}")
+                if (r.waiting) setContentDescription(R.id.wd_row, spoken(c, host, r))
                 button(c, host, r, r === first, room = true)
             })
         }
@@ -392,7 +405,10 @@ class TodayWidget : AppWidgetProvider() {
         private fun RemoteViews.colour(r: WidgetList.Row) =
             setColor(R.id.wd_time, "setTextColor", if (r.missed) R.color.wd_danger else if (r.take != null) R.color.wd_ok else R.color.wd_fg_2)
 
-        private fun spoken(r: WidgetList.Row) = "${r.names}, taken at ${r.time}. Your phone is full, so this isn't saved yet. Opens the app."
+        /** Why a Take waits: a full phone, or a full queue, which the app empties. */
+        internal fun note(c: Context, host: String) = if (roomFor(c, host)) "phone full, not saved yet" else "not saved yet, open the app"
+        private fun spoken(c: Context, host: String, r: WidgetList.Row) = "${r.names}, taken at ${r.time}. " +
+            (if (roomFor(c, host)) "Your phone is full, so this isn't saved yet." else "This isn't saved yet.") + " Opens the app."
 
         /** Only the [first] Take is sun. */
         private fun RemoteViews.button(c: Context, host: String, r: WidgetList.Row, first: Boolean, room: Boolean) {

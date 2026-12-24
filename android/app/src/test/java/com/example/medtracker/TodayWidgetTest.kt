@@ -590,6 +590,84 @@ class TodayWidgetTest {
         assertEquals("https://a.test/?tab=meds", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity.dataString)
     }
 
+    /** Between the tap and the end of the minute other buttons may fill the queue: no press is dropped for the Take. */
+    @Test
+    fun aQueueFullAtTheHandOverKeepsEveryPressAndTheTake() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        for (i in 1..50L) assertTrue(Notifications.press(c, "a.test", "take", reminder("s:$i", noon, "x").put("slotUnix", i), noon))
+        at(60)
+        TodayWidget.refresh(c)
+        assertEquals("the oldest is still there", (1..50L).toList(), queue().map { it.getLong("slotUnix") })
+        assertTrue(presses.readText().contains("${noon * 1000}"))
+        assertTrue(row().waiting)
+        assertEquals("the phone is not full", "not saved yet, open the app", TodayWidget.note(c, "a.test"))
+        // The page replayed one: there is room now.
+        Notifications.ack(c, "a.test", JSONArray().put(queue().first().getString("id")))
+        assertEquals((2..50L) + noon, queue().map { it.getLong("slotUnix") })
+        assertEquals("its own time", noon, queue().last().getLong("atUnix"))
+        assertFalse(presses.exists())
+    }
+
+    /** The process ends: what only the memory had is gone. */
+    private fun restart() = Class.forName("android.app.ContextImpl").getDeclaredField("sSharedPrefsCache").run { isAccessible = true; set(null, null) }
+
+    @Test
+    fun anAckTheWidgetCannotStoreLeavesTheTakeInTheQueue() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(60)
+        TodayWidget.refresh(c)
+        val id = queue().single().getString("id")
+        full(de = false) { Notifications.ack(c, "a.test", JSONArray().put(id)) }
+        restart()
+        assertEquals("the same press, for the page's next replay", listOf(id), queue().map { it.getString("id") })
+        assertEquals("the old list does not offer it again", "All done today", TodayWidget.frame(c).title)
+        Notifications.ack(c, "a.test", JSONArray().put(id))
+        restart()
+        assertTrue(queue().isEmpty())
+        assertEquals("All done today", TodayWidget.frame(c).title)
+    }
+
+    /** Else a restart would hand over a Take the person has undone. */
+    @Test
+    fun anUndoThatDoesNotReachTheDiskIsNotShown() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(5)
+        val dir = presses.parentFile!!
+        assertTrue(dir.setWritable(false))
+        try {
+            undo()
+            assertTrue(presses.exists())
+            assertEquals(Button.UNDO, row().button)
+        } finally { dir.setWritable(true) }
+        undo()
+        assertFalse(presses.exists())
+        assertEquals(Button.TAKE, row().button)
+    }
+
+    /** Signed in on a full phone: a restart forgets the vault, and with it the Take. */
+    @Test
+    fun noTakeWhileTheVaultItselfIsNotOnTheDisk() {
+        at(0)
+        full(de = true) {
+            Notifications.schedule(c, "b.test", JSONArray())
+            assertEquals(true, TodayWidget.set(c, "b.test", doses(0, "m" to "open")))
+            take()
+            assertFalse(presses.exists())
+            assertEquals("still open", Button.TAKE, row().button)
+        }
+        take()
+        restart()
+        at(60)
+        TodayWidget.refresh(c)
+        assertEquals(listOf(noon), queue("b.test").map { it.getLong("atUnix") })
+    }
+
     @Test
     fun theSameDoseTakenInTheShadeAndOnTheWidgetIsOneEntry() {
         val shade = reminder("s:$noon", now + 900, "m")

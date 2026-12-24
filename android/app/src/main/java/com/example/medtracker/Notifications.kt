@@ -446,6 +446,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
 
         internal fun queued(c: Context, host: String) = queued(store(c), host)
 
+        /** Writes what a full phone refused earlier; false: still not on the disk. */
+        internal fun onDisk(c: Context): Boolean = store(c).edit().commit()
+
         /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
         private fun queued(s: SharedPreferences, host: String): List<JSONObject> =
             objects(runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull())
@@ -471,9 +474,12 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val drop = strings(ids).toSet()
             if (drop.isEmpty()) return
             val s = store(c)
-            val (done, left) = queued(s, host).partition { it.optString("id") in drop }
-            TodayWidget.acked(c, host, done.filter { it.optString("action") == "take" })
-            s.edit().putString(QUEUE + host, JSONArray(left).toString()).commit()
+            val all = queued(s, host)
+            val takes = all.filter { it.optString("id") in drop && it.optString("action") == "take" }
+            // Not covered on the widget's disk: these stay, and the page's next replay of them writes nothing.
+            val stay = if (TodayWidget.acked(c, host, takes)) emptyList() else takes
+            s.edit().putString(QUEUE + host, JSONArray(all.filter { it.optString("id") !in drop || it in stay }).toString()).commit()
+            TodayWidget.commit(c, all = false) // a Take that found the queue full
         }
 
         /**

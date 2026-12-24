@@ -16,6 +16,8 @@ invariants:
   - A dose taken on the reminder, in the app and on the widget is one dose and one stock change
   - A phone with no room at the tap records nothing, keeps the dose open and opens the app
   - A phone with no room at the end of the minute says "phone full, not saved yet" until it is stored, never "All done today", and then stores the time of the tap
+  - With 50 presses of other buttons queued meanwhile the Take waits ("not saved yet, open the app"); none of them is dropped for it
+  - An acknowledged Take is never offered again by the old list, also when the phone was full at the acknowledgement and restarted
   - Sign-out, erase or an account switch drops a Take that is still waiting; removing the last widget does not
   - Four hours after its time a dose offers Log, which opens the app and records nothing
 covered_by:
