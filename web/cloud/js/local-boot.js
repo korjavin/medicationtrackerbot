@@ -56,6 +56,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // below runs and MedTrackerCloudReady never resolves, so the app behind
         // it neither reads nor writes: a read materializes rows too.
         const store = await policy.checkStore({ win: window });
+        policy.showReloadNoteOnce(store, { win: window });
         if (store !== 'start') {
             (await import('/js/local-lost.js')).showHeldScreen(store, { win: window });
             return new Promise(() => {});

@@ -143,6 +143,7 @@ final class FlowQALocalStateTests: XCTestCase {
     /// WebKit's database process dies during saves, the app runs on: one
     /// reload, every record there, no loss screen, no second reload, and the
     /// entry whose save failed is there exactly once after the person's retry.
+    /// The app says once that it had to reload (bd med-4kmt.18).
     func testDatabaseProcessKilledDuringSaves() throws {
         flow = "local-db-process"
         try seed()
@@ -164,6 +165,7 @@ final class FlowQALocalStateTests: XCTestCase {
             try need(seen["loads"] as? Int == 2, "round \(round): not one reload: \(QA.json(seen))")
             try need((seen["before"] as? Int ?? 0) > 0 && seen["missing"] as? Int == 0, "round \(round): records missing: \(QA.json(seen))")
             try need((seen["notOnce"] as? [Any])?.isEmpty == true, "round \(round): a save is not there exactly once: \(QA.json(seen))")
+            try need(seen["notes"] as? Int == 1, "round \(round): the reload message is not there once: \(QA.json(seen))")
             try need(state() == "has-data", "round \(round): the state is \(state() ?? "none")")
             if seen["unconfirmed"] != nil { unconfirmed += 1 }
             stopAll()
