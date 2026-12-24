@@ -283,6 +283,10 @@ export async function recomputeAndPush(ctx, opts = {}) {
     domain.getDeliveryPref(),
   ]);
   if (opts.askPermission) askPermissionIfNeeded(ctx, opts, entries, pref);
+  // For readRepeatPref: this device's schedule once more, through the debounce.
+  const { askPermission, afterPull, ...rest } = opts;
+  repeats.again = !!opts.prefAgain;
+  repeats.replan = () => recomputeOnArrival(ctx, { arrived: true }, { ...rest, prefAgain: true });
   if (opts.relay === false) {
     await scheduleLocalNotifications(entries, { delivery: 'webpush' }, { generic: pref.lockscreen === 'generic' }, repeats);
     return;
@@ -485,12 +489,37 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
 // else (bd med-pr8w): the list replaces the device's, so without repeats an open
 // dose would not ring again, and without openTags one due this moment is not
 // kept. The pref this page read last counts, else the default (repeats on).
+//
+// Once it can be read again the reminders are planned anew: a late answer
+// starts one run, a failed read one more try after a minute; a write or a
+// return to the app reads it anyway. The run started here (`again`) starts
+// another only when its own late answer changes the pref, so this never loops.
+const REPEAT_PREF_RETRY_MS = 60_000;
 let lastRepeatPref = {};
-async function readRepeatPref(repeats) {
+let prefReads = 0; // reads started
+let prefAnswered = 0; // the newest read that answered
+let prefRetry = null;
+async function readRepeatPref({ readPref, again, replan }) {
+  const nr = ++prefReads;
+  const read = readPref().then((pref) => {
+    if (nr < prefAnswered) return; // a newer read has answered
+    prefAnswered = nr;
+    lastRepeatPref = pref;
+  });
   try {
-    lastRepeatPref = await withTimeout(repeats.readPref(), LOCAL_SCHEDULE_TIMEOUT_MS);
+    await withTimeout(read, LOCAL_SCHEDULE_TIMEOUT_MS);
   } catch (e) {
     console.error('[reminders] repeat pref not read, using the last known', e);
+    const used = JSON.stringify(lastRepeatPref);
+    read.then(() => {
+      if (nr === prefAnswered && (!again || JSON.stringify(lastRepeatPref) !== used)) replan();
+    }, () => {
+      if (again || prefRetry || nr < prefAnswered) return;
+      prefRetry = setTimeout(() => {
+        prefRetry = null;
+        if (prefAnswered < prefReads) replan();
+      }, REPEAT_PREF_RETRY_MS);
+    });
   }
   return lastRepeatPref;
 }
@@ -740,4 +769,6 @@ export function cancelReminderRecompute(ctx) {
   clearTimeout(timers.get(key));
   timers.delete(key);
   askPending.delete(key);
+  clearTimeout(prefRetry);
+  prefRetry = null;
 }

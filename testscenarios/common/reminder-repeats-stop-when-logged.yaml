@@ -14,7 +14,7 @@ invariants:
   - While the dose is open, the phone re-sends the reminder (strict-time meds every 30 min, others every 60 min, until slot + 4 h)
   - After the take or skip, no repeat for that slot arrives on this phone
   - The slot's notification is removed from the shade once it is done
-  - A phone that cannot read the repeat setting still updates its reminders within about 10 s; an open dose keeps its notification, its repeats and its buttons, as the setting was last read (repeats on if never)
+  - A phone that cannot read the repeat setting still updates its reminders within about 10 s; an open dose keeps its notification, its repeats and its buttons, as the setting was last read (repeats on if never); a dose taken or skipped stays quiet, and the reminders follow the setting as soon as it can be read again
   - A slot with one dose still open keeps repeating and names only that dose
   - Telegram and Web Push on other devices never receive a repeat row
   - A take or a repeats-Off made on another device stops this phone's repeats once a sync brings it in, without leaving or reopening the app

@@ -857,9 +857,10 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
 
   // bd med-pr8w: the repeat pref is read inside the queue of schedules.
   describe('a record read that is slow or never answers', () => {
+    afterEach(() => cancelReminderRecompute(ctx));
     // records whose first read of `type` waits for `answer`; later reads answer.
-    const slowOnce = (type, answer) => {
-      const records = fakeRecords(repeatVault());
+    const slowOnce = (type, answer, vault = repeatVault()) => {
+      const records = fakeRecords(vault);
       const { list } = records;
       let first = true;
       records.list = async (t) => {
@@ -921,6 +922,79 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
       const [items, openTags] = shell.schedule.mock.calls[1];
       expect(slotTagged(items)).toEqual([]);
       expect(openTags).toContain(`s:${SLOT_0800}`);
+    });
+
+    // The page has never read the pref: a fresh module, as after opening the app.
+    const freshStart = async (records) => {
+      vi.resetModules();
+      const fresh = await import('../reminders.js');
+      return fresh.recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+    };
+    const taken = [1, 2].map((id) => ({
+      recordId: `intake-${id}-${SLOT_0800}`, deleted: false, medication_id: id, status: id === 1 ? 'TAKEN' : 'SKIPPED',
+      scheduled_at: new Date(SLOT_0800 * 1000).toISOString(), taken_at: new Date(REPEAT_NOW).toISOString(), source: 'schedule',
+    }));
+
+    it('never read and the read fails: repeats are on, but a dose taken or skipped stays quiet', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const failing = (vault) => slowOnce('reminderrepeatpref', Promise.reject(new Error('closed')), vault);
+      await freshStart(failing(vaultWithPref('off')));
+      await freshStart(failing({ ...vaultWithPref('off'), intake: taken }));
+      const [open, done] = shell.schedule.mock.calls;
+      expect(slotTagged(open[0])).toHaveLength(8);
+      expect(slotTagged(done[0])).toEqual([]);
+      expect(done[1]).not.toContain(`s:${SLOT_0800}`);
+    });
+
+    it('repeats are off, the first read answers late: one new run takes the repeats away, and no further one', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const late = new Promise((done) => { setTimeout(done, 30_000); });
+      const run = freshStart(slowOnce('reminderrepeatpref', late, vaultWithPref('off')));
+      await vi.advanceTimersByTimeAsync(11_000);
+      await run;
+      expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
+      await vi.advanceTimersByTimeAsync(18_000);
+      expect(shell.schedule).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(shell.schedule).toHaveBeenCalledTimes(2);
+      expect(slotTagged(shell.schedule.mock.calls[1][0])).toEqual([]);
+      expect((await import('../push.js')).pushSchedule).toHaveBeenCalledTimes(1); // the device's schedule only
+    });
+
+    it('repeats are off, the first read fails: one more try after a minute takes the repeats away', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      await freshStart(slowOnce('reminderrepeatpref', Promise.reject(new Error('closed')), vaultWithPref('off')));
+      expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(shell.schedule).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(shell.schedule).toHaveBeenCalledTimes(2);
+      expect(slotTagged(shell.schedule.mock.calls[1][0])).toEqual([]);
+    });
+
+    it.each([
+      ['fails', () => Promise.reject(new Error('closed'))],
+      ['takes 15 s', () => new Promise((done) => { setTimeout(done, 15_000); })],
+    ])('every read of the pref %s: one more run, no loop', async (_, answer) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const records = fakeRecords(vaultWithPref('off'));
+      const { list } = records;
+      records.list = async (type) => {
+        if (type === 'reminderrepeatpref') await answer();
+        return list(type);
+      };
+      const run = freshStart(records);
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      await run;
+      expect(shell.schedule).toHaveBeenCalledTimes(2);
     });
 
     it('an answer after 9 s loses nothing', async () => {
