@@ -42,7 +42,7 @@ const (
 	// hosted-relay context: unlike Tier 1's direct shim-to-tab connection,
 	// this endpoint sits between the client and the relay by explicit user
 	// consent (Task 1's leakage table), so it says so plainly.
-	hostedToolDescriptionSuffix = " This connector reaches your unlocked Med Tracker browser tab end-to-end encrypted via the relay; by enabling it you consented to this server seeing MCP requests and responses in transit (never stored). If no device is unlocked and online, it returns a clear error instead of hanging."
+	hostedToolDescriptionSuffix = " This connector reaches your unlocked Med Tracker browser tab through this server; by enabling it you consented to this server seeing MCP requests and responses in transit (never stored). If no device is unlocked and online, it returns a clear error instead of hanging."
 )
 
 // normalizeMCPToken lowercases and strips hyphens, so "XXX-XXX", "xxxxxx",

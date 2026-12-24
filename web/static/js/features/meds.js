@@ -83,11 +83,22 @@ function _pad2(n) {
 // (features/today-loader.js, bd med-ry7b.7) all count it. While a write's
 // optimistic flip is pending fetchFresh yields null and the flipped rows are
 // read back instead of the pre-write projection.
-async function readPendingDoses(nowMs = Date.now()) {
-    const path = `/api/doses?status=due,snoozed&to=${new Date(nowMs).toISOString()}`;
+function readPendingDoses(nowMs = Date.now()) {
+    return _readDoseRows(MEDS_TIMELINE_PENDING_KEY, `/api/doses?status=due,snoozed&to=${new Date(nowMs).toISOString()}`);
+}
+
+// The rows, fresh or else cached; null = they could not be read. With neither
+// it reads once more: an invalidation meanwhile throws a good read away and
+// empties the cache (bd med-4kmt.20).
+async function _readDoseRows(key, path) {
     const fetchRows = () => Promise.resolve().then(() => apiCall(path)).catch(() => null);
-    const fresh = await window.DataStore.fetchFresh(MEDS_TIMELINE_PENDING_KEY, fetchRows, ['history']).catch(() => null);
-    return Array.isArray(fresh) ? fresh : readCachedPendingDoses();
+    for (let reads = 0; reads < 2; reads++) {
+        const fresh = await window.DataStore.fetchFresh(key, fetchRows, ['history']).catch(() => null);
+        if (Array.isArray(fresh)) return fresh;
+        const cached = await Promise.resolve().then(() => window.DataStore.getCached(key)).catch(() => null);
+        if (Array.isArray(cached)) return cached;
+    }
+    return null;
 }
 
 // The cached pending set, no fetch: Today's first paint.
@@ -290,7 +301,10 @@ function asNeededMeds() {
 // group (MedicationUtils.groupMyMeds) — Needs a refill, Scheduled, When
 // needed, Not in use, the Archived fold — then a neutral Add medication.
 // Taking scheduled doses lives on the Timeline.
+let _medsUnread = false; // module-state: the list's last read failed with nothing cached: empty is not "none"
+
 function renderMeds() {
+    _medsUnread = false;
     // A page torn down while loadMeds awaited its reads has nothing to paint.
     const list = document && document.getElementById('med-list');
     if (!list) return;
@@ -1154,6 +1168,11 @@ function renderTimeline({ anchor = false } = {}) {
     const meds = Array.isArray(medications) ? medications : [];
     const all = Array.isArray(state.rows) ? state.rows : [];
     if (meds.length === 0 && all.length === 0) {
+        if (_medsUnread) {
+            list.appendChild(createOfflineEmptyState());
+            syncMedsAddButton();
+            return;
+        }
         const card = _medsEl('div', 'wg-card wg-card--flush');
         card.appendChild(createEmptyState({
             icon: 'pill',
@@ -1334,14 +1353,9 @@ async function _tlRead(list, seq, anchor) {
     if (!Array.isArray(medications) || medications.length === 0) await loadMeds();
     const nowMs = Date.now();
     const iso = (days) => new Date(nowMs + days * 86400000).toISOString();
-    const read = async (key, path) => {
-        const fetchRows = () => Promise.resolve().then(() => apiCall(path)).catch(() => null);
-        const fresh = await window.DataStore.fetchFresh(key, fetchRows, ['history']).catch(() => null);
-        return Array.isArray(fresh) ? fresh : window.DataStore.getCached(key).catch(() => null);
-    };
     const [rows, pending] = await Promise.all([
         // Ahead: at least 8 days, so TL3's "Next:" finds a weekly dose too.
-        read(MEDS_TIMELINE_KEY, `/api/doses?from=${iso(-(state.back + MEDS_TIMELINE_PAGE_DAYS + 1))}&to=${iso(Math.max(state.ahead + MEDS_TIMELINE_PAGE_DAYS + 1, 8))}`),
+        _readDoseRows(MEDS_TIMELINE_KEY, `/api/doses?from=${iso(-(state.back + MEDS_TIMELINE_PAGE_DAYS + 1))}&to=${iso(Math.max(state.ahead + MEDS_TIMELINE_PAGE_DAYS + 1, 8))}`),
         readPendingDoses(nowMs),
     ]);
     // A newer read (a later tap or refresh) owns the screen; a page torn down
@@ -1660,6 +1674,7 @@ function openStockSheet(med, opts = {}) {
 }
 
 function renderMedsEmptyState() {
+    _medsUnread = true;
     const list = document.getElementById('med-list');
     if (!list) return;
     list.replaceChildren(createOfflineEmptyState());

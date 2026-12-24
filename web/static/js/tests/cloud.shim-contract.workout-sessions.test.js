@@ -2980,7 +2980,11 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
     // (IndexedDB in a real browser) survive.
     function boot() {
         env = loadCloudShimFrontendEnv({
-            withWorkout: true, wrapApiCallDirect: true, records, now: () => clock,
+            withWorkout: true, wrapApiCallDirect: true, records,
+            // Moves on with each reading: ids are the millisecond plus three random
+            // digits, so on a clock that stands still a plan row and a library row
+            // get the same id once in about a thousand runs, and count as one.
+            now: () => clock++,
         });
         records = env.records;
         cache = installApiCache(env.window, cache ? Object.fromEntries(cache) : {});
