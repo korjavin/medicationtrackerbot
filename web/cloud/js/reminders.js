@@ -51,9 +51,9 @@ export async function computeReminderEntries(ctx, opts = {}) {
   return (await computeReminders(ctx, opts)).entries;
 }
 
-// The horizon entries, plus `repeats()`: the device-only repeat rows and
-// openTags for the same records (domain buildRepeats), computed only when a
-// shell can take them.
+// The horizon entries, plus `repeats`: the device-only repeat rows and
+// openTags for the same records (domain prepareRepeats), computed only when a
+// shell can take them. build(pref) reads nothing; readPref() is a record read.
 async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOverride } = {}) {
   const records = recordsOverride || recordsPort(ctx);
   const now = () => Date.now();
@@ -135,7 +135,7 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
   return {
     entries,
     // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
-    repeats: async () => remindersDomain.buildRepeats(input, await remindersDomain.getRepeatPref()),
+    repeats: { readPref: () => remindersDomain.getRepeatPref(), build: await remindersDomain.prepareRepeats(input) },
     // What a fenced relay PUT carries: the horizon and the med slots still due
     // (med-acmu). The relay drops and sends by its own clock, so both are cut at
     // the server's time (med-zhrx): on a fast device clock a slot the relay
@@ -479,12 +479,27 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
 // sole channel (rule H): local mode (passed in as delivery 'webpush') or an
 // account on Web Push only; 'both' gets tags + openTags and no repeats. Never
 // throws and never hangs: any failure falls back to today's list.
+//
+// A repeat pref that cannot be read, or not within 10 s (a record read has no
+// limit of its own, and every later schedule waits for this one), costs nothing
+// else (bd med-pr8w): the list replaces the device's, so without repeats an open
+// dose would not ring again, and without openTags one due this moment is not
+// kept. The pref this page read last counts, else the default (repeats on).
+let lastRepeatPref = {};
+async function readRepeatPref(repeats) {
+  try {
+    lastRepeatPref = await withTimeout(repeats.readPref(), LOCAL_SCHEDULE_TIMEOUT_MS);
+  } catch (e) {
+    console.error('[reminders] repeat pref not read, using the last known', e);
+  }
+  return lastRepeatPref;
+}
 const GATE_TIMEOUT_MS = 3000;
 async function deviceSchedule(local, pref, repeats) {
   try {
     if (typeof local.supportsActions !== 'function' || !repeats) return null;
     if ((await withTimeout(Promise.resolve(local.supportsActions()), GATE_TIMEOUT_MS)) !== true) return null;
-    const d = await repeats();
+    const d = repeats.build(await readRepeatPref(repeats));
     return {
       cap: Number.isInteger(local.cap) && local.cap > 1 ? local.cap : LOCAL_NOTIFICATION_CAP,
       repeats: pref.delivery === 'webpush' ? d.repeats : [],

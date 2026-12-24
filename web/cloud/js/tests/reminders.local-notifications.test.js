@@ -855,6 +855,97 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(slotTagged(local)).toHaveLength(8);
   });
 
+  // bd med-pr8w: the repeat pref is read inside the queue of schedules.
+  describe('a record read that is slow or never answers', () => {
+    // records whose first read of `type` waits for `answer`; later reads answer.
+    const slowOnce = (type, answer) => {
+      const records = fakeRecords(repeatVault());
+      const { list } = records;
+      let first = true;
+      records.list = async (t) => {
+        if (t === type && first) { first = false; await answer; }
+        return list(t);
+      };
+      return records;
+    };
+    const start = (records) => recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+    const withButtons = (items) => items.filter((i) => i.actions);
+
+    const vaultWithPref = (med) => ({ ...repeatVault(), reminderrepeatpref: [{ recordId: 'reminderrepeatpref', deleted: false, med }] });
+
+    // REPEAT_NOW is ten minutes after the 08:00 doses: open, and on the screen.
+    it.each([
+      ['never answers', () => new Promise(() => {}), 10000],
+      ['fails', () => Promise.reject(new Error('closed')), 0],
+    ])('the repeat pref %s: the open dose keeps its open tag, its repeats and its buttons, and the next run is not held up', async (_, answer, ms) => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const [whole, openTags] = await scheduleWith(shellFake(true), 'webpush'); // the page has read the default
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const stuck = start(slowOnce('reminderrepeatpref', answer()));
+      if (ms) {
+        await vi.advanceTimersByTimeAsync(100); // it is in the queue first
+        const next = start(fakeRecords(repeatVault()));
+        await vi.advanceTimersByTimeAsync(ms - 200);
+        expect(shell.schedule).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(200);
+        await next;
+        expect(shell.schedule).toHaveBeenCalledTimes(2);
+      }
+      await stuck;
+      expect(shell.schedule.mock.calls[0]).toEqual([whole, openTags]);
+      expect(openTags).toContain(`s:${SLOT_0800}`);
+      expect(slotTagged(whole)).toHaveLength(8);
+      expect(slotTagged(whole).every((i) => i.actions.includes('take'))).toBe(true);
+    });
+
+    it('a dose that comes due while the read hangs is named open', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      vi.setSystemTime(SLOT_0800 * 1000 - 5000);
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const run = start(slowOnce('reminderrepeatpref', new Promise(() => {})));
+      await vi.advanceTimersByTimeAsync(10100);
+      await run;
+      expect(shell.schedule.mock.calls[0][1]).toContain(`s:${SLOT_0800}`);
+    });
+
+    it('repeats turned off, and the next read hangs: they stay off, the open tag stays', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      await start(fakeRecords(vaultWithPref('off')));
+      const run = start(slowOnce('reminderrepeatpref', new Promise(() => {})));
+      await vi.advanceTimersByTimeAsync(10100);
+      await run;
+      const [items, openTags] = shell.schedule.mock.calls[1];
+      expect(slotTagged(items)).toEqual([]);
+      expect(openTags).toContain(`s:${SLOT_0800}`);
+    });
+
+    it('an answer after 9 s loses nothing', async () => {
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      const run = start(slowOnce('reminderrepeatpref', new Promise((done) => { setTimeout(done, 9000); })));
+      await vi.advanceTimersByTimeAsync(9100);
+      await run;
+      expect(shell.schedule).toHaveBeenCalledTimes(1);
+      const [items, openTags] = shell.schedule.mock.calls[0];
+      expect(slotTagged(items)).toHaveLength(8);
+      expect(withButtons(items).length).toBeGreaterThan(8);
+      expect(openTags).toContain(`s:${SLOT_0800}`);
+    });
+
+    it('a run whose planning read never answers does not hold up the next one', async () => {
+      const shell = shellFake(true);
+      globalThis.LocalNotifications = shell;
+      start(slowOnce('medication', new Promise(() => {}))); // never settles
+      await start(fakeRecords(repeatVault()));
+      expect(shell.schedule).toHaveBeenCalledTimes(1);
+      expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
+    });
+  });
+
   // The debounced recompute after an in-app take (apishim doseAct) is what
   // removes the slot's repeats from the device.
   it('a take through /api/doses/act drops the slot\'s repeats and its open tag on the next schedule', async () => {
