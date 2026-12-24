@@ -547,7 +547,8 @@ only so far: a tap opens the app on Today.
 - **`widget.set {v: 1, generatedAtUnix, timeZone, fixedZone?, rules, days}`** → `{stored}`. `stored: false`: no
   widget on the home screen, or this vault has sent no `notifications.schedule` since the last
   clear, or the phone has no room for the list; nothing is kept, the old list included, so a full
-  phone shows "Open Med Tracker" until a list fits. Any breach of the grammar, or a list older than the stored one, answers
+  phone shows "Open Med Tracker" until a list fits (deleting needs no room; storage that refuses to
+  delete and to write alike can bring the old list back with the next process). Any breach of the grammar, or a list older than the stored one, answers
   `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
   (the clock was corrected since) refuses nothing: the next list is taken. Unknown item kinds are
   skipped.
