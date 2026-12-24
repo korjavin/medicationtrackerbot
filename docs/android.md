@@ -1804,10 +1804,13 @@ batch with nothing left over).
 - **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
   piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
   open record should go on. From there the same holds. Damage of any other kind at a border is not this shape.
+- **The look itself fails** (a read error, no memory): it is tried once more. After that a bad log is set aside unrepaired, and
+  behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
+  own error says nothing bad about the file.
 - **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
   that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
-  without a word. The folder is set aside like a bad one. The same when the look itself fails (`behind … error <class>`).
+  without a word. The folder is set aside like a bad one.
 - **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
   and setting aside run on every version.
 - **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
@@ -1816,7 +1819,8 @@ batch with nothing left over).
   starts at a later one), `whole` (the damaged entry isn't cut short), `gap` or `other`
   (no clean-up).
 
-Limits: an entry that is split over two blocks is not seen by the look, so behind a bad end the
+Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
+a word. An entry that is split over two blocks is not seen by the look, so behind a bad end the
 folder is set aside, and behind an unfinished one it goes with the end, as today. The clean-up of a large restore is
 usually split. On a phone that stays full, the start after a repair can end set aside too, when the
 engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an

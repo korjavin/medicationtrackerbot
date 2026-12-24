@@ -247,18 +247,31 @@ class LogCutTest {
         assertTrue(lines().single(), " cut repaired unkept bytes=472 " in lines().single())
     }
 
-    /** Nobody knows then whether a save stands behind the damage: never on without a word. */
+    /** Our own failed look never takes a database away that the engine can open; a bad one goes, unrepaired. */
     @Test
-    fun aLookBehindThatFailsSetsTheFolderAside() {
-        for ((bytes, said) in listOf(half to "behind size=224 error IOException", damaged to "bad size=271", res("real-log-repaired-1.bin") to "bad size=4201")) {
+    fun aLookBehindIsTriedTwiceAndThenLeavesTheAnswerToTheScan() {
+        val real = res("real-log-repaired-1.bin")
+        val save = res("behind-save.bin")
+        fun check(times: Int, bytes: ByteArray, said: String, left: Int?, version: String = "113.0.5672.136") {
             fresh()
             nothingSetAside()
+            webView(version)
             val log = put("000007.log", bytes)
+            Faults.unreadable = times
             withFault("readFully", log, calls = 2, on = "java/io/RandomAccessFile") // the look and the kept end
-            assertEquals(said, setOf("wg-aside-1.leveldb"), setAside())
-            assertArrayEquals(said, bytes, File(aside, "wg-aside-1.leveldb/000007.log").readBytes())
-            assertTrue(lines().last(), Regex(" shell log cut $said aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
+            Faults.unreadable = 0
+            assertTrue("$said: ${lines().last()}", Regex(" shell log cut $said ms=\\d+$").containsMatchIn(lines().last()))
+            assertEquals(said, left == null, File(aside, "wg-aside-1.leveldb").exists())
+            if (left != null) assertArrayEquals(said, bytes.copyOf(left), log.readBytes())
+            else assertArrayEquals(said, bytes, File(aside, "wg-aside-1.leveldb/000007.log").readBytes())
         }
+        check(1, half, "cut bytes=60 size=224", 164)
+        check(1, save, "behind size=${save.size} aside bytes=\\d+", null)
+        check(1, real, "repaired bytes=472 cleanups=1 size=4201", 3729)
+        check(2, half, "cut bytes=60 size=224 look error IOException", 164)
+        check(2, half, "unfinished size=224 look error IOException", 224, "160.0.8195.60")
+        check(2, damaged, "bad size=271 aside bytes=\\d+", null)
+        check(2, real, "bad size=4201 aside bytes=\\d+", null)
     }
 
     @Test
@@ -759,9 +772,10 @@ class LogCutTest {
         fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { atSync(); throw IOException("no space") }
         @JvmStatic
         fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
-        /** What stands behind the damage can't be read. */
+        /** So many times what stands behind the damage can't be read. */
+        var unreadable = 0
         @JvmStatic
-        fun readFully(@Suppress("UNUSED_PARAMETER") f: RandomAccessFile, @Suppress("UNUSED_PARAMETER") to: ByteArray): Unit = throw IOException("no read")
+        fun readFully(f: RandomAccessFile, to: ByteArray) { if (unreadable-- > 0) throw IOException("no read") else f.readFully(to) }
         /** The kept end is written, but not safe. */
         @JvmStatic
         fun sync(@Suppress("UNUSED_PARAMETER") fd: FileDescriptor): Unit = throw IOException("no space")

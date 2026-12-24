@@ -290,24 +290,29 @@ internal object LogCut {
         if (s.end == End.BAD) {
             bad = true
             // A look that fails leaves it at bad.
-            if (log) look = try { Look(file, s).takeIf { it.entries.isNotEmpty() } } catch (_: Throwable) { null }
+            if (log) look = try { lookBehind(file, s).takeIf { it.entries.isNotEmpty() } } catch (_: Throwable) { null }
         }
+        var failed = ""
         if (log && s.end == End.UNFINISHED) {
-            // A look that fails counts as a save behind it: the engine would leave that one out without a word.
+            // A look that fails says nothing bad about the file: on as if nothing stood behind.
             val behind = try {
-                if (Look(file, s).entries.any { !it.cleanUp }) "" else null
+                lookBehind(file, s).entries.any { !it.cleanUp }
             } catch (e: Throwable) {
-                " error ${e.javaClass.simpleName}"
+                failed = " look error ${e.javaClass.simpleName}"
+                false
             }
-            if (behind != null) {
+            if (behind) {
                 bad = true
-                return "$BEHIND size=${s.size}$behind"
+                return "$BEHIND size=${s.size}"
             }
         }
-        if (s.end != End.UNFINISHED || !write) return "${s.end.kind} size=${s.size}"
+        if (s.end != End.UNFINISHED || !write) return "${s.end.kind} size=${s.size}$failed"
         val unsynced = shorten(file, s.size, s.good) ?: return "changed size=${s.size}"
-        return "cut bytes=${s.size - s.good} size=${s.size}$unsynced"
+        return "cut bytes=${s.size - s.good} size=${s.size}$unsynced$failed"
     }
+
+    /** Twice, for an error that passes. */
+    private fun lookBehind(file: File, s: Scan) = try { Look(file, s) } catch (_: Throwable) { Look(file, s) }
 
     /** Null: not [from] bytes long any more, so left alone. Else what the line says of the sync, "" if all went well. */
     private fun shorten(file: File, from: Long, to: Long): String? =
