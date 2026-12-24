@@ -290,55 +290,6 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
         });
 
-        // The entry was answered, so it does not wait, and the restarted shell
-        // calls the log without it whole.
-        it.each([
-            ['the page goes on', null],
-            ['killed at the begin', 'on'],
-            ['killed right after the begin', 'after'],
-        ])('an answered entry goes bad while the app runs, %s, restart, loss: every row is back', async (_, kill) => {
-            await logged();
-            await put(80);
-            await settled();
-            shell.log.loseEnd();
-            shell.calls.length = 0;
-            if (kill) shell[kill]['log.begin'] = () => DEAD;
-            await put(81);
-            await vi.waitFor(() => expect(logCalls('log.begin')).toHaveLength(1));
-            if (kill) await wait();
-            else {
-                expect(logCalls('log.begin')[0].args.old).toBe('aside');
-                await settled();
-            }
-            shell.on = {};
-            shell.after = {};
-            shell.log.restart();
-            await logged();
-            await expectLogEqualsStore();
-            const before = await readAllLocalRecords();
-            await loseDatabase();
-            await boot();
-            expect(verdict).toBe('lost');
-            const { LocalNotifications, localStorage, sessionStorage } = env.window;
-            expect(await (await policy()).rebuildLost({ win: { LocalNotifications, localStorage, sessionStorage }, auto: true })).toBe('done');
-            expect(await readAllLocalRecords()).toEqual(expect.arrayContaining(before));
-        });
-
-        it('a shell that goes on answering "damaged": one new log per page', async () => {
-            await logged();
-            shell.on['log.append'] = () => { throw new Error('damaged'); };
-            shell.log.damaged = true;
-            shell.calls.length = 0;
-            await put(80);
-            await wait(200);
-            await put(81);
-            await wait(200);
-            expect(logCalls('log.begin')).toHaveLength(1);
-            shell.on = {};
-            await logged();
-            await expectLogEqualsStore();
-        });
-
         it('killed between commit and send: the next start sends it', async () => {
             await logged();
             const before = shell.log.active;

@@ -58,7 +58,6 @@ const REFUSED = new Set(['too large', 'invalid rows']);
 const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'read failed', 'damaged', 'invalid gen', 'unsupported: old']);
 // Nothing more is sent in this page: the shell also answers "read failed" and
 // "write failed" for a log that is damaged in the middle, and leaves it as it is.
-// "damaged" only the second time (pump).
 const FINAL = new Set(['wrong generation', 'unsupported: old', 'read failed', 'write failed', 'damaged']);
 
 // The log's ids are text and the store's are text or numbers: as JSON, 1 and '1'
@@ -159,7 +158,6 @@ export function startLog({ win }) {
   let filling = false;
   let filled; // the last id the fill sent
   let over = false; // nothing more is sent in this page
-  let renewed = false; // a new log was begun for one that went bad, once per page
   let locked = false;
   let running = false;
   let again = false;
@@ -325,14 +323,7 @@ export function startLog({ win }) {
       } catch (e) {
         if (e === STOPPED) break;
         const kind = KINDS.has(e?.message) ? e.message : 'failed';
-        // Gone bad while the app runs, maybe in an entry that was answered and
-        // so does not wait. A restarted shell may cut it off and call the log
-        // whole, so a new one is begun now; its generation is what lasts.
-        if (kind === 'damaged' && !renewed) {
-          renewed = true;
-          gen = null;
-          again = true;
-        } else if (FINAL.has(kind)) over = true;
+        if (FINAL.has(kind)) over = true;
         if (kind === 'locked') locked = true;
         say(kind);
       }
