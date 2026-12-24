@@ -18,6 +18,11 @@
     return tx;
   };
   const open = IDBFactory.prototype.open;
+  // `--es dblHold <token>` (med-4kmt.16, "nothing reopens"): from the engine's first close on, no open and no delete
+  // of this process reaches the engine. sessionStorage carries it over the page's own reload.
+  const hold = window.__dblHold;
+  let shut = false;
+  const isShut = () => shut || (hold && sessionStorage.getItem('dblHold') === hold);
   let seq = 0;
   const drop = IDBFactory.prototype.deleteDatabase;
   const scratch = (name, what) => {
@@ -27,6 +32,7 @@
     if (window.__dblNoWrite || sessionStorage.getItem('dblNoWrite')) throw new DOMException('off for the control', 'NotAllowedError');
   };
   IDBFactory.prototype.deleteDatabase = function (name) {
+    if (isShut()) { console.log(`dbl open ${JSON.stringify({ db: name, ev: 'held delete' })}`); return new EventTarget(); }
     scratch(name, 'delete');
     const req = drop.call(this, name);
     if (name === 'wg-scratch') {
@@ -38,9 +44,11 @@
   IDBFactory.prototype.open = function (...args) {
     scratch(args[0], 'open');
     const n = ++seq;
-    const by = String(new Error().stack).split('\n').slice(2, 6)
-      .map((l) => l.trim().replace(/https:\/\/[^/]+/, '')).join(' < ').slice(0, 400);
+    const by = String(new Error().stack).split('\n').slice(2, 12)
+      .map((l) => l.trim().replace(/https:\/\/[^/]+/, '')).join(' < ').slice(0, 1200);
     const say = (ev, more) => console.log(`dbl open ${JSON.stringify({ n, db: args[0], ev, ...more, by })}`);
+    if (isShut()) { say('held'); return new EventTarget(); }
+    say('asked');
     const req = open.apply(this, args);
     req.addEventListener('upgradeneeded', (e) => say('upgrade', { old: e.oldVersion, dataLoss: e.dataLoss, dataLossMessage: e.dataLossMessage }));
     if (args[0] === 'wg-scratch') {
@@ -59,7 +67,7 @@
     }
     req.addEventListener('success', () => {
       say('success');
-      req.result.addEventListener('close', () => say('close'));
+      req.result.addEventListener('close', () => { say('close'); if (hold) { shut = true; sessionStorage.setItem('dblHold', hold); } });
       req.result.addEventListener('versionchange', (e) => say('versionchange', { to: e.newVersion }));
     });
     req.addEventListener('error', () => say('error', { error: String(req.error) }));

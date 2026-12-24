@@ -142,7 +142,7 @@ export async function makeLab(ctx) {
           }
         })().catch((e) => console.log(`dbl error ${e}`)).then(() => setTimeout(() => { // did the person get a message (med-9h3o)?
           console.log(`dbl message ${document.querySelector('.mt-confirm-modal')?.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) || 'none'}.`);
-        }, 800));
+        }, 300));
         return true;
       }, from);
     },

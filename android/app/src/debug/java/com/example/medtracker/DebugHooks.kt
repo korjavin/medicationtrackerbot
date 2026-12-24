@@ -26,7 +26,8 @@ internal object DebugHooks {
         android.util.Log.i("dbl", "webview in ${activity.application.javaClass.name}")
         // The control arm: `--ez dblNoWrite true` refuses the scratch database of med-4kmt.13, nothing else.
         val off = if (activity.intent?.getBooleanExtra("dblNoWrite", false) == true) "window.__dblNoWrite = true;\n" else ""
-        WebViewCompat.addDocumentStartJavaScript(w, off + activity.assets.open("dbl-spy.js").bufferedReader().use { it.readText() }, rules)
+        val hold = activity.intent?.getStringExtra("dblHold")?.takeIf { it.matches(Regex("\\w{1,20}")) }?.let { "window.__dblHold = '$it';\n" } ?: ""
+        WebViewCompat.addDocumentStartJavaScript(w, off + hold + activity.assets.open("dbl-spy.js").bufferedReader().use { it.readText() }, rules)
         if (activity.intent?.getBooleanExtra("qaSoftAuthn", false) != true) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         runCatching {

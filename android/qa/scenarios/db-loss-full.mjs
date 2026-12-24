@@ -12,9 +12,11 @@ const CASES = {
   'one save | today': {}, 'one save | cut': { cut: true },
   'half record | today': { half: true }, 'half record | cut': { half: true, cut: true },
   'saves until refused, then stopped | today': { burst: true }, 'saves until refused, then stopped | cut': { burst: true, cut: true },
+  // med-4kmt.16, Archie 110923: at the engine's first close the page opens nothing more and the script stops the app.
+  'saves until refused, then stopped | cut, nothing reopens': { burst: true, cut: true, hold: true },
 };
 const names = Object.keys(CASES);
-const PLAN = { pilot: { tries: 1, cases: names }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4) }, product: { tries: 15,cases: names } };
+const PLAN = { zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: names.slice(4) }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -57,13 +59,21 @@ export async function run(ctx, part, product = false) {
     return { log: of(d.log), manifest: of(d.manifest), files: d.files, why: d.log?.why };
   };
   /** Wait for what the person sees (dbl-spy.js), then say it with what the engine said. */
-  const outcome = async (t, ms = 45_000) => {
+  /** Everything about opening from the first close on: who asked (the call chain) and what came of it. */
+  const afterClose = (opens) => { const k = opens.findIndex((o) => o.ev === 'close'); return k < 0 ? [] : opens.slice(k, k + 40).map((o) => `${o.at} ${o.db} ${o.ev} ${o.error || ''}${o.ev === 'asked' || o.ev === 'held' ? ` ${o.by}` : ''}`.slice(0, 900)); };
+  /** Stop the app as soon as the engine has closed the database. Answers whether it had. */
+  const stopAtClose = async (t, ms) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) if ((await lab.logs(t)).opens.some((o) => o.ev === 'close')) { await lab.stop(); return true; }
+    return false;
+  };
+  const outcome = async (t, ms = 45_000, hold = false) => {
     const said = async () => [...(await shell(`logcat -d -v epoch -T ${t} | grep "dbl shown"; true`)).matchAll(/dbl shown (\w+)/g)].map((m) => m[1]);
-    for (const end = Date.now() + ms; Date.now() < end && !(await said()).length;) await sleep(700);
-    await sleep(3000);
+    for (const end = Date.now() + ms; Date.now() < end && !(await said()).length;) { if (hold && await stopAtClose(t, 1)) break; await sleep(300); }
+    const stopped = hold ? await stopAtClose(t, 3000) : (await sleep(3000), false);
     const l = await lab.logs(t);
     return {
-      shown: (await said()).at(-1) || 'nothing',
+      shown: stopped ? 'stopped at the close' : (await said()).at(-1) || 'nothing',
+      afterClose: afterClose(l.opens),
       // Not lab's lossLine: "Failed to open" can be the full disk alone.
       loss: l.opens.some((o) => o.dataLoss === 'total') || l.chromium.some((x) => /corrupted \(and deleted\)/.test(x)),
       openErrors: [...new Set(l.opens.filter((o) => o.ev === 'error').map((o) => `${o.db}: ${o.error}`))],
@@ -80,13 +90,13 @@ export async function run(ctx, part, product = false) {
     return { ...one, records: Object.keys(st.seed).length, missing: base.filter((x) => !(x in st.seed)).length, ns: st.ns };
   };
   const estimate = (p) => p.evaluate(async () => { const e = await navigator.storage.estimate(); return { usageKB: Math.round(e.usage / 1024), quotaKB: Math.round(e.quota / 1024) }; }).catch((e) => String(e).slice(0, 120));
-  const go = async () => {
+  const go = async (hold) => {
     if (await lab.alive()) throw new Error('the last process is still there');
     await sleep(1200);
     const t = await lab.now();
     await shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
-    await shell(`am start -W -n ${pkg}/${app.activity}`);
-    return outcome(t);
+    await shell(`am start -W -n ${pkg}/${app.activity}${hold ? ` --es dblHold h${t.replace('.', '')}` : ''}`);
+    return outcome(t, 45_000, hold);
   };
 
   let base;
@@ -112,9 +122,10 @@ export async function run(ctx, part, product = false) {
 
   let n = 100;
   const has = product && (await lab.hasCut());
-  const { tries } = PLAN[part];
-  const cases = PLAN[part].cases.filter((x) => !product || x.endsWith(has ? '| cut' : '| today'));
-  for (let i = 0; i < tries; i++) for (const level of LEVELS) for (const name of cases) {
+  const { tries, spare = 0, levels = LEVELS, fullStarts = 2 } = PLAN[part];
+  const cases = PLAN[part].cases.filter((x) => !product || x.includes(has ? '| cut' : '| today'));
+  for (let i = 0; i < tries + spare; i++) for (const level of levels) for (const name of cases) {
+    if (r.sum[`${level} KB | ${name}`]?.tries >= tries) continue;
     if (!lab.mine(i)) continue;
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     const c = CASES[name];
@@ -125,10 +136,10 @@ export async function run(ctx, part, product = false) {
     try {
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
       row.freeBefore = await fill(level); row.dfReserveKB = reserve; // df's own numbers below are higher by this
-      const open = async () => {
+      const open = async (hold = c.hold) => {
         if (c.cut && !product) row.cuts.push(await lab.cut(app));
         if (product) await lab.clearLines();
-        const o = await go();
+        const o = await go(hold);
         // On a full disk the lines themselves may not be kept.
         if (product) { const l = (await lab.cutLines()).at(-1); o.line = l?.line; o.manifestLine = l?.manifest?.line; }
         return o;
@@ -151,12 +162,15 @@ export async function run(ctx, part, product = false) {
           const t = await lab.now(); const from = (n += 100_000);
           await lab.stream(app, await page(), from + 1);
           let end = '';
-          for (let j = 0; j < 60 && !end; j++) { await sleep(1000); end = (await shell(`logcat -d -v epoch -T ${t} | grep "dbl error" | head -1; true`)).trim(); }
+          for (let j = 0; j < 200 && !end; j++) { await sleep(300); end = (await shell(`logcat -d -v epoch -T ${t} | grep "dbl error" | head -1; true`)).trim(); }
           n += 50_000;
+          const stopped = c.hold && end ? await stopAtClose(t, 5000) : undefined;
           row.burst = { end: end.slice(0, 260) || 'none refused in 60 s', saves: 0, free: await free(), disk: await look() };
           const ok = (await lab.logs(t)).saved; row.burst.saves = ok.length; done.push(...ok);
+          if (c.hold) row.burst.stoppedAtClose = stopped;
           if (end) {
             s.refused++; await sleep(1500);
+            row.burst.afterClose = afterClose((await lab.logs(t)).opens);
             row.burst.message = /dbl message (.*?)\."/.exec(await shell(`logcat -d -v epoch -T ${t} | grep "dbl message"; true`))?.[1] || 'not read: no line';
             told(row.burst.message);
           }
@@ -164,15 +178,20 @@ export async function run(ctx, part, product = false) {
           row.save = await saveOne();
           if (row.save === 'refused') { s.refused++; row.message = await (await page()).evaluate(() => document.querySelector('.mt-confirm-modal')?.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) || 'none').catch((e) => `not read: ${String(e).slice(0, 80)}`); told(row.message); }
         }
-        await picture('saved');
+        if (await lab.alive()) await picture('saved');
       }
       await halt();
+      // What a write of the app still gets, in KB, just after the stop: written until refused, then removed.
+      row.writableAfter = await (async () => { const p = `/data/data/${pkg}/dbl-probe`; await lab.as(`dd if=/dev/zero of=${p} bs=4096 2>&1; sync; true`); const kb = (await lab.size(p)) / 1024; await shell(`rm -f ${p}; sync`); return kb; })();
       row.freeAfter = await free();
       row.disk = await look();
       const before = await lab.topLog(app);
-      for (let k = 0; k < 2; k++) { row.starts.push(await read(await open(), base)); await halt(); }
+      for (let k = 0; k < fullStarts; k++) {
+        // `zero`: no reading here, it would be one more opening, by the test.
+        const o = await open(); row.starts.push(part === 'zero' ? o : await read(o, base)); await halt();
+      }
       await empty();
-      const end = await read(await open(), base); await halt();
+      const end = await read(await open(false), base); await halt();
       row.starts.push(end);
       if (end.shown !== 'lost' && !end.ns) throw new Error(`not counted: with room again the store was not read: ${JSON.stringify(end)}`);
       row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0;
@@ -188,9 +207,12 @@ export async function run(ctx, part, product = false) {
       if (has) { const without = row.starts.filter((x) => !x.line || !x.manifestLine).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
       s.tries++;
       if (row.lost) s.lost++;
-      if (row.starts.slice(0, 3).some((x) => x.shown !== 'today' && !x.loss && x.shown !== 'lost')) s.notOpened++;
+      if (row.starts.slice(0, -1).some((x) => !['today', 'stopped at the close'].includes(x.shown) && !x.loss && x.shown !== 'lost')) s.notOpened++;
       if (row.disk.log === 'half') s.halfAfterSaves++;
       if (row.disk.log === 'damaged') s.damagedAfterSaves++;
+      // The arm is only what its name says if nothing reached the engine after a close.
+      const all = [...(row.burst?.afterClose || []), ...row.starts.flatMap((x) => x.afterClose)];
+      if (c.hold && all.some((x) => / (asked|success|upgrade|error) /.test(x.split(' at ')[0]))) s.reopenedAnyway = (s.reopenedAnyway || 0) + 1;
       if (!row.lost && row.doneMissing) s.doneMissing++;
       if (row.cuts.some((x) => x.log?.cut) || row.starts.some((x) => /^cut /.test(x.line || '') || /^cut /.test(x.manifestLine || ''))) s.cut++;
       if (row.cuts.some((x) => !x.log?.ok)) s.cutWrong++;
