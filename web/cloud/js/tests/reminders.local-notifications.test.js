@@ -20,6 +20,7 @@ vi.mock('../push.js', () => ({ pushSchedule: vi.fn(async () => {}), sendTestPush
 // localRecordsPort(origin): local mode's port (sync.js localRecordsPort, the
 // same IndexedDB store whatever the origin; only the origin decides whether a
 // write repaints); a test that sets localStore.port gets that in-memory store.
+// So the app's log is not checked here (helpers/shell-log.js): no store.
 // localStore.token stands in for the write journal's position (changesSince).
 const localStore = vi.hoisted(() => ({ port: null, token: null }));
 vi.mock('../sync.js', async (importOriginal) => {

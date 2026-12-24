@@ -60,6 +60,9 @@ window.MedTrackerCloudReady = (async function boot() {
             (await import('/js/local-lost.js')).showHeldScreen(store, { win: window });
             return new Promise(() => {});
         }
+        // Before the shim too, whose install writes. Waits for one read of the
+        // store, never for the shell.
+        await policy.startLog({ win: window });
         // The shell sends the CSP before the page can read its own settings, so
         // it keeps a mirror of the BYOK hosts and a change applies on the next
         // document load: this document's CSP is stale, so reload — at boot and

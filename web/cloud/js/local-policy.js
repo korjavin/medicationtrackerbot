@@ -51,7 +51,7 @@ import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-import { checkLocalStore, recomputeState, beginErase, holdReads, STORE_ANSWER_MS } from './local-state.js';
+import { checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS, STORE_ANSWER_MS } from './local-state.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
@@ -768,6 +768,11 @@ export const LOCAL_VAULT = {
     const records = vaultToRecords(vault, { now: Date.now(), guessed });
     const managed = managedTypesForImport(vault);
     await stopHealthImport();
+    // No answer counts as no: an iPhone or an older shell would get waiting keys
+    // nobody ever sends. The replace leaves its keep mark either way, and with
+    // it the next start that has the op begins a log.
+    const native = shellNative(win);
+    const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) === true;
     try {
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.
@@ -776,7 +781,7 @@ export const LOCAL_VAULT = {
         records: mode === 'merge'
           ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
-      }), { afterLoss }));
+      }), { afterLoss, newLog }));
     } catch (e) {
       resumeHealthImport();
       throw e;
@@ -936,6 +941,8 @@ export const LOCAL_VAULT = {
 // else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
 // 'leaving'. Its screen is local-lost.js.
 export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
+// The app's own log of every save (bd med-4kmt.14.3).
+export { startLog } from './local-log.js';
 export { holdReads };
 
 // The two ways out of 'lost', each the person's own choice on that screen. Both
