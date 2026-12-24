@@ -87,6 +87,7 @@ export default async function workoutHide(ctx) {
       const b = el.getBoundingClientRect();
       return { x: b.left + b.width / 2, y: b.top + b.height / 2, w: innerWidth };
     }, sel);
+    await ctx.waitFor({ clazz: 'android.webkit.WebView' }); // a system "isn't responding" dialog can cover the app
     const { bounds } = await ctx.device.info({ clazz: 'android.webkit.WebView' });
     const k = bounds.width / p.w;
     await sleep(500);
