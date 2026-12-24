@@ -48,6 +48,7 @@ export default async function lockStore(ctx) {
     await sleep(1500);
     const asked = await start();
     await attach();
+    if ((await shown()) !== (await status()).on) throw new Error('after a restart the switch and the lock disagree');
     return asked;
   };
 
@@ -148,13 +149,15 @@ export default async function lockStore(ctx) {
             row.askedAfterHome = await start();
             await sleep(1500);
             row.shownAfterHome = await shown();
-            // Only the prompt counts here: what the page does on a full disk is not this scenario's.
             await shell(`kill -9 $(pidof ${pkg})`);
             await sleep(1500);
             row.askedAfterRestart = await start();
+            // Whether the page opens at all on a full disk is not this scenario's; if it does, its switch counts.
+            row.shownAfterRestart = await attach().then(shown).catch(() => 'the page did not open');
           } finally { await disk.room(); }
           row.askedWithRoom = await restart();
-          row.agree = [row.shown, row.askedAfterHome, row.shownAfterHome, row.askedAfterRestart, row.askedWithRoom, (await status()).on].every((v) => v === row.on);
+          row.agree = [row.shown, row.askedAfterHome, row.shownAfterHome, row.askedAfterRestart, row.askedWithRoom, (await status()).on].every((v) => v === row.on)
+            && [row.on, 'the page did not open'].includes(row.shownAfterRestart);
           if (row.refused) await set(on, { click: true });
           row.withRoom = (await status()).on === on && (await shown()) === on && (await restart()) === on;
           return row;
