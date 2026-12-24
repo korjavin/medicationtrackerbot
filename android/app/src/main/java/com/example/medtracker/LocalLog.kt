@@ -296,7 +296,7 @@ class LogFile(
      */
     private fun again(s: State, bodies: Boolean = false) = scan(s.end, bodies).also {
         if (it.state.damaged || it.state.end != s.end) {
-            known = it.state.copy(damaged = true)
+            known = null
             throw Damaged()
         }
     }
@@ -366,7 +366,6 @@ class LogFile(
             if (old && how == DROP && !replaced.delete()) throw IOException()
             if (old && how != DROP) {
                 if (!replaced.renameTo(stays)) throw IOException()
-                sync(dir) // else a power loss after the answer makes it the active log again, which the next begin may drop
             }
         } catch (e: Throwable) {
             tmp.delete()
