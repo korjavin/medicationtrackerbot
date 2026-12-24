@@ -2116,6 +2116,60 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(JSON.parse(win.localStorage.getItem('wg.health.anchors'))).toEqual({});
         });
 
+        // bd med-20x1: what is saved from a begin on is not in the log a loss would bring back.
+        describe('the mark "saves can be missing", from a begin until the new log is complete', () => {
+            const marked = () => env.window.localStorage.getItem('wg-log-behind') !== null;
+            async function besideAnotherLog() {
+                localStorageKept = {};
+                const before = await withLog();
+                expect(marked()).toBe(false);
+                shell.log.active.gen = 'somebody-elses';
+                return before;
+            }
+
+            it.each([
+                ['fails', () => { throw new Error('write failed'); }],
+                ['is not answered', never],
+                ['ends the page', () => DEAD],
+            ])('the begin %s, a save, then a loss: the note says that entries can be missing', async (_, begin) => {
+                await besideAnotherLog();
+                shell.on['log.begin'] = begin;
+                await boot({ quiet: true });
+                await asked('log.begin');
+                await put(90);
+                await wait();
+                shell.on = {};
+                await loseDatabase();
+                await boot();
+                expect(verdict).toBe('lost');
+                expect(await rebuild({ auto: true })).toBe('done');
+                await boot();
+                expect(bodyOf('w-80')).toBeTruthy();
+                expect(bodyOf('w-90')).toBeUndefined();
+                expect(await back()).toMatchObject({ behind: true });
+            });
+
+            it('goes once the new log is complete, not before', async () => {
+                await besideAnotherLog();
+                shell.on['log.complete'] = () => DEAD;
+                await boot({ quiet: true });
+                await asked('log.complete');
+                expect(marked()).toBe(true);
+                shell.on = {};
+                await logged();
+                await vi.waitFor(() => expect(marked()).toBe(false));
+            });
+
+            it('a shell without the log ops: never set', async () => {
+                localStorageKept = {};
+                shell = newShell({ logOps: false });
+                await boot();
+                await put(80);
+                await wait();
+                expect(marked()).toBe(false);
+            });
+        });
+
         it('an app nobody used loses its database: no note about records', async () => {
             await logged();
             await loseDatabase();

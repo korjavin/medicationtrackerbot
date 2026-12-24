@@ -1222,6 +1222,38 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(await env.window.CloudVault.recordsBack()).toEqual({ partial: true, changed: false });
             });
 
+            // local.reset {keepLog} stores "none" before it touches the log (MainActivity.kt since b9245de95).
+            it('Start new, "none" cannot be stored: nothing has changed, and the records still come back', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                shell.on['local.reset'] = () => { throw new Error('write failed'); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect(shell.state).toBe('lost');
+                expect(appLog.log.kept).toEqual([]);
+                press('Bring back what’s left');
+                await expectBack();
+            });
+
+            it('Start new, the app stops after "none" was stored: the loss screen comes again and offers the records', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                shell.on['local.reset'] = () => { shell.state = 'none'; return new Promise(() => {}); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(shell.state).toBe('none'));
+                delete shell.on['local.reset'];
+                await boot();
+                await vi.waitFor(() => expect(shell.state).toBe('lost'));
+                await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+                await boot();
+                expect(verdict).toBe('lost');
+                await comes(DL15);
+                press('Bring back what’s left');
+                await expectBack();
+            });
+
             it.each([
                 [DL13, () => { failing('log.read'); }],
                 [DL14, (log) => { log.max = 10; }],

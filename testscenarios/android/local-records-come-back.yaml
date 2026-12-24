@@ -24,6 +24,8 @@ invariants:
   - With damaged kept records and large text, or on a small screen, the whole screen scrolls and the buttons come after the last line
   - Behind the app lock nothing is read; after the unlock the records come back
   - After Start new, or a restore from a file, the old records do not come back by themselves
+  - When the phone could not begin a new log and the records are lost after that, Today says "Your records are back, but some may be missing or old"
+  - When Start new fails or is cut short, the records the app kept can still be brought back
   - Records from before a restore in Settings never come back, also when the phone had no space for the new log; the screen then says "Your records on this phone are gone"
   - After a restore in Settings that went through, a later loss brings the restored records back; after one that failed, the records from before it
   - Reminders already set go on ringing while the app finds out what it kept, and on a phone without space until a medicine is added
@@ -34,4 +36,4 @@ invariants:
   - Connected Health data is not imported twice
 covered_by:
   android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log and #the log of another store, and cloud.local-database-lost.test.js#the app kept the records, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock
-source: [med-4kmt.14.5, med-4kmt.14.6, med-4kmt.14.13, med-69ac]
+source: [med-4kmt.14.5, med-4kmt.14.6, med-4kmt.14.13, med-69ac, med-20x1]
