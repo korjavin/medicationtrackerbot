@@ -280,7 +280,9 @@ class LogFile(
     /** Of a damaged log: what can be read of it; no generation when that can't. */
     fun info(): State {
         val s = state()
-        return if (s.entries >= 0) s else again(s).state.also { known = it }
+        if (s.entries >= 0) return s
+        // Damaged since it was last looked at: said like any other damage, never as an error.
+        return try { again(s).state.also { known = it } } catch (_: Damaged) { state() }
     }
 
     /** What was whole when it was last looked at. */
