@@ -670,6 +670,7 @@ function noteTGEvent(event) {
   run.calls.push({
     round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
+    extraId: op === LOG_PAST && result.id ? String(result.id) : null,
     refused: !!error && error.code === PLANNED_MEDICINE, early: (error && error.code === EARLY_DOSE && error.doses) || null,
   });
 }
@@ -698,14 +699,16 @@ function namedDoses(op, input) {
 // It keeps that row on the dose, for takenAfter.
 // A refused log_past or early take counts as well: with fewer doses saved for its
 // medicine than were refused, a dose that was there already (or one save for two
-// calls) stood in for another, and the person may have meant one more. Not when
-// an extra dose was stored for it: then that is the other one (bd med-8mv2).
+// calls) stood in for another, and the person may have meant one more. An extra
+// dose that was stored for it is one of them; then a call refused twice is one
+// dose (bd med-8mv2).
 async function repeatedDoses(run, records) {
   const named = run.calls.flatMap((c) => c.doses);
   const refused = run.calls.filter((c) => c.refused || c.early);
   if (!named.length && !refused.length) return '';
   const rows = await records.list('intake');
   const times = new Map();
+  for (const c of run.calls) c.extraTaken = rows.some((r) => String(r.recordId) === c.extraId && !r.deleted && r.status === 'TAKEN');
   for (const dose of named) {
     const { id, slot } = dose;
     const row = rows.find((r) => String(r.recordId) === id)
@@ -720,8 +723,8 @@ async function repeatedDoses(run, records) {
     const calls = refused.filter((c) => refusedMeds(c).includes(medId));
     const { round } = calls[0];
     const { planned, extra } = takenAfter(run.calls, medId, round);
-    const wanted = Math.max(calls.filter((c) => c.refused).length, refusedDoses(run.calls, medId, round));
-    if (!extra) missing += Math.max(0, wanted - [...planned].filter((id) => run.savedDoses.has(id)).length);
+    const wanted = Math.max(extra ? 0 : calls.filter((c) => c.refused).length, refusedDoses(run.calls, medId, round));
+    missing += Math.max(0, wanted - extra - [...planned].filter((id) => run.savedDoses.has(id)).length);
   }
   if (!repeats.length && !missing) return '';
   return repeats.length + missing === 1 && repeats.every((t) => t.n === 2 && isMarked(t.row)) ? 'once' : 'more';
@@ -736,13 +739,14 @@ async function repeatedDoses(run, records) {
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 
 // takenAfter: the doses of a medicine that calls after `round` took, new or
-// there already: the ids of the planned ones, and how many `extra` ones.
+// there already: the ids of the planned ones, and how many `extra` ones. Only those
+// still taken at the end of the run (repeatedDoses looked).
 function takenAfter(calls, medId, round) {
   const later = calls.filter((o) => inPlace(o) && o.takes && o.round > round);
   return {
     planned: new Set(later.flatMap((o) => o.doses).map((d) => d.row)
       .filter((row) => row && row.status === 'TAKEN' && String(row.medication_id) === medId).map((row) => String(row.recordId))),
-    extra: later.filter((o) => o.op === LOG_PAST && o.medId === medId).length,
+    extra: later.filter((o) => o.extraTaken && o.medId === medId).length,
   };
 }
 

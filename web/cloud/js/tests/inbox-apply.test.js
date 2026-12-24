@@ -3187,7 +3187,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         await new Promise((r) => { setTimeout(r, sec * SECOND); });
         const next = script.shift();
         if (next instanceof Error) throw next;
-        return next;
+        return typeof next === 'function' ? next() : next;
     };
 
     beforeEach(() => {
@@ -3999,6 +3999,13 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 const there = await run([early(at(EVENING), {}), act(), claim], { records: await vaultAt({ verbosity }), ...tapped });
                 expect(there.replies()).toEqual([line(ALREADY_TEXT)]);
                 const pressed = call('health.bp.create', { measured_at: iso(MSG_UNIX), systolic: 120, diastolic: 80 });
+                const two = await run([both(early(at(EVENING), {}), early(at(EVENING), {})), logPast({ extra: true }), act(), claim], { records: await vaultAt({ verbosity }), ...tapped });
+                expect(two.replies()).toEqual([line(ONCE_TEXT)]);
+                // Stored, and taken back by a later call: nothing is there.
+                const records = await vaultAt({ verbosity });
+                const undo = async () => call('medications.doses.act', { action: 'undo', occ_ids: [(await records.list('intake')).find((r) => r.recordId.startsWith('intake-manual-')).recordId] });
+                const back = await run([early(at(EVENING), {}), logPast({ extra: true }), undo, claim], { records });
+                expect([back.replies(), (await back.taken()).length]).toEqual([[UNSURE_TEXT], 0]);
                 const mixed = await run([pressed, early(at(EVENING), {}), act(), claim], { records: await vaultAt({ verbosity }), ...tapped });
                 expect(mixed.replies()).toEqual([line(ONCE_TEXT)]);
             });
