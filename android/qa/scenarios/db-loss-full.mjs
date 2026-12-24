@@ -27,7 +27,8 @@ const names = Object.keys(CASES);
 const WATCHED = 4;
 // `nocache`: `hold` with Webb's trial (no MedTrackerDB without an account), 113 at 0.2 MB. `near`: the same level, today's way.
 // `aside`: the short trial of `done` before the long rows; the first try of each level gets a log damaged by hand.
-const PLAN = { aside: { tries: 2, spare: 1, levels: [3584, 200], fullStarts: 3, cases: names.slice(6, 7) }, catch: { tries: 80, levels: [3584], fullStarts: 0, cases: names.slice(6, 7) }, nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+// `short`: the row on the 1.0 commit (Miles 112127): 12 tries, on 113 six of them at 0.2 MB.
+const PLAN = { short: { tries: 6, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, aside: { tries: 2, spare: 1, levels: [3584, 200], fullStarts: 3, cases: names.slice(6, 7) }, catch: { tries: 80, levels: [3584], fullStarts: 0, cases: names.slice(6, 7) }, nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -303,14 +304,16 @@ export async function run(ctx, part, product = false) {
 
   let n = 100;
   const has = product && (await lab.hasCut());
-  const gated = part === 'done' || part === 'aside';
+  const gated = ['done', 'aside', 'short'].includes(part);
+  const on113 = (await shell('getprop ro.build.version.sdk')).trim() === '34';
+  const wanted = (level) => (part !== 'short' ? tries : !on113 ? 3 : level === 200 ? 6 : 2);
   const { tries, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
   // A branch named …-kb3584 runs that level alone, so that levels and copies of a row run side by side.
   const only = /-kb(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1];
   const levels = only ? [Number(only)] : part === 'hold' && (await shell('getprop ro.build.version.sdk')).trim() === '35' ? [200] : planned;
   const cases = PLAN[part].cases.filter((x) => !product || x.includes(has ? '| cut' : '| today'));
   for (let i = 0; i < tries + spare; i++) for (const level of levels) for (const name of cases) {
-    if (r.sum[`${level} KB | ${name}`]?.tries >= tries) continue;
+    if (r.sum[`${level} KB | ${name}`]?.tries >= wanted(level)) continue;
     if (!lab.mine(i) || r.caught !== undefined) continue; // `catch` ends by itself after its first loss
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     const c = CASES[name];
@@ -549,5 +552,6 @@ export async function run(ctx, part, product = false) {
   await empty();
   log('FULL TOTAL', JSON.stringify(r));
   if (part === 'aside' && !Object.values(r.sum).every((s) => s.forced === 'set aside')) throw new Error('NOT COMPLETE: no forced set-aside case at some level');
+  if (part === 'short') for (const l of levels) for (const c of cases) if ((r.sum[`${l} KB | ${c}`]?.tries || 0) < wanted(l)) throw new Error(`NOT COMPLETE: ${l} KB has ${r.sum[`${l} KB | ${c}`]?.tries || 0} of ${wanted(l)} tries`);
   if (r.errors || r.outOfTime) throw new Error(`NOT COMPLETE: ${r.errors} failed tries, ${r.outOfTime} not run`);
 }
