@@ -3389,6 +3389,96 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
             expect(logs.filter((l) => l.exercise_name === 'Dip').map((l) => l.notes)).toEqual(['left knee']);
         });
 
+        // bd med-h4m1: the first request to `path` waits, then runs, fails or gets no answer.
+        const NOTE = '.wg-workouts-session-exercise__field--notes input';
+        function hold(path) {
+            vi.spyOn(console, 'error').mockImplementation(() => {}); // the failure is logged
+            const real = env.window.apiCall;
+            let answer;
+            const held = new Promise((r) => { answer = r; });
+            let calls = 0;
+            env.window.apiCall = async (p, ...rest) => {
+                if (!p.startsWith(path) || calls++) return real(p, ...rest);
+                const how = await held;
+                if (how === 'throws') throw new Error('storage failed');
+                return how === 'null' ? null : real(p, ...rest);
+            };
+            return { answer, sent: () => vi.waitFor(() => expect(calls).toBeGreaterThan(0), { interval: 1 }) };
+        }
+        const dips = async (session) => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`))
+            .logs.filter((l) => l.exercise_name === 'Dip').map((l) => l.notes || '');
+
+        it.each(['throws', 'null'])('deleting another exercise fails (%s) and puts it back: the note is still in the field and stored', async (how) => {
+            const { session } = await startWorkout();
+            await open(session);
+            const request = hold('/api/workout/sessions/planned-exercise/delete');
+            const deleting = env.window.deleteExerciseLog(1);
+            env.document.querySelector('.mt-confirm-modal__confirm').click();
+            await request.sent();
+            type('left knee');
+            request.answer(how);
+            await deleting;
+            expect(env.window.WorkoutSessionsState.logs.map((l) => l.exercise_name)).toEqual(['Bench', 'Squat']);
+            expect(field().value).toBe('left knee');
+            await LEAVE.Back();
+            expect((await stored(session)).notes).toBe('left knee');
+        });
+
+        it.each(['throws', 'null'])('adding an exercise fails (%s) and takes it back: the note typed on another one is still in the field and stored', async (how) => {
+            const { session } = await startWorkout();
+            await open(session);
+            const request = hold('/api/workout/sessions/logs/create');
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            await request.sent();
+            env.window._showSessionExercise(0);
+            type('left knee');
+            request.answer(how);
+            await adding;
+            expect(env.window.WorkoutSessionsState.logs.map((l) => l.exercise_name)).toEqual(['Bench', 'Squat']);
+            expect(field().value).toBe('left knee');
+            await LEAVE.Back();
+            expect((await stored(session)).notes).toBe('left knee');
+            expect(await dips(session)).toEqual([]);
+        });
+
+        it('typed on an exercise whose add fails, the same one is already there: that one does not get the note', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await env.window.saveNewSessionExercise({ name: 'Dip' });
+            const request = hold('/api/workout/sessions/logs/create');
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            await request.sent();
+            const input = env.document.querySelector(`#exercise-log-3 ${NOTE}`);
+            input.focus();
+            input.value = 'left knee';
+            request.answer('throws');
+            await adding;
+            input.dispatchEvent(new env.window.Event('change')); // Chromium: when a focused field leaves the page
+            await LEAVE.Back();
+            expect(await dips(session)).toEqual(['']);
+        });
+
+        it.each(['Back', 'hide', 'left'])('typed on an exercise just added, %s before its create has returned: one log, with the note', async (how) => {
+            const { session } = await startWorkout();
+            await open(session);
+            const request = hold('/api/workout/sessions/logs/create');
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            await request.sent();
+            const input = env.document.querySelector(`#exercise-log-2 ${NOTE}`);
+            input.focus();
+            input.value = 'left knee';
+            let leaving;
+            if (how === 'left') {
+                input.dispatchEvent(new env.window.Event('change'));
+                input.blur();
+            } else leaving = LEAVE[how]();
+            await idle();
+            request.answer('runs');
+            await Promise.all([adding, leaving]);
+            await env.window.flushPendingAutosave();
+            expect(await dips(session)).toEqual(['left knee']);
+        });
+
         it('a note changed elsewhere, the field focused but not typed in: the re-read one stays', async () => {
             const { session } = await startWorkout();
             await open(session);

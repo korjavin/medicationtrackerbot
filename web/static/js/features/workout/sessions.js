@@ -1388,6 +1388,7 @@ function _buildSessionExerciseCard(log, index) {
     const drawn = notesInput.value;
     let typed = false;
     notesInput._takeNote = () => {
+        if (log._addFailed) return; // its key may find the same exercise, added before
         // Not by index: an exercise deleted above moves it. A re-read of the session
         // (exercise added) brings new log objects while this field is still up.
         const logs = window.WorkoutSessionsState.logs;
@@ -3040,7 +3041,7 @@ async function deleteExerciseLog(index) {
 
         const restore = async () => {
             logs.splice(index, 0, removed);
-            if (logsContainer) renderWorkoutSessionLogs(logsContainer);
+            _rerenderSessionLogs();
             if (historyHandle) await historyHandle.rollback();
         };
 
@@ -3386,6 +3387,9 @@ async function saveWorkoutSessionDetails(opts) {
         // workout" flow would silently skip progression.
         // Only save new entries that the user actually edited (_dirty).
         for (const log of logs) {
+            // An exercise just added: update it once it has its id, never create it
+            // twice. Its add failed: nothing to save, and the add says so.
+            if (log._dirty && log._creating && !(await log._creating.catch(() => null))) continue;
             let logResult;
             let attempted = false;
             // Claim the dirty flags BEFORE the await, and snapshot the per-set
@@ -3920,14 +3924,16 @@ async function _addSessionExercise(item) {
 
     function restoreOptimistic() {
         const current = window.WorkoutSessionsState.logs;
+        optimisticLog._addFailed = true;
         window.WorkoutSessionsState.logs = current.filter((l) => l !== optimisticLog);
         ui.current = prevCurrent;
         ui.addStep = prevAddStep;
-        if (logsContainer) renderWorkoutSessionLogs(logsContainer);
+        _rerenderSessionLogs();
     }
 
     try {
-        const result = await apiCall('/api/workout/sessions/logs/create', 'POST', {
+        // A save with edits of this row waits for _creating (saveWorkoutSessionDetails).
+        optimisticLog._creating = apiCall('/api/workout/sessions/logs/create', 'POST', {
             session_id: sessionData.id,
             exercise_id: parseInt(exerciseId),
             exercise_name: name,
@@ -3940,7 +3946,11 @@ async function _addSessionExercise(item) {
             status: '',
             notes: '',
             source: 'library'
+        }).then((created) => {
+            if (created) optimisticLog.id = created.id;
+            return created;
         });
+        const result = await optimisticLog._creating;
         if (result === null) {
             restoreOptimistic();
             if (historyHandle) await historyHandle.rollback();
@@ -3949,6 +3959,8 @@ async function _addSessionExercise(item) {
 
         if (historyHandle) await historyHandle.commit(null);
         await invalidateWorkoutCache();
+        // Edits of the new row are stored before it is read again.
+        const saved = await flushPendingAutosave();
         // Refresh session modal so the local optimistic entry is replaced
         // with the authoritative server payload (real id, server-stamped
         // timestamps, any AI-derived fields). Reopen reloads clean state and
@@ -3956,6 +3968,7 @@ async function _addSessionExercise(item) {
         // so there is nothing left to autosave here. Not when it was closed
         // meanwhile or another one was asked for; opened again, it is read once
         // more, now with the exercise. `opening` is the last session asked for.
+        if (!saved) return; // the edit stays on screen, with its error
         const { data: shown, opening } = window.WorkoutSessionsState;
         const wanted = opening ? opening.sessionId : shown && shown.id;
         if (String(wanted) !== String(sessionData.id)) return;
