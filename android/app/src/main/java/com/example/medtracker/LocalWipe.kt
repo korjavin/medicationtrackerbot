@@ -75,6 +75,7 @@ object LocalWipe {
     }
 
     private fun wipe(context: Context, done: (Boolean) -> Unit) {
+        LogCut.beforeWebView(context)
         val web = WebView(context)
         val main = Handler(Looper.getMainLooper())
         var finished = false
