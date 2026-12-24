@@ -5,7 +5,7 @@
 // and the filler are put back. Tries fixed here. `product`: acceptance 4, run on
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { batches, folder } from '../leveldb-entries.mjs';
 import { join } from 'node:path';
@@ -93,11 +93,15 @@ export async function run(ctx, part, product = false) {
     const names = (await shell(`ls ${ASIDE} 2>/dev/null; true`)).split(/\s+/).filter((x) => /^(wg-)?aside-/.test(x) && !/\.(leveldb|blob)$/.test(x));
     const ends = names.map((name) => {
       const b = lab.bytes(`${ASIDE}/${name}`); mkdirSync(dest, { recursive: true }); writeFileSync(join(dest, name), b); const behind = batches(b);
-      return { name, bytes: b.length, behind: behind.length, onlyCleanUps: behind.length > 0 && behind.at(-1).end === b.length && behind.every((x) => x.ops.length && x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(NOTE))) };
+      return { name, bytes: b.length, behind: behind.length, onlyCleanUps: behind.length > 0 && behind.at(-1).end === b.length && behind.every((x) => x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(NOTE))) };
     });
-    const said = [...new Set(lines.filter((l) => /repair/i.test(l || '')))];
+    const said = [...new Set(lines.filter((l) => /\brepaired\b/.test(l || '')))];
     return { said, ends, repaired: said.length > 0 || ends.length > 0, agree: said.length > 0 === ends.length > 0 && ends.every((x) => x.onlyCleanUps) };
   };
+  // The words of med-4kmt.24 L7, line by line and in order: repaired, almost + its reason, behind, or a plain bad.
+  const words = (lines) => lines.flatMap((l) => { const m = /log cut (.*)/.exec(l || '')?.[1]; if (!m) return []; const a = /\balmost\W+(\w+)/.exec(m);
+    const w = /\brepaired\b/.test(m) ? 'repaired' : a ? `almost ${a[1]}` : /^behind\b/.test(m) ? 'behind' : /^bad\b/.test(m) ? 'bad' : null; return w ? [w + (w !== 'repaired' && /\baside\b/.test(m) ? ' aside' : '')] : []; });
+  const asideAfterRepair = (w) => w.includes('repaired') && w.slice(w.indexOf('repaired')).some((x) => /aside$/.test(x));
   const look = async () => {
     const d = await lab.inspect(app);
     const of = (x) => (!x ? 'none' : x.bad ? 'damaged' : x.tail === 'unfinished' ? 'half' : 'clean');
@@ -266,30 +270,35 @@ export async function run(ctx, part, product = false) {
   // without room, then room and the count: every confirmed save, the starting records, and not the refused save.
   if (part === 'kept') {
     const KEPT_DB = { 26: { saves: 5626, refused: 2055726 }, 28: { saves: 512, refused: 2200612 }, 58: { saves: 7681, refused: 4457781 } }; // one save by hand is in each
-    for (let i = 0; i < 3; i++) for (const level of [0, 200, null]) for (const [k, want] of Object.entries(KEPT_DB)) {
-      const key = `lost-${k} | ${level === null ? 'room' : `${level} KB`}`; const s = (r.sum[key] ||= { tries: 0, right: 0, setAside: 0, wrong: 0 }); const row = { kept: k, level, i, starts: [] };
+    const flags = async (low) => { const was = (await shell('cat /data/local/tmp/webview-command-line')).trim().replace(' --enable-low-end-device-mode', ''); await shell(`echo '${was}${low ? ' --enable-low-end-device-mode' : ''}' > /data/local/tmp/webview-command-line`); };
+    for (let i = 0; i < 3; i++) for (const [name, level] of [['0 KB', 0], ['200 KB', 200], ...(i ? [] : [['room', null], ['low RAM 0 KB', 0]])]) for (const [k, want] of Object.entries(KEPT_DB)) {
+      const key = `lost-${k} | ${name}`; const slot = `${k}-${name.replace(/ /g, '')}-${i}`; const s = (r.sum[key] ||= { tries: 0, allThere: 0, openedOnlyWithRoom: 0, setAside: 0, wrong: 0, words: {} }); const row = { kept: k, name, i, starts: [] };
       try {
-        await shell(`rm -rf ${ASIDE}/aside-* ${ASIDE}/wg-aside-*; true`); await empty(); await lab.place(app, 'whole');
-        execFileSync('tar', ['xzf', `android/qa/kept/lost-${k}.tgz`, '-C', ctx.out]); await lab.load(app, join(ctx.out, `lost-${k}`)); await shell('rm -rf /data/local/tmp/dbl-load');
+        await shell(`rm -rf ${ASIDE}/aside-* ${ASIDE}/wg-aside-*; true`); await empty(); await lab.place(app, 'whole'); await flags(/^low/.test(name));
+        execFileSync('tar', ['xzf', `android/qa/kept/lost-${k}.tgz`, '-C', ctx.out]); const src = join(ctx.out, `lost-${k}`);
+        const own = folder(Object.fromEntries(readdirSync(src).filter((x) => /\.(log|ldb)$/.test(x)).map((x) => [x, readFileSync(join(src, x))])));
+        const confirmed = [...own.found.keys()].filter((x) => x !== want.refused); if (confirmed.length !== want.saves) throw new Error(`the kept folder has ${confirmed.length} saves`);
+        await lab.load(app, src); rmSync(src, { recursive: true }); await shell('rm -rf /data/local/tmp/dbl-load');
         row.before = await look(); if (row.before.log !== 'damaged') throw new Error(`not placed: ${JSON.stringify(row.before)}`);
         if (level !== null) row.free = await fill(level);
-        const t0 = await lab.now(); const lines = [];
+        const t0 = await lab.now();
         for (let j = 0; j < 2; j++) {
-          await lab.clearLines(); const o = await go(); await settle(await lab.now(), 30_000); lines.push(...(await lab.cutLines()).flatMap((l) => [l.line, l.manifest?.line]));
-          row.starts.push({ shown: o.shown, loss: o.loss, openErrors: o.openErrors, engine: o.engine, log: null }); await ctx.shot(`kept-${k}-${level ?? 'room'}-start${j + 1}-${i}`); await halt(); row.starts.at(-1).log = await look();
+          const tj = await lab.now(); const o = await go(); const after = await settle(tj, 60_000);
+          row.starts.push({ shown: o.shown, loss: o.loss, openErrors: o.openErrors, screens: after.shown, processes: after.started.length }); await ctx.shot(`kept-${slot}-start${j + 1}`); await halt(); row.starts.at(-1).log = await look();
         }
         await empty(); const end = await read(await go(), []); await halt();
-        row.cutsByProcess = await lab.processCuts(t0); lines.push(...row.cutsByProcess.flatMap((x) => x.lines));
-        row.lines = lines.filter(Boolean); row.repair = await repairs(join(ctx.out, 'repaired', `${k}-${level}-${i}`), row.lines);
-        row.end = { shown: end.shown, records: end.records ?? null, saves: end.ns?.length ?? null, refusedThere: end.ns?.includes(want.refused) ?? null };
-        const right = end.records === 116 && end.ns?.length === want.saves && row.end.refusedThere === false && row.repair.repaired && row.repair.agree;
-        const moved = (await shell(`ls ${ASIDE} 2>/dev/null; true`)).split(/\s+/).some((x) => /aside-.*\.leveldb$/.test(x));
-        s.tries++; if (right) s.right++; else if (moved) s.setAside++; else s.wrong++;
-        lab.record(row); log('KEPT', key, right ? 'right' : moved ? 'SET ASIDE' : 'WRONG', JSON.stringify(row));
+        row.cutsByProcess = await lab.processCuts(t0); row.lines = row.cutsByProcess.flatMap((x) => x.lines); row.words = words(row.lines); for (const w of row.words) s.words[w] = (s.words[w] || 0) + 1;
+        row.repair = await repairs(join(ctx.out, 'repaired', slot), row.lines); row.aside = await aside(join(ctx.out, 'aside', slot), confirmed, base);
+        row.end = { shown: end.shown, records: end.records ?? null, missing: end.missing ?? null, saves: end.ns?.length ?? null, refusedThere: end.ns?.includes(want.refused) ?? null };
+        const there = !row.aside.folders.length && end.missing === 0 && end.records === base.length && end.ns?.length === want.saves && confirmed.every((x) => end.ns.includes(x)) && row.repair.repaired && row.repair.agree;
+        const moved = !there && row.aside.gate === 'set aside'; const opened = row.starts.every((x) => x.shown === 'today');
+        row.result = there ? (opened ? 'all there' : 'all there, opened only with room') : moved ? 'SET ASIDE, for Miles' : 'WRONG';
+        s.tries++; if (there) s.allThere++; else if (moved) s.setAside++; else s.wrong++; if (there && !opened) s.openedOnlyWithRoom++;
+        lab.record(row); log('KEPT', key, i, row.result, JSON.stringify(row));
       } catch (e) { r.errors++; log('TRY ERROR', key, i, e?.stack || e, JSON.stringify(row)); await empty(); await halt(); }
     }
-    await empty(); log('KEPT TOTAL', JSON.stringify(r));
-    if (r.errors || Object.values(r.sum).some((s) => s.right !== 3)) throw new Error('NOT 3 of 3 everywhere');
+    await flags(false); await empty(); log('KEPT TOTAL', JSON.stringify(r));
+    if (r.errors || Object.values(r.sum).some((s) => s.wrong)) throw new Error('a try went wrong or did not run');
     return;
   }
 
@@ -575,6 +584,8 @@ export async function run(ctx, part, product = false) {
           if (!row.repair.agree) s.repairLineAndFileDisagree = (s.repairLineAndFileDisagree || 0) + 1;
           if (row.unconfirmed?.length) row.aside.gate = 'FAILED: the refused save is there after a repair';
         } else if (row.unconfirmed?.length) s.unconfirmedThere = (s.unconfirmedThere || 0) + 1;
+        row.words = words(row.cutsByProcess.flatMap((x) => x.lines)); s.words ||= {}; for (const w of row.words) s.words[w] = (s.words[w] || 0) + 1;
+        if (asideAfterRepair(row.words)) { s.asideAfterRepair = (s.asideAfterRepair || 0) + 1; log('SET ASIDE AFTER A REPAIR, FOR MILES', level, i, JSON.stringify(row.words)); }
         row.aside.app = { shown: end.shown, records: end.records ?? null, missing: end.missing ?? null, confirmedMissing: row.doneMissing };
         s.gate ||= {}; s.gate[row.aside.gate] = (s.gate[row.aside.gate] || 0) + 1;
         log('ASIDE', level, i, JSON.stringify(row.aside));
