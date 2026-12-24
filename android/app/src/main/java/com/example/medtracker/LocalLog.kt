@@ -78,9 +78,10 @@ object LocalLog {
             runCatching {
                 args = read()
                 val log = log(c, address)
-                answer(log, op, args).also {
-                    // No op fails for it: the old file is whole, and the next start tries again.
-                    log.trouble?.let { diag("shell log rewrite failed ${it.javaClass.simpleName}") }
+                try {
+                    answer(log, op, args)
+                } finally {
+                    log.trouble?.let { diag("shell log $it") } // no op fails for it
                     log.trouble = null
                 }
             }.fold({ reply(it, null) }) { e ->
@@ -198,14 +199,16 @@ class LogFile(
     private val tmp = File(dir, "active.tmp")
     /** Whether this process has looked for something to rewrite. */
     private var swept = false
-    /** Why the rewrite of this start failed, until [LocalLog] has told it. */
-    internal var trouble: Throwable? = null
+    /** What failed without failing an op (a rewrite, [hurt]), until [LocalLog] has told it. */
+    internal var trouble: String? = null
     /** The log a [begin] replaces, until the new one is on the disk: as long as it is there, it is the log. */
     private val replaced = File(dir, "active.replaced")
     /** The generation, a dot and what tells this one log from every other, also of the same generation; [scan] reads it. */
     private var tag = ""
     /** An empty file, there since [complete] answered: the "complete" line alone could be lost with the file's end. */
     private val completed get() = File(dir, COMPLETED + tag)
+    /** An empty file: answered rows of this log went bad (S11). The next process would take them for a stop's end and cut them. */
+    private val hurt get() = File(dir, HURT + tag)
     /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
     private var known: State? = null
     /** Whether the disk is known to have the names in [dir] as they are; asked before the first "done". */
@@ -224,9 +227,10 @@ class LogFile(
         takeBack()
         if (!file.isFile) return NONE.also { known = null }
         known?.let { if (file.length() >= it.end) return it }
+        val its = hurt
         val seen = scan(Long.MAX_VALUE)
         var s = seen.state
-        if (known != null) s = s.copy(damaged = true) // shorter than what this process answered: no stop's end, see [again]
+        if (known != null) s = spoiled(s, its) // shorter than what this process answered
         // A stop between the "complete" line and its file. Reading must work without room for it, so it is only tried.
         if (s.complete && !s.damaged) runCatching { if (completed.createNewFile()) sync(dir) }
         if (!swept) {
@@ -272,7 +276,7 @@ class LogFile(
             if (!tmp.renameTo(file)) throw IOException()
         } catch (e: Throwable) {
             tmp.delete()
-            trouble = e
+            trouble = "rewrite failed ${e.javaClass.simpleName}" // the old file is whole, the next start tries again
             return s
         }
         runCatching { sync(dir) }
@@ -290,15 +294,30 @@ class LogFile(
         return try { again(s).state.also { known = it } } catch (_: Damaged) { state() }
     }
 
-    /**
-     * What was whole when it was last looked at. If its end can't be read now, that is damage too, for as long
-     * as this process runs: those rows were answered, so it is no stop's end that may be cut.
-     */
-    private fun again(s: State, bodies: Boolean = false) = scan(s.end, bodies).also {
-        if (it.state.damaged || it.state.end != s.end) {
-            known = it.state.copy(damaged = true)
-            throw Damaged()
+    /** What was whole when it was last looked at. If its end can't be read now, that is damage too: see [spoiled]. */
+    private fun again(s: State, bodies: Boolean = false): Seen {
+        val its = hurt
+        return scan(s.end, bodies).also {
+            if (it.state.damaged || it.state.end != s.end) {
+                known = spoiled(it.state, its)
+                throw Damaged()
+            }
         }
+    }
+
+    /**
+     * Rows this process answered are bad or gone: no stop's end that may be cut, also not after a restart (S11),
+     * so [its] mark is on the disk before anyone hears of it. [its]: [hurt] from before the scan, which may no
+     * longer find the tag. Without room for it the damage lasts as long as this process.
+     */
+    private fun spoiled(s: State, its: File): State {
+        try {
+            its.createNewFile()
+            sync(dir)
+        } catch (e: Throwable) {
+            trouble = "damage not kept ${e.javaClass.simpleName}"
+        }
+        return s.copy(damaged = true)
     }
 
     private fun beside(kind: String) = dir.listFiles().orEmpty().filter { it.name.startsWith("$kind-") }
@@ -311,9 +330,11 @@ class LogFile(
         dropMarks()
     }
 
-    /** What told that a log which is gone was complete. With logs kept or set aside all stay: one may be theirs. */
+    private fun isMark(f: File) = f.name.startsWith(COMPLETED) || f.name.startsWith(HURT)
+
+    /** What told that a log which is gone was complete or damaged. With logs kept or set aside all stay: one may be theirs. */
     private fun dropMarks() {
-        if (beside(KEEP).isEmpty() && beside(ASIDE).isEmpty()) beside(COMPLETED.removeSuffix("-")).forEach { if (it != completed) it.delete() }
+        if (beside(KEEP).isEmpty() && beside(ASIDE).isEmpty()) dir.listFiles().orEmpty().forEach { if (isMark(it) && it != completed && it != hurt) it.delete() }
     }
 
     /**
@@ -423,14 +444,14 @@ class LogFile(
         named = false
         if (dir.exists()) {
             val log = if (replaced.exists()) replaced else file
-            val (marks, others) = (dir.listFiles() ?: return false).partition { it.name.startsWith(COMPLETED) }
+            val (marks, others) = (dir.listFiles() ?: return false).partition(::isMark)
             if (!(others - log).all { it.delete() }) return false
             val gone = runCatching {
                 sync(dir) // a disk that can't confirm says so before the log is touched
                 !log.exists() || log.delete()
             }.getOrDefault(false)
             if (!gone) return false
-            // What tells that the log was complete goes only when no power loss can bring the log back without it.
+            // What tells that the log was complete or damaged goes only when no power loss can bring the log back without it.
             if (marks.isNotEmpty()) sync(dir)
             if (!marks.all { it.delete() }) throw IOException()
             if (!dir.delete()) sync(dir) // no file is in it any more
@@ -535,7 +556,7 @@ class LogFile(
         // Cut, a good log would pass for none, or for one that never got complete.
         tag = itsTag // only now: a read that failed halfway must not leave [complete] another one
         val was = gen != null && completed.exists()
-        if (gen == null || (!complete && was)) damaged = true
+        if (gen == null || (!complete && was) || hurt.exists()) damaged = true
         return Seen(State(gen, complete || was, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }), rows.values, stale)
     }
 
@@ -552,6 +573,7 @@ class LogFile(
         const val KEEP = "keep"
 
         private const val COMPLETED = "complete-"
+        private const val HURT = "damaged-"
         /** No dot: [tag] ends the generation with one. */
         private val GEN_FORM = Regex("[A-Za-z0-9_-]{8,64}")
         private val NONE = State(null, complete = false, damaged = false, end = 0, entries = 0, chars = 0)

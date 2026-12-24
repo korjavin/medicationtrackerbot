@@ -665,6 +665,22 @@ class LocalLogTest {
         assertEquals(listOf("body of a"), bodies())
     }
 
+    /** S11: a mark that can't be written has its one line, also when the op itself answers an error. */
+    @Test
+    fun damageThatCannotBeKeptHasOneLine() {
+        start()
+        ok("log.append", rows(row("secret-b")))
+        val file = File(dir, "active")
+        file.writeBytes(file.readBytes().also { it[it.lastIndex] = 0 })
+        LocalLog.sync = { throw IOException("EIO") }
+        val lines = mutableListOf<String>()
+        val answers = mutableListOf<Any?>()
+        repeat(2) { LocalLog.handle(c, LocalOrigin.HOST, "log.read", { null }, { lines += it }) { _, e -> answers += e } }
+        drain()
+        assertEquals(listOf<Any?>("damaged", "damaged"), answers)
+        assertEquals(listOf("shell log damage not kept IOException", "shell log.read damaged Damaged"), lines)
+    }
+
     private val ops = mapOf("log.info" to null, "log.begin" to gen, "log.append" to rows(row("x")), "log.complete" to gen, "log.read" to null, "log.erase" to null)
 
     private companion object {

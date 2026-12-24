@@ -363,7 +363,13 @@ async function shellAlone(ctx) {
     r.unlockPressed = 0;
     const pin = async () => {
       for (let i = 1; ; i++) {
-        const typed = await ctx.waitFor(CREDENTIAL_FIELD, 5000).then(() => device.fill(CREDENTIAL_FIELD, '1234')).then(() => true, (e) => { if (i === 4) throw e; return false; });
+        const typed = await ctx.waitFor(CREDENTIAL_FIELD, 5000).then(() => device.fill(CREDENTIAL_FIELD, '1234')).then(() => true, async (e) => {
+          if (i < 4) return false;
+          // The field was not found although the prompt was up (51516823192): what the phone shows, and which windows the tool can see.
+          await ctx.shot('own-log-no-pin-field').catch(() => {});
+          log('no PIN field:', await shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'; dumpsys accessibility | grep -iE 'window|title|service' | head -60; true").catch(String));
+          throw e;
+        });
         if (typed) {
           await shell('input keyevent KEYCODE_ENTER');
           await sleep(2000);
@@ -379,6 +385,8 @@ async function shellAlone(ctx) {
         }
       }
     };
+    // The first use of the phone's UI installs and starts Playwright's driver: before the prompt, not while it opens.
+    await device.wait({ clazz: 'android.webkit.WebView' }, { timeout: 10_000 }).catch((e) => log('no WebView seen before the prompt:', e.message));
     await begin(page);
     await shell('locksettings set-pin 1234');
     try {

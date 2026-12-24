@@ -554,7 +554,7 @@ class LogFileTest {
         File(dir, "active.tmp/x").mkdirs()
         val l = log()
         assertEquals(GEN to listOf("", "b"), l.read())
-        assertTrue(l.trouble is IOException)
+        assertTrue(l.trouble!!.startsWith("rewrite failed "))
         assertArrayEquals(before, file.readBytes())
         l.append(GEN, listOf(entry("c", 1, "c")))
         File(dir, "active.tmp").deleteRecursively()
@@ -628,6 +628,95 @@ class LogFileTest {
             l.begin("generation-2", LogFile.ASIDE)
             assertTrue(at, l.info().run { gen == "generation-2" && !damaged })
             assertTrue(l.erase())
+        }
+    }
+
+    private fun hurt() = dir.listFiles().orEmpty().filter { it.name.startsWith("damaged-") }
+    /** A log whose last answered append [l] can't read any more. */
+    private fun spoil(l: LogFile, fault: String) {
+        l.begin(GEN)
+        l.append(GEN, listOf(entry("a", 1, "kept")))
+        l.complete(GEN)
+        l.append(GEN, listOf(entry("b", 1, "answered")))
+        val whole = file.readBytes()
+        file.writeBytes(if (fault == "bad") whole.copyOf().also { it[it.lastIndex] = 0 } else whole.copyOf(whole.size - 1))
+    }
+
+    /** S11, acceptance 1 to 3: damage that was answered is still damage in a new process, and goes with its log only. */
+    @Test
+    fun answeredDamageStaysAfterARestart() {
+        for (fault in listOf("bad", "missing")) for (how in listOf(LogFile.ASIDE, LogFile.KEEP)) {
+            val at = "$fault, $how"
+            val l = log()
+            spoil(l, fault)
+            val now = file.readBytes()
+            assertTrue(at, l.info().damaged)
+            fun stays() = repeat(2) {
+                val next = log()
+                assertTrue(at, next.info().run { gen == GEN && complete && damaged })
+                damaged { next.read() }
+                damaged { next.append(GEN, listOf(entry("c", 1, "x"))) }
+                damaged { next.complete(GEN) }
+                damaged { next.begin("generation-2") }
+                assertEquals(at, GEN to listOf("kept"), next.read(damagedToo = true))
+                assertArrayEquals(at, now, file.readBytes())
+            }
+            stays()
+            // Stopped between the renames of a begin: the old log is back, and the mark is still its own.
+            log().begin(GEN, LogFile.ASIDE)
+            assertTrue(dir.listFiles()!!.single { it.name.startsWith("aside-") }.renameTo(File(dir, "active.replaced")))
+            stays()
+            // The mark is still there beside a new log, also of the same generation: not that one's.
+            log().begin(GEN, how)
+            assertEquals(at, 1, hurt().size)
+            repeat(2) { assertFalse(at, log().info().damaged) }
+            log().append(GEN, listOf(entry("a", 2, "new")))
+            log().complete(GEN)
+            assertEquals(at, GEN to listOf("new"), log().read())
+            assertEquals(at, if (how == LogFile.KEEP) 1 else 0, hurt().size)
+            assertTrue(at, log().erase())
+            assertFalse(at, dir.exists())
+            // An erase right after the damage.
+            spoil(l, fault)
+            assertTrue(at, l.info().damaged)
+            assertEquals(at, 1, hurt().size)
+            assertTrue(at, log().erase())
+            assertFalse(at, dir.exists())
+        }
+    }
+
+    /** The mark is on the disk before the answer: a process that starts after a stop in between finds the damage. */
+    @Test
+    fun aStopBetweenTheMarkAndTheAnswer() {
+        for (fault in listOf("bad", "missing")) {
+            var next: LogFile.State? = null
+            val l = LogFile(dir, sync = { if (hurt().isNotEmpty()) next = log().info() })
+            spoil(l, fault)
+            assertEquals(null, next)
+            damaged { l.read() }
+            assertTrue(fault, next!!.damaged)
+            assertTrue(l.erase())
+        }
+    }
+
+    /** Acceptance 4 and 5: damage no process answered, or without room for its mark, is a stop's end for the next one. */
+    @Test
+    fun withoutTheMarkTheNextStartCuts() {
+        for (fault in listOf("bad", "missing")) for (seen in listOf(false, true)) {
+            val at = "$fault, seen: $seen"
+            val l = log()
+            spoil(l, fault)
+            if (seen) {
+                assertTrue(dir.setWritable(false))
+                try { assertTrue(at, l.info().damaged) } finally { dir.setWritable(true) }
+                assertTrue(at, l.trouble!!.startsWith("damage not kept "))
+                damaged { l.append(GEN, listOf(entry("c", 1, "x"))) }
+            }
+            assertEquals(at, emptyList<File>(), hurt())
+            assertEquals(at, GEN to listOf("kept"), log().read())
+            log().append(GEN, listOf(entry("c", 1, "next")))
+            assertEquals(at, GEN to listOf("kept", "next"), log().read())
+            assertTrue(log().erase())
         }
     }
 
