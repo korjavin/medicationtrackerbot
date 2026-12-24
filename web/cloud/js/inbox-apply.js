@@ -755,29 +755,31 @@ const refusedMeds = (c) => (c.early ? c.early.map((d) => d.medId) : [c.medId]);
 
 // refusedDoses: how many doses of a medicine the calls refused from `from` on
 // meant. The same time (and planned dose) refused again in a later round is one
-// dose; twice in one round it is two. An early take refused in another round than a log_past, for
-// about the same time (none: when the message was sent), is that dose again, now
-// by its planned time: one log for one planned dose.
+// dose; twice in one round it is two. An early take refused in another round than
+// a log_past, for the same minute (none given: when the message was sent), is that
+// dose again, now by its planned time: one log for one planned dose.
 function refusedDoses(calls, medId, from) {
   const refused = calls.filter((c) => (c.refused || c.early) && c.round >= from && refusedMeds(c).includes(medId));
   const logs = refused.filter((c) => c.refused);
   const inRound = new Map();
-  const add = (doses, round, name, atMs) => {
+  const minute = (c) => Math.floor((c.takenAt ? Date.parse(c.takenAt) : c.sentMs) / 60_000);
+  const add = (doses, round, slot, min) => {
+    const name = `${slot} ${min}`;
     const n = (inRound.get(`${round} ${name}`) || 0) + 1;
     inRound.set(`${round} ${name}`, n);
-    if (!doses.has(`${name} ${n}`)) doses.set(`${name} ${n}`, atMs);
+    doses.set(`${name} ${n}`, min);
   };
   const logged = new Map();
-  for (const l of logs) add(logged, l.round, l.takenAt, Date.parse(l.takenAt));
+  for (const l of logs) add(logged, l.round, '', minute(l));
   const planned = new Map();
   for (const c of refused.filter((r) => r.early)) {
     // NaN, next to a log in one round: no log is the same dose.
-    const atMs = logs.some((l) => l.round === c.round) ? NaN : Date.parse(c.takenAt || new Date(c.sentMs).toISOString());
-    for (const d of c.early) if (d.medId === medId) add(planned, c.round, `${d.slot} ${atMs}`, atMs);
+    const min = logs.some((l) => l.round === c.round) ? NaN : minute(c);
+    for (const d of c.early) if (d.medId === medId) add(planned, c.round, d.slot, min);
   }
   const free = [...logged.values()];
-  const others = [...planned.values()].filter((atMs) => {
-    const i = free.findIndex((l) => Math.abs(l - atMs) <= CLOCK_SLACK_MS);
+  const others = [...planned.values()].filter((min) => {
+    const i = free.indexOf(min); // never finds NaN
     if (i >= 0) free.splice(i, 1);
     return i < 0;
   });
