@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { parseLog, repairSize } from './leveldb-log.mjs';
+import { parseLog, repairSize, whereIs } from './leveldb-log.mjs';
 
 const adb = (...args) => execFileSync('adb', args, { maxBuffer: 1 << 28 });
 const LOSS = /corrupted \(and deleted\)|Got corruption|Failed to open LevelDB/;
@@ -327,8 +327,17 @@ export async function makeLab(ctx) {
       await shell(`cat /data/local/tmp/dbl-put > ${s.dir}/${name}; rm /data/local/tmp/dbl-put; sync`);
     },
     readFile: (s, name) => adb('exec-out', `cat ${s.dir}/${name}`),
-    /** Every file's name, size, time and sum: nothing may differ when nothing was to be cut. */
-    whole: async (s) => shell(`cd ${s.dir} 2>/dev/null && for f in $(ls -A); do stat -c "%n %s %y" $f; sha256sum < $f; done; true`),
+    /** The log the engine will write on next, as it is now. */
+    async topLog(s) {
+      const name = (await lab.files(s)).map((f) => f.name).filter((x) => /^\d+\.log$/.test(x)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10)).at(-1);
+      return name ? adb('exec-out', `cat ${s.dir}/${name}`) : Buffer.alloc(0);
+    },
+    /** Entries that are gone, by where they stood in the log before the cut: { whole: [ids], 'older damage': [ids], … }. */
+    causes(before, ids) { const out = {}; for (const id of ids) (out[whereIs(before, `dbl-${id}-`)] ||= []).push(id); return out; },
+    /** Every file of the database folder and of its .blob folder: name, size, time and sum. Folders by name and time. */
+    whole: async (s) => shell(`for f in $(find ${s.dir} ${s.dir.replace('.leveldb', '.blob')} 2>/dev/null | sort); do if [ -d $f ]; then stat -c "%n folder %y" $f; else echo "$(stat -c "%n %s %y" $f) $(sha256sum < $f)"; fi; done; true`),
+    /** The app keeps no blobs today; one file in that folder, so that comparing it proves something. */
+    blob: (s) => { const d = `${s.dir.replace('.leveldb', '.blob')}/1/00`; return as(`mkdir -p ${d}; echo a blob of the test > ${d}/1`); },
     /** Store and the shell's memory (has data / lost, med-4kmt.5) together: every try starts from the same place. */
     async keepAll(s, slot) { await lab.keep(s, slot); await as(`rm -rf ${root}/dbl/prefs-${slot}; cp -r ${root}/shared_prefs ${root}/dbl/prefs-${slot}`); },
     async place(s, slot, prefs = slot) { await lab.stop(); await lab.gone(); await lab.putBack(s, slot); await as(`rm -rf ${root}/shared_prefs; cp -r ${root}/dbl/prefs-${prefs} ${root}/shared_prefs`); },

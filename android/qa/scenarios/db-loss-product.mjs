@@ -33,7 +33,7 @@ export async function run(ctx, TRIES) {
   };
   const place = async (slot, how = 'cut') => { await lab.place(app, slot, 'whole'); await lab.clearLines(); await lab.useCut(how); };
   const topLog = async () => (await lab.files(app)).map((f) => f.name).filter((x) => /^\d+\.log$/.test(x)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10)).at(-1);
-  const others = (x, name) => { const l = x.split('\n'); const i = l.findIndex((y) => y.startsWith(`${name} `)); l.splice(i, 2); return l.join('\n'); };
+  const others = (x, name) => x.split('\n').filter((l) => !l.includes(`/${name} `)).join('\n');
 
   const reals = readdirSync(FIXTURES);
   await ctx.step('stores', async () => {
@@ -59,9 +59,9 @@ export async function run(ctx, TRIES) {
   // 2: left alone, every byte. A copy keeps no times, so the folder is read after it is placed.
   const alone = { whole: 'clean', tables: 'clean', '4 MB': 'clean', zeros: 'clean', 'empty log': 'clean', 'too late': 'bad', 'no log': 'no-log' };
   for (let i = 0; i < TRIES.untouched; i++) for (const [slot, want] of Object.entries(alone)) await attempt(`untouched | ${slot}`, i, async () => {
-    await place(slot); const before = await lab.whole(app);
+    await place(slot); await lab.blob(app); const before = await lab.whole(app);
     const lines = await lab.wake(); const after = await lab.whole(app); await halt();
-    const ok = before === after && before.length > 0 && lines.length === 1 && lines[0].kind === want;
+    const ok = before === after && /\.blob\/1\/00\/1 /.test(before) && /CURRENT /.test(before) && lines.length === 1 && lines[0].kind === want;
     count(`untouched | ${slot}`, ok ? 'ok' : 'WRONG');
     if (!ok || i === 0) log('UNTOUCHED', slot, ok, JSON.stringify(lines), ok ? '' : `${before}\n---\n${after}`);
   });

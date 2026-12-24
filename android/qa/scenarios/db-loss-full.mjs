@@ -142,6 +142,7 @@ export async function run(ctx, part, product = false) {
       await halt();
       row.freeAfter = await free();
       row.disk = await look();
+      const before = await lab.topLog(app);
       for (let k = 0; k < 2; k++) { row.starts.push(await read(await open(), base)); await halt(); }
       await empty();
       const end = await read(await open(), base); await halt();
@@ -149,6 +150,10 @@ export async function run(ctx, part, product = false) {
       row.lost = row.starts.some((x) => x.loss) || end.shown === 'lost' || end.missing > 0;
       // Every save the app had shown as done must be there at the end.
       row.done = done.length; row.doneMissing = end.ns ? done.filter((x) => !end.ns.includes(x)).length : null;
+      if (!row.lost && row.doneMissing) { // by cause: on a full disk an entry can stand behind an earlier refused save
+        row.causes = lab.causes(before, done.filter((x) => !end.ns.includes(x)));
+        for (const [why, ids] of Object.entries(row.causes)) s[`gone, ${why}`] = (s[`gone, ${why}`] || 0) + ids.length;
+      }
       for (const x of row.starts) if (x.ns) x.ns = x.ns.length;
       if (has) { const without = row.starts.filter((x) => !x.line).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
       s.tries++;

@@ -39,9 +39,9 @@ export async function run(ctx, part) {
     for (const d of reals) { await lab.load(app, FIXTURES + d); await lab.keep(app, d); }
   });
   const arm = (await lab.hasCut()) ? 'with' : 'without';
-  const base = {};
+  const base = {}; const slotLogs = {};
   for (const slot of ['whole', 'hand', ...reals]) {
-    await place(slot);
+    await place(slot); slotLogs[slot] = await lab.topLog(app);
     const f = await lab.fullStart(app); if (f.loss) throw new Error(`${slot}: lost at its first start`);
     base[slot] = f; log('BASE', slot, f.ids.length, f.ns.length);
   }
@@ -79,7 +79,7 @@ export async function run(ctx, part) {
     return { kind, store, how, stops, i, arm, at, saving: 500 + draw() * 1500 };
   }));
   for (let i = plan.length - 1; i > 0; i--) { const j = Math.floor(draw() * (i + 1)); [plan[i], plan[j]] = [plan[j], plan[i]]; }
-  let n = 1_000_000;
+  let n = 1_000_000; let failed = null;
   for (const [k, one] of plan.entries()) {
     if (!lab.mine(k)) continue;
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
@@ -102,11 +102,15 @@ export async function run(ctx, part) {
         }
         for (const at of one.at) row.early.push(await early(at));
         const seen = [];
+        // For whatever goes missing: the log as the stop left it, before any cut, and the folder with it.
+        if (!one.stops) await lab.keep(app, 'atstop');
+        const before = one.stops ? slotLogs[slot] : await lab.topLog(app);
         // A healthy store whose files are still clean after every early stop cannot be lost: read every 10th of those.
         const needed = one.kind !== 'healthy' || row.early.some((x) => x.after !== 'clean') || one.i % 10 === 0;
         if (needed) s.fullyRead = (s.fullyRead || 0) + 1;
         if (needed) for (let j = 0; j < 2 && !row.full.some((x) => x.loss); j++) {
           const f = await lab.fullStart(app); const l = await lines(); seen.push(...l);
+          (row.goneIds ||= []).push(...must.filter((x) => !f.ns.includes(x)));
           row.full.push({ loss: f.loss, missing: base[slot].ids.filter((x) => !f.ids.includes(x)).length, saveMissing: must.filter((x) => !f.ns.includes(x)).length, lines: l, disk: await look() });
           if (l.length !== (arm === 'with' ? 1 : 0) || l.some((x) => x.startsWith('error'))) throw new Error(`not counted: the cut's lines at a full start were ${JSON.stringify(l)}`);
         }
@@ -114,8 +118,16 @@ export async function run(ctx, part) {
         if ([...seen, ...row.early.flatMap((x) => x.line)].some((l) => /^cut /.test(l))) s.cutRan++;
         row.lost = row.full.some((x) => x.loss); if (row.lost) s.lost++;
         if (!row.lost && row.full.some((x) => x.missing)) s.short++;
-        if (!row.lost && row.full.some((x) => x.saveMissing)) s.saveMissing++;
+        const gone = row.lost ? [] : [...new Set(row.goneIds)];
+        if (gone.length) {
+          s.saveMissing++;
+          row.causes = lab.causes(before, gone);
+          for (const [why, ids] of Object.entries(row.causes)) s[`gone, ${why}`] = (s[`gone, ${why}`] || 0) + ids.length;
+          if (!one.stops) lab.pull(app, 'atstop', `gone-${part}-${k}`);
+        }
         lab.record(row); log('STOPS', JSON.stringify(row));
+        // Condition 6: with the cut, an entry shown as saved into a log that was whole may never be missing.
+        if (arm === 'with' && gone.length && Object.keys(row.causes).some((x) => x !== 'older damage')) { failed = `CONDITION 6: ${JSON.stringify(row.causes)}`; break; }
       } catch (e) {
         r.errors++; s.errors++;
         log('TRY ERROR', k, key, e?.stack || e, JSON.stringify(row));
@@ -124,4 +136,5 @@ export async function run(ctx, part) {
     }
   }
   log('STOPS TOTAL', JSON.stringify(r));
+  if (failed) throw new Error(failed);
 }
