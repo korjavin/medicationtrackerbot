@@ -1293,6 +1293,12 @@ window before the PIN. `results.lockPrompt.count` holds the numbers,
 try in which Android killed the app as not responding (the software GPU can need
 6 s for one page frame) is listed in `killed` and made again, at most 5 in all.
 
+**`reminder-press-full`** (bd med-5zu8; dispatch alone): Take, Skip and Snooze
+30 min pressed on a completely full disk ([`full-disk.mjs`](../android/qa/full-disk.mjs)).
+The reminder stays and nothing is stored, also after the process ended; with room
+the same press counts once (Take: one dose, stock down by one, also one open later;
+Snooze: one alarm, 30 min after the second press).
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
