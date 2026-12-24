@@ -43,6 +43,19 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         aside: [], // set aside with old: "aside", until the new one is complete
         kept: [], // with old: "keep" or keepLog, never replaced
         keepFails: null, // "erase failed" or "write failed": the disk fails once those set aside are kept
+        // The last answered entry can no longer be read: damage while the app
+        // runs. A restarted shell takes it for a write cut short, cuts it off
+        // and calls the log whole (med-4kmt.14.2, shell f8f911dd1).
+        endGone: null,
+        loseEnd() {
+            log.active.file.pop();
+            log.damaged = true;
+            log.endGone = log.active;
+        },
+        restart() {
+            if (log.endGone && log.endGone === log.active) log.damaged = false;
+            log.endGone = null;
+        },
         // Whatever keeps the active log keeps those set aside too, and first.
         keep() {
             log.kept.push(...log.aside);
