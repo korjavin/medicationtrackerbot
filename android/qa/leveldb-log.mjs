@@ -1,6 +1,6 @@
 // The rule behind the cut (bd med-4kmt.13; LogCut.kt is its Kotlin copy): read a LevelDB log or MANIFEST the way db/log_reader.cc does.
 // tail 'unfinished' = a half record at the end, which the reader takes for a normal end of file;
-// bad = what it reports as corruption, which makes Chromium delete the whole database.
+// bad = what it reports as corruption, which makes Chromium delete the whole database (leveldb-refused.mjs checks that).
 const TABLE = Array.from({ length: 256 }, (_, i) => {
   let c = i;
   for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0x82f63b78 : c >>> 1;
@@ -18,6 +18,7 @@ export function parseLog(b) {
   // good: where the last complete record ends (all its fragments there), the place a repair would cut at.
   const r = { size: b.length, records: 0, tail: 'clean', why: null, last: null, bad: null, good: 0 };
   let inRecord = false;
+  let held = 0; // content of the record's pieces so far
   for (let off = 0; off < b.length;) {
     const left = BLOCK - (off % BLOCK);
     if (left < 7) { off += left; continue; }
@@ -30,14 +31,22 @@ export function parseLog(b) {
       if (inRecord) { r.bad = { off, why: 'zeros inside a record' }; return r; }
       off += left; continue;
     }
-    if (type < 1 || type > 4) { r.bad = { off, why: `unknown type ${type}` }; return r; }
     const end = off + 7 + len;
+    // S5a (med-4kmt.22): in the last, partly filled block a piece that claims more than the file has is where the reader
+    // sees the file end, whatever its type and length say. In a full block it reports damage.
+    if (end > b.length && b.length - (off - (off % BLOCK)) < BLOCK) { r.tail = 'unfinished'; r.why = `payload cut: record at ${off} wants ${len}, has ${b.length - off - 7}`; return r; }
     if (end > off - (off % BLOCK) + BLOCK) { r.bad = { off, why: 'bad record length' }; return r; }
-    if (end > b.length) { r.tail = 'unfinished'; r.why = `payload cut: record at ${off} wants ${len}, has ${b.length - off - 7}`; return r; }
     if (mask(crc32c(b, off + 6, end)) !== b.readUInt32LE(off)) { r.bad = { off, why: 'checksum mismatch' }; return r; }
-    if (type <= 2 && inRecord) { r.bad = { off, why: 'partial record without end' }; return r; }
+    // S5d: the reader's own numbers. A 5 is its end of file, wherever it stands: it reads nothing behind it. A 6 outside a
+    // record is passed over. LevelDB never writes either.
+    if (type === 5) { r.tail = 'unfinished'; r.why = `type 5 at ${off}`; return r; }
+    if (type === 6 && !inRecord) { off = end; continue; }
+    if (type < 1 || type > 4) { r.bad = { off, why: `unknown type ${type}` }; return r; }
+    // S5b: behind a first piece without content a new record is fine, as an old writer left it.
+    if (type <= 2 && held) { r.bad = { off, why: 'partial record without end' }; return r; }
     if (type > 2 && !inRecord) { r.bad = { off, why: 'missing start of fragmented record' }; return r; }
     inRecord = type === 2 || type === 3;
+    held = inRecord ? (type === 2 ? len : held + len) : 0;
     r.records++;
     r.last = { off, len };
     off = end;
@@ -77,8 +86,9 @@ if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   assert.equal(repairSize(Buffer.concat([two.subarray(0, 21), rec('more'), rec('more')])), null); // too late: not ours
   assert.equal(repairSize(Buffer.concat([two, Buffer.alloc(100)])), null); // zeros at the end
   assert.equal(parseLog(Buffer.concat([two, Buffer.alloc(100)])).tail, 'clean');
-  // K4a, shapes A, B1 and B2: bad, whatever stands behind them.
-  assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b', 5), rec('c').subarray(0, 4)])).bad.why, 'unknown type 5');
+  // S5d, then K4a, shapes B1 and B2: bad, whatever stands behind them.
+  assert.equal(repairSize(Buffer.concat([two, rec('a', 2), rec('b', 5), two, rec('c').subarray(0, 4)])), 24);
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b', 7)])).bad.why, 'unknown type 7');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(100)])).bad.why, 'zeros inside a record');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(BLOCK - 8), rec('b', 4), rec('c').subarray(0, 4)])).bad.why, 'zeros inside a record');
   // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).

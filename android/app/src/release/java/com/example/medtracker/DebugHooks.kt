@@ -29,4 +29,7 @@ internal object DebugHooks {
 
     @Suppress("UNUSED_PARAMETER")
     fun logCut(c: Context) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    fun setAside(c: Context) = Unit
 }

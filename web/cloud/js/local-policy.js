@@ -971,7 +971,14 @@ export const LOCAL_VAULT = {
     try { win.sessionStorage.clear(); } catch { /* same */ }
     const native = shellNative(win);
     if (native) {
-      await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset')).catch(() => {});
+      try {
+        await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset'));
+      } catch (e) {
+        // The shell's part is not done, perhaps with a damaged database it had set aside still on the phone (bd
+        // med-4kmt.22): not erased, and the next try ends it. No health import: it would fill the empty app again.
+        keepEverything();
+        throw e;
+      }
     }
     win.location.replace('/');
     return { erased: true, installRecord };
@@ -1006,12 +1013,14 @@ export async function restoreLost(json, { win = globalThis.window } = {}) {
 // notification taps and the state, which it sets to none). The store itself is
 // not touched: it is empty, or holds what a restore cut short brought back.
 // localStorage goes first: its Health bookmarks describe the lost records.
+// keep: a damaged database the shell set aside stays (bd med-4kmt.22); every
+// other local.reset deletes it.
 export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
   try { win.sessionStorage.clear(); } catch { /* same */ }
   let timer;
   await Promise.race([
-    shellNative(win).call('local.reset'),
+    shellNative(win).call('local.reset', { keep: true }),
     new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The phone did not answer. Try again.')), STORE_ANSWER_MS); }),
   ]).finally(() => clearTimeout(timer));
   win.location.replace('/');

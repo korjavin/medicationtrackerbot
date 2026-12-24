@@ -505,7 +505,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
 
         await startNewAfterLoss({ win });
         expect(shell.calls.filter((c) => c === 'local.reset')).toHaveLength(2);
-        expect(shell.call).not.toHaveBeenCalledWith('local.reset', expect.anything());
+        // Only here: the damaged database the shell set aside stays (bd med-4kmt.22).
+        expect(shell.call.mock.calls.filter(([op]) => op === 'local.reset')).toEqual([['local.reset', { keep: true }], ['local.reset', { keep: true }]]);
         expect(shell.state).toBe('none');
         expect(replace).toHaveBeenCalledWith('/');
         expect(window.localStorage.getItem('wg.health.anchors')).toBeNull();
@@ -600,6 +601,22 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             env.window.CloudVault.eraseDevice({ win: eraseWin() });
             await killed;
             delete shell.on['local.reset'];
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+        });
+
+        // bd med-4kmt.22: the shell could not delete a damaged database it had set aside.
+        it('a shell that fails its part: not erased and says why, a later try ends it', async () => {
+            await withRecords();
+            shell.on['local.reset'] = () => { throw new Error('write failed'); };
+            const win = eraseWin();
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow('write failed');
+            expect(win.location.replace).not.toHaveBeenCalled();
+            delete shell.on['local.reset'];
+            expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
+            expect(win.location.replace).toHaveBeenCalledWith('/');
+            for (const [, args] of shell.call.mock.calls.filter(([op]) => op === 'local.reset')) expect(args?.keep).toBeUndefined();
             await boot();
             expect(verdict).toBe('start');
             expect(shell.state).toBe('none');

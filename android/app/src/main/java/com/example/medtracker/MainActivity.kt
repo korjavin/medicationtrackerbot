@@ -1061,7 +1061,10 @@ class MainActivity : Activity() {
                 Notifications.clear(this)
                 // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
                 if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                if (reset) answer(true) else answer(null, "write failed")
+                // Damaged databases set aside (bd med-4kmt.22): deleted, unless Start new after a loss says to keep them.
+                val aside = msg.optJSONObject("args")?.opt("keep") == true || LogCut.eraseAside(this)
+                if (!aside) diag("shell set aside not deleted")
+                if (reset && aside) answer(true) else answer(null, "write failed")
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
             "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }

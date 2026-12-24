@@ -1,0 +1,172 @@
+// A damaged database is set aside before the engine can delete it (bd med-4kmt.22, docs/android.md → The cut of the
+// database log; testscenarios/android/damaged-records-kept.yaml). Dispatch alone, on API 34 (WebView 113) and 35 (124).
+// 1. The shapes that only look damaged (leveldb-log-cases.mjs): nothing is set aside and the engine opens every record.
+// 2. The move forced to fail: the start as before it, and its line.
+// 3. A full phone, 12 tries with 3.5 MB and with no room: the damaged folder is complete in no_backup before any WebView,
+//    the loss screen shows (without room perhaps first "can't be opened"), the line is in the diagnostics.
+// 4. Start new keeps what was set aside, an erase deletes it.
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { makeDisk } from '../full-disk.mjs';
+import { crc32c, mask, parseLog, repairSize } from '../leveldb-log.mjs';
+import { call, expect, makePhone } from '../local-state-lib.mjs';
+
+export const retry = false;
+const BLOCK = 32768;
+const CASES = new URL('../../app/src/test/resources/leveldb-log/', import.meta.url);
+
+const piece = (content, type) => {
+  const b = Buffer.concat([Buffer.alloc(7), content]);
+  b.writeUInt16LE(content.length, 4); b[6] = type;
+  b.writeUInt32LE(mask(crc32c(b, 6, b.length)), 0);
+  return b;
+};
+// The hand files' records are letters, which the engine refuses as content and would delete the database for. So each
+// whole record before the damage is swapped for an empty one. A write batch of nothing (number 1, count 0); a MANIFEST edit of nothing.
+const EMPTY = { log: Buffer.concat([Buffer.from([1]), Buffer.alloc(11)]), manifest: Buffer.alloc(0) };
+/** Whole, intact records of the hand file become `empty`; one that fills its block becomes `empty` and zeros. */
+const harmless = (x, empty) => {
+  const out = [];
+  for (let off = 0; off < x.length;) {
+    const len = x.length - off >= 7 ? x.readUInt16LE(off + 4) : 0;
+    const end = off + 7 + len;
+    const whole = x.length - off >= 7 && x[off + 6] === 1 && end <= x.length && mask(crc32c(x, off + 6, end)) === x.readUInt32LE(off);
+    if (!whole) { out.push(x.subarray(off)); break; }
+    out.push(piece(empty, 1));
+    if (end % BLOCK === 0) out.push(Buffer.alloc(BLOCK - (Buffer.concat(out).length % BLOCK)));
+    off = end;
+  }
+  return Buffer.concat(out);
+};
+
+export default async function badLog(ctx) {
+  const { shell, pkg, sleep } = ctx;
+  const phone = makePhone(ctx);
+  const disk = makeDisk(ctx);
+  const r = (ctx.results.badLog = { api: await shell('getprop ro.build.version.sdk'), tries: [] });
+  const as = (cmd) => shell(`run-as ${pkg} sh -c '${cmd}'`);
+  const pull = (path) => execFileSync('adb', ['exec-out', 'run-as', pkg, 'cat', path], { maxBuffer: 1 << 28 });
+  const blobs = phone.leveldb.replace('.leveldb', '.blob');
+  const ASIDE = `/data/data/${pkg}/no_backup`;
+  const aside = async () => (await shell(`ls ${ASIDE} 2>/dev/null; true`)).split(/\s+/).filter((n) => n.startsWith('wg-aside-')).sort();
+  const sums = (dir) => shell(`cd ${dir} && find . -type f -exec md5sum {} + | sort -k 2`);
+  const there = async (path) => (await shell(`[ -e ${path} ] && echo yes; true`)) === 'yes';
+
+  let page = await phone.seed();
+  r.webview = await page.evaluate(() => navigator.userAgent.match(/Chrome\/\S+/)?.[0]);
+  const kept = await phone.stored(page);
+  expect(kept.length > 0, 'no records to keep');
+  await phone.stop();
+  await sleep(1000);
+  await as('mkdir -p files && tar cf files/qa.tar app_webview/Default/IndexedDB shared_prefs');
+  const target = {
+    log: (await shell(`ls ${phone.leveldb}`)).split(/\s+/).filter((n) => /^\d+\.log$/.test(n)).sort((a, b) => a - b).at(-1),
+    manifest: (await shell(`cat ${phone.leveldb}/CURRENT`)).trim(),
+  };
+  const base = {};
+  for (const file of ['log', 'manifest']) {
+    const real = pull(`${phone.leveldb}/${target[file]}`);
+    const x = real.subarray(0, repairSize(real) ?? real.length);
+    expect(!parseLog(x).bad, `the real ${file} is bad`);
+    // On to the block's end with zeros, which the reader passes over: the hand file then starts a block, as on its own.
+    base[file] = Buffer.concat([x, Buffer.alloc((BLOCK - (x.length % BLOCK)) % BLOCK)]);
+  }
+  /** The stopped app with its records, the hand file behind the real log or MANIFEST. */
+  const place = async (file, name) => {
+    await phone.stop();
+    await sleep(500);
+    await as('rm -rf app_webview/Default/IndexedDB shared_prefs no_backup/wg-aside-* && tar xf files/qa.tar');
+    const all = Buffer.concat([base[file], harmless(readFileSync(new URL(`${name}.bin`, CASES)), EMPTY[file])]);
+    const local = join(ctx.out, 'case.bin');
+    writeFileSync(local, all);
+    execFileSync('adb', ['push', local, '/data/local/tmp/case.bin']);
+    await shell(`cat /data/local/tmp/case.bin | run-as ${pkg} sh -c 'cat > ${phone.leveldb}/${target[file]}'`);
+    expect(pull(`${phone.leveldb}/${target[file]}`).equals(all), 'the file did not land');
+    return parseLog(all);
+  };
+  /** From the page, as Copy diagnostics has it: on a full phone the line may only be in memory. */
+  const line = async (file) => ((await call(page, 'diag.read')).result ?? '').split('\n').filter((l) => l.includes(`shell ${file} cut `)).at(-1)?.replace(/^\S+ /, '') ?? 'no line';
+
+  for (const file of ['log', 'manifest']) for (const name of ['hand-type-9-short', 'hand-length-over-block', 'hand-type-5', 'hand-A-type-5-then-half', 'hand-empty-first-then-full', 'hand-type-6']) {
+    await ctx.step(`${file} ${name}: opened with every record, nothing set aside`, async () => {
+      const p = await place(file, name);
+      expect(!p.bad, `the rule says bad: ${p.bad?.why}`);
+      page = await phone.openTo('app', name);
+      const said = await line(file);
+      expect(said.includes(p.tail === 'unfinished' ? ' cut cut bytes=' : ' cut clean '), said);
+      const now = new Set(await phone.stored(page));
+      expect(kept.every((x) => now.has(x)), `${kept.filter((x) => !now.has(x)).length} of ${kept.length} records gone`);
+      expect(!(await aside()).length, `set aside: ${await aside()}`);
+    });
+  }
+
+  await ctx.step('the move fails: the start as before it, with its line', async () => {
+    await place('log', 'hand-bad-middle');
+    await as('echo stay > files/wgQALogCut');
+    try {
+      page = await phone.openTo('lost', 'the move failed');
+      expect(/ cut bad size=\d+ aside failed IOException ms=/.test(await line('log')), await line('log'));
+      expect(!(await aside()).length, `set aside: ${await aside()}`);
+    } finally {
+      await as('rm -f files/wgQALogCut');
+    }
+  });
+
+  try {
+    for (let i = 0; i < 12; i++) {
+      const roomKb = i % 2 ? 0 : 3584;
+      const file = i % 4 === 3 ? 'manifest' : 'log';
+      const name = ['hand-half-then-records', 'hand-bad-middle', 'hand-first-then-full'][i % 3];
+      await ctx.step(`full phone ${i + 1}, ${roomKb} KB free, ${file} ${name}: set aside whole, then the loss screen`, async () => {
+        const t = { roomKb, file, name };
+        r.tries.push(t);
+        await disk.room();
+        await place(file, name);
+        await as(`mkdir -p ${blobs}/1/00 && echo blob > ${blobs}/1/00/1`);
+        const before = [await sums(phone.leveldb), await sums(blobs)];
+        await disk.fill();
+        if (roomKb) await as(`truncate -s -${roomKb}K qa-rest`);
+        // Starts the process, and the cut with it, but no WebView: nothing but the shell has touched the files.
+        await shell(`am broadcast --include-stopped-packages -n '${pkg}/com.example.medtracker.Notifications$Rearm'`);
+        for (let k = 0; k < 40 && (await there(phone.leveldb)); k++) await sleep(250);
+        expect((await aside()).join() === 'wg-aside-1.blob,wg-aside-1.leveldb', `set aside: ${await aside()}`);
+        expect(!(await there(phone.leveldb)) && !(await there(blobs)), 'still in the engine\'s folder');
+        const whole = async () => [await sums(`${ASIDE}/wg-aside-1.leveldb`), await sums(`${ASIDE}/wg-aside-1.blob`)].join('\n') === before.join('\n');
+        // A MANIFEST alone damaged: the log before it may have lost its unfinished end; here it has none (base).
+        expect(await whole(), 'not the same files as before');
+        page = await phone.open(false);
+        t.first = await phone.outcome(page);
+        t.line = await line(file);
+        expect(/ cut bad size=\d+ aside ms=\d+$/.test(t.line), t.line);
+        if (!phone.isLost(t.first)) {
+          expect(!roomKb && /can.t be opened/.test(t.first), `"${t.first}" instead of the loss screen`);
+          await disk.room();
+          await phone.stop();
+          page = await phone.openTo('lost', 'with room again');
+        }
+        expect(await whole(), 'the page or the engine changed what was set aside');
+        ctx.log('BAD LOG', JSON.stringify(t));
+      });
+    }
+    await disk.room();
+
+    await ctx.step('Start new keeps it, an erase deletes it', async () => {
+      await page.locator('.wg-held button', { hasText: 'Start new' }).click();
+      const again = page.waitForEvent('framenavigated', { timeout: 60_000 });
+      await page.locator('.mt-confirm-modal__confirm').click();
+      await again;
+      await phone.waitDisk('none');
+      expect((await aside()).length === 2, `after Start new: ${await aside()}`);
+      await phone.stop();
+      page = await phone.openTo('app', 'after Start new');
+      const done = page.waitForEvent('framenavigated', { timeout: 60_000 });
+      await page.evaluate(() => { window.CloudVault.eraseDevice(); });
+      await done;
+      expect(!(await aside()).length, `after the erase: ${await aside()}`);
+    });
+  } finally {
+    await disk.room();
+  }
+  await shell(`rm -f /data/local/tmp/case.bin; pm clear ${pkg}`);
+}
