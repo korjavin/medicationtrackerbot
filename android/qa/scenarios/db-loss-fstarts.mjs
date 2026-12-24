@@ -4,6 +4,9 @@
 // A store of normal size and a big one; right after an install and after an update (the same build installed over it) too.
 // Numbers fixed here: 130 starts.
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { compare, folder, living } from '../leveldb-entries.mjs';
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
 const PLAN = { plain: 50, update: 10, install: 10 }; // plain and update for each store
@@ -31,7 +34,11 @@ export default async function dbLossFstarts(ctx) {
     if (extra.length) s.moreThanOneOpening++;
     if (!['today', 'scene'].includes(shown)) s.notShown++;
     for (const a of answers) { if (a.ms === null) s.neverAnswered++; else { s.ms.push(a.ms); if (a.ms > 3000) s.over3s++; if (a.ms > 5000) s.over5s = (s.over5s || 0) + 1; s.longestMs = Math.max(s.longestMs, a.ms); } }
-    const row = { key, i, shown, restarts, started, extra, answers: answers.map((a) => `${a.op} ${a.ms}`), opens: opens.map((o) => `${o.n} ${o.db} ${o.ev} ${o.error || ''}`) };
+    // What the shell did to the database at this start, in its own words; anything but clean or no-folder is an intervention.
+    const cuts = (await lab.processCuts(t)).flatMap((p) => p.lines); const words = cuts.map((l) => / (?:log|manifest) cut (\S+)/.exec(l)?.[1]);
+    s.shell ||= {}; for (const w of words.length ? words : ['no line']) s.shell[w] = (s.shell[w] || 0) + 1;
+    if (!words.length || words.some((w) => !['clean', 'no-folder'].includes(w))) { s.interventions = (s.interventions || 0) + 1; log('INTERVENTION OR NO LINE', key, i, JSON.stringify(cuts)); }
+    const row = { key, i, shown, cuts, restarts, started, extra, answers: answers.map((a) => `${a.op} ${a.ms}`), opens: opens.map((o) => `${o.n} ${o.db} ${o.ev} ${o.error || ''}`) };
     lab.record(row);
     if (restarts.length || started.length > 1 || extra.length || !['today', 'scene'].includes(shown)) { log('LOOK AT', JSON.stringify(row)); await ctx.shot(`fstarts-${key.replace(/\W+/g, '-')}-${i}`); }
   };
@@ -54,6 +61,14 @@ export default async function dbLossFstarts(ctx) {
     }
   };
 
+  /** The database as it lies on the phone, the app stopped: read from its files, so that counting opens nothing. */
+  const snapshot = async (name) => {
+    if (await lab.alive()) throw new Error('the app runs, its files are not still');
+    const files = {}; const dest = join(ctx.out, 'big-store', name); mkdirSync(dest, { recursive: true });
+    for (const f of await lab.files(app)) if (/\.(log|ldb)$|^MANIFEST|^CURRENT$/.test(f.name)) { files[f.name] = lab.bytes(`${app.dir}/${f.name}`); if (files[f.name].length !== f.size) throw new Error(`${f.name}: read ${files[f.name].length} of ${f.size}`); writeFileSync(join(dest, f.name), files[f.name]); }
+    return folder(living(files)); // only what the engine would open; a file it needs and that isn't there throws
+  };
+
   // Right after an install: nothing of an earlier one is left; the test's own first run fills the store.
   for (let i = 0; i < PLAN.install; i++) await attempt('after an install', i, async () => {
     await halt();
@@ -67,21 +82,25 @@ export default async function dbLossFstarts(ctx) {
   });
 
   for (const store of ['normal', 'big']) {
+    let before; let confirmed = [];
     if (store === 'normal') await lab.seedApp();
     else {
       let saves = 0;
-      await lab.fullStart(app, { act: async (p, t) => { await lab.stream(app, p, 5_000_000); await sleep(40_000); saves = (await lab.logs(t)).saved.length; } });
+      await lab.fullStart(app, { act: async (p, t) => { await lab.stream(app, p, 5_000_000); await sleep(40_000); confirmed = (await lab.logs(t)).saved; saves = confirmed.length; } });
       log('BIG', saves, 'saves');
       if (saves < 2000) throw new Error(`the big store has only ${saves} more records`);
     }
     log('STORE', store, JSON.stringify(await lab.files(app)));
+    if (store === 'big') { await halt(); before = await snapshot('before'); }
     for (let i = 0; i < PLAN.plain; i++) await attempt(`${store} store`, i, () => once(`${store} store`, i));
     for (let i = 0; i < PLAN.update; i++) await attempt(`${store} store, after an update`, i, async () => {
       execFileSync('adb', ['install', '-r', APK]); await sleep(3000); await halt();
       await once(`${store} store, after an update`, i);
     });
+    if (store === 'big') { await halt(); r.bigStore = { confirmedWhileFilling: confirmed.length, ...compare(before, await snapshot('after'), confirmed) }; log('BIG STORE BEFORE AND AFTER', JSON.stringify(r.bigStore)); }
   }
   for (const s of Object.values(r.rows)) { s.ms.sort((a, b) => a - b); s.medianMs = s.ms[s.ms.length >> 1]; delete s.ms; }
   log('FSTARTS TOTAL', JSON.stringify(r));
+  if (!r.bigStore.ok) throw new Error(`FOR MILES: the big store is not the same after the starts: ${JSON.stringify(r.bigStore).slice(0, 600)}`);
   if (r.errors) throw new Error(`NOT COMPLETE: ${r.errors} starts not counted`);
 }
