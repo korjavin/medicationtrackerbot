@@ -3787,6 +3787,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
     // "Not saved. Try again" is never said about a dose that is there.
     describe('a planned dose is stored once', () => {
         const TIMES = '{"type":"daily","times":["00:00"]}';
+        const ONCE_TEXT = `${DONE_TEXT} One dose came up twice and was recorded once. If you meant another dose, log it in the app.`;
         const PLANNED = `intake-med-a-${SLOT_UNIX}`;
         const iso = (sec) => new Date(sec * 1000).toISOString();
         const logPast = (extra = {}, sec = MSG_UNIX) => call('medications.log_past', { medication_id: 'med-a', taken_at: iso(sec), ...extra });
@@ -3869,7 +3870,9 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         });
 
         it.each([
-            ['the same call repeated, then the dose', [logPast(), logPast(), act()], DONE_TEXT],
+            ['the same call repeated, then the dose', [logPast(), logPast(), act()], ONCE_TEXT],
+            ['the same call repeated, then one extra dose', [logPast(), logPast(), logPast({ extra: true })], ONCE_TEXT],
+            ['the same call three times, then the dose', [logPast(), logPast(), logPast(), act()], UNSURE_TEXT],
             ['two doses refused in one step, one taken', [both(logPast(), logPast({}, SLOT_UNIX + 43200)), act()], UNSURE_TEXT],
             ['two doses refused one after the other, one taken', [logPast(), logPast({}, SLOT_UNIX + 43200), act()], UNSURE_TEXT],
             ['refused, then skipped instead', [logPast(), call('medications.doses.act', { action: 'skip', occ_ids: [PLANNED] })], UNSURE_TEXT],
@@ -3884,6 +3887,36 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             const p = await run([logPast({}, SLOT_UNIX), act(), logPast({}, evening), act(`intake-med-a-${evening}`)], { records });
             expect(await p.taken()).toHaveLength(2);
             expect(p.replies()).toEqual([DONE_TEXT]);
+        });
+
+        // "BP 120/80 and took another one", the planned dose taken with the button.
+        const pressure = () => call('health.bp.create', { measured_at: iso(MSG_UNIX), systolic: 120, diastolic: 80 });
+        it.each([
+            ['the taken dose stood in for the other one', [pressure(), logPast(), act()], 1, ONCE_TEXT],
+            ['the same, the reading last', [logPast(), act(), pressure()], 1, ONCE_TEXT],
+            ['the taken dose looked at, then the extra one stored', [pressure(), logPast(), act(), logPast({ extra: true })], 2, DONE_TEXT],
+        ])('another saved entry does not hide a dose that was not stored: %s', async (_name, script, doses, text) => {
+            for (const verbosity of ['generic', 'detailed']) {
+                const p = await run(script, { records: await planned({ verbosity }), events: [button(MSG_UNIX - 60)] });
+                expect(await p.taken()).toHaveLength(doses);
+                expect(await p.stock()).toBe(30 - doses);
+                expect(p.replies()).toEqual([verbosity === 'generic' ? text : `Noted\n\n${text.replace(DONE_TEXT, SAVED_LINE)}`]);
+            }
+        });
+
+        it('the taken doses of two medicines stood in: check the app', async () => {
+            const records = await planned();
+            await records.put('medication', { recordId: 'med-b', name: 'Amlodipine', dosage: '5mg', schedule: TIMES, created_at: '2025-12-01T00:00:00Z', deleted: false, clientTs: 1 });
+            const other = call('medications.log_past', { medication_id: 'med-b', taken_at: iso(MSG_UNIX) });
+            const p = await run([pressure(), both(logPast(), other), both(act(), act(`intake-med-b-${SLOT_UNIX}`))], {
+                records, events: [{ ...button(MSG_UNIX - 60), medication_ids: ['med-a', 'med-b'] }],
+            });
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
+        });
+
+        it('the refusal tells the model to keep the time the person named', async () => {
+            const router = createInboxRouter({ accountId: 'a' }, { records: await planned(), now: () => DRAIN_MS, timeZone: 'UTC' });
+            await expect(router('/api/medications/log-past', 'POST', { medication_id: 'med-a', taken_at: SLOT_ISO })).rejects.toThrow('and the same taken_at');
         });
 
         // The ways to "Not saved": a failed call, a failed model, an empty answer

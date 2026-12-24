@@ -694,10 +694,14 @@ function namedDoses(op, input) {
 // '' no, 'once' one dose twice, 'more' anything the sentence for that would not
 // fit, also a dose that a later call reverted. A name is resolved like the
 // domain does it: the row with that id, else the row of that medication and time.
-// It keeps that row on the dose, for takenInstead.
+// It keeps that row on the dose, for takenAfter.
+// A refused log_past counts as well: with fewer doses saved for its medicine than
+// calls were refused, a dose that was there already (or one save for two calls)
+// stood in for another, and the person may have meant one more.
 async function repeatedDoses(run, records) {
   const named = run.calls.flatMap((c) => c.doses);
-  if (!named.length) return '';
+  const refused = run.calls.filter((c) => c.refused);
+  if (!named.length && !refused.length) return '';
   const rows = await records.list('intake');
   const times = new Map();
   for (const dose of named) {
@@ -709,8 +713,17 @@ async function repeatedDoses(run, records) {
     if (run.savedDoses.has(key)) times.set(key, { n: (times.get(key)?.n || 0) + 1, row });
   }
   const repeats = [...times.values()].filter((t) => t.n > 1);
-  if (!repeats.length) return '';
-  return repeats.length === 1 && repeats[0].n === 2 && isMarked(repeats[0].row) ? 'once' : 'more';
+  const missing = new Map();
+  for (const medId of new Set(refused.map((c) => c.medId))) {
+    const calls = refused.filter((c) => c.medId === medId);
+    const { planned, extra } = takenAfter(run.calls, calls[0]);
+    const n = calls.length - extra - [...planned].filter((id) => run.savedDoses.has(id)).length;
+    if (n > 0) missing.set(medId, n);
+  }
+  const meds = new Set([...missing.keys(), ...repeats.map((t) => String(t.row && t.row.medication_id))]);
+  if (!meds.size) return '';
+  return meds.size === 1 && repeats.length < 2 && repeats.every((t) => t.n === 2 && isMarked(t.row))
+    && [...missing.values()].every((n) => n === 1) ? 'once' : 'more';
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
@@ -720,6 +733,17 @@ async function repeatedDoses(run, records) {
 // round, of a call that had saved is fine when it found nothing left to store
 // (the same workout status twice); one that failed may be a second entry, lost.
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
+
+// takenAfter: the doses of its medicine that calls of later rounds took, new or
+// there already: the ids of the planned ones, and how many `extra` ones.
+function takenAfter(calls, c) {
+  const later = calls.filter((o) => inPlace(o) && o.takes && o.round > c.round);
+  return {
+    planned: new Set(later.flatMap((o) => o.doses).map((d) => d.row)
+      .filter((row) => row && row.status === 'TAKEN' && String(row.medication_id) === c.medId).map((row) => String(row.recordId))),
+    extra: later.filter((o) => o.op === LOG_PAST && o.medId === c.medId).length,
+  };
+}
 
 // takenInstead: a log_past refused by refusePlannedDose is made good by other
 // calls: later rounds took, for that medicine, as many doses (planned ones, or
@@ -736,10 +760,8 @@ function takenInstead(calls, c) {
     inRound.set(key, (inRound.get(key) || 0) + 1);
     wanted.add(`${r.takenAt} ${inRound.get(key)}`);
   }
-  const later = calls.filter((o) => inPlace(o) && o.takes && o.round > c.round);
-  const planned = new Set(later.flatMap((o) => o.doses).map((d) => d.row)
-    .filter((row) => row && row.status === 'TAKEN' && String(row.medication_id) === c.medId).map((row) => String(row.recordId)));
-  return planned.size + later.filter((o) => o.op === LOG_PAST && o.medId === c.medId).length >= wanted.size;
+  const { planned, extra } = takenAfter(calls, c);
+  return planned.size + extra >= wanted.size;
 }
 
 function unsavedCalls(calls) {
@@ -1355,7 +1377,7 @@ async function refusePlannedDose(records, body) {
   if (String(extra) === 'true') return;
   const med = (await records.list('medication')).find((m) => !m.deleted && String(m.recordId) === String(id));
   if (!med || !scheduleYieldsDoses(med.schedule)) return;
-  throw Object.assign(new Error('Nothing was stored: this medicine has planned doses. For a planned dose, find it with medications.doses.list and call medications.doses.act with action "take", also when it is listed as taken. Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
+  throw Object.assign(new Error('Nothing was stored: this medicine has planned doses. For a planned dose, find it with medications.doses.list and call medications.doses.act with action "take" and the same taken_at, also when it is listed as taken. Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
 }
 
 // reconcileChains (a phone notification's Take / Snooze, bd med-inf4.5): called
