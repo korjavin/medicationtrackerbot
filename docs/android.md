@@ -1255,12 +1255,21 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
 
-**`own-log`** (bd med-4kmt.14.1; dispatch alone, on API 35; opens the run's
-invite, never claims it): the `log.*` ops and the file they write: a restart,
-`kill -9` during appends, a full phone, the real app lock, every way to erase.
-`results.ownLog` holds what an append costs with 1 and 50 rows, and the first
-`log.info` and `log.read` at 50,000 entries / 5,000,000 characters, and one row
-of that size in one message: time, main thread, the app's peak memory.
+**`own-log`** (bd med-4kmt.14.1; dispatch alone, on API 34 and 35; opens the run's
+invite, never claims it), three parts that run whatever the others did:
+
+- The real page with the real shell (`own-log-pair.mjs`): log and store hold the
+  same after saves, edits, deletes and each start; a store from before, its fill
+  killed; a damaged log is left alone while saves go on; after Erase data on this
+  phone and Join and erase nothing comes back.
+- The `log.*` ops and the file they write, from a page without app code: a
+  restart, `kill -9` during appends, a full phone, the real app lock, `log.erase`
+  and `local.reset`. `results.ownLog` holds what an append costs with 1 and 50
+  rows, a check of the whole file and `log.read` at 50,000 entries / 5,000,000
+  characters, and one row of that size in one message: time, main thread, the
+  app's peak memory.
+- The release build of the same run, signed with the debug key: the page starts
+  and writes, and there is no log, no directory and no waiting list.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's

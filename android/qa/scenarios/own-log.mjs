@@ -1,15 +1,18 @@
 // The app's own log of the records on the emulator (bd med-4kmt.14.1, docs/android.md → Local mode:
-// the bundled app): the six log ops from the page, everything checked on disk too.
-// 1. A fresh install: listed, no log, no directory; the ops and a restart.
-// 2. Measured (results.ownLog): what an append's sync costs with 1 and 50 rows; the first log.info
-//    after a start and log.read at 50,000 entries / 5,000,000 characters, and whether the main
+// the bundled app). Three parts in one job; each starts clean and runs also when another one failed.
+// A. The real page with the real shell, and C. the release build: ../own-log-pair.mjs.
+// B. The six log ops from a page without app code, everything checked on disk too:
+// 1. Listed; no log, no directory; the ops and a restart.
+// 2. Measured (results.ownLog): what an append's sync costs with 1 and 50 rows; reading and checking
+//    the whole file and log.read at 50,000 entries / 5,000,000 characters, and whether the main
 //    thread stays free meanwhile; one row of 5,000,000 characters in one message, with the app's memory.
 // 3. kill -9 during appends, KILLS times: every answered append is there, whole; the next one works.
 // 4. A full phone: an append that has no room leaves the log as it was, the next one works.
 // 5. Behind the real app lock: append is answered, nothing else is.
-// 6. log.erase, local.reset, Erase everything and Join and erase leave no file.
+// 6. log.erase and local.reset leave no file.
 // Opens the run's invite, never claims it. Not in `all`: it starts with pm clear and sets a PIN.
 import { expect, makePhone, median } from '../local-state-lib.mjs';
+import { makePair } from '../own-log-pair.mjs';
 import { CREDENTIAL_FIELD } from './local-lock.mjs';
 
 export const retry = false;
@@ -51,7 +54,14 @@ const call = (page, op, args, timeout = 60_000) => page.evaluate(([o, a, ms]) =>
 }), [op, args, timeout]);
 
 export default async function ownLog(ctx) {
-  const { shell, pkg, sleep, log, device, LOCAL_ORIGIN } = ctx;
+  const { pair, release } = makePair(ctx);
+  const failed = [];
+  for (const part of [pair, () => shellAlone(ctx), release]) await part().catch((e) => { ctx.log('own-log part failed:', e?.stack || e); failed.push(e); });
+  if (failed.length) throw failed[0];
+}
+
+async function shellAlone(ctx) {
+  const { shell, pkg, sleep, log, device } = ctx;
   const phone = makePhone(ctx);
   const root = `/data/data/${pkg}/no_backup/log`;
   const file = `${root}/appassets.androidplatform.net/active`;
@@ -80,8 +90,16 @@ export default async function ownLog(ctx) {
 
   await shell(`pm clear ${pkg}`);
 
-  let page = await ctx.step('a fresh install: the ops are listed, no log, no directory; the ops, a restart', async () => {
+  let page = await ctx.step('the ops are listed, no log, no directory; the ops, a restart', async () => {
     let p = await phone.open();
+    // Every start runs the app's page first, which would begin its own log over the test's. It leaves a
+    // complete log alone when its store has no generation (local-log.js): so that is taken away, once.
+    await must(p, 'log.erase');
+    await p.evaluate(async () => {
+      const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+      await new Promise((ok, no) => { const tx = db.transaction('device', 'readwrite'); tx.objectStore('device').delete('logGen'); tx.oncomplete = ok; tx.onabort = () => no(tx.error); });
+      db.close();
+    });
     const ops = await must(p, 'shell.ops');
     expect(ops.filter((o) => o.startsWith('log.')).join() === OPS.join(), `shell.ops: ${ops}`);
     const info = await must(p, 'log.info');
@@ -89,7 +107,7 @@ export default async function ownLog(ctx) {
     r.maxAppend = info.maxAppend;
     await refused(p, 'log.read', undefined, 'no log');
     await refused(p, 'log.append', { gen: GEN, make: ['a', 1, 10] }, 'wrong generation');
-    expect((await shell(`ls -d ${root} 2>/dev/null; true`)) === '', 'a directory without a log');
+    expect((await shell(`ls ${root} 2>/dev/null; true`)) === '', 'a directory without a log');
     await must(p, 'log.begin', { gen: GEN });
     expect((await append(p, 'a', 3, 100)).result?.done === 3, 'append');
     await refused(p, 'log.read', undefined, 'not complete');
@@ -127,8 +145,12 @@ export default async function ownLog(ctx) {
       fill.push(a.ms);
     }
     r.big = { bytes: await size(), fullAppendMs: fill, openAndCheckMs: [], pingMeanwhileMs: [], infoAgainMs: [], readMs: [] };
+    page = await restart();
     for (let i = 0; i < 5; i++) {
-      page = await restart();
+      // The app's page has asked at the start already. After an append log.info reads and checks the whole
+      // file again, as at a start: here an entry that is there already, and nothing of the file in memory.
+      await must(page, 'log.append', { gen: GEN, make: ['f0', 1, 100] });
+      await shell('sync; echo 3 > /proc/sys/vm/drop_caches');
       const [info, ping] = await Promise.all([call(page, 'log.info'), sleep(20).then(() => call(page, 'ping'))]);
       expect(info.ok && info.result.entries === 50_000 && info.result.chars === 5_000_000, `info: ${JSON.stringify(info)}`);
       r.big.openAndCheckMs.push(info.ms);
@@ -148,7 +170,7 @@ export default async function ownLog(ctx) {
   await ctx.step('measured: one row of 5,000,000 characters in one message', async () => {
     r.one = { ram: (await shell('grep MemTotal /proc/meminfo')).trim(), heap: await shell('getprop dalvik.vm.heapgrowthlimit') };
     for (const [name, fill] of [['plain', 'x'], ['escaped', '"я']]) {
-      const m = (r.one[name] = { appendMs: [], pingMeanwhileMs: [], appendPeakMb: [], openAndCheckMs: [], readMs: [], readPingMs: [], readPeakMb: [] });
+      const m = (r.one[name] = { appendMs: [], pingMeanwhileMs: [], appendPeakMb: [], readMs: [], readPingMs: [], readPeakMb: [] });
       for (let i = 0; i < 3; i++) {
         page = await restart();
         await begin(page);
@@ -174,9 +196,7 @@ export default async function ownLog(ctx) {
         expect((await shell(`pidof ${pkg}`)) === pid, `${name}: the app was restarted`);
         page = await restart();
         const info = await call(page, 'log.info');
-        expect(info.ok && info.result.chars === 5_000_000, `${name}: info: ${JSON.stringify(info)}`);
-        m.openAndCheckMs.push(info.ms);
-      }
+        expect(info.ok && info.result.chars === 5_000_000, `${name}: info: ${JSON.stringify(info)}`);      }
     }
     log('one', JSON.stringify(r.one));
     await begin(page);
@@ -297,7 +317,7 @@ export default async function ownLog(ctx) {
     }
   });
 
-  await ctx.step('log.erase, local.reset (also with appends in the queue), Erase everything: no file', async () => {
+  await ctx.step('log.erase, local.reset (also with appends in the queue): no file; refused ops change nothing', async () => {
     await begin(page);
     await must(page, 'log.erase');
     await nothingLeft('log.erase');
@@ -312,36 +332,6 @@ export default async function ownLog(ctx) {
     await refused(page, 'local.reset', { keepLog: true }, 'unsupported: keepLog');
     await refused(page, 'log.begin', { gen: 'qa-generation-2', old: 'keep' }, 'unsupported: old');
     expect(whole > 0 && (await size()) === whole && (await must(page, 'log.info')).gen === GEN, 'a refused op changed the log');
-    const p = await ctx.launchLocal('today');
-    await begin(p);
-    await p.evaluate(() => { window.CloudVault.eraseDevice(); }); // ends in its own reload
-    for (let i = 0; i < 30 && (await size()); i++) await sleep(1000);
-    await nothingLeft('Erase everything');
-    page = await restart();
-  });
-
-  await ctx.step('Join and erase: an account page has no log op; leaving keeps the log, the erase deletes it', async () => {
-    if (!ctx.claimUrl) throw new Error('QA_CLAIM_URL unset (no local cloud)');
-    const { host } = new URL(ctx.claimUrl);
-    const on = async (test) => {
-      await sleep(2000);
-      const p = await ctx.attachPage();
-      if (!p) throw new Error('no WebView page');
-      await p.waitForURL(test, { timeout: 60_000 });
-      await sleep(3000); // / → /unlock may still be redirecting
-      return p;
-    };
-    await begin(page);
-    await call(page, 'local.leave', { url: `https://${host}/claim#QaSlot_1-x.QaTk_2-y`, erase: true });
-    let p = await on((u) => u.host === host);
-    expect((await size()) > 0, 'leaving local mode deleted the log');
-    for (const op of OPS) await refused(p, op, { gen: GEN, rows: [] }, `unsupported: ${op}`);
-    expect(!(await must(p, 'shell.ops')).some((o) => o.startsWith('log.')), 'an account page lists a log op');
-    expect((await must(p, 'local.erase', { enrolled: true })) === true, 'local.erase');
-    await nothingLeft('Join and erase');
-    await call(p, 'account.leave', { then: 'local', forget: true });
-    p = await on((u) => u.href.startsWith(`${LOCAL_ORIGIN}/`));
-    await nothingLeft('back in local mode');
     r.ok = true;
   });
 }

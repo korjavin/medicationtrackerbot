@@ -1,0 +1,261 @@
+// own-log's parts with the real page (bd med-4kmt.14.3, web/cloud/js/local-log.js) on the real shell
+// (bd med-4kmt.14.1): the records are saved through the app's own API, never sent to the log by the test.
+import { execFileSync } from 'node:child_process';
+import { readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { call, expect, makePhone } from './local-state-lib.mjs';
+
+const MARK = 'QA-PAIR'; // in the notes of every reading the test saves
+const MANY = 12_000; // some 300 characters each: below the log's max
+const FILL_KILLS = 3;
+
+/** Log against store, row by row as text: { same, why, rows, waiting, marked, gen }. Any page of the local origin. */
+const inspect = (page) => page.evaluate(async (mark) => {
+  const raw = (op) => new Promise((resolve) => {
+    const id = `qa-${Math.random()}`;
+    const on = (e) => {
+      const m = JSON.parse(e.data);
+      if (m.id !== id) return;
+      window.wgNative.removeEventListener('message', on);
+      resolve(m);
+    };
+    window.wgNative.addEventListener('message', on);
+    window.wgNative.postMessage(JSON.stringify({ op, id }));
+    setTimeout(() => resolve({ error: 'timeout' }), 30_000);
+  });
+  const log = await raw('log.read');
+  const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+  const get = (q) => new Promise((ok, no) => { q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+  let rows, gen, waiting;
+  try {
+    const tx = db.transaction(['records', 'device']);
+    [rows, gen, waiting] = await Promise.all([
+      get(tx.objectStore('records').getAll()), get(tx.objectStore('device').get('logGen')),
+      get(tx.objectStore('device').count(IDBKeyRange.bound(['logWait'], ['logWait', []]))),
+    ]);
+  } finally { db.close(); }
+  const store = new Set(rows.map((r) => JSON.stringify(r)));
+  const out = { rows: rows.length, waiting, gen, marked: rows.filter((r) => !r.deleted && String(r.notes).includes(mark)).map((r) => r.notes) };
+  if (log.error != null) return { ...out, same: false, why: log.error };
+  const inLog = new Set(log.result.rows);
+  const missing = [...store].filter((b) => !inLog.has(b)).length;
+  const extra = [...inLog].filter((b) => !store.has(b)).length;
+  out.markedInLog = log.result.rows.filter((b) => b.includes(mark)).length;
+  const same = !missing && !extra && !waiting && log.result.gen === gen && log.result.rows.length === rows.length;
+  return { ...out, same, why: `missing ${missing}, extra ${extra}, in the log ${log.result.rows.length}, same generation ${log.result.gen === gen}` };
+}, MARK);
+
+export function makePair(ctx) {
+  const { shell, pkg, sleep, log } = ctx;
+  const phone = makePhone(ctx);
+  const root = `/data/data/${pkg}/no_backup/log`;
+  const dir = `${root}/appassets.androidplatform.net`;
+  const file = `${dir}/active`;
+  const diag = () => shell(`cat /data/data/${pkg}/shared_prefs/diag.xml 2>/dev/null; true`);
+  /** How often `text` stands in the store's files. IndexedDB keeps keys as UTF-16. */
+  const inStoreFiles = async (text) => Number(await shell(`cat ${phone.leveldb}/* 2>/dev/null | tr -d '\\000' | grep -ac ${text}; true`));
+
+  /** The page has sent everything: log and store hold the same. The app still writes at a start, so it is asked until then. */
+  const settled = async (page, where, ms = 90_000) => {
+    const from = Date.now();
+    let got;
+    do {
+      got = await inspect(page);
+      if (got.same) return { ...got, ms: Date.now() - from };
+      await sleep(500);
+    } while (Date.now() - from < ms);
+    throw new Error(`${where}: log and store differ: ${JSON.stringify({ ...got, marked: got.marked.length })}`);
+  };
+  const api = (page, path, method, body) => page.evaluate(([p, m, b]) => window.apiCall(p, m, b), [path, method, body]);
+  const save = (page, note) => api(page, '/api/bp', 'POST', { measured_at: new Date().toISOString(), systolic: 121, diastolic: 79, pulse: 60, notes: `${MARK} ${note}` });
+  /** Counts the page's log calls from here on. */
+  const watch = (page) => page.evaluate(() => {
+    const n = window.LocalNotifications.__native;
+    const real = n.call.bind(n);
+    window.__qaLogCalls = [];
+    n.call = (op, args) => { if (op.startsWith('log.')) window.__qaLogCalls.push(op); return real(op, args); };
+  });
+  const calls = (page) => page.evaluate(() => window.__qaLogCalls);
+  const start = async (where) => { await phone.stop(); return phone.openTo('app', where); };
+  const kill = async () => shell(`kill -9 $(pidof ${pkg})`);
+
+  async function pair() {
+    const r = (ctx.results.ownLogPair = {});
+    await shell(`pm clear ${pkg}`);
+    await phone.grant();
+
+    let page = await ctx.step('page and shell: a new install; saves, edits, deletes; the same in log and store after each start', async () => {
+      let p = await phone.openTo('app', 'a new install');
+      r.fresh = [await settled(p, 'a new install')];
+      await watch(p);
+      const ids = [];
+      for (let i = 0; i < 6; i++) ids.push((await save(p, `r${i}`)).id);
+      await api(p, `/api/bp/${ids[1]}`, 'PUT', { measured_at: new Date().toISOString(), systolic: 131, diastolic: 81, pulse: 61, notes: `${MARK} r1 edited` });
+      await api(p, `/api/bp/${ids[2]}`, 'DELETE');
+      const now = await settled(p, 'after the saves');
+      const want = ['r0', 'r1 edited', 'r3', 'r4', 'r5'].map((n) => `${MARK} ${n}`).join();
+      expect([...now.marked].sort().join() === want, `the store after a save, an edit and a delete: ${now.marked}`);
+      expect((await calls(p)).includes('log.append'), 'the page sent no log.append (nothing was tested)');
+      expect((await inStoreFiles('logGen')) > 0, 'the store\'s files do not show logGen (the release check would prove nothing)');
+      for (let i = 0; i < 4; i++) {
+        await save(p, `k${i}`);
+        await (i % 2 ? kill() : phone.stop()); // right after the save's answer: it may still wait
+        p = await start(`start ${i}`);
+        const got = await settled(p, `start ${i}`);
+        expect(got.gen === now.gen, `start ${i}: a new log was begun`);
+        expect(got.marked.includes(`${MARK} k${i}`), `start ${i}: the last save is not in the store`);
+        r.fresh.push(got);
+      }
+      r.fresh = r.fresh.map(({ rows, ms }) => ({ rows, ms }));
+      return p;
+    });
+
+    page = await ctx.step(`page and shell: a store of ${MANY} from before, the fill killed ${FILL_KILLS} times`, async () => {
+      await phone.stop();
+      let p = await phone.open(); // the document without app code
+      await p.evaluate(async ([n, mark]) => {
+        const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+        await new Promise((ok, no) => {
+          const tx = db.transaction(['records', 'device'], 'readwrite');
+          tx.oncomplete = ok;
+          tx.onabort = () => no(tx.error);
+          const device = tx.objectStore('device');
+          for (const key of ['logGen', 'logKeep', 'logFilled', IDBKeyRange.bound(['logWait'], ['logWait', []])]) device.delete(key);
+          const store = tx.objectStore('records');
+          store.getAll().onsuccess = (e) => {
+            const one = e.target.result.find((x) => !x.deleted && String(x.notes).includes(mark));
+            for (let i = 0; i < n; i++) store.put({ ...one, recordId: `qa-old-${i}`, clientTs: one.clientTs - i, measured_at: new Date(Date.now() - i * 3_600_000).toISOString(), notes: `${mark} old ${i}` });
+          };
+        });
+        db.close();
+      }, [MANY, MARK]);
+      const erased = await call(p, 'log.erase');
+      expect(erased.ok, `log.erase: ${JSON.stringify(erased)}`);
+      await phone.stop();
+      r.fillKills = [];
+      for (let i = 0; i < FILL_KILLS; i++) {
+        await sleep(2000);
+        // On the phone, so it is quick enough: a new file (its inode), some of the fill in it, then the kill.
+        const killed = shell(`old=$(stat -c %i ${file} 2>/dev/null); for i in $(seq 1200); do set -- $(stat -c '%i %s' ${file} 2>/dev/null); if [ -n "$2" ] && [ "$1" != "$old" ] && [ "$2" -gt ${300_000 * (i + 1)} ]; then kill -9 $(pidof ${pkg}); echo "$2" $(ls ${dir}); exit; fi; sleep 0.05; done; echo timeout`);
+        await Promise.all([killed, phone.start().catch(() => {})]);
+        r.fillKills.push(await killed);
+      }
+      expect(r.fillKills.some((k) => /^\d/.test(k) && !k.includes('complete-')), `no kill met an unfinished fill: ${r.fillKills}`);
+      p = await start('after the killed fills');
+      await save(p, 'during the fill');
+      const got = await settled(p, 'after the killed fills', 180_000);
+      expect(got.rows > MANY && got.marked.includes(`${MARK} during the fill`), `rows ${got.rows}`);
+      p = await start('after the fill');
+      const again = await settled(p, 'after the fill');
+      expect(again.gen === got.gen, 'a complete log was begun again');
+      r.fill = { rows: got.rows, ms: got.ms, nextStartMs: again.ms };
+      return p;
+    });
+
+    await ctx.step('page and shell: a damaged log is left alone, saves go on', async () => {
+      await phone.stop();
+      const half = Math.floor(Number(await shell(`stat -c %s ${file}`)) / 2);
+      await shell(`dd if=/dev/zero of=${file} bs=1 seek=${half} count=8 conv=notrunc 2>/dev/null`);
+      const state = () => shell(`sha256sum ${file}; ls ${dir}`);
+      const before = await state();
+      for (let i = 0; i < 2; i++) {
+        page = await start(`damaged log, start ${i}`);
+        const info = await call(page, 'log.info');
+        expect(info.error === 'read failed', `log.info of a damaged log: ${JSON.stringify(info)}`);
+        await watch(page);
+        const { id } = await save(page, `damaged ${i}`);
+        await api(page, `/api/bp/${id}`, 'PUT', { measured_at: new Date().toISOString(), systolic: 141, diastolic: 91, pulse: 61, notes: `${MARK} damaged ${i} edited` });
+        await sleep(4000);
+        expect((await inspect(page)).marked.includes(`${MARK} damaged ${i} edited`), 'a save over a damaged log is not in the store');
+        expect(!(await calls(page)).length, `log calls after the damage was found: ${await calls(page)}`);
+        expect((await state()) === before, 'the damaged log was changed');
+      }
+      expect((await diag()).includes('app log: read failed'), 'no line in the diagnostic log');
+    });
+
+    const nothingBack = async (where) => {
+      expect((await shell(`grep -rl ${MARK} ${root} 2>/dev/null; true`)) === '', `${where}: old records in the log's files`);
+      for (let i = 0; i < 2; i++) {
+        page = await start(`${where}, start ${i}`);
+        const got = await settled(page, `${where}, start ${i}`);
+        expect(!got.marked.length && !got.markedInLog, `${where}, start ${i}: records are back: ${got.marked.length} in the store, ${got.markedInLog} in the log`);
+      }
+    };
+
+    await ctx.step('page and shell: Erase data on this phone, over a damaged and over a whole log: nothing comes back', async () => {
+      for (const what of ['damaged', 'whole']) {
+        if (what === 'whole') {
+          await save(page, 'to be erased');
+          await settled(page, 'before the erase');
+        }
+        await page.evaluate(() => { window.CloudVault.eraseDevice(); }); // ends in its own reload
+        for (let i = 0; i < 40 && (await shell(`grep -c ${MARK} ${file} 2>/dev/null; true`)) > 0; i++) await sleep(1000);
+        await sleep(5000); // the rest of the erase and its reload
+        await nothingBack(`erased over a ${what} log`);
+      }
+    });
+
+    await ctx.step('page and shell: Join and erase: an account page has no log op; the log goes, nothing comes back', async () => {
+      if (!ctx.claimUrl) throw new Error('QA_CLAIM_URL unset (no local cloud)');
+      const { host } = new URL(ctx.claimUrl);
+      const on = async (test) => {
+        await sleep(2000);
+        const p = await ctx.attachPage();
+        if (!p) throw new Error('no WebView page');
+        await p.waitForURL(test, { timeout: 60_000 });
+        await sleep(3000); // / → /unlock may still be redirecting
+        return p;
+      };
+      await save(page, 'before joining');
+      await settled(page, 'before joining');
+      await phone.stop();
+      page = await phone.open();
+      await call(page, 'local.leave', { url: `https://${host}/claim#QaSlot_1-x.QaTk_2-y`, erase: true });
+      let p = await on((u) => u.host === host);
+      expect(Number(await shell(`grep -c ${MARK} ${file}; true`)) > 0, 'leaving local mode deleted the log');
+      const ops = await call(p, 'shell.ops');
+      expect(ops.ok && !ops.result.some((o) => o.startsWith('log.')), `an account page lists a log op: ${JSON.stringify(ops)}`);
+      for (const op of ['log.append', 'log.begin', 'log.complete', 'log.erase', 'log.info', 'log.read']) {
+        const res = await call(p, op, { gen: 'qa-generation-1', rows: [] });
+        expect(res.error === `unsupported: ${op}`, `${op} from an account page: ${JSON.stringify(res)}`);
+      }
+      const erased = await call(p, 'local.erase', { enrolled: true });
+      expect(erased.result === true, `local.erase: ${JSON.stringify(erased)}`);
+      expect((await shell(`find ${root} -type f 2>/dev/null; true`)) === '', 'Join and erase left a file of the log');
+      await call(p, 'account.leave', { then: 'local', forget: true });
+      p = await on((u) => u.href.startsWith(`${ctx.LOCAL_ORIGIN}/`));
+      await nothingBack('Join and erase');
+      r.ok = true;
+    });
+    log('pair', JSON.stringify(r));
+  }
+
+  /** The workflow's own release build, signed with the debug key: no op, no directory, and the page keeps no list. Replaces the app. */
+  const release = () => ctx.step('the release build: the page starts and saves as before, no log, no directory, no waiting list', async () => {
+    writeFileSync(join(ctx.out, 'diag-debug-build.xml'), await diag());
+    const apks = 'android/app/build/outputs/apk/release';
+    const tools = join(process.env.ANDROID_HOME, 'build-tools');
+    const signed = join(ctx.out, 'release-signed.apk');
+    execFileSync(join(tools, readdirSync(tools).sort((a, b) => a.localeCompare(b, 'en', { numeric: true })).at(-1), 'apksigner'), ['sign', '--ks', join(process.env.HOME, '.android/debug.keystore'), '--ks-pass', 'pass:android',
+      '--out', signed, join(apks, readdirSync(apks).find((f) => f.endsWith('.apk')))]);
+    execFileSync('adb', ['uninstall', pkg]);
+    execFileSync('adb', ['install', signed]);
+    execFileSync('rm', [signed]);
+    await phone.grant();
+    for (let i = 0; i < 2; i++) {
+      await phone.stop();
+      await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
+      for (let n = 0; n < 60 && !(await inStoreFiles('ledgercut')); n++) await sleep(1000);
+      await sleep(8000);
+      await ctx.shot(`release-build-${i}`);
+    }
+    // Not debuggable: nothing can ask its page, so its files tell.
+    expect(!(await shell(`dumpsys package ${pkg} | grep -m1 flags=; true`)).includes('DEBUGGABLE'), 'this is not the release build');
+    expect((await inStoreFiles('ledgercut')) > 0, 'the page wrote no record (nothing was tested)');
+    expect((await inStoreFiles('logGen')) === 0 && (await inStoreFiles('logWait')) === 0, 'the page keeps a list for the log');
+    expect((await shell(`ls -d ${root} 2>/dev/null; true`)) === '', 'a directory of the log');
+    expect(!(await diag()).includes('app log'), 'a diagnostic line about the log');
+  });
+
+  return { pair, release };
+}
