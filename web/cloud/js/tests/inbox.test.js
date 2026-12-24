@@ -734,10 +734,33 @@ describe('inbox.js — drainInbox', () => {
                 server.onReply = async () => {};
                 await resetLocalSync(vaultCtx);
                 expect(await notes()).toEqual(['one', 'two']);
-                await read(both());
+                await read(both(), { minutes: 3 });
                 expect(await notes()).toEqual(['one', 'two']);
-                expect(new Set(server.replies)).toEqual(new Set([DONE]));
+                expect(server.replies).toEqual([DONE, UNSURE]); // the stored answer was wiped with the reset
                 expect(server.inbox).toEqual([]);
+            });
+
+            it('an upload that takes only a part, then a reset: never "Done" for the rest', async () => {
+                server.takesOps = false;
+                expect(await read(both())).toEqual({ applied: 0, failed: 0, stalled: true });
+                // The marker sits in an earlier batch than the notes, and only that one lands.
+                const marker = (await recordsPort(vaultCtx).list('tgagentrun'))[0];
+                expect(marker).toMatchObject({ wrote: true });
+                expect(marker.reply).toBeUndefined();
+                await resetLocalSync(vaultCtx);
+                server.takesOps = true;
+                await recordsPort(vaultCtx).put('tgagentrun', marker);
+                expect(await read(both(), { minutes: 3 })).toEqual(HELD); // the kept answer is dropped
+                expect(await read(both(), { minutes: 3 })).toEqual({ applied: 1, failed: 0 });
+                expect(server.replies).toEqual([UNSURE]);
+            });
+
+            it('an answer that was stored but not sent does not wait for other uploads', async () => {
+                await recordsPort(vaultCtx).put('tgagentrun', { recordId: 'tgtext-41', clientTs: 1, deleted: false, reply: 'Your last weight is 81 kg.', replyScope: '' });
+                server.takesOps = false;
+                await recordsPort(vaultCtx, undefined, { deferFlush: true }).put('note', { recordId: 'n', clientTs: 1, deleted: false, content: 'x' });
+                await read([]);
+                expect(server.replies).toEqual(['Your last weight is 81 kg.']);
             });
 
             it('no "Done" while the readings are not on the server; the next pass uploads them and answers', async () => {

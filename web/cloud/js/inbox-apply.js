@@ -999,6 +999,9 @@ const CLAIM_RETRY_MS = 5000;
 const CLAIM_PAUSE_MS = INBOX_CLAIM_TTL_MS + 75000;
 const claimPausedUntil = new Map(); // eventId -> performance.now()
 
+// Answers of runs whose saves could not be uploaded yet: eventId -> sends it.
+const unsent = new Map();
+
 // stopIfReset ends the run once "Reset local sync" wiped the store under it, in
 // any tab (bd med-rxhu): what it saved is gone, so it must not answer "Done", nor
 // save a second reading that the next pass would save again. The message stays
@@ -1050,6 +1053,11 @@ async function keepClaim(run, { closed = false } = {}) {
 // INTERRUPTED (no reply on its marker) before any tool write gets one retry —
 // see the marker rule below (bd med-ramv).
 export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent, watch = async () => async () => false, flush = async () => true }) {
+  const sendUnsent = unsent.get(eventId);
+  if (sendUnsent) {
+    unsent.delete(eventId);
+    return sendUnsent(); // throws after a reset; the pass after that starts anew
+  }
   const wiped = await watch(); // before the marker is read
   // ...rest, not (text, opts): a plain confirmation must call editReply with
   // exactly two arguments, the shape every other caller and stub expects.
@@ -1086,10 +1094,22 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // on nobody runs the message again, however long this page sleeps before the
   // edit below, so its answer cannot land on another page's "Done". When the
   // claim is lost this throws: no reply, and no ack either.
-  // The same after a reset, before the answer is stored or while it is.
+  // The same after a reset.
+  // What the run saved is uploaded before the answer is stored or sent: a reset
+  // could still wipe it, and the stored answer can reach the server in an earlier
+  // batch than the saves. Not uploaded: the page keeps the answer for its next
+  // pass (`unsent`); if it goes away, the marker still says `wrote` only.
   const finalReply = async (text, ...rest) => {
     await stopIfReset(run);
     if (!run.closed) await keepClaim(run, { closed: true });
+    if (run.wroteFlag) {
+      const flushed = await flush();
+      await stopIfReset(run);
+      if (!flushed) {
+        unsent.set(eventId, () => finalReply(text, ...rest));
+        throw inboxHeldError({ paused: true });
+      }
+    }
     await records.put(TG_AGENT_MARKER_TYPE, {
       recordId: markerId,
       clientTs: now(),
@@ -1098,21 +1118,11 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
       replyScope: (rest[0] && rest[0].trialConsentScope) || '',
       ...(attempts ? { attempts } : {}),
     });
-    if (run.wroteFlag) await uploaded(run, () => markWrote(records, run, now));
     await reply(text, ...rest);
-  };
-  // "Done" only for what is on the server: a reset while the reply is on its way
-  // could still wipe it. Not uploaded: no answer yet, the next pass sends the
-  // stored one.
-  const uploaded = async (current, mayHaveLanded) => {
-    const flushed = await flush();
-    await stopIfReset(current, mayHaveLanded);
-    if (!flushed) throw inboxHeldError({ paused: true });
   };
 
   if (marker) {
     if (marker.reply) {
-      await uploaded({ wiped });
       // replyScope rides along so a replayed trial-consent refusal keeps its
       // "Allow trial AI" button — the text says "Tap Allow", so re-issuing it
       // button-less would point at nothing. Absent for every other answer,
