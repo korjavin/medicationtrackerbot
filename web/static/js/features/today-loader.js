@@ -501,7 +501,7 @@ async function _todayRender(foodKey, settled) {
         .then(() => apiCall('/api/today/start-here', 'GET'))
         .catch(() => null);
     window.TodayDashboard.renderToday(state, root, { now: nowMs, cardOrder, offline: !online && !local, settled: settled === true });
-    return { rendered: true, bootstrap, swrCaches, online };
+    return { rendered: true, local, bootstrap, swrCaches, online };
 }
 
 // Today is full of time-derived UI that no data change ever invalidates: the
@@ -695,7 +695,7 @@ async function loadToday() {
         // Nothing due is an answer; no data is a failed read with nothing cached, or
         // one an invalidation threw away: only a second read tells them apart.
         let unread = false;
-        if (!document.documentElement.classList.contains('wg-local-vault')) {
+        if (!ctx.local) {
             // With an account the caches outlive the page: they are shown.
         } else if (isFeatureDisabled('medication')) {
             const spec = specs.workout_next;
