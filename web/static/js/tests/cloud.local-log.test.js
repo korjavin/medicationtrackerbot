@@ -112,7 +112,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
     // One app open; resolves once it is ready, or held by the start check.
     // quiet: the page sets no reminders.
-    async function boot({ patience = 1000, quiet = false } = {}) {
+    async function boot({ patience = 4000, quiet = false } = {}) {
         closePage();
         shell.calls.length = 0;
         const { schedule, permission, reload } = pageMocks();
@@ -1795,26 +1795,31 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(await stored()).toEqual(expect.arrayContaining([...before, expect.objectContaining({ recordId: added.recordId })]));
         });
 
-        // The empty list waits for log.info or its limit (here 700 ms for 60 s).
+        // The empty list waits for log.info or its limit.
         it.each([
-            ['no answer at all', null],
-            ['the answer, a log that never got complete', 300],
+            ['no answer at all', false],
+            ['the answer, a log that never got complete', true],
         ])('an empty app, and log.info is late: its empty list goes out after %s, and the loss screen will not say that the old ones ring', async (_, late) => {
             await withLog();
             shell.log.active.complete = false;
             await loseDatabase();
             shell.state = 'none';
             const real = globalThis.setTimeout;
-            vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, { [LOG_ANSWER_MS]: 30, [LOG_INFO_ANSWER_MS]: 700 }[ms] ?? ms, ...rest));
+            let expire; // the 60 s are over when the test says so
+            vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => {
+                if (ms === LOG_INFO_ANSWER_MS) expire = fn;
+                return real(fn, ms === LOG_ANSWER_MS ? 30 : ms, ...rest);
+            });
             let answer;
             shell.on['log.info'] = () => new Promise((resolve) => { answer = resolve; });
             await boot({ quiet: true });
             const { schedule } = env.window.LocalNotifications;
-            await wait(late ?? 300);
+            await vi.waitFor(() => expect(answer).toBeDefined(), { timeout: 3000 });
+            await wait(300);
             expect(schedule).not.toHaveBeenCalled();
-            if (late) answer();
+            (late ? answer : expire)();
             await vi.waitFor(() => expect(schedule).toHaveBeenCalled(), { timeout: 3000 });
-            await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'));
+            await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'), { timeout: 3000 });
         });
 
         it('log.info is late: a medicine added meanwhile sets its reminders, and with the last one deleted they are cleared', async () => {

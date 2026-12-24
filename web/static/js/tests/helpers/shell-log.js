@@ -50,8 +50,8 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         restart() {
             const { file } = log.active ?? {};
             if (!file || log.damaged) return;
-            const count = Object.groupBy(file, keyOf);
-            if (log.entries().some((e) => (e.del || e.clean) && count[keyOf(e)].length > 1)) log.active.file = log.entries();
+            const replaced = (e) => file.filter((f) => keyOf(f) === keyOf(e)).length > 1;
+            if (log.entries().some((e) => (e.del || e.clean) && replaced(e))) log.active.file = log.entries();
         },
         // Whatever keeps the active log keeps those set aside too, and first.
         keep() {
