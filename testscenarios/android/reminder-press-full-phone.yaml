@@ -14,5 +14,5 @@ invariants:
   - Pressed again with room, the reminder goes away and the press counts once; a dose is taken once and its stock drops once
   - A Snooze pressed again with room brings the reminder back once, 30 minutes after that press
 covered_by:
-  android: manual  # partial: NotificationsTest aPressThatDoesNotReachTheDisk... covers the shell half with a failing write (reminder, queue, rows, alarm, then the second press) for all three buttons; web/cloud/js/tests/inbox-apply.test.js covers one queued Take = one dose and one stock change; a really full phone is not covered
+  android: manual  # partial: NotificationsTest aPressThatDoesNotReachTheDisk... covers the shell half with a failing write (reminder, queue, rows, alarm, then the second press) for all three buttons; web/cloud/js/tests/inbox-apply.test.js covers one queued Take = one dose and one stock change; android/qa/scenarios/reminder-press-full.mjs presses all three on a completely full emulator, ends the process, makes room and presses again; not covered: the app opened while the phone is still full, a real phone
 source: [med-5zu8]

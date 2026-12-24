@@ -223,7 +223,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
     /**
      * A Take / Snooze 30 min / Skip press (med-inf4.6, med-inf4.19). Not exported: only our own immutable
      * PendingIntents reach it. The press is complete here — queued for the page, the tag's notification
-     * gone, the rows edited and re-armed; never the vault, the WebView, an activity (Android 12+ forbids
+     * gone, the rows edited and re-armed, or, when it cannot be stored, nothing changed ([press]); never the vault, the WebView, an activity (Android 12+ forbids
      * trampolines) or the network. Direct-boot aware: Snooze and Skip work before the first unlock;
      * Take asks for the unlock first (setAuthenticationRequired).
      */
