@@ -450,6 +450,35 @@ class LocalLogTest {
         }
     }
 
+    /** Start new on the loss screen always sends keepLog (Archie 110144): over no log, one never complete, a damaged one. */
+    @Test
+    fun aResetThatKeepsTakesAnyLog() {
+        val active = File(dir, "active")
+        val kept = mutableListOf<List<Byte>>()
+        fun reset(what: String) {
+            if (active.exists()) kept += active.readBytes().toList()
+            LocalLog.worker.submit(Runnable { LocalLog.forget() }).get() // as after a start
+            LocalState.set(c, LocalState.LOST)
+            assertEquals(what, true, ask("local.reset", JSONObject().put("keepLog", true)).get("result"))
+            assertEquals(what, LocalState.NONE, LocalState.get(c))
+            assertFalse(what, active.exists())
+            val files = dir.listFiles().orEmpty().filter { it.name.startsWith("keep-") }.map { it.readBytes().toList() }
+            assertEquals(what, kept.toSet(), files.toSet())
+            assertEquals(what, kept.size, files.size)
+            assertEquals(what, kept.size, ok("log.info").getInt("kept"))
+        }
+        reset("no log, none kept")
+        ok("log.begin", gen)
+        ok("log.append", rows(row("a")))
+        reset("never complete")
+        reset("no log, one kept")
+        start()
+        active.writeBytes(active.readBytes().also { it[20] = (it[20] + 1).toByte() })
+        assertTrue(ok("log.info").getBoolean("damaged"))
+        reset("damaged")
+        assertEquals(2, kept.size)
+    }
+
     /** The content of a deleted record is gone at the next start; a rewrite that fails has its one line and no op fails. */
     @Test
     fun theLogRewritesItselfAtTheNextStart() {
