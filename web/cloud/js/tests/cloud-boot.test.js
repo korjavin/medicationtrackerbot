@@ -3,12 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { fileURLToPath } from 'node:url';
-import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
+import { device, failRecordPut, fixtureAccount, syncServer } from './helpers/two-devices.js';
 import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import { reloadProviderDocument } from '../update-check.js';
-import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
 import { invalidateAndRefresh, evictTags, allRecordTags, notifyRecordsChanged, ORIGIN_UI } from '../sync.js';
 
 // cloud-boot.js is a self-executing classic script (not an ES module) that
@@ -1613,6 +1612,8 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
   //   control          that pull works
   //   pull-fails       A has the snapshot, the changes never load
   //   during-dialog    that pull works, B saves while A's dialog is open
+  //   cannot-store     A reads the changes, but its disk is too full for them
+  const INCOMPLETE = ['pull-fails', 'cannot-store'];
   async function restoreOnA(scenario, mode) {
     const all = await setup();
     const { server, ctx, b, saveOnB, fresh } = all;
@@ -1620,6 +1621,7 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
 
     const a = await device(server, ctx);
     server.opsDown = scenario === 'pull-fails';
+    if (scenario === 'cannot-store') failRecordPut('bp-2');
     const window = await boot(a, ctx);
     const probe = await window.CloudVault.hasUserContent();
     expect(probe).toBe(scenario === 'pull-fails' ? undefined : true);
@@ -1627,6 +1629,10 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     a.use();
     expect(await a.ids(IDS)).toEqual(scenario === 'control' ? ['bp-1', 'bp-2', 'inboxkey'] : ['bp-1']);
     const outcome = await window.CloudVault.importAll(FILE, { mode }).catch((e) => e);
+    if (scenario === 'cannot-store') {
+      expect((await a.sync.getSyncStatus(ctx))).toMatchObject({ storeFailed: expect.any(String),integrityErrors: 0 }); // stopped, not marked
+      vi.mocked(IDBObjectStore.prototype.put).mockRestore(); // room again
+    }
     server.opsDown = false;
 
     b.use();
@@ -1636,11 +1642,11 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
   }
 
   const missing = (ids, wanted) => wanted.filter((id) => !ids.includes(id));
-  it.each(['control', 'pull-fails', 'during-dialog'])('merge loses no reading and no mailbox key of another device (%s)', async (scenario) => {
+  it.each(['control', 'pull-fails', 'during-dialog', 'cannot-store'])('merge loses no reading and no mailbox key of another device (%s)', async (scenario) => {
     const { server, ctx, a, outcome, onB, onServer } = await restoreOnA(scenario, 'merge');
     const wanted = ['bp-1', 'bp-2', 'inboxkey'];
     expect({ missingOnB: missing(onB, wanted), missingOnServer: missing(onServer, wanted) }).toEqual({ missingOnB: [], missingOnServer: [] });
-    if (scenario !== 'pull-fails') {
+    if (!INCOMPLETE.includes(scenario)) {
       expect(outcome).toEqual({ upload: 'synced' });
       expect(onServer).toHaveLength(4);
       return;
@@ -1655,12 +1661,14 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
 
   // A replace drops the readings on purpose, as its dialog says. The mailbox
   // key is not in a backup and has to stay.
-  it.each(['control', 'pull-fails', 'during-dialog'])('replace keeps the mailbox key (%s)', async (scenario) => {
-    const { ctx, a, outcome, onB, onServer, fresh } = await restoreOnA(scenario, undefined);
+  it.each(['control', 'pull-fails', 'during-dialog', 'cannot-store'])('replace keeps the mailbox key (%s)', async (scenario) => {
+    const { server, ctx, a, outcome, onB, onServer, fresh } = await restoreOnA(scenario, undefined);
     expect({ missingOnB: missing(onB, ['inboxkey']), missingOnServer: missing(onServer, ['inboxkey']) }).toEqual({ missingOnB: [], missingOnServer: [] });
-    expect(outcome).toEqual({ upload: scenario === 'pull-fails' ? 'retrying' : 'synced' });
-    if (scenario !== 'pull-fails') return;
-    // It may start offline, and lands at the next open.
+    expect(outcome).toEqual({ upload: INCOMPLETE.includes(scenario) ? 'retrying' : 'synced' });
+    if (!INCOMPLETE.includes(scenario)) return;
+    // It may start without that pull, uploads nothing, and lands at the next
+    // open that has one.
+    expect(server.bumps).toBe(1); // B's, in setup
     a.use();
     await a.sync.pullOnOpen(ctx);
     expect((await a.sync.getSyncStatus(ctx)).importPending).toBe(false);
