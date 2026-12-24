@@ -1,0 +1,21 @@
+id: save-pressed-twice
+title: Pressing Save again during a slow save stores a weight, note or equipment once
+platforms: [web, android, ios]
+preconditions:
+  - A slow phone, so that the sheet stays open for a moment after Save
+steps:
+  - Log a weight and press Log twice quickly; edit a weight and press Save twice, or press Enter after Save
+  - Add a note and press Save twice; edit a note and press Save twice
+  - Workouts → Equipment, add an item and press Save twice
+  - Save, leave the sheet with Back while it still saves, open another entry and save that one
+invariants:
+  - Each is stored once; an edit leaves one entry, the new one
+  - Save is grey and does nothing from the first press until the sheet has closed (the note composer, until the note is stored)
+  - After a save that failed or was refused, the sheet is still open, what was typed is still there and Save works again
+  - A sheet opened while an earlier save still runs has a working Save, is not closed by that save's end and stores its own entry
+  - Offline, a save works as it does online
+covered_by:
+  web: web/static/js/tests/weight.modal.test.js#Save pressed again during a slow save
+  android: manual  # web-rendered in every shell; data/logic: the web test above, plus health.modal, features.diary and features.workout-equipment
+  ios: manual  # as for Android
+source: [bd med-xngb]

@@ -19,6 +19,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { slowWrites } from './helpers/slow-writes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -428,6 +429,98 @@ describe('Edit-weight modal (Phase 6, Task 6)', () => {
             const [postUrl, postMethod] = apiCallSpy.mock.calls[0];
             expect(postUrl).toBe('/api/weight');
             expect(postMethod).toBe('POST');
+        });
+    });
+
+    describe('Save pressed again during a slow save (bd med-xngb)', () => {
+        const OLD = { id: 17, measured_at: '2026-04-20T08:00:00.000Z', weight: 81.2, notes: '' };
+        let store;
+        let save;
+        const type = (kg, notes = '') => {
+            env.document.getElementById('weight-value').value = String(kg);
+            env.document.getElementById('weight-notes').value = notes;
+        };
+        const enter = () => env.document.getElementById('weight-form')
+            .dispatchEvent(new env.window.Event('submit', { bubbles: true, cancelable: true }));
+        const hidden = () => env.document.getElementById('weight-modal').classList.contains('hidden');
+        const weights = () => store.stored.map((r) => r.weight);
+
+        beforeEach(() => {
+            store = slowWrites(env.window, '/api/weight', [{ ...OLD }]);
+            env.window.loadWeightLogs = vi.fn();
+            save = env.document.getElementById('weight-modal-save-btn');
+        });
+
+        it.each([
+            ['a new entry', () => env.window.showWeightModal(), [81.2, 80.1]],
+            ['an edit', () => env.window.editWeightLog({ ...OLD }), [80.1]],
+        ])('%s is stored once, by tap and by Enter; the button is dead until the sheet closes', async (_name, open, want) => {
+            open();
+            type(80.1);
+            save.click();
+            save.click();
+            enter();
+            await store.settle();
+            expect(save.disabled).toBe(true);
+            save.click();
+            enter();
+            await store.answer();
+            expect(weights()).toEqual(want);
+            expect(hidden()).toBe(true);
+            env.window.showWeightModal();
+            expect(save.disabled).toBe(false);
+        });
+
+        it('after a failed save the button works again and what was typed is still there', async () => {
+            env.window.editWeightLog({ ...OLD });
+            type(80.1, 'after breakfast');
+            save.click();
+            await store.answer(false);
+            expect(hidden()).toBe(false);
+            expect(env.document.getElementById('weight-value').value).toBe('80.1');
+            expect(env.document.getElementById('weight-notes').value).toBe('after breakfast');
+            expect(save.disabled).toBe(false);
+            save.click();
+            await store.answer();
+            expect(store.stored).toEqual([expect.objectContaining({ weight: 80.1, notes: 'after breakfast' })]);
+        });
+
+        it('after a refused value the button works again', async () => {
+            env.window.safeAlert = vi.fn();
+            env.window.showWeightModal();
+            type('');
+            enter();
+            await store.settle();
+            expect(env.window.safeAlert).toHaveBeenCalled();
+            expect(save.disabled).toBe(false);
+            type(80.1);
+            save.click();
+            await store.answer();
+            expect(weights()).toEqual([81.2, 80.1]);
+        });
+
+        it('closed by Back during the save and opened for another entry: that one stays open and is stored once', async () => {
+            const other = { id: 18, measured_at: '2026-04-21T08:00:00.000Z', weight: 90, notes: '' };
+            store.stored.push({ ...other });
+            env.window.showWeightModal();
+            type(80.1);
+            save.click();
+            await store.settle();
+            env.window.ModalManager.weight.close();
+            env.window.editWeightLog({ ...other });
+            type(91);
+            expect(save.disabled).toBe(false);
+            save.click();
+            await store.settle();
+            // The first save lands while the second one still runs.
+            store.waiting.shift()(true);
+            await store.settle();
+            expect(hidden()).toBe(false);
+            expect(save.disabled).toBe(true);
+            save.click();
+            await store.answer();
+            expect(weights()).toEqual([81.2, 80.1, 91]);
+            expect(hidden()).toBe(true);
         });
     });
 

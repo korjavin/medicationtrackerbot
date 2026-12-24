@@ -10,13 +10,14 @@ name: iOS
 # The `visual` job (Simulator screenshots, bd med-y5xx.3) is opt-in on top:
 # PR label `ios-visual`, or a dispatch with visual=true. So is the `qa` job
 # (flow QA on the Simulator, bd med-w6gx.23): PR label `ios-qa`, or qa=true.
-# qa runs as sixteen restartable qa-part jobs (bd med-5yr8): account (offline
+# qa runs as restartable qa-part jobs (bd med-5yr8): account (offline
 # account, account gone, ceremony exit), core (core local, FlowQATests,
 # Health write-back), data (backup, stash) and rest (every other class,
 # today Lock + Navigation), update (A/B banner), degraded (boot recovery),
 # eu (EU register), move (local-to-cloud account half), health and health-denied (separate Health permission states),
 # held (open-session refresh), reminders and reminders-denied, pull-delete
-# (account pull and deletion) and swipe (session exercises), joined by the `qa` gate. Lists: env QA_PARTS.
+# (account pull and deletion), swipe (session exercises) and local-state (the
+# lost database, bd med-4kmt.6), joined by the `qa` gate. Lists: env QA_PARTS.
 on:
   push:
     branches: [master]
@@ -63,7 +64,7 @@ on:
         type: boolean
         default: false
       qa_parts:
-        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
+        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,local-state,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
         type: string
         default: ''
 
@@ -88,6 +89,7 @@ env:
      "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"],
      "swipe": ["FlowQAWorkoutSwipeTests"],
+     "local-state": ["FlowQALocalStateTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],
      "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
      "food-entries-timer": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipeWithoutScrollend"]}
@@ -230,7 +232,7 @@ jobs:
       - name: Check first-run links, local document responses, the local lock, reminder paths, diagnostics, base.post and push wake
         working-directory: ios
         run: |
-          swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o "$RUNNER_TEMP/accounturl-check"
+          swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/LocalState.swift App/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o "$RUNNER_TEMP/accounturl-check"
           "$RUNNER_TEMP/accounturl-check"
 
       # build-for-testing: the app plus the MedTrackerUITests bundle (bd

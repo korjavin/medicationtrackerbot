@@ -774,6 +774,8 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         case "local.reset" where local:
             // The page has erased its own storage (local-policy.js eraseDevice);
             // the shell's share of this vault is its reminders and host mirror.
+            // The state first (bd med-4kmt.6): a failed write still clears the rest, but never answers success.
+            let (_, unset) = LocalState.app.handle(["set": "none"])
             UserDefaults.standard.removeObject(forKey: LocalOrigin.hostsKey)
             // A stale account must not come back on a later leave.clear {back} (bd med-w6gx.28, Android #1217).
             UserDefaults.standard.removeObject(forKey: Shell.leaveHostKey)
@@ -784,8 +786,13 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
             LocalOrigin.resetAttest(body["args"] as? [String: Any] ?? [:])
             Task {
                 await Notifications.shared.remove(vault: LocalOrigin.host)
-                replyHandler(true, nil)
+                replyHandler(unset == nil ? true : nil, unset)
             }
+        // none | has-data | lost for the local origin (bd med-4kmt.6): the page decides, the shell stores.
+        case "local.state" where local:
+            let (reply, error) = LocalState.app.handle(body["args"] as? [String: Any] ?? [:])
+            if error != nil { diag("shell local.state failed") }
+            replyHandler(reply, error)
         // Settings → App lock (bd med-o7zq.39, local-policy.js mountLocalLockRow;
         // twin of Android med-nt9p.32.9). Same key as iPhone Settings → Lock, so
         // both stay in sync. available: the phone can check its owner. lock.set
@@ -1012,6 +1019,8 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     /// localStorage keys besides the marker): 0 = wiped, -1 = the wipe failed
     /// to run, nil = `proceed` said no (nothing touched). A delete blocked by
     /// a connection still open waits up to 10 s, then counts as left.
+    /// local.state goes to none first (bd med-4kmt.6), or the next local start
+    /// would call this wipe a loss; if that can't be stored, nothing is wiped (-1).
     static func eraseLocalOrigin(proceed: () -> Bool) async -> Int? {
         let config = WKWebViewConfiguration()
         config.limitsNavigationsToAppBoundDomains = true // as the shell's own view
@@ -1029,6 +1038,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         }
         guard ok, view.url?.host?.lowercased() == LocalOrigin.host else { return -1 }
         guard proceed() else { return nil }
+        guard (try? LocalState.app.set(.empty)) != nil else { return -1 }
         let left = try? await view.callAsyncJavaScript("""
             const settle = (q) => new Promise((r) => { q.onsuccess = q.onerror = () => r(); });
             const names = async () => ((await indexedDB.databases()) || []).map((d) => d.name);

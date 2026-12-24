@@ -12,7 +12,7 @@ on:
       scenario:
         description: "Scenario (android/qa/scenarios/<name>.mjs), or all of them"
         type: choice
-        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries]
+        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap]
         default: all
       font_scale:
         description: "System font scale applied before each scenario"
@@ -33,7 +33,7 @@ on:
         default: '34'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.api_level }}
   cancel-in-progress: false
 
 permissions:
@@ -44,7 +44,12 @@ jobs:
   qa:
     runs-on: ubuntu-latest
     timeout-minutes: 60 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
+    strategy:
+      fail-fast: false
+      matrix: # meds-second-tap is split over three emulators; every other scenario is one job
+        part: ${{ fromJSON(inputs.scenario == 'meds-second-tap' && '[1, 2, 3]' || '[1]') }}
     env:
+      QA_PART: ${{ matrix.part }}
       CLOUD_BASE_DOMAIN: qa.test # public placeholder, NOT the deployment's base
       QA_PKG: com.example.medtracker # ANDROID_PACKAGE stays unset → build.gradle.kts placeholder
       QA_FONT_SCALE: ${{ inputs.font_scale }}
@@ -249,7 +254,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: android-qa-${{ inputs.scenario || 'all' }}
+          name: android-qa-${{ inputs.scenario || 'all' }}${{ matrix.part != 1 && format('-{0}', matrix.part) || '' }}
           path: qa-out/
           if-no-files-found: warn
           retention-days: 14

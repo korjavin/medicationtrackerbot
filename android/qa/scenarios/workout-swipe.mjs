@@ -8,7 +8,7 @@
 import { execFile } from 'node:child_process';
 
 export const retry = false; // a flaky landing is the finding
-const LIMIT_MS = 25 * 60_000; // a full run took under 12 min before checks j and k grew; run 51220109027 hung until the job's 60
+const LIMIT_MS = 35 * 60_000; // a full run took under 12 min before checks j and k grew; run 51220109027 hung until the job's 60
 
 export default async function workoutSwipe(ctx) {
   const r = (ctx.results.workoutSwipe = { checks: {}, sets: {}, resets: [] });
@@ -692,6 +692,82 @@ async function swipes(ctx, r) {
     const bad = tries.filter((t) => t.landed !== t.to || !t.noteKept);
     if (bad.length) throw new Error(`${bad.length} of ${tries.length}: ${JSON.stringify(bad)}`);
     expectAt(await settled(), 0, 'after the last swipe');
+    return { tries };
+  });
+
+  // bd med-5ot3: no engine snaps after a second finger, wherever it is.
+  const points = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  await check('m. a second finger on the header or the footer during a drag: at rest on a whole exercise', async () => {
+    const landed = [];
+    const height = await page.evaluate(() => innerHeight);
+    for (const other of [{ x: width / 2, y: 28, id: 1 }, { x: width - 8, y: height - 20, id: 1 }]) {
+      for (const [joins, first] of [[4, false], [8, false], [12, false], [12, true]]) { // first: the swiping finger lifts first
+        await go(1);
+        const finger = (i) => ({ x: width * (0.85 - (0.7 * i) / 16), y: mid, id: 0 });
+        await points('touchStart', [finger(0)]);
+        for (let i = 1; i <= 16; i++) await points(i === joins ? 'touchStart' : 'touchMove', i < joins ? [finger(i)] : [finger(i), other]);
+        await points('touchEnd', first ? [finger(16)] : []); // touchEnd names the fingers that go up
+        await sleep(1500);
+        const s = await settled();
+        if (first) await points('touchEnd', []);
+        expectAt(s, s.box === 2 ? 2 : 1, `second finger at y ${Math.round(other.y)}, move ${joins}`);
+        landed.push([joins, s.box]);
+      }
+    }
+    return { landed };
+  });
+
+  // Chromium 141 keeps a snap that is cut short and lets the next touch finish it.
+  await check('n. closed, or left for the overview, during the slide: a short swipe back on the first exercise stays there, a full swipe goes on', async () => {
+    const tries = [];
+    for (const how of ['close', 'overview']) {
+      for (const pause of [0, 50, 100, 150, 200, 300]) {
+        await go(0);
+        await flick(...left, 90);
+        if (pause) await sleep(pause);
+        const at = await page.evaluate((h) => {
+          const s = document.querySelector('.wg-session-strip');
+          const pos = +(s.scrollLeft / s.clientWidth).toFixed(2);
+          if (h === 'close') window.closeWorkoutSessionModal(); else window.toggleWorkoutSessionOverview(true);
+          return pos;
+        }, how);
+        await sleep(900);
+        await page.evaluate(([h, id]) => (h === 'close' ? window.showWorkoutSessionModal(id) : window.toggleWorkoutSessionOverview(false)), [how, sessionId]);
+        const s = await settled();
+        expectAt(s, s.box === 1 ? 1 : 0, `${how} +${pause} ms, opened again`);
+        await go(0);
+        await flick(width * 0.3, width * 0.55, 250);
+        expectAt(await settled(), 0, `${how} +${pause} ms, short swipe back`);
+        tries.push([how, pause, at, s.box]);
+      }
+    }
+    await flick(...left, 200);
+    expectAt(await settled(), 1, 'a full swipe');
+    if (!tries.some(([, , at]) => at > 0.02 && at < 0.98)) throw new Error(`never left during the slide: ${JSON.stringify(tries)}`);
+    return { tries };
+  });
+
+  await check('o. Next and Prev go from the exercise in view while the page is held between two', async () => {
+    const tries = [];
+    for (const [way, dir, to] of [[1, 'next', 1], [-1, 'prev', 1], [-1, 'next', 3], [1, 'prev', 0]]) {
+      await go(1);
+      // Two thirds of the way for the neighbour in view; the last case only a quarter.
+      const part = dir === 'prev' && way === 1 ? 0.25 : 0.7;
+      const x = (i) => width * (way === 1 ? 0.1 + (part * i) / 16 : 0.9 - (part * i) / 16);
+      await points('touchStart', [{ x: x(0), y: mid, id: 0 }]);
+      for (let i = 1; i <= 16; i++) await points('touchMove', [{ x: x(i), y: mid, id: 0 }]);
+      await sleep(200);
+      const at = await page.evaluate((d) => {
+        const s = document.querySelector('.wg-session-strip');
+        const pos = +(s.scrollLeft / s.clientWidth).toFixed(2);
+        document.querySelector(`.wg-workouts-session-actions__${d}`).click();
+        return pos;
+      }, dir);
+      await points('touchEnd', []);
+      const s = await settled();
+      tries.push({ at, dir, box: s.box });
+      expectAt(s, to, `${dir} from ${at}, the touch: ${JSON.stringify(await page.evaluate(() => window.__swipeTrace.at(-1)))}`);
+    }
     return { tries };
   });
 

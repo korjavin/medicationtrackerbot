@@ -2181,6 +2181,9 @@
                 g.busy = op;
                 qa.again?.(); // nothing else on the page may change: the report would stay old
                 await finish(op);
+                // Stored, but the app closes the sheet only later on a slow phone: still
+                // the same one, not another entry (run 51474045746).
+                while (!shut('food-add-sheet') || !shut('food-modal')) await sleep(200);
                 g.busy = null;
                 qa.again?.();
             }
