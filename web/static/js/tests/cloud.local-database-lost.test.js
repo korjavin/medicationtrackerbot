@@ -31,7 +31,7 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
 
 // Every boot runs with the app's own log, checked after each test; its calls
 // are not in shell.calls.
-const appLog = useShellLog({ lost: true });
+const appLog = useShellLog();
 const MODULES = appLog.modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
@@ -41,8 +41,9 @@ const MODULES = appLog.modules({
 
 // The last test's install-time ledger-cut write may still be running; let it
 // settle so it never lands in the fresh store (bd med-o7zq.40).
-async function deleteDb() {
+async function deleteDb({ before = false } = {}) {
     await materializationSettled();
+    if (!before) appLog.lost(); // by the test, not before it
     return new Promise((resolve, reject) => {
         const req = indexedDB.deleteDatabase('medtracker-cloud');
         req.onsuccess = resolve;
@@ -101,7 +102,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
 
     beforeEach(async () => {
         allowConsoleNoise(); // location.reload is a jsdom "not implemented" error
-        await deleteDb();
+        await deleteDb({ before: true });
         vi.stubGlobal('fetch', vi.fn(async () => createMockResponse({ status: 503, json: {} })));
         shell = newShell();
         session = new Map();
@@ -948,6 +949,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         const handle = async () => (await import('../../../cloud/js/localdb.js')).cachedDb();
         const rawCount = async () => (await rawRows()).length;
         const deleteRaw = (name = 'medtracker-cloud') => new Promise((resolve, reject) => {
+            if (name === 'medtracker-cloud') appLog.lost();
             const req = indexedDB.deleteDatabase(name);
             req.onsuccess = resolve;
             req.onerror = () => reject(req.error);

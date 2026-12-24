@@ -39,7 +39,8 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
 ));
 
 // Every boot runs with the app's own log, checked after each test.
-const MODULES = useShellLog().modules({
+const appLog = useShellLog();
+const MODULES = appLog.modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
@@ -686,7 +687,10 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
 });
 
 describe('localRecordsPort contract (med-o7zq.2)', () => {
-    beforeEach(deleteDb);
+    beforeEach(async () => {
+        await deleteDb();
+        appLog.start();
+    });
 
     it('putIfAbsent is atomic under concurrency: one winner, returned to every caller', async () => {
         const port = localRecordsPort();
@@ -3572,6 +3576,7 @@ describe('Kit nudge status (cloud router, real store, fake clock)', () => {
 
     beforeEach(async () => {
         await deleteDb();
+        appLog.start();
         seq = 0;
         listed = [];
         vi.useFakeTimers({ toFake: ['Date'], now: T0 });

@@ -14,7 +14,7 @@
 // The app lock is the shell's: while it holds, only log.append is answered.
 import { afterEach, beforeEach, expect, vi } from 'vitest';
 import {
-    countLogWaiting, onLocalCommit, onLocalStoreGone, onLogWaiting, readAllLocalRecords, readLogGen,
+    countLogWaiting, getRecordsChangeCount, onLocalCommit,onLocalStoreGone, onLogWaiting, readAllLocalRecords, readLogGen,
 } from '../../../../cloud/js/sync.js';
 import { checkLocalStore } from '../../../../cloud/js/local-state.js';
 import { startLog } from '../../../../cloud/js/local-log.js';
@@ -121,17 +121,24 @@ export async function expectLogEqualsStore(log) {
 // started, the next start sends what still waits, and then the log must equal
 // the store.
 //   modules(MODULES)  the boot's import map: its startLog gets the log
-//   start()           for a suite without a boot, once its store is empty
-//   lost              its tests may end with a lost database beside the log
-export function useShellLog({ lost = false } = {}) {
+//   start()           for tests without a boot, once their store is empty
+//   lost()            the test deleted the database under the log
+export function useShellLog() {
     let log;
     let started;
+    let lost;
+    let changes;
     beforeEach(() => {
         log = createShellLog();
         started = false;
+        lost = false;
+        changes = getRecordsChangeCount();
     });
     afterEach(async ({ task }) => {
-        if (started && task.result?.state !== 'fail') await checkAfterNextStart(log, { lost });
+        if (task.result?.state === 'fail') return;
+        if (started) await checkAfterNextStart(log, { lost });
+        // No test gets past the check by leaving the log off.
+        else if (getRecordsChangeCount() !== changes) expect(await readAllLocalRecords(), 'rows saved without the log').toEqual([]);
     });
     const run = (win, start) => {
         started = true;
@@ -141,6 +148,7 @@ export function useShellLog({ lost = false } = {}) {
     };
     return {
         start: () => run({}, startLog),
+        lost: () => { lost = true; },
         sent: () => sent(log), // this page has nothing left to write about it
         attach: (native) => attach(log, native), // before the boot does, for a page the start check may hold
         modules: (map) => ({
@@ -183,7 +191,7 @@ async function checkAfterNextStart(log, { lost }) {
     try {
         await checkLocalStore(native, win);
         const { gen, keep } = await readLogGen();
-        // The page leaves such a log alone; bd med-4kmt.14.5 rebuilds from it.
+        // Only after a loss: the page leaves such a log alone; bd med-4kmt.14.5 rebuilds from it.
         if (lost && !gen && !keep && log.active?.complete) return;
         startLog({ win });
         await sent(log);
