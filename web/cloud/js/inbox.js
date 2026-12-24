@@ -202,12 +202,18 @@ const draining = new Set();
 // skipped, no key) leaves them untouched — unknown, not none.
 export const INBOX_UNOPENABLE = 'inbox:unopenable';
 let unopenableIds = [];
-const deletedIds = new Set(); // a listing older than the delete must not bring them back
+// Opened or deleted by this page: a slower listing, made with an older key or
+// before the delete, must not bring them back.
+const settledIds = new Set();
 export function getUnopenableIds() {
   return unopenableIds.slice();
 }
+function noteListing(pending) {
+  for (const p of pending) if (!p.error) settledIds.add(p.id);
+  setUnopenable(pending.filter((p) => p.error).map((p) => p.id));
+}
 function setUnopenable(ids) {
-  const next = ids.filter((id) => !deletedIds.has(id));
+  const next = ids.filter((id) => !settledIds.has(id));
   if (next.join() === unopenableIds.join()) return;
   unopenableIds = next;
   globalThis.document?.dispatchEvent?.(new CustomEvent(INBOX_UNOPENABLE));
@@ -221,13 +227,13 @@ function setUnopenable(ids) {
 export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } = {}) {
   const privateKey = await readInboxKey(ctx, { records });
   if (!privateKey) throw new Error('no inbox key on this device yet');
-  setUnopenable((await listInboxEvents(ctx, privateKey, { fetchImpl })).filter((p) => p.error).map((p) => p.id));
+  noteListing(await listInboxEvents(ctx, privateKey, { fetchImpl }));
   let deleted = 0;
   for (const id of ids) {
     if (!unopenableIds.includes(id)) continue;
     await ackInboxEvent(id, { fetchImpl });
     deleted++;
-    deletedIds.add(id);
+    settledIds.add(id);
     setUnopenable(unopenableIds);
   }
   return deleted;
@@ -282,7 +288,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     const pending = await listInboxEvents(ctx, privateKey, { fetchImpl });
     // Before anything is applied: Settings must not offer to delete an event
     // this drain is about to handle.
-    setUnopenable(pending.filter((p) => p.error).map((p) => p.id));
+    noteListing(pending);
     if (pending.length === 0) return { applied: 0, failed: 0 };
 
     // Rule 4. Ties (same second) fall back to arrival order. An un-openable

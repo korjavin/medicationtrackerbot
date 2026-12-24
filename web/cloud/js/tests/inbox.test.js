@@ -385,7 +385,8 @@ describe('inbox.js — drainInbox', () => {
             const records = await seededRecords();
             const tampered = fromBase64(VECTOR.sealed_b64);
             tampered[tampered.length - 1] ^= 0x01;
-            return { records, ...mailbox([{ id: 7, created_at_unix: 1, ct: toBase64(tampered) }]) };
+            // An id no other test opens: the server never gives one out twice.
+            return { records, ...mailbox([{ id: 70, created_at_unix: 1, ct: toBase64(tampered) }]) };
         }
 
         it('records the un-openable count from a completed drain', async () => {
@@ -393,7 +394,7 @@ describe('inbox.js — drainInbox', () => {
             const { records, fetchImpl } = await poisonMailbox();
             const res = await drainInbox(ctx, { apply: vi.fn(), records, fetchImpl, flush: async () => true });
             expect(res.unopenable).toBe(1);
-            expect(getUnopenableIds()).toEqual([7]);
+            expect(getUnopenableIds()).toEqual([70]);
             err.mockRestore();
         });
 
@@ -401,7 +402,7 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableIds()).toEqual([7]);
+            expect(getUnopenableIds()).toEqual([70]);
             const { fetchImpl } = mailbox([]);
             const res = await drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true });
             expect(res).toEqual({ applied: 0, failed: 0 });
@@ -413,11 +414,11 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableIds()).toEqual([7]);
+            expect(getUnopenableIds()).toEqual([70]);
             const { fetchImpl } = mailbox([]);
             const res = await drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true, wedged: async () => true });
             expect(res.wedged).toBe(true);
-            expect(getUnopenableIds()).toEqual([7]); // unknown, not none
+            expect(getUnopenableIds()).toEqual([70]); // unknown, not none
             err.mockRestore();
         });
 
@@ -426,13 +427,13 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableIds()).toEqual([7]);
+            expect(getUnopenableIds()).toEqual([70]);
             // A good event whose flush never confirms aborts the drain; the
-            // listing already said that 7 is gone and 9 can't be opened.
-            const { fetchImpl } = mailbox([{ id: 8, created_at_unix: 2, ct: VECTOR.sealed_b64 }, { id: 9, created_at_unix: 2, ct: 'AAAA' }]);
+            // listing already said that 70 is gone and 71 can't be opened.
+            const { fetchImpl } = mailbox([{ id: 8, created_at_unix: 2, ct: VECTOR.sealed_b64 }, { id: 71,created_at_unix: 2, ct: 'AAAA' }]);
             const res = await drainInbox(ctx, { apply: vi.fn(async () => {}), records: await seededRecords(), fetchImpl, flush: async () => false });
             expect(res.stalled).toBe(true);
-            expect(getUnopenableIds()).toEqual([9]);
+            expect(getUnopenableIds()).toEqual([71]);
             warn.mockRestore();
             err.mockRestore();
         });
@@ -472,6 +473,33 @@ describe('inbox.js — drainInbox', () => {
             saved();
             await drain; // its flush failed: 41 has to be there for the next one
             expect(deleted).toEqual([42]);
+        });
+
+        // The delete listed with the old key; the new one arrives and a drain is saving 61 before that listing is back.
+        it('does not let a slower listing with an older key delete what a drain is saving', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const { rawX25519PrivateToPkcs8 } = await import('../crypto.js');
+            const oldKey = fakeRecords({ inboxkey: [{ recordId: 'inboxkey', deleted: false, privateKey: toBase64(await rawX25519PrivateToPkcs8(new Uint8Array(32).fill(9))) }] });
+            const { fetchImpl, deleted } = mailbox([{ id: 61, created_at_unix: 1, ct: VECTOR.sealed_b64 }, ...unopenable(62)]);
+            await drainInbox(ctx, { apply: vi.fn(), records: oldKey, fetchImpl, flush: async () => true });
+            expect(getUnopenableIds()).toEqual([61, 62]);
+
+            let answer;
+            const slow = vi.fn(async (url, opts) => {
+                if (url === '/api/inbox') await new Promise((resolve) => { answer = resolve; });
+                return fetchImpl(url, opts);
+            });
+            const removal = deleteUnopenable(ctx, [61, 62], { records: oldKey, fetchImpl: slow });
+            await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+            let saved;
+            const drain = drainInbox(ctx, { apply: () => new Promise((resolve) => { saved = resolve; }), records: await seededRecords(), fetchImpl, flush: async () => false });
+            await vi.waitFor(() => expect(saved).toBeTypeOf('function'));
+            answer();
+            await expect(removal).resolves.toBe(1);
+            saved();
+            await drain;
+            expect(deleted).toEqual([62]);
         });
 
         it('throws when the server does not delete one, and keeps what is left', async () => {
