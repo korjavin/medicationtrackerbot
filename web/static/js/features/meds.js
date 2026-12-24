@@ -825,9 +825,9 @@ async function _applyOptimisticTimeline(mutator) {
 // onResult?: gets the answer} — one taken_at each), then settle: the doses that landed stay, only refused
 // ones go back, named in a toast (bd med-2l38). Resolves the occIds (String)
 // that applied — a partial failure keeps the landed ones, so a caller's Undo
-// covers exactly those. doses ({occId, medId, plannedAt}): the caller's own rows for the
-// next-intake clear, for a caller (Today) whose doses the timeline may not
-// have read yet.
+// covers exactly those. doses ({occId, medId, plannedAt, name, tz?}): the caller's own rows for
+// the next-intake clear and the refusal's message, for a caller (Today, the
+// log sheet) whose doses the timeline may not have read yet.
 async function _tlAct(action, batches, doses = null) {
     const nowIso = new Date().toISOString();
     const patch = (takenAt) => ({
@@ -848,7 +848,7 @@ async function _tlAct(action, batches, doses = null) {
     for (const b of batches) {
         let refused;
         try {
-            refused = await _actOnDoses(action, b.occIds, b.takenAt, {}, b.onResult);
+            refused = await _actOnDoses(action, b.occIds, b.takenAt, {}, b.onResult, doses);
         } catch (_) {
             refused = b.occIds;
         }

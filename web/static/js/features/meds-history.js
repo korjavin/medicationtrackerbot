@@ -948,8 +948,8 @@ function _medConfirmOccIds(indices) {
 // POST /api/doses/act — {updated, unchanged, failed, failures}. Resolves the
 // Set of refused occIds (String), empty when every id applied; a falsy res
 // (apiCall already surfaced the error) refuses them all. Per-id failures are
-// toasted here, by medication name.
-async function _actOnDoses(action, occIds, takenAt, extra = {}, onResult = null) {
+// toasted here, by medication name (doses: the caller's own rows, if it has them).
+async function _actOnDoses(action, occIds, takenAt, extra = {}, onResult = null, doses = null) {
     const body = { ...extra, action, occ_ids: occIds };
     if (takenAt) body.taken_at = takenAt;
     const res = await apiCall('/api/doses/act', 'POST', body);
@@ -957,7 +957,7 @@ async function _actOnDoses(action, occIds, takenAt, extra = {}, onResult = null)
     if (!res || typeof res !== 'object') return all;
     if (onResult) onResult(res);
     if (Number(res.failed) > 0) {
-        safeToast(_describeIntakeUpdateFailures(res.failures), 'error');
+        safeToast(_describeIntakeUpdateFailures(res.failures, doses), 'error');
         const refused = (Array.isArray(res.failures) ? res.failures : []).map((f) => String(f && f.id)).filter((id) => all.has(id));
         return refused.length ? new Set(refused) : all;
     }
@@ -1077,28 +1077,39 @@ async function skipSelectedMedications() {
     });
 }
 
-// Build a user-facing error message for /api/intakes/update partial failures by
-// mapping each failed intake id back to its medication name via the modal's
-// index-aligned intakeIds/names (PushModalState). Falls back to the raw id when
-// the name is unknown. Used by updateIntakeHistory when the handler reports
-// `failed > 0` so the user sees *which* med could not be reverted instead of a
-// bogus "Updated!".
-function _describeIntakeUpdateFailures(failures) {
+// "Candecor 08:00" for a refused dose neither the sheet nor the timeline knows:
+// from the caller's own dose, else from a slot id (_medOccId's rule) and the
+// medicine list. Null when that names nothing either.
+function _refusedDoseLabel(id, doses) {
+    const slot = /^intake-(.+)-(\d+)$/.exec(id);
+    const dose = (doses || []).find((d) => String(d.occId) === id)
+        || (slot && { medId: slot[1], plannedAt: Number(slot[2]) * 1000 });
+    if (!dose) return null;
+    const med = (Array.isArray(medications) ? medications : []).find((m) => String(m.id) === String(dose.medId));
+    const name = dose.name || (med && med.name);
+    if (!name) return null;
+    const at = new Date(dose.plannedAt);
+    if (Number.isNaN(at.getTime())) return name;
+    return `${name} ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: dose.tz })}`;
+}
+
+// The message for the doses /api/doses/act refused, so the user sees *which*
+// medicine did not change: its name from the sheet (PushModalState), the
+// timeline row or _refusedDoseLabel. One that has no name makes the whole
+// message general; an internal id is never shown (bd med-jza7).
+function _describeIntakeUpdateFailures(failures, doses = null) {
     const list = Array.isArray(failures) ? failures : [];
     const names = window.PushModalState.getMedConfirmNames();
-    const labels = [];
-    for (const f of list) {
-        const id = f && f.id != null ? String(f.id) : null;
-        let label = null;
-        if (id != null) {
-            const idx = names.findIndex((_, i) => String(_medConfirmOccId(i)) === id);
-            if (idx !== -1 && names[idx]) label = names[idx];
-            // A timeline row's own Take has no sheet: its name is on the row.
-            if (!label && typeof _tlDoseName === 'function') label = _tlDoseName(id);
-        }
-        labels.push(label || ('intake ' + (id != null ? id : '?')));
-    }
-    if (labels.length === 0) {
+    const labels = list.map((f) => {
+        if (!f || f.id == null) return null;
+        const id = String(f.id);
+        const idx = names.findIndex((_, i) => String(_medConfirmOccId(i)) === id);
+        // A timeline row's own Take has no sheet: its name is on the row.
+        return (idx !== -1 && names[idx])
+            || (typeof _tlDoseName === 'function' && _tlDoseName(id))
+            || _refusedDoseLabel(id, doses);
+    });
+    if (labels.length === 0 || labels.some((l) => !l)) {
         return "Couldn't update some medications. Please try again.";
     }
     return "Couldn't update: " + labels.join(', ') + ". Please try again.";
