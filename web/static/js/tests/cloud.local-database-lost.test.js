@@ -1033,6 +1033,43 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(await outcome(put(82))).toBe('saved');
         });
 
+        // bd med-9h3o: the failed save's own read must not take the new, empty
+        // store for the old one; from the memo it would reach the reminders.
+        it('closed and deleted before the save under way ends: no read of the new store, nobody gets an empty list', async () => {
+            await withRecords();
+            const db = await handle();
+            const { put: realPut } = globalThis.IDBObjectStore.prototype;
+            let abort;
+            globalThis.IDBObjectStore.prototype.put = function (...args) {
+                const req = realPut.apply(this, args);
+                if (args[0]?.recordType !== 'weight') return req;
+                globalThis.IDBObjectStore.prototype.put = realPut;
+                const tx = this.transaction;
+                tx.oncomplete = () => { abort = () => tx.onabort({ target: tx }); }; // the browser's abort comes late
+                return req;
+            };
+            const save = outcome(put(81));
+            await vi.waitFor(() => expect(abort).toBeTruthy());
+            forceCloseDatabase(db);
+            await deleteRaw();
+            const reads = [];
+            const { transaction } = globalThis.IDBDatabase.prototype;
+            vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementation(function (names, ...rest) {
+                if ([].concat(names).includes('records')) reads.push(this === db ? 'old' : 'new');
+                return transaction.call(this, names, ...rest);
+            });
+            await handle(); // the new, empty store is open
+            await reloaded(); // storeGone's own look at it is over
+            reads.length = 0;
+            shell.calls.length = 0;
+            abort();
+            expect(await save).toBe('UnknownError');
+            expect(reads).toEqual([]);
+            expect(await outcome(localRecordsPort().list('weight'))).toBe(GONE);
+            expect(await outcome(localRecordsPort().listRaw('weight'))).toBe(GONE);
+            expect(shell.calls).toEqual([]); // no new reminder list for the phone
+        });
+
         // bd med-4kmt.18: the save that was reported as failed may be stored.
         describe('the message after the reload', () => {
             const notes = () => [...env.window.document.querySelectorAll('#app-banners #store-reload-banner')];

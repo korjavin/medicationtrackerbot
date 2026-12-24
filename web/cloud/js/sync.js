@@ -6,7 +6,7 @@
 // clientTs; recordsPort() below exposes the generic list/put/del trio that
 // web/domain/'s domain modules are built on.
 import { encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, toBase64, fromBase64, gzip, gunzip, isGzip } from './crypto.js';
-import { cachedDb, currentDb, dropCachedDb, onCachedDbDropped, TxError } from './localdb.js';
+import { cachedDb, dropCachedDb, onCachedDbDropped, TxError } from './localdb.js';
 import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
@@ -2305,19 +2305,22 @@ export function saveFailure(err) {
 }
 
 // So that "check that it's there" shows the store and not the memo from before
-// the save. Only over the connection that is open now: opening the database
-// again on a full phone can lose it (bd med-4kmt.20), so on a closed one, or
-// without an answer in a second, nothing is read and nothing is dropped. The
-// rows go into the memos, so the screen's own read needs no connection either.
-async function rereadOpenStore(recordType, recordId) {
+// the save. Only over `db`, the connection the save ran on: opening the database
+// again on a full phone can lose it (bd med-4kmt.20), and another connection,
+// opened after the browser closed this one, may show a new, empty store, which
+// the memos would hand to the reminders. So on a closed one, once the store is
+// gone, or without an answer in a second, nothing is read and nothing is
+// dropped. The rows go into the memos, so the screen's own read needs no
+// connection either.
+async function rereadOpenStore(db, recordType, recordId) {
+  if (localStoreGone) return;
   const gen = recordsChangeCount;
   try {
-    const db = await currentDb();
-    const rows = db && await Promise.race([
+    const rows = await Promise.race([
       reqToPromise(db.transaction('records', 'readonly').objectStore('records').index('recordType').getAll(recordType)),
       new Promise((done) => { setTimeout(done, 1_000); }),
     ]);
-    if (!rows || recordsChangeCount !== gen) return;
+    if (!rows || localStoreGone || recordsChangeCount !== gen) return;
     afterPut({ recordType, recordId });
     rows.sort((a, b) => b.clientTs - a.clientTs);
     rawMemo.set(recordType, rows);
@@ -2387,7 +2390,9 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     // crash or other tab's replace can see the record without its pending row.
     // A put throwing in the callback aborts the tx; `thrown` keeps its error.
     let thrown;
+    let db;
     const next = await withTx(stores, (tx) => new Promise((resolve, reject) => {
+      db = tx.db;
       const store = tx.objectStore('records');
       // Read here, never remembered: another page may have begun the log since.
       // Asked for first, so it is answered when the row is.
@@ -2416,7 +2421,7 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
       };
       req.onerror = () => reject(req.error);
     })).catch(async (err) => {
-      if (!thrown && err instanceof TxError) await rereadOpenStore(recordType, record.recordId);
+      if (!thrown && err instanceof TxError) await rereadOpenStore(db, recordType, record.recordId);
       throw thrown || err;
     });
     wrote = Boolean(next);
