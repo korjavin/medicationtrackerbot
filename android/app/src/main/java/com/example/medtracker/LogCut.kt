@@ -66,7 +66,7 @@ internal object LogCut {
         try {
             val t0 = SystemClock.elapsedRealtime()
             val neither = try {
-                if (!needed(webViewVersion())) "not-needed" else cutBoth(c)
+                if (!needed(webViewVersion())) "not-needed" else cutBoth(c, t0)
             } catch (e: Throwable) {
                 "error ${e.javaClass.simpleName}"
             }
@@ -79,27 +79,32 @@ internal object LogCut {
      * Both files under the engine's own lock, or neither and why: an old process of the app that still writes
      * would finish its record behind our cut, and that damages a healthy database. Only [beforeWebView] may call
      * this: once an engine of ours is open, closing LOCK here would take its lock away.
+     * The two lines' ms add up to all the time since [t0], the lock's release included.
      */
-    private fun cutBoth(c: Context): String? {
+    private fun cutBoth(c: Context, t0: Long): String? {
         val dir = File(c.dataDir, DIR)
         if (!dir.isDirectory) return "no-folder"
         val lock = File(dir, "LOCK")
         if (!lock.exists()) return "no-lock" // no engine has opened this database
         // WRITE alone neither creates nor empties the file. Closing it lets the lock go.
-        FileChannel.open(lock.toPath(), StandardOpenOption.WRITE).use { ch ->
+        val ch = FileChannel.open(lock.toPath(), StandardOpenOption.WRITE)
+        val (t1, manifest) = try {
             val held = try { ch.tryLock() } catch (_: OverlappingFileLockException) { null }
             if (held == null) return "in-use"
-            said(c, "log") { DebugHooks.logCut(c); cutIn(dir) } // the hook is acceptance 11's forced failure
-            said(c, "manifest") { cutManifest(dir) }
+            // The hook is acceptance 11's forced failure.
+            said(c, "log", t0, guarded { DebugHooks.logCut(c); cutIn(dir) }) to cutManifest(dir)
+        } finally {
+            try { ch.close() } catch (_: Throwable) {}
         }
+        said(c, "manifest", t1, manifest)
         return null
     }
 
-    /** One file's part and its own line. An error, also one while the line is stored, does not reach the other file. */
-    private fun said(c: Context, file: String, part: () -> String) {
-        val t0 = SystemClock.elapsedRealtime()
-        val kind = guarded(part)
-        try { diag(c, "shell $file cut $kind ms=${SystemClock.elapsedRealtime() - t0}") } catch (_: Throwable) {}
+    /** One file's line, its time counted from [since]; answers up to when. An error here does not reach the other file. */
+    private fun said(c: Context, file: String, since: Long, kind: String): Long {
+        val now = SystemClock.elapsedRealtime()
+        try { diag(c, "shell $file cut $kind ms=${now - since}") } catch (_: Throwable) {}
+        return now
     }
 
     /** From the package, which does not start the engine. */

@@ -1668,7 +1668,8 @@ WebView 113.
   for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
   `not-needed`, `no-lock`, `in-use` (another process has the database open) and an
   error while taking the lock stand for both files, in the log's line.
-  No path, no content. `clean`, `not-needed` and `no-folder` say that nothing was
+  The two times add up to all that the check adds to a start, but for storing the
+  last line. No path, no content. `clean`, `not-needed` and `no-folder` say that nothing was
   wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
   because every reminder's start writes one and they would push out the line
   about a cut. Every other kind stays, each time.
