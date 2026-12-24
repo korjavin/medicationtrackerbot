@@ -323,12 +323,46 @@ precondition(lock.activate(local: false, setting: false) == nil && lock.on, "no 
 attempt = lock.activate(local: true, setting: true)!
 lock.finish(attempt, .notInteractive, setting: true)
 precondition(lock.activate(local: true, setting: true) != nil, "not frontmost yet: ask on the next activation")
-var fresh = LocalLock(on: true)
-fresh.confirmed(on: true)
-precondition(!fresh.holds(local: true) && fresh.on, "onboarding's check unlocks")
-fresh.background()
-fresh.confirmed(on: false)
-precondition(!fresh.on && !fresh.holds(local: true), "onboarding's check may turn a lock left on off")
+// Settings → App lock (Shell.setLock): the check's yes applies the choice.
+var fresh = LocalLock(on: false)
+precondition(fresh.confirmed(on: true, since: fresh.attempt) && fresh.on && !fresh.holds(local: true), "on, and the app stays open")
+precondition(fresh.activate(local: true, setting: true) == nil, "the check's own inactive -> active does not ask again")
+precondition(fresh.confirmed(on: false, since: fresh.attempt) && !fresh.on && !fresh.holds(local: true), "off")
+// bd med-o7zq.48: check started, background, then the yes. Never open without being asked.
+for wasOn in [true, false] {
+    for returned in [false, true] { // the yes comes in the background, or only after the return
+        var late = LocalLock(on: false)
+        if wasOn { _ = late.confirmed(on: true, since: late.attempt) }
+        let asked = late.attempt
+        late.background()
+        let prompt = returned ? late.activate(local: true, setting: wasOn) : nil
+        precondition((prompt != nil) == (returned && wasOn), "the return asks only with the lock on")
+        precondition(late.confirmed(on: true, since: asked), "late on: the choice is in force")
+        precondition(late.on && late.holds(local: true), "late on (was \(wasOn)): on and closed")
+        let next = late.activate(local: true, setting: true)
+        precondition((prompt == nil) == (next != nil), "late on: one prompt, not two")
+        precondition(late.activate(local: true, setting: true) == nil, "late on: no prompt loop")
+        late.finish((prompt ?? next)!, .ok, setting: true)
+        precondition(late.on && !late.holds(local: true), "late on: the prompt unlocks")
+    }
+}
+for returned in [false, true] {
+    var late = LocalLock(on: false)
+    _ = late.confirmed(on: true, since: late.attempt)
+    let asked = late.attempt
+    late.background()
+    let prompt = returned ? late.activate(local: true, setting: true) : nil
+    precondition(!late.confirmed(on: false, since: asked), "late off: not applied")
+    precondition(late.on && late.holds(local: true), "late off: still on and closed")
+    let next = prompt ?? late.activate(local: true, setting: true)
+    late.finish(next!, .ok, setting: true)
+    precondition(late.on && !late.holds(local: true), "late off: the prompt unlocks, the lock stays on")
+}
+// Two lock.set at once: the second yes finds the first applied and changes nothing.
+var twice = LocalLock(on: false)
+let both = twice.attempt
+precondition(twice.confirmed(on: true, since: both) && twice.confirmed(on: true, since: both) && !twice.holds(local: true), "on twice")
+precondition(!twice.confirmed(on: false, since: both) && twice.on, "a stale off does not undo it")
 print("LocalLock: ok")
 
 // ReminderPath (bd med-w6gx.20): a tap opens only what sw.js reminderOpenUrl would.
