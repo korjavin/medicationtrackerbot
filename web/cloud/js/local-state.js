@@ -53,8 +53,9 @@ export const RESTART_MS = 2_000;
 // again" as one below it: one tap, one try.
 const MAX_RESTARTS = 3;
 // How long a start waits for the shell, op probe included. Past it the state is
-// unknown and the app starts as if the op did not exist.
-export const STATE_ANSWER_MS = 3_000;
+// unknown and the app starts as if the op did not exist: a failed first read is
+// then tried again in the same process. An emulator took 2.3 s (Zulip 111777).
+export const STATE_ANSWER_MS = 5_000;
 // How long a start waits for the store, both tries together. Only with a state
 // from the shell; past it the store counts as one that cannot be opened.
 export const STORE_ANSWER_MS = 15_000;
@@ -82,6 +83,7 @@ let emptyAtStart = false; // the app started without a state, over an empty stor
 let restarts = 0; // the shell's count, see MAX_RESTARTS
 let noteOwed = false; // the shell keeps the message after a restart as not shown yet
 let noteFull = false; // that restart was asked for with { full: true }
+let check = null; // the start check under way, or the last one
 let listed = null; // promise: does the shell list app.restart?
 let canRestart = false; // its answer, once it is there
 let restarting = null; // set by restart()
@@ -122,16 +124,24 @@ async function setState(state) {
 }
 
 // null = it cannot be read. A read that failed is tried once more. That does not
-// rescue a half-cut table file: the engine deletes the database and opens an
-// empty one (Andy, Zulip 111439). At the start the second try is a new process
-// where the shell has one (localdb.js oneOpening says why), and none at all if
-// this process is such a try itself. A read that is only slow is no failure: it
-// is waited for, and never tried again.
-async function readStore({ live = false, atStart = false } = {}) {
+// rescue a half-cut table file: the first opening already makes the engine
+// delete the database, and a second one, in this process or a new one, finds it
+// empty (WebView 113 and 124, 30 of 30 each; Zulip 111585, 111599). At the
+// start the second try is a new process where the shell has one (localdb.js
+// oneOpening says why), and none at all if this process is such a try itself.
+// A read that is only slow is no failure: it is never tried again. After 15 s
+// "can't be opened" shows (`onSlow`), and the start goes on by itself when the
+// answer comes, because a new try would begin at zero.
+async function readStore({ live = false, atStart = false, onSlow } = {}) {
   const probe = () => probeLocalRecords(USER_CONTENT_TYPES, { live });
   let failed = false;
-  const store = await within(probe().catch(() => { failed = true; return null; }), STORE_ANSWER_MS);
-  if (!failed) return store;
+  const first = probe().catch(() => { failed = true; return null; });
+  const store = await within(first, STORE_ANSWER_MS);
+  if (!failed) {
+    if (store || !onSlow) return store;
+    onSlow();
+    return first; // failed after all: the screen stays
+  }
   if (atStart && canRestart) {
     if (restarts > 0) return null;
     await restart({ quiet: true }); // resolves only if the shell refused
@@ -162,7 +172,8 @@ function writeReloads(at) {
 //                 after the unlock
 //   'leaving'     the store went away during the check: nothing may run; the
 //                 page reloads itself
-export async function checkLocalStore(native, win) {
+export async function checkLocalStore(native, win, onSlow) {
+  const mine = check = {};
   page = win;
   shell = null;
   bridge = native;
@@ -200,7 +211,12 @@ export async function checkLocalStore(native, win) {
   // Before the first opening: whether a failed one may be tried again.
   if (reply) await within(askRestart(native), STATE_ANSWER_MS);
   if (restarts >= MAX_RESTARTS) return 'unreadable'; // before the store is opened
-  const store = await readStore({ live: state === 'none' || state === 'lost', atStart: true });
+  const store = await readStore({
+    live: state === 'none' || state === 'lost',
+    atStart: true,
+    onSlow: (state || canRestart) && onSlow ? () => { onSlow(held('unreadable')); } : null,
+  });
+  if (mine !== check) return new Promise(() => {}); // Try again asked anew meanwhile, and answers
   if ((state || canRestart) && !store) return held('unreadable'); // under `lost` too: a finished restore may be in it
   if (state === 'lost') {
     // S12: the loss screen's restore finished, only the state did not follow (a
@@ -258,11 +274,14 @@ function askRestart(native) {
 
 // A held screen writes too (a restore after a loss): a store that closes under
 // it, or refuses the write, ends in a restart as well, and the screen is shown
-// again. Without the op the write is tried on a reopened store, as before.
+// again. "Can't be opened" writes nothing: there a close, often right after the
+// failed read, only makes sure that nothing is opened, and Try again restarts.
+// Without the op the write is tried on a reopened store, as before.
 function held(verdict) {
   onLocalStoreGone(({ full } = {}) => {
     if (!canRestart) return false;
-    leave(() => restart({ full }));
+    if (verdict === 'unreadable') blockStores();
+    else leave(() => restart({ full }));
     return true;
   });
   return verdict;

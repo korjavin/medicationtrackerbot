@@ -30,7 +30,7 @@ export default async function dbLossFstarts(ctx) {
     if (restarts.length || started.length > 1) s.restarts++;
     if (extra.length) s.moreThanOneOpening++;
     if (!['today', 'scene'].includes(shown)) s.notShown++;
-    for (const a of answers) { if (a.ms === null) s.neverAnswered++; else { s.ms.push(a.ms); if (a.ms > 3000) s.over3s++; s.longestMs = Math.max(s.longestMs, a.ms); } }
+    for (const a of answers) { if (a.ms === null) s.neverAnswered++; else { s.ms.push(a.ms); if (a.ms > 3000) s.over3s++; if (a.ms > 5000) s.over5s = (s.over5s || 0) + 1; s.longestMs = Math.max(s.longestMs, a.ms); } }
     const row = { key, i, shown, restarts, started, extra, answers: answers.map((a) => `${a.op} ${a.ms}`), opens: opens.map((o) => `${o.n} ${o.db} ${o.ev} ${o.error || ''}`) };
     lab.record(row);
     if (restarts.length || started.length > 1 || extra.length || !['today', 'scene'].includes(shown)) { log('LOOK AT', JSON.stringify(row)); await ctx.shot(`fstarts-${key.replace(/\W+/g, '-')}-${i}`); }

@@ -237,10 +237,11 @@ describe('Today loader — features/today-loader.js', () => {
                     rows.settings_bundle = { data, timestamp: Date.now() };
                 }
             });
+            window.readPendingDoses = async () => [];
             window.cachedFetch = vi.fn(async (key) => {
                 await gate.promise;
                 if (key === 'next_intake') rows.next_intake = { data: { scheduled_at: new Date(Date.now() + 3600e3).toISOString(), medication_names: ['Aspirin'], medication_ids: [11] }, timestamp: Date.now() };
-                return null;
+                return rows[key] || null;
             });
             const root = env.document.getElementById('today-content');
             const loading = window.loadToday();
@@ -252,6 +253,31 @@ describe('Today loader — features/today-loader.js', () => {
             await loading;
             expect(root.querySelector('.wg-skel')).toBeNull();
             expect(root.querySelector('[data-next="med"] .wg-row__title').textContent).toBe('Aspirin');
+        });
+
+        it.each(['the next dose', 'the doses due'])('without an account, %s cannot be read: an error with Retry, never "Nothing scheduled"', async (which) => {
+            window.document.documentElement.classList.add('wg-local-vault');
+            window.offlineAwareApiCall = async () => null;
+            const rows = { settings_bundle: { data: { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, tabOrder: ['today', 'meds'], weightUnitPreference: 'kg' }, timestamp: Date.now() } };
+            window.MedTrackerDB = makeApiCache(rows);
+            window.DataStore.fetchFresh = vi.fn(async () => null);
+            const none = { data: { scheduled_at: null, medication_names: [] }, timestamp: Date.now() };
+            let fails = true;
+            window.readPendingDoses = async () => (fails && which === 'the doses due' ? null : []);
+            window.cachedFetch = vi.fn(async (key) => {
+                if (key !== 'next_intake') return null;
+                if (fails && which === 'the next dose') throw new Error('read failed');
+                rows.next_intake = none;
+                return none;
+            });
+            const root = env.document.getElementById('today-content');
+            await window.loadToday();
+            expect(root.textContent).not.toContain('Nothing scheduled');
+            expect(root.querySelector('.wg-error').textContent).toBe('Couldn’t load your day.Retry');
+            fails = false;
+            await window.loadToday();
+            expect(root.querySelector('.wg-error')).toBeNull();
+            expect(root.textContent).toContain('Nothing scheduled');
         });
 
         it('a repaint while the first refetch is still in flight keeps the skeleton (no error flash)', async () => {

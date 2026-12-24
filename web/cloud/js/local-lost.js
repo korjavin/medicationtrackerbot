@@ -30,6 +30,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   // target into the URL: it would open a form in the app underneath. The next
   // load finds the target there, except after a loss: its record is gone, and
   // the restored app opens on Today (DL3).
+  const openTarget = win.handleDeepLinks;
   const dropTarget = () => { if (kind === 'lost') win.history.replaceState({}, '', '/'); };
   win.handleDeepLinks = dropTarget;
   dropTarget();
@@ -70,9 +71,16 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   if (kind === 'lost') lostScreen(); else unreadableScreen();
 
   // The page underneath is the app's empty markup: out of reach, not removed.
-  for (const node of doc.body.children) if (!node.matches('mt-modal, script, .wg-importexport-backdrop')) node.inert = true;
+  const under = [...doc.body.children].filter((node) => !node.inert && !node.matches('mt-modal, script, .wg-importexport-backdrop'));
+  for (const node of under) node.inert = true;
   doc.body.append(screen);
   title.focus();
+  // Takes the screen away again: the store was only slow (local-boot.js).
+  return () => {
+    screen.remove();
+    for (const node of under) node.inert = false;
+    win.handleDeepLinks = openTarget;
+  };
 
   function unreadableScreen() {
     title.textContent = 'Your records can’t be opened right now';
@@ -88,17 +96,20 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       // Not opened in this process: on a full phone that can delete it. Goes on
       // only where the shell cannot restart the app.
       await restart({ fresh: true });
+      const ready = () => {
+        again.disabled = false;
+        again.textContent = 'Try again';
+        again.focus();
+      };
       const [verdict] = await Promise.all([
-        checkStore({ win }),
+        checkStore({ win, onSlow: ready }), // still waits, and reloads below
         new Promise((resolve) => { setTimeout(resolve, TRYING_MS); }),
       ]);
       if (verdict !== 'unreadable') {
         win.location.reload(); // whatever it is now, the next start says it
         return;
       }
-      again.disabled = false;
-      again.textContent = 'Try again';
-      again.focus();
+      ready();
     });
     foot.append(again);
   }

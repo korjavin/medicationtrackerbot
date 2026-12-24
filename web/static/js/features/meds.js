@@ -290,7 +290,10 @@ function asNeededMeds() {
 // group (MedicationUtils.groupMyMeds) — Needs a refill, Scheduled, When
 // needed, Not in use, the Archived fold — then a neutral Add medication.
 // Taking scheduled doses lives on the Timeline.
+let _medsUnread = false; // the list's last read failed with nothing cached: empty is not "none"
+
 function renderMeds() {
+    _medsUnread = false;
     // A page torn down while loadMeds awaited its reads has nothing to paint.
     const list = document && document.getElementById('med-list');
     if (!list) return;
@@ -1154,6 +1157,11 @@ function renderTimeline({ anchor = false } = {}) {
     const meds = Array.isArray(medications) ? medications : [];
     const all = Array.isArray(state.rows) ? state.rows : [];
     if (meds.length === 0 && all.length === 0) {
+        if (_medsUnread) {
+            list.appendChild(createOfflineEmptyState());
+            syncMedsAddButton();
+            return;
+        }
         const card = _medsEl('div', 'wg-card wg-card--flush');
         card.appendChild(createEmptyState({
             icon: 'pill',
@@ -1660,6 +1668,7 @@ function openStockSheet(med, opts = {}) {
 }
 
 function renderMedsEmptyState() {
+    _medsUnread = true;
     const list = document.getElementById('med-list');
     if (!list) return;
     list.replaceChildren(createOfflineEmptyState());

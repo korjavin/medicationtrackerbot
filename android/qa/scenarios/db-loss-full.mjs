@@ -399,11 +399,14 @@ export async function run(ctx, part, product = false) {
       if (part === 'done') { // L10 on the full phone: the shell's answer to a page's first questions; the page waits 3 s
         // "in-use" in a process the app itself started again: the old one still held the lock, so nothing was cut.
         row.cutsByProcess = await lab.processCuts(tTry); s.cutAfterRestart ||= {}; s.cutOtherStart ||= {};
+        // A row must test the restart: a save refused and no restart seen yet in this run = stop, don't go on for hours.
+        const again = row.cutsByProcess.filter((x) => x.restarted).length; s.restarts = (s.restarts || 0) + again; r.restarts = (r.restarts || 0) + again;
+        if (!r.restarts && row.burst && !/none refused/.test(row.burst.end)) { lab.record(row); r.void = 'no restart after a refused save'; await empty(); await halt(); throw Object.assign(new Error(r.void), { stopAll: true }); }
         // The wait for the old process ran out: "can't be opened", and nothing may be opened. Neither a loss nor an error.
         for (const x of row.cutsByProcess) if (x.restarted && x.log === 'in-use') { const k = x.opened ? 'waitRanOutAndOpenedAnyway' : 'waitRanOutNothingOpened'; s[k] = (s[k] || 0) + 1; }
         for (const x of row.cutsByProcess) { const o = x.restarted ? s.cutAfterRestart : s.cutOtherStart; const k = x.log || 'no line'; o[k] = (o[k] || 0) + 1; if (x.waitedMs !== null) (s.cutWaitedMs ||= []).push(`${x.waitedMs} ${k}`); }
-        row.answers = (await lab.answers(tTry)).map((x) => ({ op: x.op, ms: x.ms })); s.answers ||= { asked: 0, none: 0, over3s: 0, longestMs: 0 };
-        for (const x of row.answers) { s.answers.asked++; if (x.ms === null) s.answers.none++; else { if (x.ms > 3000) s.answers.over3s++; s.answers.longestMs = Math.max(s.answers.longestMs, x.ms); } }
+        row.answers = (await lab.answers(tTry)).map((x) => ({ op: x.op, ms: x.ms })); s.answers ||= { asked: 0, none: 0, over3s: 0, over5s: 0, longestMs: 0 };
+        for (const x of row.answers) { s.answers.asked++; if (x.ms === null) s.answers.none++; else { if (x.ms > 3000) s.answers.over3s++; if (x.ms > 5000) s.answers.over5s++; s.answers.longestMs = Math.max(s.answers.longestMs, x.ms); } }
       }
       row.openings = await openings(tTry);
       s.lateOpenings ||= {}; for (const x of row.openings.late) { const k = `${x.db} ${x.ev} | asked before the close: ${x.askedBeforeClose} | ${x.by}`; s.lateOpenings[k] = (s.lateOpenings[k] || 0) + 1; }
