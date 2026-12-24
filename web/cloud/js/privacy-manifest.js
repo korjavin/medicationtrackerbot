@@ -617,7 +617,7 @@ export const PRIVACY_MANIFEST = [
     data: 'The text (or file reference) of a message you send the bot, in server memory for the instant it takes to seal it',
     destination: 'The operator\'s relay process',
     operatorVisibility: 'transient',
-    retention: 'Never stored unsealed; the sealed copy sits in your inbox until an unlocked device drains it',
+    retention: 'Never stored unsealed; the sealed copy sits in your inbox, with the time it arrived, until one of your unlocked devices has handled it, you reset local sync in the app, or the account is deleted; a copy can stay in our backups for up to 30 days',
     activation: 'opt-in',
     activationNote: 'only if you linked Telegram',
     byo: 'n/a — Telegram delivers bot updates in the clear',
@@ -627,7 +627,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'A Telegram message, briefly, before it is sealed',
-      detail: 'Telegram delivers your messages to the bot in the clear, so the relay unavoidably sees an inbound message in memory for the instant it takes to seal it to your account. It is never stored unsealed.',
+      detail: 'Telegram delivers your messages to the bot in the clear, so the relay unavoidably sees an inbound message in memory for the instant it takes to seal it to your account. It is never stored unsealed. What you send your Telegram bot or import through it, and taps on its buttons, waits on our server, encrypted so that only your devices can open it, together with when it arrived, until one of your unlocked devices has handled it, you reset local sync in the app, or the account is deleted. A copy can stay in our backups for up to 30 days.',
     },
   },
   {
