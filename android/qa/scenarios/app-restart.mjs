@@ -22,8 +22,16 @@ export default async function appRestart(ctx) {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(300)) if (await fn()) return;
     throw new Error(what);
   };
-  const attach = () => ctx.localPage(async (p) => {
+  // The app's own page starts first and says the owed message as soon as it can (bd med-4kmt.20); then the shell owes it no more.
+  let said = ''; // the message, where the page said it before we left it
+  let owed = false; // whether the shell still had one at the last look, or was asked for one since
+  const attach = () => (said = '') || ctx.localPage(async (p) => {
     await p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 60_000 });
+    said ||= await p.evaluate(() => {
+      const text = document.getElementById('store-reload-banner')?.textContent || '';
+      document.getElementById('app-banners')?.remove(); // on the way out it can't say it any more
+      return text;
+    });
     await p.goto(LOCAL_ORIGIN + PLAIN, { waitUntil: 'load', timeout: 30_000 });
   });
   const state = async (page, args) => {
@@ -31,10 +39,15 @@ export default async function appRestart(ctx) {
     expect(res.ok, `local.state: ${JSON.stringify(res)}`);
     return res.result;
   };
-  const is = (got, restarts, note, where) => expect(got.restarts === restarts && got.note === note, `${where}: wanted ${restarts} ${note}, got ${JSON.stringify(got)}`);
+  const is = (got, restarts, note, where) => {
+    const want = note && owed;
+    expect(got.restarts === restarts && (got.note === want || (want && said)), `${where}: wanted ${restarts} ${want}, got ${JSON.stringify(got)}, the page said "${said}"`);
+    owed = got.note;
+  };
   /** The op and a ping right behind it: no answer to either, the old process gone. */
   const restart = async (page, args) => {
     const old = await pid();
+    if (!args.fresh && !args.quiet) owed = true;
     const answered = await Promise.race([
       page.evaluate((a) => new Promise((resolve) => {
         window.wgNative.addEventListener('message', (e) => resolve(e.data));
@@ -71,9 +84,11 @@ export default async function appRestart(ctx) {
     const now = await pid();
     expect(now !== old, 'the same process');
     const next = await attach();
+    expect(note || !said, `a message although none is owed: ${said}`);
+    const before = owed;
     is(await state(next), want, note, `after ${JSON.stringify(args)}`);
     expect((await pid()) === now, 'the process changed on the way');
-    r.restarts.push({ want, ...(await cutFirst(now, since)) });
+    r.restarts.push({ args, want, message: said ? 'said by the page' : owed ? 'owed' : 'none', kept: Boolean((args.fresh || args.quiet) && before && owed), ...(await cutFirst(now, since)) });
     return next;
   };
   const byHand = () => shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/com.example.medtracker.MainActivity`);
@@ -93,8 +108,9 @@ export default async function appRestart(ctx) {
   await ctx.step('in front: 1, 2, 3 in a row, 2 with fresh, the cut first, no answer', async () => {
     is(await state(page), 0, false, 'a fresh install');
     for (const n of [1, 2, 3]) page = await inFront(page, {}, n, true);
+    // An owed message stays through these, unless the page has said it (`kept` in the results tells).
     page = await inFront(page, { fresh: true }, 2, true);
-    page = await inFront(page, { quiet: true }, 3, true); // the owed message stays
+    page = await inFront(page, { quiet: true }, 3, true);
     page = await inFront(page, { fresh: true }, 2, true);
     is(await state(page, { noted: true }), 2, false, 'noted');
     page = await inFront(page, { fresh: true }, 2, false);
@@ -114,7 +130,7 @@ export default async function appRestart(ctx) {
   // By hand within a minute, so the row goes on from the 2 above: 3, then the end with Android's own message.
   await ctx.step('a fourth within a minute: ended, not started, the system message is still shown', async () => {
     page = await inFront(page, { full: true }, 3, true);
-    expect((await state(page)).full === true, 'full did not come back');
+    expect(said ? /may be full/.test(said) : (await state(page)).full === true, `full did not come back, the page said "${said}"`);
     await endsAtThree(page, 'toast');
     await byHand();
     page = await attach();
