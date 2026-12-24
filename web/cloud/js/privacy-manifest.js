@@ -1135,13 +1135,35 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in',
     activationNote: 'you allow notifications; Settings → Reminders & notifications picks Generic or Detailed (Lock-screen text on the device, Reminder text in an account), as does the ask sheet',
     byo: 'n/a',
-    evidence: ['web/cloud/js/reminders.js:426', 'web/cloud/js/reminders.js:518', 'web/static/js/native/local-notifications.js:78','android/app/src/main/java/com/example/medtracker/Notifications.kt:30'],
+    evidence: ['web/cloud/js/reminders.js:437', 'web/cloud/js/reminders.js:589', 'web/static/js/native/local-notifications.js:78','android/app/src/main/java/com/example/medtracker/Notifications.kt:30'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
       category: 'device',
       title: 'Reminders on the lock screen',
       detail: 'Reminders show on the lock screen and in notifications, where anyone holding the device can read them even while it is locked. In the iPhone and Android apps they are scheduled on the phone itself; on the web they arrive as a sealed push this device opens. Generic text only says a reminder is due; Detailed shows the full text — medication and tracker names, workout plans, your weight and goal, and the weekly summary. Pick either in Settings → Reminders & notifications. Accounts that had reminders before this choice existed start on Detailed, as they always were.',
+    },
+  },
+  {
+    // bd med-3p2h.1. The list the page hands the phone app for its home-screen
+    // widget: web/domain/reminders.js computeWidgetDays, op widget.set.
+    id: 'home-widget',
+    feature: 'Today widget on the home screen (Android app)',
+    boundary: 'on-device',
+    data: 'The names (with dosage) and planned times of your medication doses for today and the next 6 days, and which are taken or skipped; after midnight also last evening\'s doses still open. The same whether reminders are on or off. Workout names and measurement times are to join the list later. Never the value of a reading, notes or stock',
+    destination: 'A plain-text list in the Android app\'s own storage, outside the vault, and the widget itself: anyone who sees the unlocked home screen can read it, also while the app is locked, and so can the phone\'s home-screen app. It goes to no server and into no phone backup',
+    operatorVisibility: 'none',
+    retention: 'Kept only while the widget is on the home screen, and replaced whenever the app updates your reminders; deleted when you remove the last widget, sign out, erase the data on the phone or switch account',
+    activation: 'opt-in',
+    activationNote: 'you put the Today widget on your home screen',
+    byo: 'n/a',
+    evidence: ['web/domain/reminders.js:1093', 'web/cloud/js/reminders.js:578', 'web/static/js/native/widget.js:27'],
+    code: { go: [], hosts: [] },
+    docSignal: null,
+    userCopy: {
+      category: 'device',
+      title: 'Today widget on your home screen',
+      detail: 'If you put the Today widget on your Android home screen, the app keeps a readable list for it on the phone, outside the encrypted vault: your medicine names, their dosage and planned times for today and the next 6 days, and which doses are taken or skipped. The widget shows them to anyone who can see your unlocked home screen, also while the app is locked, and the phone\'s home-screen app can read them. The list is never sent to a server, is not in phone backups and never holds the value of a reading. It is deleted when you remove the last widget, sign out, erase the data on the phone or switch account.',
     },
   },
 ];

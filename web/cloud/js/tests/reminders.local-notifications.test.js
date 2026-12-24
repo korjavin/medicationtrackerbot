@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
 import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
-import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, gateLocalSchedule, remindersDomain } from '../reminders.js';
+import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, gateLocalSchedule, onLocalScheduleResult, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
@@ -1888,6 +1888,209 @@ describe('a pull that brought records reschedules the device (med-inf4.11)', () 
     }
     await vi.advanceTimersByTimeAsync(2500);
     expect(pushSchedule).toHaveBeenCalledTimes(1); // the arrivals' runs were device-only
+  });
+});
+
+// bd med-3p2h.1 — the home-screen widget's list goes to the shell after each
+// device schedule. The shell's half is mirrored from WidgetList.kt parse, commit
+// d0d49ddb6 (PR #1789): any breach refuses the whole list.
+function widgetShellRefuses(list) {
+  const unix = (v) => Number.isInteger(v) && v >= 0 && v <= 253402300799;
+  const text = (v, max) => typeof v === 'string' && v.length >= 1 && v.length <= max;
+  const dose = (d) => text(d.medId, 64) && text(d.name, 120) && ['open', 'taken', 'skipped'].includes(d.state);
+  const item = (i) => text(i.kind, 64) && (i.kind !== 'dose' || (unix(i.slotUnix) && i.doses.length >= 1 && i.doses.length <= 20 && i.doses.every(dose)));
+  const day = (d) => /^\d{4}-\d\d-\d\d$/.test(d.date) && d.items.length <= 64 && d.items.every(item);
+  return !(list.v === 1 && (!('fixedZone' in list) || list.fixedZone === true) && unix(list.generatedAtUnix) && text(list.timeZone, 64)
+    && ['showBeforeSec', 'missedAfterSec', 'logAfterSec', 'keepAfterSec'].every((k) => unix(list.rules[k]))
+    && list.days.length <= 8 && list.days.every(day));
+}
+
+describe('the widget list follows each device schedule (med-3p2h.1)', () => {
+  const ctx = { accountId: 'acct-widget' };
+  let order;
+  let lists;
+  const widgetFake = (set = async () => ({ stored: true })) => ({
+    isSupported: vi.fn(async () => true),
+    set: vi.fn((list) => {
+      expect(widgetShellRefuses(list)).toBe(false);
+      order.push('widget');
+      lists.push(JSON.parse(JSON.stringify(list)));
+      return set(list);
+    }),
+  });
+  const run = (opts = {}, vault = repeatVault()) => recomputeAndPush(ctx, { records: fakeRecords(vault), timeZone: 'UTC', ...opts });
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+  beforeEach(() => {
+    order = [];
+    lists = [];
+    vi.useFakeTimers();
+    vi.setSystemTime(REPEAT_NOW);
+    pushSchedule.mockReset();
+    pushSchedule.mockResolvedValue(undefined);
+    requestFreshDrain.mockReset();
+    requestFreshDrain.mockResolvedValue(true);
+    globalThis.LocalNotifications = shellFake(true);
+    globalThis.LocalNotifications.schedule.mockImplementation(async () => { order.push('schedule'); return 0; });
+    globalThis.HomeWidget = widgetFake();
+  });
+  afterEach(() => {
+    cancelReminderRecompute(ctx);
+    vi.useRealTimers();
+    delete globalThis.LocalNotifications;
+    delete globalThis.HomeWidget;
+    vi.restoreAllMocks();
+  });
+
+  it('account, local mode, deviceOnly and a deferred relay PUT: once per run, right after the schedule', async () => {
+    for (const opts of [{}, { relay: false }, { deviceOnly: true }]) {
+      order.length = 0;
+      await run(opts);
+      await settle();
+      expect(order).toEqual(['schedule', 'widget']);
+    }
+    // Writes not flushed yet: this run leaves early, its rebuild is a second run.
+    order.length = 0;
+    const records = { ...fakeRecords(repeatVault()), horizonBasis: async () => ({ seq: 5, pending: 1 }) };
+    await run({ records });
+    await settle();
+    expect(order).toEqual(['schedule', 'widget', 'schedule', 'widget']);
+  });
+
+  it('the list: contract v1, the vault\'s zone over the caller\'s, the reminder\'s own take-sheet link', async () => {
+    const vault = repeatVault();
+    vault.settings[0].timezone = 'Europe/Berlin';
+    await run({}, vault);
+    await settle();
+    const [list] = lists;
+    expect(list).toMatchObject({
+      v: 1, generatedAtUnix: REPEAT_NOW / 1000, timeZone: 'Europe/Berlin',
+      rules: { showBeforeSec: 7200, missedAfterSec: 300, logAfterSec: 14400, keepAfterSec: 7200 },
+    });
+    expect(list.days).toHaveLength(7);
+    const slotUnix = SLOT_0800 - 3600; // 08:00 in Berlin
+    expect(list.days[0]).toMatchObject({ date: '2026-01-01', items: [{ kind: 'dose', slotUnix }, { kind: 'dose' }] });
+    const [{ url, doses }] = list.days[0].items;
+    expect(doses).toEqual([{ medId: '1', name: 'Strict (1)', state: 'open' }, { medId: '2', name: 'Flex (2)', state: 'open' }]);
+    const q = new URLSearchParams(url.slice(2));
+    expect([url.slice(0, 2), q.get('action'), q.get('ids'), q.get('scheduled')])
+      .toEqual(['/?', 'medication_confirm', '1,2', new Date(slotUnix * 1000).toISOString()]);
+  });
+
+  it('fixedZone: true for a zone the vault holds (a pick or the stored first zone), left out when the page fell back to the phone\'s', async () => {
+    const zoned = async (general, floor) => {
+      const vault = repeatVault();
+      Object.assign(vault.settings[0], general);
+      if (floor) vault.tzfloor = [{ recordId: 'tzfloor', deleted: false, timezone: floor }];
+      await run({}, vault);
+      await settle();
+      const { timeZone, fixedZone } = lists.at(-1);
+      return [timeZone, fixedZone];
+    };
+    expect(await zoned({ timezone: 'Europe/Berlin' })).toEqual(['Europe/Berlin', true]);
+    expect(await zoned({ timezone: 'UTC' })).toEqual(['UTC', true]); // also where it is the phone's own
+    expect(await zoned({}, 'Asia/Tokyo')).toEqual(['Asia/Tokyo', true]);
+    expect(await zoned({ timezone: 'No/Such' }, 'Asia/Tokyo')).toEqual(['Asia/Tokyo', true]);
+    for (const general of [{}, { timezone: 'No/Such' }]) {
+      expect(await zoned(general)).toEqual(['UTC', undefined]);
+      expect('fixedZone' in lists.at(-1)).toBe(false);
+    }
+  });
+
+  it('the same list with med reminders off, any delivery and generic text', async () => {
+    await run();
+    for (const vault of [
+      { ...repeatVault(), medreminderpref: [{ recordId: 'medreminderpref', deleted: false, enabled: false }] },
+      repeatVault('telegram'), repeatVault('both'),
+      { ...repeatVault(), reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery: 'webpush', verbosity: 'generic', lockscreen: 'generic' }] },
+    ]) await run({}, vault);
+    await settle();
+    expect(lists).toHaveLength(5);
+    for (const list of lists) expect(list).toEqual(lists[0]);
+  });
+
+  it('generatedAtUnix is from before the records were read', async () => {
+    const records = fakeRecords(repeatVault());
+    const { listRaw } = records;
+    records.listRaw = async (type) => {
+      if (type === 'intake') vi.setSystemTime(REPEAT_NOW + 5000);
+      return listRaw(type);
+    };
+    await run({ records });
+    await settle();
+    expect(lists[0].generatedAtUnix).toBe(REPEAT_NOW / 1000);
+  });
+
+  it('the schedule call and the relay PUT are the same with and without a widget op; without it nothing is handed over', async () => {
+    const calls = () => [globalThis.LocalNotifications.schedule.mock.calls.at(-1), pushSchedule.mock.calls.at(-1)];
+    await run();
+    await settle();
+    const withOp = calls();
+    globalThis.HomeWidget.isSupported.mockResolvedValue(false);
+    await run();
+    await settle();
+    expect(calls()).toEqual(withOp);
+    expect(globalThis.HomeWidget.set).toHaveBeenCalledTimes(1);
+    delete globalThis.HomeWidget; // a page without native/widget.js
+    await run();
+    await settle();
+    expect(calls()).toEqual(withOp);
+    expect(JSON.stringify(withOp)).not.toContain('generatedAtUnix');
+  });
+
+  it('a refused or hanging widget.set, and a hanging op list: the schedule result and the caller are as without it, the next schedule still runs', async () => {
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const results = [];
+    onLocalScheduleResult(({ at, ...r }) => results.push(r));
+    try {
+      const { schedule } = globalThis.LocalNotifications;
+      globalThis.HomeWidget = widgetFake(async () => { throw new Error('refused'); });
+      await run();
+      await settle();
+      expect(logged).toHaveBeenCalledWith('[reminders] widget list not handed over', expect.objectContaining({ message: 'refused' }));
+
+      globalThis.HomeWidget = widgetFake(() => new Promise(() => {}));
+      await run(); // resolves although the call never answers
+      const next = run();
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(schedule).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1000);
+      await next;
+      expect(schedule).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(10000);
+
+      globalThis.HomeWidget = { isSupported: () => new Promise(() => {}), set: vi.fn() };
+      await run();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(globalThis.HomeWidget.set).not.toHaveBeenCalled();
+      expect(results).toHaveLength(4);
+      for (const r of results) expect(r).toEqual({ ok: true, items: expect.any(Number), scheduled: 0 });
+      expect(new Set(results.map((r) => r.items)).size).toBe(1);
+    } finally {
+      onLocalScheduleResult(null);
+    }
+  });
+
+  it('no reminder to set: the empty schedule still goes first, then the list', async () => {
+    await run({}, repeatVault('telegram'));
+    await settle();
+    expect(globalThis.LocalNotifications.schedule.mock.calls[0][0]).toEqual([]);
+    expect(order).toEqual(['schedule', 'widget']);
+  });
+
+  it('a failed schedule is still followed by the list; one that local mode\'s gate refuses (a store that may be lost) is not', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    globalThis.LocalNotifications.schedule.mockRejectedValueOnce(new Error('permission'));
+    await run({ relay: false });
+    await settle();
+    expect(lists).toHaveLength(1);
+    gateLocalSchedule(async () => () => false);
+    try {
+      await run({ relay: false });
+      await settle();
+      expect(lists).toHaveLength(1);
+    } finally {
+      gateLocalSchedule(null);
+    }
   });
 });
 
