@@ -22,7 +22,7 @@ import { materializationSettled } from '../../../../cloud/js/apishim.js';
 
 const GEN = /^[A-Za-z0-9_-]{8,64}$/;
 const isEntry = (e) => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.ts === 'number'
-    && typeof e.del === 'boolean' && typeof e.body === 'string';
+    && typeof e.del === 'boolean' && typeof e.body === 'string' && [undefined, true, false].includes(e.clean);
 // UTF-8 has no half a surrogate pair.
 const isText = (e) => [e.id, e.type, e.body].every((s) => !/[\ud800-\udfff]/u.test(s));
 // Both ways over the bridge everything is JSON.
