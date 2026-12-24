@@ -1977,20 +1977,40 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         expect(await texts(c, m.ctx)).toEqual([]);
       });
 
+      // A marker as an older version left it: no importHonest.
+      const oldMarker = async (patch = {}) => {
+        const db = await new Promise((resolve) => { const r = indexedDB.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
+        const tx = db.transaction('sync_meta', 'readwrite');
+        for (const [key, value] of Object.entries({ forceSnapshotPending: true, ...patch })) tx.objectStore('sync_meta').put(value, key);
+        await new Promise((resolve) => { tx.oncomplete = resolve; });
+        db.close();
+      };
+      const REFUSED = { importRejected: true, snapshotError: { status: 413, at: 1 } }; // its bump: the vault was full
+
       it.each([
-        ['an older version left', async (idb) => {
-          const db = await new Promise((resolve) => { const r = idb.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
-          const tx = db.transaction('sync_meta', 'readwrite');
-          tx.objectStore('sync_meta').put(true, 'forceSnapshotPending');
-          await new Promise((resolve) => { tx.oncomplete = resolve; });
-          db.close();
-        }],
-        // The page died between marking and replacing: this store is not an import yet.
-        ['never replaced the store', (_idb, sync) => sync.markForceSnapshotPending()],
-      ])('a replace over an import that %s keeps the mailbox key', async (_what, arm) => {
+        ['nothing', null],
+        ['an import an older version left', {}],
+        ['a refused import an older version left', REFUSED],
+      ])('a page that dies between marking and replacing, over %s, uploads nothing', async (_what, marker) => {
         const m = await markedDevice();
         m.a.use();
-        await arm(indexedDB, m.a.sync);
+        if (marker) await oldMarker(marker);
+        await m.a.sync.markForceSnapshotPending();
+        m.server.snapshotGarbled = false;
+        const again = await restart(m);
+        await again.sync.pullOnOpen(m.ctx);
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['bp-1', 'inboxkey']);
+      });
+
+      it.each([
+        ['still waits', {}],
+        ['the server refused', REFUSED],
+      ])('a replace over an import that %s keeps the mailbox key', async (_what, marker) => {
+        const m = await markedDevice();
+        m.a.use();
+        await oldMarker(marker);
         m.server.snapshotGarbled = false;
         expect((await m.importAll()).upload).toBe('synced');
         const c = await device(m.server, m.ctx);

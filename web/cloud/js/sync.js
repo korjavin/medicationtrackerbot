@@ -667,6 +667,12 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         const row = queue.get(id);
         row.onsuccess = guard(tx, () => { if ((row.result || {}).token === token) queue.delete(id); });
       };
+      const sm = tx.objectStore('sync_meta');
+      const was = {};
+      if (armImport) for (const key of ['forceSnapshotPending', IMPORT_GEN_KEY, IMPORT_HONEST_KEY, 'localLastSeq', 'lastSnapshotSeq']) {
+        const req = sm.get(key);
+        req.onsuccess = () => { was[key] = req.result; };
+      }
       const now = queue.getAll();
       now.onsuccess = guard(tx, () => {
         for (const { recordId, token, derived } of now.result) {
@@ -687,10 +693,18 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         for (const id of losingPending) dropIfStill(id, tokens.get(id));
         for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
         const newGen = crypto.randomUUID();
-        if (epoch === undefined) tx.objectStore('sync_meta').put(newGen, IMPORT_GEN_KEY);
-        for (const [key, value] of Object.entries(meta)) tx.objectStore('sync_meta').put(value, key);
-        if (armImport) for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: newGen })) tx.objectStore('sync_meta').put(value, key);
-        if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
+        if (epoch === undefined) sm.put(newGen, IMPORT_GEN_KEY);
+        for (const [key, value] of Object.entries(meta)) sm.put(value, key);
+        if (armImport) {
+          for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: newGen })) sm.put(value, key);
+          // Over an older build's marker still in place (rewindOldImport): only
+          // the changes above the snapshot are pulled again, on top of this import.
+          if (was.forceSnapshotPending && was[IMPORT_HONEST_KEY] !== (was[IMPORT_GEN_KEY] ?? NO_IMPORT_GEN) && typeof was.localLastSeq === 'number') {
+            sm.put(Math.min(was.localLastSeq, was.lastSnapshotSeq ?? 0), 'localLastSeq');
+            sm.put(crypto.randomUUID(), SYNC_GEN_KEY);
+          }
+        }
+        if (afterLoss) sm.put(true, RESTORED_KEY);
         if (newLog === undefined) return;
         const device = tx.objectStore('device');
         const had = device.get(LOG_GEN_KEY);
@@ -1410,9 +1424,9 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
 // Changes a Replace had taken away and that are newer than that snapshot come
 // back with it. No bump row in the store = the old build never got past its
 // bump (a replace drops an earlier one), so its cursor is right.
-// `replaced`: a new import takes this one's place, so there is nothing to load
-// the account over: only the changes above the snapshot are pulled again.
-async function rewindOldImport({ replaced = false } = {}) {
+// A new import that takes its place on a store marked incomplete goes back in
+// the replace's own transaction (armImport).
+async function rewindOldImport() {
   await withTx(['records', 'sync_meta'], (tx) => {
     const meta = tx.objectStore('sync_meta');
     const pending = meta.get('forceSnapshotPending');
@@ -1430,7 +1444,7 @@ async function rewindOldImport({ replaced = false } = {}) {
       // That build also uploaded a "Keep both" from a store marked incomplete
       // (see bootstrap): cursor 0 is below the saved state it could not read, so
       // the pull loads that state in place of the import.
-      meta.put(marked.result > 0 && !replaced ? 0 : Math.min(cursor.result, floor.result ?? 0), 'localLastSeq');
+      meta.put(marked.result > 0 ? 0 : Math.min(cursor.result, floor.result ?? 0), 'localLastSeq');
       meta.put(crypto.randomUUID(), SYNC_GEN_KEY); // as in bootstrap: nothing in flight puts the old cursor back
       if (bump.result) meta.put({ seq: cursor.result, clientTs: bump.result.clientTs, id: bump.result.id }, 'importSent');
     };
@@ -1747,15 +1761,14 @@ export async function markForceSnapshotPending() {
   // that a permanent write-error wedged on, and its snapshot bump bypasses the
   // wedge-guarded flushPending — so without clearing here the device lands the
   // import but leaves syncWedged set, silently blocking every later writeRecord.
-  await rewindOldImport({ replaced: true }); // an older build's cursor, before its marker is overwritten
+  // Not on a store marked incomplete: only the replace itself arms that one
+  // (armImport). A page that dies in between would leave a marker that uploads
+  // this store as the account (bd med-y5xo).
+  if ((await readMeta()).integrityErrors > 0) return;
+  await rewindOldImport(); // an older build's cursor, before its marker is overwritten
   await withStore('sync_meta', 'readwrite', (store) => {
-    const armed = store.get('forceSnapshotPending');
-    const marked = store.get('integrityErrors');
     const gen = store.get(IMPORT_GEN_KEY);
     gen.onsuccess = () => {
-      // A store marked incomplete is armed by the replace itself (armImport), not
-      // before it: a crash in between would upload this store as the account.
-      if (marked.result > 0 && !armed.result) return;
       for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: gen.result ?? NO_IMPORT_GEN })) store.put(value, key);
     };
   });
