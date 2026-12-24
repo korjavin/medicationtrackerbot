@@ -1,4 +1,4 @@
-// Take, Undo and Log on the Today widget (bd med-3p2h.3), local mode, the page's own lists, no stubs:
+// Take, Undo and Log on the Today widget (bd med-3p2h.3), local mode, the page's own lists (bd med-3p2h.1), no stubs:
 // 1. Take with the app closed and no network, then Undo: the dose is open again, nothing is queued;
 // 2. Take again: after its minute it is in the reminder queue on the disk, still without the app;
 // 3. the app opens (offline): one TAKEN record at the time of the tap, the stock down by one;
