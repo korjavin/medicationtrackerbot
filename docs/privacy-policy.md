@@ -257,13 +257,13 @@ Google's rules.
 
 **Damaged files on Android.** If the file with your records gets damaged, for
 example because the phone is full, the app may not be able to open it any more.
-It then moves the file aside instead of deleting it, so that a later version
-may be able to recover your records. If it can repair the file, it keeps at
-most the damaged part that it cut off. Both can still hold your records, and
-both stay in the app's private storage on your phone until you use Erase in
-Settings or uninstall the app. "Start new" doesn't delete them, and neither
-does joining an account, unless you choose "Join and erase". They aren't part
-of Android's backups, and we don't receive them.
+Where it can, it then moves the file aside instead of deleting it, so that a
+later version may be able to recover your records. If it can repair the file,
+it keeps at most the damaged part that it cut off. Both can still hold your
+records, and both stay in the app's private storage on your phone until you use
+Erase in Settings or uninstall the app. "Start new" doesn't delete them, and
+neither does joining an account, unless you choose "Join and erase". They
+aren't part of Android's backups, and we don't receive them.
 
 In this mode three things can leave the phone, each your choice:
 

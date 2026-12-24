@@ -45,6 +45,9 @@ once, in one transaction, and wipes this device's copy.
   Telegram, and that copy stays there too.
 - **Your other devices.** Another device you still have unlocked keeps its own
   copy until you erase it there.
+- **Damaged files on Android.** If you used the app on this phone without an
+  account before, damaged files from that time can still be there. How to
+  delete them is below, under "Without an account".
 - **Other companies.** Data already sent to a third party through a feature you
   used stays under that party's policy.
 - **Android installation id.** Google keeps the Android installation id until you
