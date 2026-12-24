@@ -73,6 +73,8 @@ on:
 # no list runs in rest; move it into a part when rest passes ~8 min of flows.
 # Class/test names one test: the two of food-entries take 15 min each.
 env:
+  MEAL_NOFIX: 403a662a663b8d041a233f79f570f347a33d90e9
+  MEAL_FIX: c2e8254e640a0484adae9d5d29bda8a23f3e07ef
   QA_PARTS: >-
     {"account": ["FlowQAOfflineAccountTests", "FlowQAAccountGoneTests", "FlowQACeremonyExitTests"],
      "core": ["FlowQACoreLocalTests", "FlowQATests", "HealthWriteBackTests"],
@@ -91,6 +93,7 @@ env:
      "swipe": ["FlowQAWorkoutSwipeTests"],
      "local-state": ["FlowQALocalStateTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],
+     "meal-loss": ["FlowQAMealLossTests"],
      "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
      "food-entries-timer": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipeWithoutScrollend"]}
   # Fixed green references in seconds: core/data/update from 42923864088
@@ -678,7 +681,7 @@ jobs:
     runs-on: xcode-27
     # Green parts have run up to 29m39 on a slow runner (bd med-5yr8, Archie
     # 19273): a 30 min cap would cancel a part that was going to pass.
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.part == 'meal-loss' && 80 || 40 }}
     env:
       # The Settings page as shipped (bd med-w6gx.40); the other parts need the Debug-only QA hooks.
       QA_CONFIGURATION: ${{ matrix.part == 'ios-settings' && 'Release' || 'Debug' }}
@@ -695,6 +698,36 @@ jobs:
           QA_HELD_PROBE: ${{ matrix.part == 'held' && '1' || '0' }}
           QA_REMINDER_PROBE: ${{ (matrix.part == 'reminders' || matrix.part == 'reminders-denied') && '1' || '0' }}
         run: QA=1 ios/bundle-web.sh "${{ github.run_number }}"
+
+      # Throwaway (med-4g8q): the same app without the fix, in nofix/.
+      - uses: actions/checkout@v4
+        if: matrix.part == 'meal-loss'
+        with:
+          ref: ${{ env.MEAL_NOFIX }}
+          path: nofix
+
+      - name: Bundle both versions with the meal probe, build the one without the fix
+        if: matrix.part == 'meal-loss'
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          set -eo pipefail
+          # This branch is the fix plus the workflow, the test and the probe.
+          git fetch -q --depth=1 origin "$MEAL_FIX"
+          git diff --exit-code --stat "$MEAL_FIX" HEAD -- . ':!.github/workflows/ios.yml' ':!ios/UITests/FlowQAMealLossTests.swift' ':!ios/qa/meal-loss-probe.js' ':!ios/qa/meal-loss-verdict.py'
+          [ "$(git -C nofix rev-parse HEAD)" = "$MEAL_NOFIX" ]
+          cp ios/UITests/FlowQAMealLossTests.swift nofix/ios/UITests/
+          QA=1 nofix/ios/bundle-web.sh "${RUN}1"
+          QA=1 ios/bundle-web.sh "${RUN}2"
+          for r in nofix .; do cat ios/qa/meal-loss-probe.js >> "$r/ios/LocalApp/cloud/qa/driver.js"; done
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cd nofix/ios
+          xcodegen generate
+          xcodebuild build-for-testing -project MedTracker.xcodeproj -scheme MedTracker \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -configuration Debug \
+            -derivedDataPath build/sim CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            WG_BASE_DOMAIN=qa.test > "$RUNNER_TEMP/nofix-build.log" 2>&1 \
+            || { grep -n -C 3 'error:' "$RUNNER_TEMP/nofix-build.log"; tail -n 30 "$RUNNER_TEMP/nofix-build.log"; exit 1; }
 
       - name: Generate Xcode project and build for testing
         working-directory: ios
@@ -736,17 +769,53 @@ jobs:
       # build is never archived; the archive (build job) sets its own base.
       # Every part starts it (CoreLocal and FlowQATests assert zero receipts).
       - uses: actions/setup-go@v5
+        if: matrix.part != 'meal-loss' # local mode only, no server
         with:
           go-version-file: go.mod
           cache: false
 
       - name: Start the fake account server (tlsfront) and trust its CA
+        if: matrix.part != 'meal-loss'
         env:
           QA_BUNDLES: ${{ (matrix.part == 'update' || matrix.part == 'degraded') && '1' || '0' }}
           QA_MOVE_FAULT: ${{ matrix.part == 'move' && '1' || '0' }}
         run: ios/qa/fake-server.sh
 
+      # Each test in both versions, the one without the fix first; the app is
+      # removed in between. The lock last: it may leave the phone locked.
+      - name: Save meals in both versions
+        if: matrix.part == 'meal-loss'
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          IFS='=' read -r dev udid < "$RUNNER_TEMP/devices"
+          shots="$GITHUB_WORKSPACE/shots"
+          mkdir -p "$shots"
+          broken=0
+          phase() { # <nofix|fix> <test>...
+            local v=$1 root=ios sel=() t
+            [ "$v" = fix ] || root=nofix/ios
+            shift
+            for t in "$@"; do sel+=("-only-testing:MedTrackerUITests/FlowQAMealLossTests/$t"); done
+            xcrun simctl uninstall "$udid" com.example.medtracker || true
+            local log="$shots/xcodebuild-$v-$1.log"
+            TEST_RUNNER_WG_MEAL_DIR="$shots" TEST_RUNNER_WG_MEAL_BUILD="$v" \
+              xcodebuild test-without-building -project "$root/MedTracker.xcodeproj" -scheme MedTracker \
+              "${sel[@]}" -destination "platform=iOS Simulator,id=$udid" -configuration Debug \
+              -derivedDataPath "$root/build/sim" -resultBundlePath "$RUNNER_TEMP/$v-$1.xcresult" < /dev/null 2>&1 \
+              | tee "$RUNNER_TEMP/phase.log" | grep --line-buffered -E ' error: |MEAL |Test Case|Executed|\*\* TEST' || broken=1
+            tail -n 300 "$RUNNER_TEMP/phase.log" > "$log"
+          }
+          phase nofix testNothing testHome
+          phase fix testNothing testHome
+          phase nofix testLock
+          phase fix testLock
+          python3 ios/qa/meal-loss-verdict.py "$shots/meals.jsonl" "ios-${RUN}1" "ios-${RUN}2" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "$broken" = 0 ] || { echo "::error::a test could not be driven to its end, see the logs"; exit 1; }
+
       - name: Run the flows
+        if: matrix.part != 'meal-loss'
         working-directory: ios
         env:
           PART: ${{ matrix.part }}
