@@ -31,12 +31,17 @@ export async function makeLab(ctx) {
     record(row) { appendFileSync(join(ctx.out, 'db-loss.jsonl'), `${JSON.stringify(row)}\n`); },
     now: async () => (await shell('date +%s.%N')).slice(0, 14),
     /** Our own lines and Chromium's about the database, since `t`. */
-    async logs(t) {
-      // One failed read once ended a whole run. Reading again changes nothing on the device.
-      let text;
-      for (let go = 0; text === undefined; go++) {
-        try { text = adb('logcat', '-d', '-v', 'epoch', '-T', t).toString(); } catch (e) { if (go === 2) throw e; ctx.log('logcat read again', String(e?.message).split('\n')[0]); await sleep(2000); }
+    /**
+     * The log since `t`. Android 15's own logcat sometimes crashes half-way; piped into a grep on the device that
+     * looks like missing lines, so it is read here, where a crash is an error, and read again: that changes nothing.
+     */
+    async raw(t) {
+      for (let go = 0; ; go++) {
+        try { return adb('logcat', '-d', '-v', 'epoch', '-T', t).toString(); } catch (e) { if (go === 4) throw e; ctx.log('logcat read again', String(e?.message).split('\n')[0]); await sleep(2000); }
       }
+    },
+    async logs(t) {
+      const text = await lab.raw(t);
       const lines = text.split('\n').filter((l) => /dbl (open|error)|corrupt|leveldb|indexeddb/i.test(l) && !/dbl saved/.test(l));
       const saved = [...text.matchAll(/"dbl saved (\d+)/g)].map((m) => Number(m[1]));
       const opens = lines.flatMap((l) => {

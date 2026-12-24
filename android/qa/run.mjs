@@ -3,6 +3,7 @@
 // Env: QA_PKG, QA_FONT_SCALE, QA_DARK, QA_LANDSCAPE (the dispatch inputs), QA_CLAIM_URL (the
 // runner-minted invite on the local cloud, bd med-nt9p.24).
 import { _android as android } from 'playwright';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -42,7 +43,20 @@ const limited = (p, ms, what) => {
   let timer;
   return Promise.race([p, new Promise((_, no) => { timer = setTimeout(() => no(new Error(`TIME LIMIT ${ms / 1000} s: ${what}`)), ms); })]).finally(() => clearTimeout(timer));
 };
-const shell = async (cmd) => (await limited(device.shell(cmd), 300_000, cmd.slice(0, 200))).toString().trim();
+// Android 15's own logcat crashes when it is piped on the device, which looks like missing lines. So the log is read
+// by adb (a crash is an error there, and read again) and the filters behind the pipe run on this machine.
+const logRead = async (cmd) => {
+  const [, read, filter] = /^(logcat -d [^|;]*)(?:\|(.*))?$/s.exec(cmd.replace(/;\s*true\s*$/, ''));
+  let input;
+  for (let go = 0; input === undefined; go++) {
+    try { input = execFileSync('adb', ['shell', read], { maxBuffer: 1 << 28, timeout: 300_000 }); } catch (e) { if (go === 4) throw e; log('logcat read again', String(e?.message).split('\n')[0]); await new Promise((ok) => setTimeout(ok, 2000)); }
+  }
+  if (!filter) return input.toString().trim();
+  const r = spawnSync('bash', ['-c', filter], { input, maxBuffer: 1 << 28 });
+  if (r.status > 1) throw new Error(`filter failed: ${filter} ${r.stderr}`);
+  return r.stdout.toString().trim();
+};
+const shell = async (cmd) => (/^logcat -d [^;]*(;\s*true\s*)?$/s.test(cmd) ? logRead(cmd) : (await limited(device.shell(cmd), 300_000, cmd.slice(0, 200))).toString().trim());
 
 // The dispatch inputs; scenarios that need another value set and restore it themselves.
 async function applyInputs() {
