@@ -6,8 +6,9 @@
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { batches, countFiles, folder, gate, living, refusedShape, takenOut, takenOutOfTable } from '../leveldb-entries.mjs';
+import { execFileSync, spawn } from 'node:child_process';
+import { batches, compare, countFiles, folder, forms, gate, living, refusedShape, takenOut, takenOutOfTable } from '../leveldb-entries.mjs';
+import { backup } from './file-backup.mjs';
 import { join } from 'node:path';
 import { decide, parseLog } from '../leveldb-log.mjs';
 export const retry = false;
@@ -328,6 +329,126 @@ export async function run(ctx, part, product = false) {
     await shell(`rm -f ${flag}`); await empty();
     return;
   }
+
+  // Miles 119469: records on the phone, a backup of about 3 MB restored through Settings, room running out during the save.
+  // `need`: what the same restore takes at most on a phone with room. Each try leaves a part of that. It counts when the
+  // restore failed and at least one piece of it stood whole in the log, seen in the log's bytes read off the phone all through.
+  if (part === 'restore') {
+    const FIRST = 9_000_000; const trial = /-trial/.test(process.env.GITHUB_REF_NAME || ''); const wanted = Number(/-n(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1] ?? 15);
+    const own = Array.from({ length: 300 }, (_, i) => 100_001 + i); const done = [1, ...own];
+    let json; let total; let before; const dirs = join(ctx.out, 'restore'); mkdirSync(dirs, { recursive: true });
+    const filesOf = (dir) => Object.fromEntries(readdirSync(dir).map((f) => [f, readFileSync(join(dir, f))]));
+    await ctx.step('own records and the backup file', async () => {
+      await empty(); await lab.place(app, 'whole'); let t = await lab.now(); await go(); const p = await page();
+      const made = await p.evaluate(async ([first, want]) => {
+        const v = JSON.parse(await window.CloudVault.exportAll()); const d = v.data; const at = (i) => new Date(Date.now() - 86400000 - i * 1800000).toISOString();
+        d.bp.readings = []; d.weight.logs = []; d.food.logs = []; d.diary.notes = []; let i = 0;
+        const note = () => `dbl-${first + i}- ${Array.from(crypto.getRandomValues(new Uint8Array(40)), (x) => String.fromCharCode(97 + (x % 26))).join('')}`;
+        for (let size = JSON.stringify(v).length; size < want; i++) {
+          const k = i % 10; const [list, row] = k < 4 ? [d.bp.readings, { measured_at: at(i), systolic: 110 + (i % 40), diastolic: 70 + (i % 20), pulse: 60 + (i % 30), site: 'left_arm', position: 'sitting', ignore_calc: false, notes: note(), tag: '' }]
+            : k < 5 ? [d.weight.logs, { measured_at: at(i), weight: 80 + (i % 50) / 10, notes: note() }]
+            : k < 9 ? [d.food.logs, { eaten_at: at(i), name: note(), weight: 150, calories: 78, carbs: 21, protein: 1, fat: 2, is_meal: false }]
+            : [d.diary.notes, { content: note(), tag: 'SLEEP', created_at: at(i) }];
+          list.push(row); size += JSON.stringify(row).length + 1;
+        }
+        const text = JSON.stringify(v); const gz = await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer(); return { text, total: i, gz: gz.byteLength };
+      }, [FIRST, 3 * 1048576]);
+      json = made.text; total = made.total; r.file = { bytes: Buffer.byteLength(json), gzBytes: made.gz, records: total };
+      await p.evaluate(async (list) => { for (const n of list) { const x = await window.apiCall('/api/bp', 'POST', { measured_at: new Date(Date.now() - 86400000 - (n % 1000000) * 1000).toISOString(), systolic: 120, diastolic: 80, pulse: 60, site: 'right_arm', position: 'seated', notes: `dbl-${n}-` }); if (!x) throw new Error(`refused ${n}`); } }, own);
+      await sleep(5000); const x = await fromFiles(join(dirs, 'before'), done); if (x.gate !== 'passed') throw new Error(`the own records are not all in the files: ${x.gate}`);
+      before = folder(living(x.files)); await lab.keepAll(app, 'own'); log('RESTORE FILE', JSON.stringify(r.file), 'own', done.length, 'starting', base.length);
+    });
+
+    /** Every log's new bytes, the folder's size and the free room, read off the phone all the time. Copied away, not linked: a deleted log must free its room. */
+    const follow = () => {
+      const D = app.dir; const q = spawn('adb', ['exec-out', `while :; do for f in ${D}/*.log; do s=$(stat -c %s $f 2>/dev/null) || continue; n=\${f##*/}; n=\${n%.log}; eval "h=\\\${h_$n:-0}"; [ $s -eq $h ] && continue; [ $s -lt $h ] && { echo "@@ $EPOCHREALTIME $n $s cut"; eval "h_$n=$s"; continue; }; echo "@@ $EPOCHREALTIME $n $h $((s-h)) $(tail -c +$((h+1)) $f | head -c $((s-h)) | base64 -w 0)"; eval "h_$n=$s"; done; t=0; for s in $(stat -c %s ${D}/* 2>/dev/null); do t=$((t+s)); done; echo "## $EPOCHREALTIME $t $(stat -f -c %a ${D} 2>/dev/null)"; done`]);
+      const parts = []; q.stdout.on('data', (d) => parts.push(d)); q.on('error', () => {}); q.unref(); q.stdout.unref(); q.stderr.unref();
+      const parse = () => {
+        const logs = {}; const older = []; const sizes = []; const holes = [];
+        for (const l of Buffer.concat(parts).toString('latin1').split('\n').slice(0, -1)) {
+          const m = l.trim().split(' '); if (m[0] === '##') { sizes.push({ at: Number(m[1]), size: Number(m[2]), free: Number(m[3]) }); continue; } if (m[0] !== '@@') continue;
+          const b = logs[m[2]] || Buffer.alloc(0); if (m[4] === 'cut') { older.push({ name: m[2], at: Number(m[1]), b }); logs[m[2]] = b.subarray(0, Number(m[3])); continue; }
+          const add = Buffer.from(m[5] || '', 'base64'); if (add.length !== Number(m[4]) || b.length !== Number(m[3])) holes.push(l.slice(0, 80)); logs[m[2]] = Buffer.concat([b, add]);
+        }
+        return { logs, older, sizes, holes };
+      };
+      return { parse, end: () => { q.kill(); return parse(); } };
+    };
+    /** The person's way: Settings, Backup, the file, Restore, REPLACE typed. The file is put into the app's own file field, without Android's picker. */
+    const put = (p, sel) => p.evaluate(([s, text]) => { const input = document.querySelector(s); const dt = new DataTransfer(); dt.items.add(new File([text], 'backup.json', { type: 'application/json' })); input.files = dt.files; input.dispatchEvent(new Event('change', { bubbles: true })); }, [sel, json]);
+    const ready = async (p) => {
+      await backup(p); await put(p, '#importexport-import-file'); await p.click('#importexport-import-btn'); await p.locator('.mt-confirm-modal__input').waitFor({ state: 'visible', timeout: 60_000 }); await p.locator('.mt-confirm-modal__input').fill('REPLACE');
+      await p.evaluate(() => { const seen = new Set(); const look = () => { for (const x of document.querySelectorAll('.wg-toast, .mt-confirm-modal, #store-reload-banner')) { const s = x.textContent.replace(/\s+/g, ' ').trim().slice(0, 300); if (s && !seen.has(s)) { seen.add(s); console.log(`dbl note ${s}.`); } } }; look(); new MutationObserver(look).observe(document.body, { childList: true, subtree: true, characterData: true }); });
+    };
+    const finished = async (t, ms = 240_000) => { for (const end = Date.now() + ms; Date.now() < end; await sleep(500)) { const m = /Import failed|"dbl restart asked|"ev":"close"|dbl shown \w+/.exec(await lab.raw(t)); if (m) return m[0]; } return 'nothing'; };
+    const confirm = async (p) => { const t = await lab.now(); await p.evaluate(() => { setTimeout(() => { console.log('dbl restore begins'); document.querySelector('.mt-confirm-modal__confirm').click(); }, 300); }); return t; };
+    const seen = async (t) => [...(await lab.raw(t)).matchAll(/^\s*([\d.]+)\s+(\d+) .*"dbl ((?:note |restart asked|shown |restore begins).*?)", source/gm)].map((m) => `${m[1]} ${m[2]} ${m[3]}`);
+    const text = async () => ((await lab.alive()) ? (await page()).evaluate(() => document.body.innerText.replace(/\s+/g, ' ').slice(0, 400)).catch((e) => `not read: ${String(e?.message).split('\n')[0]}`) : 'the app is not running');
+    const counted = (x) => x.ns && { shown: x.shown, records: x.records, startingMissing: x.missing, ownMissing: done.filter((k) => !x.ns.includes(k)), imported: x.ns.filter((k) => k >= FIRST).length };
+
+    const one = async (name, level) => {
+      const row = { restore: name, level }; const dest = join(dirs, name); mkdirSync(dest, { recursive: true });
+      await shell(`rm -rf ${ASIDE}/aside-* ${ASIDE}/wg-aside-*; true`); await empty(); await lab.place(app, 'own'); await lab.clearLines(); const t0 = await lab.now(); troubles = []; oldWay = [];
+      const f0 = await go(); if (f0.shown !== 'today') throw new Error(`not counted: the first start shows ${f0.shown}`);
+      const p = await page(); await sleep(2000); await ready(p); if (level !== null) row.freeKB = await fill(level); await ctx.shot(`${name}-1-before`);
+      const f = follow(); await sleep(4000); const had = f.parse(); const from = Object.fromEntries(Object.entries(had.logs).map(([k, b]) => [k, b.length])); if (!had.sizes.length || !Object.keys(from).length) throw new Error('not counted: the log is not read');
+      const t = await confirm(p); row.signal = await finished(t); await sleep(700); await ctx.shot(`${name}-2-at-once`).catch(() => {});
+      row.first = await settle(t); row.seen = await seen(t); row.text = await text(); await ctx.shot(`${name}-3-settled`).catch(() => {});
+      const w = f.end(); for (const [k, b] of [...Object.entries(w.logs), ...w.older.map((x) => [`${x.name}-until-${x.at}`, x.b])]) writeFileSync(join(dest, `seen-${k}.log`), b);
+      const all = [...Object.entries(w.logs).map(([k, b]) => ({ k, b })), ...w.older.map((x) => ({ k: x.name, b: x.b }))].map(({ k, b }) => { const c = parseLog(b); return { log: k, from: from[k] || 0, size: b.length, end: c.bad ? `bad at ${c.good}` : c.tail === 'unfinished' ? `unfinished at ${c.good}` : c.tail, entries: forms(b, from[k] || 0) }; });
+      row.logs = all.map((x) => ({ ...x, form: x.entries.map((e) => e.form).join('').replace(/(.)\1{3,}/g, (m, c) => `${c}{${m.length}}`), entries: x.entries.filter((e) => /[IKUXM]/.test(e.form)).slice(-40) })); row.holes = w.holes;
+      // Every small save has undo notes too: the restore is the save (scope) with an entry over 100 KB or with records of the file.
+      const scopes = new Set(all.flatMap((x) => x.entries.filter((e) => e.scope && /[IK]/.test(e.form) && (e.bytes > 100_000 || e.imported)).map((e) => e.scope))); const pieces = new Map(all.flatMap((x) => x.entries.filter((e) => /[IK]/.test(e.form) && scopes.has(e.scope)).map((e) => [`${x.log} ${e.from}`, e]))); row.scopes = [...scopes]; row.pieces = pieces.size; row.pieceBytes = [...pieces.values()].map((e) => e.bytes); row.completed = [...pieces.values()].some((e) => e.form === 'K');
+      row.growKB = Math.round((Math.max(...w.sizes.map((x) => x.size)) - had.sizes.at(-1).size) / 1024); row.leastFreeKB = Math.min(...w.sizes.map((x) => x.free).filter((x) => x >= 0)) * 4; row.usedKB = had.sizes.at(-1).free * 4 - row.leastFreeKB; row.looks = w.sizes.length;
+      if (level !== null) { // still full: the person opens the app once more, then there is room and nobody touches anything
+        await halt(); const t2 = await lab.now(); await go(); row.again = await settle(t2); row.againText = await text(); await ctx.shot(`${name}-4-opened-again-full`).catch(() => {});
+        const t3 = await lab.now(); await empty(); row.withRoom = await settle(t3); row.withRoomText = await text(); await ctx.shot(`${name}-5-room-left-alone`).catch(() => {});
+      }
+      await halt(); const t4 = await lab.now(); const last = await go(); const x = await read(last, base); row.last = { shown: x.shown, loss: x.loss, ...counted(x), unread: x.unread }; row.lastText = await text(); await ctx.shot(`${name}-6-opened-with-room`).catch(() => {});
+      row.cuts = (await lab.processCuts(t0)).flatMap((c) => c.lines); row.words = words(row.cuts);
+      const files = await fromFiles(join(dest, 'files'), done); row.engine = await engine(true); const after = files.gate.startsWith('unknown') ? null : folder(living(files.files));
+      const brief = (c) => ({ savesBefore: c.savesBefore, same: c.same, gone: c.gone.length, changed: c.changed.length, added: c.added.length, othersGone: c.othersGone, othersChanged: c.othersChanged, othersAdded: c.othersAdded, unread: c.unread });
+      row.files = { ...short(files), absent: files.absent.length, seedAbsent: files.seedAbsent.length, uncommitted: files.uncommitted?.length, imported: [...files.found.keys()].filter((k) => k >= FIRST).length, undone: after?.undone, ...(after && { compared: brief(compare(before, after, done)) }) };
+      row.aside = await aside(join(dest, 'aside'), done, base); row.asideFolders = row.aside.folders.map(({ name: d }) => { const y = folder(filesOf(join(dest, 'aside', d)), done); return { name: d, saves: y.found.size, imported: [...y.found.keys()].filter((k) => k >= FIRST).length, undone: y.undone, compared: brief(compare(before, y, done)) }; });
+      row.repairs = await repairs(join(dest, 'ends'), row.cuts);
+      row.lossScreen = [row.first, row.again, row.withRoom].some((o) => o && (o.loss || o.shown.some((s) => / lost$/.test(s)))) || x.loss || x.shown === 'lost';
+      row.through = row.files.imported === total && row.files.absent === done.length; // everything replaced, as asked
+      row.kept = row.files.gate === 'passed' && x.shown === 'today' && row.last.ownMissing?.length === 0 && x.missing === 0; // every old record, by the app and by the files
+      row.inFolder = row.aside.folders.length > 0 && row.aside.gate === 'set aside';
+      row.kind = row.through ? 'went through' : row.pieces ? 'refused during the save' : 'refused before the first piece';
+      if (level !== null && !row.through) { // a second restore, now with room
+        const lost = x.shown === 'lost'; await shell(`log -t dbl-try second-${name}`); const t5 = await lab.now(); await go(); const p2 = await page(); let t6;
+        if (lost) { t6 = await lab.now(); await put(p2, 'input[type=file]:not(#importexport-import-file)'); } else { await ready(p2); t6 = await confirm(p2); }
+        row.second = { from: lost ? 'loss screen' : 'settings', signal: await finished(t6) }; const o = await settle(t6); row.second.shown = o.shown; row.second.seen = await seen(t6); await ctx.shot(`${name}-7-second-restore`).catch(() => {});
+        await halt(); const y = await read(await go(), base); Object.assign(row.second, { result: y.shown, imported: counted(y)?.imported, ownLeft: y.ns && done.filter((k) => y.ns.includes(k)).length, cuts: (await lab.processCuts(t5)).flatMap((c) => c.lines) }); row.second.ok = row.second.imported === total && !row.second.ownLeft; await halt();
+      }
+      await halt(); return row;
+    };
+
+    const m = await one('room', null); lab.record(m); log('RESTORE NEED', JSON.stringify(m)); if (!m.through || !m.pieces) throw new Error('the restore with room did not go through, or no piece was seen');
+    r.need = { growKB: m.growKB, usedKB: m.usedKB, pieces: m.pieces, pieceBytes: m.pieceBytes, timesTheFile: +(m.usedKB * 1024 / r.file.bytes).toFixed(2) }; log('NEED', JSON.stringify(r.need));
+    r.tries = []; let n = 0; const s = (r.sum = { counted: 0, wanted, lossScreen: 0, keptInApp: 0, onlyInFolder: 0, importedThoughFailed: 0, through: 0, beforeFirstPiece: 0, secondWorked: 0, broken: 0 });
+    const shares = trial ? [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 0.97] : Array.from({ length: wanted + 15 }, (_, i) => 0.12 + 0.88 * ((0.5 + i * 0.618034) % 1));
+    for (const share of shares) {
+      if ((!trial && s.counted >= wanted) || Date.now() - t0 > MAX_MS) break;
+      const level = Math.round(m.usedKB * share); const name = `try-${n++}-${level}`;
+      try {
+        const row = await one(name, level); lab.record(row); log('RESTORE TRY', JSON.stringify(row));
+        const line = { name, level, share: +share.toFixed(2), kind: row.kind, pieces: row.pieces, form: row.logs.map((x) => `${x.log} ${x.form} ${x.end}`).join(' | '), lossScreen: row.lossScreen, kept: row.kept, inFolder: row.inFolder, folder: row.aside.folders.length, words: row.words, importedShown: row.last.imported, second: row.second?.ok }; r.tries.push(line); log('RESTORE LINE', JSON.stringify(line));
+        if (!row.through && !row.kept && !row.inFolder) { r.void = 'an old record is missing after a failed restore'; await empty(); throw Object.assign(new Error(`FOR MILES, STOP: ${r.void}: ${JSON.stringify({ last: row.last, files: row.files, aside: row.aside.gate })}`), { stopAll: true }); }
+        if (row.through) s.through++; else if (!row.pieces) s.beforeFirstPiece++; else { s.counted++; if (row.lossScreen) s.lossScreen++; if (row.kept) s.keptInApp++; else s.onlyInFolder++; if (row.last.imported || row.files.imported) s.importedThoughFailed++; if (row.second?.ok) s.secondWorked++; }
+      } catch (e) {
+        if (e.stopAll) { log('RESTORE TOTAL', JSON.stringify(r)); throw e; }
+        s.broken++; r.tries.push({ name, level, broken: String(e?.message).split('\n')[0] }); log('TRY ERROR', name, e?.stack || e); await ctx.shot(`${name}-broken`).catch(() => {});
+        // The folder and the app's files as they are: a broken try may hide a loss.
+        const left = await fromFiles(join(dirs, name, 'broken-files'), done).then((x) => x.gate, (x) => `not read: ${x.message}`); const f = await aside(join(dirs, name, 'broken-aside'), done, base).then((x) => (x.folders.length ? x.gate : 'no folder'), (x) => `not read: ${x.message}`); log('BROKEN LEFT', name, left, '|', f); await empty(); await halt();
+      }
+    }
+    log('RESTORE TOTAL', JSON.stringify(r)); await empty();
+    if (!trial && s.counted < wanted) throw new Error(`NOT COMPLETE: ${s.counted} of ${wanted}`);
+    return;
+  }
+
 
   // The folder set aside in 51664766019, on copies: cut by hand where the half entry begins, does the engine open it with every
   // confirmed save and starting record? `control`: cut one save earlier, so exactly that save must be reported missing.

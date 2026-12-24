@@ -70,20 +70,49 @@ export function batches(b) {
 // exists-entry with the commit; so a save is complete when both are there and neither was deleted later.
 const part = (k) => { const h = k[0]; if (h === undefined) return null; const at = (h >> 5) + 1 + ((h >> 2) & 7) + 1 + 1; if ((h & 3) || (k[at] !== 1 && k[at] !== 2)) return null; return { exists: k[at] === 2, id: `${k.subarray(0, at).toString('hex')}/${k.subarray(at + 1).toString('hex')}` }; };
 const marker = (v) => { const m = /dbl-(\d+)-/.exec(v.toString('latin1').replace(/\0/g, '')); return m ? Number(m[1]) : null; };
+const NOTES = '0000000032'; // Chromium's scopes: 01 <id> = a big save's state, 02 <id> <number> = one undo note
+/** Undo notes still waiting in these entries, newest first as the engine takes them. A save that was completed (state empty) has none to apply. */
+export function undoNotes(all) {
+  const last = new Map(); for (const op of all) { const h = op.k.subarray(0, 6).toString('hex'); if (h !== `${NOTES}01` && h !== `${NOTES}02`) continue; const id = op.k.toString('hex'); if (!(last.get(id)?.seq > op.seq)) last.set(id, op); }
+  const ops = []; const unread = []; const scopes = {};
+  for (const id of [...last.keys()].filter((x) => x.startsWith(`${NOTES}02`) && last.get(x).put).sort()) {
+    const { k, v } = last.get(id); const p = { at: 6 }; varint(k, p); const no = k.subarray(6, p.at).toString('hex'); const state = last.get(`${NOTES}01${no}`);
+    if (state?.put && !state.v.length) continue;
+    const s = (scopes[no] ||= { notes: 0, state: state?.put ? (state.v.toString('hex') === '1001' ? 'undo finished' : 'open') : 'none' }); s.notes++;
+    const q = { at: 0 }; const kind = v[q.at++]; const size = varint(v, q); const f = {}; const end = q.at + size;
+    while (q.at < end) { const tag = v[q.at++]; const n = varint(v, q); f[tag >> 3] = v.subarray(q.at, q.at += n); }
+    if (end !== v.length || (kind !== 10 && kind !== 18) || !f[1]) { unread.push(`undo note of kind ${kind} in ${no}`); continue; } // a range (26) is not taken apart here
+    ops.push({ put: kind === 10, k: f[1], v: kind === 10 ? f[2] || Buffer.alloc(0) : null });
+  }
+  return { ops, unread, scopes };
+}
+/** A log's whole entries from `from` on, one letter each: I a piece of a big save (with undo notes), K its last piece (completed), U undo writes, X undo writes with the mark, M the mark alone, C clean-up, S anything else. */
+export function forms(b, from = 0) {
+  return batches(b).filter((x) => x.from >= from).map((x) => {
+    const at = (o, n) => o.k.subarray(0, 6).toString('hex') === `${NOTES}${n}`; const note = x.ops.some((o) => o.put && at(o, '02')); const done = x.ops.some((o) => !o.put && at(o, '02'));
+    const state = x.ops.find((o) => o.put && at(o, '01')); const mark = state?.v.toString('hex') === '1001'; const person = x.ops.some((o) => !o.k.subarray(0, 5).equals(Buffer.from(NOTES, 'hex')));
+    const form = state && !state.v.length ? 'K' : mark ? (person || done ? 'X' : 'M') : note ? 'I' : done && person ? 'U' : !person && x.ops.every((o) => !o.put) ? 'C' : 'S';
+    const sc = x.ops.find((o) => at(o, '01') || at(o, '02')); const q = { at: 6 }; if (sc) varint(sc.k, q);
+    return { form, scope: sc ? sc.k.subarray(6, q.at).toString('hex') : null, from: x.from, bytes: x.end - x.from, imported: x.ops.filter((o) => o.put && marker(o.v) >= 9e6).length };
+  });
+}
 // files: { name: bytes } of one database folder. Which confirmed saves are whole in it, and where?
 export function folder(files, confirmed = [], store = '') { // `store`: only that store's records (the hex their keys begin with)
   const rec = new Map(); const ex = new Map(); const unread = []; const damage = {};
+  const all = [];
   const take = (op, where) => { const x = part(op.k); if (!x || !x.id.startsWith(store)) return; const m = x.exists ? ex : rec; const old = m.get(x.id); if (!old || op.seq >= old.seq) m.set(x.id, { seq: op.seq, put: op.put, where, n: op.put && !x.exists ? marker(op.v) : null, hash: op.put && !x.exists ? createHash('sha1').update(op.v).digest('hex') : null }); };
   for (const [name, b] of Object.entries(files)) {
-    if (/\.ldb$/.test(name)) { try { for (const op of table(b)) take(op, 'table'); } catch (e) { unread.push(`${name}: ${e.message}`); } }
-    if (/\.log$/.test(name)) { const r = parseLog(b); if (r.bad || r.tail === 'unfinished') damage[name] = `${r.bad ? `bad: ${r.bad.why}` : 'unfinished'} at ${r.good} of ${b.length}`; for (const x of batches(b)) for (const op of x.ops) take(op, r.bad && x.end > r.good ? 'behind' : 'log'); }
+    if (/\.ldb$/.test(name)) { try { for (const op of table(b)) { all.push(op); take(op, 'table'); } } catch (e) { unread.push(`${name}: ${e.message}`); } }
+    if (/\.log$/.test(name)) { const r = parseLog(b); if (r.bad || r.tail === 'unfinished') damage[name] = `${r.bad ? `bad: ${r.bad.why}` : 'unfinished'} at ${r.good} of ${b.length}`; for (const x of batches(b)) for (const op of x.ops) { all.push(op); take(op, r.bad && x.end > r.good ? 'behind' : 'log'); } }
   }
+  // A big save written in pieces and not finished: its undo notes, applied as the engine does at its next start.
+  const undo = undoNotes(all); unread.push(...undo.unread); undo.ops.forEach((op, i) => take({ ...op, seq: 1e15 + i }, 'undo'));
   const whole = new Map(); for (const [id, x] of rec) if (x.put && ex.get(id)?.put) whole.set(id, { n: x.n, hash: x.hash }); // every whole record with its content
   const found = new Map(); const uncommitted = []; const ids = new Set(); // ids: every whole record's key, also without a number
   for (const [id, x] of rec) { if (!x.put) continue; const e = ex.get(id); if (e?.put) { try { ids.add(String(JSON.parse(idbKey(Buffer.from(id.split('/')[1], 'hex'), { at: 0 })))); } catch { /* not a text key */ } } if (x.n === null) continue; if (e?.put) found.set(x.n, [x.where, e.where].includes('behind') ? 'behind' : x.where); else uncommitted.push(x.n); }
   const count = {}; for (const w of found.values()) count[w] = (count[w] || 0) + 1;
   const absent = confirmed.filter((n) => !found.has(n)); const behind = confirmed.filter((n) => found.get(n) === 'behind');
-  return { found, ids, whole, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
+  return { found, ids, whole, count, undone: undo.scopes, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
 }
 /** Two states of one database, record by record: a save (it has a number) that is gone, changed or new; `confirmed` ones the first state lacks. */
 export function compare(a, b, confirmed = []) {
@@ -220,6 +249,12 @@ if (main && process.argv[2] === '--demo') {
   const b = Buffer.concat([first(1), commit(1), first(2), commit(2).subarray(0, 12), first(3), commit(3)]);
   const c = folder({ '3.log': b }, [1, 2, 3, 4]); assert.deepEqual([c.count, c.behind, c.absent, c.uncommitted], [{ log: 1, behind: 1 }, [3], [2, 4], [2]]); assert.match(c.verdict, /^FAILED/);
   assert.equal(folder({ '3.log': b }, [1, 3]).verdict, 'set aside: complete'); assert.match(folder({ '3.log': b, '4.ldb': Buffer.alloc(60) }, [2]).verdict, /^unknown/);
+  // A big save's first piece deletes record 1 and keeps it in two undo notes: still there while the save is open, gone once it is completed.
+  const del = (k) => Buffer.concat([Buffer.from([0, k.length]), k]); const f1 = (n, v) => Buffer.concat([Buffer.from([n, v.length]), v]); const seqd = (n, e) => { e.writeUInt32LE(n, 0); return e; };
+  const note = (i, k, v) => op(Buffer.from([0, 0, 0, 0, 50, 2, 9, 0, i]), f1(10, Buffer.concat([f1(10, k), f1(18, v)]))); const state = (v) => op(Buffer.from([0, 0, 0, 0, 50, 1, 9]), v);
+  const big = rec(seqd(10, many(state(Buffer.from([10, 0])), note(1, key(2, 1), Buffer.from('1')), note(2, key(1, 1), Buffer.from('dbl-1-')), del(key(1, 1)), del(key(2, 1)))));
+  const open = Buffer.concat([first(1), commit(1), big]); assert.deepEqual(folder({ '3.log': open }, [1]).absent, []); assert.deepEqual(folder({ '3.log': open }).undone, { '09': { notes: 2, state: 'open' } });
+  assert.deepEqual(folder({ '3.log': Buffer.concat([open, rec(seqd(20, many(state(Buffer.alloc(0)))))]) }, [1]).absent, [1]); assert.deepEqual(forms(open, first(1).length + commit(1).length).map((x) => x.form), ['I']);
   assert.equal(unsnap(Buffer.from([9, 8, 97, 98, 99, 0x16, 3, 0])).toString(), 'abcabcabc');
   console.log('demo ok');
 } else if (main && process.argv[2] === '--saves') { // --saves <database folder> [confirmed numbers as a JSON file]
