@@ -771,6 +771,39 @@ class LogFileTest {
         }
     }
 
+    /** What a failed append left behind an answered end that went bad was never answered: not read, in this run and later. */
+    @Test
+    fun rowsOfAFailedAppendBehindADamagedEndAreNeverRead() {
+        for (room in listOf(true, false)) {
+            val at = "room: $room"
+            var fail = false
+            val l = LogFile(dir, write = { f, bytes ->
+                if (fail) { f.write(bytes, 0, bytes.size - 1); f.close(); throw IOException("ENOSPC") } // now setLength fails as well
+                f.write(bytes)
+            })
+            l.begin(GEN)
+            l.append(GEN, listOf(entry("a", 1, "older")))
+            l.complete(GEN)
+            l.append(GEN, listOf(entry("b", 1, "answered"), entry("z", 1, "goes bad")))
+            val end = file.length()
+            RandomAccessFile(file, "rw").use { it.seek(end - 1); it.write(0) }
+            fail = true
+            assertThrows(IOException::class.java) { l.append(GEN, listOf(entry("a", 2, "refused"), entry("b", 2, "refused"), entry("c", 1, "refused"))) }
+            assertTrue(at, file.length() > end)
+            val now = file.readBytes()
+            assertTrue(dir.setWritable(room))
+            try { damaged { l.read() } } finally { dir.setWritable(true) }
+            assertEquals(at, if (room) 1 else 0, hurt().size)
+            for (at2 in if (room) listOf(l, log(), log()) else listOf(l)) {
+                assertTrue(at, at2.info().run { complete && damaged && entries == 2 })
+                assertEquals(at, GEN to listOf("older", "answered"), at2.read(damagedToo = true))
+                damaged { at2.append(GEN, listOf(entry("d", 1, "x"))) }
+            }
+            assertArrayEquals(at, now, file.readBytes())
+            assertTrue(log().erase())
+        }
+    }
+
     /** Only one that works ends the damage, whether it was noticed before or not, and also when its mark had no room. */
     @Test
     fun aFailedBeginKeepOrEraseDoesNotForgetTheDamage() {

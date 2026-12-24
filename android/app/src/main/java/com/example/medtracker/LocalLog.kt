@@ -209,8 +209,11 @@ class LogFile(
     private var tag = ""
     /** An empty file, there since [complete] answered: the "complete" line alone could be lost with the file's end. */
     private val completed get() = File(dir, COMPLETED + tag)
-    /** An empty file: answered rows of this log went bad (S11). The next process would take them for a stop's end and cut them. */
-    private val hurt get() = File(dir, HURT + tag)
+    /**
+     * An empty file: answered rows of the log [its] went bad (S11). The next process would take them for a stop's
+     * end and cut them. Its name ends with where the answered part ended: what a failed append left behind that is none of it.
+     */
+    private fun hurt(its: String): File? = dir.listFiles().orEmpty().find { it.name.startsWith("$HURT$its-") }
     /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
     private var known: State? = null
     /** The log ([tag]) this process last found whole or wrote to, and up to where. Unlike [known] it outlives a begin, keep or erase that failed. */
@@ -230,12 +233,13 @@ class LogFile(
     private fun state(): State {
         takeBack()
         if (!file.isFile) return NONE.also { known = null }
-        known?.let { if (file.length() >= it.end) return it }
-        val its = hurt
+        val before = known
+        if (before != null && file.length() >= before.end) return before
+        val its = tag
         val seen = scan(Long.MAX_VALUE)
         var s = seen.state
-        if (known != null) s = spoiled(s, its) // shorter than what this process answered
-        else if (answered.let { (log, end) -> log == tag && s.end < end }) s = spoiled(s, hurt)
+        if (before != null) s = spoiled(s, its) // shorter than what this process answered
+        else if (answered.let { (log, end) -> log == tag && s.end < end }) s = spoiled(s, tag)
         // A stop between the "complete" line and its file. Reading must work without room for it, so it is only tried.
         if (s.complete && !s.damaged) runCatching { if (completed.createNewFile()) sync(dir) }
         if (!swept) {
@@ -302,7 +306,7 @@ class LogFile(
 
     /** What was whole when it was last looked at. If its end can't be read now, that is damage too: see [spoiled]. */
     private fun again(s: State, bodies: Boolean = false): Seen {
-        val its = hurt
+        val its = tag
         return scan(s.end, bodies).also {
             if (it.state.damaged || it.state.end != s.end) {
                 known = spoiled(it.state, its)
@@ -313,12 +317,13 @@ class LogFile(
 
     /**
      * Rows this process answered are bad or gone: no stop's end that may be cut, also not after a restart (S11),
-     * so [its] mark is on the disk before anyone hears of it. [its]: [hurt] from before the scan, which may no
-     * longer find the tag. Without room for it the damage lasts as long as this process, see [answered].
+     * so the mark ([hurt]) is on the disk before anyone hears of it. [its]: [tag] from before the scan, which may no
+     * longer find it. Without room for it the damage lasts as long as this process, see [answered].
      */
-    private fun spoiled(s: State, its: File): State {
+    private fun spoiled(s: State, its: String): State {
         try {
-            its.createNewFile()
+            val end = if (answered.first == its) answered.second else known?.end ?: 0L
+            if (hurt(its) == null) File(dir, "$HURT$its-$end").createNewFile()
             sync(dir)
         } catch (e: Throwable) {
             trouble = "damage not kept ${e.javaClass.simpleName}"
@@ -340,7 +345,7 @@ class LogFile(
 
     /** What told that a log which is gone was complete or damaged. With logs kept or set aside all stay: one may be theirs. */
     private fun dropMarks() {
-        if (beside(KEEP).isEmpty() && beside(ASIDE).isEmpty()) dir.listFiles().orEmpty().forEach { if (isMark(it) && it != completed && it != hurt) it.delete() }
+        if (beside(KEEP).isEmpty() && beside(ASIDE).isEmpty()) dir.listFiles().orEmpty().forEach { if (isMark(it) && it != completed && !it.name.startsWith("$HURT$tag-")) it.delete() }
     }
 
     /**
@@ -566,10 +571,13 @@ class LogFile(
         // Cut, a good log would pass for none, or for one that never got complete.
         tag = itsTag // only now: a read that failed halfway must not leave [complete] another one
         val was = gen != null && completed.exists()
-        val hurt = hurt.exists()
-        if (gen == null || (!complete && was) || hurt) damaged = true
-        // An append without its last row is a stop's and was never answered. Here answered rows went bad: those still whole count.
-        if (hurt || answered.let { (log, to) -> log == tag && end < to }) take()
+        val sign = hurt(tag)
+        if (gen == null || (!complete && was) || sign != null) damaged = true
+        // An append without its last row is a stop's and was never answered. Where answered rows went bad, those
+        // still whole count, but none behind the answered end: a failed append that could not be taken back.
+        val to = sign?.name?.substringAfterLast('-')?.toLongOrNull() ?: if (answered.first == tag) answered.second else 0L
+        append.removeAll { (start, _) -> start >= to }
+        take()
         return Seen(State(gen, complete || was, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }), rows.values, stale)
     }
 
