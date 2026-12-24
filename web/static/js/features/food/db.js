@@ -65,7 +65,7 @@ async function loadFoodDB() {
         const resp = await apiCall(`/api/food/products?${queryParams.toString()}`, 'GET');
         // apiCall resolves null offline / on 5xx — don't leave the skeleton up.
         if (!resp) {
-            list.replaceChildren(createOfflineEmptyState());
+            list.replaceChildren(createOfflineEmptyState({ retry: () => loadFoodDB() }));
             return;
         }
 
