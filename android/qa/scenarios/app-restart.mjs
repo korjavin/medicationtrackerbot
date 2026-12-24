@@ -164,11 +164,12 @@ export default async function appRestart(ctx) {
       const res = await call(page, 'notifications.schedule', { openTags: [tag], items });
       expect(res.ok && res.result === 30, `schedule: ${JSON.stringify(res)}`);
       await page.waitForFunction((t) => Date.now() >= t, at * 1000 - before, { polling: 10 });
+      const old = await pid();
       page = await inFront(page, { fresh: true }, 2, true);
       // Android runs an alarm set again 5 s later at the earliest; the rest is for a second ring.
       while (await now() < at * 1000 + 20_000) await sleep(500);
       const lines = (await shell('logcat -d -v epoch -s Notifications:I ActivityManager:I')).split('\n')
-        .filter((l) => l.includes(`through=${at} `) || l.includes(`next=${at} `) || (l.includes(`Process ${pkg} (pid `) && l.includes('has died'))).map((l) => l.trim());
+        .filter((l) => l.includes(`through=${at} `) || l.includes(`next=${at} `) || l.includes(`Process ${pkg} (pid ${old}) has died`)).map((l) => l.trim());
       const time = (l) => Math.round(parseFloat(l) * 1000);
       const died = lines.findLastIndex((l) => l.includes('has died'));
       const [ended, armed] = died < 0 ? [] : [lines[died], lines.slice(died).find((l) => l.includes('arm '))].map((l) => l && time(l) - at * 1000);
