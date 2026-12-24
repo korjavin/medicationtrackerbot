@@ -1671,7 +1671,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(opened ? 1 : 0);
       vi.stubGlobal('fetch', server.fetch);
       const idb = indexedDB;
-      return { server, ctx, a: { ...a, use: () => vi.stubGlobal('indexedDB', idb) }, b, importAll: (opts) => window.CloudVault.importAll(VAULT_JSON, opts) };
+      return { server, ctx, a: { ...a, use: () => vi.stubGlobal('indexedDB', idb) }, b, importAll: (opts, file = VAULT_JSON) => window.CloudVault.importAll(file, opts) };
     }
 
     it('readable by now: loaded first, so the mailbox key stays on the server and on B', async () => {
@@ -1726,6 +1726,76 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         const c = await device(server, ctx);
         await c.sync.pullOnOpen(ctx);
         expect(await c.ids(/^voiceprovisioning$/)).toEqual(['voiceprovisioning']);
+      });
+    });
+
+    // Restored here and refused by the server for good: this device has the only copy.
+    describe('a restore the server refused', () => {
+      const BACKUP = JSON.stringify({ format: 'medtracker-vault', version: 1, data: { diary: { notes: [{ content: 'only here', created_at: '2026-07-01T10:00:00Z' }] } } });
+      const texts = async (d, ctx) => (await d.sync.readAllLiveRecords(ctx)).filter((r) => r.recordType === 'note').map((r) => r.content);
+
+      async function refused() {
+        const m = await markedDevice();
+        m.server.snapshotStatus = 413;
+        expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+        m.server.snapshotGarbled = false; // a reload would succeed now
+        return m;
+      }
+      async function restart(m) {
+        m.a.use();
+        const idb = indexedDB;
+        const again = await device(m.server, m.ctx);
+        vi.stubGlobal('indexedDB', idb);
+        return again;
+      }
+
+      it('stays at the next start, and is still called local-only', async () => {
+        const m = await refused();
+        const again = await restart(m);
+        await again.sync.pullOnOpen(m.ctx);
+        expect(await texts(again, m.ctx)).toEqual(['only here']);
+        expect(await again.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+      });
+
+      it('stays when a second replace is refused offline', async () => {
+        const m = await refused();
+        vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+        await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+        expect(await m.a.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+      });
+
+      it('a second replace that lands keeps the mailbox key', async () => {
+        const m = await refused();
+        m.server.snapshotStatus = 0;
+        expect((await m.importAll()).upload).toBe('synced');
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+        expect(await texts(c, m.ctx)).toEqual([]);
+      });
+
+      it('made in one tab while another is reloading the store: stays', async () => {
+        const m = await markedDevice();
+        const again = await restart(m);
+        let release;
+        const asked = new Promise((resolve) => {
+          vi.stubGlobal('fetch', async (url, init) => {
+            const res = await m.server.fetch(url, init);
+            if (String(url).endsWith('/snapshot') && !init?.method && !release) await new Promise((r) => { release = r; resolve(); });
+            return res;
+          });
+        });
+        m.server.snapshotGarbled = false;
+        const reload = again.sync.pullOnOpen(m.ctx);
+        await asked;
+        m.server.snapshotGarbled = true;
+        m.server.snapshotStatus = 413;
+        expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
+        release();
+        await reload;
+        expect(await texts(again, m.ctx)).toEqual(['only here']);
       });
     });
 
