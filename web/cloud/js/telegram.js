@@ -249,7 +249,10 @@ export async function mountTelegram(container, opts = {}) {
         <p>Optional. Link a personal Telegram bot to log food, readings,
            medications and workouts by chat, ask about your data, and get your
            reminders there. Reminder text and the messages you send pass
-           through this server unencrypted.</p>
+           through this server unencrypted. The text of a coming Telegram
+           reminder is stored on our server in a form we can read until the
+           reminder's time has passed; with detailed reminders it includes
+           medication names.</p>
         <div class="${C.acts}">
           <button id="tg-accept" class="wg-btn wg-btn--primary">Set up my bot</button>
           <button id="tg-skip" class="wg-btn wg-btn--ghost">Skip</button>
