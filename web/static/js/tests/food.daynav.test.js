@@ -298,136 +298,315 @@ describe('Food day navigator (kit F1)', () => {
         expect(loads).toBe(0);
     });
 
-    describe('swipe on the Log pane changes the day', () => {
-        let filter;
-        let loads;
-        let today;
-        let yesterday;
-
-        // Real PointerEvent fields the code reads: clientX/clientY,
-        // pointerType ('touch' | 'pen' | 'mouse'), pointerId (one per finger)
-        // and isPrimary (false for a second finger down). jsdom has no
-        // PointerEvent, so a bubbling MouseEvent (clientX/clientY) carries the
-        // rest by property, as the browser sets them on a PointerEvent.
-        function fire(target, type, [x, y], { pointerType = 'touch', pointerId = 1, isPrimary = true } = {}) {
-            const ev = new env.window.MouseEvent(type, { bubbles: true, clientX: x, clientY: y });
-            Object.defineProperty(ev, 'pointerType', { value: pointerType });
-            Object.defineProperty(ev, 'pointerId', { value: pointerId });
-            Object.defineProperty(ev, 'isPrimary', { value: isPrimary });
-            target.dispatchEvent(ev);
-        }
-        function gesture(target, from, to, pointerType = 'touch') {
-            fire(target, 'pointerdown', from, { pointerType });
-            fire(target, 'pointerup', to, { pointerType });
-        }
-
-        beforeEach(() => {
-            const { document, window } = env;
-            loads = 0;
-            window.loadFoodLogs = () => { loads += 1; };
-            filter = document.getElementById('food-date-filter');
+    // The day strip (med-v7g8): previous day, the day shown, next day in a native
+    // scroll-snap scroller. jsdom has no layout and answers 0 everywhere, so the
+    // widths and offsets the strip reads are stubbed. Where an engine lands a flick
+    // is shown by android/qa/scenarios/food-swipe.mjs and FlowQAFoodSwipeTests.
+    describe('the day strip', () => {
+        const W = 400;
+        const ago = (n) => {
             const d = new Date();
-            today = toISODateLocal(d);
-            d.setDate(d.getDate() - 1);
-            yesterday = toISODateLocal(d);
-            filter.value = yesterday;
+            d.setDate(d.getDate() - n);
+            return toISODateLocal(d);
+        };
+        const byId = (id) => env.document.getElementById(id);
+        const rows = () => Array.from(env.document.querySelectorAll('#food-list .wg-row__title')).map((e) => e.textContent.trim());
+        let strip;
+        let filter;
+        let reads; // the day of every food log read
+        let answer; // lets a test hold a read back
+
+        const show = async (n) => {
+            filter.value = ago(n);
+            await env.window.loadFoodLogs();
+            strip.scrollLeft = W;
+        };
+        const touch = (target, type, touches = [], x = 0, y = 0) => {
+            const e = new env.window.Event(type, { bubbles: true });
+            const finger = { identifier: 0, clientX: x, clientY: y };
+            Object.defineProperty(e, 'touches', { value: touches.map((t) => ({ ...finger, ...t })) });
+            Object.defineProperty(e, 'changedTouches', { value: [finger] });
+            target.dispatchEvent(e);
+        };
+        // A swipe the engine sends back: the finger ends dx, dy from where it came down, the strip on the middle.
+        const sentBack = (dx, dy = 0, end = 'touchend', target = byId('food-macros-card')) => {
+            touch(target, 'touchstart', [{}], 200, 100);
+            moveTo(dx > 0 ? 0.8 : 1.2);
+            touch(target, end, [], 200 + dx, 100 + dy);
+            moveTo(1);
+        };
+        const moveTo = (pos) => {
+            strip.scrollLeft = pos * W;
+            strip.dispatchEvent(new env.window.Event('scroll'));
+        };
+        const swipe = (pos) => {
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}]);
+            moveTo(pos);
+            touch(card, 'touchend');
+        };
+        const rest = () => new Promise((r) => { setTimeout(r, 220); }); // the quiet time, two frames
+        const middle = () => vi.waitFor(() => expect(strip.scrollLeft).toBe(W));
+
+        beforeEach(async () => {
+            strip = byId('food-days');
+            filter = byId('food-date-filter');
+            const shown = (box) => !box.classList.contains('hidden');
+            Object.defineProperty(strip, 'clientWidth', { configurable: true, value: W });
+            for (const box of strip.children) {
+                Object.defineProperty(box, 'offsetWidth', { get: () => (shown(box) ? W : 0) });
+                Object.defineProperty(box, 'offsetLeft', { get: () => Array.from(strip.children).filter(shown).indexOf(box) * W });
+            }
+            reads = [];
+            answer = async () => {};
+            env.window.apiCall = async (url) => {
+                const day = /^\/api\/food\/log\?date=([\d-]+)/.exec(url);
+                if (!day) return url.startsWith('/api/food/days') ? [] : {};
+                reads.push(day[1]);
+                await answer(day[1]);
+                const at = `${day[1]}T12:00:00`;
+                return [{ time: at, calories: 100, logs: [{ id: `of-${day[1]}`, name: `Food of ${day[1]}`, weight: 100, calories: 100, carbs: 1, protein: 1, fat: 1, eaten_at: at }] }];
+            };
+            await show(1);
         });
 
-        it('the pane opts into touch-action: pan-y through a class, not an inline style', () => {
-            const pane = env.document.getElementById('food-log-tab');
-            expect(pane.classList.contains('wg-pan-y')).toBe(true);
-            expect(pane.getAttribute('style')).toBeNull();
+        it('on to today: back on the middle box, and there is no next box', async () => {
+            swipe(2);
+            await vi.waitFor(() => expect(rows()).toEqual([`Food of ${ago(0)}`]));
+            await middle();
+            expect(filter.value).toBe(ago(0));
+            expect(strip.lastElementChild.classList.contains('hidden')).toBe(true);
+            expect(byId('food-date-next-btn').disabled).toBe(true);
         });
 
-        it('swipe left steps forward and stops at today; swipe right steps back', () => {
-            const pane = env.document.getElementById('food-log-tab');
-            gesture(pane, [200, 100], [140, 100]);
-            expect(filter.value).toBe(today);
-            expect(loads).toBe(1);
-
-            gesture(pane, [200, 100], [140, 100]);
-            expect(filter.value).toBe(today);
-            expect(loads).toBe(1);
-
-            gesture(pane, [100, 100], [160, 100]);
-            expect(filter.value).toBe(yesterday);
-            expect(loads).toBe(2);
+        it('back: the day before, in the same elements', async () => {
+            const [list, card] = ['food-list', 'food-macros-card'].map(byId);
+            swipe(0);
+            await vi.waitFor(() => expect(rows()).toEqual([`Food of ${ago(2)}`]));
+            await middle();
+            expect(filter.value).toBe(ago(2));
+            expect(byId('food-list') === list && byId('food-macros-card') === card).toBe(true);
         });
 
-        it('in the Weekly range a swipe steps 7 days', () => {
+        it('in the Weekly range the neighbour shows the date 7 days back, and the swipe goes there', async () => {
             env.window.setFoodMacrosRange('week');
-            filter.value = '2026-03-08';
-            gesture(env.document.getElementById('food-log-tab'), [100, 100], [160, 100]);
-            expect(filter.value).toBe('2026-03-01');
+            await vi.waitFor(() => expect(strip.firstElementChild.textContent).toBe(env.window.formatFoodDayNavDate(ago(8))));
+            swipe(0);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(8)));
+            await middle();
         });
 
-        it('a swipe starting on a food row stays the row swipe and the day does not change', () => {
-            const { document, window } = env;
-            const pane = document.getElementById('food-log-tab');
-            const row = document.createElement('div');
-            pane.appendChild(row);
-            window.WGRowActions.attach(row, { onEdit() {}, onDelete() {} });
-            gesture(row, [200, 100], [140, 100]);
+        it('a neighbour holds its date only, is inert, and is never read ahead', async () => {
+            await show(3);
+            const [before, , after] = strip.children;
+            expect([before.textContent, after.textContent]).toEqual([4, 2].map((n) => env.window.formatFoodDayNavDate(ago(n))));
+            for (const box of [before, after]) {
+                expect(box.children.length).toBe(0);
+                expect(box.hasAttribute('inert')).toBe(true);
+            }
+            reads = [];
+            touch(byId('food-macros-card'), 'touchstart', [{}]);
+            moveTo(0.4);
+            await rest();
+            expect([reads, filter.value]).toEqual([[], ago(3)]);
+        });
+
+        it('a swipe the engine sends back changes the day once, by the lift; the old rows are gone first', async () => {
+            await show(3);
+            let open;
+            const targets = env.window.loadFoodTargets;
+            env.window.loadFoodTargets = () => new Promise((r) => { open = r; });
+            sentBack(200);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(4)));
+            await rest();
+            expect([strip.scrollLeft, rows()]).toEqual([0, [`Food of ${ago(3)}`]]); // the date in view, not the old rows
+            env.window.loadFoodTargets = targets;
+            open();
+            await middle();
+            await rest();
+            expect([filter.value, rows()]).toEqual([ago(4), [`Food of ${ago(4)}`]]);
+            sentBack(-200);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(3)));
+            await middle();
+            await rest();
+            expect(filter.value).toBe(ago(3));
+        });
+
+        it('a swipe the engine carried on is not counted a second time', async () => {
+            await show(3);
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}], 100, 100);
+            moveTo(0);
+            touch(card, 'touchend', [], 400, 100);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(4)));
+            await middle();
+            await rest();
+            expect([filter.value, strip.scrollLeft]).toEqual([ago(4), W]);
+        });
+
+        it.each([
+            ['dragged back to where it began', () => sentBack(20)],
+            ['more down than sideways', () => sentBack(60, 90)],
+            ['taken away by the system (touchcancel)', () => sentBack(200, 0, 'touchcancel')],
+            ['begun on a food row', () => sentBack(200, 0, 'touchend', env.document.querySelector('#food-list .wg-food-item-row'))],
+            ['a second touch before the first is decided', () => { sentBack(200); sentBack(-200); }],
+            ['the day changed by an arrow meanwhile', () => { sentBack(200); env.window.shiftFoodDate(-1); }, 4],
+            ['a sheet opened meanwhile', () => { sentBack(200); byId('food-modal').classList.remove('hidden'); }],
+        ])('sent back by the engine, the day stays: %s', async (_, act, day = 3) => {
+            await show(3);
+            act();
+            await rest();
+            await rest();
+            expect([filter.value, strip.scrollLeft]).toEqual([ago(day), W]);
+        });
+
+        it('a second finger resting on the app bar does not hold the strip', async () => {
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}]);
+            moveTo(0.4);
+            touch(card, 'touchend', [{ identifier: 1 }]); // the other finger is still down, and its lift is never heard here
+            moveTo(0);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+            await middle();
+        });
+
+        it('a finger on the strip counts also when the engine names the nearest tab as its target', async () => {
+            const tab = env.document.getElementById('food-date-prev-btn');
+            env.document.elementFromPoint = () => strip.children[1];
+            touch(tab, 'touchstart', [{}]);
+            moveTo(0);
+            touch(tab, 'touchend');
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+            await middle();
+        });
+
+        it('of two fingers on the strip the last one holds it', async () => {
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}]);
+            const second = new env.window.Event('touchstart', { bubbles: true });
+            Object.defineProperty(second, 'touches', { value: [{ identifier: 0 }, { identifier: 1, clientX: 0, clientY: 0 }] });
+            Object.defineProperty(second, 'changedTouches', { value: [{ identifier: 1, clientX: 0, clientY: 0 }] });
+            card.dispatchEvent(second);
+            moveTo(0);
+            touch(card, 'touchend', [{ identifier: 1 }]);
+            await rest();
+            expect(filter.value).toBe(ago(1));
+            const last = new env.window.Event('touchend', { bubbles: true });
+            Object.defineProperty(last, 'touches', { value: [] });
+            Object.defineProperty(last, 'changedTouches', { value: [{ identifier: 1, clientX: 0, clientY: 0 }] });
+            card.dispatchEvent(last);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+        });
+
+        it('left between two days by an engine that does not snap, it goes to the nearest', async () => {
+            env.window.onscrollend = null; // an engine that has the event
+            swipe(0.4);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)), { timeout: 3000 });
+            await middle();
+            swipe(0.6);
+            await rest();
+            expect(strip.scrollLeft).toBe(0.6 * W); // its own late snap still gets its time
+            await vi.waitFor(() => expect(strip.scrollLeft).toBe(W), { timeout: 3000 });
+            expect(filter.value).toBe(ago(2));
+        });
+
+        it('open past midnight: back on the page, the new day has its box', async () => {
+            await show(0);
+            const next = strip.lastElementChild;
+            expect(next.classList.contains('hidden')).toBe(true);
+            const real = env.window.Date;
+            env.window.Date = class extends real {
+                constructor(...a) { super(...(a.length ? a : [real.now() + 86400000])); }
+                static now() { return real.now() + 86400000; }
+            };
+            env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            env.window.Date = real;
+            expect([next.classList.contains('hidden'), byId('food-date-next-btn').disabled]).toEqual([false, false]);
+        });
+
+        it('sent back on today towards tomorrow: today stays', async () => {
+            await show(0);
+            sentBack(-200);
+            await rest();
+            await rest();
+            expect([filter.value, strip.scrollLeft]).toEqual([ago(0), W]);
+        });
+
+        it('a jump back that the engine overrides a frame later is set again', async () => {
+            let left = W;
+            let jumps = 0;
+            Object.defineProperty(strip, 'scrollLeft', { configurable: true, get: () => left, set(v) {
+                left = v;
+                if (v === W && ++jumps === 1) env.window.requestAnimationFrame(() => { left = 0; });
+            } });
+            const card = byId('food-macros-card');
+            touch(card, 'touchstart', [{}]);
+            left = 0;
+            touch(card, 'touchend');
+            await vi.waitFor(() => expect(jumps).toBe(2));
+            await rest();
+            expect([filter.value, left]).toEqual([ago(2), W]);
+        });
+
+        it('until the new day\'s list is drawn the strip stands on the date, never on the old rows', async () => {
+            let open;
+            env.window.loadFoodTargets = () => new Promise((r) => { open = r; });
+            swipe(0);
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+            await rest();
+            expect([strip.scrollLeft, rows()]).toEqual([0, [`Food of ${ago(1)}`]]);
+            open();
+            await middle();
+            expect(rows()).not.toContain(`Food of ${ago(1)}`);
+        });
+
+        it('a slow read of the day before does not draw its rows under the new date', async () => {
+            let late;
+            answer = (day) => (day === ago(1) ? new Promise((r) => { late = r; }) : undefined);
+            const old = env.window.loadFoodLogs();
+            await vi.waitFor(() => expect(late).toBeTypeOf('function'));
+            env.window.shiftFoodDate(-1);
+            await vi.waitFor(() => expect(rows()).toEqual([`Food of ${ago(2)}`]));
+            late();
+            await old;
+            expect(rows()).toEqual([`Food of ${ago(2)}`]);
+        });
+
+        it('no day change under a resting finger, also when its row is drawn anew', async () => {
+            const row = env.document.querySelector('#food-list .wg-food-item-row');
+            touch(row, 'touchstart', [{}]);
+            moveTo(0);
+            await env.window.loadFoodLogs();
+            expect(row.isConnected).toBe(false);
+            await rest();
+            expect(filter.value).toBe(ago(1));
+            touch(row, 'touchend');
+            await vi.waitFor(() => expect(filter.value).toBe(ago(2)));
+        });
+
+        it('no day change under an open sheet: the strip goes back to the day', async () => {
+            swipe(0);
+            byId('food-modal').classList.remove('hidden');
+            await middle();
+            await rest();
+            expect(filter.value).toBe(ago(1));
+        });
+
+        it('a swipe that starts on a food row opens its actions; the day stays', async () => {
+            const row = env.document.querySelector('#food-list .wg-food-item-row');
+            for (const [type, x] of [['pointerdown', 200], ['pointerup', 140]]) {
+                const e = new env.window.MouseEvent(type, { bubbles: true, clientX: x, clientY: 100 });
+                Object.defineProperty(e, 'pointerType', { value: 'touch' });
+                row.dispatchEvent(e);
+            }
             expect(row.classList.contains('wg-swipe--open')).toBe(true);
-            expect(filter.value).toBe(yesterday);
-            expect(loads).toBe(0);
+            await rest();
+            expect(filter.value).toBe(ago(1));
         });
 
-        it('ignores vertical-dominant, short, mouse, left-edge and Food DB gestures', () => {
-            const { document } = env;
-            const pane = document.getElementById('food-log-tab');
-            gesture(pane, [200, 100], [150, 160]);          // |dy| >= |dx|
-            gesture(pane, [200, 100], [170, 100]);          // shorter than 40 px
-            gesture(pane, [200, 100], [140, 100], 'mouse'); // mouse drag
-            gesture(pane, [10, 100], [70, 100]);            // starts at the iOS back edge
-            gesture(document.getElementById('food-fooddb-tab'), [200, 100], [140, 100]);
-            expect(filter.value).toBe(yesterday);
-            expect(loads).toBe(0);
-        });
-
-        it('a second finger neither replaces the first start nor swipes on its own release', () => {
-            const pane = env.document.getElementById('food-log-tab');
-            const second = { pointerId: 2, isPrimary: false };
-            fire(pane, 'pointerdown', [200, 100]);
-            fire(pane, 'pointerdown', [100, 300], second);
-            fire(pane, 'pointerup', [100, 300], second);   // second finger lifts: not a swipe
-            expect(loads).toBe(0);
-            fire(pane, 'pointerup', [140, 100]);           // first finger still swipes from its own start
-            expect(filter.value).toBe(today);
-            expect(loads).toBe(1);
-        });
-
-        it('a swipe stopped by the today guard does not swallow a later click', () => {
-            const { document, window } = env;
-            filter.value = today;
-            const pane = document.getElementById('food-log-tab');
-            const btn = document.createElement('button');
-            pane.appendChild(btn);
-            let clicks = 0;
-            btn.addEventListener('click', () => { clicks += 1; });
-            gesture(btn, [200, 100], [140, 100]);
-            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
-            expect(loads).toBe(0);
-            expect(clicks).toBe(1);
-        });
-
-        it('a swipe that changed the day swallows the click that follows it', () => {
-            const { document, window } = env;
-            const pane = document.getElementById('food-log-tab');
-            const btn = document.createElement('button');
-            pane.appendChild(btn);
-            let clicks = 0;
-            btn.addEventListener('click', () => { clicks += 1; });
-            gesture(btn, [200, 100], [140, 100]);
-            // A finger release's click carries detail 1 (click count); a
-            // keyboard / assistive-tech activation carries detail 0.
-            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 0 }));
-            expect(clicks).toBe(1);
-            gesture(btn, [100, 100], [160, 100]);
-            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
-            expect(clicks).toBe(1);
-            btn.dispatchEvent(new window.MouseEvent('click', { bubbles: true, detail: 1 }));
-            expect(clicks).toBe(2);
+        it('our own swipe detection is gone', () => {
+            const read = (file) => fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), file), 'utf8');
+            expect(read('../features/food/log.js') + read('../features/food/index.js')).not.toMatch(/bindFoodDaySwipe|FOOD_SWIPE_|pointerdown|pointerup/);
         });
     });
 

@@ -117,7 +117,7 @@ function switchFoodTab(tab) {
 
         bindClick('food-date-prev-btn', () => shiftFoodDate(-1));
         bindClick('food-date-next-btn', () => shiftFoodDate(1));
-        bindFoodDaySwipe();
+        bindFoodDayStrip();
         bindClick('food-date-label', () => {
             const dateFilter = document.getElementById('food-date-filter');
             if (dateFilter) {

@@ -1,0 +1,39 @@
+id: food-swipe-day
+title: Swiping the Food log changes the day; an entry never goes to another day than the one you saw
+platforms: [web, android, ios]
+preconditions:
+  - Food logged on several days, one of them longer than the screen
+steps:
+  - On the Food log swipe right (the day before), then left (the day after), slowly and quickly
+  - Swipe left on today
+  - Switch the card to Weekly total and swipe right
+  - Drag a third of the way to the next day, hold the finger still, let go
+  - The same, but drag back to where you began before you let go
+  - Scroll down in the long day, then swipe
+  - On a day with one entry and on an empty day, swipe both ways in the blank area just above the tab bar
+  - During a drag rest a second finger on the app bar
+  - On today swipe right, open another tab at once, come back, drag a little to the left
+  - Leave Food open past midnight, come back to the app, swipe left
+  - Start a swipe on a food row
+  - Right after a swipe, also a quick one there and back, tap a food row and change it, or delete one from its menu
+  - Tap Add while the page still slides, look at the time in the sheet, swipe over the open sheet, save
+  - The same with the phone offline
+  - Use the phone's Back gesture from the screen's edge
+invariants:
+  - A swipe goes one day on or back, seven in the weekly range, and never past today
+  - It counts by where the finger was lifted, also when the page springs back first; dragged back, the day stays (iPhone - after a slow drag held short of the middle it may stay too)
+  - It works anywhere below the date bar down to the tab bar, except on a food row
+  - It stops on a whole day, whatever a second finger does or if Food was left meanwhile; the date above and the rows below are always of the same day
+  - Of two swipes in quick succession one may do nothing (known limit); together they never go further than two days
+  - While a neighbouring day is dragged in it shows its date and nothing else
+  - The day doesn't change under a resting finger or under an open sheet
+  - A swipe that starts on a food row opens its actions and does not change the day
+  - A changed or deleted entry is one of the day that was on screen when the finger went down
+  - An added entry is saved at the day and time the sheet shows
+  - No other entry changes
+  - Back leaves Food and does not also change the day
+source: [med-v7g8]
+covered_by:
+  web: 'web/static/js/tests/food.daynav.test.js#the day strip'
+  android: android/qa/scenarios/food-swipe-entries.mjs#foodEntries  # with food-swipe.mjs for the swipes; emulator, gesture navigation, WebView 113 and 124
+  ios: ios/UITests/FlowQAFoodEntriesTests.swift#testFoodEntriesAfterSwipe  # with FlowQAFoodSwipeTests for the swipes; simulator, two touches are 1-2 s apart there
