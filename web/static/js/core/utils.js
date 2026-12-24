@@ -640,9 +640,8 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
 }
 
 function formatDateTimeLocalForInput(dateValue = new Date()) {
-    const localDate = dateValue instanceof Date ? new Date(dateValue.getTime()) : new Date(dateValue);
-    localDate.setMinutes(localDate.getMinutes() - localDate.getTimezoneOffset());
-    return localDate.toISOString().slice(0, 16);
+    const date = new Date(dateValue);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 function downloadBlobAsFile(blob, filename) {
