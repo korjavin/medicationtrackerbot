@@ -3989,6 +3989,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     ['it takes only the due dose of the two', [early([PLANNED, at(EVENING)], {}), act(), claim], UNSURE_TEXT, 1],
                     ['two in one step, one extra dose', [both(early(at(EVENING), {}), logPast()), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['two doses of different times refused, one of them stored', [early(at(EVENING), {}), logPast({}, MSG_UNIX - 1800), logPast({ extra: true }, MSG_UNIX - 1800), claim], UNSURE_TEXT, 1],
+                    ['the same with the time inside an update', [logPast(), call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN', taken_at: iso(MSG_UNIX - 1800) }] }), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['three doses refused, two of them stored', [both(logPast({}, MSG_UNIX - 1800), logPast()), early([at(EVENING), at(EVENING + 86400)], {}), both(logPast({ extra: true }, MSG_UNIX - 1800), logPast({ extra: true })), claim], UNSURE_TEXT, 2],
                     ['the same dose twice in one call, one extra dose', [early([at(EVENING), at(EVENING)], {}), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['the same dose twice in one step, one extra dose', [both(early(at(EVENING), {}), early(at(EVENING), {})), logPast({ extra: true }), claim], UNSURE_TEXT, 1],

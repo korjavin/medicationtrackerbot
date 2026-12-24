@@ -771,8 +771,8 @@ function refusedDoses(calls, medId, from) {
   for (const l of logs) add(logged, l.round, l.takenAt, Date.parse(l.takenAt));
   const planned = new Map();
   for (const c of refused.filter((r) => r.early)) {
-    // NaN, next to a log in one round: no log is the same dose.
-    const atMs = logs.some((l) => l.round === c.round) ? NaN : Date.parse(c.takenAt || new Date(c.sentMs).toISOString());
+    // NaN, next to a log in one round, or with a time per dose: no log is the same.
+    const atMs = c.op === 'medications.intake.update' || logs.some((l) => l.round === c.round) ? NaN : Date.parse(c.takenAt || new Date(c.sentMs).toISOString());
     for (const d of c.early) if (d.medId === medId) add(planned, c.round, d.slot, atMs);
   }
   const free = [...logged.values()];
