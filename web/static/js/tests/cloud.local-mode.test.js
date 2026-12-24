@@ -378,9 +378,14 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         });
 
         const stock = async (w) => {
-            const med = await addMed();
+            await addMed();
             w.medications = await api('/api/medications');
-            return () => w._writeStock({ ...med, inventory_count: 5 }, 'added', 10);
+            w.openStockSheet(w.medications[0]);
+            const add = w.document.querySelector('.wg-meds-stocksheet__save');
+            return async () => {
+                add.click();
+                await vi.waitFor(() => expect(add.hasAttribute('data-submit-in-flight')).toBe(false));
+            };
         };
         const addEquipment = (w) => {
             w.showAddWorkoutEquipmentModal(null);
