@@ -86,6 +86,7 @@ final class FlowQAFoodEntriesTests: XCTestCase {
             if op == .add { swipe(); swipe(on: true) } // over the open sheet: no day may change
             let end = Date().addingTimeInterval(150)
             var idleFrom: Int?
+            var rested = false
             while !done, Date() < end {
                 Thread.sleep(forTimeInterval: 0.5)
                 let flow = QA.flow(app)
@@ -94,9 +95,10 @@ final class FlowQAFoodEntriesTests: XCTestCase {
                 let idle = g["busy"] as? String == nil && (g["taps"] as? Int ?? 0) >= taps && (flow?["modals"] as? [String])?.isEmpty == true
                 let beats = g["beats"] as? Int ?? 0
                 idleFrom = idle ? idleFrom ?? beats : nil
-                if !done, let since = idleFrom, beats - since >= 12 { break }
+                rested = idleFrom.map { beats - $0 >= 12 } ?? false
+                if rested { break }
             }
-            if !done, idleFrom == nil { break } // never idle: no second tap
+            if !rested { break } // done, or never idle for long enough: no second tap
         }
         XCTAssertTrue(done, "\(situation), \(op.rawValue): no entry was made: \(QA.json(settled()))")
         var last = gate()["last"] as? [String: Any] ?? [:]
