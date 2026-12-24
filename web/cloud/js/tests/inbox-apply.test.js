@@ -3939,8 +3939,10 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             const both20 = '{"type":"daily","times":["00:00","20:00"]}';
             const early = (id = at(EVENING), extra = { early: true }) => call('medications.doses.act', { action: 'take', occ_ids: [].concat(id), ...extra });
             const SAID = 'Today\'s 20:00 dose is marked as taken. You won\'t be reminded of it.\nWas it an extra dose? Then open the 20:00 dose in the app, set it to Not taken, and log the extra dose.';
-            async function vaultAt({ times = both20, ...opts } = {}) {
+            const only20 = '{"type":"daily","times":["20:00"]}'; // nothing due before the message
+            async function vaultAt({ times = both20, from = SLOT_UNIX, ...opts } = {}) {
                 const records = await planned({ times, ...opts });
+                await records.put('ledgercut', { recordId: 'ledgercut', clientTs: 0, deleted: false, at: iso(from) });
                 await records.put('settings', { recordId: 'settings', timezone: 'UTC', clientTs: 1, deleted: false });
                 return records;
             }
@@ -3956,7 +3958,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 'the sentence the question gives is enough to store the dose at its time (%s, sentence %i: %s, %i s later)', async (verbosity, which, _name, later) => {
                     const DOSE = SLOT_UNIX + 21 * 3600;
                     const TAKEN = SLOT_UNIX + 18 * 3600 + 600;
-                    const records = await vaultAt({ verbosity, times: '{"type":"daily","times":["00:00","21:00"]}' });
+                    const records = await vaultAt({ verbosity, times: '{"type":"daily","times":["21:00"]}' });
                     vi.setSystemTime((TAKEN + 5) * 1000);
                     const asked = await run([early(at(DOSE), {})], { records, text: free('took my pill', TAKEN - MSG_UNIX) });
                     expect(asked.replies()).toEqual([question(verbosity, '21:00', '18:10')]);
@@ -3981,8 +3983,8 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 });
 
             it('the question for two medicines, and none when the dose was taken since', async () => {
-                const records = await vaultAt();
-                await records.put('medication', { recordId: 'med-b', name: 'Amlodipine', dosage: '5mg', schedule: both20, created_at: '2025-12-01T00:00:00Z', deleted: false, clientTs: 1 });
+                const records = await vaultAt({ times: only20 });
+                await records.put('medication', { recordId: 'med-b', name: 'Amlodipine', dosage: '5mg', schedule: only20, created_at: '2025-12-01T00:00:00Z', deleted: false, clientTs: 1 });
                 const p = await run([early([at(EVENING), `intake-med-b-${EVENING}`], {})], { records });
                 expect(p.replies()).toEqual(['Not saved yet: these doses are still ahead: today\'s 20:00 doses. Write which ones you took early, which were extra, and when.\nPlease add the medicines\' names.']);
                 // Tapped half an hour before: "took my pill" was about that one.
@@ -3990,6 +3992,50 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     const tapped = await run([early(at(EVENING), {})], { records: await vaultAt(), events: [button(sec)] });
                     expect(tapped.replies()).toEqual([UNSURE_TEXT]);
                 }
+            });
+
+            // The dose that is due may be the one the person means: no question that leaves it out.
+            it.each([
+                ['today', '["00:00","08:00"]', PLANNED],
+                ['the evening before', '["08:00","23:00"]', at(SLOT_UNIX - 3600)],
+            ])('an earlier dose is due and open (%s): the refusal names it, and nobody is asked about the later one', async (_name, times, due) => {
+                const ahead = at(SLOT_UNIX + 8 * 3600);
+                for (const take of [call('medications.trigger_next_intake'), early(ahead, {})]) {
+                    const opts = { times: `{"type":"daily","times":${times}}`, from: SLOT_UNIX - 86400 };
+                    const stops = await run([take], { records: await vaultAt(opts) });
+                    expect(stops.replies()).toEqual([NOT_SAVED_TEXT]);
+                    expect(await stops.taken()).toEqual([]);
+                    const read = (messages) => {
+                        expect(messages.at(-1).content).toContain(`Due already and not taken: ${due}, planned for`);
+                        return act(due);
+                    };
+                    const p = await run([take, read], { records: await vaultAt(opts) });
+                    expect(await ids(p)).toEqual([due]);
+                    expect(p.replies()).toEqual([DONE_TEXT]);
+                }
+            });
+
+            it('a model that ran out of steps may have missed something: no question', async () => {
+                const p = await run(Array(8).fill(early(at(EVENING), {})), { records: await vaultAt({ times: only20 }), now: 15 });
+                expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+            });
+
+            it('yesterday\'s open dose of a medicine taken once a day does not stop the question', async () => {
+                vi.setSystemTime((SLOT_UNIX + 18 * 3600 + 5) * 1000);
+                const p = await run([early(at(EVENING), {})], { records: await vaultAt({ times: only20, from: SLOT_UNIX - 86400 }), text: free('took my pill', 17 * 3600) });
+                expect(p.replies()).toEqual([question('generic', '20:00', '18:00')]);
+            });
+
+            it.each([['the same day', 3600, (t) => t], ['a later day', 86400, () => NOT_SAVED_TEXT]])('a stored question sent again on %s', async (_name, later, text) => {
+                const records = await vaultAt({ times: only20 });
+                const box = mailbox(free('took my pill'));
+                await records.put('tgagentrun', { recordId: `tgtext-${box.rows[0].id}`, reply: question('generic'), clientTs: Date.now(), deleted: false });
+                vi.setSystemTime(Date.now() + later * 1000);
+                const p = await page(box, slowModel(1, done()), { records });
+                const draining = p.drain();
+                await wait(5);
+                await draining;
+                expect(p.editReply.mock.calls.map(([, said]) => said)).toEqual([text(question('generic'))]);
             });
 
             it('the question\'s words for other days, several doses and a late answer (Iris 119862)', () => {
@@ -4039,14 +4085,14 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
 
             it('a message handled late: the hour counts from when it was sent', async () => {
                 const SOON = SLOT_UNIX + 4.5 * 3600; // sent 01:00, handled 04:00
-                const p = await run([early(at(SOON), {})], { records: await vaultAt({ times: '{"type":"daily","times":["00:00","04:30"]}' }) });
+                const p = await run([early(at(SOON), {})], { records: await vaultAt({ times: '{"type":"daily","times":["04:30"]}' }) });
                 expect(await ids(p)).toEqual([]);
                 expect(p.replies()).toEqual([question('generic', '04:30')]);
             });
 
             it('"take the next dose" is refused within the hour as well', async () => {
                 const p = await run([call('medications.trigger_next_intake')], {
-                    records: await vaultAt({ times: '{"type":"daily","times":["00:00","04:30"]}' }), text: free('took my next pill', 3 * 3600),
+                    records: await vaultAt({ times: '{"type":"daily","times":["04:30"]}' }), text: free('took my next pill', 3 * 3600),
                 });
                 expect(await ids(p)).toEqual([]);
                 expect(p.replies()).toEqual([question('generic', '04:30', '04:00')]);
@@ -4077,6 +4123,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     ['it forgot that twice, one after the other', [asRead, asRead, early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops, a dose the app does not know was in the call', [early([at(EVENING), 'morning'], {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops, a dose that is due was in the call', [early([PLANNED, at(EVENING)], {}), claim], NOT_SAVED_TEXT, 0],
+                    ['it stops, a dose within the hour was in the call', [early([at(SLOT_UNIX + 5400), at(EVENING)], {}), claim], NOT_SAVED_TEXT, 0, '{"type":"daily","times":["01:30","20:00"]}'],
                     ['it stops, another entry failed', [call('health.bp.create', { systolic: 120 }), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops after an update', [call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN' }] }), claim], NOT_SAVED_TEXT, 0],
                     ['it saves something else', [early(at(EVENING), {}), call('health.bp.create', { measured_at: iso(MSG_UNIX), systolic: 120, diastolic: 80 }), claim], UNSURE_TEXT, 0],
@@ -4094,8 +4141,8 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     ['the same dose twice in one call, one extra dose', [early([at(EVENING), at(EVENING)], {}), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['the same dose twice in one step, one extra dose', [both(early(at(EVENING), {}), early(at(EVENING), {})), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                 ];
-                for (const [name, script, text, doses] of cases) {
-                    const p = await run(script, { records: await vaultAt({ verbosity }) });
+                for (const [name, script, text, doses, times = JSON.stringify(script).includes(PLANNED) ? both20 : only20] of cases) {
+                    const p = await run(script, { records: await vaultAt({ verbosity, times }) });
                     expect([name, p.replies(), (await p.taken()).length]).toEqual([name, [text], doses]);
                 }
                 // The dose that is there stood in for the other one.

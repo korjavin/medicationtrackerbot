@@ -49,6 +49,9 @@ export async function dosesAtInstant(intake, ms) {
 // that it was that dose (bd med-8mv2): "took another one" at noon must not use
 // up tonight's dose and silence its reminder.
 const EARLY_DOSE_MS = 60 * 60 * 1000;
+// How far back a due slot is listed for the relay's chains (med-acmu): its
+// re-fire window (internal/cloudserver/push.go maxMedRefireWindow).
+export const DUE_SLOT_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 // The open planned doses a "take" names, as [{ slot, medId, plannedMs, early }];
 // `early`: further ahead of atMs than that. `named` as the calls name doses:
@@ -95,8 +98,8 @@ function doseWords(nowMs, timeZone) {
   return { daysOff, clock, words, time };
 }
 
-// What it asks when nothing was stored because the only doses the message could
-// mean are still ahead (bd med-8mv2, Iris 119862). It gives whole sentences to
+// What it asks when nothing was stored because every dose the assistant tried is
+// still ahead; the caller checks that no earlier one is due and open (bd med-8mv2, Iris 119862). It gives whole sentences to
 // send back, with the time taken: the assistant never sees this text. `doses`:
 // [{ name, plannedMs, takenMs }], names all empty when the reminders hide them.
 export const EARLY_QUESTION = 'Not saved yet: ';
@@ -890,13 +893,16 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return rows.filter((r) => r.state !== 'upcoming').map((r) => byId.get(String(r.occId)) || virtualIntake(r));
   }
 
+  function dayStartMs(atMs) {
+    const p = localDateTimeParts(atMs, timeZone);
+    return localWallToUtcMs(Date.UTC(p.year, p.month - 1, p.day), timeZone);
+  }
+
   // "Took my meds" (the Telegram chat confirm): the projection's open rows
   // due today in this instance's zone, up to atMs — never a future dose, never
   // an earlier day's missed one (bd med-wi09.12).
   async function dueToday(atMs) {
-    const p = localDateTimeParts(atMs, timeZone);
-    const dayStart = localWallToUtcMs(Date.UTC(p.year, p.month - 1, p.day), timeZone);
-    return (await withDueRows({ fromMs: dayStart, toMs: atMs })).filter((i) => i.status === 'PENDING' && !isUndoneManual(i));
+    return (await withDueRows({ fromMs: dayStartMs(atMs), toMs: atMs })).filter((i) => i.status === 'PENDING' && !isUndoneManual(i));
   }
 
   async function loadCutMs() {
@@ -1101,6 +1107,13 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   async function occurrences({ fromMs, toMs, states = null } = {}) {
     const { rows } = await project({ fromMs, toMs });
     return states ? rows.filter((r) => states.includes(r.state)) : rows;
+  }
+
+  // The planned doses due and still open at atMs, as projection rows: today's
+  // (dueToday) and, just after midnight, those the reminders still count.
+  async function openDue(atMs) {
+    const rows = await occurrences({ fromMs: Math.min(dayStartMs(atMs), atMs - DUE_SLOT_WINDOW_MS), toMs: atMs, states: ['due', 'snoozed'] });
+    return rows.filter((r) => r.source !== 'manual');
   }
 
   // The OPEN planned dose (due, snoozed or upcoming) a dose of this medicine
@@ -1702,6 +1715,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     nextIntake,
     occurrences,
     openPlannedNear,
+    openDue,
     evidenceZone,
     upcomingDoses,
     history,
