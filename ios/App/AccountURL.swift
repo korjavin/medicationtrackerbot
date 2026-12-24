@@ -117,7 +117,7 @@ enum InviteSlot {
 /// host until the joined account's unlocked boot sends local.erase
 /// (cloud-boot.js finishJoinErase). It lives only as long as the add-device
 /// code (the transfer slot's 10-minute TTL), counted again from a failed wipe
-/// (Shell's local.erase, bd med-4kmt.26), and is dropped on entering local
+/// (settle, bd med-4kmt.26), and is dropped on entering local
 /// mode, on opening any account and once used: a later unlock never erases.
 /// Run out, it stays held, only to answer `expired` instead of done.
 enum JoinErase {
@@ -148,6 +148,28 @@ enum JoinErase {
     /// med-4kmt.25). nil: nothing was asked for, the answer stays true.
     static func refusal(_ host: String?, stamp: Double? = nil, _ defaults: UserDefaults = .standard) -> String? {
         held(host, stamp: stamp, defaults) ? "erase expired" : nil
+    }
+
+    /// How a wipe that began for `host`'s intent `stamp` ends (bd med-4kmt.26):
+    /// updates the intent, returns whether to clean up the erased vault's
+    /// native share, and local.erase's error (nil = true). `left`: 0 wiped,
+    /// nil cancelled before the delete, else failed; `here`: the shell still
+    /// has that account open. After a switch or with a newer intent nothing is
+    /// touched.
+    static func settle(_ left: Int?, _ host: String, stamp: Double, here: Bool, at: Date = Date(),
+                       _ defaults: UserDefaults = .standard) -> (cleanUp: Bool, error: String?) {
+        let ours = here && held(host, stamp: stamp, defaults)
+        guard let left else { return (false, ours ? refusal(host, stamp: stamp, defaults) : nil) }
+        if left == 0 {
+            // Spent, also when the time ran out during the wipe: the records are
+            // gone, and no later call would finish the cleanup.
+            if ours { clear(defaults) }
+            return (ours, nil)
+        }
+        // The 10 minutes count from this failure. Only while still due, so a
+        // wipe that iOS suspended for hours does not revive its intent.
+        if ours, due(host, stamp: stamp, at: at, defaults) { remember(host, at: at, defaults) }
+        return (false, "erase failed")
     }
 
     /// The held intent's identity (its remember time), or nil.

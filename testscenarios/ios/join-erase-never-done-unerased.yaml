@@ -10,8 +10,9 @@ steps:
   - Wait more than 10 minutes, then tap Try again
   - Tap Not now, then go back to using the app without an account
 invariants:
-  - '"Erase didn''t finish" stays or comes back until the old records are really erased or Not now is tapped'
-  - A Try again less than 10 minutes after the last failed one tries to erase again
+  - '"Erase didn''t finish" stays or comes back until the old records are really erased, Not now is tapped or the app is closed'
+  - A Try again less than 10 minutes after a failed one tries to erase again, if that one failed before its own 10 minutes were over
+  - Once the old records are erased, no reminder for them comes any more
   - More than 10 minutes after the last try nothing is erased any more, and the app says so instead of closing the message
   - Records that were not erased are still there without the account
 covered_by:

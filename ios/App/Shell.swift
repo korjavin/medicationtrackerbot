@@ -849,9 +849,8 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         // the wipe. Every load and wgapp navigation while it runs waits for it
         // (load, decidePolicyFor), so no local page runs beside a half-done wipe. Native state is
         // spent only after a verified wipe; a failed one answers "erase
-        // failed" and keeps the intent for the page's retry (twin of Android),
-        // its 10 minutes counted from the failure (bd med-4kmt.26) if it was
-        // still due then. An intent for this account whose time ran out wipes
+        // failed" and keeps the intent for the page's retry (twin of Android;
+        // JoinErase.settle, bd med-4kmt.26). An intent for this account whose time ran out wipes
         // nothing, stays held and answers "erase expired", never done.
         // Only {enrolled: true} acts: the boot right after this tab's claim
         // enrolled (cloud-boot.js). The #1336 page's bare {} ran on every
@@ -877,26 +876,20 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 // has usually finished by then.
                 var left = await Shell.eraseLocalOrigin(proceed: due)
                 if let l = left, l != 0 { left = await Shell.eraseLocalOrigin(proceed: due) }
-                let still = due()
-                // Spent, also when the time ran out during the wipe: a second
-                // call erases nothing and is not told "expired" about a done erase.
-                if left == 0, JoinErase.held(from, stamp: at) { JoinErase.clear() }
-                // Failed: the 10 minutes count from now. Only while still due, so
-                // a wipe that iOS suspended for hours does not revive its intent.
-                if let l = left, l != 0, still { JoinErase.remember(from) }
-                if left == 0, still {
+                let end = JoinErase.settle(left, from, stamp: at, here: !local && host == from)
+                if end.cleanUp {
+                    // The erased vault's native share. Not leaveStash: enter()
+                    // cleared it at the join, so one here is the account's copy
+                    // on its way to new local records (leave.stash, then account.leave).
                     UserDefaults.standard.removeObject(forKey: LocalOrigin.hostsKey)
                     UserDefaults.standard.removeObject(forKey: Shell.leaveHostKey)
                     move.clear()
-                    leaveStash.clear()
                     await Notifications.shared.remove(vault: LocalOrigin.host)
                 }
                 // No host, no data in the log.
                 diag("shell local.erase " + (left.map { $0 == 0 ? "wiped" : "incomplete (\($0))" } ?? "cancelled"))
-                // Cancelled: expired in between is no success; a switch or a newer intent answers true, as before.
-                let error = left == nil ? JoinErase.refusal(from, stamp: at) : left == 0 ? nil : "erase failed"
                 endErase()
-                replyHandler(error == nil ? true : nil, error)
+                replyHandler(end.error == nil ? true : nil, end.error)
             }
         // {url} (bd med-ta2n.11, contract med-ta2n.7 §7): open that account's
         // claim link from either mode — validated, else "invalid url" and

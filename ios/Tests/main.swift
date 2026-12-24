@@ -179,13 +179,40 @@ for _ in 1...2 { // a second Try again gets the same answer
 }
 precondition(JoinErase.refusal("xyz.app.example.com", eraseDefaults) == nil, "another account")
 precondition(JoinErase.refusal(nil, eraseDefaults) == nil)
-// A wipe that fails 9 minutes after the leave, as Shell does it: due by its stamp, then remembered again.
-let leaveStamp = JoinErase.stamp(eraseDefaults)
-precondition(JoinErase.due("abc.app.example.com", stamp: leaveStamp, at: t0 + 9 * 60, eraseDefaults))
-JoinErase.remember("abc.app.example.com", at: t0 + 9 * 60, eraseDefaults)
+// settle: how a wipe that began for the leave's intent (t0) ends, `minutes` after the leave.
+let leaveStamp = t0.timeIntervalSince1970
+func settle(_ left: Int?, _ minutes: Double, here: Bool = true) -> (cleanUp: Bool, error: String?) {
+    JoinErase.settle(left, "abc.app.example.com", stamp: leaveStamp, here: here, at: t0 + minutes * 60, eraseDefaults)
+}
+// Failed while due: the 10 minutes count from the failure.
+precondition(settle(2, 9) == (false, "erase failed"))
 precondition(JoinErase.due("abc.app.example.com", at: t0 + 11 * 60, eraseDefaults), "11 minutes after the leave, 2 after the failure")
 precondition(!JoinErase.due("abc.app.example.com", at: t0 + 19 * 60, eraseDefaults), "10 minutes after the failure")
-precondition(JoinErase.refusal("abc.app.example.com", stamp: leaveStamp, eraseDefaults) == nil, "the wipe's own intent is gone: a newer one holds")
+// That newer intent is not the old wipe's: nothing is spent, cleaned up or stamped again.
+let newer = JoinErase.stamp(eraseDefaults)
+for left in [0, 2, nil] {
+    precondition(settle(left, 9.5) == (false, left == 2 ? "erase failed" : nil), "a newer intent, left \(String(describing: left))")
+    precondition(JoinErase.stamp(eraseDefaults) == newer, "the newer intent stays, left \(String(describing: left))")
+}
+// Failed after the time ran out, or with the clock set back before the leave: no new time.
+JoinErase.remember("abc.app.example.com", at: t0, eraseDefaults)
+for minutes in [10.0, 180, -1] {
+    precondition(settle(-1, minutes) == (false, "erase failed"))
+    precondition(settle(nil, minutes) == (false, "erase expired"), "cancelled: nothing erased is not done")
+    precondition(JoinErase.stamp(eraseDefaults) == leaveStamp, "an old intent is not revived")
+}
+// Another account open meanwhile: nothing is touched.
+precondition(settle(0, 1, here: false) == (false, nil))
+precondition(settle(nil, 1, here: false) == (false, nil))
+precondition(settle(2, 1, here: false) == (false, "erase failed"))
+precondition(JoinErase.stamp(eraseDefaults) == leaveStamp)
+// Wiped, in time or not: spent, and the native share is cleaned up, once.
+for minutes in [1.0, 180, -1] {
+    JoinErase.remember("abc.app.example.com", at: t0, eraseDefaults)
+    precondition(settle(0, minutes) == (true, nil), "wiped after \(minutes) minutes")
+    precondition(!JoinErase.held("abc.app.example.com", eraseDefaults), "spent")
+    precondition(settle(0, minutes) == (false, nil), "back in local mode (intent dropped): no cleanup")
+}
 eraseDefaults.removePersistentDomain(forName: "wg-join-erase-test")
 print("AccountURL: ok")
 

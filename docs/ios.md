@@ -1304,12 +1304,14 @@ changes for it.
   `Shell.sessionWipeJS` turns into a `sessionStorage.clear()` in the shell's
   own view at the next local document's start (sessionStorage is per view).
   The intent (host + stamp) is re-checked once the throwaway view has loaded,
-  right before deleting, and again before the native effects: a switch to local
-  mode or another account, a newer intent or the TTL running out cancels it;
+  right before deleting: a switch to local mode or another account, a newer
+  intent or the TTL running out cancels it. Before the native effects it is
+  checked again, without the TTL (`JoinErase.settle`): the records are gone by then;
   every page load and `wgapp` navigation while it runs waits until it ends. Only a
   verified wipe (nothing left, one retry) spends the intent and runs the
-  local.reset effects (`local.state` none already before the wipe; host mirror, `wgLeaveHost`, move/leave stashes, local
-  reminders); anything left answers `"erase failed"`, the intent stays, its 10
+  local.reset effects (`local.state` none already before the wipe; host mirror, `wgLeaveHost`, move stash, local
+  reminders; not the leave stash: one there was written after the join and
+  belongs to the next local records); anything left answers `"erase failed"`, the intent stays, its 10
   minutes counted again from the failure if it was still due then, and
   the page offers Try again (also when no answer comes within 60 s; a call
   while a wipe still runs answers `"busy"`, never `true`). The diag log notes `wiped`, what was left,
