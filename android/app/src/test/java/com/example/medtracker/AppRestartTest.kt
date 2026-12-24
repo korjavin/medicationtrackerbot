@@ -1,7 +1,9 @@
 package com.example.medtracker
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Process
 import android.os.SystemClock
@@ -46,13 +48,14 @@ class AppRestartTest {
             field(it, "local", local); field(it, "resumed", resumed); field(it, "outbound", outbound); field(it, "prompting", prompting)
         }
 
-    /** The page's message through MainActivity.onBridge: its one answer, or null. */
+    /** The page's message through MainActivity.onBridge: its one answer, or null. Two would lift the page's block. */
     private fun bridge(a: MainActivity, op: String, args: JSONObject? = null, origin: String = LocalOrigin.HOME, main: Boolean = true): JSONObject? {
         val replies = mutableListOf<String>()
         val reply = { s: String -> replies += s; Unit }
         MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
             .invoke(a, JSONObject().put("op", op).put("id", 1).put("args", args).toString(), Uri.parse(origin), main, reply)
-        return replies.singleOrNull()?.let { JSONObject(it) }
+        assertTrue("$op answered ${replies.size} times: $replies", replies.size <= 1)
+        return replies.firstOrNull()?.let { JSONObject(it) }
     }
 
     /** The restart: never answered, the process ended. Returns what was started, or null. */
@@ -150,6 +153,20 @@ class AppRestartTest {
         assertEquals("forbidden", bridge(activity(), "app.restart", origin = "https://acct.example.org/")!!.getString("error"))
         assertFalse("nothing ended", ShadowProcess.wasKilled(Process.myPid()))
         assertFalse("nothing owed", LocalState.owed(c))
+    }
+
+    /** Accepted: whatever fails after that, no answer and no exception (it would keep a process without a page). */
+    @Test
+    fun nothingThatFailsAfterwardsAnswersOrStopsTheEnd() {
+        val noStart = object : Activity() {
+            override fun startActivity(intent: Intent?): Unit = throw SecurityException("no")
+        }
+        val broken = object : SharedPreferences by shell {
+            override fun edit(): SharedPreferences.Editor = throw OutOfMemoryError("x")
+        }
+        ShadowProcess.clearKilledProcesses()
+        AppRestart.run(noStart, false, true, broken, broken, { throw IllegalStateException("x") }) { throw IllegalStateException("x") }
+        assertTrue(ShadowProcess.wasKilled(Process.myPid()))
     }
 
     @Test
