@@ -380,7 +380,8 @@ async function shellAlone(ctx) {
       }
     };
     // The first use of the phone's UI installs and starts Playwright's driver: before the prompt, not while it opens.
-    await device.wait({ clazz: 'android.webkit.WebView' }, { timeout: 10_000 }).catch((e) => log('no WebView seen before the prompt:', e.message));
+    // ctx.waitFor: the launcher's "isn't responding" lay over the page, then over the prompt (run 51686777900).
+    await ctx.waitFor({ clazz: 'android.webkit.WebView' }, 10_000).catch((e) => log('no WebView seen before the prompt:', e.message));
     await begin(page);
     await shell('locksettings set-pin 1234');
     try {

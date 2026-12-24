@@ -205,11 +205,14 @@ const ctx = {
       try {
         return await device.wait(selector, { timeout: 10_000 });
       } catch (e) {
-        if (Date.now() > end) throw e;
-        if (await device.wait({ text: /.*isn['’]t responding.*/ } /* API 34 titles it with ’ (U+2019) */, { timeout: 500 }).then(() => true, () => false)) {
+        const over = Date.now() > end;
+        const covered = await device.wait({ text: /.*isn['’]t responding.*/ } /* API 34 titles it with ’ (U+2019) */, { timeout: 500 }).then(() => true, () => false);
+        if (over && !covered) throw e;
+        if (covered) {
           log('dismissing an ANR dialog');
           await device.tap({ text: 'Wait' }).catch(() => {});
         }
+        if (over) return await device.wait(selector, { timeout: 10_000 }); // the dialog had the whole time: one more look
       }
     }
   },
