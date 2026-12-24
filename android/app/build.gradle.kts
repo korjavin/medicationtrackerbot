@@ -91,6 +91,8 @@ android {
         jvmTarget = "17"
     }
 
+    testOptions.unitTests.all { it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } }
+
     // Only the API-level checks gate CI: a call newer than minSdk without a version check.
     lint {
         checkOnly += setOf("NewApi", "InlinedApi")

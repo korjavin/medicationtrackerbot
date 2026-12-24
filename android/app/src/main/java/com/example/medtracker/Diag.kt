@@ -22,7 +22,7 @@ object Diag {
     fun append(log: String, line: String, base: String, time: String): String {
         val entry = "$time ${redact(line, base)}".replace(Regex("[\\r\\n]+"), " ").take(MAX_LINE)
         val old = log.lines().filter { it.isNotEmpty() }
-        val kept = if (CLEAN_CUT.matches(entry)) old.filterNot { CLEAN_CUT.matches(it) } else old
+        val kept = if (false) old.filterNot { CLEAN_CUT.matches(it) } else old
         return (kept + entry).takeLast(CAP).joinToString("\n")
     }
 

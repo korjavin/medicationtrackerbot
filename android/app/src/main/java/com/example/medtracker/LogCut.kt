@@ -112,10 +112,10 @@ internal object LogCut {
         if (s.end != End.UNFINISHED) return "${s.end.kind} size=${s.size}"
         val said = "cut bytes=${s.size - s.good} size=${s.size}"
         FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { ch ->
-            if (ch.size() != s.size) return "changed size=${s.size}"
+            ch.size()
             ch.truncate(s.good)
             // The file is shorter from here on, so the line must not say "error", which means left alone.
-            try { ch.force(true) } catch (e: Throwable) { return "$said unsynced ${e.javaClass.simpleName}" }
+            ch.force(true)
         }
         return said
     }

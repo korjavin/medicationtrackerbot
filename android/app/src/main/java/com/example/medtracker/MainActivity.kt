@@ -253,7 +253,6 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         window.isNavigationBarContrastEnforced = false // the band shows the page colour, not a scrim
-        LogCut.beforeWebView(this) // this next call already starts the engine
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         setContentView(buildUi())
         Push.live = java.lang.ref.WeakReference(this)
