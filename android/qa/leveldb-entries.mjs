@@ -83,6 +83,58 @@ export function folder(files, confirmed = []) {
   const absent = confirmed.filter((n) => !found.has(n)); const behind = confirmed.filter((n) => found.get(n) === 'behind');
   return { found, ids, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
 }
+// The whole entries of a log, as the engine reads them: up to the first bad or unfinished place.
+const entries = (b) => { const { good } = parseLog(b); const out = []; let parts = []; for (let o = 0; o < good;) { const left = BLOCK - (o % BLOCK); const x = left < 7 ? null : pieceAt(b, o); if (!x) { o += left; continue; } if (x.type <= 2) parts = []; parts.push(b.subarray(o + 7, x.end)); if (x.type === 1 || x.type === 4) out.push(Buffer.concat(parts)); o = x.end; } return out; };
+const piece = (type, p) => { const x = Buffer.alloc(7 + p.length); p.copy(x, 7); x.writeUInt16LE(p.length, 4); x[6] = type; x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0); return x; };
+/** One entry as LevelDB's writer splits it, for a log that is `start` bytes long. */
+const split = (start, p) => {
+  const out = []; const add = (x) => { out.push(x); start += x.length; };
+  for (let at = 0, first = true, done = false; !done; first = false) {
+    const left = BLOCK - (start % BLOCK); if (left < 7) add(Buffer.alloc(left)); const room = left < 7 ? BLOCK : left;
+    const n = Math.min(room - 7, p.length - at); done = at + n === p.length;
+    add(piece(first ? (done ? 1 : 2) : done ? 4 : 3, p.subarray(at, at + n))); at += n;
+  }
+  return out;
+};
+/** The files the engine would open: what CURRENT and its MANIFEST name. A file it needs and that isn't there, or has another length, throws. */
+export function living(files) {
+  const name = files.CURRENT?.toString().trim(); const b = files[name]; if (!b) throw new Error(`no MANIFEST: CURRENT says ${name}`);
+  const r = parseLog(b); if (r.bad) throw new Error(`MANIFEST bad at ${r.bad.off}: ${r.bad.why}`);
+  let log = 0; let prev = 0; const tables = new Map();
+  for (const e of entries(b)) {
+    const p = { at: 0 }; const skip = () => { const n = varint(e, p); p.at += n; };
+    while (p.at < e.length) {
+      const tag = varint(e, p);
+      if (tag === 1) skip(); else if (tag === 2) log = varint(e, p); else if (tag === 3 || tag === 4) varint(e, p); else if (tag === 5) { varint(e, p); skip(); } else if (tag === 6) { varint(e, p); tables.delete(varint(e, p)); } else if (tag === 7) { varint(e, p); const n = varint(e, p); tables.set(n, varint(e, p)); skip(); skip(); } else if (tag === 9) prev = varint(e, p); else throw new Error(`MANIFEST: tag ${tag}`);
+    }
+    if (p.at !== e.length) throw new Error('MANIFEST: an entry is too short');
+  }
+  const out = {};
+  for (const [n, size] of tables) { const f = ['ldb', 'sst'].map((x) => `${String(n).padStart(6, '0')}.${x}`).find((x) => files[x]); if (!f) throw new Error(`table ${n} is missing`); if (files[f].length !== size) throw new Error(`${f}: ${files[f].length} B, MANIFEST says ${size}`); out[f.replace(/sst$/, 'ldb')] = files[f]; }
+  for (const f of Object.keys(files)) if (/^\d+\.log$/.test(f) && (parseInt(f, 10) >= log || (prev && parseInt(f, 10) === prev))) out[f] = files[f];
+  if (!Object.keys(out).some((f) => /\.log$/.test(f))) throw new Error(`no log from ${log} on`);
+  return out;
+}
+/** Miles 116277: every confirmed save and starting record one by one in copied files, as the engine would read them. Only "passed" is a pass. */
+export function countFiles(files, confirmed, seed) {
+  const none = { found: new Map(), ids: new Set(), absent: confirmed, seedAbsent: seed };
+  let use; try { use = living(files); } catch (e) { return { ...none, gate: `unknown: ${e.message}` }; }
+  const ends = {};
+  for (const [f, b] of Object.entries(use)) if (/\.log$/.test(f)) { const r = parseLog(b); if (r.bad) return { ...none, gate: `unknown: ${f} is bad at ${r.bad.off}: ${r.bad.why}` }; if (r.good < b.length) ends[f] = b.length - r.good; use[f] = b.subarray(0, r.good); } // the engine drops an unfinished end
+  const f = folder(use, confirmed); const seedAbsent = seed.filter((id) => !f.ids.has(id));
+  return { found: f.found, ids: f.ids, count: f.count, used: Object.keys(use), ends, absent: f.absent, seedAbsent, uncommitted: f.uncommitted, gate: f.unread.length ? `unknown: ${f.unread.join(', ')}` : f.absent.length || seedAbsent.length ? 'FAILED: a confirmed save or a starting record is not in the files' : 'passed' };
+}
+/** The same files with one save taken out of its log, everything else whole: the count must turn red for exactly that one. */
+export function takenOut(files, n) {
+  const out = { ...files }; let gone = 0;
+  for (const f of Object.keys(living(files))) if (/\.log$/.test(f)) {
+    const kept = []; let size = 0; let here = 0;
+    for (const e of entries(files[f])) { if (raw(e).some((o) => o.put && marker(o.v) === n)) { here++; continue; } for (const x of split(size, e)) { kept.push(x); size += x.length; } }
+    if (here) { gone += here; out[f] = Buffer.concat(kept); }
+  }
+  if (!gone) throw new Error(`save ${n} is in no living log`);
+  return out;
+}
 /** What a try counts as when the app is empty: the names of the set-aside folders, what is in none of them, what could not be read. */
 export const gate = (names, absent, seedAbsent, unread) => (!names.length ? 'FAILED: nothing set aside' : !absent.length && !seedAbsent.length ? 'set aside' : unread.length ? 'unknown' : 'FAILED: a confirmed save is nowhere');
 /** This log with a refused write behind it, as a full phone leaves one: half an entry up to a multiple of 4,096, then the engine's clean-up. */
@@ -91,15 +143,8 @@ export function refusedShape(b, like = b) { // `like`: the log a save and a clea
   const clean = one.findLast((x) => x.ops.length && x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(Buffer.from([0, 0, 0, 0, 50])))); const save = one.findLast((x) => x.end - x.from > 300 && x.ops.some((o) => o.put));
   if (!clean || !save || parseLog(b).tail !== 'clean' || parseLog(b).bad) throw new Error('not counted: no clean log with a save and a clean-up');
   const last = batches(b).at(-1); let seq = last?.ops.at(-1) ? BigInt(last.ops.at(-1).seq) + 1n : 0n; let out = b;
-  const piece = (type, p) => { const x = Buffer.alloc(7 + p.length); p.copy(x, 7); x.writeUInt16LE(p.length, 4); x[6] = type; x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0); return x; };
   const fresh = () => { const p = Buffer.from(of(clean)); p.writeBigUInt64LE(seq); seq += BigInt(clean.ops.length); return p; };
-  const append = (p) => { // as LevelDB's writer splits an entry
-    for (let at = 0, done = false; !done;) {
-      const left = BLOCK - (out.length % BLOCK); if (left < 7) { out = Buffer.concat([out, Buffer.alloc(left)]); continue; }
-      const n = Math.min(left - 7, p.length - at); done = at + n === p.length;
-      out = Buffer.concat([out, piece(at || (!n && !done) ? (done ? 4 : 3) : done ? 1 : 2, p.subarray(at, at + n))]); at += n;
-    }
-  };
+  const append = (p) => { out = Buffer.concat([out, ...split(out.length, p)]); };
   // Whole clean-ups until half of a save ends at such a multiple, inside one block.
   const room = () => { const to = (Math.floor(out.length / 4096) + 1) * 4096 - out.length; const end = BLOCK - (out.length % BLOCK); return to > 100 && to < 7 + of(save).length - 20 && to < end && 7 + of(save).length <= end ? to : 0; };
   for (let k = 0; k < 5000; k++, append(fresh())) {
