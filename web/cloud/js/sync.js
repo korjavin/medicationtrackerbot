@@ -2481,7 +2481,7 @@ export function onLocalCommit(fn) {
 //                    begin and by every replace of the whole store, never
 //                    removed. It does not say that the shell has that log.
 //   'logKeep'        a restore from the loss screen, or over a store without a
-//                    generation: the log there is may be the lost records' and
+//                    generation, or its first generation: the log there is may be the lost records' and
 //                    is to be kept. Removed once the shell confirmed the new
 //                    log. A store with it never counts as one that lost its
 //                    data, also without a generation.
@@ -2529,6 +2529,10 @@ export async function mintLogGen() {
   const gen = crypto.randomUUID();
   await withTx(['device'], (tx) => {
     const store = tx.objectStore('device');
+    // The first one: the shell's log may be that of lost records. Here, since a
+    // start after a stop before the begin finds a generation.
+    const had = store.get(LOG_GEN_KEY);
+    had.onsuccess = () => { if (had.result === undefined) store.put(true, LOG_KEEP_KEY); };
     store.delete(LOG_FILLED_KEY);
     store.put(gen, LOG_GEN_KEY);
   }, { durability: 'strict' });

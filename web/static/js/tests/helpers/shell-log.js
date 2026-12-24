@@ -43,6 +43,16 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         aside: [], // set aside with old: "aside", until the new one is complete
         kept: [], // with old: "keep" or keepLog, never replaced
         keepFails: null, // "erase failed" or "write failed": the disk fails once those set aside are kept
+        // The shell's start, after a stop of the app: a delete entry, or one sent
+        // with `clean`, that replaced an older one has the whole log rewritten,
+        // one entry per key (S12).
+        // ponytail: not the other reason, more than half of the file replaced.
+        restart() {
+            const { file } = log.active ?? {};
+            if (!file || log.damaged) return;
+            const count = Object.groupBy(file, keyOf);
+            if (log.entries().some((e) => (e.del || e.clean) && count[keyOf(e)].length > 1)) log.active.file = log.entries();
+        },
         // Whatever keeps the active log keeps those set aside too, and first.
         keep() {
             log.kept.push(...log.aside);
@@ -132,7 +142,7 @@ export async function expectLogEqualsStore(log) {
     const stored = (await readAllLocalRecords()).map(overBridge);
     const byKey = (list) => Object.fromEntries(list.map((e) => [keyOf(e), e]));
     expect(byKey(log.entries().map(({ body, ...e }) => ({ ...e, body: JSON.parse(body) }))), 'the log equals the store').toEqual(
-        byKey(stored.map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, body: r }))),
+        byKey(stored.map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, ...(r.recordType === 'note' && { clean: true }), body: r }))),
     );
 }
 

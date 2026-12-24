@@ -24,8 +24,9 @@
 //                                 aside until then if it is this store's own
 //   any, log unread               nothing is begun or appended in this page
 // Every begin has a new generation, committed before it. A restore made after a
-// loss, or over a store without a generation, marks the store: its begin keeps
-// the old log aside, and it is never the first line, also without a generation.
+// loss, or over a store without a generation, marks the store, and so does its
+// first generation: the begin keeps the old log and those set aside. A marked
+// store is never the first line, also without a generation.
 //
 // A call with one row may be as large as the log's `max`, one with several
 // `maxAppend`. A row over `max` keeps waiting and the log stays not complete:
@@ -61,8 +62,14 @@ const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong g
 const FINAL = new Set(['wrong generation', 'unsupported: old', 'read failed', 'write failed', 'damaged']);
 
 // The log's ids are text and the store's are text or numbers: as JSON, 1 and '1'
-// stay two entries. The row's own id is in the body.
-const entryOf = (row) => ({ id: JSON.stringify(row.recordId), type: row.recordType, ts: row.clientTs, del: row.deleted === true, body: JSON.stringify(row) });
+// stay two entries. The row's own id is in the body. `clean`: the next start
+// removes what the entry held before, as for a deleted one (rule B14); an older
+// shell ignores it.
+const CLEAN_TYPES = new Set(['note']); // the diary (web/domain/notes.js)
+const entryOf = (row) => ({
+  id: JSON.stringify(row.recordId), type: row.recordType, ts: row.clientTs, del: row.deleted === true,
+  ...(CLEAN_TYPES.has(row.recordType) && { clean: true }), body: JSON.stringify(row),
+});
 const costOf = (e) => e.body.length + e.id.length + e.type.length + ENTRY_CHARS;
 const STOPPED = Symbol('stopped'); // the page is erasing or leaving: no failure
 
@@ -236,7 +243,7 @@ export function startLog({ win }) {
       if (!mayLog()) throw STOPPED;
       const next = await mintLogGen(); // from here on every save waits, so the fill misses none
       check(); // no loss
-      await begin(call, info, { win, own, keep, next });
+      await begin(call, info, { win, own, keep: keep || own === null, next }); // as the mint wrote it
       filling = true;
       filled = undefined;
       gen = next;

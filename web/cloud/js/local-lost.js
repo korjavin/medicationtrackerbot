@@ -153,7 +153,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
           ['file', 'If you saved a backup file', 'It’s complete up to the day you saved it.'],
           reminders,
         ],
-        later: decide,
+        later: 'You can close the app and decide later. Nothing changes until you choose below.', // on a small screen the buttons are out of sight
         main: ['Bring back what’s left', () => bringBack({ damagedOk: true })],
       },
     };

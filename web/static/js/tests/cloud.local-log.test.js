@@ -478,7 +478,65 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(logCalls('log.complete')).toEqual([]);
         });
 
-        it('a store without a generation beside a log that never got complete: a new one, the old one dropped', async () => {
+        // Rule B14: the old text of an edited note goes at the next start.
+        it('a note, new, edited or deleted, is sent as one to clean up after; nothing else is', async () => {
+            await logged();
+            const save = (type, id, content, deleted = false) => port().put(type, { recordId: id, clientTs: Date.now(), deleted, ...(deleted ? {} : { content, weight: 80, measured_at: '2026-12-20T08:00:00Z', created_at: '2026-12-20T08:00:00Z' }) });
+            const holds = (text) => JSON.stringify(shell.log.active.file).includes(text);
+            await save('weight', 'w', 'old weight');
+            await wait(5);
+            await save('weight', 'w', 'new weight');
+            await settled();
+            shell.log.restart();
+            expect(holds('old weight')).toBe(true);
+            await save('note', 7, 'old text');
+            await wait(5);
+            await save('note', 7, 'new text');
+            await settled();
+            expect(holds('old text')).toBe(true);
+            shell.log.restart();
+            expect(holds('old text')).toBe(false);
+            expect(holds('new text')).toBe(true);
+            await save('note', 7, null, true);
+            await settled();
+            expect(shell.log.active.file.filter((e) => e.type === 'note').every((e) => e.clean === true)).toBe(true);
+            expect(shell.log.active.file.filter((e) => e.type !== 'note').some((e) => 'clean' in e)).toBe(false);
+            await logged();
+            await expectLogEqualsStore();
+        });
+
+        // A damaged log set aside may be the only good copy. The mint in between
+        // leaves a generation, so the next begin no longer sees that there was none.
+        it.each([
+            ['', false],
+            [', stopped before the first begin', true],
+        ])('a store that came back empty without a word, beside a log cut short and one set aside%s: both are kept', async (_, stopped) => {
+            await logged();
+            await put(80);
+            await settled();
+            const damaged = shell.log.active;
+            shell.log.damaged = true;
+            shell.on['log.append'] = () => DEAD;
+            await boot();
+            await vi.waitFor(() => expect(logCalls('log.append')).toHaveLength(1));
+            shell.on = {};
+            const cut = shell.log.active;
+            expect(shell.log.aside).toEqual([damaged]);
+            await loseDatabase();
+            shell.state = 'none';
+            if (stopped) {
+                shell.on['log.begin'] = () => DEAD;
+                await boot();
+                await vi.waitFor(() => expect(logCalls('log.begin')).toHaveLength(1));
+                shell.on = {};
+            }
+            await logged();
+            expect(shell.log.kept).toEqual([damaged, cut]);
+            expect((await logKeys()).logKeep).toBeUndefined();
+            await expectLogEqualsStore();
+        });
+
+        it('a store without a generation beside a log that never got complete: a new one, the old one is kept', async () => {
             await logged();
             await put(80);
             await settled();
@@ -488,7 +546,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.state = 'none';
             await logged();
             expect(shell.log.active.gen).not.toBe(gen);
-            expect(shell.log.kept).toEqual([]);
+            expect(shell.log.kept.map((l) => l.gen)).toEqual([gen]);
             await expectLogEqualsStore();
         });
 

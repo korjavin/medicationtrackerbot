@@ -1021,6 +1021,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(seen).toEqual([DL15]);
                 plain();
                 expect(text()).toContain('Entries can be missing or oldCheck your medicines, doses and stock before you rely on them.');
+                expect(text()).toContain('You can close the app and decide later. Nothing changes until you choose below.');
                 expect(buttons()).toEqual(['Bring back what’s left', ...DL1]);
                 await new Promise((r) => { setTimeout(r, 700); });
                 expect(reload).not.toHaveBeenCalled();
