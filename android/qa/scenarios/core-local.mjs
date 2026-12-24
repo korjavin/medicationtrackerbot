@@ -14,6 +14,7 @@ export default async function coreLocal(ctx) {
     // The initial 23:00 visual boot already established a put-if-absent ledger cut. A clock
     // jump backwards cannot generate new doses before it. Reuse local-smoke's neutral-page
     // fresh-origin setup so the FIRST seeded ledger is initialized at the required 07:00.
+    await ctx.forgetLocalState(p);
     await p.goto(`${ctx.LOCAL_ORIGIN}/qa/scenes.json`, { waitUntil: 'load' });
     r.wiped = await p.evaluate(async () => {
       localStorage.clear(); sessionStorage.clear();

@@ -4584,6 +4584,12 @@ body:has(.wg-callbar--dock) .wg-toasts {
     overscroll-behavior-x: contain;
     scroll-snap-type: x mandatory;
     scrollbar-width: none;
+    /* A strip that starts inside a screen pixel lets a box the page scrolled to
+       its very end (Notes, as the keyboard opens) stand one screen pixel past
+       what a finger can scroll to. Chromium then spends the next sideways swipe
+       on pulling the box back, and the exercise stays (med-mtpw). This makes the
+       engine measure the strip from its own top edge. */
+    will-change: transform;
 }
 
 .wg-session-strip::-webkit-scrollbar {

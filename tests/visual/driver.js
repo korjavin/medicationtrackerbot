@@ -535,6 +535,10 @@
                     await window.apiCall(`/api/workout/sessions/delete?id=${s.id}`, 'DELETE');
                 }
             }
+        } else if (step.keepToasts) {
+            const sm = window.SyncManager;
+            const show = sm.showToast.bind(sm);
+            sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
         } else if (step.clockAdvance) {
             // Moves this load's pinned clock on by that many minutes: every
             // load reads 23:00, so a session started in an earlier scene would

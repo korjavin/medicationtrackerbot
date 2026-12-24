@@ -670,6 +670,43 @@ html{overscroll-behavior-y:contain}
     .wg-btn--busy::before { animation-duration: 3s; }
 }
 
+/* The screen shown instead of the app when local mode's records are gone or
+   cannot be opened (web/cloud/js/local-lost.js, bd med-4kmt.2): the kit's
+   .wg-shell over .wg-shell__foot, full size. The middle scrolls, the buttons
+   stay. Below --z-confirm: its dialog and passphrase sheet open over it. */
+.wg-held {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-modal) + 10);
+    height: auto;
+    padding-top: env(safe-area-inset-top);
+}
+
+.wg-held > .wg-shell,
+.wg-held > .wg-shell__foot {
+    padding-inline: max(24px, 50% - 240px);
+}
+
+.wg-held > .wg-shell__foot {
+    padding-bottom: max(34px, env(safe-area-inset-bottom) + 12px);
+}
+
+/* Large system text: the label wraps, the button grows. */
+.wg-held > .wg-shell__foot > .wg-btn {
+    height: auto;
+    min-height: var(--wg-h-md);
+    padding-block: 10px;
+    white-space: normal;
+}
+
+.wg-held > .wg-shell__foot > .wg-btn--lg {
+    min-height: var(--wg-h-lg);
+}
+
+.wg-held .wg-shell__title:focus {
+    outline: 0;
+}
+
 /* W1 footer (bd med-ta2n.1): the kit .wg-shell__foot docked to the bottom of
    the scrolling overlay — primary on top, Skip / "Have an invite?" below. */
 .wg-firstrun-foot {
