@@ -1424,9 +1424,12 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
 // Changes a Replace had taken away and that are newer than that snapshot come
 // back with it. No bump row in the store = the old build never got past its
 // bump (a replace drops an earlier one), so its cursor is right.
-// A new import that takes its place on a store marked incomplete goes back in
-// the replace's own transaction (armImport).
-async function rewindOldImport() {
+// `arm`: a new import takes its place, so the marker is set in the same
+// transaction. False: the store is marked incomplete and nothing was changed,
+// only the replace itself arms that one (armImport). A page that dies in between
+// would leave a marker that uploads this store as the account.
+async function rewindOldImport({ arm = false } = {}) {
+  let done = true;
   await withTx(['records', 'sync_meta'], (tx) => {
     const meta = tx.objectStore('sync_meta');
     const pending = meta.get('forceSnapshotPending');
@@ -1438,6 +1441,13 @@ async function rewindOldImport() {
     const bump = tx.objectStore('records').get(IMPORT_BUMP_RECORD_ID);
     bump.onsuccess = () => {
       const importGen = gen.result ?? NO_IMPORT_GEN;
+      if (arm) {
+        done = !(marked.result > 0);
+        if (!done) return;
+        for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: importGen })) meta.put(value, key);
+        // Nor may a load that began before the marker, in any tab, mark the store after it.
+        if (!pending.result) meta.put(crypto.randomUUID(), SYNC_GEN_KEY);
+      }
       if (!pending.result || honest.result === importGen) return;
       meta.put(importGen, IMPORT_HONEST_KEY);
       if (typeof cursor.result !== 'number' || (!bump.result && !(marked.result > 0))) return;
@@ -1446,9 +1456,10 @@ async function rewindOldImport() {
       // the pull loads that state in place of the import.
       meta.put(marked.result > 0 ? 0 : Math.min(cursor.result, floor.result ?? 0), 'localLastSeq');
       meta.put(crypto.randomUUID(), SYNC_GEN_KEY); // as in bootstrap: nothing in flight puts the old cursor back
-      if (bump.result) meta.put({ seq: cursor.result, clientTs: bump.result.clientTs, id: bump.result.id }, 'importSent');
+      if (bump.result && !arm) meta.put({ seq: cursor.result, clientTs: bump.result.clientTs, id: bump.result.id }, 'importSent');
     };
   });
+  return done;
 }
 
 // Resolves true when the pull reached the end of the server's tail, false when
@@ -1761,17 +1772,7 @@ export async function markForceSnapshotPending() {
   // that a permanent write-error wedged on, and its snapshot bump bypasses the
   // wedge-guarded flushPending — so without clearing here the device lands the
   // import but leaves syncWedged set, silently blocking every later writeRecord.
-  // Not on a store marked incomplete: only the replace itself arms that one
-  // (armImport). A page that dies in between would leave a marker that uploads
-  // this store as the account (bd med-y5xo).
-  if ((await readMeta()).integrityErrors > 0) return;
-  await rewindOldImport(); // an older build's cursor, before its marker is overwritten
-  await withStore('sync_meta', 'readwrite', (store) => {
-    const gen = store.get(IMPORT_GEN_KEY);
-    gen.onsuccess = () => {
-      for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: gen.result ?? NO_IMPORT_GEN })) store.put(value, key);
-    };
-  });
+  return rewindOldImport({ arm: true });
 }
 
 // The notice an overtaken import leaves behind: durable until the person has

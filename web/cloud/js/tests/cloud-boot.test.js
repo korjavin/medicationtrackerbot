@@ -1772,7 +1772,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
           calls.order.push('replace');
         },
         forceSnapshot: async () => { calls.forceSnapshot += 1; calls.order.push('snapshot'); },
-        markForceSnapshotPending: async () => { calls.markForceSnapshotPending += 1; calls.order.push('mark'); },
+        markForceSnapshotPending: async () => { calls.markForceSnapshotPending += 1; calls.order.push('mark'); return true; }, // false: the store is marked incomplete
         dropPendingForTypes: async (types) => { calls.dropPendingForTypes.push(types); calls.order.push('drop'); },
         allRecordTags,
         // The real sync.js evictTags (window.DataStore.invalidateTags, never
@@ -1827,6 +1827,13 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     const run = window.CloudVault.importAll(VAULT_JSON, { mode });
     if (refused) await expect(run).rejects.toThrow(refused); else await run;
     expect(sync.calls.order).toEqual(refused ? [] : ['mark', 'drop', 'replace', 'evict', 'snapshot', 'evict']);
+  });
+
+  it('refuses a merge when another tab marks the store incomplete after the check', async () => {
+    const sync = syncModule({ isBootstrapped: async () => true, healMarkedStore: async () => true, markForceSnapshotPending: async () => false });
+    const window = await bootWithSync(sync);
+    await expect(window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
+    expect(sync.calls.order).toEqual([]);
   });
 
   // The same with the real sync.js: B's saved state holds the mailbox key, which

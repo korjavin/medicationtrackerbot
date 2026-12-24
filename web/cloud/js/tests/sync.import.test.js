@@ -348,3 +348,30 @@ it('a 426 is asked once per page load and loses nothing; the reloaded page uploa
   expect(await open(reloaded, ctx)).toEqual(['bp-1', 'bp-file', 'bp-mine']);
   expect(await fresh()).toEqual(['bp-1', 'bp-file', 'bp-mine']);
 });
+
+// A restore marks the store, then replaces it. When the page dies in between,
+// the marker must not upload a store another tab could not load the account into.
+it.each(['before', 'after'])('another tab that marks the store incomplete just %s the restore marks it: nobody loses anything', async (when) => {
+  const { server, ctx, a, b, fresh } = await setup();
+  await save(b, ctx, 'bp-2');
+  expect(await b.sync.forceSnapshot(ctx)).toBe('synced'); // above A's cursor
+  server.snapshotGarbled = true;
+  const tab2 = await device(server, ctx, a.idb);
+  let reached;
+  let release;
+  const asked = new Promise((resolve) => { reached = resolve; });
+  const held = new Promise((resolve) => { release = resolve; });
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (String(url) === '/api/sync/snapshot' && init?.method !== 'POST') { reached(); await held; }
+    return server.fetch(url, init);
+  });
+  const load = tab2.sync.pullOnOpen(ctx);
+  await asked;
+  if (when === 'before') { release(); await load; }
+  expect(await a.sync.markForceSnapshotPending()).toBe(when === 'after');
+  if (when === 'after') { release(); await load; }
+  expect((await meta(a)).integrityErrors ?? 0).toBe(when === 'before' ? 1 : 0);
+  server.snapshotGarbled = false;
+  expect(await open(await device(server, ctx, a.idb), ctx)).toEqual(['bp-1', 'bp-2']);
+  expect(await fresh()).toEqual(['bp-1', 'bp-2']);
+});
