@@ -171,11 +171,11 @@ export default async function widgetTake(ctx) {
 
     await ctx.step('3. the app opens: one dose at the time of the tap, the stock down by one', async () => {
       page = await open();
-      const got = await until('the dose taken in the app', async () => { const s = await state(page, 'Candecor'); return s.taken.length && s; });
-      r.candecor = got;
+      await until('the dose taken in the app', async () => (await state(page, 'Candecor')).taken.length);
+      await until('an empty queue', async () => !(await queue()).includes(TAKE)); // the stock is written after the dose
+      const got = r.candecor = await state(page, 'Candecor');
       expect(got.taken.length === 1 && Math.abs(got.taken[0] - r.pressedAt) <= 10, `taken ${JSON.stringify(got)}, pressed ${r.pressedAt}`);
       expect(got.stock === START_STOCK - 1, `stock ${got.stock}`);
-      await until('an empty queue', async () => !(await queue()).includes(TAKE));
     });
 
     await ctx.step('4. taken in the app, then tapped on a widget with an older list: one dose', async () => {
