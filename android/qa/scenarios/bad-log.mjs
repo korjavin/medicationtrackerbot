@@ -265,8 +265,9 @@ export default async function badLog(ctx) {
       expect(!(await aside()).length, `after the erase: ${await aside()}`);
     });
     await ctx.step('with an account in between: joined, left on this phone, then Settings → Erase deletes it', async () => {
-      const set = async (when) => expect((await aside()).join() === 'wg-aside-1.leveldb', `${when}: ${await aside()}`);
+      const set = async (when) => expect((await aside()).join() === 'wg-aside-1.end,wg-aside-1.leveldb', `${when}: ${await aside()}`);
       await place('log', 'hand-bad-middle');
+      await as('echo end > no_backup/wg-aside-1.end'); // as a repair leaves it
       page = await phone.openTo('lost', 'damaged again');
       await startNew();
       await phone.stop();

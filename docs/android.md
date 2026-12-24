@@ -1683,8 +1683,14 @@ WebView 113.
   started before the phone's first unlock can't read the folder and makes no
   WebView; it leaves the cut to the first WebView. **A new `WebView(...)` in the
   app needs `LogCut.beforeWebView` on the line above it** (`LogCutTest` checks).
-- **Which WebView:** the installed package's version, all four numbers. From
-  160.0.8195.60 on no file is opened. A version that can't be read runs the cut.
+- **Which WebView:** the check runs on every version. Only the cut of an unfinished end depends on
+  the installed package's version, all four numbers: from 160.0.8195.60 on that end stays, because
+  the engine there drops it itself and starts a new log. It still writes on behind a write that a full
+  phone refused, in the same process, and by its source still deletes a damaged database, so
+  [setting it aside](#a-damaged-database-is-set-aside-bd-med-4kmt22) has no limit. A version that
+  can't be read runs the cut.
+- **What it costs:** every start reads the whole newest log. Emulator, median of 5: 32 ms for 4 MB and
+  134 ms for 32 MB on WebView 113, 202 and 326 ms on 124.
 - **What:** in the local origin's folder (the one the
   [backup rules](#local-mode-backup-bd-med-nt9p325) name) the `.log` with the
   highest number, never the latest time. It is read from its first byte, one
@@ -1697,7 +1703,7 @@ WebView 113.
   `MANIFEST-<number>` and a line end (a path counts as invalid), or names a file
   that isn't there, no MANIFEST is touched.
 - **What counts as bad** is exactly what the engine's reader reports as damage (LevelDB's
-  `db/log_reader.cc`; bd med-4kmt.22), because on such a report it deletes the database.
+  `db/log_reader.cc`, the same file in WebView 113, 124 and 160.0.8195.60; bd med-4kmt.22), because on such a report it deletes the database.
   Four shapes that only look damaged follow it too. In the last, partly filled block a
   piece that claims more bytes than the file has is an unfinished end, whatever its type and
   length say. A first piece without content, then the record from its start, is fine.
@@ -1729,14 +1735,14 @@ WebView 113.
   and `shell manifest cut <kind> …ms=<n>`: `cut
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad … aside bytes=<n>` (what was set
   aside, blobs included; left out if it can't be read) or
-  `bad … aside failed <class>` (next section), `unfinished` (not cut, because the other file is bad), `no-folder`, `no-log`, `not-needed` (the WebView is
-  new enough), `changed` (the file grew while it was read) or `error <class>`;
+  `bad … aside failed <class>` (next section), `unfinished` (not cut: the WebView is new enough, or the other file is bad), `no-folder`, `no-log`,
+  `changed` (the file grew while it was read) or `error <class>`;
   for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
-  `not-needed`, `no-lock`, `in-use` (another process has the database open; tried again
+  `no-lock`, `in-use` (another process has the database open; tried again
   for about a second [after a restart](#the-restart-on-a-full-phone-bd-med-4kmt19)) and an
   error while taking the lock stand for both files, in the log's line.
   The two times add up to all that the check adds to a start, but for storing the
-  last line. No path, no content. `clean`, `not-needed` and `no-folder` say that nothing was
+  last line. No path, no content. `clean`, `unfinished` and `no-folder` say that nothing was
   wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
   because every reminder's start writes one and they would push out the line
   about a cut. Every other kind stays, each time.
@@ -1789,12 +1795,13 @@ batch with nothing left over).
   save, which the page was told had failed.
 - **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
   piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
-  open record should go on. From there the same holds. On a phone without any room the end
-  can't be kept; the log is cut all the same, which needs no room.
+  open record should go on. From there the same holds.
+- **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
   that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
   without a word. The folder is set aside like a bad one.
-- **Everything else** is as before: a bad log is set aside, an unfinished end cut.
+- **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
+  and setting aside run on every version.
 - **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
   almost <why> aside …` where whole entries stand behind the damage but it isn't that shape:
   `manifest`, `header`, `grid` (not at a multiple of 4,096), `between` (the same, with a chain of clean-ups that
@@ -1802,7 +1809,7 @@ batch with nothing left over).
   (no clean-up).
 
 Limits: an entry that is split over two blocks is not seen by the look, so behind a bad end the
-folder is set aside, and behind an unfinished one it is cut off as today. The clean-up of a large restore is
+folder is set aside, and behind an unfinished one it goes with the end, as today. The clean-up of a large restore is
 usually split. On a phone that stays full, the start after a repair can end set aside too, when the
 engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file of about 0.5 KB until an erase. It is
 evidence, not a way back.
@@ -1821,7 +1828,8 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 - **Order:** the blobs first. Next to a fresh database the engine deletes a blob folder it
   finds. Killed between the two, the next start still finds the damaged log and moves the rest
   to the same number. `LOCK` goes along, still held. Both files are read before either
-  is cut: when one is bad, the other's unfinished end stays too.
+  is cut: when one is bad, the other's unfinished end stays too. Only when an error ended the first read of
+  the MANIFEST and a second one finds it bad is the log already cut: what is set aside then lacks its unfinished end.
 - **The person** sees the loss screen, as after a deletion: the page finds no records under
   `has-data`. The texts are the same. With less than about 100 KB free the engine can't make a
   new database either: then first "can't be opened right now", and the loss screen once there is room.
@@ -1848,8 +1856,7 @@ there (bd med-4kmt.25).
 **Not back below this version:** an older build doesn't know these folders, so its erase answers
 that all is deleted and leaves them. A database whose state was still
 `none` (LocalState) opens as a new install without a word, as before. With no room at all the
-diagnostics line may never reach the disk. A WebView from 160.0.8195.60 on is not checked, so nothing is
-set aside there.
+diagnostics line may never reach the disk.
 
 QA scenario
 [`bad-log`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
@@ -1917,7 +1924,8 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
   reminder shown twice records one dose.
 - **The old process still has the database open** (`in-use`): the cut is tried again for
-  about a second, only in a process a restart started and before its first WebView. If
+  about a second, only in a process a restart started and before its first WebView, on every WebView
+  version: an engine opened over an unchecked log could delete a damaged database. If
   it is still held then, `local.state` answers `restarts: 3`: the page opens nothing and
   shows "can't be opened". The first `in-use` line stays in the log also when a later try
   worked: the last line of a start counts.

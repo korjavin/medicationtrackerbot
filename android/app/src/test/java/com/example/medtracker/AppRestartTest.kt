@@ -446,18 +446,6 @@ class AppRestartTest {
         }
     }
 
-    /** An account opened and left again on this phone does not touch it; the erase after that finds it. */
-    @Test
-    fun anAccountInBetweenLeavesWhatWasSetAsideToTheNextErase() {
-        val f = setAside()
-        val a = activity(local = false)
-        MainActivity::class.java.getDeclaredField("host").apply { isAccessible = true }.set(a, "a.example.com")
-        assertTrue(bridge(a, "account.leave", JSONObject().put("then", "local"), "https://a.example.com/")!!.getBoolean("result"))
-        assertTrue(f.exists() && end.exists())
-        assertTrue(bridge(activity(), "local.reset")!!.getBoolean("result"))
-        assertFalse(f.exists() || end.exists())
-    }
-
     /** The attest key goes with the first try, also when its answer is an error; the trial pass stays (bd med-egb3). */
     @Test
     fun aResetThatFailsHasDroppedTheKeyAndTheNextOneEnds() {

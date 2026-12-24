@@ -3,7 +3,6 @@ title: A save refused on a full phone does not cost the records
 platforms: [android]
 preconditions:
   - The app without an account, with records in it
-  - Android System WebView older than 160.0.8195.60 (Android Settings → Apps → Android System WebView)
   - The phone's storage almost full, about 3.5 MB free
 steps:
   - Save entries until the phone refuses one and the app restarts
@@ -14,5 +13,5 @@ invariants:
   - Copy diagnostics has one line about it that starts with "shell log cut", without any record in it
   - Settings → Erase also deletes what was kept of a repaired log
 covered_by:
-  android: manual  # partial: android/qa/scenarios/bad-log.mjs (emulator, WebView 113 and 124) puts rebuilt damaged logs in place; android/app/src/test/java/com/example/medtracker/LogCutTest.kt repairs a real one; by hand: a save really refused on a full phone
+  android: manual  # partial: android/qa/scenarios/bad-log.mjs (emulator, WebView 113 and 124; not yet on 160.0.8195.60 or later) puts rebuilt damaged logs in place; android/app/src/test/java/com/example/medtracker/LogCutTest.kt repairs a real one; by hand: a save really refused on a full phone
 source: [med-4kmt.24]

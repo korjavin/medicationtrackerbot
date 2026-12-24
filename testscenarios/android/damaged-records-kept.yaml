@@ -3,7 +3,6 @@ title: Damaged records are kept on the phone until they are erased
 platforms: [android]
 preconditions:
   - The app without an account, with records in it, and its database log damaged (made by hand on an emulator)
-  - Android System WebView older than 160.0.8195.60 (Android Settings → Apps → Android System WebView)
   - The phone's storage almost full
 steps:
   - Open the app
@@ -17,5 +16,5 @@ invariants:
   - Copy diagnostics has a "shell log cut bad" or "shell manifest cut bad" line that says "aside" and how many bytes, without any record in it
   - A log that only ends in the middle of an entry still opens with every record
 covered_by:
-  android: manual  # partial: android/qa/scenarios/bad-log.mjs (emulator, WebView 113 and 124) covers all but two: a second damaged database is in android/app/src/test/java/com/example/medtracker/LogCutTest.kt only; by hand: a restore from a backup file on the loss screen keeps the files
+  android: manual  # partial: android/qa/scenarios/bad-log.mjs (emulator, WebView 113 and 124; not yet on 160.0.8195.60 or later) covers all but two: a second damaged database is in android/app/src/test/java/com/example/medtracker/LogCutTest.kt only; by hand: a restore from a backup file on the loss screen keeps the files
 source: [med-4kmt.22]
