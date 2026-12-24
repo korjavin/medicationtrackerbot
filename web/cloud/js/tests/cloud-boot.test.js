@@ -1763,6 +1763,8 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         const m = await refused();
         vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
         await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+        vi.stubGlobal('fetch', async () => new Response('{"snapshot_seq":')); // breaks off
+        await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
         expect(await texts(m.a, m.ctx)).toEqual(['only here']);
         expect(await m.a.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
       });

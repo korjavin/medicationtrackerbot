@@ -2069,11 +2069,17 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
   // one a peer's import removed. The pull below brings back what is above it.
   // Not over an import the server refused: this store is its only copy.
   const before = await readMeta();
-  const heal = !healTried && before.integrityErrors > 0 && !importRefused(before);
+  const heal = !healTried && before.integrityErrors > 0 && !importRefused(before)
+    && (retryForcedSnapshot || Date.now() >= bootstrapRetryAt); // a wake waits out the backoff
   if (heal) {
     healTried = true;
-    if ((await bootstrap(ctx)) === null) return; // an import landed meanwhile: push that first
-    if (offline || authExpired) healTried = false; // nothing was downloaded
+    const landed = await bootstrap(ctx).catch(() => undefined); // the download broke off
+    if (landed === null) return; // an import landed meanwhile: push that first
+    if (landed) resetBootstrapBackoff();
+    else if (landed === undefined || offline || authExpired) { // nothing was downloaded
+      healTried = false;
+      backOffBootstrap();
+    }
   }
   await pullTail(ctx);
   if (heal) invalidateAndRefresh(allRecordTags());
@@ -2093,7 +2099,7 @@ export async function healMarkedStore(ctx) {
   if (meta.forceSnapshotPending || importRefused(meta)) return rowsOnlyInSnapshot(ctx);
   healTried = true;
   const before = tailPulls;
-  if (!(await bootstrap(ctx))) return false;
+  if (!(await bootstrap(ctx).catch(() => false))) return false; // a download that broke off too
   await pullTail(ctx);
   if (tailPulls !== before) return true;
   // Refused with the store reloaded: repaint, the next pull brings the tail.
@@ -2104,8 +2110,9 @@ export async function healMarkedStore(ctx) {
 async function rowsOnlyInSnapshot(ctx) {
   const res = await timedFetch('/api/sync/snapshot').catch(() => null);
   if (res?.status === 204) return [];
-  if (res?.status !== 200) return false;
-  const rows = await readSnapshot(ctx, await res.json()).catch(() => []); // unreadable: nothing to add
+  const body = res?.status === 200 && await res.json().catch(() => null);
+  if (!body) return false;
+  const rows = await readSnapshot(ctx, body).catch(() => []); // unreadable: nothing to add
   const here = new Set((await readAllRecords()).map((r) => r.recordId));
   return rows.filter((r) => !here.has(r.recordId));
 }
