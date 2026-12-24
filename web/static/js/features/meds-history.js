@@ -10,7 +10,7 @@
 // safeConfirm, withSubmit, formatDate, editingMedId, medications, loadMeds,
 // loadTimeline, switchTab, window.DataStore, window.PushModalState, window.ModalManager,
 // window.MedTrackerDB, and meds.js's timeline flip (_applyOptimisticTimeline /
-// _tlPatchRows / _tlDoseName; its pending-set flip is what Today's Next up reads
+// _tlPatchRows / _tlDoses; its pending-set flip is what Today's Next up reads
 // too). The optimistic helpers (_commitOptimistic / _rollbackOptimistic,
 // _optimisticNextIntake / _settleDoseWrite / _actOnDoses) are also reached by
 // features/meds.js via bare name, so they stay function-scoped globals here
@@ -1077,16 +1077,15 @@ async function skipSelectedMedications() {
     });
 }
 
-// "Candecor 08:00" for a refused dose neither the sheet nor the timeline knows:
-// from the caller's own dose, else from a slot id (_medOccId's rule) and the
-// medicine list. Null when that names nothing either.
+// "Candecor 08:00", a refused dose's medicine and planned time: from its
+// timeline row, the caller's own dose, or a slot id (_undoDoses). A dose only
+// the sheet knows has its name alone: an edit sheet's time is when it was
+// taken. Null when nothing names it.
 function _refusedDoseLabel(id, doses) {
-    const slot = /^intake-(.+)-(\d+)$/.exec(id);
-    const dose = (doses || []).find((d) => String(d.occId) === id)
-        || (slot && { medId: slot[1], plannedAt: Number(slot[2]) * 1000 });
-    if (!dose) return null;
+    const dose = _tlDoses([id])[0] || _undoDoses([id], doses)[0] || {};
     const med = (Array.isArray(medications) ? medications : []).find((m) => String(m.id) === String(dose.medId));
-    const name = dose.name || (med && med.name);
+    const sheetNames = window.PushModalState.getMedConfirmNames();
+    const name = (med && med.name) || dose.name || sheetNames.find((_, i) => String(_medConfirmOccId(i)) === id);
     if (!name) return null;
     const at = new Date(dose.plannedAt);
     if (Number.isNaN(at.getTime())) return name;
@@ -1094,21 +1093,11 @@ function _refusedDoseLabel(id, doses) {
 }
 
 // The message for the doses /api/doses/act refused, so the user sees *which*
-// medicine did not change: its name from the sheet (PushModalState), the
-// timeline row or _refusedDoseLabel. One that has no name makes the whole
-// message general; an internal id is never shown (bd med-jza7).
+// ones did not change. One without a name makes the whole message general; an
+// internal id is never shown (bd med-jza7).
 function _describeIntakeUpdateFailures(failures, doses = null) {
     const list = Array.isArray(failures) ? failures : [];
-    const names = window.PushModalState.getMedConfirmNames();
-    const labels = list.map((f) => {
-        if (!f || f.id == null) return null;
-        const id = String(f.id);
-        const idx = names.findIndex((_, i) => String(_medConfirmOccId(i)) === id);
-        // A timeline row's own Take has no sheet: its name is on the row.
-        return (idx !== -1 && names[idx])
-            || (typeof _tlDoseName === 'function' && _tlDoseName(id))
-            || _refusedDoseLabel(id, doses);
-    });
+    const labels = list.map((f) => (f && f.id != null ? _refusedDoseLabel(String(f.id), doses) : null));
     if (labels.length === 0 || labels.some((l) => !l)) {
         return "Couldn't update some medications. Please try again.";
     }

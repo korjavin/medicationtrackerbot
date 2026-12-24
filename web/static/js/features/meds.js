@@ -707,20 +707,12 @@ function _tlPatchRows(patches) {
 }
 
 // The timeline's rows (window ∪ pending) for these occIds, as
-// {occId, medId, plannedAt, name}; unknown ids are left out.
+// {occId, medId, plannedAt, tz, name}; unknown ids are left out.
 function _tlDoses(occIds) {
     const state = _medsTimelineState;
     const byOcc = new Map([...(state.pending || []), ...(state.rows || [])].filter(Boolean).map((r) => [String(r.occId), r]));
     return occIds.map((id) => byOcc.get(String(id))).filter(Boolean)
-        .map((r) => ({ occId: String(r.occId), medId: r.medId, plannedAt: r.plannedAt, name: r.name }));
-}
-
-// A dose's medication name off the timeline's rows, or null.
-function _tlDoseName(occId) {
-    const [dose] = _tlDoses([occId]);
-    if (!dose) return null;
-    const med = Array.isArray(medications) ? medications.find((m) => String(m.id) === String(dose.medId)) : null;
-    return (med && med.name) || dose.name || null;
+        .map((r) => ({ occId: String(r.occId), medId: r.medId, plannedAt: r.plannedAt, tz: r.tz, name: r.name }));
 }
 
 // The optimistic row of a past log (no plan behind it) until the re-read.
@@ -885,7 +877,7 @@ async function _tlBulk(action, date) {
     const n = occIds.length;
     safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
         detail: _tlDayName(date),
-        action: { label: 'Undo', onClick: () => _tlAct('undo', [{ occIds }]) },
+        action: { label: 'Undo', onClick: () => _tlAct('undo', [{ occIds }], pending) },
         duration: 8000, tapPause: true,
     });
     return true;

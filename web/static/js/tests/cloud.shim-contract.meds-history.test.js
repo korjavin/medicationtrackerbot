@@ -1433,13 +1433,15 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
                 expect((await intakes()).map((r) => r.status)).toEqual(['SKIPPED']);
                 expect(sheetOpen(window)).toBe(true);
 
-                // A caller without its own rows (an Undo): the medicine list names it, else no id is shown.
+                // The caller's row names an id of another form (Undo passes its rows on). Without
+                // rows the medicine list names a slot id, else the message is general.
                 window.safeToast.mockClear();
+                await window._tlAct('undo', [{ occIds: ['old-7'] }], [{ occId: 'old-7', medId: 7, name: 'Candecor', plannedAt: planned.toISOString() }]);
                 window.medications = [{ id: 1, name: 'Candecor' }];
                 await window._tlAct('take', [{ occIds: [slotId(planned.getTime())] }]);
                 window.medications = [];
                 await window._tlAct('take', [{ occIds: [slotId(planned.getTime())] }]);
-                expect(window.safeToast.mock.calls.map((c) => c[0])).toEqual([named, 'Couldn\'t update some medications. Please try again.']);
+                expect(window.safeToast.mock.calls.map((c) => c[0])).toEqual([named, named, 'Couldn\'t update some medications. Please try again.']);
             });
 
             it.each([['with', 0, 8], ['without', -3, 8]])('sheet closed during a slow look-up, %s a dose near: no question, nothing saved, a sheet opened since stays', async (_, day, hour) => {
