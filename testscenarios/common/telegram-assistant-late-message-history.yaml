@@ -9,7 +9,7 @@ steps:
 invariants:
   - The second question is answered in the context of the first
   - At most the last five exchanges go to the AI, all from the hour before the message
-  - Nothing written after a message goes to the AI with it, also when the message is handled late
+  - No message sent after yours goes to the AI with it, and no reply to one, also when yours is handled late
   - A message handled late does not remove newer exchanges from the assistant's memory
 covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js
