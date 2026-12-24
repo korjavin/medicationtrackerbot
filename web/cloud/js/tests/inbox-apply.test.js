@@ -4016,6 +4016,34 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 }
             });
 
+            it('a due dose from more than six hours before, still today, counts as well', async () => {
+                vi.setSystemTime((SLOT_UNIX + 18 * 3600 + 5) * 1000);
+                const p = await run([early(at(EVENING), {})], { records: await vaultAt({ times: '{"type":"daily","times":["02:00","20:00"]}' }), text: free('took my pill', 16 * 3600) });
+                expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+            });
+
+            it('a snoozed dose counts as due', async () => {
+                const records = await vaultAt();
+                await records.put('intake', { recordId: PLANNED, clientTs: 1, deleted: false, medication_id: 'med-a', scheduled_at: SLOT_ISO, taken_at: null, status: 'PENDING', snoozed_until: iso(SLOT_UNIX + 10 * 3600), source: 'schedule' });
+                const p = await run([early(at(EVENING), {})], { records });
+                expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+            });
+
+            it.each([
+                ['a due dose of another medicine', only20, (records) => records.put('medication', { recordId: 'med-b', name: 'Amlodipine', dosage: '5mg', schedule: '{"type":"daily","times":["00:00"]}', created_at: '2025-12-01T00:00:00Z', deleted: false, clientTs: 1 })],
+                ['an extra dose that was undone', only20, async (records) => {
+                    const domain = createIntakeDomain({ records, now: () => (SLOT_UNIX + 1800) * 1000, timeZone: 'UTC', via: 'app' });
+                    await domain.logPast('med-a', SLOT_UNIX * 1000);
+                    await domain.act({ occIds: [(await records.list('intake'))[0].recordId], action: 'undo' });
+                }],
+                ['a dose that came due after the message, before it was handled', '{"type":"daily","times":["03:00","20:00"]}', () => {}],
+            ])('%s does not stop the question', async (_name, times, seed) => {
+                const records = await vaultAt({ times });
+                await seed(records);
+                const p = await run([early(at(EVENING), {})], { records });
+                expect(p.replies()).toEqual([question('generic')]);
+            });
+
             it('a model that ran out of steps may have missed something: no question', async () => {
                 const p = await run(Array(8).fill(early(at(EVENING), {})), { records: await vaultAt({ times: only20 }), now: 15 });
                 expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
