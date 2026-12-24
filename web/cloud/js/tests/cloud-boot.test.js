@@ -1692,6 +1692,8 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       const before = [...server.snapshots];
       vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
       await expect(importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+      vi.stubGlobal('fetch', async () => new Response('{"snapshot_seq":')); // breaks off
+      await expect(importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
       expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
       expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ integrityErrors: 1, importPending: false });
       expect(server.snapshots).toEqual(before);
@@ -1767,6 +1769,12 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
         expect(await texts(m.a, m.ctx)).toEqual(['only here']);
         expect(await m.a.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+      });
+
+      it('stays when a merge is refused', async () => {
+        const m = await refused();
+        await expect(m.importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
       });
 
       it('a second replace that lands keeps the mailbox key', async () => {
