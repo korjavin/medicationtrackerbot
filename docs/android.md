@@ -1751,20 +1751,30 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   picked at that moment is not delivered.
 - **`restarts`** (0 to 3): automatic restarts in a row. One more than this process's
   own number when it is younger than 60 s, else 1; `{fresh: true}`, the person's own
-  *Try again*, gives 2. At 3 the page stops asking. The number travels in the launch,
+  *Try again*, gives 2. At 3 the page stops asking; if it asks all the same within
+  those 60 s, the shell ends the app and doesn't start it again. The number travels in the launch,
   never on disk, with the time since boot: it counts only in a process that started 0
   to 10 s after that, and not in an activity Android rebuilt. It stays the same for
   the life of the process.
 - **`note`**: the app restarted by itself and the page has not told the person yet. In
   `wg_local_state`, set by a restart without `fresh`; cleared by
   `local.state {noted: true}`, `local.reset` and `LocalWipe.run`. A full phone may
-  refuse it; then the message is missing.
+  refuse it, so the launch carries it too, under the number's rule. It is missing only
+  when it could not be stored and the app was not started again.
+- **Reminders:** an alarm that goes off while the process ends is lost, and with it the
+  next one. The first start after a restart sets it again from the stored rows, also
+  behind the app lock and at "can't be opened".
+- **A save picker answered after the process ended:** the file to save is gone. The
+  empty document the picker has just made is deleted, and the app says that the file
+  could not be saved. A file with content, or an older one, is never deleted.
 
 Limits: another app can start the activity with a forged number, which shows one
 "can't be opened" screen and touches no record. A running rest timer, an opening
 from a reminder that waits behind the lock, and a backup running at that moment are
-lost with the process. Under a permission window the number does not grow: Android
-rebuilds the app itself.
+lost with the process. So are the last seconds of `localStorage`, which Chromium
+writes with a delay: a delete still in its Undo time comes back, and a stock number
+can stay old until the next change of the stock. L8: writes refused more than 60 s
+after each start restart the app every time, without an end to the row.
 
 QA scenario
 [`app-restart`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).

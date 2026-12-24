@@ -243,7 +243,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        AppRestart.atCreate(intent, savedInstanceState != null)
+        AppRestart.atCreate(this, intent, savedInstanceState != null)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         // Edge to edge on Android 14 too (targetSdk 35+ only enforces it from 15):
         // layoutBars owns the bar and keyboard insets on every version.

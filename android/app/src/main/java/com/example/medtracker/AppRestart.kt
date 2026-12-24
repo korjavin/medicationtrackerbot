@@ -1,6 +1,7 @@
 package com.example.medtracker
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.Process
@@ -19,6 +20,7 @@ object AppRestart {
     const val LIMIT = 3
     private const val COUNT = "wgRestarts"
     private const val AT = "wgRestartAt"
+    private const val NOTE = "wgRestartNote"
     /** A process younger than this at the call continues the row, an older one starts it again. */
     private const val ROW_MS = 60_000L
     private const val STAMP_MS = 10_000L
@@ -26,10 +28,18 @@ object AppRestart {
     /** Set by the process's first activity, then fixed: null = none yet. */
     internal var carried: Int? = null
     val count get() = carried ?: 0
+    /** The launch says the message is still owed: a full phone may not have stored it ([LocalState.owed]). */
+    internal var note = false
 
     /** Every MainActivity.onCreate, before the page loads. [rebuilt]: Android made the activity again from its saved state. */
-    fun atCreate(intent: Intent?, rebuilt: Boolean) {
-        if (carried == null) carried = read(intent, rebuilt, Process.getStartElapsedRealtime())
+    fun atCreate(c: Context, intent: Intent?, rebuilt: Boolean) {
+        if (carried != null) return
+        val n = read(intent, rebuilt, Process.getStartElapsedRealtime())
+        carried = n ?: 0
+        note = n != null && intent?.getBooleanExtra(NOTE, false) == true
+        // An alarm that went off while the last process ended is lost, and with it the next one. Here, not in
+        // local.state: the app may stay locked, or stop at "can't be opened", where no page sends a new list.
+        if (count > 0 || LocalState.owed(c)) runCatching { Notifications.arm(c) }
     }
 
     /**
@@ -37,10 +47,10 @@ object AppRestart {
      * The stamp (time since boot) tells: this process must have started within [STAMP_MS] after it. Not
      * measured to now: a slow phone would drop every number, and the loop would never end.
      */
-    internal fun read(intent: Intent?, rebuilt: Boolean, processStart: Long): Int {
+    internal fun read(intent: Intent?, rebuilt: Boolean, processStart: Long): Int? {
         val n = intent?.getIntExtra(COUNT, 0) ?: 0
         val at = intent?.getLongExtra(AT, -1) ?: -1
-        return if (!rebuilt && n in 0..LIMIT && at >= 0 && processStart - at in 0..STAMP_MS) n else 0
+        return n.takeIf { !rebuilt && it in 0..LIMIT && at >= 0 && processStart - at in 0..STAMP_MS }
     }
 
     /** [fresh], the person's own Try again: one below [LIMIT], so one tap is one try. */
@@ -52,21 +62,25 @@ object AppRestart {
 
     /**
      * Ends the process; does not return. [inFront] starts the app again, else nothing is started: Android can
-     * refuse it, and it would close a picker on top. From [stopPage] on nothing may stop the end.
+     * refuse it, and it would close a picker on top. Nor after the last of a row: the page does not ask then,
+     * unless it never learned the number, and that must not go on forever. From [stopPage] on nothing may stop the end.
      */
     fun run(a: Activity, fresh: Boolean, inFront: Boolean, shell: SharedPreferences, log: SharedPreferences, diag: (String) -> Unit, stopPage: () -> Unit) {
-        val n = next(count, SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime(), fresh)
+        val age = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
+        val n = next(count, age, fresh)
+        val start = inFront && (fresh || count < LIMIT || age >= ROW_MS)
         runCatching(stopPage)
         runCatching {
             // An empty commit() writes what apply() left waiting. Best effort: the phone is full.
             if (!shell.edit().commit()) diag("shell restart settings not stored")
             if (!fresh && !LocalState.owe(a)) diag("shell restart message not stored")
-            diag("shell restart ${if (inFront) "n=$n" else "end only"}")
+            diag("shell restart ${if (start) "n=$n" else "end only"}")
             if (!log.edit().commit()) Log.w("AppRestart", "diagnostics not stored")
         }
-        if (inFront) runCatching {
+        if (start) runCatching {
             a.startActivity(
-                Intent.makeRestartActivityTask(a.componentName).putExtra(COUNT, n).putExtra(AT, SystemClock.elapsedRealtime())
+                Intent.makeRestartActivityTask(a.componentName).putExtra(COUNT, n)
+                    .putExtra(NOTE, !fresh || LocalState.owed(a)).putExtra(AT, SystemClock.elapsedRealtime())
             )
         }.onFailure { Log.w("AppRestart", "not started again: ${it.javaClass.simpleName}") }
         Process.killProcess(Process.myPid())

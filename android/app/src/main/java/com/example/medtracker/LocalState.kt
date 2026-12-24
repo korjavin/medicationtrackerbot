@@ -42,13 +42,13 @@ object LocalState {
         return false
     }
 
-    fun owed(c: Context): Boolean = prefs(c).getBoolean(NOTE, false)
-    fun owe(c: Context) = setOwed(c, true)
-    fun shown(c: Context) = setOwed(c, false)
+    fun owed(c: Context): Boolean = AppRestart.note || prefs(c).getBoolean(NOTE, false)
+    fun owe(c: Context) = storeOwed(c, true)
+    fun shown(c: Context) = storeOwed(c, false).also { if (it) AppRestart.note = false }
 
     /** As [set]: false when it did not reach the disk, nothing written when it is so already. */
-    private fun setOwed(c: Context, on: Boolean): Boolean {
-        if (on == owed(c)) return true
+    private fun storeOwed(c: Context, on: Boolean): Boolean {
+        if (on == prefs(c).getBoolean(NOTE, false)) return true
         val p = prefs(c)
         if (p.edit().putBoolean(NOTE, on).commit()) return true
         p.edit().putBoolean(NOTE, !on).apply()

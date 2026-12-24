@@ -4,6 +4,8 @@
 //    2 with fresh; neither the call nor a message right behind it is answered.
 // 2. In the background: the process ends, nothing starts; opened by hand 0, the message owed until {noted}.
 // 3. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
+// 4. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
+//    then, and after the window is answered?
 import { PLAIN, call, expect, makePhone } from '../local-state-lib.mjs';
 
 export const retry = false;
@@ -113,6 +115,25 @@ export default async function appRestart(ctx) {
       page = await attach();
       is(await state(page), 0, true, how);
     }
+  });
+  await ctx.step('measured: under a permission window', async () => {
+    const p = (r.permission = {});
+    const top = async () => (await shell('dumpsys activity activities')).split('\n').filter((l) => /ResumedActivity/.test(l)).map((l) => l.trim().slice(0, 160));
+    await shell(`pm revoke ${pkg} android.permission.POST_NOTIFICATIONS`); // ends the app
+    await shell(`pm clear-permission-flags ${pkg} android.permission.POST_NOTIFICATIONS user-set user-fixed`);
+    page = await phone.open();
+    call(page, 'notifications.requestPermission').catch(() => {});
+    await sleep(4000);
+    p.window = await top();
+    p.askedOnTop = p.window.some((l) => /permission/i.test(l));
+    const old = await restart(page, {});
+    await sleep(4000);
+    p.after = { top: await top(), pid: (await pid()) || 'none', old };
+    await ctx.shot('permission-after-restart');
+    await shell('input keyevent KEYCODE_BACK');
+    await sleep(4000);
+    p.answered = { top: await top(), pid: (await pid()) || 'none', inFront: await ctx.inForeground() };
+    await ctx.shot('permission-answered');
   });
   r.ok = true;
   ctx.log('APP RESTART', JSON.stringify(r));

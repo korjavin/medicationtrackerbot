@@ -1,6 +1,8 @@
 package com.example.medtracker
 
 import android.app.Activity
+import android.app.AlarmManager
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -23,6 +25,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowProcess
 import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
@@ -36,16 +39,18 @@ class AppRestartTest {
     private val dir = File(c.dataDir, "shared_prefs")
     private val shell get() = c.getSharedPreferences("shell", Context.MODE_PRIVATE)
 
-    @Before fun aNewProcess() { AppRestart.carried = null }
-    @After fun forget() { AppRestart.carried = null }
+    @Before @After fun aNewProcess() {
+        AppRestart.carried = null
+        AppRestart.note = false
+    }
 
     private fun field(a: MainActivity, name: String, v: Boolean) =
         MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.setBoolean(a, v)
 
     /** Not created (no WebView here), as in LocalStateTest: the op reads only its fields and prefs. */
-    private fun activity(local: Boolean = true, resumed: Boolean = true, outbound: Boolean = false, prompting: Boolean = false) =
+    private fun activity(local: Boolean = true, resumed: Boolean = true, outbound: Boolean = false) =
         Robolectric.buildActivity(MainActivity::class.java).get().also {
-            field(it, "local", local); field(it, "resumed", resumed); field(it, "outbound", outbound); field(it, "prompting", prompting)
+            field(it, "local", local); field(it, "resumed", resumed); field(it, "outbound", outbound)
         }
 
     /** The page's message through MainActivity.onBridge: its one answer, or null. Two would lift the page's block. */
@@ -65,13 +70,18 @@ class AppRestartTest {
         assertTrue("the process ends", ShadowProcess.wasKilled(Process.myPid()))
         return shadowOf(a).nextStartedActivity
     }
-    private fun start(i: Intent?, rebuilt: Boolean = false, processStart: Long = SystemClock.elapsedRealtime()) = AppRestart.read(i, rebuilt, processStart)
+    private fun start(i: Intent?, rebuilt: Boolean = false, processStart: Long = SystemClock.elapsedRealtime()) = AppRestart.read(i, rebuilt, processStart) ?: 0
+    /** The process that launch starts (its start is 0 here, so the stamp is moved there). */
+    private fun nextProcess(i: Intent, rebuilt: Boolean = false) {
+        aNewProcess()
+        AppRestart.atCreate(c, Intent(i).putExtra("wgRestartAt", Process.getStartElapsedRealtime()), rebuilt)
+    }
     private fun state(a: MainActivity = activity(), args: JSONObject? = null) = bridge(a, "local.state", args)!!
     private val fresh = JSONObject().put("fresh", true)
 
     @Test
     fun restartsInARowCountUpToThreeAndAnOldProcessStartsAgainAtOne() {
-        for (want in listOf(1, 2, 3, 3)) {
+        for (want in listOf(1, 2, 3)) {
             val i = restart()!!
             assertEquals(MainActivity::class.java.name, i.component!!.className)
             assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK, i.flags)
@@ -79,8 +89,9 @@ class AppRestartTest {
             assertEquals(want, AppRestart.count)
             assertEquals(want, state().getJSONObject("result").getInt("restarts"))
         }
+        assertNull("a fourth within a minute only ends the app", restart())
+        assertNull("only a true counts as fresh", restart(args = JSONObject().put("fresh", "true")))
         assertEquals("the person's own try", 2, start(restart(args = fresh)))
-        assertEquals("only a true counts as fresh", 3, start(restart(args = JSONObject().put("fresh", "true"))))
         assertEquals("59.9 s", 3, AppRestart.next(2, 59_999, false))
         assertEquals("60 s", 1, AppRestart.next(2, 60_000, false))
         ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
@@ -111,13 +122,13 @@ class AppRestartTest {
     fun aSlowStartKeepsTheNumberAndOnlyTheFirstActivityDecides() {
         val sent = Intent().putExtra("wgRestarts", 2).putExtra("wgRestartAt", Process.getStartElapsedRealtime())
         ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
-        AppRestart.atCreate(sent, rebuilt = false)
+        AppRestart.atCreate(c, sent, rebuilt = false)
         assertEquals(2, AppRestart.count)
-        AppRestart.atCreate(Intent(), rebuilt = false)
+        AppRestart.atCreate(c, Intent(), rebuilt = false)
         assertEquals("the same process", 2, AppRestart.count)
         AppRestart.carried = null
-        AppRestart.atCreate(Intent(), rebuilt = false)
-        AppRestart.atCreate(sent, rebuilt = false)
+        AppRestart.atCreate(c, Intent(), rebuilt = false)
+        AppRestart.atCreate(c, sent, rebuilt = false)
         assertEquals("a number that comes to a running app", 0, AppRestart.count)
     }
 
@@ -128,7 +139,6 @@ class AppRestartTest {
             "in the background" to activity(resumed = false),
             "a picker on top" to activity(resumed = false, outbound = true),
             "a picker on its way up" to activity(outbound = true),
-            "the phone's check on top" to activity(resumed = false, prompting = true),
         )) {
             LocalState.shown(c)
             assertNull(name, restart(a))
@@ -197,9 +207,19 @@ class AppRestartTest {
         }
         assertTrue(LocalState.shown(c))
         full {
-            assertEquals(1, start(restart()))
+            val sent = restart()!!
+            assertEquals(1, start(sent))
             assertFalse("nothing left behind in memory", LocalState.owed(c))
-            assertFalse("not owed: no write", state(args = JSONObject().put("noted", true)).has("error"))
+            // The launch brings the message the disk refused, also through the person's own try.
+            nextProcess(sent)
+            assertTrue(state().getJSONObject("result").getBoolean("note"))
+            nextProcess(restart(args = fresh)!!)
+            assertTrue(state().getJSONObject("result").getBoolean("note"))
+            assertFalse("not on the disk: no write", state(args = JSONObject().put("noted", true)).getJSONObject("result").getBoolean("note"))
+            nextProcess(restart(args = fresh)!!)
+            assertFalse("shown: not carried on", state().getJSONObject("result").getBoolean("note"))
+            nextProcess(sent, rebuilt = true)
+            assertFalse("the number's rule holds for it too", state().getJSONObject("result").getBoolean("note"))
         }
         val log = c.getSharedPreferences("diag", Context.MODE_PRIVATE).getString("log", "")!!
         assertTrue(log, log.contains("shell restart message not stored") && log.contains("shell restart n=1"))
@@ -212,6 +232,27 @@ class AppRestartTest {
         restart()
         assertTrue(File(dir, "shell.xml").readText().contains(LocalLock.KEY))
         assertTrue(File(dir, "diag.xml").readText().contains("shell restart n=1"))
+    }
+
+    /** The alarm that went off while the old process ended is gone; the next start sets it again, page or not. */
+    @Test
+    fun afterARestartTheReminderAlarmIsSetAgain() {
+        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        val at = System.currentTimeMillis() / 1000 + 3600
+        fun next(start: () -> Unit): Long? {
+            Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(JSONObject().put("fireAtUnix", at).put("body", "b")))
+            shadowOf(alarms).scheduledAlarms.toList().forEach { a -> a.operation?.let { alarms.cancel(it) } }
+            start()
+            return shadowOf(alarms).peekNextScheduledAlarm()?.triggerAtTime
+        }
+        val sent = restart()!!
+        assertEquals("started again", at * 1000, next { nextProcess(sent) })
+        assertEquals("only ended, opened by hand", at * 1000, next { nextProcess(Intent()) })
+        LocalState.shown(c)
+        assertNull("no restart before", next { nextProcess(Intent()) })
+        Notifications.clear(c)
     }
 
     @Test
