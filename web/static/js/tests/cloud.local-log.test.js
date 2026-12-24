@@ -972,6 +972,22 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
         });
 
+        it('a shell older than shell.ops has no log: it is not asked again with every save', async () => {
+            shell.on['shell.ops'] = () => { throw new Error('unsupported: shell.ops'); };
+            await boot();
+            await put(80);
+            await wait();
+            const asks = () => shell.calls.filter((c) => c.op === 'shell.ops').length;
+            const before = asks();
+            expect(before).toBeGreaterThan(0);
+            await put(81);
+            await put(82);
+            await wait();
+            expect(asks()).toBe(before);
+            expect(logCalls()).toEqual([]);
+            expect(lines).toEqual([]);
+        });
+
         it('behind the lock a save still reaches the log', async () => {
             await logged();
             shell.locked = true;
