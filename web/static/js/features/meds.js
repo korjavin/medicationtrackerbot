@@ -821,8 +821,8 @@ async function _applyOptimisticTimeline(mutator) {
 
 // The timeline's own writes (row Take / Skip, bulk, the bulk Undo): flip the
 // rows in place (a take or skip also clears the dose from Today's
-// next-intake card), POST /api/doses/act once per batch ({occIds, takenAt?} —
-// one taken_at each), then settle: the doses that landed stay, only refused
+// next-intake card), POST /api/doses/act once per batch ({occIds, takenAt?,
+// onResult?: gets the answer} — one taken_at each), then settle: the doses that landed stay, only refused
 // ones go back, named in a toast (bd med-2l38). Resolves the occIds (String)
 // that applied — a partial failure keeps the landed ones, so a caller's Undo
 // covers exactly those. doses ({occId, medId, plannedAt}): the caller's own rows for the
@@ -848,7 +848,7 @@ async function _tlAct(action, batches, doses = null) {
     for (const b of batches) {
         let refused;
         try {
-            refused = await _actOnDoses(action, b.occIds, b.takenAt);
+            refused = await _actOnDoses(action, b.occIds, b.takenAt, {}, b.onResult);
         } catch (_) {
             refused = b.occIds;
         }

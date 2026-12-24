@@ -11,6 +11,7 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
+import { setPageClock } from './helpers/frontend-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { createApiRouter } from '../../../cloud/js/apishim.js';
 
@@ -1110,6 +1111,333 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
 
         const meds = await window.apiCall('/api/medications');
         expect(meds[0].inventory_count).toBe(4);
+    });
+
+    // bd med-qwkt: a log near an open planned dose. Day D is Mon 13.07.2026.
+    describe('Log a dose near an open planned dose', () => {
+        const D = Date.UTC(2026, 6, 13);
+        const at = (h, m = 0) => D + h * HOUR_MS + m * 60000;
+        const iso = (ms) => new Date(ms).toISOString();
+        const slotId = (ms) => `intake-1-${ms / 1000}`;
+        const slot = (ms, over = {}) => seedIntake({ recordId: slotId(ms), scheduled_at: iso(ms), clientTs: 1, ...over });
+        const taken = (ms) => slot(ms, { status: 'TAKEN', taken_at: iso(ms) });
+        const openEnv = (schedule, intake = [], nowMs = at(21)) => {
+            env = loadCloudShimFrontendEnv({
+                seedRecords: {
+                    medication: [seedMedication({
+                        name: 'Candecor', dosage: '16 mg', schedule: JSON.stringify(schedule),
+                        created_at: iso(D - 30 * DAY_MS), clientTs: 1
+                    })],
+                    intake
+                },
+                now: () => nowMs,
+                timeZone: 'UTC'
+            });
+            return env.window;
+        };
+        const near = async (window, ms) => (await window.apiCall(`/api/doses/open-near?med=1&at=${encodeURIComponent(iso(ms))}`))?.occId ?? null;
+        const daily = (...times) => ({ type: 'daily', times });
+
+        beforeEach(() => { globalThis.fetch = vi.fn().mockResolvedValue({ ok: true }); });
+        afterEach(() => { delete globalThis.fetch; });
+
+        it('daily 08:00: open from 04:00 up to 20:00, nothing outside; taken or skipped is no question, snoozed is', async () => {
+            const eight = at(8);
+            let window = openEnv(daily('08:00'), [slot(eight)]);
+            for (const ms of [at(4), at(7, 10), at(8), at(19, 59), at(20)]) expect(await near(window, ms), iso(ms)).toBe(slotId(eight));
+            for (const ms of [at(3, 59), at(20, 1)]) expect(await near(window, ms), iso(ms)).toBeNull();
+            expect(await window.apiCall('/api/doses/open-near?med=1&at=never')).toBeNull();
+            env.cleanup();
+
+            for (const [over, want] of [
+                [{ status: 'TAKEN', taken_at: iso(at(8, 5)) }, null],
+                [{ status: 'SKIPPED' }, null],
+                [{ snoozed_until: iso(at(22)) }, slotId(eight)]
+            ]) {
+                window = openEnv(daily('08:00'), [slot(eight, over)]);
+                expect(await near(window, at(9)), JSON.stringify(over)).toBe(want);
+                env.cleanup();
+            }
+        });
+
+        it('only the nearest planned dose counts, a taken one too; a tie goes to the earlier', async () => {
+            const window = openEnv(daily('08:00', '14:00', '20:00'), [slot(at(8)), taken(at(14)), slot(at(20))]);
+            expect(await near(window, at(12))).toBeNull();
+            expect(await near(window, at(10, 30))).toBe(slotId(at(8)));
+            expect(await near(window, at(17, 30))).toBe(slotId(at(20)));
+            env.cleanup();
+            const tied = openEnv(daily('08:00', '14:00'), [slot(at(8)), slot(at(14))]);
+            expect(await near(tied, at(11))).toBe(slotId(at(8)));
+            expect(await near(tied, at(11, 1))).toBe(slotId(at(14)));
+        });
+
+        it('weekly keeps to the two caps; an as-needed medicine never asks', async () => {
+            const window = openEnv({ type: 'weekly', days: [1], times: ['08:00'] }, [slot(at(8))], at(23));
+            expect(await near(window, at(3))).toBeNull();
+            expect(await near(window, at(21))).toBeNull();
+            expect(await near(window, at(19))).toBe(slotId(at(8)));
+            env.cleanup();
+            expect(await near(openEnv({ type: 'as_needed' }), at(9))).toBeNull();
+        });
+
+        it('log-past stays a manual extra; its answer names the open planned dose, and nothing when there is none or the read fails', async () => {
+            const window = openEnv(daily('08:00'), [slot(at(8))]);
+            const log = (ms) => window.apiCall('/api/medications/log-past', 'POST', { medication_id: 1, taken_at: iso(ms) });
+            const res = await log(at(9, 10));
+            expect(res.open_planned_dose).toEqual({ occ_id: slotId(at(8)), planned_at: iso(at(8)) });
+            const rows = await env.records.list('intake');
+            const stored = rows.find((r) => r.recordId === res.id);
+            expect(res.id).toMatch(/^intake-manual-/);
+            expect(stored).toMatchObject({ status: 'TAKEN', taken_at: iso(at(9, 10)) });
+            expect(stored).not.toHaveProperty('open_planned_dose');
+            expect(rows.find((r) => r.recordId === slotId(at(8))).status).toBe('PENDING');
+            expect(await log(at(20, 30))).not.toHaveProperty('open_planned_dose');
+        });
+
+        it('the assistant\'s "yes, that was the planned dose": the pair the op names leaves one dose taken at the logged time', async () => {
+            const { CATALOG } = await import('../../../cloud/js/mcp-responder.js');
+            const text = CATALOG.find((op) => op.id === 'medications.log_past').description;
+            const window = openEnv(daily('08:00'), []);
+            const call = (operation_id, params) => window.CloudMCPDispatcher.handle('mcp_call', {
+                operation_id, params, mode: 'write', intent: 'the person said so'
+            });
+            const log = (await call('medications.log_past', { medication_id: 1, taken_at: iso(at(9, 10)) })).result;
+            const near = log.open_planned_dose;
+            expect(near.planned_at).toBe(iso(at(8)));
+
+            for (const name of ['medications.confirm_schedule', 'scheduled_at', 'medication_ids', 'taken_at', 'medications.intake.update', 'SKIPPED']) expect(text).toContain(name);
+            const confirmed = await call('medications.confirm_schedule', { scheduled_at: near.planned_at, medication_ids: [log.medication_id], taken_at: log.taken_at });
+            expect(confirmed.result).toEqual({ status: 'confirmed' });
+            const updated = await call('medications.intake.update', { updates: [{ id: log.id, status: 'SKIPPED' }] });
+            expect(updated.result).toEqual({ updated: 1, failed: 0, failures: [] });
+
+            const rows = await env.records.list('intake');
+            expect(rows).toHaveLength(2);
+            expect(rows.find((r) => r.recordId === near.occ_id)).toMatchObject({ status: 'TAKEN', taken_at: iso(at(9, 10)) });
+            expect(rows.find((r) => r.recordId === log.id).status).toBe('SKIPPED');
+            expect((await window.apiCall('/api/medications'))[0].inventory_count).toBe(4);
+            expect(globalThis.fetch).toHaveBeenCalledWith('/api/telegram/cancel-refire', expect.objectContaining({ body: JSON.stringify({ callback: `s:${at(8) / 1000}` }) }));
+            expect((await window.apiCall(`/api/doses?from=${iso(at(0))}&to=${iso(at(21))}&status=due,snoozed`))).toEqual([]);
+        });
+
+        // A look-up that never answers: the intake reads of openPlannedNear hang.
+        const hangLookup = () => {
+            const real = env.records.changesSince;
+            env.records.changesSince = () => { throw new Error('no cache'); };
+            const list = env.records.list;
+            env.records.list = (type) => (type === 'intake' ? new Promise(() => {}) : list(type));
+            return () => { env.records.changesSince = real; env.records.list = list; };
+        };
+
+        it('a look-up that never answers counts as none after 2 s, on the page\'s route', async () => {
+            const window = openEnv(daily('08:00'), [slot(at(8))]);
+            hangLookup();
+            const started = Date.now();
+            expect(await window.apiCall(`/api/doses/open-near?med=1&at=${encodeURIComponent(iso(at(9)))}`)).toBeNull();
+            expect(Date.now() - started).toBeLessThan(4000);
+        });
+
+        it('after an assistant\'s log a look-up that never answers still gives the answer, without the field', async () => {
+            const window = openEnv(daily('08:00'), [slot(at(8))]);
+            let release;
+            const put = env.records.put;
+            env.records.put = async (type, record) => {
+                const res = await put(type, record);
+                if (type === 'medication') release = hangLookup(); // the log's last write: the med's stock count
+                return res;
+            };
+            const res = await window.apiCall('/api/medications/log-past', 'POST', { medication_id: 1, taken_at: iso(at(9)) });
+            release();
+            expect(res.status).toBe('TAKEN');
+            expect(res).not.toHaveProperty('open_planned_dose');
+            expect((await env.records.list('intake')).filter((r) => r.recordId.startsWith('intake-manual-'))).toHaveLength(1);
+        });
+
+        describe('on the page', () => {
+            // Wed 15.07.2026, 14:00 local, for the page and the domain.
+            const NOW = new Date(2026, 6, 15, 14);
+            const localAt = (days, h, m = 0) => new Date(2026, 6, 15 + days, h, m);
+            const clockOf = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+            const settle = () => new Promise((r) => { setTimeout(r, 0); });
+            const dialog = (window) => window.document.querySelector('mt-modal.mt-confirm-modal');
+            const openSheet = (planned, takenAt, dosage = '16 mg', intake = [slot(planned.getTime())]) => {
+                const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                const hhmm = `${String(planned.getHours()).padStart(2, '0')}:${String(planned.getMinutes()).padStart(2, '0')}`;
+                env = loadCloudShimFrontendEnv({
+                    seedRecords: {
+                        medication: [seedMedication({
+                            name: 'Candecor', dosage, schedule: JSON.stringify(daily(hhmm)), created_at: iso(NOW.getTime() - 30 * DAY_MS), clientTs: 1
+                        })],
+                        intake
+                    },
+                    now: () => NOW.getTime(),
+                    timeZone: zone
+                });
+                const { window } = env;
+                setPageClock(window, NOW);
+                window.safeToast = vi.fn();
+                window.loadMeds = vi.fn();
+                window.loadTimeline = vi.fn();
+                window.showMedicationConfirmModal([1], ['Candecor'], takenAt.toISOString(), 'log_past', []);
+                const p = (n) => String(n).padStart(2, '0');
+                window.document.getElementById('med-confirm-datetime').value = `${takenAt.getFullYear()}-${p(takenAt.getMonth() + 1)}-${p(takenAt.getDate())}T${p(takenAt.getHours())}:${p(takenAt.getMinutes())}`;
+                return window;
+            };
+            const ask = async (window) => {
+                const done = window.confirmLogPast();
+                await vi.waitFor(() => { if (!dialog(window)) throw new Error('no question yet'); });
+                return { done, modal: dialog(window) };
+            };
+            const pick = (modal, text) => [...modal.querySelectorAll('button')].find((b) => b.textContent.includes(text)).click();
+            const sheetOpen = (window) => !window.document.getElementById('med-confirm-modal').classList.contains('hidden');
+            const intakes = () => env.records.list('intake');
+            const stockOf = async (window) => (await window.apiCall('/api/medications'))[0].inventory_count;
+
+            it('asks before any write; Yes takes the planned dose at the entered time, once', async () => {
+                const planned = localAt(0, 8);
+                const takenAt = localAt(0, 9, 10);
+                const window = openSheet(planned, takenAt);
+                const { done, modal } = await ask(window);
+                expect(modal.textContent).toContain(`Was this your ${clockOf(planned)} dose?`);
+                expect(modal.textContent).toContain(`Candecor · 16 mg, taken at ${clockOf(takenAt)}`);
+                expect(modal.textContent).toContain(`The ${clockOf(planned)} dose stays open`);
+                expect(window.document.activeElement.textContent.trim()).toBe('Cancel');
+                expect((await intakes()).map((r) => r.status)).toEqual(['PENDING']);
+
+                pick(modal, `Yes, the ${clockOf(planned)} dose`);
+                await done;
+                const rows = await intakes();
+                expect(rows).toHaveLength(1);
+                expect(rows[0]).toMatchObject({ recordId: slotId(planned.getTime()), status: 'TAKEN', taken_at: takenAt.toISOString() });
+                expect(await stockOf(window)).toBe(4);
+                expect(globalThis.fetch).toHaveBeenCalledWith('/api/telegram/cancel-refire', expect.anything());
+                expect(window.safeToast).toHaveBeenCalledWith(`${clockOf(planned)} dose marked taken`, 'info');
+                expect(sheetOpen(window)).toBe(false);
+            });
+
+            it('No logs an extra dose and leaves the planned one open', async () => {
+                const window = openSheet(localAt(0, 8), localAt(0, 9, 10));
+                const { done, modal } = await ask(window);
+                pick(modal, 'No, an extra dose');
+                await done;
+                const rows = await intakes();
+                expect(rows).toHaveLength(2);
+                expect(rows.find((r) => !r.recordId.startsWith('intake-manual-')).status).toBe('PENDING');
+                expect(await stockOf(window)).toBe(4);
+                expect(window.safeToast).toHaveBeenCalledWith('Intake logged!', 'info');
+                expect(sheetOpen(window)).toBe(false);
+            });
+
+            it('Cancel saves nothing and the sheet stays with its time; a tap beside the dialog waits 1.5 s', async () => {
+                const window = openSheet(localAt(0, 8), localAt(0, 9, 10), '');
+                const value = window.document.getElementById('med-confirm-datetime').value;
+                const first = await ask(window);
+                expect(first.modal.textContent).toContain('Candecor, taken at');
+                window.document.querySelector('.mt-confirm-backdrop').click();
+                await settle();
+                expect(dialog(window)).not.toBeNull();
+                pick(first.modal, 'Cancel');
+                await first.done;
+                expect((await intakes()).map((r) => r.status)).toEqual(['PENDING']);
+                expect(sheetOpen(window)).toBe(true);
+                expect(window.document.getElementById('med-confirm-datetime').value).toBe(value);
+                expect(window.safeToast).not.toHaveBeenCalled();
+            });
+
+            it('names yesterday’s dose, and a dose of another day by its date', async () => {
+                let planned = localAt(-1, 20);
+                let window = openSheet(planned, localAt(-1, 22, 15));
+                let q = await ask(window);
+                expect(q.modal.textContent).toContain(`Was this yesterday’s ${clockOf(planned)} dose?`);
+                expect(q.modal.textContent).toContain(`Yesterday’s ${clockOf(planned)} dose stays open`);
+                expect(q.modal.textContent).toMatch(/taken \w{3} \d\d\.\d\d at /);
+                pick(q.modal, `Yes, yesterday’s ${clockOf(planned)} dose`);
+                await q.done;
+                expect(window.safeToast).toHaveBeenCalledWith(`Yesterday’s ${clockOf(planned)} dose marked taken`, 'info');
+                env.cleanup();
+
+                planned = localAt(-3, 20);
+                window = openSheet(planned, localAt(-3, 22, 15));
+                q = await ask(window);
+                expect(q.modal.textContent).toContain(`Was this the ${clockOf(planned)} dose on Sun 12.07?`);
+                pick(q.modal, 'Cancel');
+                await q.done;
+                env.cleanup();
+
+                planned = localAt(1, 1);
+                q = await ask(openSheet(planned, localAt(0, 23, 30)));
+                expect(q.modal.textContent).toContain(`Was this tomorrow’s ${clockOf(planned)} dose?`);
+                pick(q.modal, 'Cancel');
+                await q.done;
+            });
+
+            it('a dose after midnight logged in the evening is tomorrow’s: only a forecast until then, Yes stores it taken today', async () => {
+                const planned = localAt(1, 1);
+                const takenAt = localAt(0, 22, 30);
+                const window = openSheet(planned, takenAt, '16 mg', []);
+                expect(await intakes()).toEqual([]);
+                const { done, modal } = await ask(window);
+                const time = clockOf(planned);
+                expect(modal.textContent).toContain(`Was this tomorrow’s ${time} dose?`);
+                expect(modal.textContent).toContain(`Candecor · 16 mg, taken at ${clockOf(takenAt)}`);
+                expect(modal.textContent).toContain(`Tomorrow’s ${time} dose stays open`);
+                pick(modal, `Yes, tomorrow’s ${time} dose`);
+                await done;
+                const rows = await intakes();
+                expect(rows).toHaveLength(1);
+                expect(rows[0]).toMatchObject({ recordId: slotId(planned.getTime()), status: 'TAKEN', taken_at: takenAt.toISOString() });
+                expect(await stockOf(window)).toBe(4);
+                expect(window.safeToast).toHaveBeenCalledWith(`Tomorrow’s ${time} dose marked taken`, 'info');
+                expect(sheetOpen(window)).toBe(false);
+            });
+
+            it('taken elsewhere while the question was open: the message says so, and that time stays', async () => {
+                const planned = localAt(0, 8);
+                const window = openSheet(planned, localAt(0, 9, 10));
+                const { done, modal } = await ask(window);
+                const elsewhere = localAt(0, 8, 5).toISOString();
+                await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [slotId(planned.getTime())], taken_at: elsewhere });
+                pick(modal, `Yes, the ${clockOf(planned)} dose`);
+                await done;
+                expect(window.safeToast.mock.calls).toEqual([['Already taken: Candecor.', 'info']]);
+                const rows = await intakes();
+                expect(rows).toHaveLength(1);
+                expect(rows[0].taken_at).toBe(elsewhere);
+                expect(await stockOf(window)).toBe(4);
+                expect(sheetOpen(window)).toBe(false);
+            });
+
+            it.each([['with', 0, 8], ['without', -3, 8]])('sheet closed during a slow look-up, %s a dose near: no question, nothing saved, a sheet opened since stays', async (_, day, hour) => {
+                const window = openSheet(localAt(day, hour), localAt(0, 9, 10));
+                const real = window.apiCall;
+                let answer;
+                const held = new Promise((resolve) => { answer = resolve; });
+                window.apiCall = vi.fn(async (url, ...rest) => {
+                    if (url.startsWith('/api/doses/open-near')) await held;
+                    return real(url, ...rest);
+                });
+                const before = await intakes();
+                const done = window.confirmLogPast();
+                window.closeMedicationConfirmModal();
+                window.showMedicationConfirmModal([1], ['Candecor'], localAt(0, 10).toISOString(), 'log_past', []);
+                answer();
+                await done;
+                expect(dialog(window)).toBeNull();
+                expect(await intakes()).toEqual(before);
+                expect(window.safeToast).not.toHaveBeenCalled();
+                expect(sheetOpen(window)).toBe(true);
+            });
+
+            it('a failed read asks nothing and logs as before', async () => {
+                const window = openSheet(localAt(0, 8), localAt(0, 9, 10));
+                const real = window.apiCall;
+                window.apiCall = vi.fn((url, ...rest) => (url.startsWith('/api/doses/open-near') ? Promise.reject(new Error('read failed')) : real(url, ...rest)));
+                await window.confirmLogPast();
+                expect(dialog(window)).toBeNull();
+                expect(await intakes()).toHaveLength(2);
+                expect(sheetOpen(window)).toBe(false);
+            });
+        });
     });
 
     // bd med-aa18.5: the Log sheet Take's Undo.
