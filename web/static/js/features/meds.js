@@ -987,7 +987,7 @@ function _tlFoldedDay(list, date, title, day, ctx) {
     const firstAt = day[day.length - 1].localTime;
     const several = new Set(day.map((g) => g.localTime)).size > 1;
     const marked = ['taken', 'skipped'].map((s) => [day.reduce((n, g) => n + (g.state === s ? g.rows.length : 0), 0), s])
-        .map(([n, s]) => (n ? ` · ${n} ${s}` : '')).join('');
+        .map(([n, s]) => (n ? ` · ${n}\u00a0${s}` : '')).join(''); // never "1" / "taken" on two lines
     body.appendChild(_medsEl('span', 'wg-row__meta', `${doses} ${doses === 1 ? 'dose' : 'doses'} · ${several ? 'first ' : ''}${firstAt}${marked}`));
     row.append(lead, body, _medsEl('span', 'wg-tag', 'Planned'), _medsIcon(open ? 'chev-u' : 'chev-d', 'wg-row__chev'));
     const toggle = () => {

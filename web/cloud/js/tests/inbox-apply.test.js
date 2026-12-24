@@ -5,7 +5,7 @@
 // behavior, not of this module's bookkeeping.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createIntakeDomain, dosesAtInstant, earlyDoseText } from '../../../domain/medintake.js';
+import { createIntakeDomain, dosesAtInstant, earlyDoseQuestion, earlyDoseText } from '../../../domain/medintake.js';
 import { boundary } from '../../../domain/lineage.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createTzPlanDomain } from '../../../domain/tzplan.js';
@@ -3183,11 +3183,11 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
     const done = () => ({ content: 'Noted' });
     const never = () => new Promise(() => {});
     // The model takes `sec` per step and answers `script` in order.
-    const slowModel = (sec, ...script) => async () => {
+    const slowModel = (sec, ...script) => async (messages) => {
         await new Promise((r) => { setTimeout(r, sec * SECOND); });
         const next = script.shift();
         if (next instanceof Error) throw next;
-        return typeof next === 'function' ? next() : next;
+        return typeof next === 'function' ? next(messages) : next;
     };
 
     beforeEach(() => {
@@ -3262,7 +3262,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 return answer({ content: JSON.stringify({ items: [{ name: 'eggs', weight_grams: 100, carbs_100g: 1, protein_100g: 13, fat_100g: 11, uncertain: false }] }) });
             }
             p.asked += 1;
-            return answer({ role: 'assistant', ...(await p.model()) });
+            return answer({ role: 'assistant', ...(await p.model(JSON.parse(init.body).messages)) });
         };
         const store = { records, flush: async () => p.uploads, watch: async () => async () => p.wiped };
         const apply = applier({ accountId: 'a' }, { ...store, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
@@ -3945,6 +3945,61 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 return records;
             }
             const ids = async (p) => (await p.taken()).map((r) => r.recordId);
+            // Iris 119862, word for word.
+            const question = (verbosity, dose = '20:00', taken = '01:00') => (verbosity === 'generic'
+                ? `Not saved yet: today's ${dose} dose is still ahead. Which one did you take?\nThat dose, early? Write "I took today's ${dose} dose early, at ${taken}".\nAn extra one? Write "I took an extra dose at ${taken}".\nPlease add the medicine's name.`
+                : `Not saved yet: today's ${dose} dose of Lisinopril is still ahead. Which one did you take?\nThat dose, early? Write "I took today's ${dose} dose of Lisinopril early, at ${taken}".\nAn extra one? Write "I took an extra dose of Lisinopril at ${taken}".`);
+
+            // The scripted model reads dose, time and kind out of the sentence alone;
+            // no real model was asked.
+            it.each(['generic', 'detailed'].flatMap((v) => [120, 2 * 3600].flatMap((later) => [[v, 0, 'the planned dose', later], [v, 1, 'an extra dose', later]])))(
+                'the sentence the question gives is enough to store the dose at its time (%s, sentence %i: %s, %i s later)', async (verbosity, which, _name, later) => {
+                    const DOSE = SLOT_UNIX + 21 * 3600;
+                    const TAKEN = SLOT_UNIX + 18 * 3600 + 600;
+                    const records = await vaultAt({ verbosity, times: '{"type":"daily","times":["00:00","21:00"]}' });
+                    vi.setSystemTime((TAKEN + 5) * 1000);
+                    const asked = await run([early(at(DOSE), {})], { records, text: free('took my pill', TAKEN - MSG_UNIX) });
+                    expect(asked.replies()).toEqual([question(verbosity, '21:00', '18:10')]);
+                    expect(await asked.taken()).toEqual([]);
+
+                    const sentence = [...asked.replies()[0].matchAll(/Write "(.+?)"/g)][which][1];
+                    const clock = (text, re) => { const [, h, m] = text.match(re); return SLOT_UNIX + h * 3600 + m * 60; };
+                    const read = (messages) => {
+                        const said = messages.at(-1).content;
+                        expect(said).toBe(sentence);
+                        if (later > 3600) expect(messages.map((m) => m.role)).toEqual(['system', 'user']); // the first message is forgotten
+                        const taken = clock(said, / at (\d\d):(\d\d)$/);
+                        return said.includes('an extra dose') ? logPast({ extra: true }, taken)
+                            : early(at(clock(said, /today's (\d\d):(\d\d) dose .*early/)), { early: true, taken_at: iso(taken) });
+                    };
+                    vi.setSystemTime((TAKEN + later + 5) * 1000);
+                    // An ignored event first, so that the second message has a number of its own.
+                    const p = await run([read], { records, events: [{ kind: 'newer' }], text: free(sentence, TAKEN + later - MSG_UNIX) });
+                    expect((await p.taken()).map((r) => [r.recordId, Date.parse(r.taken_at)]))
+                        .toEqual([[which ? expect.stringMatching(/^intake-manual-/) : at(DOSE), TAKEN * 1000]]);
+                    expect(await p.stock()).toBe(29);
+                });
+
+            it('the question for two medicines, and none when the dose was taken since', async () => {
+                const records = await vaultAt();
+                await records.put('medication', { recordId: 'med-b', name: 'Amlodipine', dosage: '5mg', schedule: both20, created_at: '2025-12-01T00:00:00Z', deleted: false, clientTs: 1 });
+                const p = await run([early([at(EVENING), `intake-med-b-${EVENING}`], {})], { records });
+                expect(p.replies()).toEqual(['Not saved yet: these doses are still ahead: today\'s 20:00 doses. Write which ones you took early, which were extra, and when.\nPlease add the medicines\' names.']);
+                // Tapped half an hour before: "took my pill" was about that one.
+                for (const sec of [MSG_UNIX - 1800, MSG_UNIX + 1]) {
+                    const tapped = await run([early(at(EVENING), {})], { records: await vaultAt(), events: [button(sec)] });
+                    expect(tapped.replies()).toEqual([UNSURE_TEXT]);
+                }
+            });
+
+            it('the question\'s words for other days, several doses and a late answer (Iris 119862)', () => {
+                const now = Date.UTC(2026, 11, 24, 11); // Thu 24.12, 12:00 in Berlin
+                const ask = (doses, takenH = 0) => earlyDoseQuestion(doses.map(([name, h]) => ({ name, plannedMs: now + h * 3600_000, takenMs: now + takenH * 3600_000 })), { nowMs: now, timeZone: 'Europe/Berlin' });
+                expect(ask([['Candecor', 96]], -13)).toBe('Not saved yet: the 12:00 dose of Candecor on Mon 28.12 is still ahead. Which one did you take?\nThat dose, early? Write "I took the 12:00 dose of Candecor on Mon 28.12 early, at 23:00 yesterday".\nAn extra one? Write "I took an extra dose of Candecor at 23:00 yesterday".');
+                expect(ask([['', 20]], -48)).toBe('Not saved yet: tomorrow\'s 08:00 dose is still ahead. Which one did you take?\nThat dose, early? Write "I took tomorrow\'s 08:00 dose early, at 12:00 on Tue 22.12".\nAn extra one? Write "I took an extra dose at 12:00 on Tue 22.12".\nPlease add the medicine\'s name.');
+                expect(ask([['Metformin', 20], ['Candecor', 9]])).toBe('Not saved yet: these doses are still ahead: today\'s 21:00 dose of Candecor, tomorrow\'s 08:00 dose of Metformin. Write which ones you took early, which were extra, and when.');
+                expect(ask([['', -1]], -3)).toContain('today\'s 11:00 dose was still ahead.');
+            });
 
             it.each([
                 ['doses.act', early(at(EVENING), {})],
@@ -3984,8 +4039,15 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 const claim = { content: 'Logged your extra dose!' };
                 const line = (text) => (verbosity === 'generic' ? text : text.replace(DONE_TEXT, SAVED_LINE)); // never the claim
                 const cases = [
-                    ['it stops', [early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
-                    ['it repeats the call', [early(at(EVENING), {}), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
+                    ['it stops', [early(at(EVENING), {}), claim], question(verbosity), 0],
+                    ['it repeats the call', [early(at(EVENING), {}), early(at(EVENING), {}), claim], question(verbosity), 0],
+                    ['it tried an extra dose first', [logPast(), early(at(EVENING), {}), claim], question(verbosity), 0],
+                    ['it forgot to say that it writes, then stops', [{ ...early(at(EVENING), {}), tool_calls: early(at(EVENING), {}).tool_calls.map((t) => ({ ...t, function: { ...t.function, arguments: t.function.arguments.replace('"write"', '"read_only"') } })) }, early(at(EVENING), {}), claim], question(verbosity), 0],
+                    // Something else may be missing: no question about that dose alone.
+                    ['it stops after two in one step', [both(early(at(EVENING), {}), logPast()), claim], NOT_SAVED_TEXT, 0],
+                    ['it stops, a dose that is due was in the call', [early([PLANNED, at(EVENING)], {}), claim], NOT_SAVED_TEXT, 0],
+                    ['it stops, another entry failed', [call('health.bp.create', { systolic: 120 }), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
+                    ['it stops after an update', [call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN' }] }), claim], NOT_SAVED_TEXT, 0],
                     ['it saves something else', [early(at(EVENING), {}), call('health.bp.create', { measured_at: iso(MSG_UNIX), systolic: 120, diastolic: 80 }), claim], UNSURE_TEXT, 0],
                     ['it takes only the due dose of the two', [early([PLANNED, at(EVENING)], {}), act(), claim], UNSURE_TEXT, 1],
                     ['two in one step, one extra dose', [both(early(at(EVENING), {}), logPast()), logPast({ extra: true }), claim], UNSURE_TEXT, 1],

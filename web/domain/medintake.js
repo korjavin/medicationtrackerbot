@@ -72,13 +72,8 @@ export function openNamedDoses(named, intakes, atMs, { skippedToo = false } = {}
   return out;
 }
 
-// What the Telegram assistant says about the doses it marked as taken before
-// their time (bd med-8mv2, Iris 118120, 118825). `doses`: [{ name, plannedMs }],
-// `name` empty when the person's reminders hide names; atMs: when the message
-// was sent; nowMs: "today". '' for none.
-export function earlyDoseText(doses, { atMs, nowMs, timeZone }) {
-  const ahead = doses.filter((d) => d.plannedMs > atMs).sort((a, b) => a.plannedMs - b.plannedMs);
-  if (!ahead.length) return '';
+// How the Telegram assistant's texts name a dose's day and time, seen from nowMs.
+function doseWords(nowMs, timeZone) {
   const day = (ms) => {
     const p = localDateTimeParts(ms, timeZone);
     return Date.UTC(p.year, p.month - 1, p.day);
@@ -88,13 +83,52 @@ export function earlyDoseText(doses, { atMs, nowMs, timeZone }) {
     const p = localDateTimeParts(ms, timeZone);
     return `${pad2(p.hour)}:${pad2(p.minute)}`;
   };
+  const date = (ms) => {
+    const d = new Date(day(ms));
+    return `on ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()]} ${pad2(d.getUTCDate())}.${pad2(d.getUTCMonth() + 1)}`;
+  };
   const words = (ms, noun) => {
     const own = { '-1': 'yesterday\'s', 0: 'today\'s', 1: 'tomorrow\'s' }[daysOff(ms)];
-    if (own) return `${own} ${clock(ms)} ${noun}`;
-    const d = new Date(day(ms));
-    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()];
-    return `the ${clock(ms)} ${noun} on ${weekday} ${pad2(d.getUTCDate())}.${pad2(d.getUTCMonth() + 1)}`;
+    return own ? `${own} ${clock(ms)} ${noun}` : `the ${clock(ms)} ${noun} ${date(ms)}`;
   };
+  const time = (ms) => clock(ms) + ({ '-1': ' yesterday', 0: '', 1: ' tomorrow' }[daysOff(ms)] ?? ` ${date(ms)}`);
+  return { daysOff, clock, words, time };
+}
+
+// What it asks when nothing was stored because the only doses the message could
+// mean are still ahead (bd med-8mv2, Iris 119862). It gives whole sentences to
+// send back, with the time taken: the assistant never sees this text. `doses`:
+// [{ name, plannedMs, takenMs }], names all empty when the reminders hide them.
+export const EARLY_QUESTION = 'Not saved yet: ';
+export function earlyDoseQuestion(doses, { nowMs, timeZone }) {
+  const { words, time } = doseWords(nowMs, timeZone);
+  const all = [...doses].sort((a, b) => a.plannedMs - b.plannedMs);
+  const hidden = !all.every((d) => d.name);
+  // A message handled late can be answered after the planned time.
+  const past = all.every((d) => d.plannedMs <= nowMs);
+  if (all.length === 1) {
+    const [{ name, plannedMs, takenMs }] = all;
+    const of = hidden ? '' : ` of ${name}`;
+    const dose = words(plannedMs, `dose${of}`);
+    return `${EARLY_QUESTION}${dose} ${past ? 'was' : 'is'} still ahead. Which one did you take?\n`
+      + `That dose, early? Write "I took ${dose} early, at ${time(takenMs)}".\n`
+      + `An extra one? Write "I took an extra dose${of} at ${time(takenMs)}".${hidden ? '\nPlease add the medicine\'s name.' : ''}`;
+  }
+  const same = (ms) => all.filter((d) => d.plannedMs === ms).length;
+  const list = hidden ? [...new Set(all.map((d) => d.plannedMs))].map((ms) => words(ms, same(ms) > 1 ? 'doses' : 'dose'))
+    : all.map((d) => words(d.plannedMs, `dose of ${d.name}`));
+  return `${EARLY_QUESTION}these doses ${past ? 'were' : 'are'} still ahead: ${list.join(', ')}. `
+    + `Write which ones you took early, which were extra, and when.${hidden ? '\nPlease add the medicines\' names.' : ''}`;
+}
+
+// What the Telegram assistant says about the doses it marked as taken before
+// their time (bd med-8mv2, Iris 118120, 118825). `doses`: [{ name, plannedMs }],
+// `name` empty when the person's reminders hide names; atMs: when the message
+// was sent; nowMs: "today". '' for none.
+export function earlyDoseText(doses, { atMs, nowMs, timeZone }) {
+  const ahead = doses.filter((d) => d.plannedMs > atMs).sort((a, b) => a.plannedMs - b.plannedMs);
+  if (!ahead.length) return '';
+  const { daysOff, clock, words } = doseWords(nowMs, timeZone);
   const lines = [];
   for (const d of ahead.filter((x) => x.name)) lines.push(`✅ ${d.name}: ${words(d.plannedMs, 'dose')} is marked as taken.`);
   const unnamed = ahead.filter((d) => !d.name);

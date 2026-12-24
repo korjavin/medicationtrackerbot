@@ -624,7 +624,8 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 berlin(4, '2026-10-24', '22:00', 'upcoming'),
             ]);
             const day = document.querySelector('.wg-tl-day[data-local-date="2026-10-24"]');
-            expect(text(day.querySelector('.wg-row__meta'))).toBe('4 doses · first 08:20 · 1 taken · 1 skipped');
+            // Number and word never break onto two lines.
+            expect(day.querySelector('.wg-row__meta').textContent).toBe('4 doses · first 08:20 · 1\u00a0taken · 1\u00a0skipped');
             expect(text(day.querySelector('.wg-tag'))).toBe('Planned');
             day.click();
             const modal = document.getElementById('med-confirm-modal');

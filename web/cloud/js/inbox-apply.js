@@ -19,7 +19,7 @@
 //     vault we ask the relay to edit its "⏳ Queued" placeholder into a
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
-import { createIntakeDomain, dosesAtInstant, earlyDoseText, openNamedDoses } from '../../domain/medintake.js';
+import { EARLY_QUESTION, createIntakeDomain, dosesAtInstant, earlyDoseQuestion, earlyDoseText, openNamedDoses } from '../../domain/medintake.js';
 import { scheduleYieldsDoses } from '../../domain/medschedule.js';
 import { isUndoneManual, loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
@@ -855,7 +855,7 @@ function savedVerdict(run, verbosity, repeated) {
 // since the message was sent? Then "Not saved. Try again" could be about that
 // dose and would log it twice (bd med-r30u). `event.at_unix` is the server's
 // time, a dose marked in the app carries the device's: hence the few minutes.
-// For a medicine whose log_past was refused, a dose from up to an hour before the
+// For a medicine whose log_past or early take was refused, a dose from up to an hour before the
 // time the call named (or the message, if that is earlier: nobody reports a dose
 // from the future) counts too: that is "tap Take, then write that I took it".
 // A button counts by its tap, not by the later drain, a dose an earlier message
@@ -870,8 +870,8 @@ const assistantDoses = new Set();
 const actKey = (r) => `${r.recordId} ${r.acted_at}`;
 const markedAt = (r) => (r.via === 'telegram' && !assistantDoses.has(actKey(r)) ? r.taken_at : r.acted_at || r.taken_at);
 async function plannedDoseTaken({ sentMs, calls }, { records, taps }) {
-  const counts = (atMs, medIds) => atMs >= sentMs - CLOCK_SLACK_MS || calls.some((c) => c.refused
-    && medIds.some((id) => String(id) === c.medId) && atMs >= Math.min(sentMs, Date.parse(c.takenAt) || sentMs) - SAME_DOSE_MS);
+  const counts = (atMs, medIds) => atMs >= sentMs - CLOCK_SLACK_MS || calls.some((c) => (c.refused || c.early)
+    && medIds.some((id) => refusedMeds(c).includes(String(id))) && atMs >= Math.min(sentMs, Date.parse(c.takenAt) || sentMs) - SAME_DOSE_MS);
   const rows = await records.list('intake');
   if (rows.some((r) => !r.deleted && r.status === 'TAKEN' && !String(r.recordId).startsWith('intake-manual-')
     && counts(Date.parse(markedAt(r)), [r.medication_id]))) return true;
@@ -887,14 +887,34 @@ async function earlyLines(run, { records, verbosity, nowMs, timeZone }) {
   const rows = new Map(run.calls.flatMap((c) => c.doses).map((d) => d.row)
     .filter((r) => r && r.status === 'TAKEN' && run.savedDoses.has(String(r.recordId)) && !String(r.recordId).startsWith('intake-manual-'))
     .map((r) => [String(r.recordId), r]));
-  if (!rows.size) return '';
+  return namedText([...rows.values()].map((r) => ({ medId: r.medication_id, plannedMs: Date.parse(r.scheduled_at) })),
+    (doses) => earlyDoseText(doses, { atMs: run.sentMs, nowMs, timeZone }), { records, verbosity });
+}
+
+// The text with the medicines' names when the reminders show them and it fits
+// into a Telegram edit, else without; '' when neither fits.
+async function namedText(doses, text, { records, verbosity }) {
+  if (!doses.length) return '';
   const meds = verbosity === 'detailed' ? await records.list('medication') : [];
-  const doses = [...rows.values()].map((r) => ({
-    name: (meds.find((m) => String(m.recordId) === String(r.medication_id)) || {}).name || '', plannedMs: Date.parse(r.scheduled_at),
-  }));
-  const at = { atMs: run.sentMs, nowMs, timeZone };
-  const fits = (text) => [...text].length <= MAX_REPLY_RUNES - TG_ONCE.length;
-  return [doses, doses.map((d) => ({ ...d, name: '' }))].map((d) => earlyDoseText(d, at)).find(fits) || '';
+  const named = doses.map((d) => ({ ...d, name: (meds.find((m) => String(m.recordId) === String(d.medId)) || {}).name || '' }));
+  return [named, named.map((d) => ({ ...d, name: '' }))].map(text).find((t) => [...t].length <= MAX_REPLY_RUNES - TG_ONCE.length) || '';
+}
+
+// earlyQuestion: the text in place of "Not saved. Try again", which would only
+// be refused again, when nothing but the refusal of doses still ahead stopped the
+// run (bd med-8mv2); '' when anything else may be missing. Every refused call has
+// to be about those doses, each of them told once (refusedDoses); a call that
+// failed for its form and came back the same is that refused call. An
+// intake.update can hold more than doses taken.
+async function earlyQuestion(run, { records, verbosity, nowMs, timeZone }) {
+  const { calls } = run;
+  const told = (c) => c.refused || (c.early && c.op !== 'medications.intake.update' && c.early.every((d) => d.early));
+  if (run.exhausted || !calls.every((c) => told(c) || calls.some((o) => told(o) && o.round > c.round && o.op === c.op && o.args === c.args))) return '';
+  const doses = new Map(calls.filter((c) => c.early).flatMap((c) => c.early
+    .map((d) => [d.slot, { medId: d.medId, plannedMs: d.plannedMs, takenMs: Date.parse(c.takenAt) || run.sentMs }])));
+  const once = (medId) => refusedDoses(calls, medId, 0) === [...doses.values()].filter((d) => d.medId === medId).length;
+  if (!calls.filter(told).flatMap(refusedMeds).every(once)) return '';
+  return namedText([...doses.values()], (d) => earlyDoseQuestion(d, { nowMs, timeZone }), { records, verbosity });
 }
 
 // Confirmations respect the SAME verbosity the user picked for outbound
@@ -1211,7 +1231,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   const markerId = `tgtext-${eventId}`;
   const sentMs = event.at_unix ? event.at_unix * 1000 : now();
   // "Not saved. Try again" must not be about a dose that is there by now.
-  const checked = async (text, calls) => (text === TG_NOT_SAVED_TEXT && await plannedDoseTaken({ sentMs, calls }, { records, taps }) ? TG_UNSURE_TEXT : text);
+  const checked = async (text, calls) => ((text === TG_NOT_SAVED_TEXT || text.startsWith(EARLY_QUESTION)) && await plannedDoseTaken({ sentMs, calls }, { records, taps }) ? TG_UNSURE_TEXT : text);
 
   // At-most-once: if a prior drain already ran the agent for this event (even
   // one whose ops flush then failed and re-queued the event), do not run it
@@ -1359,6 +1379,11 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   }
 
   const verdict = savedVerdict(run, verbosity, await repeatedDoses(run, records));
+  const question = verdict.text === TG_NOT_SAVED_TEXT && await earlyQuestion(run, { records, verbosity, nowMs: now(), timeZone });
+  if (question) {
+    await finalReply(question);
+    return;
+  }
   // Doses marked before their time are named, in place of "Done" (bd med-8mv2).
   const early = verdict.text.startsWith(TG_DONE_TEXT) ? await earlyLines(run, { records, verbosity, nowMs: now(), timeZone }) : '';
   const once = verdict.text.endsWith(TG_ONCE) ? `\n${TG_ONCE.trim()}` : '';
