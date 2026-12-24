@@ -333,7 +333,7 @@ function showReceipt(taken) {
   if (typeof win.safeToast !== 'function') return;
   const { title, detail } = receiptCopy(taken);
   const occIds = taken.map((t) => t.occId);
-  const opts = { detail, duration: 8000 };
+  const opts = { detail, duration: 8000, tapPause: true };
   if (typeof win._tlAct === 'function') opts.action = { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) };
   win.safeToast(title, 'success', opts);
 }

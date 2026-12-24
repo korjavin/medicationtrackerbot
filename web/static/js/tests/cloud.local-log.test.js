@@ -1667,7 +1667,9 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(logCalls()).toHaveLength(1);
             expect(await waitingIds()).toEqual(['w-91', 'w-92']);
             if (gone) {
-                await loseAndStart();
+                await loseDatabase();
+                await boot();
+                expect(verdict).toBe('lost');
                 expect(await rebuild({ auto: true })).toBe('damaged');
                 expect(await stored()).toEqual([]);
                 expect(await rebuild({ damagedOk: true })).toBe('done');

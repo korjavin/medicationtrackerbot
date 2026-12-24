@@ -183,9 +183,16 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 if (spec !== '/js/local-policy.js') return mod;
                 const win = {
                     LocalNotifications: notifications, location: { reload }, document: window.document,
-                    sessionStorage: { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); } },
+                    sessionStorage: {
+                        getItem: (k) => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: (k) => { session.delete(k); },
+                    },
+                    WGIcons: window.WGIcons,
                 };
-                return { ...mod, checkStore: async () => { const v = await mod.checkStore({ win }); resolve(v); return v; } };
+                return {
+                    ...mod,
+                    checkStore: async () => { const v = await mod.checkStore({ win }); resolve(v); return v; },
+                    showReloadNoteOnce: (store) => mod.showReloadNoteOnce(store, { win }),
+                };
             };
             new Function('window', '__imp', LOCAL_BOOT_SRC)(window, load); // eslint-disable-line no-new-func
         });
@@ -1246,6 +1253,98 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(await outcome(put(82))).toBe('saved');
         });
 
+        // bd med-4kmt.18: the save that was reported as failed may be stored.
+        describe('the message after the reload', () => {
+            const notes = () => [...env.window.document.querySelectorAll('#app-banners #store-reload-banner')];
+            const TEXT = "The app had to reload. If you were saving something, check that it's there before you save it again.";
+            async function closed() {
+                forceCloseDatabase(await handle());
+                await reloaded();
+            }
+
+            it('the connection closed, the rows are there: said once, until closed; the next start says nothing', async () => {
+                await withRecords();
+                expect(notes()).toEqual([]);
+                await closed();
+                await boot();
+                expect(notes()).toHaveLength(1);
+                const [note] = notes();
+                expect(note.className).toBe('wg-banner wg-banner--info');
+                expect(note.getAttribute('role')).toBe('status');
+                expect(note.querySelector('.wg-banner__text').textContent).toBe(TEXT);
+                const close = note.querySelector('button[aria-label="Close"]');
+                expect(close.querySelector('svg')).toBeTruthy();
+                close.click();
+                expect(notes()).toEqual([]);
+                await boot();
+                expect(notes()).toEqual([]);
+                // Not closed by the person: still once per reload.
+                await closed();
+                await boot();
+                expect(notes()).toHaveLength(1);
+                await boot();
+                expect(notes()).toEqual([]);
+            });
+
+            it('the store was lost: the loss screen, no message there or after Start new', async () => {
+                await withRecords();
+                await closed(); // its message is due when the next start finds the loss
+                await loseDatabase();
+                await boot();
+                expect(verdict).toBe('lost');
+                expect(notes()).toEqual([]);
+                shell.state = 'none'; // Start new
+                await boot();
+                expect(verdict).toBe('start');
+                expect(notes()).toEqual([]);
+            });
+
+            it('deleted while open: no message at the loss screen or after it', async () => {
+                await withRecords();
+                await deleteRaw();
+                await reloaded();
+                await boot();
+                expect(verdict).toBe('lost');
+                expect(notes()).toEqual([]);
+                shell.state = 'none';
+                await boot();
+                expect(notes()).toEqual([]);
+            });
+
+            it('held as one that cannot be opened: said by the start that runs', async () => {
+                await withRecords();
+                for (let n = 0; n < 3; n++) {
+                    await closed();
+                    await boot();
+                }
+                expect(verdict).toBe('unreadable');
+                expect(notes()).toEqual([]);
+                await boot();
+                expect(verdict).toBe('start');
+                expect(notes()).toHaveLength(1);
+            });
+
+            it('an erase and the reload after an unlock say nothing', async () => {
+                await withRecords();
+                shell.locked = true;
+                await boot();
+                expect(verdict).toBe('locked');
+                shell.locked = false;
+                env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+                await reloaded();
+                await boot();
+                expect(verdict).toBe('start');
+                expect(notes()).toEqual([]);
+                await env.window.CloudVault.eraseDevice({ win: {
+                    localStorage: env.window.localStorage, sessionStorage: env.window.sessionStorage,
+                    LocalNotifications: env.window.LocalNotifications, location: { replace: vi.fn() },
+                } });
+                await boot();
+                expect(verdict).toBe('start');
+                expect(notes()).toEqual([]);
+            });
+        });
+
         // As WebView 124 does it when a read meets a damaged table (bd med-4kmt.1,
         // android-qa run 51417828015, 3 of 3 tries): the read fails with an
         // UnknownError ("Corruption detected"), 7 to 12 ms later the connection
@@ -1449,13 +1548,19 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             shell.locked = true;
             forceCloseDatabase(await (await import('../../../cloud/js/localdb.js')).cachedDb());
             await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            // The reload message (bd med-4kmt.18) waits for the unlocked app.
+            const notes = () => env.window.document.querySelectorAll('#store-reload-banner').length;
             await boot();
             await expectWaiting();
+            expect(notes()).toBe(0);
             await unlock();
             await boot();
             expect(verdict).toBe('start');
+            expect(notes()).toBe(1);
             expect(shell.state).toBe('has-data');
             expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toHaveLength(1);
+            await boot();
+            expect(notes()).toBe(0);
         });
 
         it('no reload while it stays locked, one after an unlock no event told of', async () => {

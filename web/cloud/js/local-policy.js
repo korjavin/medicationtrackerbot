@@ -51,7 +51,7 @@ import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-import { checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
+import { RELOAD_NOTE_KEY, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
 import { logIsOld, markLogOld, clearLogOld, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
 import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
@@ -687,6 +687,47 @@ export function showLeaveToastOnce({ win }) {
   } catch { /* storage blocked */ }
   if (picked) win.safeToast(`Your records from your account are on this ${deviceName(win)}.`, 'success');
   return picked;
+}
+
+// The start after a reload because the database connection closed under the page
+// (bd med-4kmt.18): a save that was reported as failed may be stored, so say it
+// before the person enters it again. `store` is checkStore's answer: a loss has
+// its own screen and drops the message, any other held start leaves it to the
+// next one. Never throws: the boot goes on without it.
+export function showReloadNoteOnce(store, { win }) {
+  if (store !== 'start' && store !== 'lost') return;
+  let due = false;
+  try {
+    due = win.sessionStorage.getItem(RELOAD_NOTE_KEY) === '1';
+    if (due) win.sessionStorage.removeItem(RELOAD_NOTE_KEY);
+  } catch { /* storage blocked */ }
+  if (!due || store === 'lost') return;
+  try {
+    const doc = win.document;
+    const icon = (name, className) => {
+      const ico = doc.createElement('i');
+      ico.className = className;
+      ico.appendChild(win.WGIcons.iconSvg(name));
+      return ico;
+    };
+    const banner = doc.createElement('div');
+    banner.id = 'store-reload-banner';
+    banner.className = 'wg-banner wg-banner--info';
+    banner.setAttribute('role', 'status');
+    const text = doc.createElement('span');
+    text.className = 'wg-banner__text';
+    text.textContent = "The app had to reload. If you were saving something, check that it's there before you save it again.";
+    const close = doc.createElement('button');
+    close.type = 'button';
+    close.className = 'wg-btn wg-btn--ghost wg-btn--icon';
+    close.setAttribute('aria-label', 'Close');
+    close.append(icon('close', 'wg-ico'));
+    close.addEventListener('click', () => banner.remove());
+    banner.append(icon('info', 'wg-ico wg-ico--sm'), text, close);
+    doc.getElementById('app-banners').appendChild(banner);
+  } catch (e) {
+    console.error('[local] reload message failed', e);
+  }
 }
 
 export async function pickupLeaveStash({ win, justPicked = false }) {

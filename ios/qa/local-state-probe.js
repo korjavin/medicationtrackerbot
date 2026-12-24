@@ -81,6 +81,7 @@
                 keep();
             }
         }
+        out.notes = document.querySelectorAll('#store-reload-banner').length; // bd med-4kmt.18
         const now = new Set(await ids());
         out.before = mem.before.length;
         out.missing = mem.before.filter((id) => !now.has(id)).length;

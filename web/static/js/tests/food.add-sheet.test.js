@@ -619,7 +619,7 @@ describe('Food Add sheet', () => {
             const opts = window.safeToast.mock.calls.find(([m]) => m === 'Ibuprofen taken')[2];
             expect(opts.detail).toMatch(/^Logged \d\d:\d\d · 11 left$/);
             expect(opts.action.label).toBe('Undo');
-            expect(opts.duration).toBe(8000);
+            expect(opts).toMatchObject({ duration: 8000, tapPause: true });
             expect(apiCall.mock.calls.some(([u]) => String(u).startsWith('/api/doses/act'))).toBe(false);
         });
 
