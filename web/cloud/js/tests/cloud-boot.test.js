@@ -609,8 +609,9 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     let drainOpts;
     const calls = [];
     const shimCall = async (endpoint, method) => { calls.push(`${method} ${String(endpoint).split('?')[0]}`); return null; };
-    shimCall.unifyLegacy = async () => {};
+    shimCall.unifyLegacy = vi.fn(async () => {});
     shimCall.floorTimeZone = async () => false;
+    let importPending = false;
     const updateExercise = vi.fn(async () => {});
     const linkExerciseLibrary = vi.fn(async () => 1);
     shimCall.domains = { workout: { updateExercise, linkExerciseLibrary } };
@@ -623,7 +624,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
           pulledThisSession: () => pulled,
           hasCaughtUp: async () => false,
           startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
-          getSyncStatus: async () => ({ authExpired: false }),
+          getSyncStatus: async () => ({ authExpired: false, importPending }),
         },
         'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
@@ -633,6 +634,12 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(linkExerciseLibrary).not.toHaveBeenCalled(); // offline boot: no derivation from a stale mirror
     pulled = true;
+    importPending = true; // bd med-y5xo: nor from an import the account may never get
+    await drainOpts.onSettled();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(linkExerciseLibrary).not.toHaveBeenCalled();
+    expect(shimCall.unifyLegacy).not.toHaveBeenCalled();
+    importPending = false;
     await drainOpts.onSettled();
     await drainOpts.onSettled();
     await new Promise((r) => setTimeout(r, 0));

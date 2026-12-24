@@ -182,8 +182,12 @@ describe('an import that another device\'s import overtook', () => {
       await open(a, ctx);
       expect(server.bumps).toBe(0); // nothing left to upload
     }],
-    // B's import lands after A's bump, so the server ignores A's upload.
-    ['the ignored upload', async ({ server, ctx, a, b }) => {
+    // B's import lands after A's bump, so the server ignores A's upload. The
+    // server before this change doesn't say so: the pull after it finds out,
+    // also when both devices bumped in the same millisecond.
+    ...[['the ignored upload', false], ['the ignored upload, on the server before this change', true]].map(([how, old]) => [how, async ({ server, ctx, a, b }) => {
+      server.old = old;
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now());
       const post = server.fetch;
       let first = true;
       vi.stubGlobal('fetch', async (url, init) => {
@@ -195,7 +199,8 @@ describe('an import that another device\'s import overtook', () => {
         return post(url, init);
       });
       expect(await restore(a, ctx, 'bp-file')).toBe('overtaken');
-    }],
+      Date.now.mockRestore();
+    }]),
   ])('loads the account and remembers to say so (%s)', async (_how, overtake) => {
     const all = await setup();
     const { server, ctx, a, fresh } = all;

@@ -195,9 +195,9 @@ const IMPORT_MARK = { forceSnapshotPending: true, snapshotError: null, snapshotE
 // device's changes (rewindOldImport). NO_IMPORT_GEN: marked, never replaced.
 const IMPORT_HONEST_KEY = 'importHonest';
 const NO_IMPORT_GEN = 'none';
-// importSent { seq, clientTs }: the bump the cursor moved onto, whose snapshot
-// upload got no usable answer yet. A snapshot carrying a bump with this
-// clientTs is this device's own import, landed (bootstrap).
+// importSent { seq, clientTs, id }: the bump the cursor moved onto, whose
+// snapshot upload got no usable answer yet. A snapshot carrying this very bump
+// is this device's own import, landed (bootstrap).
 const epochMoved = (epoch) => epoch !== undefined && epoch.mem !== syncEpoch;
 async function captureEpoch() {
   const mem = syncEpoch;
@@ -1326,7 +1326,8 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
         // A snapshot that carries this device's own bump: the import did land
         // and only the answer was lost, so there is nothing to tell.
         const bump = records.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
-        const landed = !!bump && bump.clientTs === meta.importSent?.clientTs;
+        // (An older build's bump has no id: its time alone, then.)
+        const landed = !!bump && bump.clientTs === meta.importSent?.clientTs && bump.id === meta.importSent.id;
         Object.assign(cursor, { forceSnapshotPending: false, importSent: null, importOvertaken: !landed });
       }
     } catch {
@@ -1429,7 +1430,7 @@ async function rewindOldImport() {
       // the pull loads that state in place of the import.
       meta.put(marked.result > 0 ? 0 : Math.min(cursor.result, floor.result ?? 0), 'localLastSeq');
       meta.put(crypto.randomUUID(), SYNC_GEN_KEY); // as in bootstrap: nothing in flight puts the old cursor back
-      if (bump.result) meta.put({ seq: cursor.result, clientTs: bump.result.clientTs }, 'importSent');
+      if (bump.result) meta.put({ seq: cursor.result, clientTs: bump.result.clientTs, id: bump.result.id }, 'importSent');
     };
   });
 }
@@ -1620,9 +1621,9 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
     cur.onsuccess = () => { if (cur.result === importGen) store.put(false, 'importRejected'); };
   }));
   // The server ignores a snapshot at or below its floor and still answers 204
-  // (bd med-y5xo): the floor in the answer says whether this one counted. An
-  // older server sends none.
-  const floor = Number(res.headers.get('X-Snapshot-Floor')) || snapshotSeq;
+  // (bd med-y5xo): the floor in the answer says whether this one counted. 0 =
+  // not said (an older server): only a pull can tell.
+  const floor = Number(res.headers.get('X-Snapshot-Floor')) || 0;
   return { ok: true, status: res.status, importGen, floor };
 }
 
@@ -1808,7 +1809,8 @@ async function uploadImport(ctx) {
   const meta = await readMeta();
   if (!meta.forceSnapshotPending || meta.localLastSeq === null) return false; // the pull ended the wait
   const kData = await getKData(ctx);
-  const bump = { recordId: IMPORT_BUMP_RECORD_ID, clientTs: Date.now(), deleted: true };
+  // `id`: two devices can bump in the same millisecond (importSent).
+  const bump = { recordId: IMPORT_BUMP_RECORD_ID, clientTs: Date.now(), deleted: true, id: crypto.randomUUID() };
   const { nonce, ct } = await encryptRecord({
     kData,
     accountId: ctx.accountId,
@@ -1863,7 +1865,7 @@ async function uploadImport(ctx) {
   // the floor (no re-bootstrap) once the marker clears. Dropped after a reset or
   // wiping drop (bd med-w4nq): the wipe took the import and its marker with it,
   // and a cursor in the emptied store would skip the re-bootstrap.
-  const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: { seq: snapshotSeq, clientTs: bump.clientTs } } });
+  const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: { seq: snapshotSeq, clientTs: bump.clientTs, id: bump.id } } });
   if (!ack.ok) return false;
   if (!ack.moved) return true; // another flight moved the cursor
   // The bump tombstone rides in the snapshot (and every later one, as a peer
@@ -1890,7 +1892,9 @@ async function uploadImport(ctx) {
     offline = true;
     return false;
   }
-  if (snap.floor > snapshotSeq) return true; // not taken, a newer one stands: the pull loads the account
+  // Not taken (a newer one stands), or the server didn't say: the pull loads the
+  // saved state, and importSent tells whose it is.
+  if (snap.floor !== snapshotSeq) return true;
   await withStore('sync_meta', 'readwrite', (store) => inGen(store, { ...epoch, importGen: snap.importGen }, () => {
     for (const [key, value] of Object.entries({ forceSnapshotPending: false, importSent: null, snapshotError: null, snapshotErrorSeq: null })) store.put(value, key); // importRejected: snapshotAt
     // Our own earlier bumps (a round that had to pull again) wait for no other

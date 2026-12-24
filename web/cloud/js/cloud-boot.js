@@ -850,6 +850,10 @@ window.MedTrackerCloudReady = (async function boot() {
         const pulled = Promise.resolve(pullOnOpen(ctx));
         if (window.MedTrackerCloud) window.MedTrackerCloud.pulled = pulled.then(() => {}, () => {});
         await pulled;
+        // The two passes below rewrite existing rows as ordinary ops. Not while
+        // an import waits here, in this tab or another (bd med-y5xo): the row
+        // would stay in the account after the import itself was dropped for it.
+        const mirrorIsAccount = async () => pulledThisSession() && !(await getSyncStatus(ctx)).importPending;
         // One sleep model, no stress (bd med-0xad.4): convert whatever legacy
         // rows the mirror has (none: no writes), but only once a pull in this
         // page load reached the tail; an offline boot retries after each
@@ -857,8 +861,8 @@ window.MedTrackerCloudReady = (async function boot() {
         let unified = false;
         const unifyLegacy = () => {
             if (unified) return;
-            Promise.resolve().then(() => {
-                if (unified || !pulledThisSession()) return null;
+            Promise.resolve().then(async () => {
+                if (unified || !(await mirrorIsAccount()) || unified) return null;
                 unified = true;
                 return shimCall.unifyLegacy();
             }).catch((e) => {
@@ -886,7 +890,7 @@ window.MedTrackerCloudReady = (async function boot() {
         const linkExerciseLibrary = () => {
             if (linked) return;
             Promise.resolve().then(async () => {
-                if (linked || !pulledThisSession()) return;
+                if (linked || !(await mirrorIsAccount()) || linked) return;
                 linked = true;
                 const n = await shimCall.domains.workout.linkExerciseLibrary();
                 if (n) console.info(`[cloud-boot] linked ${n} plan exercise(s) to the library`);
