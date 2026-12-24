@@ -34,6 +34,13 @@ function installApiCache(window, seed = {}) {
     return map;
 }
 
+function isoDate(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${dd}`;
+}
+
 function deferred() {
     let resolveFn;
     let rejectFn;
@@ -126,13 +133,6 @@ describe('features/food/log.js — split-file integration', () => {
     // (`food_<date>_v2` + Today's `food_<date>_day`) BEFORE the network round-trip
     // resolves, then roll back on failure.
     // ===========================================================================
-
-    function isoDate(d) {
-        const y = d.getFullYear();
-        const m = String(d.getMonth() + 1).padStart(2, '0');
-        const dd = String(d.getDate()).padStart(2, '0');
-        return `${y}-${m}-${dd}`;
-    }
 
     it('saveFoodLog (create) appends optimistically to food_<date>_v2 + food_<date>_day before the POST resolves', async () => {
         const { window, document } = env;
@@ -374,4 +374,248 @@ describe('features/food/log.js — split-file integration', () => {
         expect(document.querySelector('.wg-toast')).toBeNull();
     });
 
+});
+
+// One Save starts several loadFoodLogs runs; whichever finishes last must not
+// put an older list back, on screen or in the cache (bd med-4g8q).
+describe('Food list: an older load never replaces a newer one', () => {
+    const day = (ago = 0) => {
+        const d = new Date();
+        d.setDate(d.getDate() - ago);
+        return isoDate(d);
+    };
+    const KEY = `food_${day()}_v2`;
+    const meal = (id, name, calories) => ({ id, name, weight: 100, calories, carbs: 1, protein: 1, fat: 1 });
+    const groupsOf = (meals) => meals.map((m) => ({ name: 'Snack', time: '10:00', calories: m.calories, carbs: 1, protein: 1, fat: 1, logs: [m] }));
+    const settle = () => new Promise((r) => { setTimeout(r, 30); });
+    let env;
+    let window;
+    let cache;
+    let stored; // day → meals in the store
+    let hold; // a list read waits here, with what the store held when it began ('late': when it ended)
+    let post; // answers the POST
+    let targets;
+
+    const rows = () => Array.from(window.document.querySelectorAll('#food-list .wg-row__title')).map((e) => e.textContent.trim());
+    const cachedNames = (key = KEY) => cache.get(key)?.groups.flatMap((g) => g.logs.map((l) => l.name));
+    const kcal = () => window.document.getElementById('food-macros-card-kcal').textContent.replace(/\D/g, '');
+    const save = (name, calories) => window.writeFoodLog({ name, calories, weight: 100, carbs: 1, protein: 1, fat: 1, eaten_at: new Date().toISOString() });
+    // The next list read gets its answer only when release() is called.
+    const holdNextRead = () => {
+        const gate = deferred();
+        const begun = deferred();
+        hold = () => { hold = null; begun.resolve(); return gate.promise; };
+        return { begun: begun.promise, release: gate.resolve };
+    };
+
+    beforeEach(async () => {
+        env = loadFrontendEnv();
+        window = env.window;
+        cache = installApiCache(window);
+        stored = { [day()]: [meal(1, 'Toast', 130)] };
+        hold = null;
+        targets = { calories: 2000 };
+        post = async (body) => {
+            const m = meal(`foodlog_${body.name}`, body.name, body.calories);
+            stored[day()] = [...stored[day()], m];
+            return m;
+        };
+        window.apiCall = async (url, method, body) => {
+            if (url === '/api/food/log' && method === 'POST') return post(body);
+            if (url === '/api/food/settings/targets') return targets;
+            if (url.startsWith('/api/food/log?')) {
+                const read = () => groupsOf(stored[new URL(url, 'http://x').searchParams.get('date')] || []);
+                const answer = read();
+                return hold && await hold() === 'late' ? read() : answer;
+            }
+            return null;
+        };
+        window.AppStore.set('currentTab', 'food');
+        window.document.getElementById('food-date-filter').value = day();
+        await window.loadFoodLogs();
+        expect(rows()).toEqual(['Toast']);
+    });
+    afterEach(() => {
+        try { window.localStorage.clear(); } catch (_) { /* ignore */ }
+        env.cleanup();
+    });
+
+    it('a load begun before Save and answered last leaves the saved meal on screen and in the cache', async () => {
+        const early = holdNextRead();
+        const old = window.loadFoodLogs();
+        await early.begun;
+        await save('Soup', 321);
+        await settle();
+        early.release();
+        await old;
+        await settle();
+        expect.soft(rows()).toEqual(['Toast', 'Soup']);
+        expect.soft(kcal()).toBe('451');
+        expect.soft(cachedNames()).toEqual(['Toast', 'Soup']);
+    });
+
+    it('two quick saves: the read of the first, answered last, does not drop the second', async () => {
+        const first = holdNextRead();
+        await save('Soup', 321);
+        await first.begun;
+        await save('Apple', 80);
+        await settle();
+        first.release();
+        await settle();
+        expect.soft(rows()).toEqual(['Toast', 'Soup', 'Apple']);
+        expect.soft(cachedNames()).toEqual(['Toast', 'Soup', 'Apple']);
+    });
+
+    it('a failed save: its row goes, the list ends on the store, not on a load begun before', async () => {
+        const answer = deferred();
+        post = () => answer.promise;
+        const early = holdNextRead();
+        const old = window.loadFoodLogs();
+        await early.begun;
+        const saving = save('Soup', 321);
+        await vi.waitFor(() => expect(rows()).toEqual(['Toast', 'Soup']));
+        stored[day()] = [...stored[day()], meal(2, 'Rice', 200)]; // came in meanwhile
+        answer.resolve(null);
+        expect(await saving).toBeNull();
+        await settle();
+        early.release();
+        await old;
+        await settle();
+        expect.soft(rows()).toEqual(['Toast', 'Rice']);
+        expect.soft(cachedNames()).toEqual(['Toast', 'Rice']);
+    });
+
+    it('a failed read keeps the cached day, on screen and in the cache', async () => {
+        allowConsoleNoise(); // the load logs the thrown read
+        const api = window.apiCall;
+        for (const failed of [async () => null, async () => { throw new Error('offline'); }]) {
+            window.apiCall = (url, ...rest) => (url.startsWith('/api/food/log?') ? failed() : api(url, ...rest));
+            await window.loadFoodLogs();
+            expect(rows()).toEqual(['Toast']);
+            expect(window.document.getElementById('food-list').textContent).not.toContain('Failed to load');
+            expect(cachedNames()).toEqual(['Toast']);
+        }
+    });
+
+    it.each(['early', 'late'])('nothing cached, saved while the first load runs, its read %s: the meal is there once', async (read) => {
+        cache.delete(KEY);
+        const first = holdNextRead();
+        const loading = window.loadFoodLogs();
+        await first.begun;
+        const inner = post;
+        post = async (body) => {
+            const m = await inner(body);
+            first.release(read); // stored, the save not answered yet
+            await settle();
+            expect(rows()).toEqual(['Soup']);
+            return m;
+        };
+        await save('Soup', 321);
+        await loading;
+        await settle();
+        expect.soft(rows()).toEqual(['Toast', 'Soup']);
+        expect.soft(cachedNames()).toEqual(['Toast', 'Soup']);
+    });
+
+    it('meals show without week totals and flag; the last known ones stay cached, none are made up', async () => {
+        const known = { calories: 900, days: 7 };
+        const api = window.apiCall;
+        for (const fail of [async () => null, async () => { throw new Error('offline'); }]) {
+            window.apiCall = (url, ...rest) => (/\/api\/food\/(stats|days)/.test(url) ? fail() : api(url, ...rest));
+            stored[day()] = [meal(1, 'Toast', 130)];
+            cache.delete(KEY);
+            await window.loadFoodLogs();
+            expect(rows()).toEqual(['Toast']);
+            expect(cache.get(KEY).weekStats).toBeNull();
+
+            cache.set(KEY, { ...cache.get(KEY), weekStats: known, incomplete: true });
+            stored[day()] = [...stored[day()], meal(2, 'Rice', 200)];
+            await window.loadFoodLogs();
+            expect(rows()).toEqual(['Toast', 'Rice']);
+            expect(cache.get(KEY)).toMatchObject({ weekStats: known, incomplete: true });
+        }
+    });
+
+    it('a delete still open for Undo does not hold back a day that is not cached yet', async () => {
+        const filter = window.document.getElementById('food-date-filter');
+        const open = async (ago) => { filter.value = day(ago); await window.loadFoodLogs(); };
+        stored[day(1)] = [meal(7, 'Rice', 200)];
+        await open(1);
+        cache.delete(KEY);
+        const undo = window.deleteFoodLog(7);
+        await vi.waitFor(() => expect(rows()).toEqual([]));
+        await open(0);
+        expect(rows()).toEqual(['Toast']);
+        await open(1);
+        expect(rows()).toEqual([]); // still hidden
+
+        // A meal added to today meanwhile is never doubled by a read.
+        await open(0);
+        const inner = post;
+        post = async (body) => {
+            const m = await inner(body);
+            await window.loadFoodLogs();
+            expect(rows()).toEqual(['Toast', 'Soup']);
+            return m;
+        };
+        await save('Soup', 321);
+        await settle();
+        expect(rows()).toEqual(['Toast', 'Soup']);
+        await undo.undo();
+        await settle();
+        expect(rows()).toEqual(['Toast', 'Soup']);
+        await open(1);
+        expect(rows()).toEqual(['Rice']);
+    });
+
+    it('with nothing cached, a deleted row stays hidden in the read of its own day', async () => {
+        cache.delete(KEY);
+        const undo = window.deleteFoodLog(1);
+        await settle();
+        await window.loadFoodLogs();
+        expect(rows()).toEqual([]);
+        expect(window.document.querySelector('#food-list .wg-skel')).toBeNull();
+        expect(cachedNames()).toEqual([]);
+        await undo.undo();
+        await settle();
+        expect(rows()).toEqual(['Toast']);
+    });
+
+    it.each(['early', 'late'])('Undo while the read of an uncached day runs (answered %s): the meal is back once', async (read) => {
+        cache.delete(KEY);
+        const undo = window.deleteFoodLog(1);
+        await settle();
+        const running = holdNextRead();
+        const loading = window.loadFoodLogs();
+        await running.begun;
+        await undo.undo();
+        running.release(read);
+        await loading;
+        await settle();
+        expect(rows()).toEqual(['Toast']);
+        expect(cachedNames()).toEqual(['Toast']);
+    });
+
+    it('food targets: a read begun before their save does not put the old ones back', async () => {
+        const gate = deferred();
+        const api = window.apiCall;
+        let held = false;
+        window.apiCall = (url, method, body) => {
+            if (url !== '/api/food/settings/targets') return api(url, method, body);
+            if (method === 'POST') { targets = body; return Promise.resolve({ status: 'ok' }); }
+            if (held) return Promise.resolve(targets);
+            held = true;
+            const answer = targets;
+            return gate.promise.then(() => answer);
+        };
+        const old = window.loadFoodTargets();
+        await vi.waitFor(() => expect(held).toBe(true));
+        await window.saveFoodTargets({ toast: false, payload: { calories: 1800, carbs: 0, protein: 0, fat: 0 } });
+        await settle();
+        gate.resolve();
+        await old;
+        await settle();
+        expect.soft(cache.get('food_targets').calories).toBe(1800);
+        expect.soft(window.FoodLog.targets.calories).toBe(1800);
+    });
 });
