@@ -2925,4 +2925,10 @@ means installing the newer release over the old one.
   services and a passkey provider (Google Password Manager or another).
   Devices without them (some de-Googled and Huawei phones) cannot create or
   unlock an account in the app.
+- **Another database after a WebView update, without an account** (very rare). A
+  backup with SQLite records was restored on WebView 146 or older, which doesn't
+  read them, and the database written since is damaged at the first start after
+  the update to WebView 159 or later. The app then shows the older restored
+  records as current, without a message. With the app's own log on, the newer
+  ones are kept in it, but not offered yet (med-4kmt.14.8). A stopgap only.
 - Minimum Android 12 (API 31); Health Connect needs Android 14 (see the top of this doc).
