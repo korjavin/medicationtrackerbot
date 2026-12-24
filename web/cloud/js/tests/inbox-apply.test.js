@@ -3927,7 +3927,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
 
         it('the refusal tells the model to keep the time the person named', async () => {
             const router = createInboxRouter({ accountId: 'a' }, { records: await planned(), now: () => DRAIN_MS, timeZone: 'UTC' });
-            await expect(router('/api/medications/log-past', 'POST', { medication_id: 'med-a', taken_at: SLOT_ISO })).rejects.toThrow('and the same taken_at');
+            await expect(router.domains.intake.refuseUnclearDose('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO })).rejects.toThrow('and the same taken_at');
         });
 
         // The ways to "Not saved": a failed call, a failed model, an empty answer
