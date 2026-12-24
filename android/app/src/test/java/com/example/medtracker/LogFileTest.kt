@@ -607,6 +607,30 @@ class LogFileTest {
         refused("not complete") { log().read(damagedToo = true) }
     }
 
+    /** The last answered append goes bad, or missing, while the app runs. At a start that is a stop's end and cut; here it was answered. */
+    @Test
+    fun anAnsweredEndThatGoesBadIsDamageNotAStopsEnd() {
+        for (fault in listOf("bad", "missing")) for (readFirst in listOf(false, true)) {
+            val at = "$fault, read first: $readFirst"
+            val l = started(entry("a", 1, "kept"))
+            l.append(GEN, listOf(entry("b", 1, "answered")))
+            val whole = file.readBytes()
+            file.writeBytes(if (fault == "bad") whole.copyOf().also { it[it.lastIndex] = 0 } else whole.copyOf(whole.size - 1))
+            val now = file.readBytes()
+            if (readFirst) damaged { l.read() }
+            repeat(2) { assertTrue(at, l.info().run { complete && damaged }) }
+            damaged { l.read() }
+            damaged { l.append(GEN, listOf(entry("c", 1, "x"))) }
+            damaged { l.complete(GEN) }
+            damaged { l.begin("generation-2") }
+            assertEquals(at, GEN to listOf("kept"), l.read(damagedToo = true))
+            assertArrayEquals(at, now, file.readBytes())
+            l.begin("generation-2", LogFile.ASIDE)
+            assertTrue(at, l.info().run { gen == "generation-2" && !damaged })
+            assertTrue(l.erase())
+        }
+    }
+
     /** Acceptance 6: the old log, whole or damaged, stays until the new one is complete; a stop before changes nothing. */
     @Test
     fun aLogSetAsideGoesWhenTheNewOneIsComplete() {

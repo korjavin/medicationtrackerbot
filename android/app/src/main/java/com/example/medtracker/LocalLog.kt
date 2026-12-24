@@ -226,6 +226,7 @@ class LogFile(
         known?.let { if (file.length() >= it.end) return it }
         val seen = scan(Long.MAX_VALUE)
         var s = seen.state
+        if (known != null) s = s.copy(damaged = true) // shorter than what this process answered: no stop's end, see [again]
         // A stop between the "complete" line and its file. Reading must work without room for it, so it is only tried.
         if (s.complete && !s.damaged) runCatching { if (completed.createNewFile()) sync(dir) }
         if (!swept) {
@@ -289,10 +290,13 @@ class LogFile(
         return try { again(s).state.also { known = it } } catch (_: Damaged) { state() }
     }
 
-    /** What was whole when it was last looked at. */
+    /**
+     * What was whole when it was last looked at. If its end can't be read now, that is damage too, for as long
+     * as this process runs: those rows were answered, so it is no stop's end that may be cut.
+     */
     private fun again(s: State, bodies: Boolean = false) = scan(s.end, bodies).also {
         if (it.state.damaged || it.state.end != s.end) {
-            known = null
+            known = it.state.copy(damaged = true)
             throw Damaged()
         }
     }
@@ -409,7 +413,7 @@ class LogFile(
     }
 
     /**
-     * True only when nothing is left, also after a power loss. False leaves the log as it was (S9): what
+     * True only when nothing is left, also after a power loss. False leaves the active log as it was (S9): what
      * can fail comes before its deletion. Only when the disk can't confirm that deletion this throws with the
      * log gone; the page then writes it again from the store (S9a). Never reads the file: a damaged or
      * unreadable log goes the same way.

@@ -384,6 +384,7 @@ async function shellAlone(ctx) {
     try {
       for (let i = 0; i < 20 && !(await must(page, 'lock.status')).available; i++) await sleep(500);
       const on = call(page, 'lock.set', { on: true });
+      on.catch(() => {}); // without the PIN it ends with the app, and must not end the run (51516823192)
       await pin();
       expect((await on).result === true, `lock.set: ${JSON.stringify(await on)}`);
       await shell('input keyevent KEYCODE_HOME');
@@ -397,6 +398,7 @@ async function shellAlone(ctx) {
       const got = await must(page, 'log.read');
       expect(got.tags.locked === 2, `after the unlock: ${JSON.stringify(got)}`);
       const off = call(page, 'lock.set', { on: false });
+      off.catch(() => {});
       await pin();
       expect((await off).ok, `lock off: ${JSON.stringify(await off)}`);
     } finally {
