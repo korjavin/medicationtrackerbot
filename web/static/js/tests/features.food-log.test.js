@@ -481,7 +481,7 @@ describe('Food list: an older load never replaces a newer one', () => {
         expect.soft(kcal()).toBe('451');
     });
 
-    it('nothing cached: an older load puts neither skeleton nor error over what a newer one drew', async () => {
+    it.each(['waits', 'fails'])('nothing cached: an older load whose read %s puts neither skeleton nor error over what a newer one drew', async (read) => {
         const api = window.MedTrackerDB.ApiCache;
         const get = api.get;
         const gate = deferred();
@@ -498,7 +498,9 @@ describe('Food list: an older load never replaces a newer one', () => {
         await save('Soup', 321);
         await vi.waitFor(() => expect(rows()).toEqual(['Toast', 'Soup']));
         await settle();
-        hold = () => new Promise(() => {});
+        cache.delete(KEY); // evicted since: the older load finds nothing cached the second time either
+        hold = read === 'waits' ? () => new Promise(() => {}) : () => Promise.reject(new Error('read failed'));
+        if (read === 'fails') vi.spyOn(console, 'error').mockImplementation(() => {});
         gate.resolve();
         await Promise.race([old, settle()]);
         expect(rows()).toEqual(['Toast', 'Soup']);

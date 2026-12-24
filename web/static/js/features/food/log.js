@@ -906,13 +906,14 @@ async function loadFoodLogs() {
     // mirrors the always-fetch-both shape; the macros toggle reads from
     // the same cache without invalidating it.
     const cacheKey = `food_${dateStr}_v2`;
-    let mine = ++_foodListReads.started;
+    const began = ++_foodListReads.started;
+    let mine = began;
     let cached = await window.DataStore.getCached(cacheKey);
     // The day changed meanwhile: these rows must not stand under another date.
     const left = () => dateFilter.value !== dateStr;
     if (left()) return;
-    // A newer read is on screen: nothing older goes over it, no cached day, no
-    // skeleton and no error either (bd med-4g8q).
+    // A newer read is on screen: nothing older goes over it, no cached day and no
+    // skeleton either (bd med-4g8q).
     const overtaken = () => mine < _foodListReads.drawn;
     const paint = (day) => {
         if (left() || overtaken()) return;
@@ -967,7 +968,8 @@ async function loadFoodLogs() {
         onFresh: paint,
         onError: (e) => {
             console.error(e);
-            if (!cached && !left() && !overtaken()) {
+            // Not over a day drawn since this load began, however late its read failed.
+            if (!cached && !left() && _foodListReads.drawn < began) {
                 list.replaceChildren(createErrorState('Failed to load food logs.', () => loadFoodLogs()));
             }
         }
