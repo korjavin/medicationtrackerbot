@@ -197,9 +197,10 @@ const ANCHORS_OF_KEY = 'wg.health.anchorsOf';
 // The Health bookmarks lie in local storage and the records in the database: a
 // stop right after a replace can keep the old bookmarks over the new records.
 // So they say which replace they belong to, and any other starts them anew.
-// Bookmarks from before this note are taken as they are: read again from the
-// start, Health can bring back another app's copy of a deleted workout
-// (healthimport.js pickFree).
+// Asked before each Health run, and before a replace: the first one after an
+// update, on the loss screen, can come before any run. Bookmarks from before
+// this note are taken as they are: read again from the start, Health can bring
+// back another app's copy of a deleted workout (healthimport.js pickFree).
 async function ownHealthAnchors(storage) {
   const gen = await readImportGen() ?? 'no replace';
   try {
@@ -954,6 +955,7 @@ export const LOCAL_VAULT = {
       // Limit L13: killed between that replace and the mark, and lost again before the next start (which sets it) = the old records come back.
       // Whatever the shell lists: a failed shell.ops reads as a shell without a log.
       own = (await readLogGen()).gen;
+      await ownHealthAnchors(win.localStorage);
       if (own !== null && !logIsOld(win)) {
         marked = true;
         markLogOld(win, own);
@@ -1230,6 +1232,7 @@ export async function rebuildLost({ win = globalThis.window, auto = false, damag
     return read;
   }
   try {
+    await ownHealthAnchors(win.localStorage);
     if (await withMaterializationStopped(() => rebuildFromLog(read.gen, read.rows, { partial, behind, note: partial || behind || hasUserContent(read.rows) }))) await afterReplace(win);
   } catch (e) {
     console.error('[local] rebuild failed', e?.name);

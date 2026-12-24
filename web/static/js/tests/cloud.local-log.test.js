@@ -1640,6 +1640,30 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(await weightsFrom()).toBe('new');
             });
 
+            it.each([
+                ['a restore', async () => {
+                    shell.on['log.info'] = () => DEAD;
+                    shell.calls.length = 0;
+                    (await policy()).restoreLost(VAULT_FIXTURE, { win: lostWin() });
+                    await asked('log.info');
+                    shell.on = {};
+                }],
+                ['a rebuild', async () => {
+                    // Stopped before the reset, which is the next step after the commit.
+                    const { setItem } = env.window.Storage.prototype;
+                    vi.spyOn(env.window.Storage.prototype, 'setItem').mockImplementation(function set(key, value) {
+                        if (key !== 'wg.health.anchors') setItem.call(this, key, value);
+                    });
+                    expect(await rebuild({ auto: true })).toBe('done');
+                }],
+            ])('the first start after the update is a loss, and %s stops before the reset: Health is read from the start', async (_, replace) => {
+                await lost();
+                keepOld(null);
+                await replace();
+                expect(env.window.localStorage.getItem('wg.health.anchors')).toBe(OLD['wg.health.anchors']);
+                expect(await weightsFrom()).toBeNull();
+            });
+
             it.each([['never restored', false], ['restored once', true]])('bookmarks from before the app noted that, a store %s: they stay, and the next restore is noticed', async (_, restored) => {
                 await logged();
                 if (restored) await env.window.CloudVault.importAll(VAULT_FIXTURE, { win: lostWin() });
