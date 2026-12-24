@@ -37,6 +37,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
 
     /// Before the app finishes launching, so a tap that cold-starts it is delivered.
     func install() {
+        _ = Self.started
         center.delegate = self
         // Take / Snooze 30 min (bd med-inf4.8) and Skip (bd med-inf4.20): none
         // opens the app (no .foreground); only Take asks for the device unlock.
@@ -62,8 +63,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                 reply(await permission(), nil)
             case "notifications.schedule":
                 let items = args["items"] as? [[String: Any]] ?? [], openTags = ReminderTag.openTags(args["openTags"])
+                let label = args["qaCase"] as? String ?? "app", wait = args["qaWaitMs"] as? Int ?? 0 // med-lc8d
                 do {
-                    reply(try await serially { try await self.schedule(items, openTags: openTags, for: owner) }, nil)
+                    reply(try await serially { try await self.schedule(items, openTags: openTags, for: owner, label: label, waitMs: wait) }, nil)
                 } catch { reply(nil, error.localizedDescription) }
             // The native action queue (bridge contract v1, epic med-inf4): listed in
             // shell.ops, which is the page's gate for repeats. The Take / Snooze
@@ -94,6 +96,17 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                     return ["tag": tag, "body": c.body, "fireAtUnix": c.userInfo["fireAtUnix"] ?? 0, "category": c.categoryIdentifier]
                 }, nil)
             #endif
+            // med-lc8d measurement only: a line in the timing file; a press as `press` queues it.
+            case "notifications.qaNote":
+                Self.record(args)
+                reply(true, nil)
+            case "notifications.qaPress":
+                guard let owner, let item = args["item"] as? [String: Any], let action = args["action"] as? String,
+                      let entry = ReminderTag.press(item, action: action, title: item["title"] as? String ?? "", body: item["body"] as? String ?? "",
+                                                    at: Int(Date().timeIntervalSince1970), id: UUID().uuidString)
+                else { reply(0, nil); return }
+                ReminderTag.store(.standard, vault: owner, ReminderTag.enqueue(ReminderTag.queued(.standard, vault: owner), entry))
+                reply(ReminderTag.queued(.standard, vault: owner).count, nil)
             case "notifications.test":
                 guard let owner, owner == vault else { reply(nil, "stale"); return }
                 do {
@@ -109,6 +122,23 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
+    // med-lc8d measurement only.
+    private static let started = ContinuousClock.now
+    private var shade = -1 // tidy()'s delivered count in the running schedule
+    static let timing = URL.documentsDirectory.appending(path: "lc8d.jsonl")
+    static func record(_ line: [String: Any]) {
+        guard var data = try? JSONSerialization.data(withJSONObject: line) else { return }
+        data.append(10)
+        if let file = try? FileHandle(forWritingTo: timing) {
+            defer { try? file.close() }
+            _ = try? file.seekToEnd()
+            try? file.write(contentsOf: data)
+        } else { try? data.write(to: timing) }
+    }
+    private static func ms(_ d: Duration) -> Double {
+        Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+    }
+
     func permission() async -> String {
         switch await center.notificationSettings().authorizationStatus {
         case .authorized, .provisional, .ephemeral: return "granted"
@@ -120,8 +150,11 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
     /// Replaces every pending reminder; returns how many are now scheduled.
     /// Every check of `owner == vault` sits right before the request it
     /// guards, on the main actor: a vault switch between awaits stops the rest.
-    private func schedule(_ items: [[String: Any]], openTags: Set<String>?, for owner: String?) async throws -> Int {
+    private func schedule(_ items: [[String: Any]], openTags: Set<String>?, for owner: String?, label: String, waitMs: Int) async throws -> Int {
         guard let owner, owner == vault else { return 0 } // the page that asked is gone
+        shade = -1
+        let wall0 = Date().timeIntervalSince1970
+        let t0 = ContinuousClock.now
         center.removeAllPendingNotificationRequests()
         // Every press the page has not acked yet edits the new list too, or a
         // schedule built before the press would bring the taken / snoozed rows back.
@@ -129,16 +162,43 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         let edited = ReminderTag.replay(items, queue, openTags: openTags)
         let rows = ReminderTag.capped(edited, page: items, queue: queue, now: Date().timeIntervalSince1970, cap: Notifications.cap)
             .map { ($0, ReminderTag.row($0)) }
+        let tEdit = ContinuousClock.now
         // Shade cleanup (contract v1 C): only a page that sends openTags asks for it.
         if let openTags { await tidy(keep: openTags.union(rows.compactMap { $0.1.tag }), for: owner) }
         // Without permission iOS refuses each add; the page re-schedules once it is granted.
-        guard await permission() == "granted" else { return 0 }
+        let tTidy = ContinuousClock.now
+        let allowed = await permission()
+        guard allowed == "granted" else {
+            Self.record(["case": label, "wall0": wall0, "permission": allowed, "rows": rows.count])
+            return 0
+        }
+        if waitMs > 0 { try? await Task.sleep(for: .milliseconds(waitMs)) } // the control
         let now = Date().timeIntervalSince1970
+        let t1 = ContinuousClock.now
+        var tFirst = t1
         var count = 0
         for (i, (item, row)) in rows.enumerated() {
             guard owner == vault else { break }
             if try await add(item: item, row: row, index: i, now: now, vault: owner) { count += 1 }
+            if i == 0 { tFirst = ContinuousClock.now }
         }
+        let t2 = ContinuousClock.now
+        var line: [String: Any] = ["case": label, "wall0": wall0, "wall1": now, "permission": allowed, "waitMs": waitMs, "delivered": shade]
+        line["items"] = items.count
+        line["rows"] = rows.count
+        line["added"] = count
+        line["queue"] = queue.count
+        line["openTags"] = openTags?.count ?? -1
+        line["pid"] = Int(ProcessInfo.processInfo.processIdentifier)
+        line["state"] = UIApplication.shared.applicationState.rawValue
+        line["up"] = Self.ms(t0 - Self.started)
+        line["edit"] = Self.ms(tEdit - t0)
+        line["tidy"] = Self.ms(tTidy - tEdit)
+        line["perm"] = Self.ms(t1 - tTidy)
+        line["first"] = Self.ms(tFirst - t1)
+        line["t1"] = Self.ms(t1 - t0)
+        line["t2"] = Self.ms(t2 - t0)
+        Self.record(line)
         return count
     }
 
@@ -217,6 +277,7 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
             guard info["vault"] as? String == owner, let tag = info["tag"] as? String else { return nil }
             return ReminderTag.Delivered(id: n.request.identifier, tag: tag, date: n.date)
         }
+        shade = delivered.count
         guard owner == vault else { return }
         center.removeDeliveredNotifications(withIdentifiers: ReminderTag.stale(delivered, keep: keep))
     }

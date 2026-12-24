@@ -85,6 +85,7 @@ env:
      "health-denied": ["FlowQAHealthDeniedTests"],
      "held": ["FlowQAHeldRefreshTests"],
      "reminders": ["FlowQARemindersTests"],
+     "latency": ["FlowQALatencyTests"],
      "reminders-denied": ["FlowQARemindersDeniedTests"],
      "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"],
@@ -678,7 +679,7 @@ jobs:
     runs-on: xcode-27
     # Green parts have run up to 29m39 on a slow runner (bd med-5yr8, Archie
     # 19273): a 30 min cap would cancel a part that was going to pass.
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       # The Settings page as shipped (bd med-w6gx.40); the other parts need the Debug-only QA hooks.
       QA_CONFIGURATION: ${{ matrix.part == 'ios-settings' && 'Release' || 'Debug' }}
@@ -722,6 +723,7 @@ jobs:
           # Every Health part is the first Health ask on its own simulator.
           QA_HEALTH_READY: ${{ (matrix.part == 'core' || matrix.part == 'health' || matrix.part == 'health-denied' || matrix.part == 'held') && '1' || '0' }}
         run: |
+          sw_vers; sysctl hw.model machdep.cpu.brand_string hw.ncpu hw.memsize vm.loadavg || true
           ios/qa/boot-sim.sh "iPhone 16e,iPhone 16,iPhone 15" 390pt | tee "$RUNNER_TEMP/qa-boot.log"
           exit "${PIPESTATUS[0]}"
 
