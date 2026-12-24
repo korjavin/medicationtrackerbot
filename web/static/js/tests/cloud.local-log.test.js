@@ -327,6 +327,21 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(lines).toEqual([`app log: one record too large (weight, ${JSON.stringify(row).length} characters), 1 waiting`]);
         });
 
+        it('a row over max, saved again and again: one line per type, whatever its size', async () => {
+            await logged();
+            shell.log.max = 3000;
+            shell.log.maxAppend = 2000;
+            await logged();
+            for (const chars of [4000, 4100, 4200]) {
+                await putLong('huge', chars);
+                await wait();
+            }
+            expect(lines).toHaveLength(1);
+            await port().put('bp', { recordId: 'huge-bp', clientTs: Date.now(), deleted: false, notes: 'x'.repeat(4000) });
+            await vi.waitFor(() => expect(lines).toHaveLength(2));
+            expect(lines[1]).toContain('(bp, ');
+        });
+
         it('a row over max of a type the app does not know: the line does not repeat the type', async () => {
             await logged();
             shell.log.max = 3000;
@@ -820,6 +835,28 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
             await logged();
             expectOldLogKept();
+        });
+
+        it('after a loss, a power cut brings the removed mark back: the next start removes it, and a Settings restore keeps no log', async () => {
+            await restoredAfterLoss();
+            await logged();
+            closePage();
+            await new Promise((resolve, reject) => {
+                const req = indexedDB.open('medtracker-cloud');
+                req.onerror = () => reject(req.error);
+                req.onsuccess = () => {
+                    const tx = req.result.transaction('device', 'readwrite');
+                    tx.objectStore('device').put(true, 'logKeep');
+                    tx.oncomplete = () => { req.result.close(); resolve(); };
+                };
+            });
+            await boot();
+            await vi.waitFor(async () => expect((await logKeys()).logKeep).toBeUndefined());
+            expect(logCalls('log.begin')).toEqual([]);
+            await env.window.CloudVault.importAll(VAULT_FIXTURE);
+            await logged();
+            expectOldLogKept(); // that one only, not our own beside it
+            await expectLogEqualsStore();
         });
 
         it('after a loss with a failed shell.ops, and again at the next start: the start after that keeps the old log', async () => {

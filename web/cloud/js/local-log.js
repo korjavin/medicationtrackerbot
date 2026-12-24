@@ -77,11 +77,12 @@ export async function startLog({ win }) {
   const refused = new Map(); // id → stamp of rows the shell does not take, in this page
   const said = new Set();
 
-  const say = async (kind) => {
+  // Once per kind; `size` does not make another one.
+  const say = async (kind, size = '') => {
     if (said.has(kind)) return;
     said.add(kind);
     const waiting = await countLogWaiting().catch(() => '?');
-    diagLine(`app log: ${kind}, ${waiting} waiting`);
+    diagLine(`app log: ${kind}${size}, ${waiting} waiting`);
   };
 
   const call = async (op, args) => {
@@ -144,6 +145,8 @@ export async function startLog({ win }) {
       gen = next;
     } else {
       gen = own;
+      // Our log is begun, so the old one is safe: left by a power cut.
+      if (keep) await clearLogKeep();
     }
     return true;
   };
@@ -157,7 +160,7 @@ export async function startLog({ win }) {
         // get this large, so it is a bug to find. The type is one of the app's
         // fixed list, never text from the store; never an id or content.
         const { type, body } = entries[0];
-        say(`one record too large (${VAULT_MANAGED_TYPES.has(type) ? type : 'unlisted type'}, ${body.length} characters)`);
+        say(`one record too large (${VAULT_MANAGED_TYPES.has(type) ? type : 'unlisted type'}`, `, ${body.length} characters)`);
         return;
       }
       reply = await call(OP, { gen, rows: entries });
