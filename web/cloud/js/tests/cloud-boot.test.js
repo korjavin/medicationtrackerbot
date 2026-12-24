@@ -2816,6 +2816,23 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     expect(window.sessionStorage.getItem('wg-move-picked-at')).toBeNull();
   });
 
+  // bd med-y5xo: the account loaded without the moved records. The next page
+  // says so (tellOvertaken); a copy its move.clear left behind is not offered.
+  it('an overtaken pickup shows no "Sync is on" and is not offered again after the reload', async () => {
+    const first = await boot({ importAll: () => ({ upload: 'overtaken' }) });
+    await vi.waitFor(() => expect(first.log).toContain('move.clear'));
+    expect(first.window.sessionStorage.getItem('wg-move-picked-up')).toBeNull();
+    const at = first.window.sessionStorage.getItem('wg-move-picked-at');
+    env.cleanup();
+    env = loadFrontendEnv();
+    env.window.sessionStorage.setItem('wg-move-picked-at', at);
+    const { window, log } = await boot({ content: true });
+    await vi.waitFor(() => expect(log).toContain('move.clear'));
+    await settle();
+    expect(log).toEqual(['shell.ops', 'move.clear']);
+    expect(window.safeToast).not.toHaveBeenCalled();
+  });
+
   it('a notice flag without a fresh pickup stamp still takes the stash (asks, never drops it)', async () => {
     for (const at of [null, String(Date.now() - 10 * 60 * 1000)]) {
       env.cleanup();

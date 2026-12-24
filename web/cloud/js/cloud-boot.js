@@ -329,11 +329,11 @@ async function pickUpMovedVault(win) {
     // pickupLeaveStash justPicked): a stash still here is the one just
     // imported, its move.clear lost to the time box on a slow bridge. Taking it
     // again would ask Merge / Replace over its own records. Only a fresh
-    // stamp counts: beforeReload writes both keys after a successful import,
+    // stamp counts: beforeReload writes it after every finished import,
     // and a flag a reload never consumed (bounced to /unlock) must not drop a
     // later move's stash. No stamp or a stale one → take it, as before.
     const age = Date.now() - pickedAt;
-    if (moved !== null && age >= 0 && age < MOVE_JUST_PICKED_MS) {
+    if (age >= 0 && age < MOVE_JUST_PICKED_MS) {
         await withinMs(native.call('move.clear').catch(() => null), MOVE_PROBE_MS);
         return;
     }
@@ -367,8 +367,8 @@ async function pickUpMovedVault(win) {
         beforeReload: async (upload) => {
             // Overtaken (bd med-y5xo): the account loaded without these records,
             // and the next page load says so. No "Sync is on · n records" then.
-            if (upload !== 'overtaken') try {
-                win.sessionStorage.setItem(MOVE_NOTICE_KEY, String(count ?? ''));
+            try {
+                if (upload !== 'overtaken') win.sessionStorage.setItem(MOVE_NOTICE_KEY, String(count ?? ''));
                 win.sessionStorage.setItem(MOVE_PICKED_AT_KEY, String(Date.now()));
             } catch { /* storage blocked */ }
             await withinMs(native.call('move.clear'), MOVE_PROBE_MS);
