@@ -1474,14 +1474,11 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
   });
 });
 
-describe('CloudVault.resetLocalSync inbox-clear ordering (med-eas.51)', () => {
-  // A wedged account pauses the inbox poller's drain (drainInbox's wedge guard).
-  // resetLocalSync clears syncWedged, which un-pauses the drain, so the server
-  // inbox MUST be cleared while sync is still wedged — otherwise a live poll tick
-  // between un-wedge and clear re-fetches the poison event and re-wedges the
-  // account. Pin that clearInbox runs BEFORE sync.resetLocalSync.
-  async function bootWithReset(resetImpl) {
-    const order = [];
+describe('CloudVault: Reset local sync and the waiting messages (med-rxhu)', () => {
+  // The reset is local: it sends the server nothing about the mailbox. Only the
+  // messages this device can't open are deleted, by id, when the user asks.
+  it('resets without touching the inbox, and hands the un-openable messages to inbox.js', async () => {
+    const calls = [];
     const { window } = await runBoot({
       modules: {
         'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
@@ -1490,63 +1487,18 @@ describe('CloudVault.resetLocalSync inbox-clear ordering (med-eas.51)', () => {
           pullOnOpen: async () => {},
           startReconnectAutoDrain: () => () => {},
           getSyncStatus: async () => ({ authExpired: false }),
-          resetLocalSync: resetImpl || (async () => { order.push('reset'); }),
+          resetLocalSync: async () => { calls.push('reset'); },
         },
-        'inbox.js': { clearInbox: async () => { order.push('clear'); return 0; } },
-        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
-        'mcp-responder.js': { refreshResponder: () => {} },
-      },
-    });
-    return { window, order };
-  }
-
-  it('clears the server inbox before un-wedging local sync', async () => {
-    const { window, order } = await bootWithReset();
-    await window.CloudVault.resetLocalSync();
-    expect(order).toEqual(['clear', 'reset']);
-  });
-
-  it('still resets locally when the server inbox clear fails', async () => {
-    const order = [];
-    const { window } = await runBoot({
-      modules: {
-        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
-        'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
-        'sync.js': {
-          pullOnOpen: async () => {},
-          startReconnectAutoDrain: () => () => {},
-          getSyncStatus: async () => ({ authExpired: false }),
-          resetLocalSync: async () => { order.push('reset'); },
-        },
-        'inbox.js': { clearInbox: async () => { throw new Error('network down'); } },
+        'inbox.js': { getUnopenableIds: () => [3, 5], deleteUnopenable: async (_ctx, ids) => { calls.push(ids); return ids.length; } },
         'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
       },
     });
     await window.CloudVault.resetLocalSync();
-    expect(order).toEqual(['reset']);
-  });
-});
-
-describe('CloudVault.getInboxUnopenableCount (med-0tp)', () => {
-  // Settings surfaces the last drain's un-openable seal count above the reset
-  // escape hatch. Pin that CloudVault delegates to inbox.js's getter.
-  it('delegates to the inbox module getter', async () => {
-    const { window } = await runBoot({
-      modules: {
-        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
-        'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
-        'sync.js': {
-          pullOnOpen: async () => {},
-          startReconnectAutoDrain: () => () => {},
-          getSyncStatus: async () => ({ authExpired: false }),
-        },
-        'inbox.js': { clearInbox: async () => 0, getUnopenableCount: () => 3 },
-        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
-        'mcp-responder.js': { refreshResponder: () => {} },
-      },
-    });
-    await expect(window.CloudVault.getInboxUnopenableCount()).resolves.toBe(3);
+    expect(calls).toEqual(['reset']);
+    await expect(window.CloudVault.getInboxUnopenableIds()).resolves.toEqual([3, 5]);
+    await expect(window.CloudVault.deleteInboxUnopenable([3])).resolves.toBe(1);
+    expect(calls).toEqual(['reset', [3]]);
   });
 });
 

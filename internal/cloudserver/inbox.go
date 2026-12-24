@@ -44,7 +44,6 @@ type inboxStore interface {
 	ListInboxEvents(ctx context.Context, accountID string, limit int) ([]cloudstore.InboxEvent, error)
 	DeleteInboxEvent(ctx context.Context, accountID string, id int64) error
 	ClaimInboxEvent(ctx context.Context, accountID string, id int64, holder string, closed bool, now time.Time, ttl time.Duration) (cloudstore.InboxClaim, error)
-	ClearInboxEvents(ctx context.Context, accountID string) (int64, error)
 }
 
 // InboxAPI serves the sealed inbound mailbox: clients publish the public key
@@ -243,27 +242,17 @@ type clearInboxResponse struct {
 	Cleared int64 `json:"cleared"`
 }
 
-// ClearInbox drops every pending event for the caller's account and returns the
-// count. This is the recovery escape hatch (med-eas.51): a permanently
-// un-appliable sealed event wedges sync forever, and the drain then never acks
-// anything, so the only way out is to discard the poison backlog. It DISCARDS
-// any un-applied sealed events — the same "throw away un-synced work to recover"
-// trade resetLocalSync already makes — so the client only calls it from the
-// reset path. Session-scoped: an account can only clear its own mailbox.
-func (a *InboxAPI) ClearInbox(w http.ResponseWriter, r *http.Request) {
-	session, ok := SessionFromContext(r.Context())
-	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
-	}
-	cleared, err := a.store.ClearInboxEvents(r.Context(), session.AccountID)
-	if err != nil {
-		slog.Error("inbox: clear", "accountID", session.AccountID, "error", err)
-		http.Error(w, "server error", http.StatusInternalServerError)
-		return
-	}
-	slog.Info("inbox: cleared", "accountID", session.AccountID, "cleared", cleared)
-	writeJSON(w, http.StatusOK, clearInboxResponse{Cleared: cleared})
+// ClearInbox deletes nothing and says so (bd med-rxhu). It stays because older
+// clients, the pinned 1.0 apps among them, call it as the first step of "Reset
+// local sync" (med-eas.51), their only use of it: it threw away waiting messages
+// that their dialog never mentioned. They read `cleared` and go on; without the
+// route they would log a failed clear on every reset. The current client deletes
+// single events by id, and deleting the account removes the rows on its own
+// (cloudstore accountKeyedTables).
+// ponytail: no expiry; remove the route once no client from before that change
+// is left.
+func (a *InboxAPI) ClearInbox(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, clearInboxResponse{})
 }
 
 // ErrNoInboxKey means the account has never unlocked a client, so no key exists
