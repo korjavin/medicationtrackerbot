@@ -1005,7 +1005,7 @@ describe('computeWidgetDays — the home-screen widget list', () => {
         const medications = [med(1, 'A', ['00:10', '02:30', '12:00', '23:50'])];
         // Clocks go forward on 2026-03-29 (02:30 does not exist: 03:30) and back on 2026-10-25.
         // Not 22.5 (23:30 local) on the spring eve: tzplan.js walks in steps of 24 h and from there misses
-        // 00:10 of the 30th, in the reminders too, until a later run.
+        // 00:10 of the 30th, in the reminders too, until a later run (bd med-qe4w).
         for (const [eve, date, times, hours] of [
             [Date.UTC(2026, 2, 28), '2026-03-29', ['00:10', '03:30', '12:00', '23:50'], [1, 12, 21.5, 36, 45.5]],
             [Date.UTC(2026, 9, 24), '2026-10-25', ['00:10', '02:30', '12:00', '23:50'], [1, 12, 21.5, 22.5, 36, 45.5]],
