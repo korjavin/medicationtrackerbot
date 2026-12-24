@@ -528,18 +528,20 @@ describe('Food list: an older load never replaces a newer one', () => {
             await set(key, v);
             if (key === KEY && slow && step === 'cache write') await wait();
         };
-        const old = [window.loadFoodLogs(), window.loadFoodLogs()];
-        await vi.waitFor(() => expect(held).toBeGreaterThan(0));
-        await settle(); // both runs, or the one read they share, stand at the slow step
+        const first = window.loadFoodLogs();
+        await vi.waitFor(() => expect(held).toBe(1));
+        await window.DataStore.invalidateByTag('food'); // or the next load would share this read
+        const second = window.loadFoodLogs();
+        await vi.waitFor(() => expect(held).toBe(2));
+        await window.DataStore.invalidateByTag('food');
         slow = false;
-        await save('Soup', 321);
-        await Promise.all([window.loadFoodLogs(), window.loadFoodLogs(), window.loadFoodLogs()]);
-        await settle();
+        stored[day()] = [...stored[day()], meal(2, 'Soup', 321)];
+        for (let i = 0; i < 3; i += 1) await window.loadFoodLogs();
+        expect(answers).toEqual(['old', 'old', 'new', 'new', 'new']);
         expect(rows()).toEqual(['Toast', 'Soup']);
         gate.resolve();
-        await Promise.all(old);
+        await Promise.all([first, second]);
         await settle();
-        expect(answers.join(' ')).toMatch(/^(old )+new( new)*$/);
         expect.soft(rows()).toEqual(['Toast', 'Soup']);
         expect.soft(kcal()).toBe('451');
         expect.soft(cachedNames()).toEqual(['Toast', 'Soup']);
