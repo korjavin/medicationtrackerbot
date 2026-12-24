@@ -139,6 +139,8 @@ export default async function localBackup(ctx) {
       const stray = m.afterRestore.split('\n').filter((l) => l && !ALLOWED.some((re) => re.test(l)));
       if (stray.length) throw new Error(`restored outside the include list: ${stray.join(', ')}`);
       if (!m.afterRestore.includes(LOCAL_DIR)) throw new Error('local-origin IndexedDB not restored');
+      // Without the engine's LOCK file the first start after a restore would not get the log cut (LogCut.kt).
+      if (!m.afterRestore.includes(`${LOCAL_DIR}/LOCK`)) throw new Error('the LOCK file did not come back');
     });
 
     // 6. The local marker is back in the WebView.
