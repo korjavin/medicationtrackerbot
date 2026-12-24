@@ -22,10 +22,32 @@ class DblLock : BroadcastReceiver() {
         if (!DebugHooks.qa()) return
         val hold = intent.getIntExtra("hold", 0).toLong()
         val done = goAsync()
+        val watch = intent.getIntExtra("watch", 0).toLong()
         thread {
-            take(context, hold)
+            if (watch > 0) watch(context, watch) else take(context, hold)
             done.finish()
         }
+    }
+
+    /** Asks every 25 ms for `ms` and says every change: does the engine's lock go away while the app has it open? */
+    private fun watch(context: Context, ms: Long) {
+        var last = ""
+        val end = System.currentTimeMillis() + ms
+        while (System.currentTimeMillis() < end) {
+            val now = try {
+                FileChannel.open(File(context.dataDir, STORE).toPath(), StandardOpenOption.WRITE).use { c ->
+                    val lock = c.tryLock()
+                    lock?.release()
+                    if (lock == null) "in-use" else "free"
+                }
+            } catch (e: Exception) {
+                "error ${e.javaClass.simpleName}"
+            }
+            if (now != last) Log.i("dbl", "watch $now pid=${Process.myPid()}")
+            last = now
+            Thread.sleep(25)
+        }
+        Log.i("dbl", "watch over pid=${Process.myPid()}")
     }
 
     companion object {
