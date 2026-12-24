@@ -1,7 +1,13 @@
 package com.example.medtracker
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -72,6 +78,44 @@ internal object DebugHooks {
         if (qa()) activity.intent?.getIntExtra("wgQAFailLoads", 0) ?: 0 else 0
 
     /**
+     * `--ez wgQALateAnswer true` (bd med-ntfw, android-qa lock-race): a lock prompt's answer reaches the app
+     * 0.5 s after onStop, or after 6 s without one. Android may call the two in either order.
+     * `--ez wgQALateHandling true` ([arrived]): it arrives in time, and a busy app handles it that late.
+     */
+    fun qaLateAnswer(activity: Activity, arrived: Boolean, answer: () -> Unit) {
+        if (!qa() || activity.intent?.getBooleanExtra(if (arrived) "wgQALateHandling" else "wgQALateAnswer", false) != true) return answer()
+        val main = Handler(Looper.getMainLooper())
+        val once = object : Runnable, ActivityLifecycleAdapter() {
+            private var stopped = false
+
+            override fun run() {
+                Log.i("WGLOCK", "answer after ${if (stopped) "onStop" else "waiting"}")
+                activity.unregisterActivityLifecycleCallbacks(this)
+                main.removeCallbacks(this)
+                answer()
+            }
+            override fun onActivityStopped(a: Activity) {
+                stopped = true
+                main.removeCallbacks(this)
+                main.postDelayed(this, 500)
+            }
+        }
+        activity.registerActivityLifecycleCallbacks(once)
+        main.postDelayed(once, 6000)
+    }
+
+    /** `--ez wgQAPinScreen true`: [QaPinScreen] in place of the system's prompt, as a phone with a PIN screen of its own. */
+    fun qaPinScreen(activity: Activity, answer: (Boolean, Boolean) -> Unit): Boolean {
+        if (!qa() || activity.intent?.getBooleanExtra("wgQAPinScreen", false) != true) return false
+        QaPinScreen.answer = answer
+        // From the application: the activity's own launches are exempt from the lock (outbound).
+        activity.applicationContext.startActivity(
+            Intent(activity, QaPinScreen::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        return true
+    }
+
+    /**
      * files/wgQALogCut holding `throw` or `oom` (bd med-4kmt.13, written with run-as while the app is
      * stopped): the log cut fails that way at the next start. A file, because App.onCreate has no intent.
      */
@@ -84,5 +128,20 @@ internal object DebugHooks {
         }
     }
 
+    /** files/wgQALogCut holding `stay` (bd med-4kmt.22): a damaged database can't be set aside at the next start. */
+    fun setAside(c: Context) {
+        if (qa() && File(c.filesDir, "wgQALogCut").run { exists() && readText().trim() == "stay" }) throw java.io.IOException("wgQALogCut")
+    }
+
     fun qa() = BuildConfig.DEBUG && BuildConfig.BASE_DOMAIN == QA_BASE
+}
+
+private open class ActivityLifecycleAdapter : Application.ActivityLifecycleCallbacks {
+    override fun onActivityCreated(a: Activity, b: Bundle?) = Unit
+    override fun onActivityStarted(a: Activity) = Unit
+    override fun onActivityResumed(a: Activity) = Unit
+    override fun onActivityPaused(a: Activity) = Unit
+    override fun onActivityStopped(a: Activity) = Unit
+    override fun onActivitySaveInstanceState(a: Activity, b: Bundle) = Unit
+    override fun onActivityDestroyed(a: Activity) = Unit
 }

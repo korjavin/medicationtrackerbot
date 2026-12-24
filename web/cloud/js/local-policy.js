@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, refuseLocalStore, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -188,7 +188,8 @@ export function startLocalHealthImport({ ctx, records, win }) {
 // asked; an older iOS shell rejects the op and gets no row. The row mounts when it
 // answers lock.status { on, available } and the phone has a screen lock (or
 // the lock is already on, so it can be turned off). lock.set { on } shows the
-// phone's own check and resolves true once the choice applied.
+// phone's own check and resolves true once the choice applied, false when
+// cancelled; it rejects with "not stored" when the phone could not keep it.
 export async function mountLocalLockRow({ win }) {
   const native = shellNative(win);
   if (!native) return null;
@@ -231,11 +232,21 @@ export async function mountLocalLockRow({ win }) {
   input.checked = status.on === true;
   input.addEventListener('change', async () => {
     const want = input.checked;
+    let error = null;
     input.disabled = true;
     try {
-      if ((await native.call('lock.set', { on: want }).catch(() => false)) !== true) input.checked = !want;
+      const applied = await native.call('lock.set', { on: want }).catch((e) => { error = String(e?.message ?? e); });
+      if (applied !== true) input.checked = !want;
     } finally {
       input.disabled = false;
+    }
+    // Only a choice the phone could not keep says so (bd med-o7zq.50, Android
+    // med-frxn); a cancel (false) and "locked" just put the switch back.
+    if (error === 'not stored') {
+      win.safeAlert(
+        `The app lock couldn't be turned ${want ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.`,
+        { title: 'App lock' },
+      );
     }
   });
   // The lock can change outside the page (iPhone Settings → Lock, applied on
@@ -1021,7 +1032,18 @@ export const LOCAL_VAULT = {
     try { win.sessionStorage.clear(); } catch { /* same */ }
     const native = shellNative(win);
     if (native) {
-      await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset')).catch(() => {});
+      try {
+        await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset'));
+      } catch (e) {
+        // An old shell without the op: erased as far as it can be. Else (bd med-4kmt.22) the shell's part is not
+        // done, perhaps with a damaged database it had set aside still on the phone: not erased, and the next try, or
+        // one after a restart, ends it. Until then this page writes nothing into the emptied store: still "erasing",
+        // the health import stopped, the store refused.
+        if (!/^unsupported/.test(e?.message ?? e)) {
+          refuseLocalStore();
+          throw new Error(ERASE_NOT_FINISHED_COPY, { cause: e });
+        }
+      }
     }
     win.location.replace('/');
     return { erased: true, installRecord };
@@ -1057,17 +1079,21 @@ export async function restoreLost(json, { win = globalThis.window } = {}) {
 // notification taps and the state, which it sets to none). The store itself is
 // not touched: it is empty, or holds what a restore cut short brought back.
 // localStorage goes first: its Health bookmarks describe the lost records.
+// keep: a damaged database the shell set aside stays (bd med-4kmt.22); every
+// other local.reset deletes it.
 export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
   try { win.sessionStorage.clear(); } catch { /* same */ }
   let timer;
   await Promise.race([
-    shellNative(win).call('local.reset'),
+    shellNative(win).call('local.reset', { keep: true }),
     new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The phone did not answer. Try again.')), STORE_ANSWER_MS); }),
   ]).finally(() => clearTimeout(timer));
   win.location.replace('/');
 }
 
+// settings.js puts "The erase did not finish: " before it and " Try again." behind it.
+const ERASE_NOT_FINISHED_COPY = 'some of your data may still be on this phone. If the phone is full, free up some space.';
 export const ERASE_RECORD_FAILED_COPY = 'The anonymous install record on the server could not be deleted (offline, or the app needs an update). Erase this device anyway?';
 
 // eraseDevice's server step (bd med-egb3; server: attest.go eraseInstall):

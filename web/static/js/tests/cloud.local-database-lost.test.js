@@ -540,7 +540,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
 
         await startNewAfterLoss({ win });
         expect(shell.calls.filter((c) => c === 'local.reset')).toHaveLength(2);
-        expect(shell.call).not.toHaveBeenCalledWith('local.reset', expect.anything());
+        // Only here: the damaged database the shell set aside stays (bd med-4kmt.22).
+        expect(shell.call.mock.calls.filter(([op]) => op === 'local.reset')).toEqual([['local.reset', { keep: true }], ['local.reset', { keep: true }]]);
         expect(shell.state).toBe('none');
         expect(replace).toHaveBeenCalledWith('/');
         expect(window.localStorage.getItem('wg.health.anchors')).toBeNull();
@@ -640,6 +641,80 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('none');
         });
 
+        // bd med-4kmt.22: the shell could not store the state, or delete a damaged database it had set aside.
+        const NOT_FINISHED = 'some of your data may still be on this phone. If the phone is full, free up some space.';
+        const eraseFromSettings = async () => {
+            const { window } = env;
+            window.safeConfirm = vi.fn(async () => true);
+            await window.loadSettings();
+            window.document.getElementById('importexport-local-erase-btn').click();
+        };
+
+        it('a shell that fails its part: Settings says it did not finish, and nothing writes until a later try ends it', async () => {
+            await withRecords();
+            shell.on['local.reset'] = () => { throw new Error('write failed'); };
+            await eraseFromSettings();
+            const error = env.document.getElementById('importexport-local-erase-error');
+            await vi.waitFor(() => expect(error.hidden).toBe(false));
+            expect(error.textContent).toBe(`The erase did not finish: ${NOT_FINISHED} Try again.`);
+            expect(await rawRows()).toEqual([]);
+
+            writes.length = 0;
+            shell.calls.length = 0;
+            await addWeight();
+            env.document.dispatchEvent(new env.window.Event('visibilitychange')); // reminders and the dose writers behind them
+            env.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
+            await new Promise((r) => { setTimeout(r, 50); });
+            expect(writes).toEqual([]);
+            expect(await rawRows()).toEqual([]);
+            expect(shell.calls.filter((c) => c === 'notifications.schedule' || c.startsWith('local.state:') || c.startsWith('log.'))).toEqual([]);
+
+            delete shell.on['local.reset'];
+            const win = eraseWin();
+            expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
+            expect(win.location.replace).toHaveBeenCalledWith('/');
+            for (const [, args] of shell.call.mock.calls.filter(([op]) => op === 'local.reset')) expect(args?.keep).toBeUndefined();
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+        });
+
+        it('closed after that message: Settings of the empty app erases what was left', async () => {
+            await withRecords();
+            shell.on['local.reset'] = () => { throw new Error('write failed'); };
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin() })).rejects.toThrow(NOT_FINISHED);
+            delete shell.on['local.reset'];
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+            expect(shell.calls).not.toContain('local.reset'); // never by itself
+            await eraseFromSettings();
+            await vi.waitFor(() => expect(shell.calls).toContain('local.reset'));
+            expect(env.document.getElementById('importexport-local-erase-error').hidden).toBe(true);
+        });
+
+        it('a shell without local.reset erases as before', async () => {
+            await withRecords();
+            shell.on['local.reset'] = () => { throw new Error('unsupported: local.reset'); };
+            const win = eraseWin();
+            expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
+            expect(win.location.replace).toHaveBeenCalledWith('/');
+            await boot();
+            expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toEqual([]);
+        });
+
+        it('no shell (a browser) erases as before', async () => {
+            await withRecords();
+            const win = { ...eraseWin(), LocalNotifications: undefined };
+            appLog.lost(); // the shell of this suite, which a browser does not have, keeps its log
+            shell.calls.length = 0;
+            expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
+            expect(win.location.replace).toHaveBeenCalledWith('/');
+            expect(shell.calls).not.toContain('local.reset');
+            await boot();
+            expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toEqual([]);
+        });
+
         // A full phone (MainActivity.kt, LocalState.set: commit() fails): every
         // write of the state is refused, local.reset's too, and the old one stays.
         const phoneFull = () => {
@@ -702,10 +777,13 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('lost');
         });
 
-        it('a full phone whose state is none already: erases', async () => {
+        it('a full phone whose state is none already: the shell\'s part fails, so not erased; with space it is', async () => {
             await boot();
             phoneFull();
             const win = eraseWin();
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow(NOT_FINISHED);
+            expect(win.location.replace).not.toHaveBeenCalled();
+            phoneHasSpace();
             await env.window.CloudVault.eraseDevice({ win });
             expect(win.location.replace).toHaveBeenCalledWith('/');
         });

@@ -1,6 +1,6 @@
 // Food entries right after a day swipe (bd med-v7g8), scene flow-food-swipe. An edit or a delete goes to
 // the day that was on screen when the finger went down, read from the visible date, never from the app's
-// state; an added entry goes to the day and time its sheet shows. After every entry all stored logs are
+// state; an added entry goes to the day and time its sheet shows, the day on screen unless another was picked. After every entry all stored logs are
 // compared with those before it: exactly one line may differ. The first mismatch ends the run.
 // Touches are adb's: WebView 113 stops answering DevTools touches after a swipe (bd med-gu60).
 export const retry = false; // a mismatch is the finding
@@ -124,7 +124,7 @@ export default async function foodSwipeEntries(ctx) {
       at: d.getHours() * 60 + d.getMinutes(),
     };
   }, line.split(' ').at(-1));
-  // What a sheet's own text says: "Now 23:00", "Yesterday 12:30", "21.12 12:30".
+  // What a sheet's own text says: "Now 23:00", "Yesterday 12:30", "Mon 21.12 12:30".
   const sheetSays = (label) => page.evaluate((t) => {
     const hm = /(\d\d):(\d\d)/.exec(t);
     const day = /Now|Today/.test(t) ? 0 : /Yesterday/.test(t) ? 1 : window.__gate.daysBack(t);
@@ -240,12 +240,13 @@ export default async function foodSwipeEntries(ctx) {
     if (swipeOpen) {
       await settled();
       const before = await screen();
-      const label = await text('food-add-time-label');
+      const day = async () => `${await text('food-add-title')} ${(await text('food-add-time-label')).replace(/\d\d:\d\d/, '')}`; // another day is the title (med-26wb)
+      const label = await day();
       await shell(`${moves.back}; sleep 0.4; ${moves.on}; sleep 0.4; ${moves.back}`);
       const after = await settled();
       row.swipedUnder = [before.day, after.day];
       if (after.day !== before.day) await mismatch('a swipe over the open sheet changed the day', row);
-      if ((await text('food-add-time-label')).replace(/\d\d:\d\d/, '') !== label.replace(/\d\d:\d\d/, '')) await mismatch('a swipe over the open sheet changed its day', row);
+      if ((await day()) !== label) await mismatch('a swipe over the open sheet changed its day', row);
     }
     if ((await open()) !== 'food-add-sheet') throw new Error(`the Add sheet is gone: ${await open()}`);
     await press('#food-add-manual-btn');
@@ -264,6 +265,7 @@ export default async function foodSwipeEntries(ctx) {
     const late = row.stored.at - says.at;
     if (says.day === null || says.at === null) throw new Error(`cannot read the sheet: ${says.label}`);
     if (row.stored.day !== says.day || late !== 0) await mismatch('the entry is not at the day and time the sheet shows', row);
+    if (!pick && row.stored.day !== under.day) await mismatch('the entry is not on the day on screen', row); // med-26wb
   };
 
   await ctx.step('entries right after a swipe', async () => {

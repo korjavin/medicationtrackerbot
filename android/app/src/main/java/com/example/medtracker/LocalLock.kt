@@ -30,8 +30,8 @@ class LocalLock(on: Boolean) {
     var failed = false
         private set
 
-    /** Concealed and bridge closed. Local mode only: an account has its own passkey unlock. */
-    fun holds(local: Boolean) = local && on && state != State.UNLOCKED
+    /** Concealed and bridge closed, a yes that came while away too until [started]. Local mode only: an account has its own passkey unlock. */
+    fun holds(local: Boolean) = local && on && (state != State.UNLOCKED || answeredAway != null)
 
     fun background() {
         if (!on) return
@@ -39,6 +39,36 @@ class LocalLock(on: Boolean) {
         failed = false
         promptDue = true
         attempt++
+    }
+
+    private var away = false
+    private var answeredAway: Long? = null
+    private var startedAt = 0L
+
+    /**
+     * The activity stopped, whatever prompt is open (bd med-ntfw): Android may stop it before or after
+     * that prompt's answer. An open unlock prompt stays valid, the app is covered already: a phone may
+     * show its PIN on a screen of its own, which stops the activity too, and starting over there would
+     * ask for ever. Settings' prompt does not: the app was open.
+     */
+    fun stopped() {
+        away = true
+        if (state != State.UNLOCKING) background()
+    }
+
+    /**
+     * The activity starts, on a monotonic clock in ms. A PIN screen of its own hands back at once, so an
+     * older answer was given by someone who then left: lock and ask, whatever it was. [stored]: the
+     * persisted choice, which another activity of the app may have changed.
+     */
+    fun started(now: Long, stored: Boolean = on) {
+        away = false
+        startedAt = now
+        answeredAway?.let { if (now - it > AWAY_MS) background() }
+        answeredAway = null
+        if (stored == on) return
+        confirmed(stored)
+        background()
     }
 
     /**
@@ -62,9 +92,13 @@ class LocalLock(on: Boolean) {
         return ++attempt
     }
 
-    /** [cancelled]: the user dismissed the prompt, not an error — the plain locked state. */
-    fun finish(attempt: Int, ok: Boolean, cancelled: Boolean = false) {
+    /**
+     * [cancelled]: the user dismissed the prompt, not an error — the plain locked state. [at]: when the
+     * answer arrived, on [started]'s clock; a busy app may handle it only after the return.
+     */
+    fun finish(attempt: Int, ok: Boolean, cancelled: Boolean = false, at: Long = Long.MAX_VALUE) {
         if (attempt != this.attempt || state != State.UNLOCKING) return
+        if (away) answeredAway = at else if (startedAt - at > AWAY_MS) return background()
         state = if (ok) State.UNLOCKED else State.LOCKED
         failed = !ok && !cancelled
     }
@@ -72,15 +106,28 @@ class LocalLock(on: Boolean) {
     /**
      * Settings' choice, after a successful check — which also unlocks a lock
      * still on from an earlier stay in local mode, so it may turn it off.
+     * [asked]: [attempt] when the check opened. False, and nothing changes, when the app locked since:
+     * the lock is off only after an uninterrupted check (bd med-ntfw). Turned on by a yes that came while
+     * the activity was stopped ([at] as in [finish]): on and locked, as on iOS, the return asks.
      */
-    fun confirmed(on: Boolean) {
+    fun confirmed(on: Boolean, asked: Int = attempt, at: Long = Long.MAX_VALUE): Boolean {
+        if (asked != attempt) return false
         this.on = on
         state = State.UNLOCKED
         failed = false
         attempt++
+        if (away || at < startedAt) background()
+        return true
     }
 
     companion object {
+        /**
+         * How long an answer given while the activity was stopped waits for its return. 5 s: a PIN screen of
+         * its own hands back at once, and the slowest emulator took 2 s from an answer to the next step, so a
+         * slow phone still fits; short enough that whoever gave the PIN still holds the phone.
+         */
+        const val AWAY_MS = 5_000L
+
         /** The persisted choice in the "shell" prefs; absent (every install before .9) is off. */
         const val KEY = "wgLocalLock"
     }

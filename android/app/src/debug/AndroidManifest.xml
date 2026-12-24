@@ -31,6 +31,12 @@
         <activity
             android:name=".QaHealthRead"
             android:exported="true" />
+        <!-- android-qa lock-race: a PIN screen of its own (bd med-ntfw, QaPinScreen.kt). -->
+        <activity
+            android:name=".QaPinScreen"
+            android:taskAffinity="${applicationId}.qapin"
+            android:excludeFromRecents="true"
+            android:exported="false" />
         <!-- android-qa's fake FCM message (bd med-erq1.5, QaPush.kt). -->
         <receiver
             android:name=".QaPush"

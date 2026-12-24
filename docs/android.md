@@ -1275,6 +1275,15 @@ hand is gone and nothing else is; a save and two more starts keep every record;
 a forced throw and a forced out-of-memory do not stop the start;
 `results.logCut.ms` is the cut's time over a log of 4 and of 32 MB.
 
+**`bad-log`** (bd med-4kmt.22; dispatch alone, on API 34 = WebView 113 and API 35 =
+WebView 124): [a damaged database is set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22).
+Damage made by hand behind the app's real log and MANIFEST. The shapes that only look
+damaged: nothing is set aside and every record opens. The move forced to fail
+(`files/wgQALogCut` = `stay`): the loss as before. 12 tries on a full phone, with 3.5 MB
+and with no room: a broadcast starts the process without a WebView, every file is in
+`no_backup` byte for byte, then the loss screen. Start new keeps them. An erase that can't
+delete them says so, and after a restart Settings → Erase in the empty app does.
+
 **`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
 35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
 the plain document. In front: a new process, the cut's line before its first WebView
@@ -1283,6 +1292,14 @@ one stays), 2 with `fresh`, a message sent behind the call unanswered. A fourth 
 minute: ended, not started, the system message on the screen, also without the
 notification permission. In the background: nothing starts; opened by hand 0 and the message
 owed. Ended by hand after a restart, opened from the launcher and from Recents: 0.
+
+**`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
+forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
+(`wgQAPinScreen`). In between: the 5 s of a late yes with the clock moved and with
+the process ended, a yes that a busy app handles late (`wgQALateHandling`), and the
+activity recreated under the prompt. `results.lockRace.prompt` names the window and process that show
+the real PIN and the phone's sensors. The hooks are in `src/debug` only. API 31's WebView can't run
+the app, so there it checks the unlock prompt only.
 
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
 app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
@@ -1679,10 +1696,19 @@ WebView 113.
   from being checked. `CURRENT` is only read. When it is missing, is anything but
   `MANIFEST-<number>` and a line end (a path counts as invalid), or names a file
   that isn't there, no MANIFEST is touched.
-- **Never touched:** a file with a clean end, with zeros at its end or with
-  anything bad in it; every other file in the folder, a MANIFEST that `CURRENT`
-  doesn't name included; an account's folder; Local
-  Storage. Nothing is written, renamed or copied.
+- **What counts as bad** is exactly what the engine's reader reports as damage (LevelDB's
+  `db/log_reader.cc`; bd med-4kmt.22), because on such a report it deletes the database.
+  Four shapes that only look damaged follow it too. In the last, partly filled block a
+  piece that claims more bytes than the file has is an unfinished end, whatever its type and
+  length say. A first piece without content, then the record from its start, is fine.
+  A piece of type 5 with a right check number is the reader's own number for the end of the
+  file: cut there. One of type 6 outside a record is passed over. LevelDB doesn't write the
+  last three today. [`leveldb-refused.mjs`](../android/qa/leveldb-refused.mjs) compares the rule
+  with a copy of the reader, over 40,000 rebuilt refused writes and 40,000 random logs: no difference.
+- **Never touched:** a file with a clean end or with zeros at its end; every other file in
+  the folder, a MANIFEST that `CURRENT` doesn't name included; an account's folder; Local
+  Storage. Nothing is written or copied, and only [a damaged
+  database](#a-damaged-database-is-set-aside-bd-med-4kmt22) is moved, all of it.
 - **Only under the engine's own lock:** an old process of the app that is still
   alive could go on writing behind the cut, and that would damage a healthy
   database. So the shell first takes the engine's lock on the existing `LOCK`
@@ -1701,7 +1727,8 @@ WebView 113.
   the cut is not tried again in that process.
 - **Diagnostics:** one line per file and process, `shell log cut <kind> …ms=<n>`
   and `shell manifest cut <kind> …ms=<n>`: `cut
-  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
+  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad … aside` or
+  `bad … aside failed <class>` (next section), `unfinished` (the MANIFEST beside a bad log, not cut), `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`;
   for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
   `not-needed`, `no-lock`, `in-use` (another process has the database open; tried again
@@ -1718,7 +1745,7 @@ Limits:
 - **A log that already has saves behind the half record** when the cut first runs
   (damage from before the update, or saving on after a full disk). Two outcomes.
   The save behind it is long enough to end the half record wrongly: the log reads
-  as bad, is left alone, and the database is lost as before (loss screen). Or the
+  as bad, the database is set aside, and the loss screen shows. Or the
   save is **short**: the log still reads as unfinished, and the cut removes that
   save together with the half record. The older records stay, but an entry the
   person had seen as saved is gone without a message. The engine drops that save
@@ -1734,13 +1761,50 @@ Limits:
   prevent it. Leaving `LOCK` out of the backup is no way out: a restored phone would
   get no cut in its first start.
 - **Damage elsewhere** in the files is not covered; it can end on the loss screen
-  or with part of the records.
+  or with part of the records: a whole record with a right check number but wrong
+  content, an older `.log` (only the newest is read), a missing table file.
 - **A full disk** when the app goes on saving in the same process is not covered by
   the cut alone: the next save lands behind the half record, as above. For that the
   app restarts itself (next section).
 
 QA scenario
 [`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
+## A damaged database is set aside (bd med-4kmt.22)
+
+Where the log or the MANIFEST is bad, the engine would delete the whole database at the
+next opening, the person's only copy. So the shell moves it out of the engine's reach, as it
+is, in the same place as the cut: under the engine's lock, before the first WebView
+(`LogCut.setAside`).
+
+- **Where to:** `no_backup/wg-aside-<n>.leveldb`, and the blob folder beside the database,
+  if there is one, to `no_backup/wg-aside-<n>.blob`. Each time the next free number, so
+  nothing is ever overwritten. `no_backup` is in no backup list. A rename on the same volume:
+  no data is written, so it needs no room. Never a copy.
+- **Order:** the blobs first. Next to a fresh database the engine deletes a blob folder it
+  finds. Killed between the two, the next start still finds the damaged log and moves the rest
+  to the same number. `LOCK` goes along, still held. With a bad log the MANIFEST is only read.
+- **The person** sees the loss screen, as after a deletion: the page finds no records under
+  `has-data`. The texts are the same. With less than about 100 KB free the engine can't make a
+  new database either: then first "can't be opened right now", and the loss screen once there is room.
+- **A move that fails** changes nothing: the blobs go back, the start goes on and the engine
+  deletes the database, as before this. One line says so. No copy, no second try.
+- **Deleted by an erase only:** `local.reset` (Settings → Erase) and the wipe of "Join and
+  erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
+  that the erase did not finish. Until the next try or a restart that page saves nothing; the next
+  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
+  on the loss screen keep it: the page sends `local.reset {keep: true}` there, and only there.
+  Uninstalling removes it.
+- **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
+
+Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
+where the engine's deletion used to make room for a restore. A database whose state was still
+`none` (LocalState) opens as a new install without a word, as before. With no room at all the
+diagnostics line may never reach the disk. A WebView from 160.0.8195.60 on is not checked, so nothing is
+set aside there.
+
+QA scenario
+[`bad-log`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
 
 ## The restart on a full phone (bd med-4kmt.19)
 
@@ -1789,9 +1853,13 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   phone a past row on the disk may have rung already, and the dose been taken. So a past
   row rings only if it came due in the last minute, or while the phone was off or
   starting (up to an hour ago, as after every boot), and never if the old process knew
-  that it was posted: the launch carries that. Without the exact-alarm grant any past row
-  of the last hour rings that the old process didn't know as posted: its late alarm may
-  still have been to come. Before the end the shell writes the list again, if the disk
+  that it was posted: the launch carries that. Without the exact-alarm grant, after a
+  restart that started the app again, any past row of the last hour rings that the old
+  process didn't know as posted: its late alarm may still have been to come. After an end
+  without a start no launch tells what was posted. Opened by hand, a past row then rings
+  only by the first rule, also without the grant: one whose late alarm was still to come
+  is dropped, rather than ringing for a dose already taken. Later repeats still ring; with
+  reminders set to ring only once there is none, and only Today shows the dose. Before the end the shell writes the list again, if the disk
   takes it now, and an end without a start sets the alarm again too.
   Limits, all on a phone that stays full: a later repeat of a dose already taken can ring
   while no page starts (app lock, "can't be opened"), because the old list still names it;
@@ -1940,7 +2008,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | op | does |
   |---|---|
   | `setEgressHosts {hosts}` | `LocalOrigin.validHosts` (≤ 8 bare DNS names, whole list or `invalid hosts`), stored under `wgLocalEgressHosts`; replies `{changed}` — the page reloads itself when true and the next document's CSP `connect-src` lists the hosts |
-  | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
+  | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). It also deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22), with the same error if one stays; not with `{keep: true}` (a JSON `true` only), which only "Start new" on the loss screen sends. `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
   | `local.state {set?, noted?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state, restarts, note, full}`, `state` = `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. `restarts`, `note` and `full` belong to [`app.restart`](#the-restart-on-a-full-phone-bd-med-4kmt19); `{noted: true}` ends `note` (`write failed` when that does not reach the disk). Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
   | `app.restart {fresh?, quiet?, full?}` | ends the app and, when it is in front, starts it again (bd med-4kmt.19, [`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)): [the restart on a full phone](#the-restart-on-a-full-phone-bd-med-4kmt19). Never answered once accepted; refused with `forbidden` or `unsupported: app.restart`, before anything changed. Also accepted behind the app lock |
   | `local.leave {url?}` | without `url`: replies `true`, stays in local mode and reloads home with `?invite=1` (F1; nothing else changes, the move stash stays; bd med-ta2n.12). With `url` (bd med-ta2n.12.1): `AccountUrl.parse` or `invalid url` (nothing changes; a `null`/empty/non-string `url` too), else `true` and `enterAccount` — the account opens on that URL, the move stash is **kept** for it, the leave stash and the invite slot go. With `erase: true` too ("Join and erase", bd med-r1j2.8) **and a `/claim` path** (the add-device hand-off `https://<sub>.<base>/claim#<slot>.<TK>`; `Invite.armsErase`, bd med-r1j2.14, as iOS): the same open, nothing erased yet; the move stash is dropped (no merge) and the shell remembers the erase for that URL's host only (`wgJoinEraseHost` + `wgJoinEraseAt`) for 10 minutes, the add-device code's life — see `local.erase`. `erase: true` on any other URL (an invite) is a plain leave: nothing armed, the move stash kept |
@@ -1960,7 +2028,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | `account.leave {then?, forget?}` | replies `true`, then forgets the account host (bd med-nt9p.32.13, iOS twin PR #1179): with `{then: "local"}` straight into local mode (Settings → Account *Use this phone without an account*); with `{then: "local", forget: true}` (bd med-r1j2.19, iOS twin med-r1j2.18) the same plain local home but `leaveHost` removed, so no *Return to account* (`forget` without `then: "local"` is the no-arg leave; `shell.ops` lists the marker `account.leave.forget`, which itself answers `unsupported`); without args local mode with F1 and no way back (`leaveHost` removed; after an account delete, bd med-ta2n.12). Nothing is erased: the account and its origin's WebView data stay. With `{url}` (bd med-ta2n.12.1): as `local.leave {url}`, `then` ignored, and the move stash is **deleted** (a stale one must not land in the next account) |
   | `move.take` | the new account's pickup (bd med-nt9p.32.17): replies `{vault}` (the stashed string) or `null` when there is none; does not delete, so a failed import retries on the next open |
   | `move.clear` | deletes the stash once the page imported it, replies `true` |
-  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). `local.state` is set to `none` before that; if it can't be stored, nothing is wiped and the reply is `erase failed` (bd med-4kmt.5). sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept**, so the next unlocked boot within the 10 minutes retries. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. When not due: a no-op replying `true` that spends the flag. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
+  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). `local.state` is set to `none` before that; if it can't be stored, nothing is wiped and the reply is `erase failed` (bd med-4kmt.5). The shell itself deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22); one that stays is `erase failed` too. sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept**, so the next unlocked boot within the 10 minutes retries. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. When not due: a no-op replying `true` that spends the flag. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
   | `leave.stash {vault}` | account → local (bd med-o7zq.36.3, a second `Move` over `no_backup/leave/vault.json`): same contract and errors as `move.stash` (`invalid vault`, `too large`, `write failed`), but **account mode only** |
 
   **The move stash** (`Move.kt`, `MoveTest`): the two origins share no
@@ -2032,7 +2100,7 @@ account has its passkey, and cloud mode never shows or checks it.
   call, another app, the browser, the screen going off) except, while the
   screen is on, the app's own screens — what it starts through
   `startActivityForResult` / `startIntentSender` (file picker, save, share,
-  print, the exact-alarm Settings page) — and the phone's screen-lock check.
+  print, the exact-alarm Settings page).
   Permission screens are not exempt (`requestPermissions` is final): the
   return from Health Connect's asks to unlock. The next return prompts
   **once**, when the activity is resumed **and** its window has the focus (bd
@@ -2043,6 +2111,18 @@ account has its passkey, and cloud mode never shows or checks it.
   is locked* → *Unlock*), no prompt loop; a failed check (any prompt error but
   a cancel) adds the warn note "Not recognised. Try again, or use your screen
   lock."; a result from before a background is dropped.
+- **Leaving with one of the lock's prompts open** (bd med-ntfw): Android stops
+  the app before or after that prompt's answer, so both orders must lock.
+  *Turn off*: the stop locks and a later answer, a yes too, changes nothing; the
+  lock stays on. *Turn on*: a later yes leaves it on and locked, as on iOS.
+  *Unlock*: covered already, so its prompt stays valid — a phone may show the PIN
+  as a screen of its own, which stops the app too — but its answer counts only
+  if the app is back within 5 s (`LocalLock.AWAY_MS`); later the return locks and
+  asks. The 5 s run from the answer's arrival, not from its handling by a busy
+  app. The answer to a destroyed activity counts for nothing, and every start
+  takes over the stored setting. **Limits** on a phone with such a PIN screen
+  (none known): the lock can't be switched off, and if the way back from the PIN
+  took over 5 s every time, the app would ask again each time (slowest measured: 2 s).
 - **While locked:** the WebView is detached from the window (the page is
   hidden, so `visibilitychange` work waits), every load is deferred, a
   reminder tap is kept and opened after the unlock, Files' bridge ignores
