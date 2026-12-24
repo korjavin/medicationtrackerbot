@@ -155,7 +155,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         let listed = null;
         const notifications = {
             isSupported: () => true, copy: { device: 'phone' }, schedule, permission, onAction() {},
-            __native: { platform: 'android', call, has: async (op) => (await (listed ??= call('shell.ops').catch(() => []))).includes(op) },
+            __native: { platform: 'android', call, has: async (op) => (await (listed ??= call('shell.ops').catch(() => { listed = null; return []; }))).includes(op) }, // native/index.js has()
         };
         window.LocalNotifications = notifications;
         vi.stubGlobal('LocalNotifications', notifications);
@@ -954,6 +954,20 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.locked = false;
             await put(80);
             env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            await settled();
+            await expectLogEqualsStore();
+        });
+
+        // LocalLock.kt refuses every op but log.append with "locked", shell.ops too.
+        it.each(['locked', 'bridge'])('shell.ops refused with "%s" as the log starts: asked again, and no save is missing', async (refusal) => {
+            shell.on['shell.ops'] = () => { throw new Error(checking ? 'bridge' : refusal); };
+            await boot();
+            await put(80);
+            await wait();
+            expect(logCalls()).toEqual([]);
+            shell.on = {};
+            if (refusal === 'locked') env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            else await put(81); // the next save asks
             await settled();
             await expectLogEqualsStore();
         });
