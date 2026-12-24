@@ -622,10 +622,12 @@ window.MedTrackerCloudReady = (async function boot() {
                 if (s.storeFailed === 'QuotaExceededError' && !s.offline) {
                     why = 'This device doesn\'t have enough free space for the latest records from your account.';
                 } else if (s.importPending) { // it keeps a pull from counting as one
-                    // 413 under a waiting import: its announcement, one tiny op, met the account's quota.
+                    // 413 under a waiting import: the last pull did not find it landed, and its
+                    // announcement, one tiny op, met the account's quota. Otherwise "may": its
+                    // upload can have arrived with the answer lost.
                     why = s.importRejected && s.snapshotError?.status === 413 && !s.offline
                         ? 'An earlier restore isn\'t in your account yet because your account is full.'
-                        : `An earlier restore isn't in your account yet.${connection}`;
+                        : `An earlier restore may not be in your account yet.${connection}`;
                 }
                 throw new Error(`Nothing was merged. ${why}`);
             }

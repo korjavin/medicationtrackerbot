@@ -1657,8 +1657,23 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     }, 'An earlier restore isn\'t in your account yet because your account is full.'],
     ['the session ended', async (server) => {
       vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 401 }) : server.fetch(url, init)));
-    }, 'An earlier restore isn\'t in your account yet.'],
-    ['there is no connection', async () => { vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); }, 'An earlier restore isn\'t in your account yet. Check your internet connection.'],
+    }, 'An earlier restore may not be in your account yet.'],
+    ['its upload arrived, the answer was lost and the connection is gone', async (server) => {
+      server.loseSnapshotAnswer = true;
+      server.afterRestore = () => vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+    }, 'An earlier restore may not be in your account yet. Check your internet connection.'],
+    ['the account was full before that', async (server) => {
+      let full = true;
+      vi.stubGlobal('fetch', async (url, init) => (full && init?.body?.includes('importbump:') ? new Response('', { status: 413 }) : server.fetch(url, init)));
+      server.afterRestore = async (a, ctx) => {
+        expect((await a.sync.getSyncStatus(ctx)).importRejected).toBe(true);
+        full = false;
+        server.loseSnapshotAnswer = true;
+        await a.sync.pullOnOpen(ctx); // uploaded, and nobody told
+        vi.stubGlobal('fetch', async () => new Response('', { status: 401 }));
+      };
+    }, 'An earlier restore may not be in your account yet.'],
+    ['there is no connection', async () => { vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); }, 'An earlier restore may not be in your account yet. Check your internet connection.'],
   ])('a merge after a restore that waits is refused and says why (%s)', async (_what, block, why) => {
     const { server, ctx } = await setup();
     const a = await device(server, ctx);
@@ -1666,6 +1681,7 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     const window = await boot(a, ctx);
     await block(server);
     await window.CloudVault.importAll(FILE, {});
+    await server.afterRestore?.(a, ctx);
     const before = await a.ids(IDS);
     await expect(window.CloudVault.importAll(FILE, { mode: 'merge' })).rejects.toThrow(new Error(`Nothing was merged. ${why}`));
     expect(await a.ids(IDS)).toEqual(before);

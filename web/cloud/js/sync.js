@@ -1876,8 +1876,9 @@ async function uploadImport(ctx) {
   // Advance our cursor to the bump so a subsequent pull sees our own snapshot as
   // the floor (no re-bootstrap) once the marker clears. Dropped after a reset or
   // wiping drop (bd med-w4nq): the wipe took the import and its marker with it,
-  // and a cursor in the emptied store would skip the re-bootstrap.
-  const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq } });
+  // and a cursor in the emptied store would skip the re-bootstrap. A refusal of
+  // an earlier bump (the quota) is over once one is taken.
+  const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq, importRejected: false, snapshotError: null } });
   if (!ack.ok) return false;
   // A flush of an entry made meanwhile pulled past the bump first, so
   // importSent was not noted: go round once more rather than upload without it.
