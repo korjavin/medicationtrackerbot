@@ -32,7 +32,11 @@ export async function makeLab(ctx) {
     now: async () => (await shell('date +%s.%N')).slice(0, 14),
     /** Our own lines and Chromium's about the database, since `t`. */
     async logs(t) {
-      const text = adb('logcat', '-d', '-v', 'epoch', '-T', t).toString();
+      // One failed read once ended a whole run. Reading again changes nothing on the device.
+      let text;
+      for (let go = 0; text === undefined; go++) {
+        try { text = adb('logcat', '-d', '-v', 'epoch', '-T', t).toString(); } catch (e) { if (go === 2) throw e; ctx.log('logcat read again', String(e?.message).split('\n')[0]); await sleep(2000); }
+      }
       const lines = text.split('\n').filter((l) => /dbl (open|error)|corrupt|leveldb|indexeddb/i.test(l) && !/dbl saved/.test(l));
       const saved = [...text.matchAll(/"dbl saved (\d+)/g)].map((m) => Number(m[1]));
       const opens = lines.flatMap((l) => {
