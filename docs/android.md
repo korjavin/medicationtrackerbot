@@ -1258,8 +1258,9 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
 app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
 from Home by the app's icon and 30 by `am start`; then a few times each: a cancel
-(no second prompt, also after the focus comes back), Home with the prompt open,
-screen off and on, rotation, a cold start, a notification tap. No page in the
+(no second prompt, also after the focus comes back), a focus that comes late (the
+notification shade over the return: nothing is asked until it closes), split
+screen (Unlock works without the focus), Home with the prompt open, screen off and on, rotation, a cold start, a notification tap. No page in the
 window before the PIN. `results.lockPrompt.count` holds the numbers,
 `lock-prompt-events.txt` the resume, focus and prompt times of each return. A
 try in which Android killed the app as not responding (the software GPU can need

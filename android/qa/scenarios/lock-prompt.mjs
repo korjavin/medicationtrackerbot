@@ -29,7 +29,12 @@ export default async function lockPrompt(ctx) {
   };
   const inFront = async () => (await shell('dumpsys activity activities')).split('\n')
     .some((l) => /topResumedActivity=/.test(l) && l.includes(`${pkg}/`));
-  const focused = async () => (await shell('dumpsys window')).split('\n').some((l) => /mCurrentFocus=/.test(l) && l.includes(`${pkg}/`));
+  /** Only `displays`: the whole dump repeats the focus saved at the last "not responding". */
+  const focused = async () => {
+    const lines = (await shell('dumpsys window displays')).split('\n').filter((l) => /mCurrentFocus=/.test(l));
+    expect(lines.length, 'no focus in the window dump');
+    return lines.some((l) => l.includes(`${pkg}/`));
+  };
   const opened = async (ms) => {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(500)) if (await pageIn()) return true;
     return false;
@@ -61,6 +66,7 @@ export default async function lockPrompt(ctx) {
     await shell('input keyevent KEYCODE_WAKEUP');
     await sleep(1000);
     if (await keyguardUp()) await passKeyguard();
+    await shell('cmd statusbar collapse');
     await shell(`am start -W -n ${main}`);
     for (let i = 0; i < 4; i++) {
       if (await has(CREDENTIAL_FIELD, 3000)) await type().catch(() => {});
@@ -95,7 +101,7 @@ export default async function lockPrompt(ctx) {
     command: () => shell(`am start -W -n ${main}`),
   };
   /** Times Android killed the app as not responding: this emulator's software GPU can need 6 s for one page frame. */
-  const kills = async () => Number(await shell(`logcat -d -s ActivityManager:I | grep 'Killing [0-9]*:${pkg}/' | grep -c 'after error'`));
+  const kills = async () => Number(await shell(`logcat -d -s ActivityManager:I | grep 'Killing [0-9]*:${pkg}/' | grep -cE 'after error|bg anr'`));
   /**
    * `times` tries of `fn(i)`, each from the open, unlocked app; a failed one is counted and the next goes on.
    * A try in which Android killed the app is no return: it is listed in `killed` and made again, at most 5 in all.

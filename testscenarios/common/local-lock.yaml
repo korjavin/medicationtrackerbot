@@ -13,6 +13,6 @@ invariants:
   - The device credential unlocks it
   - A failed or cancelled unlock stays locked, with no prompt loop; Unlock tries again
 covered_by:
-  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded; android/qa/scenarios/lock-prompt.mjs: the prompt on 60 returns, screen off, rotation, a notification tap, Home over the prompt
+  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded; android/qa/scenarios/lock-prompt.mjs: the prompt on 60 returns, a late focus, split screen, screen off, rotation, a notification tap, Home over the prompt
   ios: ios/UITests/FlowQALockTests.swift#testLocalLock
 source: [med-5yht]
