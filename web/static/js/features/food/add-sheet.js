@@ -159,6 +159,8 @@
         const time = $('food-add-time-label');
         if (time) time.textContent = timeLabel();
         setFoodTimeIcon('food-add-time-btn', day ? 'calendar' : 'clock');
+        const sheet = $('food-add-sheet');
+        if (sheet) sheet.classList.toggle('wg-food-add--day', !!day && st.view !== 'med');
         const dayPicks = $('food-add-day-picks');
         if (dayPicks) dayPicks.classList.toggle('hidden', !day);
         document.querySelectorAll('#food-add-sheet [data-meal]').forEach((b) => {
