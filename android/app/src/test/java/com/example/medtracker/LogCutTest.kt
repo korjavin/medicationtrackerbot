@@ -26,6 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowWebView
 import java.io.File
 import java.io.IOException
@@ -35,6 +36,7 @@ import java.nio.file.AccessDeniedException
 import java.nio.file.OpenOption
 import java.nio.file.Path
 import java.nio.file.StandardOpenOption
+import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 
@@ -610,6 +612,23 @@ class LogCutTest {
         leftAlone("no-lock") // and not made
         File(dir, "LOCK").mkdir()
         leftAlone("error \\w+") // can't be opened for writing
+    }
+
+    /** The clock stands still but for the two steps here: finding the folder and storing a line. */
+    @Test
+    fun theTwoTimesAddUpToTheWholeCheck() {
+        val slow = object : ContextWrapper(c) {
+            override fun getDataDir(): File { ShadowSystemClock.advanceBy(Duration.ofMillis(100)); return super.getDataDir() }
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences { ShadowSystemClock.advanceBy(Duration.ofMillis(7)); return super.getSharedPreferences(name, mode) }
+        }
+        bothHalf()
+        LogCut.beforeWebView(slow)
+        assertTrue(lines().single(), lines().single().endsWith(" ms=100"))
+        assertTrue("storing the log's line counts too", lines("manifest").single().endsWith(" ms=7"))
+        LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
+        File(dir, "LOCK").delete()
+        LogCut.beforeWebView(slow)
+        assertTrue(lines().last(), lines().last().endsWith("shell log cut no-lock ms=100"))
     }
 
     /** K8, read from the compiled classes: one method names LOCK or takes a file lock, and only the once-per-process check calls it. */
