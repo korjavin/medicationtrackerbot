@@ -213,7 +213,7 @@ export default async function lockRace(ctx) {
       await toggle(); await yes(); await sleep(3000); // off
       const scale = (await shell('settings get system font_scale')).trim();
       try {
-        await record('recreated: on, yes', 0, { before: false, agree: true }, async (row) => {
+        await record('recreated: on, yes', 0, { before: false, promptKept: true, stored: false, agree: true }, async (row) => {
           row.before = (await status()).on;
           await toggle();
           await shell('settings put system font_scale 1.15'); // not in configChanges
@@ -222,8 +222,7 @@ export default async function lockRace(ctx) {
           if (row.promptKept) await yes();
           await sleep(3000);
           await open();
-          await attach();
-          row.on = (await status()).on;
+          await ctx.shot('recreated-switch'); // same process, new WebView: the tool can't attach to it, so no page from here
           row.stored = (await shell(`grep -c 'wgLocalLock" value="true' /data/data/${pkg}/shared_prefs/shell.xml || true`)).trim() === '1';
           await shell('input keyevent KEYCODE_HOME');
           await sleep(AWAY);
@@ -231,10 +230,11 @@ export default async function lockRace(ctx) {
           await sleep(2500);
           await calm();
           row.got = await look();
-          row.agree = row.on === row.stored && (row.got === 'asked') === row.on;
-          await open();
+          row.agree = (row.got === 'asked') === row.stored;
         });
-      } finally { await shell(`settings put system font_scale ${Number(scale) || 1}`); await sleep(4000); }
+      } finally { await shell(`settings put system font_scale ${Number(scale) || 1}`); }
+      await launch(''); // a new process for the next step's page
+      await sleep(3000);
       await open();
     });
 
