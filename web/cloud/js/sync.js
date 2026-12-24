@@ -204,9 +204,10 @@ function inGen(meta, epoch, fn) {
   const held = { ok: !epochMoved(epoch) };
   if (!held.ok) return held;
   if (epoch === undefined) { fn(); return held; }
+  const imported = meta.get(IMPORT_GEN_KEY);
   const req = meta.get(SYNC_GEN_KEY);
   req.onsuccess = () => {
-    if ((req.result ?? 0) === epoch.gen) fn();
+    if ((req.result ?? 0) === epoch.gen && (!('importGen' in epoch) || imported.result === epoch.importGen)) fn();
     else held.ok = false;
   };
   return held;
@@ -1200,6 +1201,27 @@ function requireStorableId(record) {
   indexedDB.cmp(record.recordId, record.recordId);
 }
 
+// The rows of a GET /api/sync/snapshot body; throws if it cannot be read.
+async function readSnapshot(ctx, body) {
+  const plaintext = await decryptSnapshot({
+    kData: await getKData(ctx),
+    accountId: ctx.accountId,
+    snapshotSeq: body.snapshot_seq,
+    nonce: fromBase64(body.nonce),
+    ct: fromBase64(body.ct),
+  });
+  // Snapshots are gzip-then-encrypt (magic 0x1f 0x8b); legacy uncompressed
+  // ones start with raw JSON, so sniff and gunzip only when compressed.
+  const json = isGzip(plaintext) ? await gunzip(plaintext) : plaintext;
+  const rows = JSON.parse(new TextDecoder().decode(json));
+  rows.forEach(requireStorableId);
+  return rows;
+}
+
+// An import the server refused for good: its records exist only here. The
+// seq-less snapshotError is a refusal from before importRejected existed.
+const importRefused = (meta) => meta.importRejected || (!!meta.snapshotError && meta.snapshotErrorSeq == null);
+
 // The rule for every write of localLastSeq (bd med-w614): this store holds
 // every op up to it. A snapshot is uploaded at the cursor and the server deletes
 // every op below it, so a cursor past something this device does not hold
@@ -1221,6 +1243,9 @@ function requireStorableId(record) {
 // lands nothing and returns null.
 async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
   epoch ??= await captureEpoch();
+  // An import that lands while the snapshot downloads wins (bd med-w614). Read
+  // before the marker below, so one landing in between shows up in either.
+  epoch = { ...epoch, importGen: await withStore('sync_meta', 'readonly', (store) => reqToPromise(store.get(IMPORT_GEN_KEY))) };
   // A stranded full-vault import (forceSnapshotPending) means the LOCAL store is
   // authoritative and has not been pushed yet. Replacing it with the server's
   // stale snapshot would destroy the import. pullOnOpen also guards this, but
@@ -1229,7 +1254,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
   // calls replaceAllRecords.
   const meta = await readMeta();
   if (meta.forceSnapshotPending) return null;
-  const kData = await getKData(ctx);
+  await getKData(ctx); // no keys: fail before the fetch
   let snapRes;
   try {
     snapRes = await timedFetch('/api/sync/snapshot');
@@ -1264,19 +1289,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
     const body = await snapRes.json();
     cursor = cursorAt(body.snapshot_seq);
     try {
-      const plaintext = await decryptSnapshot({
-        kData,
-        accountId: ctx.accountId,
-        snapshotSeq: body.snapshot_seq,
-        nonce: fromBase64(body.nonce),
-        ct: fromBase64(body.ct),
-      });
-      // Snapshots are gzip-then-encrypt (magic 0x1f 0x8b); legacy uncompressed
-      // ones start with raw JSON, so sniff and gunzip only when compressed.
-      const json = isGzip(plaintext) ? await gunzip(plaintext) : plaintext;
-      const parsed = JSON.parse(new TextDecoder().decode(json));
-      parsed.forEach(requireStorableId);
-      records = parsed;
+      records = await readSnapshot(ctx, body);
     } catch {
       // Unreadable snapshot (tampered ct or key mismatch): mark the store and
       // still advance the cursor past the compaction floor. Otherwise pullTail
@@ -2054,10 +2067,12 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
   // A store marked incomplete (see bootstrap) loads the saved state again, once
   // per page load: replaced, not merged, because a row that is only here may be
   // one a peer's import removed. The pull below brings back what is above it.
-  const heal = !healTried && (await readMeta()).integrityErrors > 0;
+  // Not over an import the server refused: this store is its only copy.
+  const before = await readMeta();
+  const heal = !healTried && before.integrityErrors > 0 && !importRefused(before);
   if (heal) {
     healTried = true;
-    await bootstrap(ctx);
+    if ((await bootstrap(ctx)) === null) return; // an import landed meanwhile: push that first
     if (offline || authExpired) healTried = false; // nothing was downloaded
   }
   await pullTail(ctx);
@@ -2070,10 +2085,12 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
 // what a restore keeps because the file does not carry it (mailbox key, voice,
 // secrets) is read from this store. False: the account could not be loaded, so
 // refuse. True with the mark still set: the saved state is there and unreadable.
+// An array: the store holds an import the server does not have, the only copy,
+// so it was left alone; these are the account's rows it lacks.
 export async function healMarkedStore(ctx) {
   const meta = await readMeta();
-  // A pending import is this store's truth already; nothing may load over it.
-  if (!meta.integrityErrors || meta.forceSnapshotPending) return true;
+  if (!meta.integrityErrors) return true;
+  if (meta.forceSnapshotPending || importRefused(meta)) return rowsOnlyInSnapshot(ctx);
   healTried = true;
   const before = tailPulls;
   if (!(await bootstrap(ctx))) return false;
@@ -2082,6 +2099,15 @@ export async function healMarkedStore(ctx) {
   // Refused with the store reloaded: repaint, the next pull brings the tail.
   invalidateAndRefresh(allRecordTags());
   return false;
+}
+
+async function rowsOnlyInSnapshot(ctx) {
+  const res = await timedFetch('/api/sync/snapshot').catch(() => null);
+  if (res?.status === 204) return [];
+  if (res?.status !== 200) return false;
+  const rows = await readSnapshot(ctx, await res.json()).catch(() => []); // unreadable: nothing to add
+  const here = new Set((await readAllRecords()).map((r) => r.recordId));
+  return rows.filter((r) => !here.has(r.recordId));
 }
 
 // med-deq.2 — session-expiry recovery. Re-runs the passkey login (unlock.js
@@ -2929,7 +2955,7 @@ export async function getSyncStatus(ctx) {
     // Its own meta key, so a later maybeSnapshot error can't mask it; cleared
     // when any snapshot lands or a new import starts. The seq-less
     // snapshotError fallback catches a rejection from before the key existed.
-    importRejected: meta.importRejected || (!!meta.snapshotError && meta.snapshotErrorSeq == null),
+    importRejected: importRefused(meta),
     offline,
     authExpired,
     updateRequired,
@@ -2950,7 +2976,8 @@ export async function describeSyncStatus(ctx) {
   parts.push(status.authExpired ? 'Session expired — re-authenticate' : status.offline ? 'Offline' : status.lastSyncedAt ? `Synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}` : 'Not yet synced');
   if (status.pendingCount > 0) parts.push(`${status.pendingCount} pending`);
   if (status.storeFailed) parts.push('Couldn\'t save changes from your other devices — this device may be full, free up some space');
-  if (status.integrityErrors > 0) parts.push('Some of your account\'s records couldn\'t be loaded on this device — close the app and open it again');
+  // Not over a refused import: reopening loads nothing then (pullOnOpen).
+  if (status.integrityErrors > 0 && !status.importRejected) parts.push('Some of your account\'s records couldn\'t be loaded on this device — close the app and open it again');
   // 413 is the quota; any other permanent 4xx is a refusal we can't name, so
   // say the honest general thing rather than guessing "full".
   if (status.writeError) {

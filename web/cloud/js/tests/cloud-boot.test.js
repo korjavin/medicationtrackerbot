@@ -1756,6 +1756,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         await again.sync.pullOnOpen(m.ctx);
         expect(await texts(again, m.ctx)).toEqual(['only here']);
         expect(await again.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+        expect(await again.sync.describeSyncStatus(m.ctx)).not.toContain('close the app and open it again'); // it would not help
       });
 
       it('stays when a second replace is refused offline', async () => {
@@ -1776,6 +1777,16 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         expect(await texts(c, m.ctx)).toEqual([]);
       });
 
+      it('a replace over an import that still waits keeps the mailbox key', async () => {
+        const m = await markedDevice();
+        await m.a.sync.markForceSnapshotPending(); // as an older version left it
+        m.server.snapshotGarbled = false;
+        expect((await m.importAll()).upload).toBe('synced');
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+      });
+
       it('made in one tab while another is reloading the store: stays', async () => {
         const m = await markedDevice();
         const again = await restart(m);
@@ -1793,8 +1804,10 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         m.server.snapshotGarbled = true;
         m.server.snapshotStatus = 413;
         expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
+        m.server.requests.length = 0;
         release();
         await reload;
+        expect(m.server.requests).toEqual([]); // no pull over it either
         expect(await texts(again, m.ctx)).toEqual(['only here']);
       });
     });

@@ -587,7 +587,8 @@ window.MedTrackerCloudReady = (async function boot() {
             // replace. The bootstrap above ran first, so isBootstrapped below
             // reflects whether it actually reached the server.
             const survive = merge ? null
-                : (await readAllLiveRecords(ctx)).filter((r) => !VAULT_MANAGED_TYPES.has(r.recordType));
+                : (await readAllLiveRecords(ctx)).concat(Array.isArray(healed) ? healed.filter((r) => !r.deleted) : [])
+                    .filter((r) => !VAULT_MANAGED_TYPES.has(r.recordType));
             // Refuse to wipe until the account cursor exists. Without it,
             // forceSnapshot can't propagate the import (null cursor → nothing to
             // snapshot at) and the next open re-bootstraps the stale server
