@@ -60,6 +60,22 @@ export default async function lockRace(ctx) {
     return { on: (await status()).on, shown: await page.evaluate(() => { const t = document.querySelector('#settings-local-lock-toggle'); return t.disabled ? 'waiting' : t.checked; }) };
   };
   const look = async () => await pageIn() ? 'RECORDS OPEN, not asked' : await has(prompt, 4000) ? 'asked' : await has({ text: 'Unlock' }, 1000) ? 'only Unlock' : 'nothing known';
+  /** Which window and process shows the prompt, and what the phone could check besides the PIN. */
+  const whoAsks = async () => {
+    const windows = await shell('dumpsys window windows');
+    const focus = (await shell('dumpsys window displays')).match(/mCurrentFocus=(.*)/)?.[1] || (windows.match(/mCurrentFocus=(.*)/) || [])[1];
+    const id = focus?.match(/Window\{(\w+)/)?.[1];
+    const pid = id && windows.split(/\n(?=\s*Window #)/).find((w) => w.includes(`Window{${id} `))?.match(/mSession=Session\{\w+ (\d+):/)?.[1];
+    return {
+      field: await device.info(CREDENTIAL_FIELD),
+      focus,
+      process: pid && (await shell(`ps -o PID,USER,NAME -p ${pid}`)).trim().split('\n').pop(),
+      resumedActivity: (await shell('dumpsys activity activities')).match(/ResumedActivity[:=] ?(.*)/)?.[1],
+      app: (await shell(`dumpsys activity ${main}`)).match(/mResumed=\w+ mStopped=\w+/)?.[0],
+      features: (await shell('pm list features')).split('\n').filter((f) => /fingerprint|face|iris|biometric/.test(f)),
+      sensors: (await shell('dumpsys biometric')).split('\n').filter((l) => /ID\(|Sensor/i.test(l)).slice(0, 8).map((l) => l.trim()),
+    };
+  };
   const record = async (form, i, want, run) => {
     const row = { form, i, want };
     r.tries.push(row);
@@ -100,7 +116,10 @@ export default async function lockRace(ctx) {
       await launch(' --ez wgQALateAnswer true');
       await sleep(3000);
       await calm();
-      if (await has(CREDENTIAL_FIELD, 10_000)) r.promptPackage = (await device.info(CREDENTIAL_FIELD)).pkg;
+      if (await has(CREDENTIAL_FIELD, 10_000)) {
+        r.prompt = await whoAsks();
+        ctx.log('PROMPT', JSON.stringify(r.prompt, null, 1));
+      }
       await open();
       await attach();
       /** Home over the open prompt, back after AWAY. */
@@ -140,6 +159,39 @@ export default async function lockRace(ctx) {
         });
         if (!(await status()).on) { await toggle(); await yes(); await sleep(8000); }
       }
+    });
+
+    // The 5 s of a late yes to unlocking (LocalLock.AWAY_MS), on a clock of their own.
+    await ctx.step('the time limit of a late yes', async () => {
+      await shell('settings put global auto_time 0');
+      const OPEN = 'RECORDS OPEN, not asked';
+      for (const [form, wait, got, meanwhile] of [
+        ['back in 3 s, clock an hour on', 2000, OPEN, () => shell('date @$(($(date +%s)+3600))')],
+        ['back after 6 s, clock an hour back', 6000, 'asked', () => shell('date @$(($(date +%s)-3600))')],
+        ['back in 3 s, process ended', 2000, 'asked', () => shell(`kill -9 $(pidof ${pkg})`)],
+      ]) await record(`unlock, yes: ${form}`, 0, { got }, async (row) => {
+        await shell('input keyevent KEYCODE_HOME');
+        await sleep(AWAY);
+        await start();
+        await calm();
+        if (!(await has(prompt, 8000))) throw new Error('no prompt to leave');
+        await sleep(1500);
+        const n = await answers();
+        await yes();
+        await sleep(1200);
+        await shell('input keyevent KEYCODE_HOME');
+        for (let i = 0; i < 40 && await answers() === n; i++) await sleep(100);
+        if (await answers() === n) throw new Error('the answer did not come after the stop');
+        const at = Date.now();
+        await meanwhile();
+        await sleep(Math.max(0, wait - (Date.now() - at)));
+        await shell(`am start -n ${main}`);
+        row.backAfterMs = Date.now() - at;
+        await sleep(5000);
+        await calm();
+        row.got = await look();
+        await open();
+      });
     });
 
     await ctx.step('a PIN screen of its own', async () => {

@@ -112,7 +112,11 @@ class LocalLock(on: Boolean) {
     }
 
     companion object {
-        /** How long an answer given while the activity was stopped waits for its return. */
+        /**
+         * How long an answer given while the activity was stopped waits for its return. 5 s: a PIN screen of
+         * its own hands back at once, and the slowest emulator took 2 s from an answer to the next step, so a
+         * slow phone still fits; short enough that whoever gave the PIN still holds the phone.
+         */
         const val AWAY_MS = 5_000L
 
         /** The persisted choice in the "shell" prefs; absent (every install before .9) is off. */

@@ -1267,7 +1267,8 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
 
 **`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
 forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
-(`wgQAPinScreen`). Both hooks are in `src/debug` only. API 31's WebView can't run
+(`wgQAPinScreen`). `results.lockRace.prompt` names the window and process that show
+the real PIN and the phone's sensors. Both hooks are in `src/debug` only. API 31's WebView can't run
 the app, so there it checks the unlock prompt only.
 
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
