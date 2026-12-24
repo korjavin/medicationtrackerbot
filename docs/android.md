@@ -461,7 +461,10 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
   until the time of the last ring is reached again (med-wxc5); with repeats off or delivery
   "both", a list built across the dose's time can take a reminder that has just rung out
-  of the shade. Without notifications it stores the rows and arms
+  of the shade. A slot with two doses, one taken, rings late with both names; a dose
+  taken on another device and not pulled yet rings; a row the phone never stored (dose
+  created seconds before its time) has no first ring; switching to Telegram only in
+  those seconds still rings once here. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
