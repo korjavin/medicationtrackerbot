@@ -838,19 +838,175 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(screen()).toBeNull();
         });
 
-        // Every way through it: cloud.local-log.test.js.
-        it('a phone that still has the log: the screen brings the records back by itself and reloads', async () => {
-            await withRecords();
-            closePage();
-            await deleteDb({ before: true }); // the log stays
-            await boot();
-            expect(verdict).toBe('lost');
-            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
-            expect(alert()).toBeUndefined();
-            expect(shell.state).toBe('has-data');
-            await boot();
-            expect(verdict).toBe('start');
-            expect((await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight)).toEqual([80]);
+        // DL12-DL16: the app's own log outlived the loss (bd med-4kmt.14.6).
+        // Every way through the rebuild itself: cloud.local-log.test.js.
+        describe('the app kept the records', () => {
+            const title = () => screen()?.querySelector('h1').textContent;
+            const DL12 = 'Bringing your records back';
+            const DL13 = 'Your records aren’t back yet';
+            const DL14 = 'Your records are still on this phone';
+            const DL15 = 'Some of your records can be brought back';
+            const comes = (heading) => vi.waitFor(() => expect(title()).toBe(heading), { timeout: 3000 });
+            // As the person sees it; the drawn titles, in their order.
+            let seen;
+            async function lostWithLog(change = () => {}) {
+                await withRecords();
+                closePage();
+                await deleteDb({ before: true }); // the log stays
+                change(appLog.log);
+                await boot();
+                expect(verdict).toBe('lost');
+                seen = [];
+                const note = () => { if (env && title() && seen.at(-1) !== title()) seen.push(title()); };
+                note();
+                new env.window.MutationObserver(note).observe(env.window.document.body, { childList: true, subtree: true, characterData: true });
+            }
+            // log[op] fails until the returned function is called.
+            function failing(op, error = 'read failed') {
+                const { log } = appLog;
+                const real = log.answer;
+                log.answer = (asked, args) => { if (asked === op) throw new Error(error); return real(asked, args); };
+                return () => { log.answer = real; };
+            }
+            const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight);
+            async function expectBack() {
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                expect(shell.state).toBe('has-data');
+                await boot();
+                expect(verdict).toBe('start');
+                expect(await weights()).toEqual([80]);
+            }
+            const plain = () => { // never how the app does it
+                expect(text()).not.toMatch(/\b(log|logs|copy|copies)\b/i);
+                expect(text()).toContain('on this phone');
+            };
+
+            it('DL12: no question and no button, at least 0.6 s, then Today', async () => {
+                await lostWithLog();
+                await comes(DL12);
+                const from = Date.now();
+                expect(text()).toContain('The app’s storage on this phone was emptied, but the app kept your records. You didn’t do anything wrong.');
+                expect(text()).toContain('Keep the app open until it finishes.');
+                plain();
+                expect(buttons()).toEqual(['Bringing them back…']);
+                expect(screen().querySelector('button').disabled).toBe(true);
+                expect(screen().querySelectorAll('li, .wg-facts')).toHaveLength(0);
+                expect(focused()).toBe(screen().querySelector('h1'));
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                expect(Date.now() - from).toBeGreaterThan(500);
+                expect(seen).toEqual([DL12]);
+                await expectBack();
+            });
+
+            it('DL13: it failed; a restart fails again; Try again shows DL12 and brings them back', async () => {
+                let works;
+                await lostWithLog(() => { works = failing('log.read'); });
+                await comes(DL13);
+                expect(seen).toEqual([DL12, DL13]);
+                plain();
+                expect(buttons()).toEqual(['Try again', ...DL1]);
+                expect([...screen().querySelectorAll('.wg-btn--primary')].map((b) => b.textContent)).toEqual(['Try again']);
+                expect(text()).toContain('You can close the app. It tries again the next time you open it.');
+                expect(await rows()).toEqual([]);
+                expect(shell.state).toBe('lost');
+                press('Try again');
+                expect(title()).toBe(DL12);
+                await comes(DL13);
+                works();
+                press('Try again');
+                await expectBack();
+            });
+
+            it('the phone does not say what it has: DL13, never "gone"', async () => {
+                let works;
+                await lostWithLog(() => { works = failing('log.info'); });
+                await comes(DL13);
+                expect(seen).toEqual([DL13]);
+                works();
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('DL13: a file that cannot be used leaves the screen; a good one restores, and the app keeps what it had', async () => {
+                await lostWithLog(() => { failing('log.read'); });
+                await comes(DL13);
+                pick('hello');
+                await vi.waitFor(() => expect(alert()).toBe(UNUSABLE));
+                expect(title()).toBe(DL13);
+                expect(buttons()).toEqual(['Try again', ...DL1]);
+                expect(focused().textContent).toBe('Restore from a backup file');
+                const { gen } = appLog.log.active;
+                pick(JSON.stringify(VAULT_FIXTURE));
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+                await boot();
+                expect((await env.window.apiCall('/api/weight?days=0&limit=1000')).length).toBe(VAULT_FIXTURE.data.weight.logs.length);
+                await appLog.sent();
+                expect(appLog.log.kept.map((l) => l.gen)).toEqual([gen]);
+            });
+
+            it('DL14: too many records; Restore is the sun control', async () => {
+                await lostWithLog((log) => { log.max = 10; });
+                await comes(DL14);
+                expect(seen).toEqual([DL14]);
+                plain();
+                expect(text()).toContain('This version can’t bring back that many records. We’re working on it. Removing the app or clearing its storage would delete them.');
+                expect(text()).toContain('Restore a backup file or start new. The records the app kept stay on this phone.');
+                expect(buttons()).toEqual(DL1);
+                expect(screen().querySelector('.wg-btn--primary').textContent).toBe('Restore from a backup file');
+                appLog.log.max = 5_000_000;
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('DL15: damaged. The warning first, nothing happens without the tap; then DL12 and the note', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                expect(seen).toEqual([DL15]);
+                plain();
+                expect(text()).toContain('Entries can be missing or oldCheck your medicines, doses and stock before you rely on them.');
+                expect(buttons()).toEqual(['Bring back what’s left', ...DL1]);
+                await new Promise((r) => { setTimeout(r, 700); });
+                expect(reload).not.toHaveBeenCalled();
+                expect(await rows()).toEqual([]);
+                press('Bring back what’s left');
+                expect(title()).toBe(DL12);
+                await expectBack();
+                expect(await env.window.CloudVault.recordsBack()).toEqual({ partial: true, changed: false });
+            });
+
+            it.each([
+                [DL13, () => { failing('log.read'); }],
+                [DL14, (log) => { log.max = 10; }],
+                [DL15, (log) => { log.damaged = true; }],
+            ])('DL16 from "%s": says that the records stay and how to delete them; Cancel has the focus; then an empty app', async (heading, change) => {
+                await lostWithLog(change);
+                await comes(heading);
+                const { gen } = appLog.log.active;
+                press('Start new');
+                const dialog = env.window.document.querySelector('.mt-confirm-modal');
+                expect(dialog.textContent).toContain('Start with an empty app?');
+                expect([...dialog.querySelectorAll('.wg-dialog__facts li')].map((li) => li.textContent.trim())).toEqual([
+                    'The reminders already set stop now',
+                    'The records the app kept stay on this phone, but this version can’t bring them back after you start new. “Erase data on this phone” in Settings deletes them.',
+                ]);
+                expect(focused().textContent).toBe('Cancel');
+                press('Cancel');
+                await vi.waitFor(() => expect(focused().textContent).toBe('Start new'));
+                expect(title()).toBe(heading);
+                shell.on['local.reset'] = () => { throw new Error('erase failed'); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect([...screen().querySelectorAll('button')].some((b) => b.disabled)).toBe(false);
+                delete shell.on['local.reset'];
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+                expect(appLog.log.kept.map((l) => l.gen)).toContain(gen);
+                appLog.log.max = 5_000_000;
+                await boot();
+                expect(verdict).toBe('start');
+                expect((await env.window.apiCall('/api/bootstrap')).needs_first_run).toBe(true);
+                expect(await weights()).toEqual([]);
+            });
         });
 
         it('DL5: Start new asks once more with the focus on Cancel; Cancel and Back change nothing; then a new install', async () => {

@@ -1,14 +1,15 @@
 // The two screens local mode shows instead of the app when the start check
 // (local-state.js) holds it, bd med-4kmt.2. Kit: screens-records-lost.html,
-// DL1-DL5 for a lost database, DL6 for one that cannot be opened; the copy is
-// the frames' word for word.
+// DL1-DL5 for a lost database, DL6 for one that cannot be opened, DL12-DL16 for
+// a lost one whose records the app's own log still holds (bd med-4kmt.14.6);
+// the copy is the frames' word for word.
 //
 // The app behind it never becomes ready, so this draws with what index.html
 // has loaded by DOMContentLoaded: the kit CSS, WGIcons, safeConfirm (DL5) and
 // the Backup page's file reader with its passphrase sheet (DL2). It lies below
 // the layer those two open on (--z-confirm). Back closes them as anywhere
-// (app-back.js); with nothing open it leaves the app, and nothing here writes
-// before the person chose.
+// (app-back.js); with nothing open it leaves the app. Nothing here writes
+// before the person chose, but DL12, which needs no question.
 import { restoreLost, startNewAfterLoss, lostLog, rebuildLost, checkStore, deviceName } from './local-policy.js';
 import { vaultToRecords } from '../../domain/vault.js';
 
@@ -70,9 +71,11 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   if (kind === 'lost') lostScreen(); else unreadableScreen();
 
   // The page underneath is the app's empty markup: out of reach, not removed.
-  for (const node of doc.body.children) if (!node.matches('mt-modal, script, .wg-importexport-backdrop')) node.inert = true;
-  doc.body.append(screen);
-  title.focus();
+  function mount() {
+    if (screen.isConnected) return;
+    for (const node of doc.body.children) if (!node.matches('mt-modal, script, .wg-importexport-backdrop')) node.inert = true;
+    doc.body.append(screen);
+  }
 
   function unreadableScreen() {
     title.textContent = 'Your records can’t be opened right now';
@@ -97,29 +100,76 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       again.focus();
     });
     foot.append(again);
+    mount();
+    title.focus();
   }
 
   function lostScreen() {
-    title.textContent = `Your records on this ${device} are gone`;
-    lede.textContent = `The app’s storage on this ${device} is empty. You didn’t do anything wrong.`;
-    facts.append(
-      fact('file', 'If you saved a backup file', 'It brings back the records you had when you saved it.'),
-      fact('info', 'If you have no backup file', `We can’t bring the records back. They were only on this ${device}, and we have no copy.`),
-      fact('bell', 'Reminders stop within a week', 'The ones already set still ring until then. After that, none ring until you restore or start new.'),
-    );
-    const later = el('p', 'wg-shell__fine', 'You can close the app and decide later. Nothing changes until you choose.');
+    const until = (what) => ['bell', 'Reminders stop within a week', `The ones already set still ring until then. After that, none ring until ${what}.`];
+    const backOrNew = until('your records are back or you start new');
+    const decide = 'You can close the app and decide later. Nothing changes until you choose.';
+    // By what the app can bring back (local-rebuild.js lostLog). `main`: the
+    // sun control; without one it is Restore.
+    const FRAMES = {
+      none: { // DL1
+        title: `Your records on this ${device} are gone`,
+        lede: `The app’s storage on this ${device} is empty. You didn’t do anything wrong.`,
+        facts: [
+          ['file', 'If you saved a backup file', 'It brings back the records you had when you saved it.'],
+          ['info', 'If you have no backup file', `We can’t bring the records back. They were only on this ${device}, and we have no copy.`],
+          until('you restore or start new'),
+        ],
+        later: decide,
+      },
+      failed: { // DL13
+        title: 'Your records aren’t back yet',
+        lede: `They’re still on this ${device}, but the app couldn’t bring them back.`,
+        facts: [
+          ['refresh', '', `Try again. If it keeps failing, restart the ${device} or free up some space on it.`],
+          ['info', 'Keep the app installed', 'Don’t clear its storage either. Both would delete your records.'],
+          backOrNew,
+        ],
+        later: 'You can close the app. It tries again the next time you open it.',
+        main: ['Try again', () => bringBack()],
+      },
+      tooLarge: { // DL14
+        title: `Your records are still on this ${device}`,
+        lede: 'The app’s storage was emptied, but the app kept your records. You didn’t do anything wrong.',
+        facts: [
+          ['info', 'Keep the app installed', 'This version can’t bring back that many records. We’re working on it. Removing the app or clearing its storage would delete them.'],
+          ['file', 'If you need the app now', `Restore a backup file or start new. The records the app kept stay on this ${device}.`],
+          backOrNew,
+        ],
+        later: decide,
+      },
+      damaged: { // DL15: the warning is next to the button, so the tap confirms it
+        title: 'Some of your records can be brought back',
+        lede: `The app’s storage on this ${device} was emptied, and part of what the app kept is damaged. You didn’t do anything wrong.`,
+        facts: [
+          ['alert', 'Entries can be missing or old', 'Check your medicines, doses and stock before you rely on them.'],
+          ['file', 'If you saved a backup file', 'It’s complete up to the day you saved it.'],
+          backOrNew,
+        ],
+        later: decide,
+        main: ['Bring back what’s left', () => bringBack({ damagedOk: true })],
+      },
+    };
+    const later = el('p', 'wg-shell__fine');
     const keepOpen = el('p', 'wg-shell__fine', 'Keep the app open until it finishes.');
-    const restoring = button('wg-btn--primary wg-btn--lg', 'Restoring…', () => {});
-    restoring.disabled = true;
+    const working = (label) => {
+      const btn = button('wg-btn--primary wg-btn--lg', label, () => {});
+      btn.disabled = true;
+      foot.replaceChildren(btn, keepOpen);
+      mount();
+      title.focus(); // the pressed button is gone
+    };
     const picker = el('input');
     picker.type = 'file';
     picker.accept = ACCEPT;
     picker.hidden = true;
-    const restore = button('wg-btn--primary wg-btn--lg', 'Restore from a backup file', () => {
-      picker.value = ''; // the same file again is a new try
-      picker.click();
-    }, 'upload');
-    const startNew = button('wg-btn--ghost', 'Start new', confirmStartNew);
+    let frame;
+    let restore;
+    let startNew;
     screen.append(picker);
     const sheet = doc.getElementById('importexport-import-sheet');
     if (sheet) win.WGIcons?.hydrate(sheet); // the app's start does it otherwise
@@ -136,26 +186,57 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         note.scrollIntoView?.({ block: 'nearest' });
       }
       body.append(later);
-      foot.replaceChildren(restore, startNew);
+      const { main } = FRAMES[frame];
+      restore = button(main ? '' : 'wg-btn--primary wg-btn--lg', 'Restore from a backup file', () => {
+        picker.value = ''; // the same file again is a new try
+        picker.click();
+      }, 'upload');
+      if (main) restore.querySelector('svg')?.classList.add('wg-ico--sm');
+      startNew = button('wg-btn--ghost', 'Start new', confirmStartNew);
+      foot.replaceChildren(...(main ? [button('wg-btn--primary wg-btn--lg', ...main)] : []), restore, startNew);
+    }
+    function show(kind) {
+      frame = FRAMES[kind] ? kind : 'failed'; // also 'tried'
+      const f = FRAMES[frame];
+      title.textContent = f.title;
+      lede.textContent = f.lede;
+      later.textContent = f.later;
+      facts.replaceChildren(...f.facts.map((line) => fact(...line)));
+      body.append(facts);
+      choice();
+      mount();
+      title.focus();
     }
     function busy() {
       note?.remove();
       later.remove();
-      foot.replaceChildren(restoring, keepOpen);
-      title.focus(); // the pressed button is gone
+      working('Restoring…');
       return new Promise((resolve) => { setTimeout(resolve, 50); }); // painted before the decryption holds the thread
     }
-    choice();
-    bringBack();
 
-    // From the app's own log, without a question.
-    async function bringBack() {
-      const kind = await lostLog({ win });
-      if (kind === 'ready') await busy();
-      const result = kind === 'ready' ? await rebuildLost({ win, auto: true }) : kind;
+    // DL12, then the reload into the app or what to do instead.
+    async function bringBack(options) {
+      note?.remove();
+      later.remove();
+      facts.remove();
+      title.textContent = 'Bringing your records back';
+      lede.textContent = `The app’s storage on this ${device} was emptied, but the app kept your records. You didn’t do anything wrong.`;
+      working('Bringing them back…');
+      const [result] = await Promise.all([
+        rebuildLost({ win, ...options }),
+        new Promise((resolve) => { setTimeout(resolve, TRYING_MS); }),
+      ]);
       if (result === 'done') win.location.reload();
-      else if (kind === 'ready' && result !== 'locked') choice(result === 'tried' ? null : 'phone');
+      else if (result !== 'locked') show(result); // 'locked' reloads itself after the unlock
     }
+
+    // Nothing is drawn before the app knows what it can bring back: neither
+    // "gone" nor "the app kept your records" may turn out wrong a second later.
+    lostLog({ win }).then((kind) => {
+      if (kind === 'ready') bringBack({ auto: true });
+      else if (kind === 'done') win.location.reload();
+      else if (kind !== 'locked') show(kind);
+    });
 
     picker.addEventListener('change', async () => {
       const file = picker.files?.[0];
@@ -186,7 +267,10 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         title: 'Start with an empty app?', icon: 'alert', tone: 'warn', destructive: true, confirmLabel: 'Start new',
         facts: [
           { text: 'The reminders already set stop now', gone: true },
-          { text: 'If you find a backup file later, you can restore it in Settings. It replaces what you’ve added by then.' },
+          { text: frame === 'none'
+            ? 'If you find a backup file later, you can restore it in Settings. It replaces what you’ve added by then.'
+            // DL16
+            : `The records the app kept stay on this ${device}, but this version can’t bring them back after you start new. “Erase data on this ${device}” in Settings deletes them.` },
         ],
       });
       if (!sure) {
@@ -194,15 +278,13 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         return;
       }
       choice(); // the last try's message goes
-      restore.disabled = startNew.disabled = true;
+      for (const btn of foot.children) btn.disabled = true;
       startNew.textContent = 'Starting…'; // a silent phone takes up to 15 s
       try {
         await startNewAfterLoss({ win });
       } catch (e) {
         console.error('[local-lost] start new failed', e);
         choice('phone');
-        restore.disabled = startNew.disabled = false;
-        startNew.textContent = 'Start new';
         startNew.focus();
       }
     }

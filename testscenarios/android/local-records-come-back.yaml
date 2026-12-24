@@ -14,10 +14,14 @@ invariants:
   - A dose ticked before the loss is not asked for again, and the reminders ring as before
   - An entry added over the empty app before the loss was noticed is still there
   - Killed halfway, the next start brings everything back; nothing is there twice
-  - On a phone without space nothing is written and the screen for lost records stays, with Restore from a backup file and Start new
+  - While it works the screen says "Bringing your records back" and never that the records are gone
+  - Today then shows "Your records are back" above Next up, also after a restart, until it is closed
+  - On a phone without space nothing is written and the screen says "Your records aren't back yet", with Try again, Restore from a backup file and Start new; Try again works once there is space
+  - When the kept records are damaged nothing comes back before "Bring back what's left" is tapped; then Today says that entries can be missing or old
+  - Start new from these screens says that the kept records stay on the phone and that Erase data deletes them
   - Behind the app lock nothing is read; after the unlock the records come back
   - After Start new, or a restore from a file, the old records do not come back by themselves
   - Connected Health data is not imported twice
 covered_by:
-  android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock
-source: [med-4kmt.14.5]
+  android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log, and cloud.local-database-lost.test.js#the app kept the records, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock
+source: [med-4kmt.14.5, med-4kmt.14.6]

@@ -159,6 +159,7 @@ export function useShellLog() {
         return start({ win });
     };
     return {
+        get log() { return log; },
         start: () => run({}, startLog),
         lost: () => { log.answer('log.erase'); },
         sent: () => sent(log), // this page has nothing left to write about it

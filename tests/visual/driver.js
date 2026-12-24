@@ -996,6 +996,49 @@
                 window.localStorage.removeItem('wg.reminderRestrictedHint.shown');
                 window.NotifyPermission.restrictionHint();
             }
+        } else if (step.lostRecords) {
+            // Kit DL12-DL15 (bd med-4kmt.14.6): the app's own screen over the
+            // seeded app, with a stub of the shell's log ops that never lets a
+            // rebuild through: "working" gives no answer (DL12 until the app's
+            // 15 s limit), "failed", "tooLarge", "damaged". Nothing is written.
+            // Web pass only ("platform": "web"): on an Android shell with its
+            // own log the seeded store carries the log's mark, so it is not lost.
+            const kind = step.lostRecords;
+            const ops = ['log.info', 'log.read'];
+            window.LocalNotifications = Object.assign(Object.create(window.LocalNotifications), {
+                copy: { os: 'Android', device: 'phone' },
+                __native: {
+                    platform: 'android',
+                    has: async () => true,
+                    call: async (op) => {
+                        if (op === 'shell.ops') return ops;
+                        if (op === 'log.info') return { gen: 'qa', complete: true, damaged: kind === 'damaged', chars: kind === 'tooLarge' ? 2 : 1, max: 1 };
+                        if (op === 'log.read' && kind === 'working') return new Promise(() => {});
+                        throw new Error('read failed');
+                    },
+                },
+            });
+            window.sessionStorage.removeItem('wg-rebuild-tried'); // an earlier scene's try
+            // The seed's import marks its records as put there on purpose: not lost.
+            await (await import('/js/sync.js')).deviceValues.set('logKeep', false);
+            (await import('/js/local-lost.js')).showHeldScreen('lost');
+        } else if (step.recordsBack) {
+            // Kit DL17: the note as the start after a rebuild shows it. The
+            // app reads its mark once per load: write it, reload, and once the
+            // note is up take the mark away, so the next scene has none.
+            const FLAG = 'wg-qa-records-back';
+            if (qa.memo.recordsBack) return;
+            const { deviceValues } = await import('/js/sync.js');
+            if (!window.sessionStorage.getItem(FLAG)) {
+                await deviceValues.set('recordsBack', step.recordsBack);
+                window.sessionStorage.setItem(FLAG, '1');
+                window.location.reload();
+                await new Promise(() => {}); // the next load runs the scene
+            }
+            window.sessionStorage.removeItem(FLAG);
+            await until(() => firstVisible('[data-section="records-back"]'), STEP_MS, 'the records-back note');
+            await window.CloudVault.closeRecordsBack();
+            qa.memo.recordsBack = true;
         } else if (step.localFeedback) {
             // Settings → Send feedback in local mode (bd med-ta2n.20) mounts
             // only where the shell has App Attest and base.post, which no QA

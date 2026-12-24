@@ -1751,6 +1751,57 @@ describe('AI trial card', () => {
 // bd med-ta2n.4 — W4 "Keep your week safe": local mode's card + sheet. The
 // clock rules live behind GET /api/protection/status (cloud.local-mode suite
 // drives them with a fake clock over the real store); Today renders its answer.
+describe('DL17 "your records are back" note', () => {
+    let env;
+    const note = () => env.document.querySelector('[data-section="records-back"]');
+    const shown = () => !!note() && !note().classList.contains('hidden');
+    const paint = () => env.render(baseState(), env.document.getElementById('today-content'), { now: NOW });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    async function setup(answer, { local = true } = {}) {
+        env = loadRenderEnv();
+        if (local) env.document.documentElement.classList.add('wg-local-vault');
+        env.window.MedTrackerCloudReady = Promise.resolve();
+        env.window.CloudVault = { recordsBack: vi.fn(async () => answer), closeRecordsBack: vi.fn(async () => {}) };
+        paint();
+        expect(shown()).toBe(false);
+        await flush();
+    }
+    afterEach(() => { if (env) env.cleanup(); env = null; });
+
+    it.each([
+        [{ partial: false, changed: false }, 'Your records are back. Check your last entry, it may be missing.'],
+        [{ partial: true, changed: false }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock.'],
+        [{ partial: false, changed: true }, 'Your records are back. Check your last entry, it may be missing. If you changed a setting or plan just now, change it again.'],
+        [{ partial: true, changed: true }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock. If you changed a setting or plan just now, change it again.'],
+    ])('%o: right above Next up, over re-renders, until it is closed', async (answer, text) => {
+        await setup(answer);
+        expect(shown()).toBe(true);
+        expect(note().textContent).toBe(text);
+        expect(note().getAttribute('role')).toBe('status');
+        expect(note().nextElementSibling.getAttribute('data-section')).toBe('next-up');
+        paint();
+        expect(shown()).toBe(true); // at once, no second read
+        expect(note().textContent).toBe(text);
+        expect(env.window.CloudVault.closeRecordsBack).not.toHaveBeenCalled();
+        note().querySelector('[aria-label="Close"]').click();
+        expect(shown()).toBe(false);
+        expect(env.window.CloudVault.closeRecordsBack).toHaveBeenCalledTimes(1);
+        paint();
+        await flush();
+        expect(shown()).toBe(false);
+        expect(env.window.CloudVault.recordsBack).toHaveBeenCalledTimes(1);
+    });
+
+    it('no rebuild: no note; with an account it is not even asked', async () => {
+        await setup(null);
+        expect(shown()).toBe(false);
+        env.cleanup();
+        await setup({ partial: false, changed: false }, { local: false });
+        expect(note()).toBeNull();
+        expect(env.window.CloudVault.recordsBack).not.toHaveBeenCalled();
+    });
+});
+
 describe('W4 protect-your-data card', () => {
     let env;
     let api;
