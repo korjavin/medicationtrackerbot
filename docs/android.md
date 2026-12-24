@@ -1091,6 +1091,16 @@ the same way.
   today's edge and in the weekly range. All stored logs are compared before and
   after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
   WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
+- **`meds-second-tap`** (on its own; bd med-jr5c): two `adb input tap`s 120, 300 and
+  900 ms apart on Take and Skip, on the Timeline and on Today, also where the toast
+  comes up: only the first may write, and one tap after the pause writes once.
+  Three jobs run side by side: the five places, and twice 24 tries on Today's
+  Take. In half of those the page is kept busy across the end of the pause, so
+  that it gets the second tap only after it. All tries are made and counted;
+  `results.secondTap.rows` has for each when the second finger went down, when
+  its click came, when the pause ended, the writes and whether the try was
+  valid; `counts` has the sums per place.
+  WebView 113 and 124.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
   be done, 10-20 rounds each; then coming straight back without a kill; then a
@@ -1256,6 +1266,17 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   after 3.5 s (an init script of the test holds it back). Where the PIN prompt
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
+
+**`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
+app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
+from Home by the app's icon and 30 by `am start`; then a few times each: a cancel
+(no second prompt, also after the focus comes back), a focus that comes late (the
+notification shade over the return: nothing is asked until it closes), split
+screen (Unlock works without the focus), Home with the prompt open, screen off and on, rotation, a cold start, a notification tap. No page in the
+window before the PIN. `results.lockPrompt.count` holds the numbers,
+`lock-prompt-events.txt` the resume, focus and prompt times of each return. A
+try in which Android killed the app as not responding (the software GPU can need
+6 s for one page frame) is listed in `killed` and made again, at most 5 in all.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -1813,8 +1834,11 @@ account has its passkey, and cloud mode never shows or checks it.
   `startActivityForResult` / `startIntentSender` (file picker, save, share,
   print, the exact-alarm Settings page) — and the phone's screen-lock check.
   Permission screens are not exempt (`requestPermissions` is final): the
-  return from Health Connect's asks to unlock. The next `onResume` prompts
-  **once**; a cancel
+  return from Health Connect's asks to unlock. The next return prompts
+  **once**, when the activity is resumed **and** its window has the focus (bd
+  med-5yht: `onResume` runs while Android still switches from the launcher; a
+  prompt asked for then was refused, "Caller is not foreground", or closed again
+  with the user-cancelled code, so the two can't be told apart afterwards); a cancel
   leaves the lock screen (N3: the mark tile at the splash's spot, *Med Tracker
   is locked* → *Unlock*), no prompt loop; a failed check (any prompt error but
   a cancel) adds the warn note "Not recognised. Try again, or use your screen
