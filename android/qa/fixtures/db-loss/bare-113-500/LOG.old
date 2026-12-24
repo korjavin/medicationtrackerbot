@@ -1,0 +1,6 @@
+2026/12/23-20:13:02.194 7395 Reusing MANIFEST /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_bare.qa.test_0.indexeddb.leveldb/MANIFEST-000001
+2026/12/23-20:13:02.195 7395 Recovering log #38
+2026/12/23-20:13:02.226 7395 Reusing old log /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_bare.qa.test_0.indexeddb.leveldb/000038.log 
+2026/12/23-20:13:02.906 7395 Level-0 table #44: started
+2026/12/23-20:13:02.910 7395 Level-0 table #44: 271364 bytes OK
+2026/12/23-20:13:02.912 7395 Delete type=0 #38

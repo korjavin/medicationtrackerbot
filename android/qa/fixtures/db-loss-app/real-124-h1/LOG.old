@@ -1,0 +1,15 @@
+2026/12/23-22:05:11.514 2dea Reusing MANIFEST /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb/MANIFEST-000001
+2026/12/23-22:05:11.515 2dea Recovering log #185
+2026/12/23-22:05:11.793 2dea Reusing old log /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb/000185.log 
+2026/12/23-22:05:20.977 2dec Level-0 table #195: started
+2026/12/23-22:05:21.020 2dec Level-0 table #195: 936027 bytes OK
+2026/12/23-22:05:21.021 2dec Delete type=0 #185
+2026/12/23-22:05:21.047 2dec Compacting 1@1 + 6@2 files
+2026/12/23-22:05:21.094 2dec Generated table #196@1: 22746 keys, 2193036 bytes
+2026/12/23-22:05:21.159 2dec Generated table #197@1: 22659 keys, 2192995 bytes
+2026/12/23-22:05:21.204 2dec Generated table #198@1: 22672 keys, 2192548 bytes
+2026/12/23-22:05:21.291 2dec Generated table #199@1: 51315 keys, 2211897 bytes
+2026/12/23-22:05:21.387 2dec Generated table #200@1: 71602 keys, 2229714 bytes
+2026/12/23-22:05:21.474 2dec Generated table #201@1: 51490 keys, 1822338 bytes
+2026/12/23-22:05:21.474 2dec Compacted 1@1 + 6@2 files => 12842528 bytes
+2026/12/23-22:05:21.474 2dec compacted to: files[ 0 0 6 0 0 0 0 ]

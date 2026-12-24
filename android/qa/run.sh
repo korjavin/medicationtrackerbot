@@ -11,7 +11,11 @@ mkdir -p "$out"
 # Before the app first starts (bd med-nt9p.24): the runner CA into the user trust store (the
 # debug-only network_security_config trusts it) and *.qa.test → the runner, for WebView only.
 if [ -n "${QA_CA:-}" ]; then
-  adb root && adb wait-for-device
+  # `adb root` drops the connection; two runs went on without an app because it wasn't back yet.
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    adb root; sleep 3; adb wait-for-device
+    [ "$(adb shell id -u 2>/dev/null)" = 0 ] && sleep 2 && [ "$(adb shell id -u 2>/dev/null)" = 0 ] && break
+  done
   hash=$(openssl x509 -subject_hash_old -in "$QA_CA" -noout)
   adb shell mkdir -p /data/misc/user/0/cacerts-added
   adb push "$QA_CA" "/data/misc/user/0/cacerts-added/$hash.0"
@@ -20,7 +24,7 @@ if [ -n "${QA_CA:-}" ]; then
   adb shell cat /data/local/tmp/webview-command-line
 fi
 
-adb install -r "$apk"
+adb install -r "$apk" || { sleep 10; adb wait-for-device; adb install -r "$apk"; } || { echo "SETUP FAILED: the app could not be installed"; exit 1; }
 adb logcat -c
 node "$here/run.mjs" "$scenario" "$out"
 rc=$?

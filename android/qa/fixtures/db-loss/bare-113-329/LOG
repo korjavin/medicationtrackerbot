@@ -1,0 +1,9 @@
+2026/12/23-19:38:59.401 1f81 Reusing MANIFEST /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_bare.qa.test_0.indexeddb.leveldb/MANIFEST-000001
+2026/12/23-19:38:59.401 1f81 Recovering log #138
+2026/12/23-19:38:59.403 1f81 Reusing old log /data/user/0/com.example.medtracker/app_webview/Default/IndexedDB/https_bare.qa.test_0.indexeddb.leveldb/000138.log 
+2026/12/23-19:38:59.805 1f83 Compacting 1@1 + 1@2 files
+2026/12/23-19:38:59.808 1f83 Generated table #141@1: 455 keys, 57979 bytes
+2026/12/23-19:38:59.808 1f83 Compacted 1@1 + 1@2 files => 57979 bytes
+2026/12/23-19:38:59.808 1f83 compacted to: files[ 0 0 1 0 0 0 0 ]
+2026/12/23-19:38:59.808 1f83 Delete type=2 #136
+2026/12/23-19:38:59.808 1f83 Delete type=2 #139

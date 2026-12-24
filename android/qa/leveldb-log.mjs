@@ -1,4 +1,4 @@
-// The rule behind the cut (bd med-4kmt.13; LogCut.kt is its Kotlin copy): read a LevelDB log or MANIFEST the way db/log_reader.cc does.
+// med-4kmt.1, throwaway: read a LevelDB log or MANIFEST the way db/log_reader.cc does.
 // tail 'unfinished' = a half record at the end, which the reader takes for a normal end of file;
 // bad = what it reports as corruption, which makes Chromium delete the whole database.
 const TABLE = Array.from({ length: 256 }, (_, i) => {
@@ -53,6 +53,67 @@ export function repairSize(b) {
   return !r.bad && r.tail === 'unfinished' && r.good < b.length ? r.good : null;
 }
 
+/**
+ * Where an entry stands in a log, for counting what went missing (breakage review of #1876, F1):
+ *   'whole'         in a complete record before any damage: nothing may remove it
+ *   'older damage'  behind a half record with later writes on it, or behind a bad piece
+ *   'cut-off end'   in the unfinished last record itself, nothing written behind it
+ *   'not in the log'
+ */
+export function whereIs(b, mark) {
+  const p = parseLog(b);
+  const parts = [];
+  let off = 0;
+  const step = () => { // the piece at `off` if it is there and right
+    if (BLOCK - (off % BLOCK) < 7) off += BLOCK - (off % BLOCK);
+    if (off + 7 > b.length) return null;
+    const end = off + 7 + b.readUInt16LE(off + 4);
+    return b[off + 6] >= 1 && b[off + 6] <= 4 && end <= b.length && mask(crc32c(b, off + 6, end)) === b.readUInt32LE(off) ? end : null;
+  };
+  while (off < p.good) { const end = step(); if (!end) { off += BLOCK - (off % BLOCK); continue; } parts.push(b.subarray(off + 7, end)); off = end; }
+  if (Buffer.concat(parts).includes(mark)) return 'whole';
+  if (!b.subarray(p.good).includes(mark)) return 'not in the log';
+  if (p.bad) return 'older damage';
+  for (let end = step(); end; end = step()) off = end; // the whole pieces of the unfinished record
+  for (let o = off + 1; o + 7 < b.length; o++) {
+    const end = o + 7 + b.readUInt16LE(o + 4);
+    if (b[o + 6] >= 1 && b[o + 6] <= 4 && end > o + 7 && end <= b.length && mask(crc32c(b, o + 6, end)) === b.readUInt32LE(o)) return 'older damage';
+  }
+  return 'cut-off end';
+}
+
+/**
+ * A valid log grown to `size` bytes with copies of its own last record, for the start-time rows. Each copy gets
+ * the next sequence number, as the engine would give it; the last record's values are the newest, so none goes back.
+ */
+export function growLog(b, size) {
+  const p = parseLog(b);
+  if (p.bad || p.tail !== 'clean' || !p.records) throw new Error('growLog: a clean log with records in it');
+  let pieces = [];
+  for (let off = 0; off <= p.last.off;) { // the last record, put together again if it lies over a block's edge
+    if (BLOCK - (off % BLOCK) < 7) { off += BLOCK - (off % BLOCK); continue; }
+    const n = b.readUInt16LE(off + 4);
+    if (b[off + 6] <= 2) pieces = [];
+    pieces.push(b.subarray(off + 7, off + 7 + n)); off += 7 + n;
+  }
+  const batch = Buffer.concat(pieces); // sequence (8), count (4), entries
+  let seq = batch.readBigUInt64LE(0);
+  const out = Buffer.alloc(size + 2 * batch.length + 64); b.copy(out);
+  let at = b.length;
+  while (at < size) {
+    seq += BigInt(batch.readUInt32LE(8)); batch.writeBigUInt64LE(seq, 0);
+    for (let from = 0, first = true; first || from < batch.length; first = false) {
+      if (BLOCK - (at % BLOCK) < 7) at += BLOCK - (at % BLOCK);
+      const n = Math.min(batch.length - from, BLOCK - (at % BLOCK) - 7); const last = from + n === batch.length;
+      out.writeUInt16LE(n, at + 4); out[at + 6] = first ? (last ? 1 : 2) : last ? 4 : 3;
+      batch.copy(out, at + 7, from, from + n);
+      out.writeUInt32LE(mask(crc32c(out, at + 6, at + 7 + n)), at);
+      at += 7 + n; from += n;
+    }
+  }
+  return out.subarray(0, at);
+}
+
 // Self-check: node leveldb-log.mjs
 if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   const { default: assert } = await import('node:assert');
@@ -81,6 +142,13 @@ if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b', 5), rec('c').subarray(0, 4)])).bad.why, 'unknown type 5');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(100)])).bad.why, 'zeros inside a record');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(BLOCK - 8), rec('b', 4), rec('c').subarray(0, 4)])).bad.why, 'zeros inside a record');
+  const shortBehind = Buffer.concat([two, rec('x'.repeat(5000)).subarray(0, 1000), rec('dbl-7-')]); // F1: still "unfinished"
+  assert.equal(parseLog(shortBehind).tail, 'unfinished');
+  assert.deepEqual(['hello', 'world', 'dbl-7-', 'dbl-8-'].map((m) => whereIs(shortBehind, m)), ['whole', 'whole', 'older damage', 'not in the log']);
+  assert.equal(whereIs(Buffer.concat([two, rec('dbl-9-' + 'x'.repeat(90)).subarray(0, 50)]), 'dbl-9-'), 'cut-off end');
+  assert.equal(whereIs(Buffer.concat([rec('y'.repeat(BLOCK - 7 - 15)), rec('ab dbl-5', 2), rec('5-', 4)]), 'dbl-55-'), 'whole'); // over two pieces
+  const grown = growLog(rec('\0'.repeat(8) + '\x01\0\0\0' + 'x'.repeat(90)), 200_000);
+  assert.deepEqual([parseLog(grown).tail, parseLog(grown).bad, grown.length >= 200_000], ['clean', null, true]);
   // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).
   const { readFileSync } = await import('node:fs');
   for (const f of process.argv.slice(2)) {
