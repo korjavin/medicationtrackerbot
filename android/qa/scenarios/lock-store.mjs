@@ -145,8 +145,10 @@ export default async function lockStore(ctx) {
               await sleep(3000);
               row.asked = await start();
             } else {
+              // A prompt that closed by itself fails here: Back must reach the prompt, not the app.
+              await ctx.waitFor(CREDENTIAL_FIELD, 10_000);
               // The first Back may only close the keyboard.
-              for (let i = 0; i < 3 && await has(CREDENTIAL_FIELD, 500); i++) { await shell('input keyevent KEYCODE_BACK'); await sleep(1500); }
+              for (let i = 0; i < 3 && (!i || await has(CREDENTIAL_FIELD, 2000)); i++) { await shell('input keyevent KEYCODE_BACK'); await sleep(1500); }
               row.asked = await has(CREDENTIAL_FIELD, 2000);
             }
             await page.waitForFunction(() => !document.querySelector('#settings-local-lock-toggle').disabled, null, { timeout: 20_000 });

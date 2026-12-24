@@ -29,7 +29,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowWebView
 import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.AccessDeniedException
@@ -105,14 +107,16 @@ class LogCutTest {
 
             val said = LogCut.cutIn(dir)
 
-            val keep = case.getInt("keep")
+            // The repair comes after both files were read ([aRefusedWrite...]); alone, the log stays as it is.
+            val repaired = case.getString("kind") == "repaired"
+            val keep = if (repaired) bytes.size else case.getInt("keep")
             assertArrayEquals(file, bytes.copyOf(keep), File(dir, "000007.log").readBytes())
             if (case.getString("kind") == "unfinished") {
                 assertEquals(file, "cut bytes=${bytes.size - keep} size=${bytes.size}", said)
                 assertEquals(file, before - "000007.log", state() - "000007.log")
                 assertTrue("$file: a second start finds a clean end", LogCut.cutIn(dir).startsWith("clean"))
             } else {
-                assertTrue("$file: $said", said.startsWith(case.getString("kind")))
+                assertTrue("$file: $said", said.startsWith(if (repaired) "bad" else case.getString("kind")))
                 assertEquals(file, before, state())
             }
         }
@@ -135,7 +139,11 @@ class LogCutTest {
         var moved = 0
         for (i in 0 until cases.length()) for (inLog in listOf(true, false)) {
             val file = cases.getJSONObject(i).getString("file")
-            val bad = cases.getJSONObject(i).getString("kind") == "bad"
+            val kind = cases.getJSONObject(i).getString("kind")
+            val why = cases.getJSONObject(i).optString("why")
+            val repaired = inLog && kind == "repaired"
+            // A MANIFEST is never repaired, and nobody looks what stands behind its unfinished end.
+            val bad = kind == "bad" || kind == if (inLog) "behind" else "repaired"
             val what = "$file as ${if (inLog) "log" else "MANIFEST"}"
             fresh()
             nothingSetAside()
@@ -150,7 +158,7 @@ class LogCutTest {
             LogCut.beforeWebView(c)
             val line = lines(if (inLog) "log" else "manifest").single()
             if (!bad) {
-                assertEquals(what, emptySet<String>(), setAside())
+                assertEquals(what, if (repaired) setOf("wg-aside-1.end") else emptySet(), setAside())
                 assertTrue(what, dir.exists() && blobs.exists() == (i % 2 == 0))
                 assertFalse("$what: $line", "aside" in line || " bad " in line)
                 continue
@@ -160,11 +168,147 @@ class LogCutTest {
             assertEquals(what, blobsBefore, tree(File(aside, "wg-aside-1.blob")))
             val there = tree(File(aside, "wg-aside-1.leveldb"))
             assertEquals("$what: the other file's unfinished end is not cut either", before, there)
-            assertTrue("$what: $line", Regex("shell \\w+ cut bad size=\\d+ aside bytes=${(before.values + blobsBefore.values).sumOf { it.size }} ms=\\d+$").containsMatchIn(line))
+            assertTrue("$what: $line", Regex("shell \\w+ cut ${if (inLog && kind == "behind") kind else "bad"} size=\\d+${if (inLog && why != "") " almost $why" else ""} aside bytes=${(before.values + blobsBefore.values).sumOf { it.size }} ms=\\d+$").containsMatchIn(line))
             val other = lines(if (inLog) "manifest" else "log").single()
             assertTrue("$what: $other", " cut unfinished size=224 ms=" in other)
         }
         assertTrue("$moved", moved >= 30)
+    }
+
+    private fun refused() = JSONArray(String(res("cases.json"))).let { a -> List(a.length()) { a.getJSONObject(it) } }.filter { it.getString("kind") == "repaired" }
+
+    /** bd med-4kmt.24: a write refused on a full phone with only the engine's clean-ups behind it costs nothing. */
+    @Test
+    fun aRefusedWriteWithOnlyCleanUpsBehindItIsCutAndItsEndKept() {
+        assertEquals("the real ones are there", 2, refused().count { it.getString("file").startsWith("real-log-repaired-") })
+        for (case in refused()) {
+            val file = case.getString("file")
+            val bytes = res(file)
+            val keep = case.getInt("keep")
+            fresh()
+            nothingSetAside()
+            put("000006.log", half)
+            put("000007.log", bytes)
+            put("MANIFEST-000002", half)
+            put("CURRENT", "MANIFEST-000002\n".toByteArray())
+            blob("b")
+            val before = state()
+            start()
+            assertArrayEquals(file, bytes.copyOf(keep), File(dir, "000007.log").readBytes())
+            assertArrayEquals("$file: the MANIFEST gets its own cut", half.copyOf(164), File(dir, "MANIFEST-000002").readBytes())
+            assertEquals(file, before - "000007.log" - "MANIFEST-000002", state() - "000007.log" - "MANIFEST-000002")
+            assertEquals("b", File(blobs, "1/00/1").readText())
+            val end = File(aside, "wg-aside-1.end")
+            assertArrayEquals(file, bytes.copyOfRange(keep, bytes.size), end.readBytes())
+            val line = lines().last()
+            assertTrue("$file: $line", Regex("^\\S+Z shell log cut repaired bytes=${bytes.size - keep} cleanups=${case.getInt("cleanUps")} size=${bytes.size} ms=\\d+$").matches(line))
+            start()
+            assertTrue(lines().last(), " cut clean size=$keep " in lines().last())
+            assertEquals("a second start keeps nothing", setOf("wg-aside-1.end"), setAside())
+            // The same shape again, as after a kill between the kept file and the cut.
+            end.writeText("the first")
+            put("000007.log", bytes)
+            start()
+            assertEquals(keep.toLong(), File(dir, "000007.log").length())
+            assertEquals("the first", end.readText())
+            assertArrayEquals(file, bytes.copyOfRange(keep, bytes.size), File(aside, "wg-aside-2.end").readBytes())
+        }
+        assertTrue(LogCut.eraseAside(c))
+        assertEquals(emptySet<String>(), setAside())
+    }
+
+    /** A phone without any room: the end can't be kept, and the diagnostics line can't be stored either. */
+    @Test
+    fun aRepairThatCanNotKeepTheEndStillCuts() {
+        val bytes = res("real-log-repaired-1.bin")
+        val log = put("000007.log", bytes)
+        start(withAside { false })
+        assertArrayEquals(bytes.copyOf(3729), log.readBytes())
+        assertEquals(emptySet<String>(), setAside())
+        assertTrue(lines().last(), Regex(" shell log cut repaired unkept bytes=472 cleanups=1 size=4201 ms=\\d+$").containsMatchIn(lines().last()))
+        val said = lines().size
+        fresh()
+        put("000007.log", bytes)
+        start(object : ContextWrapper(c) {
+            override fun getNoBackupFilesDir(): File = throw IOException("no space")
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = throw IOException("no space")
+        })
+        assertArrayEquals(bytes.copyOf(3729), File(dir, "000007.log").readBytes())
+        assertEquals(said, lines().size)
+    }
+
+    /** What was written of the end before the phone refused is deleted. */
+    @Test
+    fun aKeptEndThatIsNotSafeIsDeletedAndTheLogStillCut() {
+        val log = put("000007.log", res("real-log-repaired-1.bin"))
+        withFault("sync", log, on = "java/io/FileDescriptor")
+        assertEquals(3729L, log.length())
+        assertEquals(emptySet<String>(), setAside())
+        assertTrue(lines().single(), " cut repaired unkept bytes=472 " in lines().single())
+    }
+
+    /** Our own failed look never takes a database away that the engine can open; a bad one goes, unrepaired. */
+    @Test
+    fun aLookBehindIsTriedTwiceAndThenLeavesTheAnswerToTheScan() {
+        val real = res("real-log-repaired-1.bin")
+        // Only behind a type 5, which LevelDB never writes, an unfinished end is read again; else the scan hands it on.
+        val end = res("hand-type-5.bin")
+        fun check(times: Int, bytes: ByteArray, said: String, left: Int?, version: String = "113.0.5672.136") {
+            fresh()
+            nothingSetAside()
+            webView(version)
+            val log = put("000007.log", bytes)
+            Faults.unreadable = times
+            withFault("readFully", log, calls = 2, on = "java/io/RandomAccessFile") // the look and the kept end
+            Faults.unreadable = 0
+            assertTrue("$said: ${lines().last()}", Regex(" shell log cut $said ms=\\d+$").containsMatchIn(lines().last()))
+            assertEquals(said, left == null, File(aside, "wg-aside-1.leveldb").exists())
+            if (left != null) assertArrayEquals(said, bytes.copyOf(left), log.readBytes())
+            else assertArrayEquals(said, bytes, File(aside, "wg-aside-1.leveldb/000007.log").readBytes())
+        }
+        check(2, half, "cut bytes=60 size=224", 164)
+        check(2, res("behind-save.bin"), "behind size=4533 aside bytes=\\d+", null)
+        check(1, end, "cut bytes=37 size=144", 107)
+        check(1, real, "repaired bytes=472 cleanups=1 size=4201", 3729)
+        check(2, end, "cut bytes=37 size=144 look error IOException", 107)
+        check(2, end, "unfinished size=144 look error IOException", 144, "160.0.8195.60")
+        check(2, damaged, "bad size=271 aside bytes=\\d+", null)
+        check(2, real, "bad size=4201 aside bytes=\\d+", null)
+    }
+
+    @Test
+    fun aRepairThatCanNotCutSetsTheFolderAside() {
+        val log = put("000007.log", res("real-log-repaired-1.bin"))
+        val before = tree(dir)
+        withFault("truncate", log)
+        assertEquals(setOf("wg-aside-1.leveldb", "wg-aside-1.end"), setAside())
+        assertEquals(before, tree(File(aside, "wg-aside-1.leveldb")))
+        assertTrue(lines().last(), Regex(" shell log cut bad size=4201 aside bytes=4201 ms=\\d+$").containsMatchIn(lines().last()))
+    }
+
+    @Test
+    fun aRepairWithABadManifestSetsTheWholeFolderAside() {
+        put("000007.log", res("real-log-repaired-1.bin"))
+        put("MANIFEST-000002", damaged)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        val before = tree(dir)
+        start()
+        assertEquals(setOf("wg-aside-1.leveldb"), setAside())
+        assertEquals(before, tree(File(aside, "wg-aside-1.leveldb")))
+        assertTrue(lines().last(), Regex(" shell log cut bad size=4201 almost manifest aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
+    }
+
+    @Test
+    fun aFixedWebViewGetsTheRepairAndTheLookBehindToo() {
+        put("000007.log", res("real-log-repaired-1.bin"))
+        webView("160.0.8195.60")
+        start()
+        assertEquals(3729L, File(dir, "000007.log").length())
+        assertEquals(setOf("wg-aside-1.end"), setAside())
+        put("000007.log", res("behind-save.bin"))
+        start()
+        assertEquals(setOf("wg-aside-1.end", "wg-aside-1.leveldb"), setAside())
+        assertTrue(lines().last(), Regex(" shell log cut behind size=\\d+ aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
     }
 
     @Test
@@ -630,6 +774,13 @@ class LogCutTest {
         fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { atSync(); throw IOException("no space") }
         @JvmStatic
         fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
+        /** So many times what stands behind the damage can't be read. */
+        var unreadable = 0
+        @JvmStatic
+        fun readFully(f: RandomAccessFile, to: ByteArray) { if (unreadable-- > 0) throw IOException("no read") else f.readFully(to) }
+        /** The kept end is written, but not safe. */
+        @JvmStatic
+        fun sync(@Suppress("UNUSED_PARAMETER") fd: FileDescriptor): Unit = throw IOException("no space")
         var unreadableOnce: File? = null
         /** [log] can be read, but not opened for writing; any other file can. */
         @JvmStatic
@@ -644,7 +795,7 @@ class LogCutTest {
      * A new process with the app's own compiled LogCut, in which only the [calls] of FileChannel.[method] go to
      * [Faults]. So the cut needs no opening for tests.
      */
-    private fun withFault(method: String, log: File, calls: Int = 1) {
+    private fun withFault(method: String, log: File, calls: Int = 1, on: String = CHANNEL) {
         Faults.log = log
         var changed = 0
         val loader = object : ClassLoader(LogCut::class.java.classLoader) {
@@ -657,9 +808,9 @@ class LogCutTest {
                     override fun visitMethod(access: Int, n: String?, d: String?, sig: String?, ex: Array<out String>?): MethodVisitor =
                         object : MethodVisitor(Opcodes.ASM9, super.visitMethod(access, n, d, sig, ex)) {
                             override fun visitMethodInsn(op: Int, owner: String, called: String, desc: String, itf: Boolean) {
-                                if (owner != CHANNEL || called != method) return super.visitMethodInsn(op, owner, called, desc, itf)
+                                if (owner != on || called != method) return super.visitMethodInsn(op, owner, called, desc, itf)
                                 changed++
-                                val static = if (op == Opcodes.INVOKESTATIC) desc else "(L$CHANNEL;" + desc.drop(1)
+                                val static = if (op == Opcodes.INVOKESTATIC) desc else "(L$on;" + desc.drop(1)
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, "com/example/medtracker/LogCutTest\$Faults", called, static, false)
                             }
                         }

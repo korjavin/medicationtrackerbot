@@ -1720,7 +1720,7 @@ WebView 113.
   A piece of type 5 with a right check number is the reader's own number for the end of the
   file: cut there. One of type 6 outside a record is passed over. LevelDB doesn't write the
   last three today. [`leveldb-refused.mjs`](../android/qa/leveldb-refused.mjs) compares the rule
-  with a copy of the reader, over 40,000 rebuilt refused writes and 40,000 random logs: no difference.
+  with a copy of the reader, over 40,000 rebuilt refused writes, 40,000 with saves and clean-ups and 40,000 random logs: no difference.
 - **Never touched:** a file with a clean end or with zeros at its end; every other file in
   the folder, a MANIFEST that `CURRENT` doesn't name included; an account's folder; Local
   Storage. Nothing is written or copied, and only [a damaged
@@ -1787,6 +1787,49 @@ Limits:
 QA scenario
 [`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
 
+### A write refused on a full phone (bd med-4kmt.24)
+
+A full phone refuses a write at a multiple of 4,096 bytes, and the engine's own clean-up can then
+go through behind the half entry, in the same process. The engine reports that as damage at the next
+opening. So where the log is bad or unfinished, the shell looks at what stands behind the half
+entry: byte by byte, for whole entries (type 1, inside the file, check number right, content a write
+batch with nothing left over).
+
+- **A clean-up** only deletes, and only keys that start with `00 00 00 00 32`, the engine's notes for
+  undoing a save. An entry without any operation is one too. It confirms nothing to the page, and
+  the engine does it again at its next start.
+- **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header (a type
+  and a length that LevelDB writes) and is cut short, no other piece with a right check number stands in front of the
+  first whole entry, that entry starts at a multiple of 4,096, and from there clean-ups
+  follow one another to the last byte. The bytes from the last complete record on go to
+  `no_backup/wg-aside-<n>.end` first, then the log is cut there. The engine then undoes the refused
+  save, which the page was told had failed.
+- **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
+  piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
+  open record should go on. From there the same holds. Damage of any other kind at a border is not this shape.
+- **The look itself fails** (no memory, or a read error behind a bad end; an unfinished end is not read again): it
+  is tried once more. After that a bad log is set aside unrepaired, and behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
+  own error says nothing bad about the file.
+- **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
+- **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
+  that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
+  without a word. The folder is set aside like a bad one.
+- **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
+  and setting aside run on every version.
+- **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
+  almost <why> aside …` where whole entries stand behind the damage but it isn't that shape:
+  `manifest`, `header`, `grid` (not at a multiple of 4,096), `between` (more than the half entry in front of the clean-ups:
+  a whole piece, or whole entries), `whole` (the damaged entry isn't cut short), `gap` or `other`
+  (no clean-up).
+
+Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
+a word. An entry in two pieces, as at a border between two blocks, is no whole entry for the look. Behind a bad end the
+folder is set aside then; behind an unfinished one the entry goes with the end, as today, even if it is a confirmed save. The clean-up of a large restore is
+usually split. On a phone that stays full, the start after a repair can end set aside too, when the
+engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
+erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more
+where the refused entry or the clean-ups are larger. It is evidence, not a way back.
+
 ## A damaged database is set aside (bd med-4kmt.22)
 
 Where the log or the MANIFEST is bad, the engine would delete the whole database at the
@@ -1809,7 +1852,7 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 - **A move that fails** is as bad as before this: the start goes on and the engine deletes the
   database. The blobs go back; if that fails too, they stay in `no_backup` until an erase. One line
   says so. No copy, no second try.
-- **Deleted by an erase only:** `local.reset` (Settings → Erase) and the wipe of "Join and
+- **Deleted by an erase only,** the kept ends of repaired logs too: `local.reset` (Settings → Erase) and the wipe of "Join and
   erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
   that the erase did not finish. Until the next try or a restart that page saves nothing; the next
   try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
