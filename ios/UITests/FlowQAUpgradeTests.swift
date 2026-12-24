@@ -155,6 +155,13 @@ final class FlowQAUpgradeTests: XCTestCase {
         let logged = try dump("logged")
         let manual = logged.rows.filter { r in r[0] == "intake" && !before.rows.contains { $0[1] == r[1] } }
         try need(manual.count == 1 && manual[0][1].hasPrefix("intake-manual-") && manual[0][5] == "TAKEN", "not one new taken dose: \(manual)")
+        // The first logged dose brings up the app's own reminder question, over the page (run 51672778091).
+        let later = QA.control(app, "Not now")
+        if later.waitForExistence(timeout: 10) {
+            shot("reminder-question")
+            later.tap()
+            try need(waitUntil(20) { !later.exists }, "the reminder question stayed")
+        }
         // The page shows its zone's time; the Simulator is in the Mac's (UTC on the runner).
         let taken = manual[0][6]
         let iso = ISO8601DateFormatter()
@@ -164,7 +171,7 @@ final class FlowQAUpgradeTests: XCTestCase {
         clock.locale = Locale(identifier: "en_US_POSIX")
         clock.dateFormat = "HH:mm"
         let time = clock.string(from: at)
-        QA.control(app, "Timeline").tap()
+        try need(QA.tapUntil(QA.control(app, "Timeline"), shows: row(time, "Taken")), "no Timeline")
         try need(row(time, "Taken").waitForExistence(timeout: 20), "the logged \(time) dose is not in the timeline")
         shot("logged")
         Thread.sleep(forTimeInterval: 2) // meds.js ignores taps for 1.5 s after a dose write
