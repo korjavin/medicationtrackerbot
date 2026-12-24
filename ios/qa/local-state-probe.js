@@ -5,6 +5,7 @@
 //   state-kill-<n>     saves readings one after another until one fails; after
 //                      the reload that follows, counts every one of them
 //   state-set-<value>  tries values local.state must refuse, then sets <value>
+//   state-idle         counts its loads and reads the store every second
 //   state-remind       schedules one tagged reminder, 150 s out
 //   state-reminded     reads that reminder back, writes nothing
 // The state is the aria-label of #wg-state-probe.
@@ -97,6 +98,20 @@
         out.phase = 'checked';
     }
 
+    // Loads of this page, and that its store still answers.
+    async function idle() {
+        out.loads = Number(window.name || 0) + 1;
+        window.name = String(out.loads);
+        if (!await started()) { out.phase = 'held'; return; }
+        const { readAllLocalRecords } = await import('/js/sync.js');
+        for (;;) {
+            out.records = (await readAllLocalRecords()).length;
+            out.reads = (out.reads || 0) + 1;
+            out.phase = 'read';
+            await sleep(1000);
+        }
+    }
+
     async function set(value) {
         await started();
         const op = (args) => raw('local.state', args).then((r) => r?.state ?? JSON.stringify(r), (e) => `error: ${text(e)}`);
@@ -133,7 +148,7 @@
 
     const run = mode.startsWith('kill-') ? killed(mode.slice(5))
         : mode.startsWith('set-') ? set(mode.slice(4))
-            : mode === 'remind' ? remind()
+            : mode === 'idle' ? idle() : mode === 'remind' ? remind()
                 : mode === 'reminded' ? reminded() : Promise.reject(new Error('no such probe'));
     run.catch((e) => { out.phase = 'error'; out.error = text(e); });
 }());

@@ -171,6 +171,24 @@ final class FlowQALocalStateTests: XCTestCase {
         try need(unconfirmed > 0, "no kill hit a save: the rounds prove nothing about a failed one")
     }
 
+    /// The other side of that reload: a minute behind the home screen, where
+    /// iOS suspends the app and its WebKit processes, must not cause one.
+    func testHomeAndReturnDoesNotReload() throws {
+        flow = "local-home-return"
+        try seed()
+        stopAll()
+        launch(scene: "state-idle")
+        let before = try probe("the store was not read") { $0["phase"] as? String == "read" }
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 60)
+        app.activate()
+        let after = try probe("the store does not answer after the return") { ($0["reads"] as? Int ?? 0) >= (before["reads"] as? Int ?? 0) + 5 }
+        attach(after, "after")
+        shot("after")
+        try need(after["loads"] as? Int == 1 && after["held"] as? Bool == false, "the page reloaded: \(QA.json(after))")
+        try need((before["records"] as? Int ?? 0) > 0 && (after["records"] as? Int ?? 0) >= (before["records"] as? Int ?? 0), "records: \(QA.json(before)), then \(QA.json(after))")
+    }
+
     /// Set, answered, app killed at once: the next start reads the value.
     /// Anything but the three values is refused and the old one stays.
     func testStateSurvivesKill() throws {

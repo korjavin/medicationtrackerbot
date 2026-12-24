@@ -221,7 +221,8 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   audited against the vault before; again → Start new → first run. Whole or
   middle of the file garbage → the can't-open screen, no old numbers, nothing
   deleted. WebKit's database process killed during saves, five rounds → one
-  reload, every record there. `local.state` read back after a kill right after
+  reload, every record there; a minute behind the home screen → none.
+  `local.state` read back after a kill right after
   its answer. A reminder rings behind the loss screen. The shell's
   join-and-erase wipe is no loss. The page half,
   [`ios/qa/local-state-probe.js`](../ios/qa/local-state-probe.js), is appended to
