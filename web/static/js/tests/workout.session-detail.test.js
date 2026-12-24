@@ -1434,6 +1434,63 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
         });
 
+        // What is entered next belongs to the exercise on the screen (bd med-5ot3).
+        it('after a second finger, a Close during the slide and a Next while held, a weight and a tick are stored for the exercise shown', async () => {
+            const { window, document } = env;
+            const ids = { Bench: 1, Overhead: 2, Row: 3 };
+            const saves = [];
+            const open = () => openSession(window, three().map((l) => ({ ...l, sets_completed: 1, sets: [{ set_index: 0, weight_kg: 60, reps: 8, set_type: 'normal' }] })), {
+                variant_id: 5, exercise_snapshot: three().map((l) => ({ exercise_id: l.exercise_id, exercise_name: l.exercise_name, target_sets: 2, target_reps_min: 8, target_weight_kg: 60 })),
+            }, (endpoint, _, body) => {
+                if (!endpoint.includes('/logs/update')) return undefined;
+                saves.push(body);
+                return { ok: true };
+            });
+            const faults = {
+                'second finger': () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.6);
+                    touch('touchstart', 1, [0, 1], document.getElementById('workout-session-prog'));
+                    touch('touchend', 0, [1]);
+                },
+                'closed during the slide': async () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.6);
+                    touch('touchend', 0, []);
+                    window.closeWorkoutSessionModal();
+                    await vi.advanceTimersByTimeAsync(700);
+                    await open();
+                },
+                'Next while held': () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.7);
+                    foot('next').click();
+                    touch('touchend', 0, []);
+                    dragTo(1);
+                },
+            };
+            vi.useFakeTimers();
+            const shown = [];
+            for (const [name, fault] of Object.entries(faults)) {
+                await open();
+                while (window._sessionBox() > 0) foot('prev').click();
+                await fault();
+                await vi.advanceTimersByTimeAsync(3000);
+                saves.length = 0;
+                const card = boxes()[strip().scrollLeft / W];
+                const title = card.querySelector('.wg-ex__name').textContent;
+                shown.push([name, title]);
+                const next = card.querySelector('.wg-set:not(.wg-set--done)');
+                Array.from(next.querySelectorAll('button')).find((b) => b.textContent.trim() === '+2.5').click();
+                Array.from(card.querySelectorAll('.wg-set'))[1].querySelector('.wg-set__done').click();
+                expect(await window.flushPendingAutosave(), name).toBe(true);
+                expect(saves.filter((s) => (s.sets || []).length === 2).map((s) => [s.id ?? s.log_id, s.sets[1].weight_kg]), name).toEqual([[ids[title], 62.5]]);
+                window.closeWorkoutSessionModal();
+                await vi.advanceTimersByTimeAsync(700);
+            }
+            expect(shown).toEqual([['second finger', 'Overhead'], ['closed during the slide', 'Bench'], ['Next while held', 'Row']]);
+        });
+
         it('Next and Prev go from the exercise in view, also while the page is between two', async () => {
             const { window } = env;
             await openSession(window, three());
