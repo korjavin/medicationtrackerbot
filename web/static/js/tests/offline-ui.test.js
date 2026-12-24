@@ -366,8 +366,14 @@ describe('Offline UI indicators', () => {
         for (const name of ['pointerdown', 'pointerup', 'click']) fire(name, 10070, { pointerType: 'mouse' }, window.document.body);
         fire('click', 10100);
         expect(onClick).not.toHaveBeenCalled();
-        fire('pointerdown', 10150);
-        fire('click', 10180);
+        // Down in the pause, held long after it.
+        fire('pointerdown', 9950);
+        clock.mockReturnValue(60000);
+        fire('pointerup', 59980);
+        fire('click', 59980);
+        expect(onClick).not.toHaveBeenCalled();
+        fire('pointerdown', 59990);
+        fire('click', 59995);
         expect(onClick).toHaveBeenCalledOnce();
       } finally {
         cleanup();
