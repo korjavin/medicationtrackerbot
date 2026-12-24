@@ -838,6 +838,21 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(screen()).toBeNull();
         });
 
+        // Every way through it: cloud.local-log.test.js.
+        it('a phone that still has the log: the screen brings the records back by itself and reloads', async () => {
+            await withRecords();
+            closePage();
+            await deleteDb({ before: true }); // the log stays
+            await boot();
+            expect(verdict).toBe('lost');
+            await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+            expect(alert()).toBeUndefined();
+            expect(shell.state).toBe('has-data');
+            await boot();
+            expect(verdict).toBe('start');
+            expect((await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight)).toEqual([80]);
+        });
+
         it('DL5: Start new asks once more with the focus on Cancel; Cancel and Back change nothing; then a new install', async () => {
             await lost();
             const { document, AppBack } = env.window;
@@ -1444,6 +1459,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             // left its ledger cut and the settings row above: not the data.
             if (shell.state !== 'has-data') return;
             delete shell.on['local.state'];
+            if (then === 'runs') await appLog.sent(); // as in withRecords
             await boot();
             if (store === 'empty') await expectHeld('lost');
             else expect(verdict).toBe('start');

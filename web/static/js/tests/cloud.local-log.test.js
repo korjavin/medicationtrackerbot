@@ -141,8 +141,9 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         });
         if (verdict !== 'start') return;
         await window.MedTrackerCloudReady;
-        await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
-        await materializationSettled();
+        // Reminders set, or the page left: the log told of a loss.
+        await vi.waitFor(() => expect(schedule.mock.calls.length + reload.mock.calls.length).toBeGreaterThan(0));
+        if (reload.mock.calls.length === 0) await materializationSettled();
     }
 
     // Past sync.js: every key of this bead in the device store.
@@ -497,23 +498,6 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(logCalls()).toEqual([]);
         });
 
-        it('a store without a generation beside a complete log: nothing is written to the log', async () => {
-            await logged();
-            await put(80);
-            await settled();
-            const before = structuredClone(shell.log.active);
-            await loseDatabase();
-            shell.state = 'none';
-            await boot();
-            await put(81);
-            await wait();
-            expect(verdict).toBe('start');
-            expect(lines).toEqual(['app log: store without a generation, 0 waiting']);
-            expect(shell.log.active).toEqual(before);
-            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
-            expect(await logKeys()).toEqual({});
-        });
-
         it.each([
             ['cannot be read', () => { throw new Error('read failed'); }],
             ['does not answer', never],
@@ -536,26 +520,42 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         });
 
         it.each([
-            ['of this store, not complete', false, async () => { shell.log.active.complete = false; }],
-            ['of this store, complete', true, async () => {}],
-            ['of another store, not complete', false, async () => { shell.log.active.complete = false; shell.log.active.gen = 'somebody-elses'; }],
-            ['beside a store without a generation, not complete', false, async () => { shell.log.active.complete = false; await loseDatabase(); shell.state = 'none'; }],
-        ])('a damaged log %s: no begin, no append', async (_, complete, change) => {
-            for (const damaged of [true, undefined]) { // undefined: the shell does not say
-                shell = newShell();
-                await logged();
-                await put(80);
-                await settled();
-                await change();
-                shell.log.damaged = damaged;
-                const before = structuredClone(shell.log.active);
-                await boot();
-                await put(81);
-                await wait();
-                expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
-                expect(shell.log.active).toEqual(before);
-                expect(before.complete).toBe(complete);
-            }
+            ['of this store, not complete', 'aside', async () => { shell.log.active.complete = false; }],
+            ['of this store, complete', 'aside', async () => {}],
+            ['of another store, not complete', 'keep', async () => { shell.log.active.complete = false; shell.log.active.gen = 'somebody-elses'; }],
+            ['beside a store without a generation, not complete', 'keep', async () => { shell.log.active.complete = false; await loseDatabase(); shell.state = 'none'; }],
+        ])('a damaged log %s: a new one is filled, the old one goes "%s"', async (_, old, change) => {
+            await logged();
+            await put(80);
+            await settled();
+            await change();
+            shell.log.damaged = true;
+            const before = structuredClone(shell.log.active);
+            shell.on['log.complete'] = () => DEAD;
+            await boot();
+            await vi.waitFor(() => expect(logCalls('log.complete')).toHaveLength(1));
+            expect(logCalls('log.begin').map((c) => c.args.old)).toEqual([old]);
+            expect(old === 'aside' ? shell.log.aside : shell.log.kept[0]).toEqual(before);
+            shell.on = {};
+            await logged();
+            await put(81);
+            await settled();
+            expect(shell.log.aside).toBeNull();
+            expect(shell.log.kept).toEqual(old === 'aside' ? [] : [before]);
+            await expectLogEqualsStore();
+        });
+
+        it('a shell that does not say whether the log is damaged: no begin, no append', async () => {
+            await logged();
+            await put(80);
+            await settled();
+            shell.log.damaged = undefined;
+            const before = structuredClone(shell.log.active);
+            await boot();
+            await put(81);
+            await wait();
+            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+            expect(shell.log.active).toEqual(before);
         });
 
         // A second page of the same app (Android can open a second activity).
@@ -966,16 +966,13 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expectOldLogKept();
         });
 
-        it('after a loss, the old log is reported damaged: no begin, the mark and the list stay', async () => {
+        it('after a loss, the old log is reported damaged: it is kept all the same', async () => {
             await restoredAfterLoss();
             shell.log.damaged = true;
-            await boot();
-            await put(81);
-            await wait();
-            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
-            expect(entry('only-in-the-log')).toBeTruthy();
-            expect((await logKeys()).logKeep).toBe(true);
-            expect(await waitingIds()).toContain('w-81');
+            await logged();
+            expectOldLogKept();
+            expect((await logKeys()).logKeep).toBeUndefined();
+            await expectLogEqualsStore();
         });
 
         // Damage in the middle of the log, found by the first of these calls.
@@ -1029,19 +1026,21 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
         });
 
-        // The database is gone and the shell's state says nothing of it: the app
-        // runs empty, and the person restores their file in Settings.
+        // The database is gone, the shell's state says nothing of it and cannot be
+        // set: the app runs empty, and the person restores their file in Settings.
         async function restoredOverEmptyStart(has) {
             await logged();
             await put(80, 'only-in-the-log');
             await settled();
             await loseDatabase();
             shell.state = 'none';
+            shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
             await boot();
             expect(verdict).toBe('start');
             await wait();
             if (has) env.window.LocalNotifications.__native.has = has;
             await env.window.CloudVault.importAll(VAULT_FIXTURE);
+            shell.on = {};
             const { logKeep, logGen } = await logKeys();
             expect(logKeep).toBe(true);
             // Only a shell that says it has the op: an unanswered one may be an iPhone.
@@ -1070,6 +1069,373 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expectOldLogKept();
             await expectLogEqualsStore();
         });
+    });
+
+    // bd med-4kmt.14.5. `session` outlives a reload, not a stop of the app.
+    describe('the records come back from the log', () => {
+        let session;
+        let reload;
+        beforeEach(() => { session = new Map(); });
+        const lostWin = () => {
+            reload = vi.fn();
+            return {
+                LocalNotifications: env.window.LocalNotifications, localStorage: env.window.localStorage, document: env.window.document,
+                sessionStorage: { getItem: (k) => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: (k) => { session.delete(k); }, clear: () => session.clear() },
+                location: { reload, replace: vi.fn() },
+            };
+        };
+        const rebuild = async (options) => (await policy()).rebuildLost({ win: lostWin(), ...options });
+        const lostLog = async () => (await policy()).lostLog({ win: lostWin() });
+        const stored = async () => (await readAllLocalRecords()).sort((a, b) => (String(a.recordId) < String(b.recordId) ? -1 : 1));
+        const back = async () => (await policy()).LOCAL_VAULT.recordsBack();
+        async function withLog() {
+            await logged();
+            await put(80);
+            await put(81, 1); // a number as id
+            await put(82, '1');
+            await put(83, 'gone');
+            await port().del('weight', 'gone');
+            await settled();
+            await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+            return stored();
+        }
+        async function lost() {
+            const before = await withLog();
+            await loseDatabase();
+            await boot();
+            expect(verdict).toBe('lost');
+            return before;
+        }
+        // The next start goes on in the same log and it equals the store.
+        async function expectBack(before) {
+            await boot();
+            expect(verdict).toBe('start');
+            expect(await stored()).toEqual(expect.arrayContaining(before));
+            await settled();
+            expect(logCalls('log.begin')).toEqual([]);
+            await expectLogEqualsStore();
+        }
+
+        it('every row, stamp and tombstone is back; nothing is begun, and the note stays until it is closed', async () => {
+            const before = await lost();
+            expect(await lostLog()).toBe('ready');
+            expect(await rebuild({ auto: true })).toBe('done');
+            expect(await stored()).toEqual(before);
+            await expectLogEqualsStore();
+            expect(shell.state).toBe('has-data');
+            await expectBack(before);
+            expect(await back()).toEqual({ partial: false, changed: false });
+            await boot();
+            expect(await back()).toEqual({ partial: false, changed: false });
+            await (await policy()).LOCAL_VAULT.closeRecordsBack();
+            await boot();
+            expect(await back()).toBeNull();
+        });
+
+        it('the state says nothing of the loss: the start finds the log, stores the loss and reloads; then the records come back', async () => {
+            const before = await withLog();
+            await loseDatabase();
+            shell.state = 'none';
+            await boot();
+            expect(verdict).toBe('start');
+            await vi.waitFor(() => expect(shell.state).toBe('lost'));
+            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+            await boot();
+            expect(verdict).toBe('lost');
+            expect(await rebuild({ auto: true })).toBe('done');
+            await expectBack(before);
+        });
+
+        it('the phone cannot store that loss: the app runs on empty and touches no log; what is saved meanwhile stays', async () => {
+            const before = await withLog();
+            await loseDatabase();
+            shell.state = 'none';
+            shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
+            const log = structuredClone(shell.log.active);
+            await boot();
+            await wait();
+            await put(90);
+            await put(91, 'w-80'); // a row of the log
+            await wait();
+            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+            expect(shell.log.active).toEqual(log);
+            expect(await logKeys()).toEqual({});
+            shell.on = {};
+            await boot();
+            await vi.waitFor(() => expect(shell.state).toBe('lost'));
+            await boot();
+            expect(await rebuild({ auto: true })).toBe('done');
+            expect(await waitingIds()).toContain('w-90');
+            expect(await waitingIds()).not.toContain('w-80');
+            expect(await back()).toEqual({ partial: false, changed: true });
+            await expectBack(before);
+            expect(bodyOf('w-90').weight).toBe(90);
+        });
+
+        it('a second page saves between the read and the write: its row is in the store and waits', async () => {
+            const before = await lost();
+            shell.after['log.read'] = () => put(90);
+            expect(await rebuild({ auto: true })).toBe('done');
+            expect(await waitingIds()).toEqual(['w-90']);
+            shell.after = {};
+            await expectBack(before);
+            expect(bodyOf('w-90').weight).toBe(90);
+        });
+
+        it('two pages at once, and again after it: one rebuild', async () => {
+            const before = await lost();
+            expect(await Promise.all([rebuild(), rebuild()])).toEqual(['done', 'done']);
+            const gen = (await logKeys()).logGen;
+            await put(90);
+            expect(await rebuild()).toBe('done');
+            expect((await stored()).map((r) => r.recordId)).toContain('w-90');
+            expect((await logKeys()).logGen).toBe(gen);
+            await expectBack(before);
+        });
+
+        it('a store that lost nothing is not rebuilt', async () => {
+            await withLog();
+            await put(90, 'w-80');
+            await settled();
+            const before = await stored();
+            await boot();
+            expect(await rebuild()).toBe('none');
+            expect(await stored()).toEqual(before);
+            expect(logCalls('log.read')).toEqual([]);
+        });
+
+        it.each([['log.info', 'on'], ['log.read', 'on'], ['log.read', 'after'], ['local.state', 'on'], ['local.state', 'after']])('killed at %s (%s): the next app session has every record', async (op, when) => {
+            const before = await lost();
+            shell[when][op] = () => DEAD;
+            rebuild({ auto: true });
+            await vi.waitFor(() => expect(shell.calls.at(-1).op).toBe(op));
+            await wait();
+            shell[when] = {};
+            session.clear();
+            await boot();
+            if (op === 'local.state') expect(verdict).toBe('start'); // the records were in already
+            else expect(await rebuild({ auto: true })).toBe('done');
+            await expectBack(before);
+        });
+
+        it('a full phone: nothing is written, not a second time by itself in this session, but by a tap', async () => {
+            const before = await lost();
+            const real = globalThis.IDBObjectStore.prototype.put;
+            let puts = 0;
+            const full = vi.spyOn(globalThis.IDBObjectStore.prototype, 'put').mockImplementation(function spied(...args) {
+                if (this.name === 'records' && (puts += 1) > 2) throw new DOMException('full', 'QuotaExceededError');
+                return real.apply(this, args);
+            });
+            expect(await rebuild({ auto: true })).toBe('failed');
+            full.mockRestore();
+            expect(await stored()).toEqual([]);
+            expect(await logKeys()).toEqual({});
+            expect(await back()).toBeNull();
+            expect(shell.state).toBe('lost');
+            await boot();
+            expect(await rebuild({ auto: true })).toBe('tried');
+            expect(await rebuild()).toBe('done');
+            await expectBack(before);
+        });
+
+        it('lost again in the same session: not again by itself', async () => {
+            await lost();
+            expect(await rebuild({ auto: true })).toBe('done');
+            await logged();
+            await loseDatabase();
+            await boot();
+            expect(await rebuild({ auto: true })).toBe('tried');
+            expect(await rebuild()).toBe('done');
+        });
+
+        it('a session store that is blocked: never by itself', async () => {
+            await lost();
+            const win = lostWin();
+            win.sessionStorage.setItem = () => { throw new Error('blocked'); };
+            expect(await rebuild({ win, auto: true })).toBe('tried');
+            expect(await stored()).toEqual([]);
+        });
+
+        it.each(['log.info', 'log.read'])('locked at %s: that is no try, and the page reloads after the unlock', async (op) => {
+            const before = await lost();
+            shell.on[op] = () => { shell.locked = true; };
+            expect(await rebuild({ auto: true })).toBe('locked');
+            shell.on = {};
+            shell.locked = false;
+            const after = reload;
+            env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            await vi.waitFor(() => expect(after).toHaveBeenCalledTimes(1), { timeout: 6000 });
+            await boot();
+            expect(await rebuild({ auto: true })).toBe('done');
+            await expectBack(before);
+        }, 15_000);
+
+        it('damaged: only after the person was told; a part comes back, and the next start fills a new log', async () => {
+            const before = await lost();
+            shell.log.damaged = true;
+            shell.log.active.file = shell.log.active.file.filter((e) => e.id !== '"w-80"');
+            shell.log.active.file.push({ id: '"cut"', type: 'weight', ts: 5, del: false, body: '{"recordId":"cut"' });
+            expect(await rebuild({ auto: true })).toBe('damaged');
+            expect(logCalls('log.read')).toEqual([]);
+            expect(await rebuild({ damagedOk: true })).toBe('done');
+            expect(await stored()).toEqual(before.filter((r) => r.recordId !== 'w-80'));
+            expect(await back()).toEqual({ partial: true, changed: false });
+            await logged();
+            expect(logCalls('log.begin').map((c) => c.args.old)).toEqual(['aside']);
+            expect(shell.log.aside).toBeNull();
+            await expectLogEqualsStore();
+        });
+
+        it.each([
+            ['too large', 'tooLarge', () => { shell.log.max = 10; }],
+            ['not complete', 'none', () => { shell.log.active.complete = false; }],
+            ['damaged and not complete', 'none', () => { shell.log.damaged = true; shell.log.active.complete = false; }],
+            ['missing', 'none', () => { shell.log.active = null; }],
+            ['broken in a shell that cannot read around it', 'failed', () => { shell.log.broken = true; }],
+            ['with a body that is no row', 'failed', () => { shell.log.active.file.push({ id: '"x"', type: 'weight', ts: 5, del: false, body: '7' }); }],
+            ['unknown, as shell.ops fails', 'failed', () => { shell.on['shell.ops'] = () => { throw new Error('bridge'); }; }],
+            ['in a shell without the ops', 'none', () => { shell.ops = shell.ops.filter((op) => !op.startsWith('log.')); }],
+        ])('a log that is %s: "%s", and nothing changes', async (_, kind, change) => {
+            await lost();
+            change();
+            const log = structuredClone(shell.log.active);
+            expect(await rebuild({ auto: true, damagedOk: true })).toBe(kind);
+            expect(await stored()).toEqual([]);
+            expect(await logKeys()).toEqual({});
+            expect(shell.log.active).toEqual(log);
+            expect(shell.state).toBe('lost');
+        });
+
+        it('medicines, a ticked dose and the reminders are what they were', async () => {
+            await logged();
+            const { window } = env;
+            const times = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}:00`);
+            const med = await window.apiCall('/api/medications', 'POST', { name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'daily', times }) });
+            const soon = new Date(Math.ceil((Date.now() + 1) / 3600_000) * 3600_000).toISOString();
+            await window.apiCall('/api/medications/confirm-schedule', 'POST', { scheduled_at: soon, medication_ids: [med.id] });
+            const range = `from=${soon}&to=${new Date(Date.parse(soon) + 24 * 3600_000).toISOString()}`;
+            const doses = async () => (await env.window.apiCall(`/api/doses?${range}`)).map((d) => [d.occId ?? d.occ_id, d.state]);
+            const reminders = () => env.window.LocalNotifications.schedule.mock.calls.at(-1)[0];
+            await boot();
+            const [dosesBefore, remindersBefore] = [await doses(), reminders()];
+            expect(new Set(dosesBefore.map(([, state]) => state)).size).toBeGreaterThan(1);
+            expect(remindersBefore.length).toBeGreaterThan(0);
+            await settled();
+            await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+            await loseDatabase();
+            await boot();
+            expect(verdict).toBe('lost');
+            expect(await rebuild({ auto: true })).toBe('done');
+            await boot();
+            expect(await doses()).toEqual(dosesBefore);
+            expect(reminders()).toEqual(remindersBefore);
+            await settled();
+            await expectLogEqualsStore();
+        });
+
+        it.each([['kept', { 'wg.health.enabled': 'true', 'wg.health.anchors': '{"weight":"a1"}' }], ['empty', {}]])('Health, local storage %s: the bookmarks go, the switch stays as it is', async (_, values) => {
+            await lost();
+            const win = lostWin();
+            for (const [key, value] of Object.entries(values)) win.localStorage.setItem(key, value);
+            expect(await rebuild({ win, auto: true })).toBe('done');
+            expect(win.localStorage.getItem('wg.health.enabled')).toBe(values['wg.health.enabled'] ?? null);
+            expect(JSON.parse(win.localStorage.getItem('wg.health.anchors'))).toEqual({});
+        });
+
+        describe('Start new', () => {
+            const startNew = async () => (await policy()).startNewAfterLoss({ win: lostWin() });
+
+            it('keeps the log, and it never comes back by itself', async () => {
+                await lost();
+                const { gen } = shell.log.active;
+                await startNew();
+                expect(shell.log.kept.map((l) => l.gen)).toEqual([gen]);
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toBeUndefined();
+                await expectLogEqualsStore();
+            });
+
+            it('a log that never got complete goes', async () => {
+                await lost();
+                shell.log.active.complete = false;
+                await startNew();
+                expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+                expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: undefined });
+                expect(shell.log.kept).toEqual([]);
+            });
+
+            it.each([
+                ['cannot keep it', 'unsupported: keepLog', () => { shell.log.keeps = false; }],
+                ['does not say whether it has one', 'bridge', () => { shell.on['shell.ops'] = () => { throw new Error('bridge'); }; }],
+            ])('a shell that %s: nothing is reset', async (_, error, change) => {
+                await lost();
+                change();
+                env.window.localStorage.setItem('kept', '1');
+                await expect(startNew()).rejects.toThrow(error);
+                expect(shell.log.active.complete).toBe(true);
+                expect(shell.state).toBe('lost');
+            });
+        });
+
+        describe('an erase', () => {
+            const erase = () => env.window.CloudVault.eraseDevice({ win: lostWin() });
+
+            it.each([
+                ['log.erase is refused', () => { shell.on['log.erase'] = () => { throw new Error('erase failed'); }; }],
+                ['shell.ops fails', () => { shell.on['shell.ops'] = () => { throw new Error('bridge'); }; }],
+            ])('%s: nothing on the phone is erased, and a second try goes through', async (_, fail) => {
+                const before = await withLog();
+                fail();
+                await expect(erase()).rejects.toThrow('nothing was erased');
+                expect(await stored()).toEqual(before);
+                expect(shell.calls.map((c) => c.op)).not.toContain('local.reset');
+                await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+                shell.on = {};
+                expect((await erase()).erased).toBe(true);
+                expect(shell.log.active).toBeNull();
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toBeUndefined();
+            });
+
+            it('killed right after the log went: the records are still there, in a new log', async () => {
+                const before = await withLog();
+                shell.after['log.erase'] = () => DEAD;
+                erase();
+                await vi.waitFor(() => expect(logCalls('log.erase')).toHaveLength(1));
+                await wait();
+                shell.after = {};
+                await logged();
+                expect(verdict).toBe('start');
+                expect(await stored()).toEqual(expect.arrayContaining(before));
+                await expectLogEqualsStore();
+            });
+
+            it('the reset after it fails: nothing comes back', async () => {
+                await withLog();
+                shell.on['local.reset'] = () => { throw new Error('write failed'); };
+                expect((await erase()).erased).toBe(true);
+                shell.on = {};
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toBeUndefined();
+            });
+        });
+    });
+
+    it('one row per id: the highest stamp whatever its type; at the same stamp the delete, else the lower type', async () => {
+        const { rowsFromLog } = await import('../../../cloud/js/local-rebuild.js');
+        await logged(); // for the diagnostic line
+        const row =(recordId, recordType, clientTs, deleted = false) => ({ recordId, recordType, clientTs, deleted });
+        const pick = (...rows) => rowsFromLog(rows.map((r) => JSON.stringify(r)));
+        expect(pick(row('a', 'bp', 5), row('a', 'weight', 6), row(1, 'bp', 1), row('1', 'bp', 2))).toEqual([row('a', 'weight', 6), row(1, 'bp', 1), row('1', 'bp', 2)]);
+        expect(lines).toEqual([]);
+        for(const [won, other] of [[row('a', 'weight', 5, true), row('a', 'bp', 5)], [row('a', 'bp', 5), row('a', 'weight', 5)], [row('a', 'bp', 5, true), row('a', 'weight', 5, true)]]) {
+            expect(pick(won, other)).toEqual([won]);
+            expect(pick(other, won)).toEqual([won]);
+        }
+        expect(new Set(lines)).toEqual(new Set(['app log: one id under two types with the same stamp']));
     });
 
     // The check the local-mode suites run after each test must be able to fail
@@ -1115,7 +1481,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         expect(rows.filter((r) => r.clientTs > 1).map((r) => `${r.recordType} ${r.recordId}`).sort()).toEqual([]);
     });
 
-    it('an erase: no log call once it began, and the next start has a new log', async () => {
+    it('an erase: no log call once it began but its own, and the next start has a new log', async () => {
         await logged();
         await put(80);
         await settled();
@@ -1125,7 +1491,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             win: { localStorage: window.localStorage, sessionStorage: window.sessionStorage, LocalNotifications: window.LocalNotifications, location: { replace() {} } },
         });
         expect(erased).toBe(true);
-        expect(logCalls()).toEqual([]);
+        expect(logCalls().map((c) => c.op)).toEqual(['log.erase']);
         expect(shell.log.active).toBeNull();
         await logged();
         expect(entry('w-80')).toBeUndefined();

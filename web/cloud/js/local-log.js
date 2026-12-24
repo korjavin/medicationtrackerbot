@@ -8,7 +8,9 @@
 //
 // The generation decides everything, once per page:
 //   store none, log complete      this store lost its data: the log may be the
-//                                 only good copy, so never begin, never append
+//                                 only good copy, so never begin, never append;
+//                                 the page reloads into the loss screen, which
+//                                 rebuilds from it (local-rebuild.js)
 //   store none, any other log     mint one, commit it, begin, fill: from a log
 //                                 that never got complete nothing is rebuilt
 //   both the same, log complete   send what waits
@@ -16,7 +18,9 @@
 //                                 or, marked in the store, it is through but
 //                                 for refused rows: send what waits
 //   different, or no log          begin and fill (a restore from a file)
-//   any, log damaged or unread    nothing is begun or appended in this page
+//   log damaged, else             begin and fill; the old one is kept, or set
+//                                 aside until then if it is this store's own
+//   any, log unread               nothing is begun or appended in this page
 // Every begin has a new generation, committed before it. A restore made after a
 // loss, or over a store without a generation, marks the store: its begin keeps
 // the old log aside, and it is never the first line, also without a generation.
@@ -30,7 +34,7 @@
 import {
   onLogWaiting, readLogGen, mintLogGen, clearLogKeep, markLogFilled, clearLogFilled, readRowsForLog, countLogWaiting, confirmLogged,
 } from './sync.js';
-import { mayLog } from './local-state.js';
+import { mayLog, foundLostLog } from './local-state.js';
 import { diagLine } from './passkey-diag.js';
 import { VAULT_MANAGED_TYPES } from '../../domain/vault.js';
 
@@ -45,10 +49,10 @@ const ENTRY_CHARS = 64;
 // Refused for what is in the call: smaller calls may pass.
 const REFUSED = new Set(['too large', 'invalid rows']);
 // Only these reach the diagnostic log as they are.
-const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'read failed', 'invalid gen', 'unsupported: old']);
+const KINDS = new Set([...REFUSED, 'locked', 'no answer', 'odd answer', 'wrong generation', 'write failed', 'read failed', 'damaged', 'invalid gen', 'unsupported: old']);
 // Nothing more is sent in this page: the shell also answers "read failed" and
 // "write failed" for a log that is damaged in the middle, and leaves it as it is.
-const FINAL = new Set(['wrong generation', 'unsupported: old', 'read failed', 'write failed']);
+const FINAL = new Set(['wrong generation', 'unsupported: old', 'read failed', 'write failed', 'damaged']);
 
 // The log's ids are text and the store's are text or numbers: as JSON, 1 and '1'
 // stay two entries. The row's own id is in the body.
@@ -115,28 +119,37 @@ export function startLog({ win }) {
       throw e;
     }
     const { gen: own, keep, filled: through } = await readLogGen();
-    if (info.damaged !== false) { // it may have been complete; bd med-4kmt.14.5
+    const { damaged } = info;
+    if (damaged !== false) say('damaged');
+    if (typeof damaged !== 'boolean') { // it does not say
       over = true;
-      say('damaged');
       return false;
     }
     // Nothing is rebuilt from a log that never got complete, so it may go,
     // whatever the store holds (rule P12): the lost records' and our own, cut
     // short before the keep mark was removed.
-    const mayGo = info.gen === null || info.complete === false;
+    // Damaged, it can be complete without a readable generation.
+    const mayGo = info.complete === false || (info.gen === null && !damaged);
     if (!own && !keep && !mayGo) {
       over = true;
       say('store without a generation');
+      await foundLostLog();
       return false;
     }
     ({ max, maxAppend } = info);
-    const same = !!own && own === info.gen;
+    const same = !!own && own === info.gen && !damaged;
     complete = same && info.complete === true;
     marked = same && through;
     if (!complete && !marked) {
       if (!mayLog()) throw STOPPED;
       const next = await mintLogGen(); // from here on every save waits, so the fill misses none
-      await call('log.begin', { gen: next, old: keep && !mayGo ? 'keep' : 'drop' });
+      // Damaged: our own may go once the new one is complete ("aside"). Any other
+      // may be the lost records'. That shows by its generation, not by ours being
+      // there: a begin killed after the mint above leaves one.
+      let old = 'drop';
+      if (damaged) old = own && own === info.gen && !keep ? 'aside' : 'keep';
+      else if (keep && !mayGo) old = 'keep';
+      await call('log.begin', { gen: next, old });
       if (keep) await clearLogKeep(); // only now that the old log is safe
       filling = true;
       filled = undefined;

@@ -1,0 +1,23 @@
+id: local-records-come-back
+title: The phone lost the app's records without an account; the app brings them back by itself
+platforms: [android]
+preconditions:
+  - The app without an account, with medicines, ticked doses, weights and a deleted entry in it, opened once more after the last entry
+  - The app is closed and its database on the phone was deleted (WebView does that to a damaged one)
+steps:
+  - Open the app and wait
+  - Close and open it again, add an entry, then lose the database once more
+  - Kill the app while it brings the records back, then open it
+  - Do the same with the app lock on, and on a phone without free space
+invariants:
+  - Every entry is back with its time and value; a deleted one stays deleted
+  - A dose ticked before the loss is not asked for again, and the reminders ring as before
+  - An entry added over the empty app before the loss was noticed is still there
+  - Killed halfway, the next start brings everything back; nothing is there twice
+  - On a phone without space nothing is written and the screen for lost records stays, with Restore from a backup file and Start new
+  - Behind the app lock nothing is read; after the unlock the records come back
+  - After Start new, or a restore from a file, the old records do not come back by themselves
+  - Connected Health data is not imported twice
+covered_by:
+  android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock
+source: [med-4kmt.14.5]

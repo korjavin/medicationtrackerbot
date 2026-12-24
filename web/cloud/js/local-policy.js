@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, rebuildFromLog, readRecordsBack, clearRecordsBack, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -51,7 +51,8 @@ import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-import { checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS, STORE_ANSWER_MS } from './local-state.js';
+import { checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
+import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
@@ -786,24 +787,13 @@ export const LOCAL_VAULT = {
       resumeHealthImport();
       throw e;
     }
-    await recomputeState(); // refused: the next start makes up for it
-    // Every cached read predates the replace; evicted before the caller's
-    // reload, as the cloud importAll does (bd med-sjsa). No tab refresh: the
-    // caller reloads (bd med-1qds).
-    await evictTags(allRecordTags(), win);
-    resetHealthAnchors(win.localStorage);
-    // One sleep model, no stress (bd med-0xad.4), as the cloud importAll.
-    try {
-      // ORIGIN_UI: its writes ask the tab for no refetch, which could re-cache
-      // after the eviction below (bd med-1qds).
-      await createVitalsDomain({ records: localRecordsPort(ORIGIN_UI), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
-    } catch (e) {
-      console.warn('[local] legacy sleep/stress conversion deferred to the next boot', e);
-    }
-    // A read cached while the conversion ran is from the unconverted store:
-    // evict again, converted or deferred (bd med-1qds).
-    await evictTags(allRecordTags(), win);
+    await afterReplace(win);
   },
+  // After a rebuild from the app's own log, for the note on Today (bd
+  // med-4kmt.14.6): null, or { partial, changed } (sync.js readRecordsBack)
+  // until the person closed it, over restarts too.
+  recordsBack: readRecordsBack,
+  closeRecordsBack: clearRecordsBack,
   // The move to an account (bd med-nt9p.32.16; since med-ta2n.5 only the P3
   // sheets call it — "Turn on sync" and "Your invite is here" → Sign in —
   // always with a url): the shell
@@ -920,6 +910,13 @@ export const LOCAL_VAULT = {
         keepEverything = () => {};
         keepEverything = await beginErase();
       }
+      const phone = shellNative(win);
+      if (phone) {
+        // Last before the clear: whoever chose Cancel above still has the log.
+        // Not confirmed = nothing on the phone is erased. The log may be gone
+        // even then; the next start fills a new one from the store.
+        await eraseLog(phone).catch(() => { throw new Error('nothing was erased, because the phone did not confirm it.'); });
+      }
       await clearLocalVault(); // holds the dose writers off itself
     } catch (e) {
       keepEverything();
@@ -945,8 +942,72 @@ export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
 export { startLog } from './local-log.js';
 export { holdReads };
 
-// The two ways out of 'lost', each the person's own choice on that screen. Both
-// reload when done and reject, the state still lost, when they could not.
+// What follows a replace of the whole store, before the caller's reload.
+async function afterReplace(win) {
+  await recomputeState(); // refused: the next start makes up for it
+  // Every cached read predates the replace; evicted before the caller's
+  // reload, as the cloud importAll does (bd med-sjsa). No tab refresh: the
+  // caller reloads (bd med-1qds).
+  await evictTags(allRecordTags(), win);
+  resetHealthAnchors(win.localStorage);
+  // One sleep model, no stress (bd med-0xad.4), as the cloud importAll.
+  try {
+    // ORIGIN_UI: its writes ask the tab for no refetch, which could re-cache
+    // after the eviction below (bd med-1qds).
+    await createVitalsDomain({ records: localRecordsPort(ORIGIN_UI), now: Date.now, timeZone: 'UTC' }).unifyLegacy();
+  } catch (e) {
+    console.warn('[local] legacy sleep/stress conversion deferred to the next boot', e);
+  }
+  // A read cached while the conversion ran is from the unconverted store:
+  // evict again, converted or deferred (bd med-1qds).
+  await evictTags(allRecordTags(), win);
+}
+
+// The third way out of 'lost', without a file: the app's own log (bd
+// med-4kmt.14.5; what can be brought back: local-rebuild.js lostLog). Never
+// rejects. Resolves to
+//   done    the records are in and the caller reloads; the next start arms the
+//           reminders from them (keepLocalRemindersFresh)
+//   tried   `auto` only: it ran in this app session already
+//   or what lostLog says; then nothing was written.
+// A damaged log needs `damagedOk`: the person was told that entries may be
+// missing or old.
+// `auto`, without a tap, is once per app session: a store that is lost again
+// right after must not go round forever. The mark is in sessionStorage, set
+// before the run; one that cannot be set counts as set. An app that was stopped
+// starts without it.
+export { lostLog };
+const REBUILD_TRIED_KEY = 'wg-rebuild-tried';
+export async function rebuildLost({ win = globalThis.window, auto = false, damagedOk = false } = {}) {
+  const kind = await lostLog({ win });
+  if (kind !== 'ready' && !(kind === 'damaged' && damagedOk)) return kind;
+  if (auto) {
+    try {
+      if (win.sessionStorage.getItem(REBUILD_TRIED_KEY)) return 'tried';
+      win.sessionStorage.setItem(REBUILD_TRIED_KEY, '1');
+    } catch {
+      return 'tried';
+    }
+  }
+  const partial = kind === 'damaged';
+  const read = await readLostLog({ win, damaged: partial });
+  if (typeof read === 'string') {
+    // Locked in between: no try. The page reloads after the unlock.
+    if (auto && read === 'locked') win.sessionStorage.removeItem(REBUILD_TRIED_KEY);
+    return read;
+  }
+  try {
+    if (await withMaterializationStopped(() => rebuildFromLog(read.gen, read.rows, { partial }))) await afterReplace(win);
+  } catch (e) {
+    console.error('[local] rebuild failed', e?.name);
+  }
+  // As in restoreLost: once the records are in, by this page or another one,
+  // nothing is an error any more.
+  return (await probeLocalRecords([]).catch(() => null))?.restored ? 'done' : 'failed';
+}
+
+// The other two, each the person's own choice on that screen. Both reload when
+// done and reject, the state still lost, when they could not. Both keep the log.
 //
 // Restore: the backup file's vault JSON, already decrypted. A file that cannot
 // be read rejects before anything is written. Once its records are in, nothing
@@ -964,15 +1025,14 @@ export async function restoreLost(json, { win = globalThis.window } = {}) {
 // Start new: the shell's part of an erase (local.reset: its reminders, queued
 // notification taps and the state, which it sets to none). The store itself is
 // not touched: it is empty, or holds what a restore cut short brought back.
+// A shell that cannot keep the log yet refuses, and nothing is reset.
 // localStorage goes first: its Health bookmarks describe the lost records.
 export async function startNewAfterLoss({ win = globalThis.window } = {}) {
+  const native = shellNative(win);
+  const args = await resetArgs(native);
   try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
   try { win.sessionStorage.clear(); } catch { /* same */ }
-  let timer;
-  await Promise.race([
-    shellNative(win).call('local.reset'),
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('The phone did not answer. Try again.')), STORE_ANSWER_MS); }),
-  ]).finally(() => clearTimeout(timer));
+  await answered(native, 'local.reset', ...args);
   win.location.replace('/');
 }
 

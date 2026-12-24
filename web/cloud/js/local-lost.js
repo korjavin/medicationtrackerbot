@@ -9,7 +9,7 @@
 // the layer those two open on (--z-confirm). Back closes them as anywhere
 // (app-back.js); with nothing open it leaves the app, and nothing here writes
 // before the person chose.
-import { restoreLost, startNewAfterLoss, checkStore, deviceName } from './local-policy.js';
+import { restoreLost, startNewAfterLoss, lostLog, rebuildLost, checkStore, deviceName } from './local-policy.js';
 import { vaultToRecords } from '../../domain/vault.js';
 
 const ACCEPT = '.gz,.age,.json,application/gzip,application/json,application/octet-stream';
@@ -146,6 +146,16 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       return new Promise((resolve) => { setTimeout(resolve, 50); }); // painted before the decryption holds the thread
     }
     choice();
+    bringBack();
+
+    // From the app's own log, without a question.
+    async function bringBack() {
+      const kind = await lostLog({ win });
+      if (kind === 'ready') await busy();
+      const result = kind === 'ready' ? await rebuildLost({ win, auto: true }) : kind;
+      if (result === 'done') win.location.reload();
+      else if (kind === 'ready' && result !== 'locked') choice(result === 'tried' ? null : 'phone');
+    }
 
     picker.addEventListener('change', async () => {
       const file = picker.files?.[0];

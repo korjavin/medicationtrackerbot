@@ -31,6 +31,7 @@
 // do not count, so a loss an app ran over for a while is still found.
 // With any of the three states, a store that cannot be opened is held as that.
 // An unknown state is asked for again at the first content write (noteWrite).
+// One loss no state tells of is found later, by the app's log (foundLostLog).
 import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, onLogWaiting, refuseLocalStore } from './sync.js';
 import { dropCachedDb } from './localdb.js';
 import { USER_CONTENT_TYPES, hasUserContent } from '../../domain/vault.js';
@@ -211,7 +212,7 @@ function watch(native) {
 // becomes visible (the unlock puts it back into the window) and every 5 s.
 // Not asked with local.state: answering `lost` makes the shell arm its
 // reminders again. No answer has a time limit: a slow one still ends the wait.
-function reloadAfterUnlock(native, win) {
+export function reloadAfterUnlock(native, win) {
   let done = false;
   const tryNow = async () => {
     const open = await native.call('shell.ops').then(() => true, (e) => !isLocked(e));
@@ -280,7 +281,7 @@ function noteWrite(record) {
   (async () => {
     const state = known ?? await within(ask(shell), STATE_ANSWER_MS);
     if (state === LOCKED) marked = false; // the app runs behind its lock: asked again at the next write
-    else if (state === 'none' && !erasing && !gone) {
+    else if (state === 'none' && !erasing && !gone && known !== 'lost') {
       emptyAtStart = false; // from here a has-data is this page's own
       await setState('has-data');
     } else learn(shell, state);
@@ -290,6 +291,25 @@ function noteWrite(record) {
 // Whether the app's own log may be written (local-log.js): not while the page
 // erases, and not once the store went away.
 export const mayLog = () => !erasing && !gone;
+
+// local-log.js found the complete log of another store beside this one, which
+// has no generation: it lost its data and the shell's state did not say so. The
+// app stops and reloads into the held page, but only once `lost` is stored:
+// else the reload would end here again. Without that it runs on over the empty
+// store, the log untouched, and the next start tries again; what is saved
+// meanwhile stays (rebuildFromLog). Resolves true when it reloads.
+export async function foundLostLog() {
+  if (!shell || !mayLog()) return false;
+  const wasMarked = marked;
+  marked = true; // no has-data of this page may follow the lost
+  if (await setState('lost') !== 'lost' || !mayLog()) {
+    marked = wasMarked;
+    return false;
+  }
+  refuseLocalStore();
+  leave(async () => {});
+  return true;
+}
 
 // After every replace of the whole store, and after an erase that did not
 // happen: the state is what the store holds now. Resolves false when that is
