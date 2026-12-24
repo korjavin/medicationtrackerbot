@@ -903,9 +903,8 @@ export function createAIClient({ settingsDomain, deviceStore = null, documentPol
   // Trial calls gate on the `tg` scope: both production callers — the Telegram
   // free-text agent (inbox-apply.js) and the gamification narrator — feed
   // vault-derived health data into the messages. The tg text names only the
-  // first; the narrator's screen is hidden (see gamification-narrator.js). Its
-  // own error fallback turns a refusal into deterministic prose, never a
-  // surfaced error.
+  // first: the narrator's screen is hidden (gamification-narrator.js), and its
+  // fallback turns a refusal into deterministic prose, never a surfaced error.
   // classifyExercises(names) → { items: [{ name, body_part }] }. Exercise
   // NAMES only cross to the provider (web/domain/exercisetag.js). Same key /
   // trial / `ai`-consent / fenced-retry contract as parseActivityFromDescription.

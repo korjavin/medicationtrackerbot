@@ -171,8 +171,7 @@ const TRIALCONSENT_RECORD_ID = 'trialconsent';
 // version it was given to or a lower one, so raising a number asks everyone
 // who said yes once more (bd med-w6gx.48). Raise it when what is sent, where
 // or what is kept reads differently; not for a typo. The pin in
-// features.trial-consent.test.js fails until a text change decides which.
-// 2: the approved text of bd med-w6gx.43, new for all four.
+// features.trial-consent.test.js fails until that is decided. 2: med-w6gx.43.
 export const TRIALCONSENT_VERSIONS = { ai: 2, voice: 2, tg: 2, anon: 2 };
 const TRIALCONSENT_SCOPES = Object.keys(TRIALCONSENT_VERSIONS);
 
