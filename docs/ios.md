@@ -1675,7 +1675,10 @@ mode, gated on the bridge platform being `ios` or `android`
   file after an update or a restored backup, `UserDefaults` when it lost the
   lock. The file is written or removed first, then `wgLocalLock`, then
   `wgLocalLockOn`, so an app that dies halfway starts locked. A Lock switched
-  on in iPhone Settings holds at once even when the file can't be written.
+  on in iPhone Settings is turned on at the app's next start or return, even
+  when the file can't be written. Known limit: switched on while the app is
+  still open in the background, it lets the next return open once without
+  asking, and it asks every time after that (accepted for 1.0, bd med-o7zq.51).
   Nothing else changes either place: `local.reset`, Erase, Join and erase and
   a mode switch keep the lock as it is. Local mode
   only — an account has its passkey unlock. A UI lock, not encryption, and
