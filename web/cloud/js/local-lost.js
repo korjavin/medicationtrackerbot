@@ -312,6 +312,9 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         console.error('[local-lost] start new failed', e);
         choice('phone');
         startNew.focus();
+        // Unless something else was started here since: that draws its own buttons.
+        const shown = startNew;
+        e?.openLater?.then((open) => { if (foot.contains(shown)) open(); }, () => {});
       }
     }
   }

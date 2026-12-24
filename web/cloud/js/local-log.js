@@ -226,6 +226,16 @@ export function startLog({ win }) {
     }
   };
 
+  const listed = async () => {
+    try {
+      const ops = await call('shell.ops');
+      return Array.isArray(ops) && ops.includes(OP);
+    } catch (e) {
+      if (/^unsupported/.test(e?.message)) return false; // a shell older than the op list
+      throw e;
+    }
+  };
+
   let first = true;
   // Resolves true when sends may follow.
   const handshake = async () => {
@@ -238,7 +248,9 @@ export function startLog({ win }) {
     // store and its mark (rule B12a), or the begin already went through (below).
     const healed = at.keep && !logIsOld(win);
     if (healed) markLogOld(win);
-    if (await native.has(OP) !== true) {
+    // has() says "no" for a refusal too: the app lock can close at that moment.
+    // Asked anew, that is a failure like any other, and the round comes again.
+    if (await native.has(OP) !== true && !(await listed())) {
       over = true;
       return false;
     }

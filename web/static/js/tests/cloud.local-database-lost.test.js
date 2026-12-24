@@ -1259,6 +1259,37 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             });
         });
 
+        it.each([
+                ['the app opens empty', () => {}, true],
+                ['a restore began meanwhile: that goes on', () => { pick(JSON.stringify(VAULT_FIXTURE)); }, false, true],
+                ['a second try began meanwhile: its own answer counts', () => { press('Start new'); press('Start new'); }, false],
+            ])('Start new, the phone answers after 16 s: %s', async (_, meanwhile, opens, restores) => {
+            await lost();
+            const answers = [];
+            shell.on['local.reset'] = () => new Promise((resolve) => { answers.push(resolve); });
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            press('Start new');
+            press('Start new');
+            await vi.waitFor(() => expect(answers).toHaveLength(1));
+            await vi.advanceTimersByTimeAsync(16_000);
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+            expect(shell.calls).not.toContain('replace');
+            env.window.localStorage.setItem('wg-probe', '1');
+            meanwhile();
+            if (!opens) await vi.waitFor(() => expect(alert()).toBeUndefined());
+            answers[0]();
+            if (opens) await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+            else await new Promise((r) => { setTimeout(r, 50); });
+            expect(shell.calls.includes('replace')).toBe(opens);
+            expect(env.window.localStorage.getItem('wg-probe')).toBe(opens ? null : '1');
+            if (!restores) return;
+            await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+            await boot();
+            expect((await env.window.apiCall('/api/weight?days=0&limit=1000')).length).toBe(VAULT_FIXTURE.data.weight.logs.length);
+            await appLog.sent();
+        });
+
         it('DL5: Start new asks once more with the focus on Cancel; Cancel and Back change nothing; then a new install', async () => {
             await lost();
             const { document, AppBack } = env.window;
