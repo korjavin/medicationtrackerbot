@@ -66,6 +66,7 @@ object LocalWipe {
         // local page finds its records and sets has-data again.
         if (gate.busy || !LocalState.set(context, LocalState.NONE)) return done(false)
         gate.start()
+        LogCut.beforeWebView(context)
         val web = WebView(context)
         val main = Handler(Looper.getMainLooper())
         var finished = false

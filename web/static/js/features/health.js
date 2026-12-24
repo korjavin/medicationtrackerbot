@@ -608,7 +608,7 @@ function syncNotesComposerCount() {
     if (count) count.textContent = len > 0 ? `${len} chars` : 'empty';
     if (save) {
         const hasContent = textarea.value.trim().length > 0;
-        if (hasContent) {
+        if (hasContent && !save.hasAttribute('data-submit-in-flight')) {
             save.removeAttribute('disabled');
         } else {
             save.setAttribute('disabled', 'disabled');
@@ -1015,6 +1015,16 @@ function buildNotesEmptyCard(opts) {
 }
 
 async function addNote() {
+    syncNotesComposerCount();
+    // A second press during a slow save must not store the note twice (bd med-xngb).
+    try {
+        await withSubmit(document.getElementById('notes-save-btn'), _saveNewNote);
+    } finally {
+        syncNotesComposerCount(); // dead again when the composer is empty
+    }
+}
+
+async function _saveNewNote() {
     const textarea = document.getElementById('notes-textarea');
     if (!textarea) return;
     const content = textarea.value.trim();
@@ -1143,6 +1153,7 @@ let editingNote = null;
 function editNote(note) {
     if (!note) return;
     editingNote = note;
+    document.getElementById('note-modal-save-btn').disabled = false; // an earlier opening's save may still run
     const textarea = document.getElementById('note-modal-textarea');
     if (textarea) textarea.value = typeof note.content === 'string' ? note.content : '';
     const title = document.getElementById('note-modal-title');
@@ -1161,6 +1172,10 @@ function closeEditNoteModal() {
 
 async function handleEditNoteSubmit(event) {
     if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    await withSubmit(document.getElementById('note-modal-save-btn'), () => _saveEditedNote());
+}
+
+async function _saveEditedNote() {
     const textarea = document.getElementById('note-modal-textarea');
     if (!textarea) return;
     const content = textarea.value.trim();
@@ -1234,7 +1249,8 @@ async function handleEditNoteSubmit(event) {
 
     if (handle) { try { await handle.commit(null); } catch (_) { /* best-effort */ } }
     await window.DataStore.invalidateTags(['health-notes', 'gamification']);
-    closeEditNoteModal();
+    // Closed meanwhile (Back) and opened for another note: that one stays.
+    if (editingNote === original) closeEditNoteModal();
     loadNotes();
 }
 

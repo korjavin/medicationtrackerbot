@@ -1,0 +1,21 @@
+id: local-reload-says-so
+title: The app says so when it had to reload because its database connection closed
+platforms: [web, ios, android]
+preconditions:
+  - The app without an account, with records in it, open in front
+steps:
+  - Save an entry at the moment the system closes the app's database (on iPhone, WebKit's database process ends)
+  - Wait for the app to reload by itself
+  - Switch tabs, then tap Close on the message
+  - Close the app and open it again
+invariants:
+  - 'After the reload a strip at the top says once: "The app had to reload. If you were saving something, check that it''s there before you save it again."'
+  - It shows on whichever tab the app opens on and stays while tabs are switched, until it is closed
+  - The next start does not show it again
+  - Every record from before is there, and an entry whose save was reported as failed is there at most once
+  - No such message with or after the lost-records screen, after an erase, or after the reload that follows an app unlock with nothing wrong
+covered_by:
+  web: 'web/static/js/tests/cloud.local-database-lost.test.js#the message after the reload'
+  ios: manual  # partial: ios/UITests/FlowQALocalStateTests.swift#testDatabaseProcessKilledDuringSaves (Simulator: one message after the reload, every record there, the failed save once); by hand: tabs, Close, the next start, a real phone
+  android: manual
+source: [med-4kmt.18]

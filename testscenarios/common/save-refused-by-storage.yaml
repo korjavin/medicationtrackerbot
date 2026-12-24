@@ -1,0 +1,21 @@
+id: save-refused-by-storage
+title: A save that the phone's storage fails says so once, and the app then shows what is really stored
+platforms: [web, android, ios]
+preconditions:
+  - A phone with no free space, or a browser that closes the app's database during a save
+steps:
+  - On Today, tap Take for a due dose
+  - Log a weight; add a note
+invariants:
+  - 'One message for each failed save: "This may not have been saved. Check that it''s there before you save it again."; when the phone says that space ran out, also "Your phone may be full."'
+  - The message never says that nothing was saved and never asks to try again
+  - The weight sheet stays open and the note stays in its field, with what was typed
+  - Behind the message the app shows what is stored, so an entry that was saved after all is there
+  - If the connection to the database is closed, the app does not open the database for this
+  - An app without an account whose database connection closed reloads by itself; after that only the message of local-reload-says-so is there
+  - A save that the app or the server refuses for another reason keeps its own text
+covered_by:
+  web: web/static/js/tests/cloud.local-mode.test.js#a save the store itself fails
+  android: manual  # web-rendered in every shell; data/logic: the web test above
+  ios: manual  # as for Android
+source: [bd med-9h3o]

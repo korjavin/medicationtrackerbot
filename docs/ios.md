@@ -119,7 +119,7 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   to the labeled PR re-run it), or
   `gh workflow run ios.yml --ref <branch> -f qa=true` (runs only `qa`: no
   build, no TestFlight, no visual). Run it once before each TestFlight batch.
-- **Job (bd med-5yr8):** `ios.yml` → sixteen `qa-part (<part>)` matrix jobs,
+- **Job (bd med-5yr8):** `ios.yml` → `qa-part (<part>)` matrix jobs,
   each its own 390pt iPhone ([`ios/qa/boot-sim.sh`](../ios/qa/boot-sim.sh),
   shared with `visual`), concurrency group `iOS-qa-<ref>-<part>`, 40 min
   timeout, `fail-fast: false`: **account** (OfflineAccount, AccountGone,
@@ -132,7 +132,8 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   (grant and cold notification tap), **reminders-denied** (refusal and iOS
   Settings handoff), **ios-settings** (the app's page in iOS Settings, the one
   part built in Release), **pull-delete** (account pull and deletion),
-  **swipe** (between a workout session's exercises, bd med-gvp5), **rest**
+  **swipe** (between a workout session's exercises, bd med-gvp5),
+  **local-state** (the lost database, bd med-4kmt.6), **rest**
   (every other class in the bundle; today Lock and
   Navigation). The class lists live once, in the workflow env `QA_PARTS`;
   rest is the bundle minus every listed class, so **a new class runs in rest
@@ -202,6 +203,12 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   from Settings → App lock → relaunch locked (no web view) → match; a failed check holds
   the lock with Unlock enabled and no re-prompt; home → back locks; Settings →
   App lock off → relaunch opens unlocked. Leaves the lock off.
+  `testLocalLockHome` (bd med-o7zq.48): Home while the row's check is open,
+  switching on and off, with the prompt unanswered and with its yes held until
+  the background (Debug-only `-wgQALockLate YES`).
+  `testLocalLockNotStored` (bd med-o7zq.50): the choice can't be stored
+  (Debug-only `-wgQALockUnstored YES`), on and off; stopped right after on; a
+  start without the lock's file.
 - **Backup flows** ([`FlowQABackupTests.swift`](../ios/UITests/FlowQABackupTests.swift),
   bd med-w6gx.23.4): `testBackupExport` — Save a backup → the passphrase
   sheet → *Backup ready* → Save to device, plain then with a
@@ -213,6 +220,19 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   saves and restores the same file through Files, checks typed Replace and
   corrupt-file refusal, and audits the vault through the `backup-audit` and
   `backup-sentinel` flow-only scenes.
+- **Lost-database flows** ([`FlowQALocalStateTests.swift`](../ios/UITests/FlowQALocalStateTests.swift),
+  bd med-4kmt.6, part `local-state`): the runner damages the stopped app's
+  files and SIGKILLs processes from outside (the Simulator's are the Mac's).
+  Database deleted → the loss screen at two starts → Restore through Files,
+  audited against the vault before; again → Start new → first run. Whole or
+  middle of the file garbage → the can't-open screen, no old numbers, nothing
+  deleted. WebKit's database process killed during saves, five rounds → one
+  reload, every record there, the reload message shown once; a minute behind the home screen → none.
+  `local.state` read back after a kill right after
+  its answer. A reminder rings behind the loss screen. The shell's
+  join-and-erase wipe is no loss. The page half,
+  [`ios/qa/local-state-probe.js`](../ios/qa/local-state-probe.js), is appended to
+  every QA bundle's `driver.js` and runs only on its own `?qa=state-*`.
 - **Stash flows** ([`FlowQAStashTests.swift`](../ios/UITests/FlowQAStashTests.swift),
   bd med-w6gx.23.3): the shell's stashes from the local
   side, as files in the container's `Application Support/{move,leave}/vault.json`:
@@ -310,7 +330,9 @@ stashes and `tmp/wg-downloads` removed until they stay gone (a killed
 instance's WebKit processes can write on for a moment). Every flow starts on
 an empty store; a scene seeds what it needs. Defaults are not wiped (cfprefsd
 caches them): pin them per launch, e.g. `-wgLocalLock NO` beside
-`-wgLocalLockOn NO`, so a lock left on by a failed lock flow stays there.
+`-wgLocalLockOn NO`, so a lock left on by a failed lock flow stays there
+(its file, `Application Support/local-lock`, which no argument pins, is
+removed with the stashes).
 
 **Adding a flow:** one `func test<Flow>()` in `FlowQATests`, with
 `continueAfterFailure = false`. Launch with arguments in NSArgumentDomain
@@ -1281,7 +1303,7 @@ changes for it.
   mode or another account, a newer intent or the TTL running out cancels it;
   every page load and `wgapp` navigation while it runs waits until it ends. Only a
   verified wipe (nothing left, one retry) spends the intent and runs the
-  local.reset effects (host mirror, `wgLeaveHost`, move/leave stashes, local
+  local.reset effects (`local.state` none already before the wipe; host mirror, `wgLeaveHost`, move/leave stashes, local
   reminders); anything left answers `"erase failed"`, the intent stays and
   the page offers Try again (also when no answer comes within 60 s; a call
   while a wipe still runs answers `"busy"`, never `true`). The diag log notes `wiped`, what was left or
@@ -1566,8 +1588,29 @@ mode, gated on the bridge platform being `ios` or `android`
   called: `LOCAL_EFFECTS` replaces the push effects, `relay: false` skips the
   schedule upload, and no relay socket is opened. Privacy rows:
   `local-*` in `web/cloud/js/privacy-manifest.js`.
+- **`local.state {set?}`** (bd med-4kmt.6,
+  [`LocalState.swift`](../ios/App/LocalState.swift), twin of Android's; the
+  page's side is
+  [cloud-mode.md → the lost-database check](cloud-mode.md#local-mode--the-lost-database-check-bd-med-4kmt2)):
+  does the local origin hold records? Replies `{state}` with `none`,
+  `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three)
+  it stores the value first; anything else is error `invalid state` and
+  stores nothing, a write that fails is error `write failed` and the old value
+  stays, a file that is there but can't be read is error `read failed`. The
+  state it already has is not written again. The value is one file,
+  `Application Support/local-state`: outside `Library/WebKit`, which WebKit
+  may empty, and excluded from the phone's backup, so a restored phone starts
+  at `none` (known limit: also one restored from a backup made after a loss).
+  Written as a temp file with the backup flag on it, `F_FULLFSYNC`, then
+  `rename(2)`: from there the kernel has it, whatever happens to the app;
+  `UserDefaults` hands its writes to another process at some later time.
+  `none` removes the file, so a full phone can still erase. The page decides
+  every change; the shell writes `none` itself in `local.reset` (first; when
+  that fails the rest still goes, but the reply is error `write failed`) and in
+  `Shell.eraseLocalOrigin`, right before it deletes anything (when that fails
+  nothing is wiped: `erase failed`).
 - **Bridge:** in local mode only the main frame of `wgapp://local` reaches
-  `wgNative` (an account origin does not); `setEgressHosts`, `local.reset`,
+  `wgNative` (an account origin does not); `setEgressHosts`, `local.reset`, `local.state`,
   `local.leave`, `lock.status`, `lock.set`, `move.stash`, `leave.take`, `leave.clear` and `attest.*` (`ios/App/Attest.swift`: `status`, `enroll`,
   `assert`, `setPass` — the anonymous trial's pass in the Keychain,
   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not iCloud-synced, so a
@@ -1618,10 +1661,23 @@ mode, gated on the bridge platform being `ios` or `android`
 - **Lock** (bd med-o7zq.8, [`LocalLock.swift`](../ios/App/LocalLock.swift)):
   optional, off by default; opted into from the in-app Settings → *App lock* row (bd
   med-o7zq.39, under *Sync & backup*; bridge ops `lock.status` →
-  `{on, available}` and `lock.set {on}` → the same check as *Start*, `true`
-  once applied, `false` when cancelled or there is no passcode to turn it on
-  with) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
-  Settings toggle write the same key (`wgLocalLock`), so they agree. Local mode
+  `{on, available}` and `lock.set {on}` → the phone's check, then `true` when
+  the choice is in force, `false` when cancelled or there is no passcode to
+  turn it on with; a yes that arrives after the app went to the background
+  never opens it: turning on leaves the lock on and closed, turning off leaves
+  it on (bd med-o7zq.48); error `not stored`, with nothing changed, when the
+  phone could not keep the choice: the row goes back and says so) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
+  Settings toggle write the same key (`wgLocalLock`), so they agree. Kept in
+  two places (`LockStore`, bd med-o7zq.50), and on if either says so:
+  `UserDefaults` (`wgLocalLockOn`), which reports no failed write, and the file
+  `Application Support/local-lock` (there = on), written like `local.state`'s
+  and like it not in the phone's backup. Each start brings the lagging one up to date: the
+  file after an update or a restored backup, `UserDefaults` when it lost the
+  lock. The file is written or removed first, then `wgLocalLock`, then
+  `wgLocalLockOn`, so an app that dies halfway starts locked. A Lock switched
+  on in iPhone Settings holds at once even when the file can't be written.
+  Nothing else changes either place: `local.reset`, Erase, Join and erase and
+  a mode switch keep the lock as it is. Local mode
   only — an account has its passkey unlock. A UI lock, not encryption, and
   Lock Screen reminders still show (their text is Settings → Lock-screen text);
   both are said where it is turned on. `LocalAuthentication`

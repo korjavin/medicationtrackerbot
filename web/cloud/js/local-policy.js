@@ -51,7 +51,7 @@ import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-import { checkLocalStore, recomputeState, beginErase, holdReads, STORE_ANSWER_MS } from './local-state.js';
+import { RELOAD_NOTE_KEY, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS, STORE_ANSWER_MS } from './local-state.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
@@ -187,7 +187,8 @@ export function startLocalHealthImport({ ctx, records, win }) {
 // asked; an older iOS shell rejects the op and gets no row. The row mounts when it
 // answers lock.status { on, available } and the phone has a screen lock (or
 // the lock is already on, so it can be turned off). lock.set { on } shows the
-// phone's own check and resolves true once the choice applied.
+// phone's own check and resolves true once the choice applied, false when
+// cancelled; it rejects with "not stored" when the phone could not keep it.
 export async function mountLocalLockRow({ win }) {
   const native = shellNative(win);
   if (!native) return null;
@@ -230,11 +231,21 @@ export async function mountLocalLockRow({ win }) {
   input.checked = status.on === true;
   input.addEventListener('change', async () => {
     const want = input.checked;
+    let error = null;
     input.disabled = true;
     try {
-      if ((await native.call('lock.set', { on: want }).catch(() => false)) !== true) input.checked = !want;
+      const applied = await native.call('lock.set', { on: want }).catch((e) => { error = String(e?.message ?? e); });
+      if (applied !== true) input.checked = !want;
     } finally {
       input.disabled = false;
+    }
+    // Only a choice the phone could not keep says so (bd med-o7zq.50, Android
+    // med-frxn); a cancel (false) and "locked" just put the switch back.
+    if (error === 'not stored') {
+      win.safeAlert(
+        `The app lock couldn't be turned ${want ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.`,
+        { title: 'App lock' },
+      );
     }
   });
   // The lock can change outside the page (iPhone Settings → Lock, applied on
@@ -649,6 +660,47 @@ export function showLeaveToastOnce({ win }) {
   return picked;
 }
 
+// The start after a reload because the database connection closed under the page
+// (bd med-4kmt.18): a save that was reported as failed may be stored, so say it
+// before the person enters it again. `store` is checkStore's answer: a loss has
+// its own screen and drops the message, any other held start leaves it to the
+// next one. Never throws: the boot goes on without it.
+export function showReloadNoteOnce(store, { win }) {
+  if (store !== 'start' && store !== 'lost') return;
+  let due = false;
+  try {
+    due = win.sessionStorage.getItem(RELOAD_NOTE_KEY) === '1';
+    if (due) win.sessionStorage.removeItem(RELOAD_NOTE_KEY);
+  } catch { /* storage blocked */ }
+  if (!due || store === 'lost') return;
+  try {
+    const doc = win.document;
+    const icon = (name, className) => {
+      const ico = doc.createElement('i');
+      ico.className = className;
+      ico.appendChild(win.WGIcons.iconSvg(name));
+      return ico;
+    };
+    const banner = doc.createElement('div');
+    banner.id = 'store-reload-banner';
+    banner.className = 'wg-banner wg-banner--info';
+    banner.setAttribute('role', 'status');
+    const text = doc.createElement('span');
+    text.className = 'wg-banner__text';
+    text.textContent = "The app had to reload. If you were saving something, check that it's there before you save it again.";
+    const close = doc.createElement('button');
+    close.type = 'button';
+    close.className = 'wg-btn wg-btn--ghost wg-btn--icon';
+    close.setAttribute('aria-label', 'Close');
+    close.append(icon('close', 'wg-ico'));
+    close.addEventListener('click', () => banner.remove());
+    banner.append(icon('info', 'wg-ico wg-ico--sm'), text, close);
+    doc.getElementById('app-banners').appendChild(banner);
+  } catch (e) {
+    console.error('[local] reload message failed', e);
+  }
+}
+
 export async function pickupLeaveStash({ win, justPicked = false }) {
   const native = shellNative(win);
   // nativeHas: features/settings.js, the one memoised shell.ops probe per page.
@@ -768,6 +820,11 @@ export const LOCAL_VAULT = {
     const records = vaultToRecords(vault, { now: Date.now(), guessed });
     const managed = managedTypesForImport(vault);
     await stopHealthImport();
+    // No answer counts as no: an iPhone or an older shell would get waiting keys
+    // nobody ever sends. The replace leaves its keep mark either way, and with
+    // it the next start that has the op begins a log.
+    const native = shellNative(win);
+    const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) === true;
     try {
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.
@@ -776,7 +833,7 @@ export const LOCAL_VAULT = {
         records: mode === 'merge'
           ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
-      }), { afterLoss }));
+      }), { afterLoss, newLog }));
     } catch (e) {
       resumeHealthImport();
       throw e;
@@ -936,6 +993,8 @@ export const LOCAL_VAULT = {
 // else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
 // 'leaving'. Its screen is local-lost.js.
 export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
+// The app's own log of every save (bd med-4kmt.14.3).
+export { startLog } from './local-log.js';
 export { holdReads };
 
 // The two ways out of 'lost', each the person's own choice on that screen. Both

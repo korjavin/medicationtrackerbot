@@ -167,6 +167,8 @@ final class VisualQATests: XCTestCase {
             if let i = args.firstIndex(of: key) { args.removeSubrange(i...i + 1) }
         }
         app.launchArguments = args + scene.args
+        // native-lock's launch keeps its lock in LockStore's file, which no argument pins off for the next scene.
+        if let lock = QA.appContainer()?.appendingPathComponent(QA.lockFile) { try? FileManager.default.removeItem(at: lock) }
         var failure: String?
         // A store shot gets a second launch: a slow runner can miss the reminder's
         // ~5 s banner, and a new load fires a new one.
@@ -364,6 +366,9 @@ final class VisualQATests: XCTestCase {
             } else if let label = step["tapButton"] as? String {
                 let button = app.buttons[label]
                 guard button.waitForExistence(timeout: 10) else { return "no button \"\(label)\"" }
+                // An Undo is dead (aria-disabled) for its first 1.5 s (tapPause).
+                let live = XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: button)
+                guard XCTWaiter.wait(for: [live], timeout: 10) == .completed else { return "button \"\(label)\" stayed disabled" }
                 button.tap()
             } else if let label = step["waitFor"] as? String {
                 let format = step["contains"] as? Bool == true ? "label CONTAINS %@ OR identifier == %@" : "label == %@ OR identifier == %@"

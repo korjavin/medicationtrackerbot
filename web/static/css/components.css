@@ -169,7 +169,6 @@ button.wg-row{cursor:pointer}button.wg-row:hover{background:var(--wg-bg-card-hi)
 .wg-menu__item{display:flex;align-items:center;gap:10px;height:44px;padding:0 10px;border:0;border-radius:var(--wg-r-sm);background:transparent;color:var(--wg-fg-1);font:500 var(--wg-fs-md) var(--wg-font-ui);text-align:left;cursor:pointer}
 .wg-menu__item:hover{background:rgba(255,255,255,.06)}.wg-menu__item--danger{color:var(--wg-danger-fg)}
 .wg-menu__sep{height:1px;margin:4px 6px;background:var(--wg-line)}
-.wg-pan-y{touch-action:pan-y}
 .wg-swipe--host{position:relative;overflow:hidden;touch-action:pan-y}
 .wg-swipe--host>.wg-swipe__acts{z-index:1;transform:translateX(100%);transition:transform var(--wg-dur) var(--wg-ease)}
 .wg-swipe--host>:not(.wg-swipe__acts):not(.wg-menu){transition:transform var(--wg-dur) var(--wg-ease)}
@@ -306,6 +305,8 @@ button.wg-setting{cursor:pointer}button.wg-setting:hover{background:var(--wg-bg-
 .wg-toast__text{flex:1;min-width:0}.wg-toast__text b{font-weight:600}.wg-toast__text small{display:block;color:var(--wg-fg-3);font-size:var(--wg-fs-xs)}
 .wg-toast--ok>.wg-ico{color:var(--wg-ok-fg)}.wg-toast--danger{border-color:var(--wg-danger-line)}.wg-toast--danger>.wg-ico{color:var(--wg-danger-fg)}
 .wg-toast__undo{height:36px;padding:0 12px;border:0;border-radius:var(--wg-r-sm);background:transparent;color:var(--wg-sun);font:600 var(--wg-fs-sm) var(--wg-font-ui);cursor:pointer}.wg-toast__undo:hover{background:rgba(251,189,13,.1)}
+/* the disabled look, but it still takes the tap: with pointer-events:none a tap could reach what lies behind (med-jr5c) */
+.wg-toast__undo[aria-disabled=true]{opacity:.42;cursor:default}
 /* pull to refresh (bd med-y7b4.6; kit screens-settings-cleanup.html style block). The app's views are
    block flow, not the kit's flex column, so width:fit-content + auto margins stand in for align-self. */
 .wg-ptr{display:flex;align-items:center;justify-content:center;gap:8px;align-self:center;width:fit-content;height:36px;margin:0 auto 10px;padding:0 14px;border-radius:999px;background:var(--wg-bg-float);border:1px solid var(--wg-line-strong);box-shadow:var(--wg-sh-float);font:500 var(--wg-fs-xs)/1 var(--wg-font-ui);color:var(--wg-fg-2)}

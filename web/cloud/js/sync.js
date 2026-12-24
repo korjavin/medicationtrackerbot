@@ -6,7 +6,7 @@
 // clientTs; recordsPort() below exposes the generic list/put/del trio that
 // web/domain/'s domain modules are built on.
 import { encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, toBase64, fromBase64, gzip, gunzip, isGzip } from './crypto.js';
-import { cachedDb, dropCachedDb, onCachedDbDropped } from './localdb.js';
+import { cachedDb, dropCachedDb, onCachedDbDropped, TxError } from './localdb.js';
 import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
@@ -250,18 +250,21 @@ async function withDb(fn, { probe = false } = {}) {
       db = await cachedDb();
       return await use(db);
     }
-    throw err;
+    // A bare failed request (reqToPromise): from here on it can't be mistaken
+    // for a cancelled network call, which has the same name, AbortError.
+    throw err instanceof DOMException ? new TxError({ error: err }) : err;
   }
 }
 
 // One readwrite transaction over `names`; resolves fn(tx)'s result on commit.
-function withTx(names, fn) {
+function withTx(names, fn, options) {
   return withDb((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction(names, 'readwrite');
+    const tx = db.transaction(names, 'readwrite', options);
     const result = fn(tx);
+    // Handled by the caller only if the transaction completes.
+    Promise.resolve(result).catch(() => {});
     tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
 }
 
@@ -270,9 +273,9 @@ async function withStore(storeName, mode, fn) {
     const tx = db.transaction(storeName, mode);
     const store = tx.objectStore(storeName);
     const result = fn(store);
+    Promise.resolve(result).catch(() => {}); // as in withTx
     tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
 }
 
@@ -520,7 +523,10 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // replace's own tx, whatever cleared it since markForceSnapshotPending.
 // `afterLoss` (local mode's loss screen only): leave the mark that this restore
 // is complete, in the replace's own tx (RESTORED_KEY, probeLocalRecords).
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false } = {}) {
+// `newLog` (local mode only; undefined = never look): to the app's own log these
+// rows are a new store, so the generation changes in the replace's own tx:
+// whenever the store had one, and with true also when it had none.
+export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -634,7 +640,9 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         tx.abort();
       }
     };
-    const held = await withTx(['records', 'pending', 'sync_meta'], (tx) => inGen(tx.objectStore('sync_meta'), epoch, () => {
+    const stores = ['records', 'pending', 'sync_meta'];
+    if (newLog !== undefined) stores.push('device');
+    const held = await withTx(stores, (tx) => inGen(tx.objectStore('sync_meta'), epoch, () => {
       const store = tx.objectStore('records');
       const queue = tx.objectStore('pending');
       const dropIfStill = (id, token) => {
@@ -663,6 +671,19 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
         if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
         if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
+        if (newLog === undefined) return;
+        const device = tx.objectStore('device');
+        const had = device.get(LOG_GEN_KEY);
+        had.onsuccess = guard(tx, () => {
+          // A store without a generation may be one that lost its data and
+          // started empty, so what log there is may be the lost records'. The
+          // mark is written whether a generation is or not, and never taken
+          // back here: that log may still be the active one.
+          if (afterLoss || had.result === undefined) device.put(true, LOG_KEEP_KEY);
+          if (!newLog && had.result === undefined) return;
+          device.delete(logWaitRange());
+          device.put(crypto.randomUUID(), LOG_GEN_KEY);
+        });
       });
     })).catch((err) => { throw thrown || err; });
     return held.ok;
@@ -774,8 +795,7 @@ async function readHorizonBasis() {
     const skewReq = tx.objectStore('sync_meta').get('clockSkewMs');
     const countReq = tx.objectStore('pending').count();
     tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0 });
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
 }
 
@@ -1391,8 +1411,7 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
     const all = tx.objectStore('records').getAll();
     const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
     tx.oncomplete = () => resolve({ records: all.result, importGen: gen.result });
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
   // gzip the JSON before encryption so the ciphertext (POST body) shrinks ~10x;
   // bootstrap sniffs the gzip magic bytes on decrypt. AAD/nonce unchanged.
@@ -2268,6 +2287,47 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
   return stamped;
 }
 
+// What the person is told when the store itself failed a save, in whatever form
+// (bd med-9h3o): a failed transaction ("Connection is closing.", a full disk, no
+// error at all), a connection that is gone, a database that does not open. Any
+// other error is returned as it is: a refusal by the domain layer or the server.
+// Never "not saved, try again": a disk that fills up during the commit can leave
+// the row in the browser's log, and one tap can be several saves, the first of
+// them stored. `saveUnsure`: shown without "Error: " (core/api.js).
+const STORE_ERRORS = ['InvalidStateError', 'QuotaExceededError', 'UnknownError'];
+export function saveFailure(err) {
+  const byStore = err instanceof TxError || err instanceof LocalStoreGoneError
+    || (err instanceof DOMException && STORE_ERRORS.includes(err.name));
+  if (!byStore) return err;
+  const full = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
+  const text = `This may not have been saved. Check that it's there before you save it again.${full ? ' Your phone may be full.' : ''}`;
+  return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true });
+}
+
+// So that "check that it's there" shows the store and not the memo from before
+// the save. Only over `db`, the connection the save ran on: opening the database
+// again on a full phone can lose it (bd med-4kmt.20), and another connection,
+// opened after the browser closed this one, may show a new, empty store, which
+// the memos would hand to the reminders. So on a closed one, once the store is
+// gone, or without an answer in a second, nothing is read and nothing is
+// dropped. The rows go into the memos, so the screen's own read needs no
+// connection either.
+async function rereadOpenStore(db, recordType, recordId) {
+  if (localStoreGone) return;
+  const gen = recordsChangeCount;
+  try {
+    const rows = await Promise.race([
+      reqToPromise(db.transaction('records', 'readonly').objectStore('records').index('recordType').getAll(recordType)),
+      new Promise((done) => { setTimeout(done, 1_000); }),
+    ]);
+    if (!rows || localStoreGone || recordsChangeCount !== gen) return;
+    afterPut({ recordType, recordId });
+    rows.sort((a, b) => b.clientTs - a.clientTs);
+    rawMemo.set(recordType, rows);
+    recordsMemo.set(recordType, rows.filter((r) => !r.deleted));
+  } catch { /* closed */ }
+}
+
 // The storage half of writeRecord, shared with localRecordsPort. Atomic w.r.t.
 // replaceAllRecords' clear (see withRecordsLock): the record and its 'pending'
 // row must both be visible, or neither, when a concurrent bootstrap snapshots
@@ -2321,6 +2381,8 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
   // followed by two re-points is a derived row at clientTs 2 (bd med-qsq3).
   const derived = ifAbsent || ifMatchTs !== undefined;
   await withRecordsLock(async () => {
+    // The other store: without an account it is the app's own log, below.
+    const stores = ['records', pending ? 'pending' : 'device'];
     // Compare, put and pending row in ONE readwrite transaction (bd med-q6l3,
     // med-ynmd, med-hw4s): the module lock serializes this tab only, and
     // IndexedDB's readwrite transactions are what serialize tabs, so another
@@ -2328,8 +2390,13 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     // crash or other tab's replace can see the record without its pending row.
     // A put throwing in the callback aborts the tx; `thrown` keeps its error.
     let thrown;
-    const next = await withTx(pending ? ['records', 'pending'] : ['records'], (tx) => new Promise((resolve, reject) => {
+    let db;
+    const next = await withTx(stores, (tx) => new Promise((resolve, reject) => {
+      db = tx.db;
       const store = tx.objectStore('records');
+      // Read here, never remembered: another page may have begun the log since.
+      // Asked for first, so it is answered when the row is.
+      const logGen = pending ? null : tx.objectStore('device').get(LOG_GEN_KEY);
       const req = store.get(record.recordId);
       req.onsuccess = () => {
         let row;
@@ -2343,6 +2410,7 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
           try {
             store.put(row);
             if (pending) queuePending(tx.objectStore('pending'), record.recordId, recordType, derived);
+            if (logGen?.result !== undefined) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
           } catch (err) {
             thrown = err;
             tx.abort();
@@ -2352,7 +2420,10 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
         resolve(row);
       };
       req.onerror = () => reject(req.error);
-    })).catch((err) => { throw thrown || err; });
+    })).catch(async (err) => {
+      if (!thrown && err instanceof TxError) await rereadOpenStore(db, recordType, record.recordId);
+      throw thrown || err;
+    });
     wrote = Boolean(next);
     if (wrote) afterPut(next);
   });
@@ -2418,6 +2489,7 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
     if (wrote) {
       notifyRecordsChanged([recordType], origin);
       if (localCommitHook) localCommitHook(stamped);
+      if (logWaiting) logWaiting();
     }
     return stamped;
   };
@@ -2448,6 +2520,140 @@ export function readAllLocalRecords() {
 let localCommitHook = null;
 export function onLocalCommit(fn) {
   localCommitHook = fn;
+}
+
+// --- The app's own log, the store's half (bd med-4kmt.14.3; local-log.js) ---
+// Keys in the 'device' store, local mode only:
+//   'logGen'         which log belongs to this store. A new one before every
+//                    begin and by every replace of the whole store, never
+//                    removed. It does not say that the shell has that log.
+//   'logKeep'        a restore from the loss screen, or over a store without a
+//                    generation: the log there is may be the lost records' and
+//                    is to be kept. Removed once the shell confirmed the new
+//                    log. A store with it never counts as one that lost its
+//                    data, also without a generation.
+//   'logFilled'      a generation: its log holds every row that does not wait,
+//                    but is not complete, as some row is refused. Removed
+//                    before every begin and once the log is complete.
+//   ['logWait', id]  row `id` is not known to be in the log. Written in the
+//                    row's own transaction (stampAndPut) whenever the store
+//                    has a generation, also in a page that sends nothing; its value is the
+//                    row's stamp. An array: some ids are numbers (a medicine
+//                    from a backup file), and 1 and '1' are two rows.
+const LOG_GEN_KEY = 'logGen';
+const LOG_KEEP_KEY = 'logKeep';
+const LOG_FILLED_KEY = 'logFilled';
+const logWaitKey = (id) => ['logWait', id];
+const logWaitRange = () => IDBKeyRange.bound(['logWait'], ['logWait', []]); // an array sorts after every number and string
+
+// `fn` is called after each local commit, to send what waits. It must be
+// synchronous and must not throw. Whether a save waits does not depend on it.
+let logWaiting = null;
+export function onLogWaiting(fn) {
+  logWaiting = fn;
+}
+
+export async function readLogGen() {
+  const [gen, keep, filled] = await withStore('device', 'readonly', (store) => Promise.all([
+    reqToPromise(store.get(LOG_GEN_KEY)), reqToPromise(store.get(LOG_KEEP_KEY)), reqToPromise(store.get(LOG_FILLED_KEY)),
+  ]));
+  return { gen: gen ?? null, keep: keep === true, filled: gen !== undefined && filled === gen };
+}
+
+export function clearLogKeep() {
+  return deleteDeviceValue(LOG_KEEP_KEY);
+}
+
+export function clearLogFilled() {
+  return deleteDeviceValue(LOG_FILLED_KEY);
+}
+
+// The store's new generation, for the begin that follows. New at every begin:
+// a second page that still fills the log before this one must not be able to
+// go on in the new one and call it complete. Strict: a power cut that took it
+// out of the store again would leave a log that belongs to no store.
+export async function mintLogGen() {
+  const gen = crypto.randomUUID();
+  await withTx(['device'], (tx) => {
+    const store = tx.objectStore('device');
+    store.delete(LOG_FILLED_KEY);
+    store.put(gen, LOG_GEN_KEY);
+  }, { durability: 'strict' });
+  return gen;
+}
+
+// Up to `limit` stored rows, tombstones included: those that wait (but for the
+// ones in `except`, id → stamp, unless saved again since), or with `after` in the options every row past that id
+// (undefined: from the first). null: the store carries another generation.
+export function readRowsForLog(gen, { limit, except, ...walk }) {
+  return withDb((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(['records', 'device'], 'readonly');
+    const records = tx.objectStore('records');
+    const device = tx.objectStore('device');
+    let rows = null;
+    const own = device.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      rows = [];
+      if ('after' in walk) {
+        const all = records.getAll(walk.after === undefined ? undefined : IDBKeyRange.lowerBound(walk.after, true), limit);
+        all.onsuccess = () => { rows = all.result; };
+        return;
+      }
+      // Never the whole list: it can be as long as the store.
+      const most = limit + except.size;
+      const keys = device.getAllKeys(logWaitRange(), most);
+      const stamps = device.getAll(logWaitRange(), most);
+      stamps.onsuccess = () => {
+        const ids = keys.result.map(([, id]) => id).filter((id, i) => except.get(id) !== stamps.result[i]);
+        for (const id of ids.slice(0, limit)) {
+          const row = records.get(id);
+          row.onsuccess = () => { if (row.result) rows.push(row.result); };
+        }
+      };
+    };
+    tx.oncomplete = () => resolve(rows);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+  }));
+}
+
+// The fill is through but for these ids. They wait from here on, so the next
+// start sends them and not the whole store again.
+export function markLogFilled(gen, ids) {
+  return withTx(['records', 'device'], (tx) => {
+    const device = tx.objectStore('device');
+    const own = device.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      device.put(gen, LOG_FILLED_KEY);
+      for (const id of ids) {
+        const row = tx.objectStore('records').get(id);
+        row.onsuccess = () => { if (row.result) device.put(row.result.clientTs, logWaitKey(id)); };
+      }
+    };
+  });
+}
+
+export function countLogWaiting() {
+  return withStore('device', 'readonly', (store) => reqToPromise(store.count(logWaitRange())));
+}
+
+// These rows are in the log of `gen` now. Each stops waiting, unless it was
+// saved again since: that left a newer stamp under the key. Nothing does when
+// the store has moved on to another log.
+export function confirmLogged(gen, rows) {
+  return withTx(['device'], (tx) => {
+    const store = tx.objectStore('device');
+    const own = store.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      for (const { recordId, clientTs } of rows) {
+        const key = logWaitKey(recordId);
+        const req = store.get(key);
+        req.onsuccess = () => { if (req.result === clientTs) store.delete(key); };
+      }
+    };
+  });
 }
 
 // Set by the loss screen's restore, in the transaction that wrote its records
@@ -2501,8 +2707,7 @@ export function probeLocalRecords(types, { live = true, pageOpen = false } = {})
       if (found.any && gen.result !== undefined) found.kept = true;
       resolve(found);
     };
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }), { probe: !pageOpen });
 }
 

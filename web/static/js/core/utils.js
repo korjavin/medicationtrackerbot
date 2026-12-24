@@ -46,7 +46,8 @@ function safeToast(msg, type, opts) {
 //                     or a throw rolls the snapshots back (the row returns).
 // One Undo window at a time: a new delete flushes the previous one first, so
 // two whole-list snapshots of one key are never both open for rollback.
-//   opts.duration   — ms the Undo window stays open (default 5000)
+//   opts.duration   — ms the Undo window stays open (default 6500: Undo is dead
+//                     for the first 1.5 s, the toast's tapPause, then 5 s to use it)
 //   opts.replay     — { fn, arg }: a PENDING_DELETE_REPLAY function name + the
 //                     record id. Journaled in localStorage while the delete is
 //                     owed, so a tab killed mid-window (or mid-remove) still
@@ -56,7 +57,7 @@ function safeToast(msg, type, opts) {
 function deleteWithUndo(opts) {
     const o = opts || {};
     if (deleteWithUndo._active) deleteWithUndo._active.flush();
-    const duration = typeof o.duration === 'number' ? o.duration : 5000;
+    const duration = typeof o.duration === 'number' ? o.duration : 6500;
     const journalId = o.replay ? _pendingDeletesAdd(o.replay, duration) : null;
     const ds = window.DataStore;
     const optimistic = Array.isArray(o.optimistic) ? o.optimistic : [];
@@ -126,7 +127,7 @@ function deleteWithUndo(opts) {
     if (sm && typeof sm.showToast === 'function') {
         toast = sm.showToast(o.message || 'Deleted', 'info', {
             action: { label: 'Undo', onClick: () => finish(true) },
-            duration: 0,
+            duration: 0, tapPause: true, // Delete behind a swipe sits where Undo comes up (med-rnn7)
         }) || null;
     }
     timer = setTimeout(() => finish(false), duration);
@@ -640,9 +641,8 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
 }
 
 function formatDateTimeLocalForInput(dateValue = new Date()) {
-    const localDate = dateValue instanceof Date ? new Date(dateValue.getTime()) : new Date(dateValue);
-    localDate.setMinutes(localDate.getMinutes() - localDate.getTimezoneOffset());
-    return localDate.toISOString().slice(0, 16);
+    const date = new Date(dateValue);
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
 
 function downloadBlobAsFile(blob, filename) {
@@ -711,6 +711,46 @@ function paintReportAnswer(btn, show) {
 function reportAnswer(about, lines) {
     const row = document.getElementById('feedback-launcher');
     if (row) row.dispatchEvent(new CustomEvent('feedback:report-answer', { detail: { about, answer: lines.join('\n') } }));
+}
+
+// The 1.5 s pauses after a dose action (features/meds.js, showToast's
+// tapPause; bd med-jr5c): did this click or key press belong to a pause that
+// ended at `endedAt`? A busy page delivers a tap made in the pause only after
+// it, and a finger can go down in it and up after it, so the finger-down time
+// decides (event.timeStamp, on performance.now()'s clock). It must never lock a
+// dose: an event that seems to have come later than this has no usable time (a
+// clock that runs apart, the phone slept), and without one the press counts as
+// made now.
+const TAP_LATE_MS = 3000;
+const _madeAt = (e) => (performance.now() - e.timeStamp < TAP_LATE_MS ? e.timeStamp : 0);
+// down: per pointer type (touch, mouse, pen) when it went down and was lifted;
+// clickDownAt: the down time of the click being handled.
+const _tap = { down: {}, lifted: '', clickDownAt: 0 };
+if (typeof document !== 'undefined') {
+    // Only a type's primary pointer makes clicks: a second finger must not change its time.
+    const onPrimary = (type, fn) => document.addEventListener(type, (e) => { if (e.isPrimary !== false) fn(e); }, true);
+    onPrimary('pointerdown', (e) => { _tap.down[e.pointerType] = { at: _madeAt(e) }; });
+    onPrimary('pointerup', (e) => {
+        _tap.lifted = e.pointerType;
+        if (_tap.down[e.pointerType]) _tap.down[e.pointerType].liftedAt = performance.now();
+    });
+    onPrimary('pointercancel', (e) => { delete _tap.down[e.pointerType]; });
+    document.addEventListener('click', (e) => {
+        _tap.clickDownAt = 0;
+        // detail 0: a click no pointer made (keyboard, screen reader, el.click()).
+        if (!(e.detail > 0)) return;
+        // An older WebView's click has no pointerType: it follows its pointer's lift.
+        const type = e.pointerType ?? _tap.lifted;
+        const down = _tap.down[type];
+        // A click comes right after the lift; later it is not this pointer's.
+        if (down && !(performance.now() - down.liftedAt > 1000)) _tap.clickDownAt = down.at;
+        delete _tap.down[type];
+        _tap.lifted = '';
+    }, true);
+}
+function pressedInPause(e, endedAt) {
+    const at = (e.type === 'click' && _tap.clickDownAt) || _madeAt(e);
+    return at > 0 && at < endedAt;
 }
 
 if (typeof window !== 'undefined') {

@@ -1,7 +1,21 @@
-// Self-check for AccountURL, LocalOrigin/LocalApp, LocalLock, ReminderPath, Move, Diag, BasePost and Push, run by .github/workflows/ios.yml:
-//   swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o <bin> && <bin>
+// Self-check for AccountURL, LocalOrigin/LocalApp, LocalLock, ReminderPath, Move, LocalState, Diag, BasePost and Push, run by .github/workflows/ios.yml:
+//   swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/LocalState.swiftApp/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o <bin> && <bin>
 // Not part of the app target (project.yml sources only App/).
 import Foundation
+
+// `<bin> local-state-kill <file>`, started by the LocalState check below: the
+// app, killed the moment local.state has answered.
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "local-state-kill" {
+    precondition(LocalState(file: URL(fileURLWithPath: CommandLine.arguments[2])).handle(["set": "lost"]).1 == nil)
+    kill(getpid(), SIGKILL)
+}
+// `<bin> lock-kill <file>`, started by the LockStore check: the same for the
+// App lock row's "on".
+if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "lock-kill" {
+    let defaults = UserDefaults(suiteName: "wg-lock-kill-\(getpid())")!
+    precondition(LockStore(file: URL(fileURLWithPath: CommandLine.arguments[2]), defaults: defaults).set(true))
+    kill(getpid(), SIGKILL)
+}
 
 let base = "app.example.com"
 
@@ -316,12 +330,46 @@ precondition(lock.activate(local: false, setting: false) == nil && lock.on, "no 
 attempt = lock.activate(local: true, setting: true)!
 lock.finish(attempt, .notInteractive, setting: true)
 precondition(lock.activate(local: true, setting: true) != nil, "not frontmost yet: ask on the next activation")
-var fresh = LocalLock(on: true)
-fresh.confirmed(on: true)
-precondition(!fresh.holds(local: true) && fresh.on, "onboarding's check unlocks")
-fresh.background()
-fresh.confirmed(on: false)
-precondition(!fresh.on && !fresh.holds(local: true), "onboarding's check may turn a lock left on off")
+// Settings → App lock (Shell.setLock): the check's yes applies the choice.
+var fresh = LocalLock(on: false)
+precondition(try! fresh.confirmed(on: true,since: fresh.attempt) && fresh.on && !fresh.holds(local: true), "on, and the app stays open")
+precondition(fresh.activate(local: true, setting: true) == nil, "the check's own inactive -> active does not ask again")
+precondition(try! fresh.confirmed(on: false,since: fresh.attempt) && !fresh.on && !fresh.holds(local: true), "off")
+// bd med-o7zq.48: check started, background, then the yes. Never open without being asked.
+for wasOn in [true, false] {
+    for returned in [false, true] { // the yes comes in the background, or only after the return
+        var late = LocalLock(on: false)
+        if wasOn { _ = try! late.confirmed(on: true, since: late.attempt) }
+        let asked = late.attempt
+        late.background()
+        let prompt = returned ? late.activate(local: true, setting: wasOn) : nil
+        precondition((prompt != nil) == (returned && wasOn), "the return asks only with the lock on")
+        precondition(try! late.confirmed(on: true, since: asked), "late on: the choice is in force")
+        precondition(late.on && late.holds(local: true), "late on (was \(wasOn)): on and closed")
+        let next = late.activate(local: true, setting: true)
+        precondition((prompt == nil) == (next != nil), "late on: one prompt, not two")
+        precondition(late.activate(local: true, setting: true) == nil, "late on: no prompt loop")
+        late.finish((prompt ?? next)!, .ok, setting: true)
+        precondition(late.on && !late.holds(local: true), "late on: the prompt unlocks")
+    }
+}
+for returned in [false, true] {
+    var late = LocalLock(on: false)
+    _ = try! late.confirmed(on: true, since: late.attempt)
+    let asked = late.attempt
+    late.background()
+    let prompt = returned ? late.activate(local: true, setting: true) : nil
+    precondition(try! !late.confirmed(on: false, since: asked), "late off: not applied")
+    precondition(late.on && late.holds(local: true), "late off: still on and closed")
+    let next = prompt ?? late.activate(local: true, setting: true)
+    late.finish(next!, .ok, setting: true)
+    precondition(late.on && !late.holds(local: true), "late off: the prompt unlocks, the lock stays on")
+}
+// Two lock.set at once: the second yes finds the first applied and changes nothing.
+var twice = LocalLock(on: false)
+let both = twice.attempt
+precondition(try! twice.confirmed(on: true, since: both) && twice.confirmed(on: true, since: both) && !twice.holds(local: true), "on twice")
+precondition(try! !twice.confirmed(on: false, since: both) && twice.on, "a stale off does not undo it")
 print("LocalLock: ok")
 
 // ReminderPath (bd med-w6gx.20): a tap opens only what sw.js reminderOpenUrl would.
@@ -580,6 +628,8 @@ precondition(localOps.contains("lock.status") && localOps.contains("lock.set"))
 precondition(!accountOps.contains("lock.status") && !accountOps.contains("lock.set"))
 // base.post (bd med-ta2n.26): local only; an account page gets "unsupported: base.post".
 precondition(localOps.contains("base.post") && !accountOps.contains("base.post"))
+// local.state (bd med-4kmt.6): local only; an account page gets "unsupported: local.state".
+precondition(localOps.contains("local.state") && !accountOps.contains("local.state"))
 // push.token (bd med-erq1.4): account only; local mode never reports a token.
 precondition(accountOps.contains("push.token") && !localOps.contains("push.token"))
 precondition(accountOps.contains("local.erase") && localOps.contains("local.erase"), "invite.js probes it in local mode") // bd med-r1j2.7
@@ -698,6 +748,174 @@ precondition(!move.exists && leaveStash.exists && (try! leaveStash.take()) == "{
 leaveStash.clear()
 precondition(!leaveStash.exists)
 print("Move: ok")
+
+// LocalState (bd med-4kmt.6).
+let stateDir = FileManager.default.temporaryDirectory.appendingPathComponent("wg-state-\(UUID().uuidString)")
+let stateFile = stateDir.appendingPathComponent("local-state")
+let localState = LocalState(file: stateFile)
+func stateOp(_ args: [String: Any] = [:]) -> String {
+    let (reply, error) = localState.handle(args)
+    precondition((reply == nil) != (error == nil))
+    return (reply as? [String: String])?["state"] ?? "error: \(error ?? "")"
+}
+func excluded(_ url: URL) -> Bool? { // a fresh URL: the old one caches its values
+    (try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup
+}
+precondition(stateOp() == "none", "an unset value")
+precondition(stateOp(["set": "none"]) == "none" && !FileManager.default.fileExists(atPath: stateFile.path))
+for value in ["has-data", "lost", "has-data"] {
+    precondition(stateOp(["set": value]) == value && stateOp() == value && LocalState(file: stateFile).handle([:]).1 == nil)
+    precondition(excluded(stateFile) == true, "\(value): the file itself is out of the backup") // first write, and each replace
+}
+for bad in ["", "LOST", "has_data", "none ", 1, true, NSNull(), ["lost"], ["state": "lost"]] as [Any] {
+    precondition(stateOp(["set": bad]) == "error: invalid state" && stateOp() == "has-data", "\(bad)")
+}
+precondition((try! FileManager.default.contentsOfDirectory(atPath: stateDir.path)) == ["local-state"], "no temp file left")
+// A write that can't be made: the old value stays, and the state it already has is no write.
+precondition(chmod(stateDir.path, 0o500) == 0)
+precondition(stateOp(["set": "lost"]) == "error: write failed" && stateOp(["set": "none"]) == "error: write failed" && stateOp() == "has-data")
+precondition(stateOp(["set": "has-data"]) == "has-data")
+precondition(chmod(stateDir.path, 0o700) == 0)
+// There but unreadable is an error, never a false none.
+precondition(chmod(stateFile.path, 0) == 0)
+precondition(stateOp() == "error: read failed")
+precondition(chmod(stateFile.path, 0o600) == 0 && stateOp() == "has-data")
+// SIGKILL right after the answer.
+for _ in 0..<20 {
+    precondition(stateOp(["set": "has-data"]) == "has-data")
+    let killed = Process()
+    killed.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    killed.arguments = ["local-state-kill", stateFile.path]
+    try! killed.run()
+    killed.waitUntilExit()
+    precondition(killed.terminationReason == .uncaughtSignal && killed.terminationStatus == SIGKILL)
+    precondition(stateOp() == "lost" && excluded(stateFile) == true, "the state did not survive the kill")
+}
+precondition(stateOp(["set": "none"]) == "none" && stateOp() == "none" && !FileManager.default.fileExists(atPath: stateFile.path))
+try! FileManager.default.removeItem(at: stateDir)
+precondition(!LocalState.app.file.path.contains("WebKit") && LocalState.app.file.lastPathComponent == "local-state")
+print("LocalState: ok")
+
+// LockStore (bd med-o7zq.50): the lock is kept in two places, and is on if either says so.
+let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent("wg-lock-\(UUID().uuidString)")
+try! FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+let lockSuite = "wg-lock-\(UUID().uuidString)"
+let lockDefaults = UserDefaults(suiteName: lockSuite)!
+let lockStore = LockStore(file: lockDir.appendingPathComponent("local-lock"), defaults: lockDefaults)
+var lockFile: Bool { FileManager.default.fileExists(atPath: lockStore.file.path) }
+var lockKeys: [Bool] { [LocalLock.settingKey, LocalLock.onKey].map(lockDefaults.bool(forKey:)) }
+/// The two places as a start finds them; nil = the key is not there.
+func lockPlaces(file: Bool, setting: Bool?, on: Bool?) {
+    try! CheckedFile.set(file ? "on" : nil, lockStore.file)
+    for (key, value) in [(LocalLock.settingKey, setting), (LocalLock.onKey, on)] {
+        if let value { lockDefaults.set(value, forKey: key) } else { lockDefaults.removeObject(forKey: key) }
+    }
+}
+/// The app starts: as Shell makes its lock, then the first activation. Returns
+/// whether it asked; the owner's yes follows.
+func lockStart() -> (lock: LocalLock, asked: Bool) {
+    var lock = LocalLock(on: lockStore.load(), store: { lockStore.set($0) })
+    func setting() -> Bool { lockDefaults.bool(forKey: LocalLock.settingKey) }
+    let prompt = lock.activate(local: true, setting: setting())
+    precondition((prompt != nil) == lock.holds(local: true))
+    if let prompt { lock.finish(prompt, .ok, setting: setting()) }
+    precondition(!lock.holds(local: true), "the owner always gets in")
+    return (lock, prompt != nil)
+}
+func lockWritable(_ yes: Bool) { precondition(chmod(lockDir.path, yes ? 0o700 : 0o500) == 0) }
+/// The row's lock.set after the owner's yes: "true", "false" or the error.
+func lockRow(_ lock: inout LocalLock, _ on: Bool) -> String {
+    do { return "\(try lock.confirmed(on: on, since: lock.attempt))" } catch { return error.localizedDescription }
+}
+
+// Never on: nothing is written, nothing asks.
+precondition(!lockStart().asked && !lockFile && lockKeys == [false, false])
+// On and off, each still so at the next two starts.
+var (row, _) = lockStart()
+precondition(lockRow(&row, true) == "true" && row.on && lockFile && lockKeys == [true, true] && excluded(lockStore.file) == true)
+precondition(lockStart().asked && lockStart().asked)
+precondition(lockRow(&row, false) == "true" && !row.on && !lockFile && lockKeys == [false, false])
+precondition(!lockStart().asked && !lockStart().asked)
+// The write fails (a full phone), switching on: the error, and off before and after a restart.
+lockWritable(false)
+precondition(lockRow(&row, true) == "not stored" && !row.on && !lockFile && lockKeys == [false, false])
+precondition(!lockStart().asked)
+// The same with the yes after a background.
+let lockAsked = row.attempt
+row.background()
+do {
+    _ = try row.confirmed(on: true, since: lockAsked)
+    preconditionFailure("a late yes that could not be stored answered as if it were")
+} catch { precondition(!row.on && lockKeys == [false, false]) }
+lockWritable(true)
+// Switching off: the error, and on before and after a restart; then it works.
+precondition(lockRow(&row, true) == "true")
+lockWritable(false)
+precondition(lockRow(&row, false) == "not stored" && row.on && !row.holds(local: true) && lockFile && lockKeys == [true, true])
+var (still, stillAsked) = lockStart()
+precondition(stillAsked && still.on)
+lockWritable(true)
+precondition(lockRow(&still, false) == "true" && !lockStart().asked)
+// The update: only the old key is there. The file joins it at the first start,
+// or at a later one when that write fails; the lock holds all along.
+lockPlaces(file: false, setting: true, on: true)
+lockWritable(false)
+precondition(lockStart().asked && !lockFile)
+lockWritable(true)
+precondition(lockStart().asked && lockFile && lockStart().asked)
+// UserDefaults lost the lock (nothing there, or the values from before it):
+// asked, still on after the unlock, and at the next start.
+for before in [nil, false] {
+    lockPlaces(file: true, setting: before, on: before)
+    precondition(lockStart().asked && lockFile && lockKeys == [true, true] && lockStart().asked)
+}
+// Killed between any two steps: on. Switching on (file, setting, key) …
+for (setting, on) in [(false, false), (true, false), (true, true)] {
+    lockPlaces(file: true, setting: setting, on: on)
+    precondition(lockStart().asked && lockStart().asked, "on, killed with setting \(setting), key \(on)")
+}
+// … and off: after the file still on, after the setting asked once more, then off.
+lockPlaces(file: false, setting: true, on: true)
+precondition(lockStart().asked && lockStart().asked)
+lockPlaces(file: false, setting: false, on: true)
+precondition(lockStart().asked && !lockStart().asked && !lockFile)
+// Switched off in iPhone Settings: one more unlock, then off for good, no loop.
+lockPlaces(file: true, setting: false, on: true)
+precondition(lockStart().asked && !lockFile && lockKeys == [false, false] && !lockStart().asked)
+// The same when the file can't go: on, asked at each start, off once it can.
+lockPlaces(file: true, setting: false, on: true)
+lockWritable(false)
+let kept = lockStart()
+precondition(kept.asked && kept.lock.on && lockStart().asked)
+lockWritable(true)
+precondition(lockStart().asked && !lockStart().asked)
+// Switched on in iPhone Settings: at once, and at the next start; also without the file.
+lockPlaces(file: false, setting: true, on: false)
+precondition(lockStart().lock.on && lockFile && lockStart().asked)
+lockPlaces(file: false, setting: true, on: false)
+lockWritable(false)
+precondition(lockStart().lock.on && !lockFile && lockStart().asked)
+lockWritable(true)
+// A file that can't be read is still there: on, and the row turns it off.
+lockPlaces(file: true, setting: nil, on: nil)
+precondition(chmod(lockStore.file.path, 0) == 0)
+var (unread, unreadAsked) = lockStart()
+precondition(unreadAsked && unread.on && lockRow(&unread, false) == "true" && !lockStart().asked)
+// SIGKILL right after the answer "on", with nothing from UserDefaults.
+for _ in 0..<20 {
+    lockPlaces(file: false, setting: nil, on: nil)
+    let killed = Process()
+    killed.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    killed.arguments = ["lock-kill", lockStore.file.path]
+    try! killed.run()
+    killed.waitUntilExit()
+    precondition(killed.terminationReason == .uncaughtSignal && killed.terminationStatus == SIGKILL)
+    precondition(lockStart().asked, "the lock did not survive the kill")
+}
+lockDefaults.removePersistentDomain(forName: lockSuite)
+try! FileManager.default.removeItem(at: lockDir)
+precondition(!LockStore.app.file.path.contains("WebKit") && LockStore.app.file.lastPathComponent == "local-lock")
+print("LockStore: ok")
 
 // Diag (bd med-w6gx.24): redaction and the cap, as Android's DiagTest.
 let red = Diag.redact("page https://ABC.app.example.com/unlock rp=abc.app.example.com other=xyz.app.example.com base=app.example.com", base: base)

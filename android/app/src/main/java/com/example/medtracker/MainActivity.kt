@@ -253,6 +253,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         window.isNavigationBarContrastEnforced = false // the band shows the page colour, not a scrim
+        LogCut.beforeWebView(this) // this next call already starts the engine
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         setContentView(buildUi())
         Push.live = java.lang.ref.WeakReference(this)
@@ -416,8 +417,22 @@ class MainActivity : Activity() {
         val allowed = Push.allowed(this)
         if (allowed && !pushAllowed) pushEvent("token")
         pushAllowed = allowed
-        // Once per launch or return from the background; the prompt's own pause/resume asks nothing.
-        lock.activate(local)?.let { authenticate(it) }
+        promptIfDue()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        promptIfDue()
+    }
+
+    /**
+     * The lock's prompt, once per launch or return from the background; its own pause/resume and focus
+     * change ask nothing. Only with the window focus (bd med-5yht): onResume runs while Android still
+     * switches from the launcher, and a prompt asked for then is refused ("Caller is not foreground")
+     * or closed again as if the user cancelled it. The focus comes before or after onResume.
+     */
+    private fun promptIfDue() {
+        lock.activate(local, resumed && hasWindowFocus())?.let { authenticate(it) }
     }
 
     /** Chromium writes cookies only every ~30 s: a kill soon after sign-in would lose the session (bd med-nt9p.45). */
@@ -735,6 +750,7 @@ class MainActivity : Activity() {
     // MARK: web view
 
     private fun makeWebView(): WebView {
+        LogCut.beforeWebView(this)
         val w = WebView(this)
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
