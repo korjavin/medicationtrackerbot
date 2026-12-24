@@ -6,8 +6,8 @@ import { join } from 'node:path';
 
 export const retry = false;
 const PILOT = false; // rehearse the after-hang steps on starts that did not hang
-const PER_KIND = 13; // valid starts of each kind in this run, fixed before it begins: 4 runs, 52 a row
-const KINDS = ['session devtools', 'load devtools', 'look devtools', 'behaviour devtools', 'both devtools', 'food devtools'];
+const PER_KIND = 1; // valid starts of each kind in this run, fixed before it begins
+const KINDS = ['session devtools', 'session unwatched devtools', 'session no-entries devtools', 'session no-clock devtools', 'session clean devtools']; // clean: all three off
 const SWIPES = 40;
 const UNTIL_MS = 165 * 60_000;
 
@@ -210,6 +210,13 @@ export default async function hang(ctx) {
       await sleep(1000);
       t.ours = await page.evaluate(() => [typeof window.WorkoutSessionsState, document.scripts.length]);
     }
+    // Our own test driver measures every box in every frame (traceStrip), and 150 ms after any change of the page,
+    // the clock's too, reads the whole page and writes a report into it (watch). Off: both check these and end.
+    if (/unwatched|clean/.test(t.kind)) await page.evaluate(() => { window.__wgQA.memo.strip = null; window.__wgQA = { ...window.__wgQA }; });
+    // The app's once-a-second tick (_sessionTick): cleared, but still set, so nothing starts it again.
+    if (/no-clock|clean/.test(t.kind)) await page.evaluate(() => { clearInterval(window.WorkoutSessionsState.ui.tick); });
+    await sleep(500); // a report already on its way
+    await page.evaluate(() => { window.__reportBefore = document.getElementById('wg-qa-ready')?.getAttribute('aria-label'); });
     await page.evaluate(installProbe);
     const { bounds } = await device.info({ clazz: 'android.webkit.WebView' });
     const { width, height } = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
@@ -261,7 +268,7 @@ export default async function hang(ctx) {
 
     const devtools = t.kind.endsWith('devtools');
     for (let i = 0; i < SWIPES && !t.hang; i++) {
-      if (!bare && i % 10 === 0) { await enter(i); entered = { swipe: i, at: Date.now() }; await sleep(300); }
+      if (!bare && !/no-entries|clean/.test(t.kind) && i % 10 === 0) { await enter(i); entered = { swipe: i, at: Date.now() }; await sleep(300); }
       const was = await look();
       const to = was.box === 0 ? 1 : 0;
       from = Date.now();
@@ -299,6 +306,8 @@ export default async function hang(ctx) {
       await onHang(i, silent, now, seen);
     }
     t.nudged = await page.evaluate(() => window.__nudged);
+    // Were they really off? The watcher's record, and the clock on screen (it stands when the tick is off).
+    if (!bare) t.state = await page.evaluate(() => [window.__wgQA.memo.strip?.frames ?? null, document.getElementById('workout-session-clock')?.textContent, document.getElementById('wg-qa-ready')?.getAttribute('aria-label') !== window.__reportBefore]);
     if (!t.hang) t.adbTapSeenAtEnd = await tapSeen(); // the control: the same tap on a page that did not hang
     if (PILOT && !t.hang) { await onHang(-1, null, await look(), null); t.rehearsal = t.hang; t.hang = null; }
 
