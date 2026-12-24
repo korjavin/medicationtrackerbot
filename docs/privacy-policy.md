@@ -90,7 +90,7 @@ list of categories; each is stored only as long as stated.
 | Free trial | Usage counters, on the account or on the anonymous install record of section 4 | Account counters for the life of the account; install records have no automatic expiry today; erasing the data on the phone in the app deletes this phone's current record (section 4) |
 | Telegram (if linked) | Your chat id and your bot's token, stored encrypted on the server under a server key (this is server-side encryption, not vault-grade) | Until you unlink |
 | Invite request | The email address and note you sent us, or your Telegram name and id, and our decision | Deleted within an hour after 90 days; the copy shown to the developer in their Telegram chat stays there (section 3h) |
-| Feedback | What is in the message box and what you attach, encrypted on your device to the developer; if you turn on "Attach the app log" in the iPhone or Android app, up to the last 200 lines of the app's diagnostic log and a short device header go the same way (app version, phone model and system version; on Android also the WebView version and the names of the phone's password and autofill services); the app version and feedback kind are readable | Until the developer collects it |
+| Feedback | What is in the message box and what you attach, encrypted on your device to the developer; if you turn on "Attach the app log" in the iPhone or Android app, up to the last 200 lines of the app's diagnostic log and a short device header go the same way (app version, phone model and system version; on Android also the WebView version and the names of the phone's password and autofill services); the app version and feedback kind are readable. Feedback sent through the Telegram bot is handled differently (section 3h) | Until the developer collects it; the copy of Telegram feedback in the developer's chat stays there (section 3h) |
 | Logs | Structured application logs: account address, timestamps, request outcomes, fingerprints. Secrets, provider keys, tokens and request bodies are never logged (enforced by tests). The reverse proxy's access log is off | Bounded by size, not time: the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them |
 
 We do not build profiles, do not correlate metadata with content (your
@@ -127,7 +127,8 @@ What reaches the AI provider depends on the feature:
   from your food list go to the AI provider, like a meal you type.
 
 With **your own AI key**, these requests go directly from your device to the
-provider you chose, not through our server. With the **free trial**, the same
+provider you chose, not through our server. If you set only a photo key, that
+is true only of photos. With the **free trial**, the same
 content passes through our server to the AI provider we chose{{TRIAL_AI_COMPANY}}.
 Our server passes it on and does not store it; the provider handles it under
 its own terms and may keep it for a time. The app asks for your consent before

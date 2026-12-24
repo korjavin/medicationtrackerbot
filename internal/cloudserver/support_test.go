@@ -31,7 +31,7 @@ func TestRouter_SupportPages(t *testing.T) {
 	pages := []struct{ path, title, contact string }{
 		{"/support", "MyHealthBot — Support", "By email: " + link},
 		{"/delete-account", "MyHealthBot — Delete your account or data",
-			"Can't sign in? Write to " + link + " and include your account's web address. We delete the account after " + strconv.Itoa(cloudstore.DeleteRequestDays) + " days. Signing in to the account with a passkey in that time cancels the request; opening the app where it is already signed in doesn't."},
+			"Can't sign in? Write to " + link + " and include your account's web address. We delete the account after " + strconv.Itoa(cloudstore.DeleteRequestDays) + " days; after a technical fault it can take longer. Signing in to the account with a passkey in that time cancels the request; opening the app where it is already signed in doesn't."},
 	}
 	for _, contact := range []string{email, "", "not-an-email", "help@example.invalid-", "help..desk@example.invalid"} {
 		t.Setenv("SUPPORT_CONTACT", contact)

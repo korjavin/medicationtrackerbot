@@ -92,7 +92,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'always-on',
     activationNote: 'the default and only storage path for a cloud account (on-device mode in the iPhone and Android apps keeps the records on the phone instead — see the local-mode rows)',
     byo: 'n/a — the DEK is generated in your browser and never leaves your devices',
-    evidence: ['web/cloud/js/crypto.js:1', 'internal/cloudserver/sync.go:1'],
+    evidence: ['web/cloud/js/crypto.js:1', 'internal/cloudserver/sync.go:148'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
@@ -253,7 +253,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'always-on',
     activationNote: 'syncing is how your devices agree',
     byo: 'n/a',
-    evidence: ['internal/cloudserver/sync.go:1'],
+    evidence: ['internal/cloudserver/sync.go:119', 'internal/cloudserver/sync.go:140', 'internal/cloudserver/rate_limit.go:30'],
     code: { go: [], hosts: [] },
     docSignal: 'Sync cadence, blob sizes, IPs',
     userCopy: {
@@ -332,7 +332,7 @@ export const PRIVACY_MANIFEST = [
     retention: 'Not stored by the app; the provider\'s own retention applies (cloud-operations-security.md §5)',
     activation: 'opt-in-consent',
     activationNote: 'the `ai` consent scope; skipping key setup is not consent',
-    byo: 'Add your own OpenAI key and the request goes browser-direct, never through the operator',
+    byo: 'Add your own OpenAI key and the request goes browser-direct, never through the operator; a photo key alone covers only photos',
     evidence: [
       'internal/cloudserver/trial_proxy.go:287',
       'internal/cloudserver/trial.go:99',
@@ -353,7 +353,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'Trial AI prompts, if you use the operator\'s key',
-      detail: 'If you use the shared trial AI instead of your own key, these pass through the operator\'s server to the operator\'s AI provider account: your meal descriptions, workout descriptions, meal photos with their captions, the names of up to 150 foods from your food list (so the AI can match them), workout-sheet photos with the names in the plan they were printed from, and the names of exercises the AI sorts by muscle group. When you add an exercise and leave its muscle group on Auto, its name is sent automatically if the app can\'t sort it by itself. Food and activity messages and food photos you send to the Telegram bot are included. The operator chooses the AI provider: Anthropic, or a service with an OpenAI-compatible interface; photos may go to a different one than text. This only happens with your explicit consent — you are asked on first use, and can revoke it any time in Settings → AI & integrations. An explicit trial Check key sends only a tiny sample prompt, under the same consent and trial allowance. Add your own key there to keep health data off the operator entirely.',
+      detail: 'If you use the shared trial AI instead of your own key, these pass through the operator\'s server to the operator\'s AI provider account: your meal descriptions, workout descriptions, meal photos with their captions, the names of up to 150 foods from your food list (so the AI can match them), workout-sheet photos with the names in the plan they were printed from, and the names of exercises the AI sorts by muscle group. When you add an exercise and leave its muscle group on Auto, its name is sent automatically if the app can\'t sort it by itself. Food and activity messages and food photos you send to the Telegram bot are included. The operator chooses the AI provider: Anthropic, or a service with an OpenAI-compatible interface; photos may go to a different one than text. This only happens with your explicit consent — you are asked on first use, and can revoke it any time in Settings → AI & integrations. An explicit trial Check key sends only a tiny sample prompt, under the same consent and trial allowance. Add your own key there and these requests go straight to your own provider; a photo key alone covers only photos.',
     },
   },
   {
@@ -366,7 +366,7 @@ export const PRIVACY_MANIFEST = [
     data: 'The Telegram message you sent, the last few messages and replies from the past hour, the short notes the assistant saved about how you phrase things, AND every record it looks up to answer you — any part of your vault (blood pressure, weight, workouts, medications, food, sleep, heart rate, trackers, notes), including data imported from Apple Health or Health Connect — carried back into the conversation as tool results. When it logs a meal from a description, that description and the food names go to the AI provider like a meal you type (see Trial AI)',
     destination: 'The operator\'s server, then the operator\'s AI provider account (the AI provider the operator chose: Anthropic, or a service with an OpenAI-compatible interface). The answer goes to your Telegram chat (see telegram-relay)',
     operatorVisibility: 'plaintext',
-    retention: 'Not stored by the app; provider retention applies',
+    retention: 'Our server passes it on and does not store it; provider retention applies',
     activation: 'opt-in-consent',
     activationNote: 'the `tg` consent scope, separate from meal parsing',
     byo: 'With your own OpenAI key the whole loop runs browser-direct',
@@ -607,7 +607,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'Telegram chat + reminders, if you turn them on',
-      detail: 'A chat bot cannot be end-to-end encrypted, so text crosses the relay in plain text both ways. Reminders it sends carry the detail you choose — "Medication time" with no names (generic), or the medication named (detailed) — in Settings → Reminders & notifications. The text of a coming Telegram reminder is stored on our server in a form we can read until the reminder\'s time has passed; with detailed reminders it includes medication names. The assistant\'s answers go to the chat the same way, so Telegram has them, with any health data in them. Messages you send the bot also transit the relay in the clear; the server seals each on arrival, and the RELAY itself never parses it, never calls AI on it, and never logs it. What happens next is your own app\'s doing: an unlocked device opens the message and may hand it to an AI assistant — your own provider, or the operator\'s trial key with your consent (see "Telegram assistant answers" below). Photos are fetched through the server but never stored there. A dose reminder also carries the opaque id numbers of the medications it names, so tapping Confirm records exactly those doses — numbers only, never names, and at "detailed" the message text already spells the names out. Each schedule upload also lists the doses of the last 6 hours still untaken, the same way (ids, and the reminder text at your chosen detail), so the bot keeps reminding about those and stops for the rest; with Web Push only, nothing of this is sent.',
+      detail: 'A chat bot cannot be end-to-end encrypted, so text crosses the relay in plain text both ways. Reminders it sends carry the detail you choose — "Medication time" with no names (generic), or the medication named (detailed) — in Settings → Reminders & notifications. The text of a coming Telegram reminder is stored on our server in a form we can read until the reminder\'s time has passed (longer if our server is down then) or you unlink Telegram, and a copy can stay in our backups for up to 30 days; with detailed reminders it includes medication names. The assistant\'s answers go to the chat the same way, so Telegram has them, with any health data in them. Messages you send the bot also transit the relay in the clear; the server seals each on arrival, and the RELAY itself never parses it, never calls AI on it, and never logs it. What happens next is your own app\'s doing: an unlocked device opens the message and may hand it to an AI assistant — your own provider, or the operator\'s trial key with your consent (see "Telegram assistant answers" below). Photos are fetched through the server but never stored there. A dose reminder also carries the opaque id numbers of the medications it names, so tapping Confirm records exactly those doses — numbers only, never names, and at "detailed" the message text already spells the names out. Each schedule upload also lists the doses of the last 6 hours still untaken, the same way (ids, and the reminder text at your chosen detail), so the bot keeps reminding about those and stops for the rest; with Web Push only, nothing of this is sent.',
     },
   },
   {
