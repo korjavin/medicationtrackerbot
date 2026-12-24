@@ -11,6 +11,13 @@ describe('db.js store behavior', () => {
     vi.useRealTimers();
   });
 
+  // bd med-4kmt.20: opened next to the records' database, it can lose them on a full phone.
+  it('without an account the page has no cache database to open', () => {
+    const { window, cleanup } = loadDbEnv({ local: true });
+    expect(window.MedTrackerDB).toBeUndefined();
+    cleanup();
+  });
+
   it('MedicationStore respects TTL and clears expired cache', async () => {
     const { window, cleanup } = loadDbEnv();
 
