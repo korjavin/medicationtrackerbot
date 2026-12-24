@@ -101,12 +101,15 @@ struct LocalLock {
     }
 
     /// iPhone Settings → Lock. Turning on is immediate, also when it could not
-    /// be stored: that switch already shows on. Turning off only once unlocked
-    /// and stored; until then every unlock tries it again.
+    /// be stored: that switch already shows on. It closes the app too (bd
+    /// med-o7zq.51): the switch was flipped after the background that would
+    /// have. Turning off only once unlocked and stored; until then every
+    /// unlock tries it again.
     private mutating func apply(_ setting: Bool) {
         if setting, !on {
             _ = store(true)
             on = true
+            background()
         } else if !setting, on, state == .unlocked, store(false) {
             on = false
         }
@@ -139,6 +142,12 @@ struct LockStore {
         // UserDefaults lost the lock, so its setting says nothing either: left
         // as it is, the first unlock would take it for a switch-off.
         if kept { remember(true) }
+        // Switched on in iPhone Settings while the app was closed: locked
+        // before the first page loads (bd med-o7zq.51), stored or not.
+        else if defaults.bool(forKey: LocalLock.settingKey) {
+            _ = set(true)
+            return true
+        }
         return kept
     }
 
