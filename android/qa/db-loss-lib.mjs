@@ -318,9 +318,11 @@ export async function makeLab(ctx) {
     clearLines: () => shell(`rm -f ${root}/shared_prefs/diag.xml`),
     /** The process without any WebView: App.onCreate and the receiver that sets the alarms again. */
     wakeCommand: `am broadcast --include-stopped-packages -a android.intent.action.MY_PACKAGE_REPLACED -n ${pkg}/com.example.medtracker.Notifications\\$Rearm > /dev/null`,
-    async wake(ms = 20_000) {
+    /** The same through the alarm's receiver, as a due reminder does. */
+    reminderCommand: `am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.Notifications\\$Fire > /dev/null`,
+    async wake(ms = 20_000, command = lab.wakeCommand) {
       if (await lab.alive()) throw new Error('wake: the last process is still there');
-      await shell(lab.wakeCommand);
+      await shell(command);
       for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) { const l = await lab.cutLines(); if (l.length) return l; }
       throw new Error('the cut wrote no line');
     },

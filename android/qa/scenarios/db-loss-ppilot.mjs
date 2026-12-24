@@ -6,7 +6,7 @@ export const retry = false;
 export default async function pilot(ctx) {
   const failed = [];
   for (const [name, fn] of [
-    ['product', () => product(ctx, { untouched: 1, exact: 1, forced: 1, race: 5, kills: 12, time: 1 })],
+    ['product', () => product(ctx, { untouched: 1, exact: 1, forced: 1, race: 5, kills: 12, time: 1, extreme: 1 })],
     ['stops', () => stops(ctx, 'pilot')],
     ['full', () => full(ctx, 'pilot', true)],
   ]) {

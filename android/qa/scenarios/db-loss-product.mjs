@@ -14,6 +14,7 @@ export const retry = false;
 const PLAN = { untouched: 25, exact: 10, forced: 10, race: 40 };
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const MB = 1 << 20;
+const REAL = 0; // the largest newest log the app itself produced (db-loss-restore); 0 = not measured yet
 const median = (x) => [...x].sort((a, b) => a - b)[x.length >> 1];
 
 export default (ctx) => run(ctx, PLAN);
@@ -47,13 +48,14 @@ export async function run(ctx, TRIES) {
     await make('too late', Buffer.concat([clean, half, clean.subarray(parseLog(clean).last.off)]));
     await make('zeros', Buffer.concat([clean, Buffer.alloc(500)]));
     await make('empty log', Buffer.alloc(0));
-    for (const [slot, size] of [['4 MB', 4 * MB], ['32 MB', 32 * MB]]) { const b = growLog(clean, size); await make(slot, b); await make(`${slot} half`, Buffer.concat([b, half])); }
+    for (const [slot, size] of [['4 MB', 4 * MB], ['real', REAL || 5 * MB], ['32 MB', 32 * MB]]) { const b = growLog(clean, size); await make(slot, b); await make(`${slot} half`, Buffer.concat([b, half])); }
     await shell(`rm ${app.dir}/${name}`); await lab.keep(app, 'no log');
     for (const d of reals) { await lab.load(app, FIXTURES + d); await lab.keep(app, d); }
     await place('whole'); await lab.fullStart(app, { act: (p) => lab.fillApp(p, 160) }); await lab.keep(app, 'tables');
     if (repairSize(lab.readFile(app, await topLog())) !== null) throw new Error('the store with tables is not healthy');
   });
   const has = await lab.hasCut();
+  if (TRIES.time > 1 && !REAL) throw new Error('the real size is not set');
   if (!has && !TRIES.time) throw new Error('this build has no cut');
 
   // 2: left alone, every byte. A copy keeps no times, so the folder is read after it is placed.
@@ -170,13 +172,14 @@ export async function run(ctx, TRIES) {
   };
   const p95 = (x) => [...x].sort((a, b) => a - b)[Math.ceil(x.length * 0.95) - 1];
   // half = something to cut; the other three are healthy logs, as at nearly every start. Slowed storage: a row of its own.
+  const notResponding = async () => (await shell(`logcat -d -b all | grep -E "ANR in ${pkg}|am_anr.*${pkg}|Input dispatching timed out.*${pkg}"; true`)).trim();
   if (TRIES.time) for (const storage of ['ordinary', 'slowed to 20 MB/s']) await ctx.step(`time ${storage}`, async () => {
     const said = storage === 'ordinary' ? '' : await throttle(20 * MB);
     const mbs = await speed();
     log('STORAGE', storage, `${mbs} MB/s`, said);
     if (storage !== 'ordinary' && mbs > 40) { r.slowed = `not possible here: ${mbs} MB/s ${said}`; return; }
     const rows = {};
-    for (let i = 0; i < (storage === 'ordinary' ? TRIES.time : TRIES.slowed); i++) if (lab.mine(i)) for (const slot of ['half', '4 MB half', '32 MB half', 'whole', '4 MB', '32 MB']) for (const how of !has ? ['base'] : i % 2 ? ['cut', 'throw'] : ['throw', 'cut']) await attempt(`time | ${storage}`, i, async () => {
+    for (let i = 0; i < TRIES.time; i++) if (lab.mine(i)) for (const slot of ['half', 'real half', '32 MB half', 'whole', 'real', '32 MB'].filter((x) => i < TRIES.extreme || !x.startsWith('32'))) for (const how of !has ? ['base'] : i % 2 ? ['cut', 'throw'] : ['throw', 'cut']) await attempt(`time | ${storage}`, i, async () => {
       await place(slot, how); await drop();
       const key = `${slot} | ${how}`; const o = (rows[key] ||= { cutMs: [], startMs: [], webviewMs: [], load: [], peakKB: [] });
       const t = await lab.now(); await sleep(800); const load = Number((await shell('cat /proc/loadavg')).split(' ')[0]);
@@ -192,7 +195,17 @@ export async function run(ctx, TRIES) {
       if (i < 5) { await place(slot, how); if (has) await lab.wake(); else { await shell(lab.wakeCommand); await sleep(2000); } o.peakKB.push(Number(/VmHWM:\s+(\d+)/.exec(await shell(`cat /proc/$(pidof ${pkg})/status`))[1])); await halt(); }
     });
     for (const [key, o] of Object.entries(rows)) log('TIME', storage, key, JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.length, median: median(v), p95: p95(v), max: Math.max(...v), ...(k === 'cutMs' ? { over500: v.filter((x) => x > 500).length, over1000: v.filter((x) => x > 1000).length } : {}) }]))));
-    (r.time ||= {})[storage] = { mbs, rows };
+    // A reminder that starts the app: the alarm's own receiver, no page. Its time and "isn't responding" for the largest logs.
+    const fired = {};
+    if (has) for (let i = 0; i < TRIES.extreme; i++) if (lab.mine(i)) for (const slot of ['real half', '32 MB half', 'real', '32 MB']) await attempt(`reminder | ${storage}`, i, async () => {
+      await place(slot); await drop();
+      const l = await lab.wake(20_000, lab.reminderCommand); await sleep(1500); await halt();
+      (fired[slot] ||= []).push(l[0].ms); log('REMINDER TRY', storage, slot, i, l[0].line);
+    });
+    for (const [slot, v] of Object.entries(fired)) log('REMINDER', storage, slot, JSON.stringify({ n: v.length, median: median(v), max: Math.max(...v) }));
+    const anr = await notResponding(); log('NOT RESPONDING', storage, anr || 'never');
+    if (anr) count('not responding', 'WRONG');
+    (r.time ||= {})[storage] = { mbs, rows, fired, anr };
   });
   await throttle(0);
   log('PRODUCT TOTAL', JSON.stringify(r));
