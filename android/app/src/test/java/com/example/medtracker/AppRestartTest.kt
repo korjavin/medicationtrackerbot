@@ -1,0 +1,218 @@
+package com.example.medtracker
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Process
+import android.os.SystemClock
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowProcess
+import org.robolectric.shadows.ShadowSystemClock
+import java.io.File
+import java.time.Duration
+
+/** bd med-4kmt.19: app.restart, the number of restarts in a row and the message owed after one. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], manifest = Config.NONE)
+class AppRestartTest {
+    private val c: Context = RuntimeEnvironment.getApplication()
+    private val dir = File(c.dataDir, "shared_prefs")
+    private val shell get() = c.getSharedPreferences("shell", Context.MODE_PRIVATE)
+
+    @Before fun aNewProcess() { AppRestart.carried = null }
+    @After fun forget() { AppRestart.carried = null }
+
+    private fun field(a: MainActivity, name: String, v: Boolean) =
+        MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.setBoolean(a, v)
+
+    /** Not created (no WebView here), as in LocalStateTest: the op reads only its fields and prefs. */
+    private fun activity(local: Boolean = true, resumed: Boolean = true, outbound: Boolean = false, prompting: Boolean = false) =
+        Robolectric.buildActivity(MainActivity::class.java).get().also {
+            field(it, "local", local); field(it, "resumed", resumed); field(it, "outbound", outbound); field(it, "prompting", prompting)
+        }
+
+    /** The page's message through MainActivity.onBridge: its one answer, or null. */
+    private fun bridge(a: MainActivity, op: String, args: JSONObject? = null, origin: String = LocalOrigin.HOME, main: Boolean = true): JSONObject? {
+        val replies = mutableListOf<String>()
+        val reply = { s: String -> replies += s; Unit }
+        MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
+            .invoke(a, JSONObject().put("op", op).put("id", 1).put("args", args).toString(), Uri.parse(origin), main, reply)
+        return replies.singleOrNull()?.let { JSONObject(it) }
+    }
+
+    /** The restart: never answered, the process ended. Returns what was started, or null. */
+    private fun restart(a: MainActivity = activity(), args: JSONObject? = null): Intent? {
+        ShadowProcess.clearKilledProcesses()
+        assertNull("an accepted restart is not answered", bridge(a, "app.restart", args))
+        assertTrue("the process ends", ShadowProcess.wasKilled(Process.myPid()))
+        return shadowOf(a).nextStartedActivity
+    }
+    private fun start(i: Intent?, rebuilt: Boolean = false, processStart: Long = SystemClock.elapsedRealtime()) = AppRestart.read(i, rebuilt, processStart)
+    private fun state(a: MainActivity = activity(), args: JSONObject? = null) = bridge(a, "local.state", args)!!
+    private val fresh = JSONObject().put("fresh", true)
+
+    @Test
+    fun restartsInARowCountUpToThreeAndAnOldProcessStartsAgainAtOne() {
+        for (want in listOf(1, 2, 3, 3)) {
+            val i = restart()!!
+            assertEquals(MainActivity::class.java.name, i.component!!.className)
+            assertEquals(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK, i.flags)
+            AppRestart.carried = start(i)
+            assertEquals(want, AppRestart.count)
+            assertEquals(want, state().getJSONObject("result").getInt("restarts"))
+        }
+        assertEquals("the person's own try", 2, start(restart(args = fresh)))
+        assertEquals("only a true counts as fresh", 3, start(restart(args = JSONObject().put("fresh", "true"))))
+        assertEquals("59.9 s", 3, AppRestart.next(2, 59_999, false))
+        assertEquals("60 s", 1, AppRestart.next(2, 60_000, false))
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+        assertEquals("a process older than a minute", 1, start(restart()))
+    }
+
+    @Test
+    fun theNumberCountsOnlyInTheProcessStartedForIt() {
+        fun launch(n: Int, at: Long) = Intent().putExtra("wgRestarts", n).putExtra("wgRestartAt", at)
+        val at = 1_000_000L
+        for (n in 0..3) assertEquals(n, start(launch(n, at), processStart = at + 9_000))
+        assertEquals("the last moment", 3, start(launch(3, at), processStart = at + 10_000))
+        for ((name, got) in listOf(
+            "too old" to start(launch(3, at), processStart = at + 10_001),
+            "from before a reboot" to start(launch(3, at), processStart = at - 1),
+            "rebuilt by Android" to start(launch(3, at), rebuilt = true, processStart = at),
+            "7" to start(launch(7, at), processStart = at),
+            "-1" to start(launch(-1, at), processStart = at),
+            "no stamp" to start(Intent().putExtra("wgRestarts", 3), processStart = 5),
+            "a stamp below zero" to start(launch(3, Long.MIN_VALUE), processStart = at),
+            "opened by hand" to start(Intent(Intent.ACTION_MAIN), processStart = at),
+            "no intent" to start(null, processStart = at),
+        )) assertEquals(name, 0, got)
+    }
+
+    /** However late onCreate runs: the stamp is held against the process's start, which is 0 here. */
+    @Test
+    fun aSlowStartKeepsTheNumberAndOnlyTheFirstActivityDecides() {
+        val sent = Intent().putExtra("wgRestarts", 2).putExtra("wgRestartAt", Process.getStartElapsedRealtime())
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(30))
+        AppRestart.atCreate(sent, rebuilt = false)
+        assertEquals(2, AppRestart.count)
+        AppRestart.atCreate(Intent(), rebuilt = false)
+        assertEquals("the same process", 2, AppRestart.count)
+        AppRestart.carried = null
+        AppRestart.atCreate(Intent(), rebuilt = false)
+        AppRestart.atCreate(sent, rebuilt = false)
+        assertEquals("a number that comes to a running app", 0, AppRestart.count)
+    }
+
+    @Test
+    fun startedAgainOnlyInFrontAndNeverUnderOneOfOurOwnScreens() {
+        assertNotNull(restart(activity()))
+        for ((name, a) in listOf(
+            "in the background" to activity(resumed = false),
+            "a picker on top" to activity(resumed = false, outbound = true),
+            "a picker on its way up" to activity(outbound = true),
+            "the phone's check on top" to activity(resumed = false, prompting = true),
+        )) {
+            LocalState.shown(c)
+            assertNull(name, restart(a))
+            assertTrue("$name: the message is owed", LocalState.owed(c))
+        }
+    }
+
+    @Test
+    fun behindTheLockItRestartsAndLocalStateStaysLocked() {
+        shell.edit().putBoolean(LocalLock.KEY, true).commit()
+        assertNotNull(restart(activity()))
+        assertEquals("locked", state().getString("error"))
+    }
+
+    @Test
+    fun refusedToAnAccountPageAFrameAndAnotherAddress() {
+        ShadowProcess.clearKilledProcesses()
+        val account = activity(local = false)
+        MainActivity::class.java.getDeclaredField("host").apply { isAccessible = true }.set(account, "acct.example.org")
+        assertEquals("unsupported: app.restart", bridge(account, "app.restart", origin = "https://acct.example.org/")!!.getString("error"))
+        assertEquals("forbidden", bridge(activity(), "app.restart", main = false)!!.getString("error"))
+        assertEquals("forbidden", bridge(activity(), "app.restart", origin = "https://acct.example.org/")!!.getString("error"))
+        assertFalse("nothing ended", ShadowProcess.wasKilled(Process.myPid()))
+        assertFalse("nothing owed", LocalState.owed(c))
+    }
+
+    @Test
+    fun theMessageIsOwedUntilShownAndNotByATryOfThePerson() {
+        restart(args = fresh)
+        assertFalse(state().getJSONObject("result").getBoolean("note"))
+        restart()
+        LocalState.set(c, LocalState.HAS_DATA)
+        restart(args = fresh)
+        assertTrue("fresh leaves it", state().getJSONObject("result").getBoolean("note"))
+        assertTrue("only a true clears it", state(args = JSONObject().put("noted", "true")).getJSONObject("result").getBoolean("note"))
+        assertTrue("a none the page sets leaves it", state(args = JSONObject().put("set", "none")).getJSONObject("result").getBoolean("note"))
+        assertFalse(state(args = JSONObject().put("noted", true)).getJSONObject("result").getBoolean("note"))
+        assertFalse(File(dir, "${LocalState.FILE}.xml").readText().contains("name=\"note\" value=\"true\""))
+    }
+
+    @Test
+    fun aFullPhoneStillRestartsAndRefusesToForgetAnOwedMessage() {
+        restart()
+        fun full(block: () -> Unit) { // a file where the prefs directory should be: every write fails (LocalStateTest)
+            dir.deleteRecursively()
+            assertTrue(dir.createNewFile())
+            try { block() } finally { assertTrue(dir.delete()) }
+        }
+        full {
+            assertEquals("write failed", state(args = JSONObject().put("noted", true)).getString("error"))
+            assertTrue(LocalState.owed(c))
+        }
+        assertTrue(LocalState.shown(c))
+        full {
+            assertEquals(1, start(restart()))
+            assertFalse("nothing left behind in memory", LocalState.owed(c))
+            assertFalse("not owed: no write", state(args = JSONObject().put("noted", true)).has("error"))
+        }
+        val log = c.getSharedPreferences("diag", Context.MODE_PRIVATE).getString("log", "")!!
+        assertTrue(log, log.contains("shell restart message not stored") && log.contains("shell restart n=1"))
+    }
+
+    /** What apply() left waiting is on the disk when the process ends. */
+    @Test
+    fun theSettingsAreOnTheDiskBeforeTheEnd() {
+        shell.edit().putBoolean(LocalLock.KEY, true).apply()
+        restart()
+        assertTrue(File(dir, "shell.xml").readText().contains(LocalLock.KEY))
+        assertTrue(File(dir, "diag.xml").readText().contains("shell restart n=1"))
+    }
+
+    @Test
+    fun aWipeForgetsTheMessageAndAQueuedPressOutlivesTheRestart() {
+        val at = System.currentTimeMillis() / 1000
+        val row = JSONObject().put("fireAtUnix", at + 600).put("body", "b").put("tag", "s:$at").put("actions", JSONArray(listOf("take", "snooze"))).put("slotUnix", at).put("medIds", JSONArray(listOf("m1")))
+        Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(row))
+        assertTrue(Notifications.press(c, LocalOrigin.HOST, "take", row, at))
+        val queued = Notifications.actions(c, LocalOrigin.HOST).toString()
+        assertEquals(1, JSONArray(queued).length())
+        restart()
+        assertEquals(queued, Notifications.actions(c, LocalOrigin.HOST).toString())
+        try {
+            LocalWipe.run(c) {}
+            assertTrue(LocalWipe.gate.busy)
+            assertFalse(LocalState.owed(c))
+        } finally {
+            LocalWipe.gate.end()
+        }
+    }
+}

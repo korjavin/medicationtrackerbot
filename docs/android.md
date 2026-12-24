@@ -1273,6 +1273,13 @@ hand is gone and nothing else is; a save and two more starts keep every record;
 a forced throw and a forced out-of-memory do not stop the start;
 `results.logCut.ms` is the cut's time over a log of 4 and of 32 MB.
 
+**`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
+35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
+the plain document. In front: a new process, the cut's line before its first WebView
+line, never "in-use", 1, 2, 3 in a row, 2 with `fresh`, a message sent behind the
+call unanswered. In the background: nothing starts; opened by hand 0 and the message
+owed. Ended by hand after a restart, opened from the launcher and from Recents: 0.
+
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
 app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
 from Home by the app's icon and 30 by `am start`; then a few times each: a cancel
@@ -1717,11 +1724,50 @@ Limits:
   get no cut in its first start.
 - **Damage elsewhere** in the files is not covered; it can end on the loss screen
   or with part of the records.
-- **A full disk** when the app goes on saving in the same process is not covered:
-  the next save lands behind the half record, as above.
+- **A full disk** when the app goes on saving in the same process is not covered by
+  the cut alone: the next save lands behind the half record, as above. For that the
+  app restarts itself (next section).
 
 QA scenario
 [`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
+## The restart on a full phone (bd med-4kmt.19)
+
+On a full phone Chromium closes the database after a refused write. Opened again in
+the same process, it can be lost (9 of 15 tries with the cut, 0 of 15 when nothing
+opened it again; Android 15, WebView 124). So the page opens nothing, calls
+`app.restart`, and the new process makes the cut before the first WebView
+([`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)).
+
+- **Order:** the page's process is ended (`WebViewRenderProcess.terminate()`;
+  `destroy()` alone only queues its work on the thread that ends here), the `shell`
+  and `diag` settings still waiting in `apply()` are written, the owed message is
+  noted, the app is started again, its process ends. Nothing after the first step
+  stops the end; a failed write is a diagnostics line.
+- **No answer means accepted.** A refusal is always an error and comes before the
+  first step. Without an answer the page opens nothing, however long it takes.
+- **Started again only in front.** In the background, or with a file picker, print or
+  Settings on top, the process only ends; the next opening is a new one. A file being
+  picked at that moment is not delivered.
+- **`restarts`** (0 to 3): automatic restarts in a row. One more than this process's
+  own number when it is younger than 60 s, else 1; `{fresh: true}`, the person's own
+  *Try again*, gives 2. At 3 the page stops asking. The number travels in the launch,
+  never on disk, with the time since boot: it counts only in a process that started 0
+  to 10 s after that, and not in an activity Android rebuilt. It stays the same for
+  the life of the process.
+- **`note`**: the app restarted by itself and the page has not told the person yet. In
+  `wg_local_state`, set by a restart without `fresh`; cleared by
+  `local.state {noted: true}`, `local.reset` and `LocalWipe.run`. A full phone may
+  refuse it; then the message is missing.
+
+Limits: another app can start the activity with a forged number, which shows one
+"can't be opened" screen and touches no record. A running rest timer, an opening
+from a reminder that waits behind the lock, and a backup running at that moment are
+lost with the process. Under a permission window the number does not grow: Android
+rebuilds the app itself.
+
+QA scenario
+[`app-restart`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
 
 ## Local mode: the bundled app (bd med-nt9p.32.2)
 
@@ -1844,7 +1890,8 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   |---|---|
   | `setEgressHosts {hosts}` | `LocalOrigin.validHosts` (≤ 8 bare DNS names, whole list or `invalid hosts`), stored under `wgLocalEgressHosts`; replies `{changed}` — the page reloads itself when true and the next document's CSP `connect-src` lists the hosts |
   | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
-  | `local.state {set?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state}` with `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
+  | `local.state {set?, noted?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state, restarts, note}`, `state` = `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. `restarts` and `note` belong to [`app.restart`](#the-restart-on-a-full-phone-bd-med-4kmt19); `{noted: true}` ends `note` (`write failed` when that does not reach the disk). Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
+  | `app.restart {fresh?}` | ends the app and, when it is in front, starts it again (bd med-4kmt.19, [`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)): [the restart on a full phone](#the-restart-on-a-full-phone-bd-med-4kmt19). Never answered once accepted; refused with `forbidden` or `unsupported: app.restart`, before anything changed. Also accepted behind the app lock |
   | `local.leave {url?}` | without `url`: replies `true`, stays in local mode and reloads home with `?invite=1` (F1; nothing else changes, the move stash stays; bd med-ta2n.12). With `url` (bd med-ta2n.12.1): `AccountUrl.parse` or `invalid url` (nothing changes; a `null`/empty/non-string `url` too), else `true` and `enterAccount` — the account opens on that URL, the move stash is **kept** for it, the leave stash and the invite slot go. With `erase: true` too ("Join and erase", bd med-r1j2.8) **and a `/claim` path** (the add-device hand-off `https://<sub>.<base>/claim#<slot>.<TK>`; `Invite.armsErase`, bd med-r1j2.14, as iOS): the same open, nothing erased yet; the move stash is dropped (no merge) and the shell remembers the erase for that URL's host only (`wgJoinEraseHost` + `wgJoinEraseAt`) for 10 minutes, the add-device code's life — see `local.erase`. `erase: true` on any other URL (an invite) is a plain leave: nothing armed, the move stash kept |
   | `move.stash {vault}` | the local → cloud move (bd med-nt9p.32.17, [`Move.kt`](../android/app/src/main/java/com/example/medtracker/Move.kt)): writes the vault v1 JSON string to `no_backup/move/vault.json` (temp file + rename, one stash at a time, replaces the old one); `invalid vault` when missing, empty or not a string, `too large` above 64 MB (UTF-8 bytes); replies `true` |
   | `leave.take` | local pickup (bd med-o7zq.36.3): replies `{vault}` or `null`; does not delete (same as `move.take`) |

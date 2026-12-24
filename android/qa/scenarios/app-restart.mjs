@@ -1,0 +1,119 @@
+// app.restart on the emulator (bd med-4kmt.19, docs/android.md → The restart on a full phone). Dispatch
+// alone, on API 34 (WebView 113) and 35 (WebView 124). The disk is not full: only the restart itself.
+// 1. In front: a new process, the cut before its first WebView line, never "in-use"; 1, 2, 3 in a row,
+//    2 with fresh; neither the call nor a message right behind it is answered.
+// 2. In the background: the process ends, nothing starts; opened by hand 0, the message owed until {noted}.
+// 3. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
+import { PLAIN, call, expect, makePhone } from '../local-state-lib.mjs';
+
+export const retry = false;
+
+export default async function appRestart(ctx) {
+  const { shell, pkg, sleep, LOCAL_ORIGIN } = ctx;
+  const phone = makePhone(ctx);
+  const r = (ctx.results.appRestart = { api: await shell('getprop ro.build.version.sdk'), restarts: [] });
+  const pid = async () => (await shell(`pidof ${pkg}; true`)).split(/\s+/)[0];
+  const until = async (fn, what, ms = 30_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(300)) if (await fn()) return;
+    throw new Error(what);
+  };
+  const attach = () => ctx.localPage(async (p) => {
+    await p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 60_000 });
+    await p.goto(LOCAL_ORIGIN + PLAIN, { waitUntil: 'load', timeout: 30_000 });
+  });
+  const state = async (page, args) => {
+    const res = await call(page, 'local.state', args);
+    expect(res.ok, `local.state: ${JSON.stringify(res)}`);
+    return res.result;
+  };
+  const is = (got, restarts, note, where) => expect(got.restarts === restarts && got.note === note, `${where}: wanted ${restarts} ${note}, got ${JSON.stringify(got)}`);
+  /** The op and a ping right behind it: no answer to either, the old process gone. */
+  const restart = async (page, args) => {
+    const old = await pid();
+    const answered = await Promise.race([
+      page.evaluate((a) => new Promise((resolve) => {
+        window.wgNative.addEventListener('message', (e) => resolve(e.data));
+        window.wgNative.postMessage(JSON.stringify({ op: 'app.restart', args: a, id: 'r' }));
+        window.wgNative.postMessage(JSON.stringify({ op: 'ping', id: 'p' }));
+      }), args).catch(() => null),
+      sleep(10_000).then(() => null),
+    ]);
+    expect(!answered, `answered: ${answered}`);
+    await until(async () => (await pid()) !== old, `process ${old} still runs`);
+    return old;
+  };
+  /** The new process: when its cut ran and when it loaded the WebView, both on the device's clock. */
+  const cutFirst = async (now) => {
+    let cut = [];
+    let web;
+    await until(async () => {
+      const log = await shell(`logcat -d -v epoch --pid=${now} | grep -E "WebViewFactory|chromium|cr_"; true`);
+      web = Number((log.split('\n').find((l) => /^\s*\d+\.\d+/.test(l)) || '').trim().split(/\s+/)[0]);
+      cut = (await shell(`cat /data/data/${pkg}/shared_prefs/diag.xml`)).split(/\n|&#10;/)
+        .map((l) => l.match(/([\dT:.-]+Z) shell (?:log|manifest) cut (.*)/)).filter(Boolean).slice(-2);
+      return web && cut.length;
+    }, 'no cut line or no WebView line');
+    const last = cut.at(-1);
+    expect(!cut.some((l) => l[2].startsWith('in-use')), `the old process still held the lock: ${last[0]}`);
+    const ahead = Math.round(web * 1000 - Date.parse(last[1]));
+    expect(ahead >= 0 && ahead < 30_000, `the cut ${last[1]}, the first WebView line ${web}`);
+    return { cut: last[2], aheadMs: ahead };
+  };
+  const inFront = async (page, args, want, note) => {
+    const old = await restart(page, args);
+    await until(async () => (await pid()) && (await ctx.inForeground()), 'not started again');
+    const now = await pid();
+    expect(now !== old, 'the same process');
+    const next = await attach();
+    is(await state(next), want, note, `after ${JSON.stringify(args)}`);
+    expect((await pid()) === now, 'the process changed on the way');
+    r.restarts.push({ want, ...(await cutFirst(now)) });
+    return next;
+  };
+  const byHand = () => shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/com.example.medtracker.MainActivity`);
+
+  await shell(`pm clear ${pkg}`);
+  await phone.grant();
+  let page = await phone.open();
+
+  await ctx.step('in front: 1, 2, 3 in a row, 2 with fresh, the cut first, no answer', async () => {
+    is(await state(page), 0, false, 'a fresh install');
+    for (const n of [1, 2, 3]) page = await inFront(page, {}, n, true);
+    page = await inFront(page, { fresh: true }, 2, true);
+    is(await state(page, { noted: true }), 2, false, 'noted');
+    page = await inFront(page, { fresh: true }, 2, false);
+  });
+
+  await ctx.step('in the background: ended, nothing started; opened by hand 0 and the message owed', async () => {
+    await shell('input keyevent KEYCODE_HOME');
+    await until(async () => !(await ctx.inForeground()), 'still in front');
+    await sleep(1000);
+    await restart(page, {});
+    await sleep(5000);
+    expect(!(await ctx.inForeground()), 'started from the background');
+    await byHand();
+    page = await attach();
+    is(await state(page), 0, true, 'opened by hand');
+  });
+
+  await ctx.step('ended by hand after a restart: 0 from the launcher and from Recents', async () => {
+    for (const [how, open] of [['launcher', byHand], ['Recents', async () => {
+      await shell('input keyevent KEYCODE_APP_SWITCH');
+      await sleep(2500);
+      const [w, h] = (await shell('wm size')).match(/(\d+)x(\d+)\s*$/).slice(1).map(Number);
+      await shell(`input tap ${w / 2} ${h / 2}`);
+    }]]) {
+      page = await inFront(page, { fresh: true }, 2, true);
+      await shell('input keyevent KEYCODE_HOME');
+      await sleep(12_000); // past the stamp's 10 s
+      await shell(`kill -9 ${await pid()}; true`);
+      await sleep(2000);
+      await open();
+      await until(() => ctx.inForeground(), `${how}: not opened`);
+      page = await attach();
+      is(await state(page), 0, true, how);
+    }
+  });
+  r.ok = true;
+  ctx.log('APP RESTART', JSON.stringify(r));
+}

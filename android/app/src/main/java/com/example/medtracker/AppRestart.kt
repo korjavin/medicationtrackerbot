@@ -1,0 +1,74 @@
+package com.example.medtracker
+
+import android.app.Activity
+import android.content.Intent
+import android.content.SharedPreferences
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+
+/**
+ * app.restart (bd med-4kmt.19): on a full phone the engine closes the database, and opening it again in
+ * the same process can lose it. A new process makes the cut (LogCut) first. The page asks for it and
+ * opens nothing until then; it gets an answer only when the op is refused.
+ *
+ * [count] = automatic restarts in a row. The page stops asking at [LIMIT]. It travels in the launch itself,
+ * never on disk: a full phone refuses the write, and then nothing would end a loop. Main thread only.
+ */
+object AppRestart {
+    const val LIMIT = 3
+    private const val COUNT = "wgRestarts"
+    private const val AT = "wgRestartAt"
+    /** A process younger than this at the call continues the row, an older one starts it again. */
+    private const val ROW_MS = 60_000L
+    private const val STAMP_MS = 10_000L
+
+    /** Set by the process's first activity, then fixed: null = none yet. */
+    internal var carried: Int? = null
+    val count get() = carried ?: 0
+
+    /** Every MainActivity.onCreate, before the page loads. [rebuilt]: Android made the activity again from its saved state. */
+    fun atCreate(intent: Intent?, rebuilt: Boolean) {
+        if (carried == null) carried = read(intent, rebuilt, Process.getStartElapsedRealtime())
+    }
+
+    /**
+     * The launch stays the task's own intent, so a later opening from Recents brings the old number back.
+     * The stamp (time since boot) tells: this process must have started within [STAMP_MS] after it. Not
+     * measured to now: a slow phone would drop every number, and the loop would never end.
+     */
+    internal fun read(intent: Intent?, rebuilt: Boolean, processStart: Long): Int {
+        val n = intent?.getIntExtra(COUNT, 0) ?: 0
+        val at = intent?.getLongExtra(AT, -1) ?: -1
+        return if (!rebuilt && n in 0..LIMIT && at >= 0 && processStart - at in 0..STAMP_MS) n else 0
+    }
+
+    /** [fresh], the person's own Try again: one below [LIMIT], so one tap is one try. */
+    internal fun next(count: Int, processAge: Long, fresh: Boolean) = when {
+        fresh -> LIMIT - 1
+        processAge < ROW_MS -> minOf(count + 1, LIMIT)
+        else -> 1
+    }
+
+    /**
+     * Ends the process; does not return. [inFront] starts the app again, else nothing is started: Android can
+     * refuse it, and it would close a picker on top. From [stopPage] on nothing may stop the end.
+     */
+    fun run(a: Activity, fresh: Boolean, inFront: Boolean, shell: SharedPreferences, log: SharedPreferences, diag: (String) -> Unit, stopPage: () -> Unit) {
+        val n = next(count, SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime(), fresh)
+        runCatching(stopPage)
+        runCatching {
+            // An empty commit() writes what apply() left waiting. Best effort: the phone is full.
+            if (!shell.edit().commit()) diag("shell restart settings not stored")
+            if (!fresh && !LocalState.owe(a)) diag("shell restart message not stored")
+            diag("shell restart ${if (inFront) "n=$n" else "end only"}")
+            if (!log.edit().commit()) Log.w("AppRestart", "diagnostics not stored")
+        }
+        if (inFront) runCatching {
+            a.startActivity(
+                Intent.makeRestartActivityTask(a.componentName).putExtra(COUNT, n).putExtra(AT, SystemClock.elapsedRealtime())
+            )
+        }.onFailure { Log.w("AppRestart", "not started again: ${it.javaClass.simpleName}") }
+        Process.killProcess(Process.myPid())
+    }
+}

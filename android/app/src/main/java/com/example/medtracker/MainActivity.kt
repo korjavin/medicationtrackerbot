@@ -243,6 +243,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppRestart.atCreate(intent, savedInstanceState != null)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         // Edge to edge on Android 14 too (targetSdk 35+ only enforces it from 15):
         // layoutBars owns the bar and keyboard insets on every version.
@@ -975,6 +976,17 @@ class MainActivity : Activity() {
             updateBack()
             return answer(true)
         }
+        // Behind the lock too: it gives nothing out, and the app starts locked again. Refused here or never
+        // answered: without an answer the page opens nothing (bd med-4kmt.19).
+        if (msg.optString("op") == "app.restart") {
+            if (!LocalOrigin.opAllowed("app.restart", local)) return answer(null, "unsupported: app.restart")
+            // outbound: a picker or print screen is on its way up, before onPause.
+            return AppRestart.run(this, msg.optJSONObject("args")?.opt("fresh") == true, resumed && !outbound, prefs, diagPrefs, ::diag) {
+                // destroy() only posts the work to this thread, which ends first; terminate() ends the page's process.
+                web.webViewRenderProcess?.terminate()
+                web.destroy()
+            }
+        }
         // A page still running behind the lock gets no native capability.
         if (concealed) return answer(null, "locked")
         val op = msg.optString("op")
@@ -1038,6 +1050,7 @@ class MainActivity : Activity() {
             "local.reset" -> {
                 // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
                 val reset = LocalState.set(this, LocalState.NONE)
+                if (!LocalState.shown(this)) diag("shell restart message not cleared")
                 prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
                 move.clear()
                 leave.clear()
@@ -1070,7 +1083,7 @@ class MainActivity : Activity() {
                 // keeps the (host- and TTL-bound) flag, so the next unlocked boot retries.
                 val from = host
                 val at = prefs.getLong(Invite.ERASE_AT_KEY, 0)
-                LocalWipe.run(this) { ok ->
+                LocalWipe.run(this, ::diag) { ok ->
                     diag("shell local erase ${if (ok) "done" else "failed"}")
                     // Native state only if nothing changed during the wipe (mode, account, erase intent).
                     val same = !local && host == from && prefs.getString(Invite.ERASE_HOST_KEY, null) == from &&
