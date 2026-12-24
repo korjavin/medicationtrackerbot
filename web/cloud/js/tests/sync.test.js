@@ -655,19 +655,19 @@ describe('a full vault reads as full, not as offline (med-d5t.4)', () => {
   it('recordsPort.horizonBasis reports the cursor and the unflushed writes', async () => {
     await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0 });
     const port = recordsPort(ctx);
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: 0 });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: 0, caughtUp: false });
 
     opsStatus = 413;
     await writeRecord(ctx, 'note', { recordId: 'note-1', text: 'hello' });
     await flushConfirmed(ctx);
 
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1, skewMs: 0 });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1, skewMs: 0, caughtUp: false });
   });
 
   // bd med-zhrx: the upload's "already past" cutoff runs on the server's clock.
-  it('recordsPort.horizonBasis carries the measured clock skew', async () => {
-    await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: -90_000 });
-    expect(await recordsPort(ctx).horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: -90_000 });
+  it('recordsPort.horizonBasis carries the measured clock skew and whether the whole account was pulled once', async () => {
+    await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: -90_000, tailCaughtUpAt: 1 });
+    expect(await recordsPort(ctx).horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: -90_000, caughtUp: true });
   });
 
   it('clears the error once the server accepts a batch again', async () => {
@@ -969,6 +969,49 @@ describe('writeRecord does not await the background oplog push (med-eas.77)', ()
     pullOk = true;
     await pullOnOpen(ctx);
     expect(await hasCaughtUp()).toBe(true);
+  });
+
+  // bd med-3p2h.1: a fresh sign-in whose medicines arrive on two pages, with a
+  // recompute before the first pull and one between the pages.
+  it('the home-screen widget gets no list before the last page of the first pull, then the whole one', async () => {
+    const med = async (seq, recordId, name) => {
+      const record = { recordId, clientTs: 1000, deleted: false, name, created_at: '2026-01-01T00:00:00Z', schedule: '{"type":"daily","times":["12:00"]}' };
+      const { nonce, ct } = await encryptRecord({
+        kData: ctx.kData, accountId, recordType: 'medication', recordId, seq, plaintext: new TextEncoder().encode(JSON.stringify(record)),
+      });
+      return { seq, record_type_tag: `medication:${recordId}`, nonce: toBase64(nonce), ct: toBase64(new Uint8Array(ct)) };
+    };
+    const ops = [await med(1, 'med-1', 'A'), await med(2, 'med-2', 'B')];
+    const schedule = vi.fn(async () => 0);
+    const set = vi.fn(async () => ({ stored: true }));
+    vi.stubGlobal('LocalNotifications', { isSupported: () => true, schedule });
+    vi.stubGlobal('HomeWidget', { isSupported: async () => true, set });
+    const recompute = async () => {
+      await recomputeAndPush(ctx, { deviceOnly: true, timeZone: 'UTC' });
+      await new Promise((r) => setTimeout(r, 20)); // the widget's own queue
+    };
+    let online = false;
+    let between = null;
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (!online) throw new TypeError('offline');
+      if (String(url) === '/api/sync/snapshot') return new Response(null, { status: 204 });
+      if (String(url).startsWith('/api/sync/ops?since=0')) return new Response(JSON.stringify({ ops: [ops[0]], next: true }), { status: 200 });
+      if (String(url).startsWith('/api/sync/ops?since=1')) {
+        await recompute();
+        between = { meds: (await listRecords(ctx, 'medication')).map((m) => m.name), sent: set.mock.calls.length };
+        return new Response(JSON.stringify({ ops: [ops[1]], next: false }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+
+    await recompute(); // nothing pulled, the store is empty
+    expect([schedule.mock.calls.length, set.mock.calls.length]).toEqual([1, 0]);
+    online = true;
+    await pullOnOpen(ctx);
+    expect(between).toEqual({ meds: ['A'], sent: 0 });
+    await recompute();
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls[0][0].days[1].items.map((i) => i.doses.map((d) => d.name))).toEqual([['A', 'B']]);
   });
 
   it('an edit made while its push is in flight stays queued and is pushed next (med-w4nq)', async () => {
@@ -5745,6 +5788,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
     expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ storeFailed: null, integrityErrors: 0 });
     expect(await a.sync.describeSyncStatus(ctx)).toMatch(/^Synced [^·]*$/); // junk is not worth a warning
+    expect((await a.sync.recordsPort(ctx).horizonBasis()).caughtUp).toBe(true); // nor worth holding the widget's list
   });
 
   it.each([
@@ -5845,6 +5889,54 @@ describe('ordinary compaction claims only what this device holds', () => {
     expect(await c.ids(/^bp-/)).toEqual(['bp-1', 'bp-3']);
     expect(await c.ids(/^w-/)).toHaveLength(510);
   }, 60000);
+
+  // bd med-3p2h.1: the widget's list waits for caughtUp.
+  it('a new phone that cannot read the saved state is not caught up for the widget until it can; one that was whole before stays so', async () => {
+    const { server, ctx, a, saveOnB } = await markedDevice();
+    const caughtUp = async (d) => (await d.sync.recordsPort(ctx).horizonBasis()).caughtUp;
+    const errors = async (d) => (await d.sync.getSyncStatus(ctx)).integrityErrors;
+    expect([await a.sync.hasCaughtUp(), await caughtUp(a)]).toEqual([true, false]);
+    const retried = await reopen(server, ctx); // the next start cannot read it either
+    await retried.sync.pullOnOpen(ctx);
+    expect([await errors(retried), await caughtUp(retried)]).toEqual([1, false]);
+    server.snapshotGarbled = false;
+    const healed = await reopen(server, ctx);
+    await healed.sync.pullOnOpen(ctx);
+    expect([await errors(healed), await caughtUp(healed)]).toEqual([0, true]);
+
+    // B compacts again, and this phone, behind that, cannot read the new saved state.
+    const idb = indexedDB;
+    await saveOnB('bp-3');
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    vi.stubGlobal('indexedDB', idb);
+    server.snapshotGarbled = true;
+    await healed.sync.pullOnOpen(ctx);
+    const again = await reopen(server, ctx); // the one more try fails too
+    await again.sync.pullOnOpen(ctx);
+    expect([await errors(again), await caughtUp(again)]).toEqual([1, true]);
+    expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+  }, 30000);
+
+  it('two tabs of a new phone that cannot read the saved state: the slower one does not take it for whole', async () => {
+    const { server, ctx } = await setup();
+    server.snapshotGarbled = true;
+    const slow = await device(server, ctx);
+    const quick = await reopen(server, ctx);
+    let first = true;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (first && String(url).endsWith('/snapshot')) {
+        first = false;
+        await quick.sync.pullOnOpen(ctx);
+        expect(await quick.sync.hasCaughtUp()).toBe(true);
+      }
+      return server.fetch(url, init);
+    });
+    await slow.sync.pullOnOpen(ctx);
+    expect(first).toBe(false);
+    expect((await slow.sync.recordsPort(ctx).horizonBasis()).caughtUp).toBe(false);
+  });
 
   it('the reload of a marked store fails half way: nothing moved, the next start does it', async () => {
     const { server, ctx } = await markedDevice();

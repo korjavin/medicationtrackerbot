@@ -234,6 +234,10 @@ Inside the iOS app (no Web Push in WKWebView) the same horizon is also
 scheduled on the device as local notifications, capped at iOS's 64 — see
 [docs/ios.md](ios.md#reminders-as-local-notifications-bd-med-w6gx5).
 
+After each device schedule the page also hands the shell the list behind the
+phone's home-screen widget (`widget.set`), when the shell lists that op — see
+[docs/cloud-mode.md](cloud-mode.md#widget-list-bd-med-3p2h1).
+
 **Telegram dose reminders and the re-fire chain.** A med reminder sent over
 Telegram carries `Confirm`/`Snooze` buttons whose `callback_data` is the slot
 stem `s:<slotUnix>`, and the relay re-arms an hourly re-fire after every send

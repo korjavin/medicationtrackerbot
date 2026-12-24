@@ -838,13 +838,21 @@ async function readPending() {
 // bootstrap. The horizon is fenced only when pending is 0: then every local
 // write has a server seq at or below the cursor. skewMs is how far this device's
 // clock is ahead of the server's, 0 when never measured (noteServerDate).
+// caughtUp, for the widget list (bd med-3p2h.1): false = the bulk of the account
+// may be missing here. Unlike hasCaughtUp() also after a first load whose saved
+// state could not be read (integrityErrors, see bootstrap). A store that was
+// whole once stays caught up when a later saved state cannot be read: it lacks
+// some changes at most, and the mark may never go.
 async function readHorizonBasis() {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(['sync_meta', 'pending'], 'readonly');
     const seqReq = tx.objectStore('sync_meta').get('localLastSeq');
     const skewReq = tx.objectStore('sync_meta').get('clockSkewMs');
+    const tailReq = tx.objectStore('sync_meta').get('tailCaughtUpAt');
+    const wholeReq = tx.objectStore('sync_meta').get('wasWhole');
+    const markReq = tx.objectStore('sync_meta').get('integrityErrors');
     const countReq = tx.objectStore('pending').count();
-    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0 });
+    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0, caughtUp: tailReq.result != null && (!markReq.result || wholeReq.result === true) });
     tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
@@ -1305,6 +1313,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
   // reaches on any write — so the guard has to live here, at the one place that
   // calls replaceAllRecords. An import that starts after this check moves
   // importGen, which the replace below compares.
+  const pulled = await hasCaughtUp(); // before meta: another tab may mark the store, then pull
   const meta = await readMeta();
   if (meta.forceSnapshotPending && !overtaken) return null;
   epoch = { ...epoch, importGen: (seen ?? meta).importGen };
@@ -1365,6 +1374,8 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
         localLastSeq: Math.max(meta.localLastSeq ?? 0, body.snapshot_seq), lastSnapshotSeq: body.snapshot_seq,
         importBumpSeq: null, integrityErrors: meta.integrityErrors || 1,
       };
+      // What the mark does not say: the bulk is here, from before (readHorizonBasis).
+      if (pulled && !meta.integrityErrors) cursor.wasWhole = true;
     }
   }
   try {
@@ -2770,7 +2781,7 @@ export function recordsPort(ctx, origin = ORIGIN_EXTERNAL, { deferFlush = false 
     update: (recordType, recordId, fn) => writeRecord(ctx, recordType, { recordId }, origin, { flush, update: fn }),
     del: (recordType, recordId) => writeRecord(ctx, recordType, { recordId, clientTs: Date.now(), deleted: true }, origin, { flush }),
     // { seq, pending, skewMs } for the relay PUT (bd med-wi09.14, med-zhrx,
-    // reminders.js).
+    // reminders.js), caughtUp for the widget list.
     horizonBasis: async () => {
       await bootstrapIfNeeded(ctx);
       return readHorizonBasis();

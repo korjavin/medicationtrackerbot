@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
+import { JSDOM } from 'jsdom';
 import { loadDbEnv } from './helpers/db-harness.js';
 import { allowConsoleNoise, getGlobalSpies } from './helpers/setup.js';
 
@@ -159,6 +163,34 @@ describe('db.js store behavior', () => {
       expect(getGlobalSpies().warnSpy).toHaveBeenCalled();
     } finally {
       cleanup();
+    }
+  });
+
+  // DataStore checks a read's order, then writes. That is safe only while two
+  // writes land in the order they were asked for (bd med-4g8q). Real Dexie, real files.
+  it.each([['still closed', false], ['open', true]])('a newer cache write asked for while an older one runs is the one that stays, database %s', async (_name, open) => {
+    const { window } = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://example.test/', runScripts: 'outside-only' });
+    try {
+      Object.assign(window, { indexedDB: new IDBFactory(), IDBKeyRange, structuredClone, SyncDebug: { info() {} } });
+      for (const f of ['../../vendor/dexie.min.js', '../db.js', '../data-store.js']) {
+        window.eval(readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8'));
+      }
+      const { ApiCache } = window.MedTrackerDB;
+      if (open) await ApiCache.set('other', 1);
+      const set = ApiCache.set;
+      let newer;
+      let olderDone = false;
+      ApiCache.set = (key, data) => {
+        const write = set(key, data);
+        // The older write has passed its check and is on its way: now the newer one.
+        if (data.length !== 2) newer = window.DataStore.setCachedWithTags(key, ['Toast', 'Soup']).then(() => olderDone);
+        return write.then(() => { if (data.length !== 2) olderDone = true; });
+      };
+      await window.DataStore.fetchFresh('food_x_v2', async () => Array(5000).fill('Toast')); // the larger one is the older
+      expect(await newer).toBe(true);
+      expect(await ApiCache.get('food_x_v2')).toEqual(['Toast', 'Soup']);
+    } finally {
+      window.close();
     }
   });
 });

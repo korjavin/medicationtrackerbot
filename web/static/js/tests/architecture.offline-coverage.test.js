@@ -159,11 +159,7 @@ const ALLOWLIST = [
     // ---- Food split sub-files (orchestrator + mutation-only / non-API helpers) ----
     {
         file: 'food/index.js',
-        reason: 'orchestrator: day-nav + macros-toggle binding only. The section-landing reads live in log.js / products.js, which both read vault-served data through apiCall (see their entries)',
-    },
-    {
-        file: 'food/log.js',
-        reason: 'daily-log reads go through apiCall, served from the local vault by the cloud shim (web/cloud/js/apishim.js) — inherently local-first with no network read; the cachedFetch primitive only wraps raw-network fetches that 404 in cloud mode',
+        reason: 'orchestrator: day-nav + macros-toggle binding only. The section-landing reads live in log.js (loadSWR) / products.js (see its entry)',
     },
     {
         file: 'food/products.js',

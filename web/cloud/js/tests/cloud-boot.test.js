@@ -320,7 +320,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
 
   // bd med-inf4.11: a drain that brought records hands them to the reminder
   // recompute (reminders.js gates it to the app shells and debounces it).
-  it('hands a drain with arrivals, and only that, to the reminder recompute', async () => {
+  it('hands a drain that brought records or reached the tail, and only that, to the reminder recompute', async () => {
     let drainOpts;
     const seen = [];
     await runBoot({
@@ -334,17 +334,21 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
           startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
           getSyncStatus: async () => ({ authExpired: false }),
         },
-        'reminders.js': { recomputeOnArrival: (ctx, info) => seen.push([ctx.accountId, info.arrived]), recomputeAndPush: async () => {} },
+        'reminders.js': { recomputeOnArrival: (ctx, info) => seen.push([ctx.accountId, info.arrived, info.tail]), recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
       },
     });
     const flush = () => new Promise((r) => setTimeout(r, 0));
-    await drainOpts.onSettled({ resumed: true, arrived: false, failed: null, tail: true });
+    await drainOpts.onSettled({ resumed: true, arrived: false, failed: 'offline', tail: false });
     await flush();
     expect(seen).toEqual([]);
     await drainOpts.onSettled({ resumed: false, arrived: true, failed: null, tail: true });
     await flush();
-    expect(seen).toEqual([['a', true]]);
+    expect(seen).toEqual([['a', true, true]]);
+    // A finished pull that brought nothing: reminders.js runs only if the widget's list waits for it (bd med-3p2h.1).
+    await drainOpts.onSettled({ resumed: true, arrived: false, failed: null, tail: true });
+    await flush();
+    expect(seen.slice(1)).toEqual([['a', false, true]]);
   });
 
   // bd med-zhrx: a sync that found another clock offset uploads the reminders
