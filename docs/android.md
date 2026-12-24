@@ -1729,7 +1729,7 @@ WebView 113.
   and `shell manifest cut <kind> …ms=<n>`: `cut
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad … aside bytes=<n>` (what was set
   aside, blobs included; left out if it can't be read) or
-  `bad … aside failed <class>` (next section), `unfinished` (the MANIFEST beside a bad log, not cut), `no-folder`, `no-log`, `not-needed` (the WebView is
+  `bad … aside failed <class>` (next section), `unfinished` (not cut, because the other file is bad), `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`;
   for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
   `not-needed`, `no-lock`, `in-use` (another process has the database open; tried again
