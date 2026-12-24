@@ -104,9 +104,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     /// provisional one while a load is in flight.
     private var committedHost: String?
     /// Local mode's optional lock (bd med-o7zq.8, LocalLock.swift).
-    @Published private(set) var lock = LocalLock(on: UserDefaults.standard.bool(forKey: LocalLock.onKey)) {
-        didSet { UserDefaults.standard.set(lock.on, forKey: LocalLock.onKey) }
-    }
+    @Published private(set) var lock = LocalLock(on: LockStore.app.load(), store: { LockStore.app.set($0) })
     /// "Copy diagnostics" ran (bd med-w6gx.24): RootView confirms it.
     @Published var diagCopied = false
     /// The live shell, for the Home Screen quick action (QuickAction below).
@@ -204,10 +202,18 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
             copyDiagnostics()
         }
         #if DEBUG
-        if let link = Shell.qaCapture { capture(link) } // nothing committed yet: only the slot
+        let qaErase = defaults.bool(forKey: "wgQAEraseLocal")
+        if let link = Shell.qaCapture {
+            capture(link) // nothing committed yet: only the slot
+        } else if qaErase || defaults.string(forKey: LocalOrigin.qaSceneKey) != nil {
+            // The slot outlives the launch, so the link of add-device-from-link
+            // would open its join dialog over the scenes after it (bd med-7hr6).
+            // A link opened during this launch still lands in the slot.
+            setInvite(nil)
+        }
         // native-local-erased: local.erase's wipe on the seeded store before
         // the first page, which then has nothing left (W1).
-        if UserDefaults.standard.bool(forKey: "wgQAEraseLocal") {
+        if qaErase {
             Task {
                 let left = await Shell.eraseLocalOrigin(proceed: { true })
                 diag("qa local erase \(left.map(String.init) ?? "cancelled")")
@@ -382,22 +388,28 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     func didEnterBackground() {
         if local { LocalOrigin.includeInBackup() }
         lock.background()
-        if concealed {
-            // A share, export or print sheet would stay over the lock screen (a
-            // vault export in it); closing it deletes the temp file.
-            let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-            scene?.windows.first?.rootViewController?.dismiss(animated: false)
-            Downloads.shared.dropExports()
-            PhotoPicker.drop()
-            UIPrintInteractionController.shared.dismiss(animated: false)
-        }
+        if concealed { closeSheets() }
+    }
+
+    /// A share, export or print sheet would stay over the lock screen (a
+    /// vault export in it); closing it deletes the temp file.
+    private func closeSheets() {
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        scene?.windows.first?.rootViewController?.dismiss(animated: false)
+        Downloads.shared.dropExports()
+        PhotoPicker.drop()
+        UIPrintInteractionController.shared.dismiss(animated: false)
     }
 
     /// The app became active (after applySettings): the lock prompts once per
     /// launch or return from the background.
     func didBecomeActive() {
         let setting = UserDefaults.standard.bool(forKey: LocalLock.settingKey)
-        if let attempt = lock.activate(local: local, setting: setting) { authenticate(attempt) }
+        let wasOpen = !concealed
+        if let attempt = lock.activate(local: local, setting: setting) {
+            if wasOpen { closeSheets() } // switched on in iPhone Settings: the background left them open
+            authenticate(attempt)
+        }
         // Notifications newly allowed (the reminders Enable's system prompt, or
         // iOS Settings): the token arrives and the page hears 'token' (bd med-erq1.4).
         Task { await registerPush() }
@@ -471,16 +483,28 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         }
     }
 
-    /// Local onboarding's choice, or Settings → App lock (bridge op lock.set):
-    /// turning the lock on, or off while it is
-    /// still on, applies only after the phone confirmed its owner.
-    func setLock(_ on: Bool) async -> Bool {
+    /// Settings → App lock (bridge op lock.set): turning the lock on, or off
+    /// while it is still on, applies only after the phone confirmed its owner.
+    /// `attempt`: the lock's when the page asked, so a background since then
+    /// makes the answer late (LocalLock.confirmed). Returns whether the choice
+    /// is in force, so the page's row shows the real state; throws `not stored`
+    /// when the phone could not keep it (LockStore), with nothing changed.
+    func setLock(_ on: Bool, since attempt: Int) async throws -> Bool {
         guard on || lock.on else { return true }
         let reason = on ? "Turn on the lock for Med Tracker" : "Turn off the lock for Med Tracker"
-        guard await DeviceAuth.check(reason: reason) == .ok else { return false }
-        UserDefaults.standard.set(on, forKey: LocalLock.settingKey)
-        lock.confirmed(on: on)
-        return true
+        let result = await DeviceAuth.check(reason: reason)
+        #if DEBUG
+        // Flow QA (Debug only): `-wgQALockLate YES` holds the answer until the
+        // app is in the background, the order a real phone rarely gives.
+        if UserDefaults.standard.bool(forKey: "wgQALockLate") {
+            while attempt == lock.attempt { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        #endif
+        if result == .ok, try lock.confirmed(on: on, since: attempt) {
+            // A late yes that came after the return: no activation follows, so ask now.
+            if concealed, UIApplication.shared.applicationState == .active { didBecomeActive() }
+        }
+        return lock.on == on
     }
 
     /// Mode or account changed: open the new home (or `url` on it), or stop the old page.
@@ -774,6 +798,8 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         case "local.reset" where local:
             // The page has erased its own storage (local-policy.js eraseDevice);
             // the shell's share of this vault is its reminders and host mirror.
+            // The state first (bd med-4kmt.6): a failed write still clears the rest, but never answers success.
+            let (_, unset) = LocalState.app.handle(["set": "none"])
             UserDefaults.standard.removeObject(forKey: LocalOrigin.hostsKey)
             // A stale account must not come back on a later leave.clear {back} (bd med-w6gx.28, Android #1217).
             UserDefaults.standard.removeObject(forKey: Shell.leaveHostKey)
@@ -784,19 +810,32 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
             LocalOrigin.resetAttest(body["args"] as? [String: Any] ?? [:])
             Task {
                 await Notifications.shared.remove(vault: LocalOrigin.host)
-                replyHandler(true, nil)
+                replyHandler(unset == nil ? true : nil, unset)
             }
+        // none | has-data | lost for the local origin (bd med-4kmt.6): the page decides, the shell stores.
+        case "local.state" where local:
+            let (reply, error) = LocalState.app.handle(body["args"] as? [String: Any] ?? [:])
+            if error != nil { diag("shell local.state failed") }
+            replyHandler(reply, error)
         // Settings → App lock (bd med-o7zq.39, local-policy.js mountLocalLockRow;
         // twin of Android med-nt9p.32.9). Same key as iPhone Settings → Lock, so
         // both stay in sync. available: the phone can check its owner. lock.set
-        // is the intro's Start path: true once applied, false when cancelled.
+        // answers whether the choice is in force: false when cancelled, error
+        // "not stored" when the phone could not keep it (bd med-o7zq.50).
         case "lock.status" where local:
             replyHandler(["on": lock.on, "available": DeviceAuth.available], nil)
         case "lock.set" where local:
             let on = (body["args"] as? [String: Any])?["on"] as? Bool == true
             // No passcode: DeviceAuth.check lets anyone in, so there is nothing to turn on.
             guard !on || DeviceAuth.available else { return replyHandler(false, nil) }
-            Task { replyHandler(await setLock(on), nil) }
+            let attempt = lock.attempt // before the Task: a background may run first
+            Task {
+                do { replyHandler(try await setLock(on, since: attempt), nil) }
+                catch {
+                    diag("shell lock.set not stored")
+                    replyHandler(nil, error.localizedDescription)
+                }
+            }
         // The pending-invite slot (bd med-ta2n.11, InviteSlot): the page reads it once per boot.
         case "invite.pending":
             replyHandler(InviteSlot.pending() ?? NSNull(), nil)
@@ -1012,6 +1051,8 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     /// localStorage keys besides the marker): 0 = wiped, -1 = the wipe failed
     /// to run, nil = `proceed` said no (nothing touched). A delete blocked by
     /// a connection still open waits up to 10 s, then counts as left.
+    /// local.state goes to none first (bd med-4kmt.6), or the next local start
+    /// would call this wipe a loss; if that can't be stored, nothing is wiped (-1).
     static func eraseLocalOrigin(proceed: () -> Bool) async -> Int? {
         let config = WKWebViewConfiguration()
         config.limitsNavigationsToAppBoundDomains = true // as the shell's own view
@@ -1029,6 +1070,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         }
         guard ok, view.url?.host?.lowercased() == LocalOrigin.host else { return -1 }
         guard proceed() else { return nil }
+        guard (try? LocalState.app.set(.empty)) != nil else { return -1 }
         let left = try? await view.callAsyncJavaScript("""
             const settle = (q) => new Promise((r) => { q.onsuccess = q.onerror = () => r(); });
             const names = async () => ((await indexedDB.databases()) || []).map((d) => d.name);
@@ -1139,14 +1181,23 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
       const h = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.wgChrome;
       if (!h) return;
       if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-      const clear = (c) => !c || c === 'transparent' || /^rgba\(.*,\s*0\)$/.test(c);
       // Paint order, not DOM ancestry: a transparent full-screen layer (a sheet's
       // tap-catching backdrop) is a child of <body>, so walking its parents hit
       // body's legacy white instead of the opaque layer painted under it (med-o7zq.44).
+      // A translucent layer is mixed over what is under it, down to the first
+      // opaque one (med-7yb1); none there: '', and the band keeps its colour.
+      // ponytail: background-color only, as rgb()/rgba() (all the app's backgrounds
+      // compute to that); gradients, images and element opacity are not counted.
       const bg = (x, y) => {
+        const mix = [0, 0, 0];
+        let left = 1;
         for (const el of document.elementsFromPoint(x, y)) {
           const c = getComputedStyle(el).backgroundColor;
-          if (!clear(c)) return c;
+          if (!/^rgba?\(/.test(c)) continue;
+          const [r, g, b, a = 1] = c.match(/[\d.]+/g).map(Number);
+          [r, g, b].forEach((v, i) => { mix[i] += left * a * v; });
+          left *= 1 - a;
+          if (!left) return 'rgb(' + mix.map(Math.round).join(', ') + ')';
         }
         return '';
       };
@@ -1161,6 +1212,10 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
       const soon = () => { if (!timer) timer = setTimeout(sample, 150); };
       addEventListener('load', soon);
       addEventListener('resize', soon);
+      // Once a scroll has rested, never during it: every event restarts the wait
+      // (WebKit has scrollend only from 26.2). Capture: inner scrollers too.
+      addEventListener('scroll', () => { clearTimeout(timer); timer = setTimeout(sample, 150); },
+        { capture: true, passive: true });
       new MutationObserver(soon).observe(document.documentElement,
         { subtree: true, childList: true, attributes: true, attributeFilter: ['class', 'hidden', 'open'] });
       soon();

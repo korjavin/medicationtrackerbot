@@ -448,7 +448,25 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   posts every row now due and arms the next. Doze rate-limits allow-while-idle
   alarms per app, so same-time reminders share one wake and a late wake still
   posts what it missed (rows missed by over an hour, e.g. while the phone was
-  off, are dropped). Without notifications it stores the rows and arms
+  off, are dropped). A new list keeps a stored row that came due at most 5
+  minutes ago, has not rung and whose tag the page still names, in `openTags` or
+  among its items (bd med-9chj): Android fires an alarm set again some 5 s later
+  at the earliest, or once a starting app's main thread is free, and a list in
+  between used to drop the dose. Limits: a full
+  phone that refused the "has rung" mark rings the dose again at each start
+  within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
+  workout moved to later the same day, in those seconds still rings for its old time;
+  a dose taken within about 2 s before the late ring rings briefly and clears itself
+  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
+  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  until the time of the last ring is reached again (med-wxc5). A list that names a dose only
+  as a passed item was built before its time: a reminder that has rung by then stays in the
+  shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
+  until the list built after the take arrives, however long the busy app holds it; if the app
+  dies before that, until the next start. A slot with two doses, one taken, rings late with both names; a dose
+  taken on another device and not pulled yet rings; a row the phone never stored (dose
+  created seconds before its time) has no first ring; switching to Telegram only in
+  those seconds still rings once here. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
@@ -1091,9 +1109,21 @@ the same way.
   today's edge and in the weekly range. All stored logs are compared before and
   after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
   WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
+- **`meds-second-tap`** (on its own; bd med-jr5c): two `adb input tap`s 120, 300 and
+  900 ms apart on Take and Skip, on the Timeline and on Today, also where the toast
+  comes up: only the first may write, and one tap after the pause writes once.
+  Three jobs run side by side: the five places, and twice 24 tries on Today's
+  Take. In half of those the page is kept busy across the end of the pause, so
+  that it gets the second tap only after it. All tries are made and counted;
+  `results.secondTap.rows` has for each when the second finger went down, when
+  its click came, when the pause ended, the writes and whether the try was
+  valid; `counts` has the sums per place.
+  WebView 113 and 124.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
-  be done, 10-20 rounds each; then coming straight back without a kill.
+  be done, 10-20 rounds each; then coming straight back without a kill; then a
+  note still being typed must be stored after Home, screen off and the phone's
+  Back (bd med-3i4z, `results.workoutHide.notes`).
   `results.workoutHide.rounds` holds each round's times from the tick; only the
   `early` ones (hidden before the 0.8 s autosave timer) tell the save on hide
   from the timer, and API 35 rarely gives one.
@@ -1271,6 +1301,84 @@ invite, never claims it), three parts that run whatever the others did:
   thread, the app's peak memory.
 - The release build of the same run, signed with a throwaway key: the page starts
   and writes, and there is no log, no directory and no waiting list.
+
+**`log-cut`** (bd med-4kmt.13; dispatch alone, on API 34 = WebView 113 and API
+35 = WebView 124): [the cut of the database log](#the-cut-of-the-database-log-bd-med-4kmt13).
+A broadcast to the boot receiver starts the process, and so the cut, without a
+WebView: with a clean end no byte in the folder changes; half a piece added by
+hand is gone and nothing else is; a save and two more starts keep every record;
+a forced throw and a forced out-of-memory do not stop the start;
+`results.logCut.ms` is the cut's time over a log of 4 and of 32 MB.
+
+**`bad-log`** (bd med-4kmt.22; dispatch alone, on API 34 = WebView 113 and API 35 =
+WebView 124): [a damaged database is set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22).
+Damage made by hand behind the app's real log and MANIFEST. The shapes that only look
+damaged: nothing is set aside and every record opens. The move forced to fail
+(`files/wgQALogCut` = `stay`): the loss as before. 12 tries on a full phone, with 3.5 MB
+and with no room: a broadcast starts the process without a WebView, every file is in
+`no_backup` byte for byte, then the loss screen. Start new keeps them. An erase that can't
+delete them says so, and after a restart Settings → Erase in the empty app does.
+
+**`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
+35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
+the plain document. In front: a new process, the cut's line before its first WebView
+line, never "in-use" at its end, 1, 2, 3 in a row, also with `quiet` (no message; `kept` tells whether an owed
+one was seen to stay), 2 with `fresh`, a message sent behind the call unanswered. A fourth within a
+minute: ended, not started, the system message on the screen, also without the
+notification permission. In the background: nothing starts; opened by hand 0 and the message
+owed (or already said by the app's own page, which starts first). Ended by hand after a restart, opened
+from the launcher and from Recents: 0. Measured in `results.appRestart.dueInRestart`: 30 reminders stored, one due
+around the restart; whether it rang, and whether it was due while no process could ring it. Twice fails.
+
+**`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
+forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
+(`wgQAPinScreen`). In between: the 10 s of a late yes with the clock moved and with
+the process ended, a yes that a busy app handles late (`wgQALateHandling`), and the
+activity recreated under the prompt. `results.lockRace.prompt` names the window and process that show
+the real PIN and the phone's sensors. The hooks are in `src/debug` only. API 31's WebView can't run
+the app, so there it checks the unlock prompt only.
+
+**`lock-store`** (bd med-frxn): the lock turned on and off while every preferences
+write fails: the page's message, the switch, a return from Home, a new activity in
+the same process and a restart must all agree. Where the build has `app.restart`,
+one restart goes through it. Then a kill right after a stored change, the PIN
+cancelled or left (no message), a switch-on yes handled after the return (both
+`lock-race` hooks: it must ask by itself), and once each way a really full disk
+(`full-disk.mjs`), then room again.
+
+**`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
+app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
+from Home by the app's icon and 30 by `am start`; then a few times each: a cancel
+(no second prompt, also after the focus comes back), a focus that comes late (the
+notification shade over the return: nothing is asked until it closes), split
+screen (Unlock works without the focus), Home with the prompt open, screen off and on, rotation, a cold start, a notification tap. No page in the
+window before the PIN. `results.lockPrompt.count` holds the numbers,
+`lock-prompt-events.txt` the resume, focus and prompt times of each return. A
+try in which Android killed the app as not responding (the software GPU can need
+6 s for one page frame) is listed in `killed` and made again, at most 5 in all.
+
+**`reminder-press-full`** (bd med-5zu8; dispatch alone): Take, Skip and Snooze
+30 min pressed on a completely full disk ([`full-disk.mjs`](../android/qa/full-disk.mjs)).
+The reminder stays and nothing is stored, also after the process ended; with room
+the same press counts once (Take: one dose, stock down by one, also one open later;
+Snooze: one alarm, 30 min after the second press).
+
+**`reminder-due-start`** (bd med-9chj; dispatch alone): a real medication falls
+due while the app starts. A start sends up to three lists; each sets the alarm
+again, which Android then fires about 5 s later at the earliest, and an alarm also
+waits while the starting app keeps its main thread busy. So a list can come after
+the dose's time and before its alarm. The closed app is opened some seconds before
+the time, with repeats on and off: the reminder rings once; so does the
+repeat, reached by setting the clock forward, and a dose due during an
+`app.restart`. A dose taken just before its time, or after it and before the
+ring and before `app.restart`, stays quiet; one snoozed then comes back at the end of
+the snooze. A reminder that has rung stays in the shade when a list built before its
+time comes after the ring (bd med-yrpo), and leaves it when the dose is taken in the
+app, also while such a list waits (`left`: seconds from the take). For these, and once
+for a list before the ring, the script holds the open page's list back and hands it over
+at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
+`ORDERS` in the script says which order a case needs; a try in another order is made
+again (`results.reminderDueStart.tries`).
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -1573,6 +1681,7 @@ and `<device-transfer>`) and the same list in
 | In the backup set | Why |
 |---|---|
 | `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb` (+ `.blob`) | the local-mode records (dir names from the spike's `run-as` listing) |
+| `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0` | the same records where a newer WebView keeps them in SQLite ([below](#a-database-in-sqlite-bd-med-78aw)) |
 | `shared_prefs/wg_trial.xml` | the Android trial pass + counter (bd med-nt9p.32.8.4): Keystore keys never restore, so a reinstall rejoins its trial bucket only through this file |
 
 Everything else is **out**: every account origin's WebView data (decrypted
@@ -1616,6 +1725,356 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup
 |---|---|
 | Emulator API 34 (run `39245263862`) | PASS, cloud backup and D2D: set = `_manifest` + the local origin's leveldb only (~24 KB); restored dir = that dir + empty standard dirs; local marker back |
 | Owner phone (D2D or Google One restore) | not run — the owner decided to skip it (2026-12) |
+
+### A database in SQLite (bd med-78aw)
+
+Chromium has a trial (`IdbSqliteOnDiskRollout`, off by default, can be switched on
+remotely) that keeps **new** IndexedDB stores in SQLite, in the folder without a
+suffix; an existing LevelDB store stays LevelDB unless a stage of the trial moves
+it. Without that folder in the rules such a phone's records were in no backup.
+The log cut, set-aside and repair below only know LevelDB.
+
+What a WebView does with a restored SQLite folder and no LevelDB one (read in
+Chromium's `bucket_context.cc` at each milestone's branch; 113 and 161 also seen on the emulator):
+
+| WebView | Trial off | Trial on |
+|---|---|---|
+| up to 146 | not read, the app starts empty (140 to 146 have a switch, off by default, that would use SQLite) | – (no trial yet) |
+| 147 to 158 | not read, the app starts empty, and the folder is **deleted** at that start | the same in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, else read |
+| 159 and later | read | read; not in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, which delete it |
+
+If both folders are there (147 and later), LevelDB is used and the SQLite one
+deleted; in the stage `UseSqliteOnly` it is the other way round, for an existing
+LevelDB store without a backup too.
+
+**Accepted limit for 1.0:** on an old WebView the app starts empty after the
+move, and a later WebView update deletes those records on that phone.
+(On 147 to 158 without the trial the first start deletes them, see the table.)
+Until then the unread folder counts towards the 25 MB too. SQLite's `-wal` file
+can grow to about 40 MB before Chromium shortens it, so after a very large import
+the cloud backup may be skipped for a while.
+
+**Erase and "Join and erase"** delete the SQLite folder on a WebView older than
+140, where nothing can open it (`LogCut.eraseAside`); if that fails, the erase did
+not finish. "Start new" keeps it. **Limit:** from 140 on the shell can't tell
+whether it is the open database, and leaves it alone. On 140 to 146 an unread
+folder therefore stays after an Erase that says it is done. Updating Android System
+WebView (to 147 or later, in every stage but `UseSqliteOnly`) or uninstalling the app
+removes those records too; after uninstalling,
+Google's backup copy can bring them back on a reinstall until a later backup
+replaces it, as for LevelDB. From 147 on the WebView deletes the unread folder
+itself; in the stage `UseSqliteOnly` that is the LevelDB one.
+
+**Diagnostics:** every process start (before the first unlock: the first WebView) says which folders hold a database, by
+file names only: `shell engine <leveldb|sqlite|both|none> webview=<version>`
+(the latest line of each kind is kept). `both`, or `sqlite` on a WebView before
+159, means records that this WebView may not read. No path, no content.
+
+**Emulator proof:** QA scenario `sqlite-backup` with WebView 161 from a Chromium
+snapshot; `local-backup` runs with it too (its test config has the trial on).
+
+```bash
+gh workflow run android-qa.yml --ref <branch> -f scenario=sqlite-backup -f webview_snapshot=true
+gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup -f webview_snapshot=true
+```
+
+## The cut of the database log (bd med-4kmt.13)
+
+IndexedDB in the WebView is a LevelDB folder, and its newest `.log` file takes
+every save first. A stop can cut the last record in half. WebView below
+160.0.8195.60 then writes on **behind** that half record; the start after that
+finds a damaged log and **deletes the whole database**, in local mode the
+person's only copy. So the shell takes the unfinished end off before the engine
+opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracker/LogCut.kt)).
+The folder's MANIFEST, the engine's list of its own files, has the same format
+and the same fault, and gets the same cut. No real stop has left half a record
+there so far (0 of 1,921); made by hand it cost the database 20 of 20 times on
+WebView 113.
+
+- **When:** once per process and finished before its first WebView: in
+  `App.onCreate`, and again on the line before every `WebView(...)`, because
+  while Android backs the app up `App.onCreate` does not run. An ordering, never
+  a timer; a second caller waits for the first. Also before
+  `WebView.setWebContentsDebuggingEnabled`, which starts the engine. A process
+  started before the phone's first unlock can't read the folder and makes no
+  WebView; it leaves the cut to the first WebView. **A new `WebView(...)` in the
+  app needs `LogCut.beforeWebView` on the line above it** (`LogCutTest` checks).
+- **Which WebView:** the check runs on every version. Only the cut of an unfinished end depends on
+  the installed package's version, all four numbers: from 160.0.8195.60 on that end stays, because
+  the engine there drops it itself and starts a new log. It still writes on behind a write that a full
+  phone refused, in the same process, and by its source still deletes a damaged database, so
+  [setting it aside](#a-damaged-database-is-set-aside-bd-med-4kmt22) has no limit. A version that
+  can't be read runs the cut.
+- **What it costs:** every start reads the whole newest log. Emulator, median of 5: 32 ms for 4 MB and
+  134 ms for 32 MB on WebView 113, 202 and 326 ms on 124.
+- **What:** in the local origin's folder (the one the
+  [backup rules](#local-mode-backup-bd-med-nt9p325) name) the `.log` with the
+  highest number, never the latest time. It is read from its first byte, one
+  32 KB block in memory at a time, every piece's check number included. Only
+  when nothing before the end is bad **and** the file ends inside a record, it
+  is shortened to the end of the last complete record and synced. What goes is
+  what the engine's own reader drops at that place. Then the same for the one
+  MANIFEST that `CURRENT` names; an error at one file doesn't keep the other
+  from being checked. `CURRENT` is only read. When it is missing, is anything but
+  `MANIFEST-<number>` and a line end (a path counts as invalid), or names a file
+  that isn't there, no MANIFEST is touched.
+- **What counts as bad** is exactly what the engine's reader reports as damage (LevelDB's
+  `db/log_reader.cc`, the same file in WebView 113, 124 and 160.0.8195.60; bd med-4kmt.22), because on such a report it deletes the database.
+  Four shapes that only look damaged follow it too. In the last, partly filled block a
+  piece that claims more bytes than the file has is an unfinished end, whatever its type and
+  length say. A first piece without content, then the record from its start, is fine.
+  A piece of type 5 with a right check number is the reader's own number for the end of the
+  file: cut there. One of type 6 outside a record is passed over. LevelDB doesn't write the
+  last three today. [`leveldb-refused.mjs`](../android/qa/leveldb-refused.mjs) compares the rule
+  with a copy of the reader, over 40,000 rebuilt refused writes, 40,000 with saves and clean-ups and 40,000 random logs: no difference.
+- **Never touched:** a file with a clean end or with zeros at its end; every other file in
+  the folder, a MANIFEST that `CURRENT` doesn't name included; an account's folder; Local
+  Storage. Nothing is written or copied, and only [a damaged
+  database](#a-damaged-database-is-set-aside-bd-med-4kmt22) is moved, all of it.
+- **Only under the engine's own lock:** an old process of the app that is still
+  alive could go on writing behind the cut, and that would damage a healthy
+  database. So the shell first takes the engine's lock on the existing `LOCK`
+  file, without waiting, holds it over both cuts and lets it go before the first
+  WebView. Held by another process, or any error while taking it: nothing is cut
+  in this start. No `LOCK` file: nothing is cut either, and the file is not made;
+  without the lock, cutting nothing is the safe side. Its size and time don't change.
+  It is in the backup, so a restored phone gets the cut in its first start (scenario
+  `local-backup` checks). **No other code may ever open `LOCK`:** closing it
+  while our own engine runs drops the engine's lock (`LogCutTest` checks).
+- **The rule** is [`android/qa/leveldb-log.mjs`](../android/qa/leveldb-log.mjs);
+  the Kotlin copy must answer the same for every file in
+  `android/app/src/test/resources/leveldb-log/` (written by
+  `leveldb-log-cases.mjs`). Change the script first, never the copy alone.
+- **It can't stop a start:** everything is caught, out-of-memory included, and
+  the cut is not tried again in that process.
+- **Diagnostics:** one line per file and process, `shell log cut <kind> …ms=<n>`
+  and `shell manifest cut <kind> …ms=<n>`: `cut
+  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad … aside bytes=<n>` (what was set
+  aside, blobs included; left out if it can't be read) or
+  `bad … aside failed <class>` (next section), `unfinished` (not cut: the WebView is new enough, or the other file is bad), `no-folder`, `no-log`,
+  `changed` (the file grew while it was read) or `error <class>`;
+  for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
+  `no-lock`, `in-use` (another process has the database open; tried again
+  for about a second [after a restart](#the-restart-on-a-full-phone-bd-med-4kmt19)) and an
+  error while taking the lock stand for both files, in the log's line.
+  The two times add up to all that the check adds to a start, but for storing the
+  last line. No path, no content. `clean`, `unfinished` and `no-folder` say that nothing was
+  wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
+  because every reminder's start writes one and they would push out the line
+  about a cut. Every other kind stays, each time.
+
+Limits:
+
+- **A log that already has saves behind the half record** when the cut first runs
+  (damage from before the update, or saving on after a full disk). Two outcomes.
+  The save behind it is long enough to end the half record wrongly: the log reads
+  as bad, the database is set aside, and the loss screen shows. Or the
+  save is **short**: the log still reads as unfinished, and the cut removes that
+  save together with the half record. The older records stay, but an entry the
+  person had seen as saved is gone without a message. The engine drops that save
+  too, and without the cut everything is gone one start later. The same holds for
+  the MANIFEST: a short entry behind a half one goes with it, as in the engine.
+- **A new start while Android 15 backs the app up** (C6; by reading, the damage
+  reproduced on a computer only; for SQLite not reproduced: a backup between two
+  steps of its own could copy the `-wal` and the database file from different moments). The backup runs inside the app's process and
+  opens and closes `LOCK`, which releases the engine's lock. A new start at that
+  very moment doesn't see that the old process still has the database open, and may
+  cut a file it is writing. Two outcomes. The cut hits the MANIFEST: the database is
+  deleted at the second start (loss screen). It hits the log: the app opens as usual,
+  but the saves of the next start are gone **without a message**. The shell can't
+  prevent it. Leaving `LOCK` out of the backup is no way out: a restored phone would
+  get no cut in its first start.
+- **Damage elsewhere** in the files is not covered; it can end on the loss screen
+  or with part of the records: a whole record with a right check number but wrong
+  content, an older `.log` (only the newest is read), a missing table file.
+- **A full disk** when the app goes on saving in the same process is not covered by
+  the cut alone: the next save lands behind the half record, as above. For that the
+  app restarts itself (next section).
+
+QA scenario
+[`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
+### A write refused on a full phone (bd med-4kmt.24)
+
+A full phone refuses a write at a multiple of 4,096 bytes, and the engine's own clean-up can then
+go through behind the half entry, in the same process. The engine reports that as damage at the next
+opening. So where the log is bad or unfinished, the shell looks at what stands behind the half
+entry: byte by byte, for whole entries (type 1, inside the file, check number right, content a write
+batch with nothing left over).
+
+- **A clean-up** only deletes, and only keys that start with `00 00 00 00 32`, the engine's notes for
+  undoing a save. An entry without any operation is one too. It confirms nothing to the page, and
+  the engine does it again at its next start.
+- **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header (a type
+  and a length that LevelDB writes) and is cut short, no other piece with a right check number stands in front of the
+  first whole entry, that entry starts at a multiple of 4,096, and from there clean-ups
+  follow one another to the last byte. The bytes from the last complete record on go to
+  `no_backup/wg-aside-<n>.end` first, then the log is cut there. The engine then undoes the refused
+  save, which the page was told had failed.
+- **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
+  piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
+  open record should go on. From there the same holds. Damage of any other kind at a border is not this shape.
+- **The look itself fails** (no memory, or a read error behind a bad end; an unfinished end is not read again): it
+  is tried once more. After that a bad log is set aside unrepaired, and behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
+  own error says nothing bad about the file.
+- **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
+- **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
+  that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
+  without a word. The folder is set aside like a bad one.
+- **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
+  and setting aside run on every version.
+- **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
+  almost <why> aside …` where whole entries stand behind the damage but it isn't that shape:
+  `manifest`, `header`, `grid` (not at a multiple of 4,096), `between` (more than the half entry in front of the clean-ups:
+  a whole piece, or whole entries), `whole` (the damaged entry isn't cut short), `gap` or `other`
+  (no clean-up).
+
+Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
+a word. An entry in two pieces, as at a border between two blocks, is no whole entry for the look. Behind a bad end the
+folder is set aside then; behind an unfinished one the entry goes with the end, as today, even if it is a confirmed save. The clean-up of a large restore is
+usually split. On a phone that stays full, the start after a repair can end set aside too, when the
+engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
+erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more
+where the refused entry or the clean-ups are larger. It is evidence, not a way back.
+
+## A damaged database is set aside (bd med-4kmt.22)
+
+Where the log or the MANIFEST is bad, the engine would delete the whole database at the
+next opening, the person's only copy. So the shell moves it out of the engine's reach, as it
+is, in the same place as the cut: under the engine's lock, before the first WebView
+(`LogCut.setAside`).
+
+- **Where to:** `no_backup/wg-aside-<n>.leveldb`, and the blob folder beside the database,
+  if there is one, to `no_backup/wg-aside-<n>.blob`. Each time the next free number, so
+  nothing is ever overwritten. `no_backup` is in no backup list. A rename on the same volume:
+  no data is written, so it needs no room. Never a copy.
+- **Order:** the blobs first. Next to a fresh database the engine deletes a blob folder it
+  finds. Killed between the two, the next start still finds the damaged log and moves the rest
+  to the same number. `LOCK` goes along, still held. Both files are read before either
+  is cut: when one is bad, the other's unfinished end stays too. Only when an error ended the first read of
+  the MANIFEST and a second one finds it bad is the log already cut: what is set aside then lacks its unfinished end.
+- **The person** sees the loss screen, as after a deletion: the page finds no records under
+  `has-data`. The texts are the same. With less than about 100 KB free the engine can't make a
+  new database either: then first "can't be opened right now", and the loss screen once there is room.
+- **A move that fails** is as bad as before this: the start goes on and the engine deletes the
+  database. The blobs go back; if that fails too, they stay in `no_backup` until an erase. One line
+  says so. No copy, no second try.
+- **Deleted by an erase only,** the kept ends of repaired logs too: `local.reset` (Settings → Erase) and the wipe of "Join and
+  erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
+  that the erase did not finish. Until the next try or a restart that page saves nothing; the next
+  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
+  on the loss screen keep it: the page sends `local.reset {keep: true}` there, and only there.
+  Uninstalling removes it.
+- **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
+
+Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
+where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
+itself end as a damaged database: it is set aside too, and each further try can take more room.
+Way out: free room elsewhere on the phone first, then restore again. Only last "Start new", then
+Settings → Erase: that also deletes what was set aside, perhaps the person's only records.
+**Joining an account after a loss does not delete it:** "Start new" left no records, so the invite
+sheet offers no erase. Way out: back to the app without an account, Settings → Erase.
+**"Join and erase", Try again after more than 10 minutes** can say it is done with the old records still
+there (bd med-4kmt.25).
+**An unfinished erase is forgotten at a restart:** nothing then tells the person that files are left. Erasing again
+deletes them, and with them what was entered since.
+**A phone that locks exactly at `local.reset`** keeps the attest key when the app is closed before the next try. It names
+a server record that no longer exists.
+**Not back below this version:** an older build doesn't know these folders, so its erase answers
+that all is deleted and leaves them. A database whose state was still
+`none` (LocalState) opens as a new install without a word, as before. With no room at all the
+diagnostics line may never reach the disk.
+
+QA scenario
+[`bad-log`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
+## The restart on a full phone (bd med-4kmt.19)
+
+On a full phone Chromium closes the database after a refused write. Opened again in
+the same process, it can be lost (9 of 15 tries with the cut, 0 of 15 when nothing
+opened it again; Android 15, WebView 124). So the page opens nothing, calls
+`app.restart`, and the new process makes the cut before the first WebView
+([`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)).
+
+- **Order:** the page's process is ended (`WebViewRenderProcess.terminate()`, where the
+  WebView has a process of its own;
+  `destroy()` alone only queues its work on the thread that ends here), the `shell`
+  and `diag` settings still waiting in `apply()` are written, the owed message is
+  noted, the app is started again, its process ends. Nothing after the first step
+  stops the end; a failed write is a diagnostics line.
+- **No answer means accepted.** A refusal is always an error and comes before the
+  first step. Without an answer the page opens nothing, however long it takes.
+- **Started again only in front.** In the background, or with a file picker, print,
+  Settings or Android's permission window on top, the process only ends; the next
+  opening is a new one. A file being picked at that moment is not delivered. The
+  permission window stays, and closing it leads to the home screen.
+- **`restarts`** (0 to 3): automatic restarts in a row. One more than this process's
+  own number when it is younger than 60 s, else 1; `{fresh: true}`, the person's own
+  *Try again*, gives 2. At 3 the page stops asking; if it asks all the same within
+  those 60 s, the shell ends the app and doesn't start it again; a system message
+  (Toast) then says "Your phone may be full. Free some space." The number travels in
+  the launch, never on disk, with the time since boot: it counts only in a process that started 0
+  to 10 s after that, and not in an activity Android rebuilt. It stays the same for
+  the life of the process.
+- **`note`**: the app restarted by itself and the page has not told the person yet. In
+  `wg_local_state`, set by a restart without `fresh` or `quiet`; cleared by
+  `local.state {noted: true}`, `local.reset` and `LocalWipe.run`. A full phone may
+  refuse it, so the launch carries it too, under the number's rule, and each start, stop
+  and restart tries to store it again. It is missing only when the disk refused it up to
+  the end of a process that no restart followed.
+- **`quiet`**: `app.restart {quiet: true}` counts like any other, but sets no new `note`
+  and keeps an owed one: the start's first reading failed, no save was lost.
+- **`full`**: `app.restart {full: true}` said that the phone had no room, for the
+  message's extra line. Only in the launch, never stored: `false` after a restart that
+  only ended the app. It ends with the message. Only a restart that sets a message counts:
+  with `quiet` or `fresh` it is ignored, and an owed message keeps what it said. The
+  no-room line shows if at least one of the owed messages came from a restart with `full`.
+- **Reminders:** an alarm that goes off while the process ends is lost, and with it the
+  next one. The first start after a restart sets it again from the stored rows, also
+  behind the app lock and at "can't be opened". On a full
+  phone a past row on the disk may have rung already, and the dose been taken. So a past
+  row rings only if it came due in the last minute, or while the phone was off or
+  starting (up to an hour ago, as after every boot), and never if the old process knew
+  that it was posted: the launch carries that. Without the exact-alarm grant, after a
+  restart that started the app again, any past row of the last hour rings that the old
+  process didn't know as posted: its late alarm may still have been to come. After an end
+  without a start no launch tells what was posted. Opened by hand, a past row then rings
+  only by the first rule, also without the grant: one whose late alarm was still to come
+  is dropped, rather than ringing for a dose already taken. Later repeats still ring; with
+  reminders set to ring only once there is none, and only Today shows the dose. Before the end the shell writes the list again, if the disk
+  takes it now, and an end without a start sets the alarm again too.
+  Limits, all on a phone that stays full: a later repeat of a dose already taken can ring
+  while no page starts (app lock, "can't be opened"), because the old list still names it;
+  a reminder that rang while the disk refused the mark can ring once more after Android
+  ended the app by itself; one that came due later than 2 minutes after the phone started,
+  before Android told the app of the start or while its first alarm was still inexact,
+  doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
+  reminder shown twice records one dose.
+  A reminder that is due and has not rung when the started page sends its list stays in it (bd med-9chj, Schedule above).
+- **The old process still has the database open** (`in-use`): the cut is tried again for
+  about a second, only in a process a restart started and before its first WebView, on every WebView
+  version: an engine opened over an unchecked log could delete a damaged database. If
+  it is still held then, `local.state` answers `restarts: 3`: the page opens nothing and
+  shows "can't be opened". The first `in-use` line stays in the log also when a later try
+  worked: the last line of a start counts.
+- **A save picker answered after the process ended:** the file to save is gone. The
+  app says that the file could not be saved. Limit: the document the picker made stays,
+  empty. It is not deleted, because nothing proves that it isn't the person's own file.
+
+Limits: another app can start the activity with a forged number, which shows one
+"can't be opened" screen and touches no record. A running rest timer, an opening
+from a reminder that waits behind the lock, and a backup running at that moment are
+lost with the process. So are the last seconds of `localStorage`, which Chromium
+writes with a delay: a delete still in its Undo time comes back, and a stock number
+can stay old until the next change of the stock. L8: writes refused more than 60 s
+after each start restart the app every time, without an end to the row. An opening
+already waiting in Chromium's queue when the database closes can still run before the
+process ends (seen on WebView 113 with 0.2 MB left), and the records can then be lost;
+the page prevents it by opening one database, once (med-4kmt.20).
+
+QA scenario
+[`app-restart`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
 ## Local mode: the bundled app (bd med-nt9p.32.2)
 
 The Android half of local mode (epic `med-nt9p.32`, the twin of
@@ -1736,8 +2195,9 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | op | does |
   |---|---|
   | `setEgressHosts {hosts}` | `LocalOrigin.validHosts` (≤ 8 bare DNS names, whole list or `invalid hosts`), stored under `wgLocalEgressHosts`; replies `{changed}` — the page reloads itself when true and the next document's CSP `connect-src` lists the hosts |
-  | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
-  | `local.state {set?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state}` with `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
+  | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it deletes the app's own log (`erase failed` when it can't, and nothing else is reset: see `log.erase`), then it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). It also deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22), with the same error if one stays; not with `{keep: true}` (a JSON `true` only), which only "Start new" on the loss screen sends. `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
+  | `local.state {set?, noted?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state, restarts, note, full}`, `state` = `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. `restarts`, `note` and `full` belong to [`app.restart`](#the-restart-on-a-full-phone-bd-med-4kmt19); `{noted: true}` ends `note` (`write failed` when that does not reach the disk). Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
+  | `app.restart {fresh?, quiet?, full?}` | ends the app and, when it is in front, starts it again (bd med-4kmt.19, [`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)): [the restart on a full phone](#the-restart-on-a-full-phone-bd-med-4kmt19). Never answered once accepted; refused with `forbidden` or `unsupported: app.restart`, before anything changed. Also accepted behind the app lock |
   | `log.info`, `log.begin {gen}`, `log.append {gen, rows}`, `log.complete {gen}`, `log.read`, `log.erase` | the app's own log of the records (bd med-4kmt.14.1, [`LocalLog.kt`](../android/app/src/main/java/com/example/medtracker/LocalLog.kt)), from which a lost database is rebuilt. **Release gate:** `BuildConfig.LOCAL_LOG`, on in debug (and so in QA), off in release: not listed, `unsupported: …`, no directory. One append-only file, `no_backup/log/<host of the calling page>/active` (beside it an empty `complete-<gen>.<random id of this log>` once `log.complete` has answered, and `active.replaced` while a `log.begin` is under way), in no backup; it holds the records as plain text in the app's private storage, like the database itself. At the first call after a start the file is rewritten (bd med-4kmt.14.2) when it still holds an older entry of a deleted record or of one whose newest row came with `clean: true`, or when more than half of it is entries a newer one replaced: one entry per `type` and `id`, delete entries included, written beside it, synced, renamed over it. So the content of a deleted record is gone from the active log at one of the next starts, and so is the old text of an edited diary note, once the page sends notes with `clean` (med-4kmt.14.5); until then it is in the file. Usually that is the next start; a change that had not reached the log before the app stopped is appended after that start's rewrite and takes effect one start later. Other old versions stay until more than half of the file is outdated, or until one of those two causes a rewrite. A kept log (until an erase), one set aside (until the new log is complete) and a damaged one are never rewritten and keep all they hold. A rewrite that fails (a full phone) leaves the old file and one diagnostic line; the next start tries again. A row is `{id, type, ts, del, body, clean?}` (`clean`: what this row replaces goes at the next start after it is in the log; which rows carry it is the page's choice; anything but a boolean is `invalid rows`); the shell never parses `body` and logs only an error's kind and counts. `log.append` stores all rows or none and answers `{done}` once they are synced to the disk; errors `wrong generation`, `too large` (several rows over `maxAppend` characters of bodies together, or one row over `max`), `invalid rows`, `write failed`. It is the one op answered behind the app lock. `log.read` answers `{gen, rows}`, one body per `type` and `id`, both opaque text (highest `ts`, then the later one); errors `no log`, `not complete`, `too large` (over `max`), `read failed`. `log.info` → `{gen, complete, entries, chars, max, maxAppend, damaged, kept}`; `kept` is the number of kept logs. An append a stop cut short is cut off before the next one; any other damage (a broken entry with a readable one behind it, the generation line, the "complete" line even at the end) is never cut: `log.info` says `damaged: true` (`complete` also when only the `complete-…` file tells; `gen` null when it can't be read), `log.read`, `log.append`, `log.complete` and a `log.begin` that drops answer `damaged`, and the file stays as it is. An end that was answered and can't be read any more while the app runs is damage too, and stays it after a restart: an empty `damaged-<gen>.<random id of this log>` is written before the answer (without room for it: one diagnostic line, and the next start cuts that end). `log.read {damaged: true}` answers what can be read of one that was complete, also the whole rows of an answered append whose end went bad; rows of an append a stop cut short count only when the log is known to have lost answered rows. A file that can't be opened, or of a newer format: `read failed`, `write failed`. An erase never reads the file first. `log.begin {old}`: `drop` (the default) deletes the active log, `aside` keeps it as `aside-<random id>` until the new one is complete, `keep` as `keep-<random id>` until an erase; a kept log is never replaced, and nothing reads one yet. Whatever keeps the active log also turns every `aside-…` into a `keep-…` first. A begin that fails or is stopped leaves the old log or the new one. Deleted by `log.erase` (else `erase failed`), `local.reset` (before anything else: not deleted, it answers `erase failed` and resets nothing, so no log is left over an emptied store; see `keepLog` below) and `LocalWipe.run`, which wipes nothing when the log can't be deleted. All three delete the kept logs too. `local.reset {keepLog: true}` makes the active log a kept one instead, whatever its state (without an active log or one set aside it just resets; `erase failed` and nothing reset when it can't). Any other value of these arguments is refused and nothing changes: `unsupported: old`, `unsupported: damaged`, `unsupported: keepLog` (the last also for `true` in a release build). Emulator proof: `own-log` |
   | `local.leave {url?}` | without `url`: replies `true`, stays in local mode and reloads home with `?invite=1` (F1; nothing else changes, the move stash stays; bd med-ta2n.12). With `url` (bd med-ta2n.12.1): `AccountUrl.parse` or `invalid url` (nothing changes; a `null`/empty/non-string `url` too), else `true` and `enterAccount` — the account opens on that URL, the move stash is **kept** for it, the leave stash and the invite slot go. With `erase: true` too ("Join and erase", bd med-r1j2.8) **and a `/claim` path** (the add-device hand-off `https://<sub>.<base>/claim#<slot>.<TK>`; `Invite.armsErase`, bd med-r1j2.14, as iOS): the same open, nothing erased yet; the move stash is dropped (no merge) and the shell remembers the erase for that URL's host only (`wgJoinEraseHost` + `wgJoinEraseAt`) for 10 minutes, the add-device code's life — see `local.erase`. `erase: true` on any other URL (an invite) is a plain leave: nothing armed, the move stash kept |
   | `move.stash {vault}` | the local → cloud move (bd med-nt9p.32.17, [`Move.kt`](../android/app/src/main/java/com/example/medtracker/Move.kt)): writes the vault v1 JSON string to `no_backup/move/vault.json` (temp file + rename, one stash at a time, replaces the old one); `invalid vault` when missing, empty or not a string, `too large` above 64 MB (UTF-8 bytes); replies `true` |
@@ -1756,7 +2216,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | `account.leave {then?, forget?}` | replies `true`, then forgets the account host (bd med-nt9p.32.13, iOS twin PR #1179): with `{then: "local"}` straight into local mode (Settings → Account *Use this phone without an account*); with `{then: "local", forget: true}` (bd med-r1j2.19, iOS twin med-r1j2.18) the same plain local home but `leaveHost` removed, so no *Return to account* (`forget` without `then: "local"` is the no-arg leave; `shell.ops` lists the marker `account.leave.forget`, which itself answers `unsupported`); without args local mode with F1 and no way back (`leaveHost` removed; after an account delete, bd med-ta2n.12). Nothing is erased: the account and its origin's WebView data stay. With `{url}` (bd med-ta2n.12.1): as `local.leave {url}`, `then` ignored, and the move stash is **deleted** (a stale one must not land in the next account) |
   | `move.take` | the new account's pickup (bd med-nt9p.32.17): replies `{vault}` (the stashed string) or `null` when there is none; does not delete, so a failed import retries on the next open |
   | `move.clear` | deletes the stash once the page imported it, replies `true` |
-  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). Before that the app's own log is deleted (bd med-4kmt.14.1), then `local.state` is set to `none` (bd med-4kmt.5); when either fails, nothing is wiped and the reply is `erase failed` (a log that can't be deleted leaves the state as it was, too). sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept**, so the next unlocked boot within the 10 minutes retries. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. When not due: a no-op replying `true` that spends the flag. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
+  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). Before that the app's own log is deleted (bd med-4kmt.14.1), then `local.state` is set to `none` (bd med-4kmt.5); when either fails, nothing is wiped and the reply is `erase failed` (a log that can't be deleted leaves the state as it was, too). The shell itself deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22); one that stays is `erase failed` too. sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept**, so the next unlocked boot within the 10 minutes retries. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. When not due: a no-op replying `true` that spends the flag. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
   | `leave.stash {vault}` | account → local (bd med-o7zq.36.3, a second `Move` over `no_backup/leave/vault.json`): same contract and errors as `move.stash` (`invalid vault`, `too large`, `write failed`), but **account mode only** |
 
   **The move stash** (`Move.kt`, `MoveTest`): the two origins share no
@@ -1824,18 +2284,35 @@ account has its passkey, and cloud mode never shows or checks it.
   dependency); turning on needs a screen lock. Stored as the `shell` pref
   `wgLocalLock`: absent on every install before it, so an upgrade never
   locks anyone out. Not in the backup rules, so a restored phone starts off.
+  Stored before it applies (bd med-frxn): when the write fails nothing changes
+  and `lock.set` rejects with `not stored`, as on iOS.
 - **Lifecycle:** locked at launch and on every `onStop` (Home, Recents, a
   call, another app, the browser, the screen going off) except, while the
   screen is on, the app's own screens — what it starts through
   `startActivityForResult` / `startIntentSender` (file picker, save, share,
-  print, the exact-alarm Settings page) — and the phone's screen-lock check.
+  print, the exact-alarm Settings page).
   Permission screens are not exempt (`requestPermissions` is final): the
-  return from Health Connect's asks to unlock. The next `onResume` prompts
-  **once**; a cancel
+  return from Health Connect's asks to unlock. The next return prompts
+  **once**, when the activity is resumed **and** its window has the focus (bd
+  med-5yht: `onResume` runs while Android still switches from the launcher; a
+  prompt asked for then was refused, "Caller is not foreground", or closed again
+  with the user-cancelled code, so the two can't be told apart afterwards); a cancel
   leaves the lock screen (N3: the mark tile at the splash's spot, *Med Tracker
   is locked* → *Unlock*), no prompt loop; a failed check (any prompt error but
   a cancel) adds the warn note "Not recognised. Try again, or use your screen
   lock."; a result from before a background is dropped.
+- **Leaving with one of the lock's prompts open** (bd med-ntfw): Android stops
+  the app before or after that prompt's answer, so both orders must lock.
+  *Turn off*: the stop locks and a later answer, a yes too, changes nothing; the
+  lock stays on. *Turn on*: a later yes leaves it on and locked, as on iOS.
+  *Unlock*: covered already, so its prompt stays valid — a phone may show the PIN
+  as a screen of its own, which stops the app too — but its answer counts only
+  if the app is back within 10 s (`LocalLock.AWAY_MS`); later the return locks and
+  asks. The 10 s run from the answer's arrival, not from its handling by a busy
+  app. The answer to a destroyed activity counts for nothing, and every start
+  takes over the stored setting. **Limits** on a phone with such a PIN screen
+  (none known): the lock can't be switched off, and if the way back from the PIN
+  took over 10 s every time, the app would ask again each time (slowest measured: 2 s).
 - **While locked:** the WebView is detached from the window (the page is
   hidden, so `visibilitychange` work waits), every load is deferred, a
   reminder tap is kept and opened after the unlock, Files' bridge ignores
@@ -2006,8 +2483,8 @@ Integrity](cloud-mode.md#android--play-integrity).
   Auto Backup include rules ([Local mode backup](#local-mode-backup-bd-med-nt9p325)).
   A restored file brings the pass and counter back but not the key, so the
   first enroll makes a new key and presents the pass. Without a backup (off,
-  or no encryption) a reinstall founds a fresh bucket, so the Android consent
-  copy (`Attest.copy.trialTransit`) does not promise a rejoin.
+  or no encryption) a reinstall founds a fresh bucket. The consent text says
+  where the code is kept (`Attest.copy.trialCount`) and promises no rejoin.
 - **Play-installed build:** the server accepts `PLAY_RECOGNIZED` by default,
   which only a build installed from Play gets; a sideloaded CI APK reads
   `UNRECOGNIZED_VERSION` and needs the server's
@@ -2175,9 +2652,9 @@ WORKOUTS AND FOOD
 
 PRIVATE BY DESIGN
 - No ads, and no advertising or analytics code.
-- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read your entries. It can see which kinds of record you keep and when they sync.
+- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
 - An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
-- Some features send data off your phone, such as AI, voice calls, food search and medication name checks. The privacy policy lists each one.
+- Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.
 - Export your records, or delete them, from Settings.
 
 Med Tracker is a personal log. It is not a medical device and does not diagnose, treat, cure, or prevent any medical condition. It does not give medical advice. Consult a healthcare professional for medical advice, diagnosis, or treatment.

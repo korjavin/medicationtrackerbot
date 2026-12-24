@@ -39,6 +39,7 @@ import { materializing } from './materialize-gate.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
 import { CATALOG, createDispatcher } from './mcp-responder.js';
 import { createTGAgent } from './tg-agent.js';
+import { claimInboxEvent, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_CLAIM_TTL_MS, INBOX_HELD } from './inbox.js';
 import { recordsPort, ORIGIN_EXTERNAL, deviceValues } from './sync.js';
 
 export const INTAKE_SLOT_ACTION = 'intake_slot_action';
@@ -88,6 +89,7 @@ async function appendTGPref(records, line, now) {
   const clean = String(line || '').replace(/[\r\n]+/g, ' ').trim();
   if (!clean) return;
   const prev = await readTGPrefs(records);
+  if (prev.split('\n').includes(clean)) return; // also a message run again by another page (bd med-w6gx.62)
   let note = prev ? `${prev}\n${clean}` : clean;
   // Drop WHOLE oldest lines from the front until under the cap.
   while (note.length > TG_PREFS_MAX_CHARS) {
@@ -112,8 +114,8 @@ export function makeTGPrefsPort(records, now) {
 // Telegram message is its own sealed event drained by applyTGText, so without a
 // durable transcript the agent is amnesiac — "and last week?" refers to nothing.
 // Singleton vault record, same shape as tgprefs: one row holding the last few
-// turns, pruned by BOTH count and age on read AND on write (a tab can sit idle
-// for hours, so a read-side prune is what makes the 1h window real).
+// turns, pruned by count and age on read (tabs sit idle for hours) AND on write.
+// The prompt gets no turn sent after its message: not "the past hour" (med-alco).
 //
 // Only the FINAL plain-text (user, assistant) pair is stored, never the
 // tool-call rounds: an assistant message carrying tool_calls must be immediately
@@ -134,14 +136,14 @@ function pruneTurns(turns, nowMs) {
     .slice(-TG_CHAT_MAX_TURNS);
 }
 
-async function readTGChat(records, atMs) {
+async function readTGChat(records, atMs, upToMs = atMs) {
   const all = await records.list(TG_CHAT_TYPE);
   const rec = all.find((r) => r.recordId === TG_CHAT_RECORD_ID && !r.deleted);
-  return pruneTurns((rec && Array.isArray(rec.turns)) ? rec.turns : [], atMs);
+  return pruneTurns(((rec && Array.isArray(rec.turns)) ? rec.turns : []).filter((t) => t?.ts <= upToMs), atMs);
 }
 
 async function appendTGChatTurn(records, user, assistant, atMs) {
-  const turns = pruneTurns([...await readTGChat(records, atMs), { ts: atMs, user: String(user || ''), assistant: String(assistant || '') }], atMs);
+  const turns = pruneTurns([...await readTGChat(records, atMs, Infinity), { ts: atMs, user: String(user || ''), assistant: String(assistant || '') }], atMs);
   await records.put(TG_CHAT_TYPE, { recordId: TG_CHAT_RECORD_ID, clientTs: atMs, deleted: false, turns });
 }
 
@@ -342,12 +344,13 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
   // stays queued.
   const before = await materializing(() => resolveNamed());
 
-  // No identity: a reminder pushed by a pre-med-kbpf client, or a tap on a
-  // message so old the relay's chain (and with it the row that named the meds)
-  // is gone. Apply NOTHING rather than guess a band-wide set — the tap already
-  // stopped the nagging server-side, so the cost is "confirm it in the app",
-  // not six overnight nags. Still answer the message so the user is not left
-  // looking at a spinner-less "Confirmed" that recorded nothing.
+  // No identity: a tap an older relay queued without the medications of its
+  // reminder. The relay answers such a tap itself now and queues nothing (bd
+  // med-w6gx.61), so only an event from before that gets here. Apply NOTHING
+  // rather than guess a band-wide set — the tap already stopped the nagging
+  // server-side, so the cost is "confirm it in the app", not six overnight
+  // nags. Still answer the message so the user is not left looking at a
+  // spinner-less "Confirmed" that recorded nothing.
   if (!named.length) {
     console.warn('[inbox] intake slot tap carries no medication identity, nothing applied', slotUnix);
     try {
@@ -986,13 +989,48 @@ export async function applyTGPhoto(event, eventId, { foodAI, verbosity = 'detail
   await reply(confirmationText({ kind: 'food' }, result, verbosity));
 }
 
+const CLAIM_RETRY_MS = 5000;
+
+// A page that failed on a claimed message (storage full) leaves it alone for
+// this long, or its next polls would renew the claim and no other device would
+// ever get the message. The claim's time plus one look of a hidden page, whose
+// timers fire about once a minute.
+const CLAIM_PAUSE_MS = INBOX_CLAIM_TTL_MS + 75000;
+const claimPausedUntil = new Map(); // eventId -> performance.now()
+
+// keepClaim renews the running message's claim (bd med-w6gx.62), or throws and
+// ends the run when another page may have it. With `closed` it is the fence in
+// front of the first tool write, or of the reply when there was none. Without an
+// answer it asks again until the last one is too old to trust. Past the fence
+// nobody can take the run over, so it goes on whatever the answer.
+async function keepClaim(run, { closed = false } = {}) {
+  if (!run || !run.claim) return;
+  if (run.closed) {
+    await run.claim(run.eventId).catch(() => {});
+    return;
+  }
+  while (!run.lost) {
+    const askedAt = performance.now();
+    // A claimed message whose route is missing now is a deploy, not an answer.
+    const state = await run.claim(run.eventId, { closed }).catch(() => 'unsupported');
+    if (state === 'mine') {
+      run.claimedAt = askedAt;
+      run.closed = closed;
+      return;
+    }
+    if (state !== 'unsupported' || performance.now() - run.claimedAt >= INBOX_CLAIM_TRUST_MS) run.lost = true;
+    else await new Promise((resolve) => { setTimeout(resolve, CLAIM_RETRY_MS); });
+  }
+  throw inboxHeldError();
+}
+
 // applyTGText hands a free-text message to the drain-time AI agent (bd
 // med-vcv.2): the agent runs an OpenAI tool-loop over the MCP catalog with the
 // user's own key and returns a plain-text answer, which becomes the edited
 // reply. A failed run is answered and acked, never re-run; only a run that was
 // INTERRUPTED (no reply on its marker) before any tool write gets one retry —
 // see the marker rule below (bd med-ramv).
-export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply }) {
+export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent }) {
   // ...rest, not (text, opts): a plain confirmation must call editReply with
   // exactly two arguments, the shape every other caller and stub expects.
   const reply = async (text, ...rest) => {
@@ -1024,7 +1062,12 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   let attempts = 0;
   // Every terminal answer goes through here so the marker remembers it. Same
   // ...rest passthrough as `reply` — the trial-consent path carries a scope.
+  // A run that saved nothing closes the claim first, like a save does: from here
+  // on nobody runs the message again, however long this page sleeps before the
+  // edit below, so its answer cannot land on another page's "Done". When the
+  // claim is lost this throws: no reply, and no ack either.
   const finalReply = async (text, ...rest) => {
+    if (!run.closed) await keepClaim(run, { closed: true });
     await records.put(TG_AGENT_MARKER_TYPE, {
       recordId: markerId,
       clientTs: now(),
@@ -1047,22 +1090,40 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     }
     // No reply: the run died before answering (iOS suspended the page, a reload,
     // a throw) — or it is still going in another tab.
+    // 1. Lease (still needed next to the claim below: a tab of an older version
+    //    does not claim): startedAt is the (re)start time on THIS clock — not
+    //    clientTs, which the sync port skew-corrects to server time and bumps
+    //    past the previous version, so it would mis-age the lease on a skewed
+    //    device. A startedAt further in the future than the lease (the clock jumped
+    //    back) is stale too, or the event would wait skew + 2 min. Throwing
+    //    leaves the event queued and un-acked for a later drain (drain rule 1).
+    const age = now() - marker.startedAt;
+    if (typeof marker.startedAt === 'number' && age < TG_AGENT_LEASE_MS && age >= -TG_AGENT_LEASE_MS) throw inboxHeldError();
+  }
+
+  // The claim (bd med-w6gx.62): before anything is written or answered, also
+  // before the rules below, whose texts are wrong while another page still runs
+  // this message. No usable answer counts as "not mine"; the next poll asks again.
+  const run = { eventId, claim, claimedAt: performance.now(), closed: false, lost: false, markerId, attempts, startedAt: 0, wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
+  const state = await claim(eventId).catch((e) => { console.warn('[inbox] could not claim the message', e); return 'held'; });
+  if (state === 'gone') return; // acked by the page that answered it
+  if (state === 'abandoned') { // rule 2 below, for a run of another page
+    run.claim = null;
+    await finalReply(TG_UNSURE_TEXT);
+    return;
+  }
+  // An older server has no claims: run as this app did before them, or the
+  // message would wait for the next deploy.
+  if (state === 'unsupported') run.claim = null;
+  else if (state !== 'mine') throw inboxHeldError();
+
+  if (marker) {
     // 0. Legacy: an older bundle's marker has no startedAt and never tracked
     //    wrote, so its run may already have logged something — a retry could
     //    duplicate a row. Terminal, never retried, and no "not saved".
     if (typeof marker.startedAt !== 'number') {
       await finalReply(TG_UNSURE_TEXT);
       return;
-    }
-    // 1. Lease: startedAt is the (re)start time on THIS clock — not clientTs,
-    //    which the sync port skew-corrects to server time and bumps past the
-    //    previous version, so it would mis-age the lease on a skewed device.
-    //    A startedAt further in the future than the lease (the clock jumped
-    //    back) is stale too, or the event would wait skew + 2 min. Throwing
-    //    leaves the event queued and un-acked for a later drain (drain rule 1).
-    const age = now() - marker.startedAt;
-    if (age < TG_AGENT_LEASE_MS && age >= -TG_AGENT_LEASE_MS) {
-      throw new Error('free-text run may still be in progress in another tab');
     }
     // 2. Wrote: its tool writes are already pending and flush with this drain;
     //    a second run would double-write and re-bill. Nobody knows whether it
@@ -1080,7 +1141,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     // 3. Retry once, exactly as a first run.
     attempts = 1;
   }
-  const run = { markerId, attempts, startedAt: now(), wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
+  Object.assign(run, { attempts, startedAt: now() });
   await records.put(TG_AGENT_MARKER_TYPE, { recordId: markerId, clientTs: run.startedAt, deleted: false, startedAt: run.startedAt, ...(attempts ? { attempts } : {}) });
 
   let answer;
@@ -1088,6 +1149,8 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   try {
     answer = await agent.run(event.text, event.at_unix ? event.at_unix * 1000 : now());
   } catch (e) {
+    // The page that has the message now also has its reply.
+    if (e && e.code === INBOX_HELD) throw e;
     const wrote = mayBeSaved(run);
     if (e && e.code === 'no_api_key' && !wrote) {
       await finalReply('🔑 To chat with the assistant, add an OpenAI key in Settings → AI & integrations (or the trial AI is unavailable right now).');
@@ -1180,14 +1243,15 @@ const queueMedsOutOfDate = (info) => {
 // putIfAbsent does not flag: it is the read paths' derived materialization
 // (CLAUDE.md rule 12), idempotent by construction, so a retry cannot double it
 // — flagging it would turn an interrupted question into "may not have been saved".
+// The same first write tells the server (keepClaim): refused, nothing is written.
 export function createInboxRouter(ctx, { records, now, timeZone }) {
   const flagWrote = () => {
     const run = currentTGRun;
     if (!run) return undefined;
     run.writes += 1;
-    run.wroteFlag = run.wroteFlag || records.put(TG_AGENT_MARKER_TYPE, {
+    run.wroteFlag = run.wroteFlag || keepClaim(run, { closed: true }).then(() => records.put(TG_AGENT_MARKER_TYPE, {
       recordId: run.markerId, clientTs: now(), deleted: false, startedAt: run.startedAt, wrote: true, ...(run.attempts ? { attempts: run.attempts } : {}),
-    });
+    }));
     return run.wroteFlag;
   };
   const writing = (fn) => async (...args) => {
@@ -1215,7 +1279,7 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
 // in place of the Telegram tap's own relay chain calls (pass no-op
 // rearmRefire / cancelRefire with it) — apishim's reconcileMedChains, the
 // in-app action's. A Telegram tap passes none.
-export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, reconcileChains = null, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride } = {}) {
+export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, reconcileChains = null, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride, claim = claimInboxEvent } = {}) {
   // A Telegram-drained /bp must repaint an open BP screen (med-d5t.10), so this
   // is explicitly external even though that is already the default. deferFlush:
   // an applied event's writes only queue to 'pending'; drainInbox pushes them
@@ -1277,7 +1341,7 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     const router = createInboxRouter(ctx, { records, now, timeZone });
     const dispatcher = createDispatcher({ router, now });
     const aiClient = createAIClient({ settingsDomain: settings });
-    return createTGAgent({ chat: (a) => aiClient.chat(a), dispatcher, prefs, history, onEvent: noteTGEvent });
+    return createTGAgent({ chat: (a) => aiClient.chat(a), dispatcher, prefs, history, onEvent: noteTGEvent, checkIn: () => keepClaim(currentTGRun) });
   })();
 
   return async function apply(event, eventId) {
@@ -1330,7 +1394,15 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     if (event.kind === TG_TEXT) {
       const reminders = createRemindersDomain({ records, now });
       const { verbosity } = await reminders.getDeliveryPref();
-      await applyTGText(event, eventId, { agent, records, verbosity, now, editReply });
+      if (performance.now() < claimPausedUntil.get(eventId)) throw inboxHeldError({ paused: true });
+      try {
+        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim });
+      } catch (e) {
+        if (e && e.code === INBOX_HELD) throw e;
+        console.error('[inbox] free-text message failed, leaving it to another page', eventId, e);
+        claimPausedUntil.set(eventId, performance.now() + CLAIM_PAUSE_MS);
+        throw inboxHeldError({ paused: true }); // later texts wait too: they may refer to this one
+      }
       return;
     }
     if (event.kind === WORKOUT_SESSION_ACTION) {

@@ -11,6 +11,9 @@ import org.json.JSONObject
  * (local.reset). Its own prefs file, never in the backup include lists: a restored phone starts at
  * [NONE]. commit(), never apply(): the subject is a killed process, so nothing answers before the
  * value is on disk. Main thread only.
+ *
+ * Next to it, [owed]: app.restart (AppRestart.kt) ended the app by itself, and the page has not yet
+ * told the person. Cleared by the page once shown, and with the origin (local.reset, LocalWipe.run).
  */
 object LocalState {
     const val NONE = "none"
@@ -19,6 +22,7 @@ object LocalState {
     private val STATES = setOf(NONE, HAS_DATA, LOST)
     const val FILE = "wg_local_state"
     private const val KEY = "state"
+    private const val NOTE = "note"
 
     private fun prefs(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -38,8 +42,26 @@ object LocalState {
         return false
     }
 
+    fun owed(c: Context): Boolean = AppRestart.note || prefs(c).getBoolean(NOTE, false)
+    fun owe(c: Context) = storeOwed(c, true)
+    fun shown(c: Context) = storeOwed(c, false).also {
+        if (!it) return@also
+        AppRestart.note = false
+        AppRestart.full = false
+    }
+
+    /** As [set]: false when it did not reach the disk, nothing written when it is so already. */
+    private fun storeOwed(c: Context, on: Boolean): Boolean {
+        if (on == prefs(c).getBoolean(NOTE, false)) return true
+        val p = prefs(c)
+        if (p.edit().putBoolean(NOTE, on).commit()) return true
+        p.edit().putBoolean(NOTE, !on).apply()
+        return false
+    }
+
     /**
-     * {} → {state}; {set} → stored, then {state}; any other set is an error and stores nothing.
+     * {} → {state, restarts, note, full}; {set} → stored, then the same; any other set is an error and stores nothing.
+     * {noted: true}: the message was shown, [owed] ends. restarts: [AppRestart.count].
      * Every [LOST] answer arms the reminder alarm again from the stored rows: a force-stop dropped it,
      * and behind the loss screen no page sends a new list. A failure there never hides the state.
      */
@@ -51,8 +73,9 @@ object LocalState {
             val state = (args.opt("set") as? String)?.takeIf { it in STATES } ?: return reply(null, "invalid state")
             if (!set(c, state)) return reply(null, "write failed")
         }
+        if (args?.opt("noted") == true && !shown(c)) return reply(null, "write failed")
         val state = get(c)
         if (state == LOST) runCatching { arm(c) }.onFailure { diag("shell local state arm failed ${it.javaClass.simpleName}") }
-        reply(JSONObject().put("state", state), null)
+        reply(JSONObject().put("state", state).put("restarts", AppRestart.count).put("note", owed(c)).put("full", AppRestart.full), null)
     }
 }

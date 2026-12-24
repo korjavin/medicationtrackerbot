@@ -20,6 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -58,6 +59,7 @@ import java.io.IOException
 import java.time.Instant
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executor
 
 /**
  * The shell (bd med-nt9p.5), twin of ios/App/Shell.swift: one Android System
@@ -157,8 +159,6 @@ class MainActivity : Activity() {
     private var deferredPath: String? = null
     /** This app's own screen is up (a picker, print, Settings): its onStop is not a background. */
     private var outbound = false
-    /** The phone's check is up; its screen-lock screen stops this activity too. */
-    private var prompting = false
     /**
      * The screen went off: locks even while one of this app's own screens is up, when this
      * activity is already stopped and gets no second onStop. Registered only while the lock is on.
@@ -243,6 +243,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppRestart.atCreate(this, intent, savedInstanceState != null)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         // Edge to edge on Android 14 too (targetSdk 35+ only enforces it from 15):
         // layoutBars owns the bar and keyboard insets on every version.
@@ -253,6 +254,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         window.isNavigationBarContrastEnforced = false // the band shows the page colour, not a scrim
+        LogCut.beforeWebView(this) // this next call already starts the engine
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         setContentView(buildUi())
         Push.live = java.lang.ref.WeakReference(this)
@@ -416,8 +418,22 @@ class MainActivity : Activity() {
         val allowed = Push.allowed(this)
         if (allowed && !pushAllowed) pushEvent("token")
         pushAllowed = allowed
-        // Once per launch or return from the background; the prompt's own pause/resume asks nothing.
-        lock.activate(local)?.let { authenticate(it) }
+        promptIfDue()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        promptIfDue()
+    }
+
+    /**
+     * The lock's prompt, once per launch or return from the background; its own pause/resume and focus
+     * change ask nothing. Only with the window focus (bd med-5yht): onResume runs while Android still
+     * switches from the launcher, and a prompt asked for then is refused ("Caller is not foreground")
+     * or closed again as if the user cancelled it. The focus comes before or after onResume.
+     */
+    private fun promptIfDue() {
+        lock.activate(local, resumed && hasWindowFocus())?.let { authenticate(it) }
     }
 
     /** Chromium writes cookies only every ~30 s: a kill soon after sign-in would lose the session (bd med-nt9p.45). */
@@ -431,7 +447,7 @@ class MainActivity : Activity() {
     /**
      * The lock closes on every stop (bd med-nt9p.32.9) — Home, Recents, a call, another app, the
      * screen going off — except for this app's own file picker, share, print and Settings screens
-     * and the phone's screen-lock check, while the screen is on.
+     * while the screen is on. With one of the lock's own prompts open: LocalLock.stopped.
      * The screen going off on one of them locks through [screenOff].
      * ponytail: leaving the app from one of those screens locks only at the next stop; telling
      * that apart needs tracking other apps' activities. Permission screens (requestPermissions is
@@ -439,10 +455,16 @@ class MainActivity : Activity() {
      */
     override fun onStop() {
         super.onStop()
-        if (!getSystemService(PowerManager::class.java).isInteractive || !(outbound || prompting)) {
-            lock.background()
-            applyLock()
-        }
+        AppRestart.keepNote(this)
+        if (!getSystemService(PowerManager::class.java).isInteractive) lock.background()
+        if (!outbound) lock.stopped()
+        applyLock()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lock.started(SystemClock.elapsedRealtime(), prefs.getBoolean(LocalLock.KEY, false))
+        applyLock()
     }
 
     /**
@@ -735,6 +757,7 @@ class MainActivity : Activity() {
     // MARK: web view
 
     private fun makeWebView(): WebView {
+        LogCut.beforeWebView(this)
         val w = WebView(this)
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
@@ -963,6 +986,19 @@ class MainActivity : Activity() {
             updateBack()
             return answer(true)
         }
+        // Behind the lock too: it gives nothing out, and the app starts locked again. Refused here or never
+        // answered: without an answer the page opens nothing (bd med-4kmt.19).
+        if (msg.optString("op") == "app.restart") {
+            if (!LocalOrigin.opAllowed("app.restart", local)) return answer(null, "unsupported: app.restart")
+            val args = msg.optJSONObject("args")
+            val on = { key: String -> args?.opt(key) == true }
+            // outbound: a picker or print screen is on its way up, before onPause.
+            return AppRestart.run(this, on("fresh"), on("quiet"), on("full"), resumed && !outbound, prefs, diagPrefs, ::diag) {
+                // destroy() only posts the work to this thread, which ends first; terminate() ends the page's process.
+                web.webViewRenderProcess?.terminate()
+                web.destroy()
+            }
+        }
         val op = msg.optString("op")
         // A page still running behind the lock gets no native capability. One exception (bd med-4kmt.14.1):
         // what it saves there must reach the log too; that answer is {done} or an error, nothing stored.
@@ -1037,6 +1073,10 @@ class MainActivity : Activity() {
                     }
                     // Before the rest (bd med-4kmt.5). A failed write still clears it, but never answers success.
                     val reset = LocalState.set(this, LocalState.NONE)
+                    if (!LocalState.shown(this)) diag("shell restart message not cleared")
+                    // Damaged databases set aside (bd med-4kmt.22) and a restored one this WebView can't open (bd med-78aw): deleted, unless Start new after a loss says to keep them.
+                    val aside = msg.optJSONObject("args")?.opt("keep") == true || LogCut.eraseAside(this)
+                    if (!aside) diag("shell set aside not deleted")
                     // An account opened meanwhile (enterAccount) has cleared its share; what is there now is the account's.
                     if (!local) return@erase
                     prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
@@ -1046,7 +1086,7 @@ class MainActivity : Activity() {
                     Notifications.clear(this)
                     // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
                     if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                    runCatching { if (reset) answer(true) else answer(null, "write failed") }
+                    runCatching { if (reset && aside) answer(true) else answer(null, "write failed") }
                 }
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
@@ -1072,7 +1112,7 @@ class MainActivity : Activity() {
                 // keeps the (host- and TTL-bound) flag, so the next unlocked boot retries.
                 val from = host
                 val at = prefs.getLong(Invite.ERASE_AT_KEY, 0)
-                LocalWipe.run(this) { ok ->
+                LocalWipe.run(this, ::diag) { ok ->
                     diag("shell local erase ${if (ok) "done" else "failed"}")
                     // Native state only if nothing changed during the wipe (mode, account, erase intent).
                     val same = !local && host == from && prefs.getString(Invite.ERASE_HOST_KEY, null) == from &&
@@ -1151,7 +1191,9 @@ class MainActivity : Activity() {
             }.fold({ answer(true) }, { answer(null, "no settings screen") })
             // Settings → App lock (local-policy.js mountLocalLockRow); available: the phone has a screen lock.
             "lock.status" -> answer(JSONObject().put("on", lock.on).put("available", deviceSecure()))
-            "lock.set" -> setLock(msg.optJSONObject("args")?.optBoolean("on") == true) { answer(it == null) }
+            "lock.set" -> setLock(msg.optJSONObject("args")?.optBoolean("on") == true) {
+                if (it == LocalLock.NOT_STORED) answer(null, it) else answer(it == null)
+            }
             "diag.append" -> diag("page " + (msg.optJSONObject("args")?.optString("entry") ?: ""))
             // The same text Copy diagnostics puts on the clipboard (redacted header + log): the Send feedback attachment.
             "diag.read" -> answer(diagnosticsText())
@@ -1433,31 +1475,40 @@ class MainActivity : Activity() {
 
     private fun authenticate(attempt: Int) {
         applyLock() // the Unlock button waits for this prompt
-        deviceCheck("Unlock Med Tracker") { ok, cancelled ->
-            lock.finish(attempt, ok, cancelled)
+        deviceCheck("Unlock Med Tracker") { ok, cancelled, at ->
+            lock.finish(attempt, ok, cancelled, at)
             applyLock()
+            promptIfDue() // an answer too old to count, handled after the return
         }
     }
 
     /**
      * Settings → App lock (lock.set): turning the lock on, or off while it
-     * is on, applies only after the phone confirmed its owner. null, or why not.
+     * is on, applies only after the phone confirmed its owner and it is stored. null, or why not.
      */
     private fun setLock(on: Boolean, done: (String?) -> Unit) {
         if (!on && !lock.on) return done(null)
         if (on && !deviceSecure()) return done("Set a screen lock in Android Settings first, or switch the lock off.")
-        deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _ ->
-            if (!ok) {
+        val asked = lock.attempt
+        deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _, at ->
+            if (!ok || asked != lock.attempt) {
                 done(
                     if (lock.on) "The lock is on from before, and changing it or opening Med Tracker needs your fingerprint, face or screen lock. Try again."
                     else "The lock was not turned on. Try again, or switch it off to continue without it."
                 )
                 return@deviceCheck
             }
-            prefs.edit().putBoolean(LocalLock.KEY, on).apply()
-            lock.confirmed(on)
+            // Stored first (bd med-frxn): a lock that shows on must be on after the next start. A failed
+            // commit has changed the value in memory already, and a later write would store it: put it back.
+            if (!prefs.edit().putBoolean(LocalLock.KEY, on).commit()) {
+                prefs.edit().putBoolean(LocalLock.KEY, lock.on).apply()
+                diag("shell lock not stored")
+                return@deviceCheck done(LocalLock.NOT_STORED)
+            }
+            lock.confirmed(on, asked, at)
             applyLock()
             done(null)
+            promptIfDue() // a yes from before the return, handled after it
         }
     }
 
@@ -1467,31 +1518,39 @@ class MainActivity : Activity() {
     /**
      * BiometricPrompt with the screen lock as fallback. No screen lock (removed after the lock went
      * on) passes: the lock must never strand the only copy of the records.
-     * done(ok, cancelled): a cancel (the user, or the app leaving the screen) is not a failure (N3).
+     * done(ok, cancelled, at): a cancel (the user, or the app leaving the screen) is not a failure (N3);
+     * at: when the answer arrived (elapsedRealtime), not when a busy main thread got to it (bd med-ntfw).
+     * The answer to a destroyed activity counts for nothing: the one that replaced it has its own lock.
      */
-    private fun deviceCheck(title: String, done: (Boolean, Boolean) -> Unit) {
-        if (!deviceSecure()) return done(true, false)
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                prompting = false
-                done(true, false)
-            }
-            override fun onAuthenticationError(code: Int, message: CharSequence) {
-                prompting = false
-                done(code == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL, code in CANCELS)
+    private fun deviceCheck(title: String, done: (Boolean, Boolean, Long) -> Unit) {
+        if (!deviceSecure()) return done(true, false, SystemClock.elapsedRealtime())
+        var at = 0L
+        val answer = { ok: Boolean, cancelled: Boolean -> if (!isDestroyed) done(ok, cancelled, at) }
+        val arrived = Executor { handle ->
+            DebugHooks.qaLateAnswer(this, false) {
+                val now = SystemClock.elapsedRealtime()
+                mainExecutor.execute { DebugHooks.qaLateAnswer(this, true) { at = now; handle.run() } }
             }
         }
-        prompting = true
+        if (DebugHooks.qaPinScreen(this) { ok, cancelled -> at = SystemClock.elapsedRealtime(); answer(ok, cancelled) }) return
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                answer(true, false)
+            }
+            override fun onAuthenticationError(code: Int, message: CharSequence) {
+                answer(code == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL, code in CANCELS)
+            }
+        }
         runCatching {
             BiometricPrompt.Builder(this)
                 .setTitle(title)
                 .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
                 .build()
-                .authenticate(CancellationSignal(), mainExecutor, callback)
+                .authenticate(CancellationSignal(), arrived, callback)
         }.onFailure {
             diag("shell lock prompt failed ${it.javaClass.simpleName}")
-            prompting = false
-            done(false, false)
+            at = SystemClock.elapsedRealtime()
+            answer(false, false)
         }
     }
 

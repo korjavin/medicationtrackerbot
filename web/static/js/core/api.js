@@ -139,8 +139,12 @@ async function apiCall(endpoint, method = "GET", body = null, opts = {}) {
             // suppressWriteAlert lets background writers (e.g. workout autosave)
             // surface failures inline instead of popping a blocking alert on
             // every debounced batch while offline.
+            // saveUnsure (cloud sync.js): the text is for the person as it is.
+            // A caller with a failure text of its own passes throwUnsure and
+            // shows one of the two (tellWriteFailed, core/utils.js).
+            if (e.saveUnsure && opts.throwUnsure) throw e;
             if (method !== 'GET' && !opts.suppressWriteAlert) {
-                safeAlert("Error: " + e.message);
+                safeAlert((e.saveUnsure ? "" : "Error: ") + e.message);
             }
             return null;
         }

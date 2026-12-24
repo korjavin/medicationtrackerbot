@@ -18,7 +18,8 @@ import java.io.ByteArrayInputStream
  * Nothing else: WebStorage.deleteOrigin leaves localStorage and can't be awaited (bd med-r1j2.12 —
  * a sweep still pending after [done] could delete what a local page writes next), and androidx.webkit's
  * site deletion needs a newer WebView than the shell's minimum.
- * Main thread only. [done] gets true on success, false on a script error or the 10 s timeout, when
+ * Main thread only. [done] gets true on success, false on a script error or the 10 s timeout, when a
+ * database set aside or unread (LogCut.eraseAside) could not be deleted, when
  * a wipe is already in flight, or when [LocalLog] could not be deleted or then [LocalState] not be
  * set to none first (nothing wiped).
  * Until [done] has run, [gate] holds every local-origin load, so nothing written after a switch to
@@ -61,7 +62,7 @@ object LocalWipe {
 })();
 </script>"""
 
-    fun run(context: Context, done: (Boolean) -> Unit) {
+    fun run(context: Context, diag: (String) -> Unit = {}, done: (Boolean) -> Unit) {
         if (!gate.start()) return done(false)
         // The app's own log first (bd med-4kmt.14.1, S9a): left over an emptied origin it would bring the
         // erased records back. Not deleted: nothing changes.
@@ -69,13 +70,18 @@ object LocalWipe {
             // The state before the origin (bd med-4kmt.5): a kill mid-wipe must not leave has-data over an
             // emptied origin (the loss screen after a deliberate erase). If the wipe then fails, the next
             // local page finds its records and sets has-data again.
-            if (gone && LocalState.set(context, LocalState.NONE)) wipe(context, done)
+            if (gone && LocalState.set(context, LocalState.NONE)) wipe(context, diag, done)
             else try { done(false) } finally { gate.end() }
         }
     }
 
-    private fun wipe(context: Context, done: (Boolean) -> Unit) {
+    private fun wipe(context: Context, diag: (String) -> Unit, done: (Boolean) -> Unit) {
+        if (!LocalState.shown(context)) diag("shell restart message not cleared")
+        LogCut.beforeWebView(context)
         val web = WebView(context)
+        // After the cut, which may have set a damaged database aside just now (bd med-4kmt.22). The page can't reach those.
+        val aside = LogCut.eraseAside(context)
+        if (!aside) diag("shell set aside not deleted")
         val main = Handler(Looper.getMainLooper())
         var finished = false
         fun finish(ok: Boolean) {
@@ -83,7 +89,7 @@ object LocalWipe {
             finished = true
             main.removeCallbacksAndMessages(web)
             web.destroy()
-            try { done(ok) } finally { gate.end() }
+            try { done(ok && aside) } finally { gate.end() }
         }
         web.settings.javaScriptEnabled = true
         web.settings.domStorageEnabled = true

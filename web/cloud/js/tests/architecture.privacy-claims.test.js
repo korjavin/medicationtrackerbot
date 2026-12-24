@@ -467,7 +467,7 @@ describe('docs and in-app copy are generated from the manifest (med-yor.4)', () 
     // RELAY and must stay attributed to it, with the AI hop named.
     const tg = PRIVACY_ITEMS.find((i) => i.id === 'telegram-relay');
     expect(tg, 'the telegram-relay disclosure disappeared').toBeTruthy();
-    expect(/relay itself never parses it/i.test(tg.detail)).toBe(true);
+    expect(/relay itself reads only a command at the start.*never calls ai on it/i.test(tg.detail)).toBe(true);
     expect(/ai assistant/i.test(tg.detail)).toBe(true);
   });
 });

@@ -20,6 +20,7 @@ enum LocalOrigin {
 
     /// Bridge ops only the bundled app may call (Shell.swift `where local`).
     static let localOps = ["setEgressHosts", "local.reset", "local.leave",
+                           "local.state", // none | has-data | lost, kept outside WebKit (bd med-4kmt.6, LocalState.swift)
                            "attest.status", "attest.enroll", "attest.setPass", "attest.assert",
                            "lock.status", "lock.set", // Settings → App lock (bd med-o7zq.39)
                            "move.stash", // the local → cloud move (bd med-o7zq.35, Move.swift)

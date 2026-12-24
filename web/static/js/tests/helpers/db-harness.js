@@ -241,15 +241,22 @@ function evalWithSourceURL(window, source, scriptPath) {
   window.eval(`${source}\n//# sourceURL=file://${scriptPath}`);
 }
 
-export function loadDbEnv() {
-  const dom = new JSDOM('<!doctype html><html><body></body></html>', {
+export function loadDbEnv({ local = false } = {}) {
+  const dom = new JSDOM(`<!doctype html><html${local ? ' class="wg-local-vault"' : ''}><body></body></html>`, {
     url: 'https://example.test/',
     runScripts: 'outside-only',
     pretendToBeVisual: true
   });
 
   const { window } = dom;
-  window.Dexie = FakeDexie;
+  // A table of the database read at all: what makes the real Dexie open it.
+  let touches = 0;
+  window.Dexie = class extends FakeDexie {
+    constructor(name) {
+      super(name);
+      return new Proxy(this, { get: (db, key) => { if (Object.hasOwn(db.tables, key)) touches += 1; return Reflect.get(db, key); } });
+    }
+  };
   window.SyncDebug = { info() {} };
 
   const source = fs.readFileSync(DB_JS, 'utf8');
@@ -257,6 +264,7 @@ export function loadDbEnv() {
 
   return {
     window,
+    touched: () => touches,
     cleanup: () => dom.window.close()
   };
 }

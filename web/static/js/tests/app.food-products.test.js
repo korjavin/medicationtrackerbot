@@ -195,7 +195,7 @@ describe('food product edit/delete in autocomplete', () => {
 
       await window.deleteFoodProduct(5, 'Oats');
       expect(confirmSpy).toHaveBeenCalledWith('Delete "Oats" from your food database?', expect.any(Function));
-      expect(window.apiCall).toHaveBeenCalledWith('/api/food/products/5', 'DELETE');
+      expect(window.apiCall).toHaveBeenCalledWith('/api/food/products/5', 'DELETE', null, { deleting: true });
       expect(window.MedTrackerDB.FoodProductsStore.clearCache).toHaveBeenCalled();
       expect(window.initFoodProductsCache).toHaveBeenCalled();
       expect(window.safeAlert).not.toHaveBeenCalled();

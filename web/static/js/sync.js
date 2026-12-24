@@ -228,6 +228,10 @@ const SyncManager = {
     //   action    — { label, onClick } button (e.g. Undo); clicking dismisses
     //   actions   — several of those (e.g. Undo + Retry)
     //   duration  — ms before auto-dismiss; 0 keeps it up. Default 3s, 5s with an action
+    //   tapPause  — true when a tap brings it up: the toast can appear under the
+    //               finger that just tapped, so its buttons are dead for the
+    //               first 1.5 s (bd med-jr5c), and again when a tap moves it (a new
+    //               toast, or a newer one's button; not with duration 0); duration doesn't count that time
     //   onDismiss — called once when the toast leaves (timeout, action, dismiss())
     //   className — extra class on the toast root (a JS hook for callers)
     // Returns { root, dismiss }.
@@ -262,24 +266,55 @@ const SyncManager = {
         toast.appendChild(text);
 
         let timer = null;
+        let pauseTimer = null;
         let gone = false;
+        // The older toasts sit above this one: when it comes, or its button is
+        // pressed and it goes, they move, perhaps under the finger that just
+        // tapped, so such an Undo there pauses again.
+        const olderMove = () => {
+            for (let t = toast.previousElementSibling; t; t = t.previousElementSibling) if (t._wgPause) t._wgPause();
+        };
         const dismiss = () => {
             if (gone) return;
             gone = true;
             clearTimeout(timer);
+            clearTimeout(pauseTimer);
             toast.remove();
             if (!stack.children.length) stack.remove();
             if (typeof o.onDismiss === 'function') o.onDismiss();
         };
 
         const actions = o.actions || (o.action ? [o.action] : []);
+        const duration = typeof o.duration === 'number' ? o.duration : (actions.length ? 5000 : 3000);
+        let leaveAt = 0;
+        let pauseEnd = 0; // of the running pause
+        let pauseEnded = 0; // when the last one really ended, for pressedInPause
+        const pause = () => {
+            const now = performance.now();
+            // The toast stays longer by the time the pause takes.
+            leaveAt = (leaveAt || now + duration) + 1500 - Math.max(0, pauseEnd - now);
+            pauseEnd = now + 1500;
+            const buttons = toast.querySelectorAll('.wg-toast__undo');
+            buttons.forEach((b) => b.setAttribute('aria-disabled', 'true'));
+            clearTimeout(pauseTimer);
+            pauseTimer = setTimeout(() => {
+                pauseEnded = performance.now();
+                buttons.forEach((b) => b.removeAttribute('aria-disabled'));
+            }, 1500);
+            if (duration > 0) {
+                clearTimeout(timer);
+                timer = setTimeout(dismiss, Math.round(leaveAt - now));
+            }
+        };
         for (const a of actions) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'wg-toast__undo';
             btn.textContent = a.label;
-            btn.addEventListener('click', () => {
+            btn.addEventListener('click', (e) => {
+                if (btn.hasAttribute('aria-disabled') || (pauseEnded && pressedInPause(e, pauseEnded))) return;
                 if (gone) return; // one action per toast, even on a double tap
+                olderMove();
                 dismiss();
                 if (typeof a.onClick === 'function') a.onClick();
             });
@@ -287,6 +322,7 @@ const SyncManager = {
         }
 
         stack.appendChild(toast);
+        olderMove();
         // ponytail: cap the stack at 3; the oldest goes first (its onDismiss still fires).
         while (stack.children.length > 3) {
             const oldest = stack.firstElementChild;
@@ -294,8 +330,12 @@ const SyncManager = {
         }
         toast._wgDismiss = dismiss;
 
-        const duration = typeof o.duration === 'number' ? o.duration : (actions.length ? 5000 : 3000);
-        if (duration > 0) timer = setTimeout(dismiss, duration);
+        if (o.tapPause && actions.length) {
+            // duration 0: the caller ends it (a row delete's timer), so it can't stay
+            // longer; a second pause would only take the time to press Undo.
+            if (duration > 0) toast._wgPause = pause;
+            pause();
+        } else if (duration > 0) timer = setTimeout(dismiss, duration);
         return { root: toast, dismiss };
     }
 };

@@ -1005,7 +1005,8 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       '[cloud-boot] move pickup failed (Error)',
       '[cloud-boot] move pickup failed (Error)',
     ]);
-    const all = JSON.stringify(lines());
+    // Without each line's own time, which can hold '142' or ':12:5' (bd med-i1yf).
+    const all = JSON.stringify(lines().map((l) => l.replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z /, '')));
     for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2', 'aspirin.js', '..', '%2e', '123456789', '987654321', ':604', ':12:5']) {
       expect(all).not.toContain(leak);
     }

@@ -624,11 +624,11 @@ async function receiveSharedPlan(text) {
         // suppressWriteAlert: apiCall would safeAlert a failed write itself;
         // the 400 message belongs in a toast, so take the feedback over here
         // exactly once.
-        res = await apiCall('/api/workout/plans/import', 'POST', payload, { suppressWriteAlert: true });
+        res = await apiCall('/api/workout/plans/import', 'POST', payload, { suppressWriteAlert: true, throwUnsure: true });
     } catch (e) {
         // invalid_request / precondition_failed rethrow out of apiCall
         // (core/api.js) — the router's 400 message rides along, so toast it.
-        safeToast((e && e.message) || "Couldn't import the plan — try again.", 'error');
+        tellWriteFailed(e, () => safeToast((e && e.message) || "Couldn't import the plan — try again.", 'error'));
         return;
     }
     if (!res || !res.id) {
@@ -668,9 +668,9 @@ async function receiveSharedGym(payload) {
     if (!ok) return;
     let res = null;
     try {
-        res = await apiCall('/api/workout/locations/import', 'POST', payload, { suppressWriteAlert: true });
+        res = await apiCall('/api/workout/locations/import', 'POST', payload, { suppressWriteAlert: true, throwUnsure: true });
     } catch (e) {
-        safeToast((e && e.message) || "Couldn't import the gym — try again.", 'error');
+        tellWriteFailed(e, () => safeToast((e && e.message) || "Couldn't import the gym — try again.", 'error'));
         return;
     }
     if (!res || !res.id) {

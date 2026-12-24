@@ -333,11 +333,12 @@ class LocalLogTest {
         trial.edit().putString("alias", "k1").commit()
         val stashes = listOf("move", "leave").map { File(c.noBackupFilesDir, it) }
         for (s in stashes) Move(s).stash("{}")
+        val aside = File(c.noBackupFilesDir, "wg-aside-1.leveldb").apply { mkdirs() }
         val alarms = shadowOf(c.getSystemService(AlarmManager::class.java))
         val reminders = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
         fun everything() = listOf(
             LocalState.get(c), alarms.scheduledAlarms.size, reminders.getString("rows", null), shell.getString(LocalOrigin.HOSTS_KEY, null),
-            shell.getString(Invite.URL_KEY, null), trial.getString("alias", null), stashes.map { Move(it).take() },
+            shell.getString(Invite.URL_KEY, null), trial.getString("alias", null), aside.exists(), stashes.map { Move(it).take() },
         )
         val stuck = File(dir, "stuck/x").apply { mkdirs() }
         val before = everything()
@@ -350,8 +351,25 @@ class LocalLogTest {
         stuck.parentFile!!.deleteRecursively()
         assertEquals(true, ask("local.reset", args).get("result"))
         assertFalse(dir.exists())
-        assertEquals(listOf("none", 0, null, null, null, null), everything().dropLast(1).map { if (it == "") null else it })
+        assertEquals(listOf("none", 0, null, null, null, null, false), everything().dropLast(1).map { if (it == "") null else it })
         assertEquals(listOf(null, null), stashes.map { Move(it).take() })
+    }
+
+    /** The erase was asked for: what is the local store's goes, the account's stays. */
+    @Test
+    fun aResetOvertakenByAnAccountStillDeletesWhatWasSetAside() {
+        start()
+        LocalState.set(c, LocalState.HAS_DATA)
+        val aside = File(c.noBackupFilesDir, "wg-aside-1.leveldb").apply { mkdirs() }
+        val stash = Move(File(c.noBackupFilesDir, "move")).apply { stash("{}") }
+        val out = mutableListOf<JSONObject>()
+        val a = activity()
+        send(a, "local.reset", null, out)
+        field(a, "local", false)
+        drain()
+        assertEquals("the page is gone", emptyList<JSONObject>(), out)
+        assertEquals(listOf(false, "none", false), listOf(dir.exists(), LocalState.get(c), aside.exists()))
+        assertEquals("the new account's", "{}", stash.take())
     }
 
     /** Appends asked before an erase or a new generation, still waiting when it arrives, and some after it. */

@@ -44,6 +44,8 @@ scripts/ci-local.sh                   # optional: act-friendly CI subset locally
 docker compose -f docker-compose.cloud.yml up
 ```
 
+On the shared agent host, run anything heavy (vitest files, a local browser, Gradle, `go test ./...`) as `flock -w 900 /tmp/heavy-test.lock timeout 600 <command>`: one at a time, or the host runs out of memory. Exit 1 with no output means it never got the lock and nothing was tested.
+
 Device/visual checks — diff review can't see device bugs, so before merging a PR that changes `ios/`, `android/` or layout, run one on its head and look at the screenshots: label the PR `ios-visual` (iOS simulator + web; [runbook](docs/ios-visual-testing.md)), `gh workflow run android-qa.yml --ref <branch>` (emulator scenarios).
 
 Catalog/key tooling: `cmd/genvapid` (VAPID keys for the push relay), `cmd/genexercisecatalog` (exercise-catalog regen).
