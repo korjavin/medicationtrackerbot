@@ -327,8 +327,8 @@ export function holdReads(call) {
       try {
         answer = await Reflect.apply(target, self, args);
       } catch (e) {
-        // null: a failed read in withTx/withStore, whose tx.error is not set yet.
-        const byStore = !e || e.name === 'UnknownError' || e.name === 'AbortError';
+        // UnknownError also stands for a read without an error object (TxError, localdb.js).
+        const byStore = e?.name === 'UnknownError' || e?.name === 'AbortError';
         if (read && shell && !gone && byStore) await new Promise((done) => { setTimeout(done, CLOSE_AFTER_ERROR_MS); });
         if (!read || !gone) throw e;
       }

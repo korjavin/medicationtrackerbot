@@ -29,7 +29,7 @@ import { USER_CONTENT_TYPES, userContentCount } from '../../domain/vault.js';
 import { createGamificationNarrator } from './gamification-narrator.js';
 import {
   recordsPort, getRecordsChangeCount, ORIGIN_UI, ORIGIN_EXTERNAL, deviceValues, hasCaughtUp, notifyRecordsChanged,
-  pulledThisSession,
+  pulledThisSession, saveFailure,
 } from './sync.js';
 import * as cloudReminders from './reminders.js';
 import { createRxnormPort } from './rxnorm.js';
@@ -1957,13 +1957,17 @@ export function createApiRouter(ctx, {
   // Needs a real zone change concurrent with a read, and the next request is
   // consistent; add a rebuild latch if that ever shows up in practice.
   async function shimCall(endpoint, method = 'GET', body = null, opts = {}) {
-    await ensureTimeZone();
-    const result = await route(endpoint, method, body, opts);
-    if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
-      tzReady = null;
+    try {
       await ensureTimeZone();
+      const result = await route(endpoint, method, body, opts);
+      if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
+        tzReady = null;
+        await ensureTimeZone();
+      }
+      return result;
+    } catch (err) {
+      throw method === 'GET' ? err : saveFailure(err); // the whole tap, all its reads and saves
     }
-    return result;
   }
 
   // A getter, not a snapshot: buildDomains() replaces the instances, so a

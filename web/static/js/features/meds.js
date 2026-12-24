@@ -1864,7 +1864,7 @@ async function saveMedication() {
             if (e.status === 409) {
                 safeAlert("A medication with this name and dosage already exists. Please use a different name or dosage.");
             } else {
-                safeToast("Error: " + e.message, 'error');
+                safeToast((e.saveUnsure ? "" : "Error: ") + e.message, 'error');
             }
             return;
         }

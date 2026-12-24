@@ -1146,6 +1146,26 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 expect(server.posts).toHaveLength(2);
             });
 
+            it('a finger that goes down in the pause and is held long after it does nothing', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(60000);
+                await fire('MouseEvent', 'pointerup', 59990);
+                await fire('MouseEvent', 'click', 59990, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+                await fire('MouseEvent', 'click', 59995, { detail: 1 });
+                expect(server.posts).toHaveLength(2);
+            });
+
+            it('a click long after a lift that made none is not that finger\'s, also when it does not name its pointer', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'pointerup', 9990);
+                clock.mockReturnValue(11300);
+                await fire('MouseEvent', 'click', 11290, { detail: 1 }, { pointerType: undefined });
+                expect(server.posts).toHaveLength(2);
+            });
+
             it.each([
                 ['no timeStamp', undefined, 0],
                 ['timeStamp 0', 0, 0],
