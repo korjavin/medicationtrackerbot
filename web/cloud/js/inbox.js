@@ -18,7 +18,7 @@ import {
   toBase64,
   fromBase64,
 } from './crypto.js';
-import { recordsPort, flushConfirmed, isSyncWedged, watchReset } from './sync.js';
+import { recordsPort, flushConfirmed, hasCaughtUp, isSyncWedged, watchReset } from './sync.js';
 
 const INBOXKEY_RECORD_TYPE = 'inboxkey';
 const INBOXKEY_RECORD_ID = 'inboxkey';
@@ -36,9 +36,10 @@ const INBOXKEY_RECORD_ID = 'inboxkey';
 // legitimately takes tens of seconds.
 const INBOX_FETCH_TIMEOUT_MS = 15000;
 
-// Options for one mailbox fetch. The signal rides in the ordinary options object
+// Options for one mailbox fetch, or for a relay call an applier waits for (the
+// Telegram reply, a photo). The signal rides in the ordinary options object
 // the real fetch takes, so an injected test fake is free to ignore it.
-const deadline = (opts = {}) => ({ ...opts, signal: AbortSignal.timeout(INBOX_FETCH_TIMEOUT_MS) });
+export const deadline = (opts = {}) => ({ ...opts, signal: AbortSignal.timeout(INBOX_FETCH_TIMEOUT_MS) });
 
 function findSingleton(all, recordId) {
   return all.find((r) => r.recordId === recordId && !r.deleted) || null;
@@ -287,10 +288,12 @@ export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } 
 // cannot even OPEN too (bd med-3q8.3) — it is counted in `unopenable`, left
 // queued, and stepped over, never allowed to abort the page. Returns a small
 // report for tests/logs.
-export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset } = {}) {
+export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset, caughtUp = records ? async () => true : hasCaughtUp } = {}) {
   const key = mailboxOf(ctx);
   if (draining.has(key)) return { applied: 0, failed: 0, skipped: true };
   const release = holdMailbox(key);
+  let failed = 0;
+  let stalled = false;
   try {
     // Sync wedged (med-eas.51): flushConfirmed can never resolve true, so no
     // event could ever ack. Skip the fetch entirely — the backlog can be ~160MB
@@ -300,6 +303,16 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
 
     // Before the key is read: a vault wiped after this line ends the drain.
     const wiped = await watch();
+    const stopAfterReset = async (id) => {
+      if (!(await wiped())) return false;
+      failed++;
+      stalled = true;
+      console.warn('[inbox] local sync was reset during the drain; leaving the rest queued', id);
+      return true;
+    };
+    // A store still being rebuilt may lack the mark of a message that was
+    // handled already, and an assistant message would run a second time.
+    if (!(await caughtUp())) return { applied: 0, failed: 0 };
 
     const privateKey = await readInboxKey(ctx, { records });
     if (!privateKey) return { applied: 0, failed: 0 };
@@ -318,9 +331,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     pending.sort((a, b) => (atUnix(a) - atUnix(b)) || (a.id - b.id));
 
     let applied = 0;
-    let failed = 0;
     let unopenable = 0;
-    let stalled = false;
     let held = false;
     let waiting = false; // behind a held message
     for (const { id, event, error } of pending) {
@@ -335,6 +346,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         continue;
       }
       if (waiting && !PASSES_HELD.has(event?.kind)) continue;
+      if (await stopAfterReset(id)) break; // the one before may have run for a minute
       try {
         // The event id is passed so appliers can derive a DETERMINISTIC record
         // id from it (drain rule 2): a crash between flush and ack re-applies
@@ -343,12 +355,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         // Rule 1: the barrier. `false` means ops are still pending — leave the
         // event queued rather than ack something that may never land.
         const flushed = await flush(ctx);
-        if (await wiped()) {
-          failed++;
-          stalled = true;
-          console.warn('[inbox] local sync was reset during the drain; leaving the rest queued', id);
-          break;
-        }
+        if (await stopAfterReset(id)) break;
         if (!flushed) {
           failed++;
           console.warn('[inbox] ops not confirmed flushed; leaving event queued', id);
