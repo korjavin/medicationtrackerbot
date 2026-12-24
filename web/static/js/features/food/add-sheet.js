@@ -1026,7 +1026,7 @@
             } catch (e) {
                 await settle('rollback');
                 console.error('Food AI log failed:', e);
-                safeToast(`Failed to log food: ${e && e.message ? e.message : e}`, 'error');
+                tellWriteFailed(e, () => safeToast(`Failed to log food: ${e && e.message ? e.message : e}`, 'error'));
                 return;
             }
             await settle('commit');

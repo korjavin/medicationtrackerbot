@@ -161,7 +161,7 @@ describe('Health design parity — Round 2 (Task 5)', () => {
 
         await window.deleteNote(42).flush();
 
-        expect(window.apiCall).toHaveBeenCalledWith('/api/notes/42', 'DELETE');
+        expect(window.apiCall).toHaveBeenCalledWith('/api/notes/42', 'DELETE', null, undefined);
         expect(invalidateSpy).toHaveBeenCalledTimes(1);
         expect(invalidateSpy.mock.calls[0][0]).toEqual(['health-notes', 'gamification']);
         // loadNotes is called to repaint the list in place — no full reload.

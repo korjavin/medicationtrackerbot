@@ -166,7 +166,7 @@ describe('createWorkoutSheetAIDomain', () => {
         { variantId: 21, exerciseId: 2, exerciseName: 'Overhead press', setIndex: 1, reps: 10, weightKg: null },
       ],
     });
-    expect(res).toEqual({ sessionId: 9, logged: 1, failed: 1 });
+    expect(res).toEqual({ sessionId: 9, logged: 1, failed: 1, error: expect.objectContaining({ code: 'conflict' }) });
   });
 
   it('throws when there is nothing to save', async () => {

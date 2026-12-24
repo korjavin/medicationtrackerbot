@@ -1446,15 +1446,17 @@ async function _writeStock(med, mode, value) {
         : null;
     medications = patch(medications, (m) => _stockAfter(m, mode, value, expected));
     let res = null;
+    let failure = null;
     try {
         res = mode === 'counted'
-            ? await apiCall(`/api/medications/${med.id}/stock-audit`, 'POST', { count: value })
-            : await apiCall(`/api/medications/${med.id}/restock`, 'POST', { quantity: value });
-    } catch (_) { res = null; }
+            ? await apiCall(`/api/medications/${med.id}/stock-audit`, 'POST', { count: value }, { throwUnsure: true })
+            : await apiCall(`/api/medications/${med.id}/restock`, 'POST', { quantity: value }, { throwUnsure: true });
+    } catch (e) { failure = e; }
     if (!res) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         medications = patch(medications, () => before);
         renderMeds();
+        tellWriteFailed(failure, () => safeToast("Stock wasn't updated. Try again.", 'error'));
         return null;
     }
     if (typeof res.inventory_count === 'number' && res.inventory_count !== expected) {
@@ -1641,10 +1643,7 @@ function openStockSheet(med, opts = {}) {
     primary.addEventListener('click', () => withSubmit(primary, async () => {
         if (!valid()) return;
         const updated = await _writeStock(med, mode, value[mode]);
-        if (!updated) {
-            safeToast("Stock wasn't updated. Try again.", 'error');
-            return;
-        }
+        if (!updated) return; // _writeStock said so
         close();
         if (typeof opts.onDone === 'function') opts.onDone(updated);
     }));
@@ -1939,11 +1938,11 @@ function _medsArchived(prev, id) {
 
 // Boot replay of an archive the last page never sent: the journal keeps only
 // the id, so re-read the med (name/dosage stay inside the vault).
-async function _archiveMedById(id) {
+async function _archiveMedById(id, opts) {
     const list = await apiCall('/api/medications?archived=true');
     const med = Array.isArray(list) ? list.find((m) => m && m.id === id) : null;
     if (!med || med.archived) return true;
-    return _archiveMedApi(med);
+    return _archiveMedApi(med, opts);
 }
 
 // The FULL update body for POST /api/medications/:id, built from the med row
@@ -1998,7 +1997,7 @@ async function stopTrackingMed(id) {
 }
 
 // The archive POST. Resolves true on success.
-async function _archiveMedApi(med) {
+async function _archiveMedApi(med, opts) {
     const id = med.id;
     const payload = _medUpdatePayload(med, { archived: true });
 
@@ -2010,7 +2009,7 @@ async function _archiveMedApi(med) {
 
     let res;
     try {
-        res = await apiCall(`/api/medications/${id}`, 'POST', payload);
+        res = await apiCall(`/api/medications/${id}`, 'POST', payload, opts);
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

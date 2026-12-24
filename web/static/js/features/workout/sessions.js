@@ -3692,16 +3692,18 @@ async function _writeWorkoutSkip(sessionId) {
     document.querySelectorAll('#next-workout-card .wg-card__foot button').forEach((b) => { b.disabled = true; });
 
     let skipped = false;
+    let failure = null;
     try {
         skipped = (await apiCall(`/api/workout/sessions/${sessionId}/skip`, 'POST', null,
-            { suppressWriteAlert: true })) != null;
+            { suppressWriteAlert: true, throwUnsure: true })) != null;
     } catch (error) {
+        failure = error;
         console.error('Error skipping workout:', error);
     }
     if (!skipped) {
         await handle.rollback();
         loadNextWorkout();
-        safeToast("Couldn't skip the workout. Please try again.", 'error');
+        tellWriteFailed(failure, () => safeToast("Couldn't skip the workout. Please try again.", 'error'));
         return true;
     }
     await handle.commit(null);

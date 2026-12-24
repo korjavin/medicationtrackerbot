@@ -1247,7 +1247,7 @@ function deleteFoodLog(id) {
 // The server delete. Optimistic: drop the row from the day caches before
 // awaiting the DELETE; rollback restores the prior snapshot on failure.
 // Resolves true on success.
-async function _deleteFoodLogApi(id) {
+async function _deleteFoodLogApi(id, opts) {
     const handles = [];
     if (window.DataStore && typeof window.DataStore.applyOptimistic === 'function') {
         for (const o of _foodLogDeleteOptimistic(id)) {
@@ -1257,7 +1257,7 @@ async function _deleteFoodLogApi(id) {
 
     let res;
     try {
-        res = await apiCall(`/api/food/log/${id}`, 'DELETE');
+        res = await apiCall(`/api/food/log/${id}`, 'DELETE', null, opts);
     } catch (e) {
         for (const h of handles) { try { await h.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

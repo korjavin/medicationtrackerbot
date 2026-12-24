@@ -317,6 +317,17 @@ describe('Food Add sheet — Describe → review → Log (med-xso6.17)', () => {
         expect(document.getElementById('food-add-sheet').classList.contains('hidden')).toBe(false);
     });
 
+    it('a Log the storage failed: its own text, not "Failed to log food" (bd med-e20g)', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        env.window.requestTabRefresh = vi.fn();
+        const text ="This may not have been saved. Check that it's there before you save it again.";
+        stubAI({ logParsedItems: vi.fn(async () => { throw Object.assign(new Error(text), { saveUnsure: true }); }) });
+        await estimate();
+        await logReviewed();
+        expect(env.window.safeAlert.mock.calls).toEqual([[text]]);
+        expect(env.document.querySelector('.wg-toast--danger')).toBeNull();
+    });
+
     // bd med-yor.2 Task 4: the trial gate can refuse the parse with
     // trial_consent_required; Allow reruns it once, Deny surfaces the refusal.
     it('trial_consent_required shows the consent dialog and retries the parse once after Allow', async () => {

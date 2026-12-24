@@ -170,6 +170,7 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
     const items = convertParsedMeal(parsedMeal);
     const saved = [];
     let failed = 0;
+    let error;
     for (let i = 0; i < items.length; i++) {
       const opts = { recordId: recordIdFor ? recordIdFor(i) : undefined, per100g: per100gOf(parsedMeal.items[i]), typo: false };
       const input = { ...items[i], eaten_at: eatenAt };
@@ -183,12 +184,14 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
             if (productId && e && e.code === 'invalid_product') return foodDomain.create(input, opts);
             throw e;
           }));
-      } catch {
+      } catch (e) {
         failed++;
+        error = e;
       }
     }
-    if (saved.length === 0) throw invalid('Failed to save any food items', 'save_failed');
-    return { status: 'created', items: saved, failed };
+    // `error` (the last one): the caller tells a failed store from a refused item.
+    if (saved.length === 0) throw Object.assign(invalid('Failed to save any food items', 'save_failed'), { cause: error });
+    return { status: 'created', items: saved, failed, ...(failed ? { error } : {}) };
   }
 
   // The dry run names each item as the log will (med-5jq.9): a catalog match

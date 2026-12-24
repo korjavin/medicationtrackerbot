@@ -220,7 +220,7 @@ describe('app.js food CRUD, targets and period helpers', () => {
       expect(confirmSpy).not.toHaveBeenCalled();
 
       expect(await window.deleteFoodLog(6).flush()).toBe('deleted');
-      expect(window.apiCall).toHaveBeenCalledWith('/api/food/log/6', 'DELETE');
+      expect(window.apiCall).toHaveBeenCalledWith('/api/food/log/6', 'DELETE', null, undefined);
       expect(window.loadFoodLogs).toHaveBeenCalled();
 
       // apiCall returns null (error handled internally by apiCall) → loadFoodLogs not called

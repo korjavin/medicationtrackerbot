@@ -19,7 +19,8 @@ async function undoFoodAIItems(items, summary, originalCount) {
         // There is no /api/food/log/:id on the wire — apiCall routes
         // through the shim (installApiShim's food.remove).
         try {
-            const res = await apiCall(`/api/food/log/${it.id}`, 'DELETE');
+            // throwUnsure: the Retry below is the one message; a second delete changes nothing.
+            const res = await apiCall(`/api/food/log/${it.id}`, 'DELETE', null, { throwUnsure: true });
             return { item: it, ok: !!res };
         } catch (_) {
             return { item: it, ok: false };

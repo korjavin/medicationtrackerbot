@@ -362,13 +362,13 @@ describe('workout.js session and stats flows', () => {
       // med-az97: Skip is the real skip, never the pre-skip.
       confirmSpy = stubConfirm(false);
       await window.skipWorkoutSession(15, 'Legs');
-      expect(apiCallSpy).not.toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true });
+      expect(apiCallSpy).not.toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true, throwUnsure: true });
       confirmSpy.mockRestore();
 
       confirmSpy = stubConfirm(true);
       await window.skipWorkoutSession(15, 'Legs');
       expect(confirmSpy).toHaveBeenCalledWith('Skip Legs?', expect.any(Function), { confirmLabel: 'Skip' });
-      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true });
+      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true, throwUnsure: true });
       expect(apiCallSpy.mock.calls.some(([u]) => u.includes('preskip'))).toBe(false);
       confirmSpy.mockRestore();
     } finally {

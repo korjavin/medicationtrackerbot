@@ -301,7 +301,7 @@ async function confirmWorkoutScan() {
     } catch (e) {
         console.error('Sheet log failed:', e);
         setScanStatus('');
-        safeToast('Failed to log the scan: ' + (e.message || e), 'error');
+        tellWriteFailed(e, () => safeToast('Failed to log the scan: ' + (e.message || e), 'error'));
     } finally {
         pending.saving = false;
         if (confirmBtn) confirmBtn.disabled = false;

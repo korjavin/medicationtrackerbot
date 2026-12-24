@@ -413,7 +413,7 @@ describe('features/health.js notes — row delete undoes from the toast (med-xso
         window.loadNotes = vi.fn();
 
         expect(await window.deleteNote(2).flush()).toBe('deleted');
-        expect(window.apiCall).toHaveBeenCalledWith('/api/notes/2', 'DELETE');
+        expect(window.apiCall).toHaveBeenCalledWith('/api/notes/2', 'DELETE', null, undefined);
         expect(document.querySelector('.wg-toast')).toBeNull();
     });
 });

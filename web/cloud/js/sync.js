@@ -2293,15 +2293,18 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
 // other error is returned as it is: a refusal by the domain layer or the server.
 // Never "not saved, try again": a disk that fills up during the commit can leave
 // the row in the browser's log, and one tap can be several saves, the first of
-// them stored. `saveUnsure`: shown without "Error: " (core/api.js).
+// them stored. `saveUnsure`: shown without "Error: " (core/api.js). A delete may
+// say "again": the second one changes nothing (bd med-e20g).
 const STORE_ERRORS = ['InvalidStateError', 'QuotaExceededError', 'UnknownError'];
-export function saveFailure(err) {
+export function saveFailure(err, { deleting = false } = {}) {
   const byStore = err instanceof TxError || err instanceof LocalStoreGoneError
     || (err instanceof DOMException && STORE_ERRORS.includes(err.name));
   if (!byStore) return err;
-  const full = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
-  const text = `This may not have been saved. Check that it's there before you save it again.${full ? ' Your phone may be full.' : ''}`;
-  return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true });
+  const phoneFull = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
+  const text = (deleting ? "This may not have been deleted. If it's still there, delete it again."
+    : "This may not have been saved. Check that it's there before you save it again.")
+    + (phoneFull ? ' Your phone may be full.' : '');
+  return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true, phoneFull });
 }
 
 // So that "check that it's there" shows the store and not the memo from before
@@ -2311,9 +2314,11 @@ export function saveFailure(err) {
 // the memos would hand to the reminders. So on a closed one, once the store is
 // gone, or without an answer in a second, nothing is read and nothing is
 // dropped. The rows go into the memos, so the screen's own read needs no
-// connection either.
+// connection either. Not for the day batches: years of them take most of that
+// second and tens of MB inside the lock, and no form saves one.
+const DAY_BATCHES = ['hrsample', 'spo2sample'];
 async function rereadOpenStore(db, recordType, recordId) {
-  if (localStoreGone) return;
+  if (localStoreGone || DAY_BATCHES.includes(recordType)) return;
   const gen = recordsChangeCount;
   try {
     const rows = await Promise.race([

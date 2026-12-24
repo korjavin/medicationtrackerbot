@@ -538,11 +538,11 @@ async function _writeExerciseLibraryItem({ payload, name, bodyPart, editingId, s
     let result = null;
     try {
         result = isCreate
-            ? await apiCall('/api/workout/exercise-library/create', 'POST', payload, { suppressWriteAlert: true })
-            : await apiCall(`/api/workout/exercise-library/update?id=${editingId}`, 'PUT', payload, { suppressWriteAlert: true });
+            ? await apiCall('/api/workout/exercise-library/create', 'POST', payload, { suppressWriteAlert: true, throwUnsure: true })
+            : await apiCall(`/api/workout/exercise-library/update?id=${editingId}`, 'PUT', payload, { suppressWriteAlert: true, throwUnsure: true });
     } catch (e) {
         if (handle) await handle.rollback().catch(() => {});
-        safeAlert('Error: ' + (e && e.message ? e.message : e));
+        tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));
         return;
     }
 
@@ -758,13 +758,13 @@ async function _postExerciseMerge(body, mutator) {
     let res = null;
     let err = null;
     try {
-        res = await apiCall('/api/workout/exercise-library/merge', 'POST', body, { suppressWriteAlert: true });
+        res = await apiCall('/api/workout/exercise-library/merge', 'POST', body, { suppressWriteAlert: true, throwUnsure: true });
     } catch (e) {
         err = e;
     }
     if (!res) {
         if (handle) await handle.rollback().catch(() => {});
-        safeAlert(err && err.message ? `Couldn't merge: ${err.message}` : "Couldn't merge — try again.");
+        tellWriteFailed(err, () => safeAlert(err && err.message ? `Couldn't merge: ${err.message}` : "Couldn't merge — try again."));
         return null;
     }
     if (handle) await handle.commit(null).catch(() => {});

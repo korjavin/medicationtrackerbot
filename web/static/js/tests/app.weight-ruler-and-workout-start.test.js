@@ -65,7 +65,7 @@ describe('app.js weight modal helpers and workout start modal flows', () => {
       vi.spyOn(window, 'safeConfirm').mockImplementation(async (_msg, cb) => { if (cb) await cb(true); return true; });
       window.apiCall = vi.fn().mockResolvedValue({ ok: true });
       await window.skipWorkoutFromModal();
-      expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/55/skip', 'POST', null, { suppressWriteAlert: true });
+      expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/55/skip', 'POST', null, { suppressWriteAlert: true, throwUnsure: true });
       expect(alertSpy).toHaveBeenCalledWith('Workout skipped');
       expect(window.loadNextWorkout).toHaveBeenCalled();
       expect(document.getElementById('workout-start-modal').classList.contains('hidden')).toBe(true);
@@ -92,7 +92,7 @@ describe('app.js weight modal helpers and workout start modal flows', () => {
       expect(loadWeightSpy).toHaveBeenCalled();
 
       await window._deleteWeightApi(42);
-      expect(window.apiCall).toHaveBeenCalledWith('/api/weight/42', 'DELETE');
+      expect(window.apiCall).toHaveBeenCalledWith('/api/weight/42', 'DELETE', null, undefined);
       expect(invalidateSpy).toHaveBeenCalledWith(['weight', 'gamification']);
     } finally {
       cleanup();

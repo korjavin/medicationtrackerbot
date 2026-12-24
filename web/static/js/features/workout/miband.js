@@ -64,7 +64,7 @@ async function saveMiBandWorkout() {
     }
 
     try {
-        const result = await apiCall(`/api/workout/miband/${id}`, 'PATCH', payload);
+        const result = await apiCall(`/api/workout/miband/${id}`, 'PATCH', payload, { throwUnsure: true });
         if (result || result === true) {
             await invalidateWorkoutCache();
             closeMiBandWorkoutModal();
@@ -74,7 +74,7 @@ async function saveMiBandWorkout() {
         }
     } catch (err) {
         console.error('Error updating Mi Band workout:', err);
-        safeToast('Failed to update workout. Please try again.', 'error');
+        tellWriteFailed(err, () => safeToast('Failed to update workout. Please try again.', 'error'));
     }
 }
 
@@ -86,13 +86,13 @@ async function deleteMiBandWorkoutById(id) {
     await safeConfirm('Delete this workout?', async (ok) => {
         if (!ok) return;
         try {
-            const result = await apiCall(`/api/workout/miband/${id}`, 'DELETE');
+            const result = await apiCall(`/api/workout/miband/${id}`, 'DELETE', null, { throwUnsure: true });
             if (!(result || result === true)) throw new Error('API returned false/null');
             await invalidateWorkoutCache();
             loadWorkoutHistoryTab();
         } catch (err) {
             console.error('Error deleting Mi Band workout:', err);
-            safeToast('Failed to delete workout. Please try again.', 'error');
+            tellWriteFailed(err, () => safeToast('Failed to delete workout. Please try again.', 'error'));
         }
     });
 }
