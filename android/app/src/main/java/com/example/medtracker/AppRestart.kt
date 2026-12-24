@@ -68,27 +68,29 @@ object AppRestart {
     /**
      * Ends the process; does not return. [inFront] starts the app again, else nothing is started: Android can
      * refuse it, and it would close a picker on top. Nor after the last of a row: the page does not ask then,
-     * unless it never learned the number, and that must not go on forever. From [stopPage] on nothing may stop the end.
+     * unless it never learned the number, and that must not go on forever. [quiet] counts, but owes no message:
+     * no save was lost. From [stopPage] on nothing may stop the end.
      */
     fun run(
-        a: Activity, fresh: Boolean, full: Boolean, inFront: Boolean,
+        a: Activity, fresh: Boolean, quiet: Boolean, full: Boolean, inFront: Boolean,
         shell: SharedPreferences, log: SharedPreferences, diag: (String) -> Unit, stopPage: () -> Unit,
     ) {
         val age = SystemClock.elapsedRealtime() - Process.getStartElapsedRealtime()
         val n = next(count, age, fresh)
+        val owes = !fresh && !quiet
         val start = inFront && (fresh || count < LIMIT || age >= ROW_MS)
         runCatching(stopPage)
         runCatching {
             // An empty commit() writes what apply() left waiting. Best effort: the phone is full.
             if (!shell.edit().commit()) diag("shell restart settings not stored")
-            if (!fresh && !LocalState.owe(a)) diag("shell restart message not stored")
+            if (owes && !LocalState.owe(a)) diag("shell restart message not stored")
             diag("shell restart ${if (start) "n=$n" else "end only"}")
             if (!log.edit().commit()) Log.w("AppRestart", "diagnostics not stored")
         }
         if (start) runCatching {
             a.startActivity(
                 Intent.makeRestartActivityTask(a.componentName).putExtra(COUNT, n)
-                    .putExtra(NOTE, !fresh || LocalState.owed(a)).putExtra(FULL, full || this.full).putExtra(AT, SystemClock.elapsedRealtime())
+                    .putExtra(NOTE, owes || LocalState.owed(a)).putExtra(FULL, full || this.full).putExtra(AT, SystemClock.elapsedRealtime())
             )
         }.onFailure { Log.w("AppRestart", "not started again: ${it.javaClass.simpleName}") }
         // The app disappears in front of the person. Android itself draws this, also once our process is gone.
