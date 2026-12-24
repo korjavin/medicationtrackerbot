@@ -240,8 +240,21 @@ internal object LogCut {
 
     private const val ASIDE = "wg-aside-"
 
-    /** An erase: everything [setAside] ever moved and [repair] ever kept. False when something is left, or when a folder that is there can't be read. */
+    /** The first WebView with any code that opens [SQLITE_DIR], behind a switch that is off (bucket_context.cc). */
+    private const val SQLITE_SINCE = 140
+
+    /**
+     * An erase: everything [setAside] ever moved and [repair] ever kept, and records an Android backup brought in SQLite
+     * to a WebView that can't open them (bd med-78aw). From [SQLITE_SINCE] on, or when the version can't be read, that
+     * folder may be the open database: left alone. False when something is left, or when a folder that is there can't be read.
+     */
     fun eraseAside(c: Context): Boolean {
+        val major = webViewVersion()?.substringBefore('.')?.toIntOrNull()
+        val unread = major == null || major >= SQLITE_SINCE || File(c.dataDir, SQLITE_DIR).deleteRecursively()
+        return eraseMoved(c) && unread
+    }
+
+    private fun eraseMoved(c: Context): Boolean {
         val place = c.noBackupFilesDir
         val all = place.listFiles { f -> f.name.startsWith(ASIDE) } ?: return !place.exists()
         return all.count { !it.deleteRecursively() } == 0

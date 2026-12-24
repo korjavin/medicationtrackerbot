@@ -43,6 +43,7 @@ import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
+import org.junit.Assume.assumeTrue
 
 private const val CHANNEL = "java/nio/channels/FileChannel"
 
@@ -439,6 +440,51 @@ class LogCutTest {
         assertTrue("no folder yet", LogCut.eraseAside(at(File(c.cacheDir, "not/there"))))
         // A file in its place can't be listed, like a folder with a read error.
         assertFalse("can't be read: not said to be empty", LogCut.eraseAside(at(File(c.cacheDir, "unlisted").apply { writeText("x") })))
+    }
+
+    /** bd med-78aw: a backup's SQLite folder on a WebView that can't open it; a newer one may have it open. */
+    @Test
+    fun anEraseDeletesTheSqliteFolderOnlyWhereNoWebViewCanOpenIt() {
+        val sqlite = File(c.dataDir, LogCut.SQLITE_DIR)
+        val account = File(sqlite.parentFile, "https_a.example.com_0").apply { mkdirs() }
+        try {
+            for ((version, gone) in listOf("113.0.5672.136" to true, "139.0.7258.1" to true, "140.0.7339.1" to false, "161.0.8215.0" to false, null to false, "x" to false)) {
+                for (levelDb in listOf(true, false)) {
+                    fresh()
+                    if (!levelDb) dir.deleteRecursively()
+                    webView(version)
+                    sqlite.mkdirs()
+                    File(sqlite, "A".repeat(52)).writeText("s")
+                    assertTrue("$version", LogCut.eraseAside(c))
+                    assertEquals("$version, LevelDB $levelDb", !gone, File(sqlite, "A".repeat(52)).exists())
+                    assertEquals("$version", !gone, sqlite.exists())
+                    assertEquals("the engine's own is the page's to clear", levelDb, File(dir, "LOCK").exists())
+                }
+            }
+            assertTrue("an account's stays", account.exists())
+            webView("113.0.5672.136")
+            sqlite.deleteRecursively()
+            assertTrue("nothing there", LogCut.eraseAside(c))
+        } finally {
+            sqlite.deleteRecursively()
+            account.deleteRecursively()
+        }
+    }
+
+    /** Not deleted = not erased: the page then says that the erase did not finish. */
+    @Test
+    fun anUnreadSqliteFolderThatStaysIsNoErase() {
+        val sqlite = File(c.dataDir, LogCut.SQLITE_DIR).apply { mkdirs() }
+        val db = File(sqlite, "A".repeat(52)).apply { writeText("s") }
+        webView("113.0.5672.136")
+        try {
+            assumeTrue("root deletes it anyway", sqlite.setWritable(false) && !File(sqlite, "y").let { runCatching { it.createNewFile() }.getOrDefault(false) })
+            assertFalse(LogCut.eraseAside(c))
+            assertTrue(db.exists())
+        } finally {
+            sqlite.setWritable(true)
+            sqlite.deleteRecursively()
+        }
     }
 
     private fun scan(b: ByteArray, size: Int = b.size): LogCut.Scan {
@@ -1077,6 +1123,7 @@ class LogCutTest {
             val rules = lists(file, tag).single().childNodes.let { n -> (0 until n.length).mapNotNull { n.item(it) as? Element } }
             assertEquals(tag, want.map { "include $it" }, rules.map { "${it.tagName} ${it.getAttribute("domain")} ${it.getAttribute("path")}" })
         }
+        assertEquals("no cloud copy without the phone's encryption", "true", lists("data_extraction_rules", "cloud-backup").single().getAttribute("disableIfNoEncryptionCapabilities"))
         assertEquals(2, lists("data_extraction_rules", "data-extraction-rules").single().childNodes.let { n -> (0 until n.length).count { n.item(it) is Element } })
     }
 
@@ -1088,6 +1135,7 @@ class LogCutTest {
         sqlite.deleteRecursively()
         webView("113.0.5672.136")
         try {
+            File(dir, "LOCK").delete()
             start()
             assertEquals("an empty folder is no database", "shell engine none webview=113.0.5672.136", said())
             sqlite.mkdirs()

@@ -1686,16 +1686,32 @@ Chromium's `bucket_context.cc` at each milestone's branch; 113 and 161 also seen
 
 | WebView | Trial off | Trial on |
 |---|---|---|
-| up to 146 | not read, the app starts empty | – (no trial yet) |
-| 147 to 158 | not read, the app starts empty, and the folder is **deleted** at that start | read |
+| up to 146 | not read, the app starts empty (140 to 146 have a switch, off by default, that would use SQLite) | – (no trial yet) |
+| 147 to 158 | not read, the app starts empty, and the folder is **deleted** at that start | the same in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, else read |
 | 159 and later | read | read; not in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, which delete it |
 
-If both folders are there, LevelDB is used and the SQLite one deleted (147 and later).
+If both folders are there (147 and later), LevelDB is used and the SQLite one
+deleted; in the stage `UseSqliteOnly` it is the other way round, for an existing
+LevelDB store without a backup too.
 
 **Accepted limit for 1.0:** on an old WebView the app starts empty after the
 move, and a later WebView update deletes those records on that phone.
+(On 147 to 158 without the trial the first start deletes them, see the table.)
+Until then the unread folder counts towards the 25 MB too. SQLite's `-wal` file
+can grow to about 40 MB before Chromium shortens it, so after a very large import
+the cloud backup may be skipped for a while.
 
-**Diagnostics:** every process start says which folders hold a database, by
+**Erase and "Join and erase"** delete the SQLite folder on a WebView older than
+140, where nothing can open it (`LogCut.eraseAside`); if that fails, the erase did
+not finish. "Start new" keeps it. **Limit:** from 140 on the shell can't tell
+whether it is the open database, and leaves it alone. On 140 to 146 an unread
+folder therefore stays after an Erase that says it is done. Updating Android System
+WebView or uninstalling the app removes those records too; after uninstalling,
+Google's backup copy can bring them back on a reinstall until a later backup
+replaces it, as for LevelDB. From 147 on the WebView deletes the unread folder
+itself; in the stage `UseSqliteOnly` that is the LevelDB one.
+
+**Diagnostics:** every process start (before the first unlock: the first WebView) says which folders hold a database, by
 file names only: `shell engine <leveldb|sqlite|both|none> webview=<version>`
 (the latest line of each kind is kept). `both`, or `sqlite` on a WebView before
 159, means records that this WebView may not read. No path, no content.
@@ -1805,7 +1821,8 @@ Limits:
   too, and without the cut everything is gone one start later. The same holds for
   the MANIFEST: a short entry behind a half one goes with it, as in the engine.
 - **A new start while Android 15 backs the app up** (C6; by reading, the damage
-  reproduced on a computer only). The backup runs inside the app's process and
+  reproduced on a computer only; for SQLite not reproduced: a backup between two
+  steps of its own could copy the `-wal` and the database file from different moments). The backup runs inside the app's process and
   opens and closes `LOCK`, which releases the engine's lock. A new start at that
   very moment doesn't see that the old process still has the database open, and may
   cut a file it is writing. Two outcomes. The cut hits the MANIFEST: the database is
