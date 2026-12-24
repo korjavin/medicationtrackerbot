@@ -1287,6 +1287,11 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await settle();
             expect(env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${occId}"]`).dataset.state).toBe('due');
             expect(env.window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 08:20( AM)?\. Please try again\.$/));
+
+            // A caller's own row goes before the timeline's: the time in the zone that page shows (bd med-jza7).
+            const row = fixture.find((r) => r.occId === occId);
+            await env.window._tlAct('skip', [{ occIds: [occId] }], [{ occId, medId: row.medId, plannedAt: row.plannedAt, tz: 'UTC' }]);
+            expect(env.window.safeAlert).toHaveBeenLastCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 06:20( AM)?\. /));
         });
 
         // bd med-2l38: one refused id used to roll the whole batch back, so the

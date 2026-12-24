@@ -1077,12 +1077,13 @@ async function skipSelectedMedications() {
     });
 }
 
-// "Candecor 08:00", a refused dose's medicine and planned time: from its
-// timeline row, the caller's own dose, or a slot id (_undoDoses). A dose only
+// "Candecor 08:00", a refused dose's medicine and planned time: from the
+// caller's own dose (Today shows device time, so its rows have no tz), the
+// timeline row, or a slot id (_undoDoses). A dose only
 // the sheet knows has its name alone: an edit sheet's time is when it was
 // taken. Null when nothing names it.
 function _refusedDoseLabel(id, doses) {
-    const dose = _tlDoses([id])[0] || _undoDoses([id], doses)[0] || {};
+    const dose = _undoDoses([id], [..._tlDoses([id]), ...(doses || [])])[0] || {}; // the last row wins
     const med = (Array.isArray(medications) ? medications : []).find((m) => String(m.id) === String(dose.medId));
     const sheetNames = window.PushModalState.getMedConfirmNames();
     const name = (med && med.name) || dose.name || sheetNames.find((_, i) => String(_medConfirmOccId(i)) === id);
