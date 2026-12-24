@@ -52,7 +52,7 @@ export async function computeReminderEntries(ctx, opts = {}) {
 }
 
 // The horizon entries, plus `repeats`: the device-only repeat rows and
-// openTags for the same records (domain prepareRepeats), computed only when a
+// openTags for the same records (domain prepareReminders), computed only when a
 // shell can take them. build(pref) reads nothing; readPref() is a record read.
 async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOverride } = {}) {
   const records = recordsOverride || recordsPort(ctx);
@@ -125,17 +125,17 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     trackers: features.trackers ? trackers.filter((r) => !r.deleted) : [],
     trackerLogs: trackerLogs.filter((r) => !r.deleted),
   };
-  const horizon = async (domain, clock) => {
-    const list = await domain.buildHorizon(input);
+  const withDigest = async (list, clock) => {
     const digest = await computeDigestEntry(records, timeZone, clock(), features);
     if (digest) list.push(digest);
     return list;
   };
-  const entries = await horizon(remindersDomain, now);
+  const plan = await remindersDomain.prepareReminders(input);
+  const entries = await withDigest(plan.horizon(), now);
   return {
     entries,
     // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
-    repeats: { readPref: () => remindersDomain.getRepeatPref(), build: await remindersDomain.prepareRepeats(input) },
+    repeats: { readPref: () => remindersDomain.getRepeatPref(), build: plan.repeats },
     // What a fenced relay PUT carries: the horizon and the med slots still due
     // (med-acmu). The relay drops and sends by its own clock, so both are cut at
     // the server's time (med-zhrx): on a fast device clock a slot the relay
@@ -146,7 +146,7 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
       if (!skewMs) return { entries, dueSlots: await remindersDomain.buildDueSlots(input) };
       const serverNow = () => Date.now() - skewMs;
       const domain = createRemindersDomain({ records, now: serverNow });
-      return { entries: await horizon(domain, serverNow), dueSlots: await domain.buildDueSlots(input) };
+      return { entries: await withDigest(await domain.buildHorizon(input), serverNow), dueSlots: await domain.buildDueSlots(input) };
     },
   };
 }

@@ -997,6 +997,21 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
       expect(shell.schedule).toHaveBeenCalledTimes(2);
     });
 
+    it('the repeats share the reads of the schedule: no shell, or one without buttons, waits for no read of theirs', async () => {
+      const readsWith = async (shell) => {
+        globalThis.LocalNotifications = shell;
+        const records = fakeRecords(repeatVault());
+        const list = vi.spyOn(records, 'list');
+        await start(records);
+        return list.mock.calls.map(([type]) => type).sort();
+      };
+      const web = await readsWith(undefined);
+      expect(web.filter((t) => t === 'medsched')).toHaveLength(1);
+      expect(web).not.toContain('reminderrepeatpref');
+      expect(await readsWith(shellFake(false))).toEqual(web);
+      expect(await readsWith(shellFake(true))).toEqual([...web, 'reminderrepeatpref'].sort());
+    });
+
     it('an answer after 9 s loses nothing', async () => {
       const shell = shellFake(true);
       globalThis.LocalNotifications = shell;
