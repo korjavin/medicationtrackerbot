@@ -1252,12 +1252,11 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
   }
   offline = false;
   authExpired = false;
-  // A cursor that moves back (an import that landed late, a heal) starts a new
-  // generation: a pull or push still in flight, in any tab, must not put the old
-  // cursor back over the replaced store.
+  // The cursor can move back (a heal, or another tab got further meanwhile), so
+  // it starts a new generation: a pull or push still in flight, in any tab, must
+  // not put its own cursor back over the replaced store.
   const cursorAt = (seq) => ({
-    localLastSeq: seq, lastSnapshotSeq: seq, importBumpSeq: null, integrityErrors: 0,
-    ...(seq < (meta.localLastSeq ?? 0) ? { [SYNC_GEN_KEY]: crypto.randomUUID() } : {}),
+    localLastSeq: seq, lastSnapshotSeq: seq, importBumpSeq: null, integrityErrors: 0, [SYNC_GEN_KEY]: crypto.randomUUID(),
   });
   let records = null;
   let cursor = cursorAt(0); // 204
@@ -1399,7 +1398,7 @@ async function pullTail(ctx) {
         if (storeFailed) backOffBootstrap();
         return;
       }
-      epoch = await captureEpoch(); // it may have started a new generation
+      epoch = await captureEpoch(); // it started a new generation
       // The whole mirror was replaced (e.g. a peer's full-vault import), and
       // the tail above the snapshot is usually empty — so nothing below would
       // repaint. Every type may have changed.
@@ -1446,7 +1445,8 @@ async function pullTail(ctx) {
       // one moment the mirror provably holds the whole account. hasCaughtUp()
       // reads it (bd med-ejgf); lastSyncedAt is also stamped by any accepted
       // push, so it cannot say that. resetLocalSync clears both with sync_meta.
-      if (!(await writeMetaIfEpoch(epoch, body.next ? { lastSyncedAt: Date.now() } : { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;
+      // lastSyncedAt too: a pull that stops on a later page did not sync.
+      if (!body.next && !(await writeMetaIfEpoch(epoch, { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;
     } catch (err) {
       // Read but not stored: the cursor stays below it and the pull ends here.
       storeFailed = err?.name || 'Error';
@@ -2002,8 +2002,10 @@ async function flushPendingUnlocked(ctx) {
     // A reset or wiping drop landed mid-POST (bd med-w4nq): it already wiped
     // these pending rows, and the ops sit in the server tail the re-bootstrap
     // pulls, so drop the ack and the cursor (nothing lost, nothing re-sent).
-    if (!(await writeMetaIfEpoch(epoch, { lastSyncedAt: Date.now(), writeError: null, writeErrorStreak: 0, syncWedged: false }))) return false;
-    if (assigned[0] === meta.localLastSeq + 1) {
+    // lastSyncedAt only if peers can read the batch; else the re-pull below sets it.
+    const contiguous = assigned[0] === meta.localLastSeq + 1;
+    if (!(await writeMetaIfEpoch(epoch, { ...(contiguous ? { lastSyncedAt: Date.now() } : {}), writeError: null, writeErrorStreak: 0, syncWedged: false }))) return false;
+    if (contiguous) {
       // Assigned contiguously from our cursor — predicted seqs equal assigned
       // seqs, so every op's AAD is correct and other devices can decrypt them.
       // We already hold these records locally, so just clear and advance, then
@@ -2062,6 +2064,21 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
   if (heal) invalidateAndRefresh(allRecordTags());
   await flushPending(ctx);
   await maybeSnapshot(ctx);
+}
+
+// The same reload for an import on a marked store, tail included (bd med-w614):
+// what a restore keeps because the file does not carry it (mailbox key, voice,
+// secrets) is read from this store. False: the account could not be loaded, so
+// refuse. True with the mark still set: the saved state is there and unreadable.
+export async function healMarkedStore(ctx) {
+  const meta = await readMeta();
+  // A pending import is this store's truth already; nothing may load over it.
+  if (!meta.integrityErrors || meta.forceSnapshotPending) return true;
+  healTried = true;
+  const before = tailPulls;
+  if (!(await bootstrap(ctx))) return false;
+  await pullTail(ctx);
+  return tailPulls !== before;
 }
 
 // med-deq.2 — session-expiry recovery. Re-runs the passkey login (unlock.js
@@ -2892,8 +2909,6 @@ export async function getOrCreateNK(ctx) {
   return finalNk;
 }
 
-export const STORE_FAILED_TEXT = 'This device can\'t store new changes — free up some space';
-
 // Sync-status indicator (Task 3): derived entirely from local sync-engine
 // state, no dedicated status API.
 export async function getSyncStatus(ctx) {
@@ -2931,8 +2946,8 @@ export async function describeSyncStatus(ctx) {
   // "Offline" for it is exactly the red herring this state exists to replace.
   parts.push(status.authExpired ? 'Session expired — re-authenticate' : status.offline ? 'Offline' : status.lastSyncedAt ? `Synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}` : 'Not yet synced');
   if (status.pendingCount > 0) parts.push(`${status.pendingCount} pending`);
-  if (status.storeFailed) parts.push(STORE_FAILED_TEXT);
-  if (status.integrityErrors > 0) parts.push(`${status.integrityErrors} sync-integrity warning(s)`);
+  if (status.storeFailed) parts.push('Couldn\'t save changes from your other devices — this device may be full, free up some space');
+  if (status.integrityErrors > 0) parts.push('Some of your account\'s records couldn\'t be loaded on this device — close the app and open it again');
   // 413 is the quota; any other permanent 4xx is a refusal we can't name, so
   // say the honest general thing rather than guessing "full".
   if (status.writeError) {

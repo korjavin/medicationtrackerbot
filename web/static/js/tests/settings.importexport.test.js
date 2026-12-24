@@ -107,6 +107,19 @@ describe('Settings → Import/Export section', () => {
         expect(window.SyncManager.showToast).toHaveBeenCalledWith(expect.stringMatching(/Not a medtracker-vault/), 'error');
     });
 
+    // bd med-w614: refused because the account could not be loaded first.
+    it('a refusal with a title is a dialog, not a toast', async () => {
+        const { window, document } = env;
+        window.SyncManager = { showToast: vi.fn() };
+        window.safeAlert = vi.fn(async () => {});
+        window.CloudVault = { exportAll: vi.fn(), hasUserContent: async () => false,
+            importAll: vi.fn(async () => { throw Object.assign(new Error('Nothing was replaced.'), { alertTitle: 'Backup not restored' }); }) };
+        setFile(window, document.getElementById('importexport-import-file'), 'vault.json', JSON.stringify(SAMPLE_VAULT));
+        await window.SettingsImportExport.import();
+        expect(window.safeAlert).toHaveBeenCalledWith('Nothing was replaced.', { title: 'Backup not restored' });
+        expect(window.SyncManager.showToast).not.toHaveBeenCalled();
+    });
+
     it('include-secrets checkbox is checked by default', () => {
         expect(env.document.getElementById('importexport-include-secrets').checked).toBe(true);
     });

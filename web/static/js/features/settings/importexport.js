@@ -561,6 +561,8 @@
                     `${e.message || 'Import failed'} Your records stay on this ${device}, and the app tries again the next time you open it.`,
                     { title: 'Records not moved yet' }
                 );
+            } else if (e.alertTitle) {
+                await safeAlert(e.message, { title: e.alertTitle });
             } else {
                 safeToast(e.message || 'Import failed', 'error');
             }
