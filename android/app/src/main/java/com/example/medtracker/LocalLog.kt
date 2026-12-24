@@ -275,36 +275,32 @@ class LogFile(
     }
 
     /**
-     * True only when nothing is left, also after a power loss. False leaves the log as it was (S9), also when
-     * only a step after its deletion failed: it stays open until then and is put back. Never reads the file
-     * first: a damaged or unreadable log goes the same way (one that can't be opened can't be put back).
+     * True only when nothing is left, also after a power loss. False leaves the log as it was (S9): what
+     * can fail comes before its deletion. Only when the disk can't confirm that deletion this throws with the
+     * log gone; the page then writes it again from the store (S9a). Never reads the file: a damaged or
+     * unreadable log goes the same way.
      */
     fun erase(): Boolean {
         known = null
         named = false
-        val log = if (replaced.exists()) replaced else file
-        val (marks, others) = dir.listFiles().orEmpty().partition { it.name.startsWith(COMPLETED) }
-        if (!(others - log).all { it.delete() }) return false
-        runCatching { FileInputStream(log) }.getOrNull().use { open ->
-            if (log.exists() && !log.delete()) return false
+        if (dir.exists()) {
+            val log = if (replaced.exists()) replaced else file
+            val (marks, others) = (dir.listFiles() ?: return false).partition { it.name.startsWith(COMPLETED) }
+            if (!(others - log).all { it.delete() }) return false
             val gone = runCatching {
-                marks.forEach { it.delete() }
-                // Only an empty directory can be deleted, so this is also the check that no file is left.
-                if (dir.exists() && !dir.delete()) throw IOException()
-                dir.parentFile!!.let { if (it.exists()) sync(it) }
-            }.isSuccess
-            if (!gone && open != null) runCatching { putBack(open, marks) }
-            return gone
+                marks.all { it.delete() } && dir.list()!!.all { it == log.name } && run {
+                    sync(dir) // a disk that can't confirm says so before the log is touched
+                    !log.exists() || log.delete()
+                }
+            }.getOrDefault(false)
+            if (!gone) {
+                marks.forEach { runCatching { it.createNewFile() } } // if not, the next open does it
+                return false
+            }
+            if (!dir.delete()) sync(dir) // no file is in it any more
         }
-    }
-
-    private fun putBack(log: FileInputStream, marks: List<File>) {
-        dir.mkdirs()
-        marks.forEach { it.createNewFile() }
-        val tmp = File(dir, "active.tmp")
-        FileOutputStream(tmp).use { log.copyTo(it); it.fd.sync() }
-        if (!tmp.renameTo(file)) throw IOException()
-        generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
+        dir.parentFile!!.let { if (it.exists()) sync(it) }
+        return true
     }
 
     private fun of(gen: Any?): State = whole().also { if (it.gen == null || it.gen != gen) throw Refused("wrong generation") }

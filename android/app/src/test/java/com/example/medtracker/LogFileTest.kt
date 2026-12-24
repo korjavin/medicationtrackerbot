@@ -395,29 +395,55 @@ class LogFileTest {
         assertTrue(log().erase())
     }
 
-    /** S9: "erase failed" after the log itself was deleted: it is put back, byte for byte, with its mark. */
+    /** S9: "erase failed" leaves the log byte for byte, with its mark, also one nobody can open. */
     @Test
-    fun anEraseThatFailsAfterTheLogIsGonePutsItBack() {
-        val parent = dir.parentFile!!
-        for (what in listOf("the folder stays", "its parent is not synced")) for (from in listOf("active", "active.replaced")) for (whole in listOf(true, false)) {
-            val at = "$what, $from, $whole"
+    fun anEraseThatFailsLeavesTheLogAsItWas() {
+        for (fault in listOf("nothing can be deleted", "no sync")) for (from in listOf("active", "active.replaced")) for (log in listOf("whole", "damaged", "unreadable")) {
+            val at = "$fault, $from, $log"
             started(entry("a", 1, "kept"))
-            if (!whole) file.writeBytes(file.readBytes().also { it[20] = (it[20] + 1).toByte() }) // damaged: the same way
+            if (log == "damaged") file.writeBytes(file.readBytes().also { it[20] = (it[20] + 1).toByte() })
             val bytes = file.readBytes()
             val names = dir.list()!!.sorted()
             file.renameTo(File(dir, from))
-            var gone = false
-            val l = if (what == "the folder stays") log().also { assertTrue(parent.setWritable(false)) } else LogFile(dir, sync = {
-                if (!gone) { gone = true; assertFalse(at, dir.exists()); throw IOException("EIO") }
-            })
+            val there = File(dir, from)
+            if (log == "unreadable") assertTrue(there.setReadable(false))
+            var fail = true
+            val l = LogFile(dir, sync = { if (fail && fault == "no sync") throw IOException("EIO") })
+            if (fault != "no sync") assertTrue(dir.setWritable(false))
             assertFalse(at, l.erase())
-            assertTrue(parent.setWritable(true))
-            assertArrayEquals(at, bytes, file.readBytes())
+            fail = false
+            assertTrue(dir.setWritable(true))
+            assertTrue(there.setReadable(true))
+            assertArrayEquals(at, bytes, there.readBytes())
+            for (again in listOf(l, log())) if (log == "damaged") damaged { again.read() } else assertEquals(at, GEN to listOf("kept"), again.read())
             assertEquals(at, names, dir.list()!!.sorted())
-            for (again in listOf(l, log())) if (whole) assertEquals(at, GEN to listOf("kept"), again.read()) else damaged { again.read() }
             assertTrue(at, log().erase())
             assertFalse(at, dir.exists())
         }
+    }
+
+    /** The one failure that can't come first: the log is deleted and the disk does not confirm it. Never a success. */
+    @Test
+    fun anEraseTheDiskDoesNotConfirmIsNotDone() {
+        started(entry("a", 1, "x"))
+        var calls = 0
+        val l = LogFile(dir, sync = { if (++calls == 2) throw IOException("EIO") })
+        assertThrows(IOException::class.java) { l.erase() }
+        assertEquals(null, l.info().gen)
+        assertTrue("the next try confirms it", l.erase())
+        assertEquals(3, calls)
+        started() // and a new log can start
+    }
+
+    /** The folder itself can't be deleted: no file is in it, so the erase is done. */
+    @Test
+    fun anEmptyFolderMayStay() {
+        started(entry("a", 1, "x"))
+        assertTrue(dir.parentFile!!.setWritable(false))
+        assertTrue(log().erase())
+        assertTrue(dir.parentFile!!.setWritable(true))
+        assertEquals(emptyList<String>(), dir.list()!!.toList())
+        assertEquals(null, log().info().gen)
     }
 
     /** Acceptance 2: a real process, killed 200 times while it appends. */
