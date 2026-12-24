@@ -342,7 +342,14 @@ const ctx = {
     const rec = { scenario: ctx.scenario };
     (results.attach ||= []).push(rec);
     try {
-      const wv = await device.webView({ pkg }, { timeout: 15_000 });
+      if (ctx.noAttach) throw new Error('attach blocked by the test');
+      // By the app's pid, not { pkg }: Playwright takes the last `ps -A | grep <pid>` line for the package, and a newer
+      // WebView's renderer has the app's pid in its own process name (…SandboxedProcessService1:<pid>_0).
+      const pid = (await shell(`pidof ${pkg}; true`)).split(/\s+/)[0];
+      // What { pkg } would have made of it. Asked once per process and never again, so one wrong line keeps the app away for good.
+      const old = pid ? (await shell(`ps -A | grep ${pid}; true`)).split('\n').filter((l) => /\S+\s+\d+/.test(l)).at(-1) : null;
+      if (old && old.trim().split(' ').at(-1) !== pkg) rec.oldWayWouldFail = `pid ${pid}: ${old.trim()}`;
+      const wv = await device.webView(pid ? { socketName: `webview_devtools_remote_${pid}` } : { pkg }, { timeout: 15_000 });
       rec.webViewMs = Date.now() - t0;
       // Bounded: a page attach to a process Play services is killing never settled (run 39534712229 hung 40 min).
       ctx.page = await Promise.race([wv.page(), ctx.sleep(30_000).then(() => { throw new Error('page attach timed out'); })]);

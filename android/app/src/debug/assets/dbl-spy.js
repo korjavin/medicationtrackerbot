@@ -1,12 +1,14 @@
 // med-4kmt.1, throwaway: every IndexedDB open to logcat, with the loss Chromium reports on it.
 (() => {
   // What the person sees first: Today, or one of the two storage screens (local-lost.js).
-  let last;
+  let last; let tab;
   const watch = () => {
     const held = document.querySelector('.wg-held h1')?.textContent;
     const now = held ? (/be opened/.test(held) ? 'unreadable' : 'lost')
       : document.querySelector('.wg-tabbar')?.getClientRects().length && document.querySelector('#today-content')?.childElementCount ? 'today' : null;
     if (now && now !== last) { last = now; console.log(`dbl shown ${now}`); }
+    const on = document.querySelector('.wg-tabbar .wg-tab[aria-current="page"]')?.dataset.navId;
+    if (on && on !== tab) { tab = on; console.log(`dbl tab ${on}`); } // does the page still answer a tap?
     requestAnimationFrame(watch);
   };
   requestAnimationFrame(watch);
