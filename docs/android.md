@@ -1091,6 +1091,16 @@ the same way.
   today's edge and in the weekly range. All stored logs are compared before and
   after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
   WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
+- **`meds-second-tap`** (on its own; bd med-jr5c): two `adb input tap`s 120, 300 and
+  900 ms apart on Take and Skip, on the Timeline and on Today, also where the toast
+  comes up: only the first may write, and one tap after the pause writes once.
+  Three jobs run side by side: the five places, and twice 24 tries on Today's
+  Take. In half of those the page is kept busy across the end of the pause, so
+  that it gets the second tap only after it. All tries are made and counted;
+  `results.secondTap.rows` has for each when the second finger went down, when
+  its click came, when the pause ended, the writes and whether the try was
+  valid; `counts` has the sums per place.
+  WebView 113 and 124.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
   be done, 10-20 rounds each; then coming straight back without a kill.
