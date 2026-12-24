@@ -63,13 +63,14 @@ on:
         type: boolean
         default: false
       qa_parts:
-        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,rest; implies qa, never the qa gate); empty with qa = all + the gate
+        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
         type: string
         default: ''
 
 # The flow-QA parts' XCTest classes: the one list both the named parts'
 # -only-testing and rest's -skip-testing come from (bd med-5yr8). A class in
 # no list runs in rest; move it into a part when rest passes ~8 min of flows.
+# Class/test names one test: the two of food-entries take 15 min each.
 env:
   QA_PARTS: >-
     {"account": ["FlowQAOfflineAccountTests", "FlowQAAccountGoneTests", "FlowQACeremonyExitTests"],
@@ -86,7 +87,10 @@ env:
      "reminders-denied": ["FlowQARemindersDeniedTests"],
      "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"],
-     "swipe": ["FlowQAWorkoutSwipeTests"]}
+     "swipe": ["FlowQAWorkoutSwipeTests"],
+     "food-swipe": ["FlowQAFoodSwipeTests"],
+     "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
+     "food-entries-timer": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipeWithoutScrollend"]}
   # Fixed green references in seconds: core/data/update from 42923864088
   # (restore from attempt 2), degraded from 42921440898, and backup chain,
   # account/rest from 42915152895 attempt 1, testMedsFocusWholeSlot from
