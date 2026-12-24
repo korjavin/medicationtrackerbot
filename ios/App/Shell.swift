@@ -280,6 +280,15 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         config.userContentController.addUserScript(WKUserScript(
             source: "if (location.protocol === 'https:' && location.hostname.endsWith('.qa.test')) {\n\(js)\n}",
             injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        // `-wgQAJoinErase YES` (FlowQAJoinEraseTests): the stored account was
+        // joined with "Join and erase" 11 minutes ago, and this boot is the one
+        // right after the claim (claim.js's sessionStorage marker).
+        if UserDefaults.standard.bool(forKey: "wgQAJoinErase"), let host = UserDefaults.standard.string(forKey: hostKey) {
+            JoinErase.remember(host, at: Date(timeIntervalSinceNow: -11 * 60))
+            config.userContentController.addUserScript(WKUserScript(
+                source: "if (location.hostname === '\(host)') sessionStorage.setItem('wg-join-enrolled', '1');",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        }
     }
     #else
     private static let localHome = LocalOrigin.home
@@ -840,7 +849,10 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         // the wipe. Every load and wgapp navigation while it runs waits for it
         // (load, decidePolicyFor), so no local page runs beside a half-done wipe. Native state is
         // spent only after a verified wipe; a failed one answers "erase
-        // failed" and keeps the intent for the page's retry (twin of Android).
+        // failed" and keeps the intent for the page's retry (twin of Android),
+        // its 10 minutes counted from the failure (bd med-4kmt.26) if it was
+        // still due then. An intent for this account whose time ran out wipes
+        // nothing, stays held and answers "erase expired", never done.
         // Only {enrolled: true} acts: the boot right after this tab's claim
         // enrolled (cloud-boot.js). The #1336 page's bare {} ran on every
         // unlocked boot, a failed join's included, so it is a no-op.
@@ -849,8 +861,11 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
             // A wipe still running (the page's Try again after its timeout) is
             // not a success: "busy", and the page keeps showing the failure.
             if enrolled, erasing { return replyHandler(nil, "busy") }
-            guard enrolled, !local, let from = host, JoinErase.due(from), let at = JoinErase.stamp() else {
-                return replyHandler(true, nil)
+            guard enrolled, !local, let from = host else { return replyHandler(true, nil) }
+            guard JoinErase.due(from), let at = JoinErase.stamp() else {
+                let refusal = JoinErase.refusal(from)
+                if refusal != nil { diag("shell local.erase expired") }
+                return replyHandler(refusal == nil ? true : nil, refusal)
             }
             let due = { [weak self] () -> Bool in
                 guard let self else { return false }
@@ -862,8 +877,14 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 // has usually finished by then.
                 var left = await Shell.eraseLocalOrigin(proceed: due)
                 if let l = left, l != 0 { left = await Shell.eraseLocalOrigin(proceed: due) }
-                if left == 0, due() {
-                    JoinErase.clear() // spent: a second boot of this account erases nothing
+                let still = due()
+                // Spent, also when the time ran out during the wipe: a second
+                // call erases nothing and is not told "expired" about a done erase.
+                if left == 0, JoinErase.held(from, stamp: at) { JoinErase.clear() }
+                // Failed: the 10 minutes count from now. Only while still due, so
+                // a wipe that iOS suspended for hours does not revive its intent.
+                if let l = left, l != 0, still { JoinErase.remember(from) }
+                if left == 0, still {
                     UserDefaults.standard.removeObject(forKey: LocalOrigin.hostsKey)
                     UserDefaults.standard.removeObject(forKey: Shell.leaveHostKey)
                     move.clear()
@@ -872,8 +893,10 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 }
                 // No host, no data in the log.
                 diag("shell local.erase " + (left.map { $0 == 0 ? "wiped" : "incomplete (\($0))" } ?? "cancelled"))
+                // Cancelled: expired in between is no success; a switch or a newer intent answers true, as before.
+                let error = left == nil ? JoinErase.refusal(from, stamp: at) : left == 0 ? nil : "erase failed"
                 endErase()
-                if let l = left, l != 0 { replyHandler(nil, "erase failed") } else { replyHandler(true, nil) }
+                replyHandler(error == nil ? true : nil, error)
             }
         // {url} (bd med-ta2n.11, contract med-ta2n.7 §7): open that account's
         // claim link from either mode — validated, else "invalid url" and

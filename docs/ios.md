@@ -133,7 +133,9 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   Settings handoff), **ios-settings** (the app's page in iOS Settings, the one
   part built in Release), **pull-delete** (account pull and deletion),
   **swipe** (between a workout session's exercises, bd med-gvp5),
-  **local-state** (the lost database, bd med-4kmt.6), **rest**
+  **local-state** (the lost database, bd med-4kmt.6), **join-erase** (an
+  expired "Join and erase" says so and erases nothing, bd med-4kmt.26; the
+  join is the Debug-only `-wgQAJoinErase YES`), **rest**
   (every other class in the bundle; today Lock and
   Navigation). The class lists live once, in the workflow env `QA_PARTS`;
   rest is the bundle minus every listed class, so **a new class runs in rest
@@ -1292,7 +1294,10 @@ changes for it.
   `{enrolled: true}` (cloud-boot.js, the boot right after this tab's claim
   enrolled); `{}` (the #1336 page sent it on every unlocked boot) and any
   call outside account mode with `JoinErase` naming the open host answer
-  `true` and touch nothing. The wipe clears `wgapp://local`'s IndexedDB,
+  `true` and touch nothing. `JoinErase` naming the open host with its time run
+  out (or the clock set back before it) also touches nothing, but answers
+  `"erase expired"` and stays held: an erase asked for and not done is never
+  answered as done (bd med-4kmt.26). The wipe clears `wgapp://local`'s IndexedDB,
   localStorage and Cache Storage from a throwaway web view on that origin
   (`Shell.eraseLocalOrigin`; `fetchDataRecords` lists no custom-scheme
   origin) and leaves the localStorage marker `wg-shell-session-wipe`, which
@@ -1304,10 +1309,11 @@ changes for it.
   every page load and `wgapp` navigation while it runs waits until it ends. Only a
   verified wipe (nothing left, one retry) spends the intent and runs the
   local.reset effects (`local.state` none already before the wipe; host mirror, `wgLeaveHost`, move/leave stashes, local
-  reminders); anything left answers `"erase failed"`, the intent stays and
+  reminders); anything left answers `"erase failed"`, the intent stays, its 10
+  minutes counted again from the failure if it was still due then, and
   the page offers Try again (also when no answer comes within 60 s; a call
-  while a wipe still runs answers `"busy"`, never `true`). The diag log notes `wiped`, what was left or
-  `cancelled`; never the host.
+  while a wipe still runs answers `"busy"`, never `true`). The diag log notes `wiped`, what was left,
+  `cancelled` or `expired`; never the host.
 - **Storage:** the same page script calls `navigator.storage.persist()` — the
   spike saw `persisted: false`, so WebKit may evict website data under storage
   pressure; the vault re-syncs from the server, unsynced offline writes are

@@ -168,6 +168,24 @@ precondition(!JoinErase.due("abc.app.example.com", stamp: held, at: t0 + 60, era
 JoinErase.remember("abc.app.example.com", at: t0, eraseDefaults)
 JoinErase.clear(eraseDefaults)
 precondition(!JoinErase.due("abc.app.example.com", at: t0, eraseDefaults), "cleared")
+// Nothing erased is never answered as done (bd med-4kmt.26); refusal nil = local.erase answers true.
+precondition(JoinErase.refusal("abc.app.example.com", eraseDefaults) == nil, "nothing was asked for")
+precondition(!JoinErase.held("abc.app.example.com", eraseDefaults))
+JoinErase.remember("abc.app.example.com", at: t0, eraseDefaults)
+for _ in 1...2 { // a second Try again gets the same answer
+    precondition(!JoinErase.due("abc.app.example.com", at: t0 + 11 * 60, eraseDefaults), "expired")
+    precondition(JoinErase.refusal("abc.app.example.com", eraseDefaults) == "erase expired", "asked for and not done")
+    precondition(JoinErase.stamp(eraseDefaults) == t0.timeIntervalSince1970, "still held, its time unchanged")
+}
+precondition(JoinErase.refusal("xyz.app.example.com", eraseDefaults) == nil, "another account")
+precondition(JoinErase.refusal(nil, eraseDefaults) == nil)
+// A wipe that fails 9 minutes after the leave, as Shell does it: due by its stamp, then remembered again.
+let leaveStamp = JoinErase.stamp(eraseDefaults)
+precondition(JoinErase.due("abc.app.example.com", stamp: leaveStamp, at: t0 + 9 * 60, eraseDefaults))
+JoinErase.remember("abc.app.example.com", at: t0 + 9 * 60, eraseDefaults)
+precondition(JoinErase.due("abc.app.example.com", at: t0 + 11 * 60, eraseDefaults), "11 minutes after the leave, 2 after the failure")
+precondition(!JoinErase.due("abc.app.example.com", at: t0 + 19 * 60, eraseDefaults), "10 minutes after the failure")
+precondition(JoinErase.refusal("abc.app.example.com", stamp: leaveStamp, eraseDefaults) == nil, "the wipe's own intent is gone: a newer one holds")
 eraseDefaults.removePersistentDomain(forName: "wg-join-erase-test")
 print("AccountURL: ok")
 

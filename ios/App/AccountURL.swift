@@ -116,8 +116,10 @@ enum InviteSlot {
 /// erase local.leave {url, erase: true} asked for, held for that claim URL's
 /// host until the joined account's unlocked boot sends local.erase
 /// (cloud-boot.js finishJoinErase). It lives only as long as the add-device
-/// code (the transfer slot's 10-minute TTL) and is dropped on entering local
+/// code (the transfer slot's 10-minute TTL), counted again from a failed wipe
+/// (Shell's local.erase, bd med-4kmt.26), and is dropped on entering local
 /// mode, on opening any account and once used: a later unlock never erases.
+/// Run out, it stays held, only to answer `expired` instead of done.
 enum JoinErase {
     static let key = "wgJoinErase"
     static let ttl: TimeInterval = 10 * 60
@@ -126,14 +128,26 @@ enum JoinErase {
         defaults.set(["host": host, "at": at.timeIntervalSince1970], forKey: key)
     }
 
+    /// Whether an intent for `host` is held, its time run out or not. `stamp`
+    /// (from stamp()): only that same intent, not one remembered again since.
+    static func held(_ host: String?, stamp: Double? = nil, _ defaults: UserDefaults = .standard) -> Bool {
+        guard let host, let since = self.stamp(defaults) else { return false }
+        return defaults.dictionary(forKey: key)?["host"] as? String == host && (stamp == nil || stamp == since)
+    }
+
     /// Whether local.erase may wipe now, `host` being the open account. A clock
-    /// set back to before the remember never counts. `stamp` (from stamp()):
-    /// only that same intent, not one remembered again since.
+    /// set back to before the remember never counts. `stamp`: as in held().
     static func due(_ host: String?, stamp: Double? = nil, at: Date = Date(), _ defaults: UserDefaults = .standard) -> Bool {
-        guard let host, let held = defaults.dictionary(forKey: key), held["host"] as? String == host,
-              let since = (held["at"] as? NSNumber)?.doubleValue, stamp == nil || stamp == since else { return false }
+        guard held(host, stamp: stamp, defaults), let since = self.stamp(defaults) else { return false }
         let age = at.timeIntervalSince1970 - since
         return age >= 0 && age < ttl
+    }
+
+    /// local.erase's error when it did not wipe: an erase asked for here and
+    /// not done is never answered as done (bd med-4kmt.26; Android's twin text,
+    /// med-4kmt.25). nil: nothing was asked for, the answer stays true.
+    static func refusal(_ host: String?, stamp: Double? = nil, _ defaults: UserDefaults = .standard) -> String? {
+        held(host, stamp: stamp, defaults) ? "erase expired" : nil
     }
 
     /// The held intent's identity (its remember time), or nil.
