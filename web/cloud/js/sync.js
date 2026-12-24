@@ -519,8 +519,8 @@ async function readAllRecords() {
 // `input` is the record array, or (bd med-o7zq.38) a function of the current
 // rows returning { records, dropPendingIds? }: a merge import computes its
 // set inside the lock, so no write can land between its read and the clear.
-// dropPendingIds (rows the merge rewrote) leave the pending queue under that
-// same lock, before the overlay, so their old copies are not laid back.
+// dropPendingIds (rows the merge rewrote) are not laid over the new set and leave
+// the pending queue in the replace's own transaction.
 // Derived (floored) writes stamp clientTs 0, or 1 for the reminder delivery
 // pref's Generic default (med-5vy0). Real writes carry wall-clock ms.
 const FLOOR_MAX_CLIENT_TS = 1;
@@ -570,9 +570,16 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
   const replaced = await withRecordsLock(async () => {
     let records = input;
     let drop = new Set(); // leaves the queue in the replace's own tx, or not at all
-    const queued = await readPending(); // before the rows: a write after this has another token and stays
+    // Read together: another tab's write is in both, or in neither and settled below.
+    const { rows, queued } = await withDb((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(['records', 'pending'], 'readonly');
+      const all = typeof input === 'function' ? tx.objectStore('records').getAll() : null;
+      const queue = tx.objectStore('pending').getAll();
+      tx.oncomplete = () => resolve({ rows: all?.result, queued: queue.result });
+      tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
+    }));
     if (typeof input === 'function') {
-      const computed = await input(await readAllRecords());
+      const computed = await input(rows);
       records = computed.records;
       drop = computed.dropPendingIds ?? drop;
     }

@@ -4175,9 +4175,38 @@ describe('replaceAllRecords(fn) computes its set inside the records lock (med-o7
   it('a merge that replaces nothing leaves the queue whole', async () => {
     const ctx = { accountId, ...(await deriveDataKeys(generateDEK())) };
     await writeRecord(ctx, 'weight', { recordId: 'weight-1', weight: 80 });
-    await seedMeta({ integrityErrors: 1, lastSnapshotSeq: 7 });
+    const db = await openDb();
+    const tx = db.transaction('sync_meta', 'readwrite');
+    tx.objectStore('sync_meta').put(1, 'integrityErrors');
+    tx.objectStore('sync_meta').put(7, 'lastSnapshotSeq');
+    await new Promise((resolve) => { tx.oncomplete = resolve; });
+    db.close();
     expect(await replaceAllRecords((here) => ({ records: here, dropPendingIds: new Set(['weight-1']) }), { armImport: true })).toBe(false);
     expect((await readStore('pending')).map((p) => p.recordId)).toEqual(['weight-1']);
+  });
+
+  it('a row another tab writes right before the rows are read keeps what the merge adds to it', async () => {
+    const real = IDBDatabase.prototype.transaction;
+    let written = false;
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function transaction(stores, mode, ...rest) {
+      if (!written && mode === 'readonly' && [stores].flat().includes('records')) {
+        written = true;
+        const tx = real.call(this, ['records', 'pending'], 'readwrite');
+        tx.objectStore('records').put({ recordType: 'vitalsday', recordId: 'day-1', clientTs: 1751000000000, deleted: false, samples: ['tab'] });
+        tx.objectStore('pending').put({ recordId: 'day-1', recordType: 'vitalsday', token: 'tab-b' });
+      }
+      return real.call(this, stores, mode, ...rest);
+    });
+    try {
+      await replaceAllRecords((here) => ({
+        records: here.map((r) => ({ ...r, samples: [...r.samples, 'file'] })), dropPendingIds: new Set(['day-1']),
+      }));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written).toBe(true);
+    expect((await readStore('records')).map((r) => r.samples)).toEqual([['tab', 'file']]);
+    expect(await readStore('pending')).toEqual([]);
   });
 });
 
