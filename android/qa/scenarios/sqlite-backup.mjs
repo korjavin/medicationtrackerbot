@@ -118,21 +118,26 @@ export default async function sqliteBackup(ctx) {
     };
     const goneAndNotBackedUp = async () => {
       const left = await folders();
-      expect(!left.includes(HOST), `after the erase: ${left}`);
+      expect(left.join() === FOLDER.leveldb, `after the erase: ${left}`);
       const said = await shell(`timeout 150 bmgr backupnow ${pkg}`);
       expect(new RegExp(`Package ${pkg} with result: Success`).test(said), `backupnow: ${said}`);
       const files = (await shell(`find /data /cache -path '*${pkg}*' -type f 2>/dev/null | grep -i -e localtransport -e /backup/; true`)).split('\n').filter(Boolean);
-      let entries = [];
-      for (const f of files) entries = entries.concat((await shell(`tar -tf '${f}'`)).split('\n').filter(Boolean));
-      expect(entries.some((e) => e.endsWith('/_manifest')), `no readable backup: ${files}`);
-      expect(!entries.some((e) => new RegExp(`/${HOST}(/|$)`).test(e)), `in the next backup: ${entries}`);
-      return { left, entries };
+      expect(files.length > 0, 'no backup file');
+      let entries;
+      for (const f of files) { // the same one under /data/data and /data/user/0
+        entries = (await shell(`tar -tf '${f}'`)).split('\n').filter(Boolean);
+        // The LevelDB folder is new since the restore, so this is the backup made just now.
+        expect(entries.some((e) => e.endsWith(`/${FOLDER.leveldb}/CURRENT`)), `${f}: not the new backup: ${entries}`);
+        expect(!entries.some((e) => new RegExp(`/${HOST}(/|$)`).test(e)), `${f}: in the next backup: ${entries}`);
+      }
+      return { left, files, entries };
     };
     await row('unread SQLite, Erase', async () => {
       const page = await unread();
       // An app that found no records starts with its first-run screens.
       const over = page.locator('#wg-firstrun-overlay');
-      if (await over.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false)) {
+      const firstRun = await over.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+      if (firstRun) {
         await page.locator('[data-firstrun-action="skip-all"]').click();
         await page.waitForFunction(() => !document.getElementById('wg-firstrun-overlay') || !!document.querySelector('[data-firstrun-action="not-now"]'), null, { timeout: 15_000 });
         if (await page.locator('[data-firstrun-action="not-now"]').isVisible()) await page.locator('[data-firstrun-action="not-now"]').click();
@@ -141,15 +146,18 @@ export default async function sqliteBackup(ctx) {
       await backupPage(page);
       await page.click('#importexport-local-erase-btn');
       await page.locator('.mt-confirm-modal__input').fill('ERASE');
+      const before = await folders();
+      expect(before.includes(HOST), `gone before the erase: ${before}`);
       const again = page.waitForEvent('load', { timeout: 120_000 });
       await page.click('.mt-confirm-modal__confirm');
       await again;
       await sleep(5000);
-      return goneAndNotBackedUp();
+      return { firstRun, before, ...(await goneAndNotBackedUp()) };
     });
     await webView('com.android.webview');
     await trial('on');
     set = await saveAndBackUp('QA join', 'sqlite', 'cloud');
+    // Through the ops: this WebView has no passkeys to join an account with. The dialog itself: invite-link.mjs.
     await row('unread SQLite, Join and erase', async () => {
       const page = await unread();
       const host = new URL(ctx.claimUrl).host;
@@ -162,7 +170,7 @@ export default async function sqliteBackup(ctx) {
       expect(before.includes(HOST), `gone before the erase: ${before}`);
       const res = await call(account, 'local.erase', { enrolled: true });
       expect(res.ok && res.result === true, `local.erase: ${JSON.stringify(res)}`);
-      return goneAndNotBackedUp();
+      return { before, ...(await goneAndNotBackedUp()) };
     });
     await webView('com.android.webview');
     await trial('off');
