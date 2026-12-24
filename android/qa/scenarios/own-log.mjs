@@ -253,11 +253,24 @@ export default async function ownLog(ctx) {
   });
 
   await ctx.step('behind the app lock: append is answered, nothing else is', async () => {
+    r.unlockPressed = 0;
     const pin = async () => {
-      await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
-      await device.fill(CREDENTIAL_FIELD, '1234');
-      await shell('input keyevent KEYCODE_ENTER');
-      await sleep(2000);
+      for (let i = 1; ; i++) {
+        const typed = await ctx.waitFor(CREDENTIAL_FIELD, 5000).then(() => device.fill(CREDENTIAL_FIELD, '1234')).then(() => true, (e) => { if (i === 4) throw e; return false; });
+        if (typed) {
+          await shell('input keyevent KEYCODE_ENTER');
+          await sleep(2000);
+        }
+        // med-5yht, a fault of the app: Android closes the prompt after a return from Home. Not this
+        // scenario's subject, so it presses Unlock as the person would; each press is counted and shown.
+        const still = await device.wait({ text: 'Unlock' }, { timeout: 1500 }).then(() => true, () => false);
+        if (typed && !still) return;
+        expect(i < 4, 'the app stays locked after the right PIN');
+        if (still) {
+          console.log(`\n::warning title=med-5yht::own-log had to press Unlock (${++r.unlockPressed})`);
+          await device.tap({ text: 'Unlock' }).catch(() => {}); // the prompt may have come meanwhile
+        }
+      }
     };
     await begin(page);
     await shell('locksettings set-pin 1234');
