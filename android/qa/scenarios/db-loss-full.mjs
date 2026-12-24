@@ -44,7 +44,7 @@ export function endedByAndroid(text, pkg, any = false) {
     const life = lines.slice(starts[n], starts[n + 1]); const pid = / Start proc (\d+):/.exec(life[0])[1]; const at = life.findIndex((l) => l.includes(`Killing ${pid}:${pkg}/`));
     const own = life.some((l, k) => l.includes(`ANR in ${pkg}`) || (k < at && l.includes(`Process ${pkg} (pid ${pid}) has died`)) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
     if (at >= 0 && !own && /: depends on provider \S+ in dying proc /.test(life[at])) return { pid, ended: life[at].trim() };
-    if (!any) break;
+    if (!any || own) break; // a later process that crashed by itself is not covered by an earlier kill
   }
   return {};
 }
@@ -715,19 +715,19 @@ export async function run(ctx, part, product = false) {
         }
         // No process any more: only when Android says that it ended this one because another app it used had died (51639754988:
         // Play Services crashed on the full phone). The app gone by itself stays "unknown".
-        const { pid, ended } = noPageTry && alive ? { pid: alive } : endedByAndroid(text, pkg, !noPageTry); if (ended) row.endedByAndroid = ended;
+        const { pid = alive, ended } = endedByAndroid(text, pkg, !noPageTry); if (ended) row.endedByAndroid = ended;
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
         const refused = refusedIn(text); let g = row.fromFiles.gate;
-        if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' && !(ended && shown === 'nothing') ? `unknown: the app is not shown to have opened: ${shown}` : g;
-        const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted && !ended) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
+        if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' && !ended ? `unknown: the app is not shown to have opened: ${shown}` : g;
+        const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted && (alive || !ended)) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
         log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, ended, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
         const stop = (why) => { row.aside = { gate: why, folders: moved.folders }; row.done = done.length; row.broken = String(e?.message).split('\n')[0]; lab.record(row); r.void = why; throw Object.assign(new Error(`FOR MILES, STOP ALL ROWS: ${why}: "${row.broken}" in try ${i} at ${level} KB`), { stopAll: true }); };
         if (g !== 'passed') stop(g);
         // Miles 117292: Android ending the app on a full phone is what is tested. After a refused save such a try counts, whatever the
         // test tool said about it and even with no save confirmed; before one it is run again and listed.
         const listed = noPageTry || ended;
-        if (listed && refused) {
+        if (refused && (ended || (noPageTry && done.length))) {
           await empty(); row.done = done.length; row.doneMissing = 0;
           row.aside = { gate: g, folders: [], how: 'counted from the files', app: { shown, records: null, missing: 0, confirmedMissing: 0 } };
           s.gate ||= {}; s.gate[g] = (s.gate[g] || 0) + 1; s.countedFromTheFiles = (s.countedFromTheFiles || 0) + 1; s.tries++; if (blocked && done.length) s.blocked = (s.blocked || 0) + 1;
