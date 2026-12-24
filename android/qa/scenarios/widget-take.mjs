@@ -56,6 +56,25 @@ export default async function widgetTake(ctx) {
     expect(!(await page.evaluate(() => !!window.Date.wgQAPinned)), 'the page clock is pinned');
     return page;
   };
+  /**
+   * Setup only: the emulator's Play services crash now and then, and Android kills the app with them (it reads their
+   * fonts). Then `fn` runs again, twice at most. Never around a dose step: a phone can do that too, and there a dose
+   * must still be logged once.
+   */
+  const pastPlayServicesCrash = async (fn) => {
+    const lastKill = async () => (await shell('logcat -d -s ActivityManager:I')).split('\n')
+      .filter((l) => l.includes(`:${pkg}/`) && /Killing .*depends on provider .* in dying proc com\.google\.android\.gms/.test(l)).pop();
+    for (let left = 2; ; left--) {
+      const before = await lastKill();
+      try { return await fn(); } catch (e) {
+        await sleep(1000);
+        const kill = await lastKill();
+        if (!left || !kill || kill === before) throw e;
+        (r.playServicesKills ||= []).push(kill);
+        ctx.log(`::warning::SETUP REPEATED: Play services crashed and Android killed the app with them: ${kill}`);
+      }
+    }
+  };
   const addMed = (page, name, hhmm) => page.evaluate(([n, t, c]) => window.apiCall('/api/medications', 'POST',
     { name: n, dosage: '5 mg', inventory_count: c, schedule: JSON.stringify({ type: 'daily', times: [t] }) }), [name, hhmm, START_STOCK]);
   /** The TAKEN records and the stock of `name`, as the app has them. */
@@ -119,21 +138,25 @@ export default async function widgetTake(ctx) {
     const [t1000, t1200] = await Promise.all(['10:00', '12:00'].map(async (t) => Number(await shell(`date -d '${day} ${t}' +%s`))));
 
     let page = await ctx.step('a vault with two medicines, and the widgets', async () => {
-      const p = await ctx.launchLocal('today');
-      await p.evaluate(async () => {
+      const empty = async (p) => p.evaluate(async () => {
         const v = JSON.parse(await window.CloudVault.exportAll({ includeSecrets: false }));
         v.data.medications.items = [];
         v.data.medications.intakes = [];
         return window.CloudVault.importAll(JSON.stringify(v), { mode: 'replace' });
       });
+      await pastPlayServicesCrash(async () => empty(await ctx.launchLocal('today')));
       await setClock(t1000 - 600);
       await home();
       await ctx.waitFor({ text: "Open the app to see today's doses" }, 30_000);
-      const p2 = await open();
-      await addMed(p2, 'Candecor', '10:00');
-      await addMed(p2, 'Magnesium', '12:00');
-      await listHas('Magnesium');
-      return p2;
+      return pastPlayServicesCrash(async () => {
+        const p = await open();
+        await empty(p); // a repeat: none of them twice
+        await addMed(p, 'Candecor', '10:00');
+        await addMed(p, 'Magnesium', '12:00');
+        await listHas('Magnesium');
+        await state(p, 'Magnesium'); // the page is still there
+        return p;
+      });
     });
 
     await ctx.step('1. the app closed, no network: Take, then Undo', async () => {
