@@ -653,6 +653,48 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(report.probes.readyLost).toContain('#today-view.active');
     });
 
+    // Each load restores the previous scene's tab, so boot's own read of the
+    // same key can still be running when the scene stubs it (med-7hr6).
+    it('the empty scenes show no data while boot\'s own read of the restored tab is still running (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        const slow = (name, path) => {
+            const real = window[name];
+            window[name] = async (endpoint, ...rest) => {
+                const answer = await real(endpoint, ...rest);
+                if (String(endpoint).startsWith(path)) await new Promise((r) => setTimeout(r, 1000));
+                return answer;
+            };
+        };
+        slow('apiCall', '/api/health/overview');
+        slow('apiCallDirect', '/api/workout/records');
+
+        await window.DataStore.clearCached(window.healthOverviewCacheKey());
+        window.switchTab('health');
+        await new Promise((r) => setTimeout(r, 50));
+        expect(await load('health-vitals-empty')).toMatchObject({ ok: true, failed: [] });
+
+        window.switchTab('workouts');
+        window.document.querySelector('.workout-tab[data-tab="stats"]').click();
+        await new Promise((r) => setTimeout(r, 50));
+        expect(await load('workouts-records-empty')).toMatchObject({ ok: true, failed: [] });
+    }, 40000);
+
+    // The app shell answers invite.pending late: boot's first-run mount runs
+    // only then, and its needs_first_run: false takes down an open overlay.
+    it('a first-run scene keeps its overlay when the shell answers the pending invite late (med-7hr6)', async () => {
+        const { window } = env;
+        for (const file of ['state', 'screens/features', 'screens/trial', 'index']) window.eval(read(`../features/firstrun/${file}.js`));
+        expect(await load('today')).toBeNull();
+        const answered =new Promise((r) => setTimeout(r, 2000));
+        window.InviteSheet.boot = () => answered;
+        window.AuthBootstrap.mountFirstRun(false); // boot's, on the seeded vault
+        expect(await load('firstrun-w1')).toMatchObject({ ok: true, failed: [] });
+        await answered;
+        await new Promise((r) => setTimeout(r, 50));
+        expect(window.document.getElementById('wg-firstrun-overlay')).not.toBeNull();
+    }, 20000);
+
     it.each(['sleep', 'steps', 'hr', 'spo2', 'missing'])('rejects incorrect rendered Health values (%s) while the API remains correct', async (defect) => {
         const { window } = env;
         expect(await load('today')).toBeNull();

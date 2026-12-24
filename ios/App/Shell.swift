@@ -206,8 +206,11 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         #if DEBUG
         if let link = Shell.qaCapture { capture(link) } // nothing committed yet: only the slot
         // native-local-erased: local.erase's wipe on the seeded store before
-        // the first page, which then has nothing left (W1).
+        // the first page, which then has nothing left (W1). The invite slot goes
+        // too, as in both real erases (local.reset; enter() before local.erase):
+        // add-device-from-link, the scene before, leaves its link there.
         if UserDefaults.standard.bool(forKey: "wgQAEraseLocal") {
+            setInvite(nil)
             Task {
                 let left = await Shell.eraseLocalOrigin(proceed: { true })
                 diag("qa local erase \(left.map(String.init) ?? "cancelled")")

@@ -723,6 +723,11 @@
             // "Re-run onboarding" does. Nothing is written until a tap.
             // firstrun: "trial" opens W2 (bd med-ta2n.2) the way a resumed
             // session does, skipping W1's gate.
+            // In an app shell, boot's own mount runs once the pending invite is
+            // answered (auth-bootstrap.js mountFirstRun) and, first run being
+            // done, takes an open overlay down: let it go first (bd med-7hr6).
+            // Memoized, so this is the same promise; null on the web.
+            await window.InviteSheet?.boot?.();
             window.WGFirstRun.state.clear();
             if (step.firstrun === 'trial') window.WGFirstRun.state.setStep('trial');
             // firstrun: "invite" answers a placeholder shell base first, so the
@@ -1054,6 +1059,10 @@
             window.apiCall = (endpoint, method, ...rest) => (String(endpoint).startsWith('/api/health/overview') && (!method || method === 'GET')
                 ? Promise.resolve({})
                 : call(endpoint, method, ...rest));
+            // Boot restores the previous scene's tab (Health here), so the real
+            // read may be running already, and the tab step would join it: drop
+            // it, so the next read asks the stub (bd med-7hr6).
+            await window.DataStore.clearCached(window.healthOverviewCacheKey());
         } else if (step.emptyRecords) {
             // Progress with no weighted set (TA2, bd med-u7er.3): answer the
             // records read (stats.js reads it through apiCallDirect) with no
@@ -1062,6 +1071,7 @@
             window.apiCallDirect = (endpoint, ...rest) => (endpoint === '/api/workout/records'
                 ? Promise.resolve({ records: [] })
                 : call(endpoint, ...rest));
+            await window.DataStore.clearCached('workout_records'); // as emptyOverview: workouts-stats runs before it
         } else if (step.kitNudge) {
             // The Emergency Kit nudge (bd med-ta2n.15) waits 2 days after
             // sign-in, and the cloud pass signs in fresh: answer the card's
