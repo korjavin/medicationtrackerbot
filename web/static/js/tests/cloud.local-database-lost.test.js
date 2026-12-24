@@ -237,8 +237,9 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         if (verdict === 'start') {
             await window.MedTrackerCloudReady;
             await egressSettled(shell.call);
-            await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
-            await materializationSettled();
+            // Reminders set, or the app's log told of a loss and the page leaves.
+            await vi.waitFor(() => expect(schedule.mock.calls.length + (shell.state === 'lost' ? reload.mock.calls.length : 0)).toBeGreaterThan(0));
+            if (schedule.mock.calls.length) await materializationSettled();
         }
         return window;
     }
@@ -1239,14 +1240,16 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             it('Start new, the app stops after "none" was stored: the loss screen comes again and offers the records', async () => {
                 await lostWithLog((log) => { log.damaged = true; });
                 await comes(DL15);
-                shell.on['local.reset'] = () => { shell.state = 'none'; return new Promise(() => {}); };
+                // An error here, not a dead page: its 15 s limit would run out in a later test.
+                shell.on['local.reset'] = () => { shell.state = 'none'; throw new Error('stopped'); };
                 press('Start new');
                 press('Start new');
-                await vi.waitFor(() => expect(shell.state).toBe('none'));
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect(shell.state).toBe('none');
                 delete shell.on['local.reset'];
                 await boot();
-                await vi.waitFor(() => expect(shell.state).toBe('lost'));
-                await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+                expect(shell.state).toBe('lost');
+                expect(reload).toHaveBeenCalled();
                 await boot();
                 expect(verdict).toBe('lost');
                 await comes(DL15);
