@@ -278,6 +278,7 @@ export async function run(ctx, part, product = false) {
         execFileSync('tar', ['xzf', `android/qa/kept/lost-${k}.tgz`, '-C', ctx.out]); const src = join(ctx.out, `lost-${k}`);
         const own = folder(Object.fromEntries(readdirSync(src).filter((x) => /\.(log|ldb)$/.test(x)).map((x) => [x, readFileSync(join(src, x))])));
         const confirmed = [...own.found.keys()].filter((x) => x !== want.refused); if (confirmed.length !== want.saves) throw new Error(`the kept folder has ${confirmed.length} saves`);
+        const starting = [...own.ids].filter((x) => !/^(bp_|importGen$|logKeep$)/.test(x)); if (starting.length !== 116) throw new Error(`the kept folder has ${starting.length} starting records`); // their ids hold the time they were made
         await lab.load(app, src); rmSync(src, { recursive: true }); await shell('rm -rf /data/local/tmp/dbl-load');
         row.before = await look(); if (row.before.log !== 'damaged') throw new Error(`not placed: ${JSON.stringify(row.before)}`);
         if (level !== null) row.free = await fill(level);
@@ -289,11 +290,11 @@ export async function run(ctx, part, product = false) {
           // At 0 KB the line itself can be refused: then the file tells whether it was cut (112683).
           const b = await lab.as(`test -f ${log0} && echo there; true`).then((x) => (/there/.test(x) ? lab.bytes(log0) : null)); row.starts.at(-1).file = !b ? 'gone' : b.length === good ? 'cut, nothing written on' : parseLog(b).bad ? `not cut: ${b.length}` : `cut, ${b.length - good} bytes written on`;
         }
-        await empty(); const end = await read(await go(), []); await halt();
+        await empty(); const end = await read(await go(), starting); await halt();
         row.cutsByProcess = await lab.processCuts(t0); row.lines = row.cutsByProcess.flatMap((x) => x.lines); row.words = words(row.lines); for (const w of row.words) s.words[w] = (s.words[w] || 0) + 1;
-        row.repair = await repairs(join(ctx.out, 'repaired', slot), row.lines); row.aside = await aside(join(ctx.out, 'aside', slot), confirmed, base);
+        row.repair = await repairs(join(ctx.out, 'repaired', slot), row.lines); row.aside = await aside(join(ctx.out, 'aside', slot), confirmed, starting);
         row.end = { shown: end.shown, records: end.records ?? null, missing: end.missing ?? null, saves: end.ns?.length ?? null, refusedThere: end.ns?.includes(want.refused) ?? null };
-        const there = !row.aside.folders.length && end.missing === 0 && end.records === base.length && end.ns?.length === want.saves && confirmed.every((x) => end.ns.includes(x)) && row.starts[0].file !== undefined && !/^not cut/.test(row.starts[0].file) && (row.repair.agree || !row.repair.said.length);
+        const there = !row.aside.folders.length && end.missing === 0 && end.records === starting.length && end.ns?.length === want.saves && confirmed.every((x) => end.ns.includes(x)) && row.starts[0].file !== undefined && !/^not cut/.test(row.starts[0].file) && (row.repair.agree || !row.repair.said.length);
         if (there && !row.repair.said.length) s.withoutLine = (s.withoutLine || 0) + 1;
         const moved = !there && row.aside.gate === 'set aside'; const opened = row.starts.every((x) => x.shown === 'today');
         row.result = there ? (opened ? 'all there' : 'all there, opened only with room') : moved ? 'SET ASIDE, for Miles' : 'WRONG';
