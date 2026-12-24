@@ -990,8 +990,8 @@ export const LOCAL_VAULT = {
         // one after a restart, ends it. Until then this page writes nothing into the emptied store: still "erasing",
         // the health import stopped, the store refused.
         if (!/^unsupported/.test(e?.message ?? e)) {
-          refuseLocalStore();
-          throw new Error(ERASE_NOT_FINISHED_COPY, { cause: e });
+          refuseLocalStore(ERASE_NOT_FINISHED_COPY); // a save says the same
+          throw Object.assign(new Error(ERASE_NOT_FINISHED_COPY, { cause: e }), { whole: true });
         }
       }
     }
@@ -1041,8 +1041,8 @@ export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   win.location.replace('/');
 }
 
-// settings.js puts "The erase did not finish: " before it and " Try again." behind it.
-const ERASE_NOT_FINISHED_COPY = 'some of your data may still be on this phone. If the phone is full, free up some space.';
+// `whole` on its error: settings.js shows it as it is.
+const ERASE_NOT_FINISHED_COPY = 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.';
 export const ERASE_RECORD_FAILED_COPY = 'The anonymous install record on the server could not be deleted (offline, or the app needs an update). Erase this device anyway?';
 
 // eraseDevice's server step (bd med-egb3; server: attest.go eraseInstall):

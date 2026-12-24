@@ -607,7 +607,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         });
 
         // bd med-4kmt.22: the shell could not store the state, or delete a damaged database it had set aside.
-        const NOT_FINISHED = 'some of your data may still be on this phone. If the phone is full, free up some space.';
+        const NOT_FINISHED = 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.';
         const eraseFromSettings = async () => {
             const { window } = env;
             window.safeConfirm = vi.fn(async () => true);
@@ -621,12 +621,15 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             await eraseFromSettings();
             const error = env.document.getElementById('importexport-local-erase-error');
             await vi.waitFor(() => expect(error.hidden).toBe(false));
-            expect(error.textContent).toBe(`The erase did not finish: ${NOT_FINISHED} Try again.`);
+            expect(error.textContent).toBe(NOT_FINISHED);
             expect(await rawRows()).toEqual([]);
 
             writes.length = 0;
             shell.calls.length = 0;
+            env.window.safeAlert = vi.fn();
+            env.window.safeToast.mockClear();
             await addWeight();
+            expect([...env.window.safeAlert.mock.calls, ...env.window.safeToast.mock.calls].map(([text]) => text)).toEqual([NOT_FINISHED]);
             env.document.dispatchEvent(new env.window.Event('visibilitychange')); // reminders and the dose writers behind them
             env.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
             await new Promise((r) => { setTimeout(r, 50); });
