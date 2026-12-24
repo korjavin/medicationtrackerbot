@@ -128,8 +128,7 @@ export function startLog({ win }) {
     // Nothing is rebuilt from a log that never got complete, so it may go,
     // whatever the store holds (rule P12): the lost records' and our own, cut
     // short before the keep mark was removed.
-    // Damaged, it can be complete without a readable generation.
-    const mayGo = info.complete === false || (info.gen === null && !damaged);
+    const mayGo = info.gen === null || info.complete === false;
     if (!own && !keep && !mayGo) {
       over = true;
       say('store without a generation');
@@ -144,7 +143,8 @@ export function startLog({ win }) {
       if (!mayLog()) throw STOPPED;
       const next = await mintLogGen(); // from here on every save waits, so the fill misses none
       // Damaged: our own may go once the new one is complete ("aside"). Any other
-      // may be the lost records'. That shows by its generation, not by ours being
+      // may be the lost records', also one that says "not complete" because its
+      // first line can't be read. That shows by its generation, not by ours being
       // there: a begin killed after the mint above leaves one.
       let old = 'drop';
       if (damaged) old = own && own === info.gen && !keep ? 'aside' : 'keep';

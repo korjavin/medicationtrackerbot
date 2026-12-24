@@ -498,7 +498,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
 
         await startNewAfterLoss({ win });
         expect(shell.calls.filter((c) => c === 'local.reset')).toHaveLength(2);
-        expect(shell.call).not.toHaveBeenCalledWith('local.reset', expect.anything());
+        expect(shell.call.mock.calls.filter(([op]) => op === 'local.reset').map(([, args]) => args)).toEqual([{ keepLog: true }, { keepLog: true }]);
         expect(shell.state).toBe('none');
         expect(replace).toHaveBeenCalledWith('/');
         expect(window.localStorage.getItem('wg.health.anchors')).toBeNull();

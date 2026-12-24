@@ -4166,6 +4166,35 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(replace).toHaveBeenCalledWith('/');
         });
 
+        // The app's own log (bd med-4kmt.14.5) goes only after our server's part.
+        it('the phone keeps the log at first: the record is gone, everything on the phone stays, and a second erase goes through without a question', async () => {
+            await bootSettled(attestedInstall());
+            const answers = [
+                new Response(null, { status: 204, headers: { 'X-Attest-Challenge': 'c9' } }),
+                new Response(JSON.stringify({ error: 'install_unknown' }), { status: 401 }),
+            ];
+            reply.erase = () => answers.shift();
+            env.window.localStorage.setItem('wg.marker', '1');
+            const native = env.window.LocalNotifications.__native;
+            const { call } = native;
+            const erases = [];
+            native.call = async (op, ...args) => {
+                if (op === 'shell.ops') return ['shell.ops', 'log.erase'];
+                if (op !== 'log.erase') return call(op, ...args);
+                if (erases.push(answers.length) === 1) throw new Error('erase failed');
+                return {};
+            };
+            const win = eraseWin(true);
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow('nothing was erased');
+            expect(env.window.localStorage.getItem('wg.marker')).toBe('1');
+            expect(resets()).toEqual([]);
+            expect(replace).not.toHaveBeenCalled();
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'unknown' });
+            expect(erases).toEqual([1, 0]); // each after the server's answer
+            expect(win.safeConfirm).not.toHaveBeenCalled();
+            expect(replace).toHaveBeenCalledWith('/');
+        });
+
         it('no key in the shell: nothing to delete, no question, no enroll', async () => {
             const attest = attestedInstall();
             attest.assert = vi.fn(async () => { throw new Error('no_key'); });

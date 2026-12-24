@@ -524,6 +524,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             ['of this store, complete', 'aside', async () => {}],
             ['of another store, not complete', 'keep', async () => { shell.log.active.complete = false; shell.log.active.gen = 'somebody-elses'; }],
             ['beside a store without a generation, not complete', 'keep', async () => { shell.log.active.complete = false; await loseDatabase(); shell.state = 'none'; }],
+            ['beside a store without a generation, its first line unreadable', 'keep', async () => { shell.log.active.complete = false; shell.log.active.gen = null; await loseDatabase(); shell.state = 'none'; }],
+            ['of this store, its first line unreadable', 'keep', async () => { shell.log.active.complete = false; shell.log.active.gen = null; }],
         ])('a damaged log %s: a new one is filled, the old one goes "%s"', async (_, old, change) => {
             await logged();
             await put(80);
@@ -542,6 +544,19 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await settled();
             expect(shell.log.aside).toBeNull();
             expect(shell.log.kept).toEqual(old === 'aside' ? [] : [before]);
+            await expectLogEqualsStore();
+        });
+
+        it('damage found while the page runs: one refused append, no log call after it, and the next start fills a new log', async () => {
+            await logged();
+            shell.log.damaged = true;
+            await put(80);
+            await vi.waitFor(() => expect(lines).toEqual(['app log: damaged, 1 waiting']));
+            await put(81);
+            await wait();
+            expect(logCalls('log.append').filter((c) => c.args.rows.some((r) => r.id.startsWith('"w-')))).toHaveLength(1);
+            await logged();
+            expect(logCalls('log.begin').map((c) => c.args.old)).toEqual(['aside']);
             await expectLogEqualsStore();
         });
 
@@ -1193,6 +1208,18 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectBack(before);
         });
 
+        it.each([
+            ['rebuilds and edits a row', async () => { await rebuild(); await put(99, 'w-80'); }],
+            ['restores a file, with no answer to which ops there are', async () => {
+                await replaceAllRecords([{ recordId: 'w-80', recordType: 'weight', clientTs: 5, deleted: false, weight: 99 }], { afterLoss: true, newLog: false });
+            }],
+        ])('between the read and the write a second page %s: that stays', async (_, other) => {
+            await lost();
+            shell.after['log.read'] = async () => { shell.after = {}; await other(); };
+            expect(await rebuild({ auto: true })).toBe('done');
+            expect((await stored()).find((r) => r.recordId === 'w-80').weight).toBe(99);
+        });
+
         it('a store that lost nothing is not rebuilt', async () => {
             await withLog();
             await put(90, 'w-80');
@@ -1356,17 +1383,40 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await expectLogEqualsStore();
             });
 
-            it('a log that never got complete goes', async () => {
+            it.each([['never got complete', () => { shell.log.active.complete = false; }], ['is gone', () => { shell.log.active = null; }]])('two losses, the second with a log that %s: the first log is still kept', async (_, second) => {
                 await lost();
-                shell.log.active.complete = false;
                 await startNew();
-                expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+                const first = structuredClone(shell.log.kept[0]);
+                expect(entry('w-80', first)).toBeTruthy();
+                await logged();
+                await put(85);
+                await settled();
+                await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+                second();
+                await loseDatabase();
+                await boot();
+                expect(verdict).toBe('lost');
+                await startNew();
+                expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: { keepLog: true } });
+                expect(shell.log.kept[0]).toEqual(first);
+                expect(shell.state).toBe('none');
+            });
+
+            it('a shell without the log ops: the plain reset', async () => {
+                shell = newShell({ logOps: false });
+                await boot();
+                await put(80);
+                await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+                await loseDatabase();
+                await boot();
+                expect(verdict).toBe('lost');
+                await startNew();
                 expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: undefined });
-                expect(shell.log.kept).toEqual([]);
             });
 
             it.each([
-                ['cannot keep it', 'unsupported: keepLog', () => { shell.log.keeps = false; }],
+                ['has no such argument yet', 'unsupported: keepLog', () => { shell.log.keeps = false; }],
+                ['cannot keep it', 'erase failed', () => { shell.on['local.reset'] = () => { throw new Error('erase failed'); }; }],
                 ['does not say whether it has one', 'bridge', () => { shell.on['shell.ops'] = () => { throw new Error('bridge'); }; }],
             ])('a shell that %s: nothing is reset', async (_, error, change) => {
                 await lost();

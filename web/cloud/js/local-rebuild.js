@@ -45,8 +45,7 @@ export async function lostLog({ win }) {
   try {
     if (!native || !(await lists(native, 'log.read'))) return 'none';
     const info = await answered(native, 'log.info');
-    // Damaged, it can be complete without a readable generation.
-    if (info?.complete === false || (info?.gen === null && info.damaged === false)) return 'none';
+    if (info?.gen === null || info?.complete === false) return 'none';
     if (info?.complete !== true || typeof info.damaged !== 'boolean' || !(info.max > 0)) return 'failed';
     const { gen, keep } = await readLogGen();
     // Not without the mark: the reload would end here again.
@@ -71,11 +70,8 @@ function refused(e, native, win) {
 export async function readLostLog({ win, damaged }) {
   const native = win.LocalNotifications.__native;
   try {
-    const reply = await (damaged ? answered(native, 'log.read', { damaged: true }) : answered(native, 'log.read'));
-    const { rows } = reply;
-    // Of a damaged log that has lost its own: any will do, the next start begins a new log.
-    const gen = reply.gen || (damaged ? crypto.randomUUID() : null);
-    if (typeof gen !== 'string' || !Array.isArray(rows)) return 'failed';
+    const { gen, rows } = await (damaged ? answered(native, 'log.read', { damaged: true }) : answered(native, 'log.read'));
+    if (typeof gen !== 'string' || !gen || !Array.isArray(rows)) return 'failed';
     const picked = rowsFromLog(rows, { damaged });
     return picked.length ? { gen, rows: picked } : 'failed';
   } catch (e) {
@@ -110,14 +106,11 @@ export function rowsFromLog(bodies, { damaged = false } = {}) {
 }
 
 // Start new keeps the log: it holds the only good records, and a later version
-// may bring them back. Only one that never got complete goes. Resolves to the
-// argument of local.reset; rejects when it is not known whether the shell has a
-// log. A log it cannot describe is kept.
+// may bring them back. Also one that never got complete, as a reset without
+// keepLog deletes the logs kept earlier too. Resolves to the argument of
+// local.reset; rejects when it is not known whether the shell has a log.
 export async function resetArgs(native) {
-  if (!(await lists(native, 'log.info'))) return [];
-  const info = await answered(native, 'log.info').catch(() => null);
-  const nothing = info && info.damaged === false && (info.gen === null || info.complete === false);
-  return nothing ? [] : [{ keepLog: true }];
+  return (await lists(native, 'log.info')) ? [{ keepLog: true }] : [];
 }
 
 // An erase, before the store is cleared: left over an emptied store, the log
