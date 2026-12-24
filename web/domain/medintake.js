@@ -67,6 +67,11 @@ function pad2(n) {
 // Med ids compare as strings: a med recordId and an intake medication_id can be
 // number vs string in imported vaults (med-wi09.15/.16).
 const sameMed = (a, b) => String(a) === String(b);
+// How far a logged time may lie from an open planned dose and still be asked
+// about (bd med-qwkt, Miles 111601): 12 h after it, 4 h before it. Two caps,
+// or a log at 20:01 would be asked about tomorrow's 08:00.
+const PLANNED_NEAR_AFTER_MS = 12 * 60 * 60 * 1000;
+const PLANNED_NEAR_BEFORE_MS = 4 * 60 * 60 * 1000;
 const MED_ID_ORDER = new Intl.Collator(undefined, { numeric: true });
 
 function slotId(medId, scheduledAtMs) {
@@ -992,6 +997,26 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return states ? rows.filter((r) => states.includes(r.state)) : rows;
   }
 
+  // The OPEN planned dose (due, snoozed or upcoming) a dose of this medicine
+  // logged at atMs may have been, as its projection row, or null (bd med-qwkt).
+  // Only the planned dose nearest to atMs counts, whatever its state: a log
+  // next to a taken dose is not the open one further off. A tie goes to the
+  // earlier dose. Never answers for a write: the person is asked.
+  async function openPlannedNear(medicationId, atMs) {
+    if (!Number.isFinite(atMs)) return null;
+    const rows = await occurrences({ fromMs: atMs - PLANNED_NEAR_AFTER_MS, toMs: atMs + PLANNED_NEAR_AFTER_MS });
+    let near = null;
+    let nearMs = NaN;
+    for (const r of rows) {
+      if (r.source === 'manual' || !sameMed(r.medId, medicationId)) continue;
+      const ms = Date.parse(r.plannedAt);
+      const closer = Math.abs(ms - atMs) - Math.abs(nearMs - atMs);
+      if (!near || closer < 0 || (closer === 0 && ms < nearMs)) { near = r; nearMs = ms; }
+    }
+    if (!near || nearMs - atMs > PLANNED_NEAR_BEFORE_MS) return null;
+    return ['due', 'snoozed', 'upcoming'].includes(near.state) ? near : null;
+  }
+
   // The REMINDER CALLBACK (a Telegram tap drained by inbox-apply.js): an OPEN
   // dose (PENDING, or UNTAKEN after an undo) -> TAKEN, decrement inventory,
   // through acted() (rev seen+1). The tap is the user's intent at takenAtMs, so
@@ -1569,6 +1594,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     triggerNextIntake,
     nextIntake,
     occurrences,
+    openPlannedNear,
     evidenceZone,
     upcomingDoses,
     history,

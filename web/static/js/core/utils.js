@@ -265,7 +265,8 @@ function safePrompt(msg, opts) {
 // tappable options in the confirm modal shell. choices: [{ value, label, sub,
 // selected, disabled }]. Resolves the picked choice's value, or null on
 // cancel. opts: { title, cancelLabel, icon, tone, hint (a line under the
-// list) }. With opts.confirmLabel
+// list), focusCancel, tapPause (for 1.5 s a tap beside the dialog does nothing:
+// the second tap of a double tap that opened it) }. With opts.confirmLabel
 // (D1 "choose + Continue"): a tap only selects, the preselected choice is
 // opts.selected (or the one marked selected), and the confirm button settles
 // the selected value.
@@ -640,7 +641,11 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     }
     cancelBtn.addEventListener('click', () => settle(cancelValue));
     if (confirmBtn) confirmBtn.addEventListener('click', submit);
-    backdrop.addEventListener('click', () => settle(cancelValue));
+    const pauseEnds = opts.tapPause ? performance.now() + 1500 : 0;
+    backdrop.addEventListener('click', (e) => {
+        if (performance.now() < pauseEnds || pressedInPause(e, pauseEnds)) return;
+        settle(cancelValue);
+    });
     doc.addEventListener('keydown', onKeydown, true);
 
     doc.body.appendChild(backdrop);
