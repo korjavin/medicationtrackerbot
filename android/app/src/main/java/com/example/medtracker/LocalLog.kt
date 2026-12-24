@@ -561,7 +561,6 @@ class LogFile(
                         // What this log's rows are known to end with. Behind it is what a failed append left, whole or
                         // not, when it could not be taken back: never looked at.
                         upTo = hurt(itsTag)?.name?.substringAfterLast('-')?.toLong() ?: answered.second.takeIf { answered.first == itsTag }
-                        upTo?.let { size = minOf(size, it) }
                     }
                     else -> throw IOException()
                 }
