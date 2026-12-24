@@ -12,7 +12,7 @@ on:
       scenario:
         description: "Scenario (android/qa/scenarios/<name>.mjs), or all of them"
         type: choice
-        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, bad-log, app-restart, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-race, lock-store, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-press-full, reminder-due-start, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap]
+        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, bad-log, app-restart, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus,offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-race, lock-store, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-press-full, reminder-due-start, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap, sqlite-backup]
         default: all
       font_scale:
         description: "System font scale applied before each scenario"
@@ -31,6 +31,10 @@ on:
         description: "Emulator API level (31 = minSdk; its stock WebView 91 is too old for the web bundle)"
         type: string
         default: '34'
+      webview_snapshot:
+        description: "Replace the stock WebView by Chromium snapshot 1769688 (161.0.8215.0, LevelDB reuse_logs off)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.api_level }}
@@ -193,6 +197,17 @@ jobs:
           name: android-visibility-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+      # Chromium's own build bucket; the first x64 one after main@{#1769644}, the change 160.0.8195.60 took over.
+      - name: Fetch the Chromium snapshot WebView
+        if: inputs.webview_snapshot
+        run: |
+          curl -fsS -m 300 -o "$RUNNER_TEMP/wv.zip" https://commondatastorage.googleapis.com/chromium-browser-snapshots/AndroidDesktop_x64/1769688/chrome-android-desktop.zip
+          unzip -p "$RUNNER_TEMP/wv.zip" chrome-android-desktop/apks/SystemWebView.apk > "$RUNNER_TEMP/SystemWebView.apk"
+          rm "$RUNNER_TEMP/wv.zip"
+          echo "6f98dbc8edf7a2f33beee19ff0610be1be60babed5952fd1e2e8b4a8017fba5a  $RUNNER_TEMP/SystemWebView.apk" | sha256sum -c
+          echo "QA_WEBVIEW_APK=$RUNNER_TEMP/SystemWebView.apk" >> "$GITHUB_ENV"
+          echo "QA_WEBVIEW_VERSION=161.0.8215.0" >> "$GITHUB_ENV"
 
       # KVM for the x86_64 emulator, per the android-emulator-runner README.
       - name: Enable KVM
