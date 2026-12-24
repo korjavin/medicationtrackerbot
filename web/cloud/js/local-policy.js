@@ -187,7 +187,8 @@ export function startLocalHealthImport({ ctx, records, win }) {
 // asked; an older iOS shell rejects the op and gets no row. The row mounts when it
 // answers lock.status { on, available } and the phone has a screen lock (or
 // the lock is already on, so it can be turned off). lock.set { on } shows the
-// phone's own check and resolves true once the choice applied.
+// phone's own check and resolves true once the choice applied, false when
+// cancelled; it rejects with "not stored" when the phone could not keep it.
 export async function mountLocalLockRow({ win }) {
   const native = shellNative(win);
   if (!native) return null;
@@ -230,11 +231,21 @@ export async function mountLocalLockRow({ win }) {
   input.checked = status.on === true;
   input.addEventListener('change', async () => {
     const want = input.checked;
+    let error = null;
     input.disabled = true;
     try {
-      if ((await native.call('lock.set', { on: want }).catch(() => false)) !== true) input.checked = !want;
+      const applied = await native.call('lock.set', { on: want }).catch((e) => { error = String(e?.message ?? e); });
+      if (applied !== true) input.checked = !want;
     } finally {
       input.disabled = false;
+    }
+    // Only a choice the phone could not keep says so (bd med-o7zq.50, Android
+    // med-frxn); a cancel (false) and "locked" just put the switch back.
+    if (error === 'not stored') {
+      win.safeAlert(
+        `The app lock couldn't be turned ${want ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.`,
+        { title: 'App lock' },
+      );
     }
   });
   // The lock can change outside the page (iPhone Settings → Lock, applied on

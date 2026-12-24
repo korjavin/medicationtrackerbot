@@ -23,6 +23,8 @@
 
 // Default opens the camera directly (capture on). { gallery: true } opens the
 // photo picker instead. Photo opens the camera; Gallery opens the picker.
+// { eatenAt, pageDay }: the earlier day the photo is for (uploadFoodPhotoFile).
+// It travels with this one pick, so a cancelled picker leaves nothing behind.
 async function triggerFoodPhotoPicker(opts) {
     const capture = window.MediaCapture;
     if (!capture || typeof capture.pickPhoto !== 'function') {
@@ -36,7 +38,7 @@ async function triggerFoodPhotoPicker(opts) {
         return;
     }
     if (!file) return;
-    await uploadFoodPhotoFile(file);
+    await uploadFoodPhotoFile(file, opts);
 }
 
 window.FoodActions = window.FoodActions || {};
@@ -203,7 +205,10 @@ async function uploadFoodPhoto(input) {
     }
 }
 
-async function uploadFoodPhotoFile(file) {
+// target.eatenAt names an earlier day: the photo's own time counts only when
+// it was taken that day, else the target's (kit FD5). Without one the photo
+// keeps its own day and time.
+async function uploadFoodPhotoFile(file, target) {
     if (!file) return;
 
     if (!file.type || !file.type.startsWith('image/')) {
@@ -211,10 +216,12 @@ async function uploadFoodPhotoFile(file) {
         return;
     }
 
-    const eatenAt = await resolveFoodPhotoEatenAt(file);
+    const { eatenAt: onDay, pageDay } = target || {};
+    let eatenAt = await resolveFoodPhotoEatenAt(file);
+    if (onDay && toISODateLocal(eatenAt) !== toISODateLocal(onDay)) eatenAt = onDay;
     // Never logs directly: the Add sheet parses (dry run) and shows the items
     // for review; its Log commits them (kit F6).
-    await window.FoodLog.addSheet.startPhotoReview(file, eatenAt);
+    await window.FoodLog.addSheet.startPhotoReview(file, eatenAt, pageDay);
 }
 
 window.FoodPhoto = window.FoodPhoto || {};

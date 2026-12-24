@@ -112,8 +112,8 @@ export function makeTGPrefsPort(records, now) {
 // Telegram message is its own sealed event drained by applyTGText, so without a
 // durable transcript the agent is amnesiac — "and last week?" refers to nothing.
 // Singleton vault record, same shape as tgprefs: one row holding the last few
-// turns, pruned by BOTH count and age on read AND on write (a tab can sit idle
-// for hours, so a read-side prune is what makes the 1h window real).
+// turns, pruned by count and age on read (tabs sit idle for hours) AND on write.
+// The prompt gets no turn sent after its message: not "the past hour" (med-alco).
 //
 // Only the FINAL plain-text (user, assistant) pair is stored, never the
 // tool-call rounds: an assistant message carrying tool_calls must be immediately
@@ -134,14 +134,14 @@ function pruneTurns(turns, nowMs) {
     .slice(-TG_CHAT_MAX_TURNS);
 }
 
-async function readTGChat(records, atMs) {
+async function readTGChat(records, atMs, upToMs = atMs) {
   const all = await records.list(TG_CHAT_TYPE);
   const rec = all.find((r) => r.recordId === TG_CHAT_RECORD_ID && !r.deleted);
-  return pruneTurns((rec && Array.isArray(rec.turns)) ? rec.turns : [], atMs);
+  return pruneTurns(((rec && Array.isArray(rec.turns)) ? rec.turns : []).filter((t) => t?.ts <= upToMs), atMs);
 }
 
 async function appendTGChatTurn(records, user, assistant, atMs) {
-  const turns = pruneTurns([...await readTGChat(records, atMs), { ts: atMs, user: String(user || ''), assistant: String(assistant || '') }], atMs);
+  const turns = pruneTurns([...await readTGChat(records, atMs, Infinity), { ts: atMs, user: String(user || ''), assistant: String(assistant || '') }], atMs);
   await records.put(TG_CHAT_TYPE, { recordId: TG_CHAT_RECORD_ID, clientTs: atMs, deleted: false, turns });
 }
 
