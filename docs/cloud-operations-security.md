@@ -17,12 +17,14 @@ not as a settled fact.
 > ciphertext, the wrapped-DEK envelopes and the recovery verifier, with one
 > exception named below; the DEK/NK exist only inside an unlocked browser tab. No
 > log, no backup, and no subprocessor ever holds a decryptable copy of **the
-> vault**. §1–§4's retention is about ciphertext and metadata. Besides that
-> metadata, two things are stored in plaintext, in the live
-> database and in its backups until those expire (§3): the contact details and
-> note of an invite request (§4), and, for accounts with Telegram reminders, the text of
-> each coming reminder until the reminder's time has passed or Telegram is
-> unlinked (Telegram relay row of the boundary table).
+> vault**, with the same exception for backups. §1–§4's retention is about
+> ciphertext and metadata. Besides that metadata, two things are stored in
+> plaintext, in the live database and in its backups until those expire (§3):
+> the contact details and note of an invite request (§4), and, for accounts with
+> Telegram reminders, the text of each coming reminder until the server has
+> processed it (this can be later than its time, for example after downtime or a
+> failed database update) or Telegram is unlinked (Telegram relay row of the
+> boundary table).
 >
 > The exception, stated up front rather than buried: the **opt-in integrations**
 > in §5 do handle plaintext by design — a trial-AI prompt, a voice transcript, a
@@ -57,6 +59,12 @@ tests, not convention:
   log is the exposure — see §1.3.**
 - **Account id** appears in most operational lines (it is not secret; it is
   the subdomain). It is deliberately *not* correlated to any plaintext.
+- **Voice calls** — the size and duration of each turn; without an account also
+  how long the call was, its conversation id at ElevenLabs and whether a photo
+  came with it (`voice_llm_relay.go`, `attest.go`). Never what was said or shown.
+- **Telegram** — the person's Telegram user id, the chat's id, their bot's name
+  and id, and the size of messages they send the bot (`telegram.go`,
+  `feedback_telegram.go`). Never their text.
 
 ### 1.2 Application-log retention
 

@@ -250,8 +250,8 @@ export async function mountTelegram(container, opts = {}) {
            medications and workouts by chat, ask about your data, and get your
            reminders there. Reminder text and the messages you send pass
            through this server unencrypted. The text of a coming Telegram
-           reminder is stored on our server in a form we can read until the
-           reminder's time has passed; with detailed reminders it includes
+           reminder is stored on our server in a form we can read until it is
+           sent or you unlink Telegram; with detailed reminders it includes
            medication names.</p>
         <div class="${C.acts}">
           <button id="tg-accept" class="wg-btn wg-btn--primary">Set up my bot</button>
@@ -283,8 +283,8 @@ export async function mountTelegram(container, opts = {}) {
           <p>Your vault stays encrypted on our server. What crosses this
              channel: the reminder text, the messages you send to the bot, and the
              answers of the bot and the assistant with any health data in them. The text of a coming
-             reminder is stored on our server in a form we can read until its time
-             has passed or you unlink Telegram.</p>
+             reminder is stored on our server in a form we can read until it is
+             sent or you unlink Telegram.</p>
         </details>${BYO_DETAILS_HTML}
       </section>`;
 
