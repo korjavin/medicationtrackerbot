@@ -203,6 +203,9 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   from Settings → App lock → relaunch locked (no web view) → match; a failed check holds
   the lock with Unlock enabled and no re-prompt; home → back locks; Settings →
   App lock off → relaunch opens unlocked. Leaves the lock off.
+  `testLocalLockHome` (bd med-o7zq.48): Home while the row's check is open,
+  switching on and off, with the prompt unanswered and with its yes held until
+  the background (Debug-only `-wgQALockLate YES`).
 - **Backup flows** ([`FlowQABackupTests.swift`](../ios/UITests/FlowQABackupTests.swift),
   bd med-w6gx.23.4): `testBackupExport` — Save a backup → the passphrase
   sheet → *Backup ready* → Save to device, plain then with a
@@ -1653,9 +1656,11 @@ mode, gated on the bridge platform being `ios` or `android`
 - **Lock** (bd med-o7zq.8, [`LocalLock.swift`](../ios/App/LocalLock.swift)):
   optional, off by default; opted into from the in-app Settings → *App lock* row (bd
   med-o7zq.39, under *Sync & backup*; bridge ops `lock.status` →
-  `{on, available}` and `lock.set {on}` → the same check as *Start*, `true`
-  once applied, `false` when cancelled or there is no passcode to turn it on
-  with) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
+  `{on, available}` and `lock.set {on}` → the phone's check, then `true` when
+  the choice is in force, `false` when cancelled or there is no passcode to
+  turn it on with; a yes that arrives after the app went to the background
+  never opens it: turning on leaves the lock on and closed, turning off leaves
+  it on (bd med-o7zq.48)) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
   Settings toggle write the same key (`wgLocalLock`), so they agree. Local mode
   only — an account has its passkey unlock. A UI lock, not encryption, and
   Lock Screen reminders still show (their text is Settings → Lock-screen text);
