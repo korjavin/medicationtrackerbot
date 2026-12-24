@@ -19,5 +19,5 @@ invariants:
   - Sign-out, erase or an account switch drops a Take that is still waiting; removing the last widget does not
   - Four hours after its time a dose offers Log, which opens the app and records nothing
 covered_by:
-  android: manual  # partial: TodayWidgetTest and WidgetListTest cover the shell half of every step with failing writes; web/cloud/js/tests/reminders.local-notifications.test.js replays a widget Take of a dose already taken in the app, also with an earlier time; android/qa/scenarios/widget-take.mjs (emulator) does Take, Undo, the minute with the app closed and offline, and one dose in the app; by hand: a full phone on a device, and that the app opens from the tap there
+  android: manual  # partial: TodayWidgetTest and WidgetListTest cover the shell half of every step with failing writes; web/cloud/js/tests/reminders.local-notifications.test.js replays a widget Take of a dose already taken in the app, also with an earlier time; android/qa/scenarios/widget-take.mjs (emulator) does Take, Undo, the minute with the app closed and offline, and one dose in the app, erase and account switch with a Take in its minute; by hand: a full phone on a device, and that the app opens from the tap there
 source: [med-3p2h.3]

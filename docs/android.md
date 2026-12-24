@@ -902,7 +902,7 @@ stays the acceptance device.
 gh workflow run android-qa.yml --ref <branch> -f scenario=all            # or firstrun, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, external-link, authn-probe, local-smoke, smoke, reminders-offline, local-visual, local-app, local-backup, local-spike, local-to-cloud, local-to-cloud-seamless, move-ops
 # Also: core-local, meds-focus (testscenarios meds-focus-whole-slot) and offline-account (in all; offline-account claims its own invite, no retry); degraded-boot, update-banner, update-resume, eu-register, notifications-no-ask (standalone, one invite, no retry).
 # B3: file-backup and local-lock (invite-free, in all); file-backup-age is standalone and adds encrypted export/restore. health-connect stays standalone.
-# today-widget and widget-take are standalone and invite-free: they move the clock (today-widget the time zone too).
+# today-widget and widget-take are standalone: they move the clock (today-widget the time zone too, widget-take claims the invite).
 # food-photo is standalone: it clears the app and checks the Food Photo and Gallery paths.
 gh workflow run android-qa.yml --ref <branch> -f scenario=firstrun -f font_scale=1.3 -f dark=true -f landscape=true
 gh run download <run-id> -n android-qa-<scenario> -D /tmp/qa             # then Read the PNGs

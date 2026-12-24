@@ -3,10 +3,14 @@
 // 2. Take again: after its minute it is in the reminder queue on the disk, still without the app;
 // 3. the app opens (offline): one TAKEN record at the time of the tap, the stock down by one;
 // 4. a dose taken in the app, tapped again on the widget (an older list): still one record, the stock unchanged;
-// 5. four hours late: Log opens the app and records nothing.
-// The home screen is the debug-only QaWidgetHost. results.widgetTake has the checks.
+// 5. four hours late: Log opens the app and records nothing;
+// 6. erase, 7. switch to an account: a list accepted right before the clearing and a Take still in its minute.
+//    No name in the file or on the home screen, and the Take never reaches the queue or the next vault.
+// Claims the run's one invite. The home screen is the debug-only QaWidgetHost. results.widgetTake has the checks.
 
-// No retry: the run moves the clock.
+import { claimAccount } from './smoke.mjs';
+
+// No retry: the run moves the clock and claims the invite.
 export const retry = false;
 
 const DAY = 86_400;
@@ -16,8 +20,11 @@ const expect = (cond, what) => { if (!cond) throw new Error(what); };
 export default async function widgetTake(ctx) {
   const { shell, pkg, sleep, device } = ctx;
   const r = (ctx.results.widgetTake = {});
+  if (!ctx.claimUrl) throw new Error('QA_CLAIM_URL unset (no local cloud)');
+  const claimHost = new URL(ctx.claimUrl).host;
   const raw = (path) => shell(`run-as ${pkg} cat ${path} ${path}.bak 2>/dev/null; true`);
   const presses = () => raw(`/data/data/${pkg}/shared_prefs/widget-presses.xml`);
+  const widget = () => raw(`/data/data/${pkg}/shared_prefs/widget.xml`);
   const queue = () => raw(`/data/user_de/0/${pkg}/shared_prefs/reminders.xml`);
   const TAKE = '&quot;action&quot;:&quot;take&quot;';
   const deviceNow = async () => Number(await shell('date +%s'));
@@ -43,7 +50,7 @@ export default async function widgetTake(ctx) {
     await home();
   };
   const open = async () => {
-    const page = await ctx.launchLocal(undefined, { extra: false });
+    const page = await ctx.launchLocal(undefined, { extra: false, softAuthn: true });
     expect(!(await page.evaluate(() => !!window.Date.wgQAPinned)), 'the page clock is pinned');
     return page;
   };
@@ -55,7 +62,42 @@ export default async function widgetTake(ctx) {
     const v = JSON.parse(await window.CloudVault.exportAll({ includeSecrets: false })).data.medications;
     return { stock: med.inventory_count, taken: v.intakes.filter((i) => String(i.medication_id) === String(med.id) && i.status === 'TAKEN').map((i) => Date.parse(i.taken_at) / 1000) };
   }, name);
-  const listHas = (name) => until(`${name} in the stored list`, async () => (await raw(`/data/data/${pkg}/shared_prefs/widget.xml`)).includes(name));
+  const listHas = (name) => until(`${name} in the stored list`, async () => (await widget()).includes(name));
+
+  /** `name` due and taken on the widget, still in its minute; then a new list, accepted, and `op` right behind it. */
+  const clearBehindAList = async (page, name, op, args) => {
+    const slot = (Math.floor((await deviceNow()) / 60) + 2) * 60;
+    await addMed(page, name, await shell(`date -d @${slot} +%H:%M`));
+    await listHas(name);
+    await setClock(slot + 60);
+    await home(); // the page lives on behind it: in front it would take the press over at once
+    await ctx.waitFor({ text: 'Take' }, 30_000);
+    await device.tap({ text: 'Take' });
+    await ctx.waitFor({ text: 'Undo' }, 15_000);
+    const list = JSON.parse(/<string name="list">([\s\S]*?)<\/string>/.exec(await widget())[1]
+      .replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&apos;/g, "'").replace(/&amp;/g, '&'));
+    list.generatedAtUnix = await deviceNow();
+    expect((await presses()).includes(name) && JSON.stringify(list).includes(name), 'nothing there to be lost');
+    const set = await page.evaluate(async ([l, o, a]) => {
+      const n = window.LocalNotifications.__native;
+      const answer = await n.call('widget.set', l);
+      n.call(o, a).catch(() => {});
+      return answer;
+    }, [list, op, args]);
+    expect(set?.stored === true, `the list before the clearing was not accepted: ${JSON.stringify(set)}`);
+    await until('the clearing', async () => !(await presses()).includes('atMs'), 20_000);
+    // Longer than the minute: the redraw that would have handed the Take over is due in between.
+    for (const end = Date.now() + 80_000; Date.now() < end; await sleep(1000)) {
+      expect(!(await widget()).includes(name) && !(await presses()).includes(name), `"${name}" is on the phone after ${op}`);
+      expect(!(await queue()).includes(TAKE), `the Take reached the queue after ${op}`);
+    }
+    await home();
+    await sleep(2000);
+    expect(!(await shows(new RegExp(`.*${name}.*`), 2000)), `"${name}" is on the home screen after ${op}`);
+    await ctx.shot(op.replace('.', '-'));
+  };
+  /** Every dose record of the open vault that says TAKEN. */
+  const takenAnywhere = (page) => page.evaluate(async () => JSON.parse(await window.CloudVault.exportAll({ includeSecrets: false })).data.medications.intakes.filter((i) => i.status === 'TAKEN').length);
 
   await shell(`pm clear ${pkg}`);
   await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
@@ -64,6 +106,8 @@ export default async function widgetTake(ctx) {
   await shell('svc power stayon true');
   const autoTime = await shell('settings get global auto_time');
   const started = { device: await deviceNow(), host: Date.now() };
+
+  const realClock = () => shell(`date @${started.device + Math.round((Date.now() - started.host) / 1000)}`).catch(() => '');
 
   try {
     await shell('settings put global auto_time 0');
@@ -164,6 +208,8 @@ export default async function widgetTake(ctx) {
     });
 
     await ctx.step('5. four hours late: Log opens the app and records nothing', async () => {
+      await shell('svc wifi enable'); // the account of step 7 needs it
+      await shell('svc data enable');
       await addMed(page, 'Metformin', '12:30');
       await listHas('Metformin');
       await setClock(t1200 + 1800 + 4 * 3600 + 60);
@@ -181,10 +227,37 @@ export default async function widgetTake(ctx) {
       r.metformin = await state(page, 'Metformin');
       expect(r.metformin.taken.length === 0 && r.metformin.stock === START_STOCK, `Log recorded ${JSON.stringify(r.metformin)}`);
     });
+
+    await ctx.step('6. erase right behind an accepted list, a Take in its minute', async () => {
+      await clearBehindAList(page, 'Erasemed', 'local.reset', {});
+      page = await open();
+      await sleep(5000);
+      r.takenAfterErase = await takenAnywhere(page);
+      expect(r.takenAfterErase === 0, `${r.takenAfterErase} taken in the new vault`);
+    });
+
+    await ctx.step('7. account switch right behind an accepted list, a Take in its minute', async () => {
+      await realClock();
+      page = await open();
+      await clearBehindAList(page, 'Phonemed', 'local.leave', { url: ctx.claimUrl });
+      await realClock();
+      await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
+      page = await ctx.attachPage();
+      expect(page, 'no WebView page after the switch');
+      await page.waitForURL((u) => u.host === claimHost, { timeout: 60_000 });
+      await page.locator('#create-passkey').waitFor({ timeout: 30_000 });
+    });
+    await claimAccount(ctx, page);
+    await ctx.step('the account knows nothing of the Take', async () => {
+      await sleep(5000);
+      r.takenInAccount = await takenAnywhere(page);
+      expect(r.takenInAccount === 0, `${r.takenInAccount} taken in the account`);
+      expect(!(await queue()).includes(TAKE) && !(await widget()).includes('Phonemed'), 'something of the phone\'s vault is left');
+    });
   } finally {
     await shell('svc wifi enable').catch(() => '');
     await shell('svc data enable').catch(() => '');
-    await shell(`date @${started.device + Math.round((Date.now() - started.host) / 1000)}`).catch(() => '');
+    await realClock();
     await shell(`settings put global auto_time ${autoTime === '0' ? 0 : 1}`).catch(() => '');
     ctx.log('widgetTake', JSON.stringify(r, null, 2));
   }
