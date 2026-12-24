@@ -792,19 +792,6 @@ move.clear()
 precondition(!move.exists && leaveStash.exists && (try! leaveStash.take()) == "{\"v\":4}")
 leaveStash.clear()
 precondition(!leaveStash.exists)
-// local.erase's cleanup (bd med-4kmt.26): the stash seen before the wipe goes, one written since stays.
-precondition(leaveStash.written == nil)
-try! leaveStash.stash("{\"v\":5}")
-leaveStash.clear(seen: nil)
-precondition(leaveStash.exists, "none before the wipe: this one is new")
-let seenStash = leaveStash.written
-precondition(seenStash != nil)
-Thread.sleep(forTimeInterval: 0.05)
-try! leaveStash.stash("{\"v\":6}")
-leaveStash.clear(seen: seenStash)
-precondition((try! leaveStash.take()) == "{\"v\":6}", "replaced during the wipe")
-leaveStash.clear(seen: leaveStash.written)
-precondition(!leaveStash.exists, "the same as before the wipe")
 print("Move: ok")
 
 // LocalState (bd med-4kmt.6).

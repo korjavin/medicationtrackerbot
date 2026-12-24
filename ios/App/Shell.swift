@@ -50,6 +50,9 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     /// survives account.leave {then: "local"}; cleared by leave.clear,
     /// local.reset and opening an account.
     let leaveStash = Move(dir: Move.appDir.deletingLastPathComponent().appendingPathComponent("leave", isDirectory: true))
+    /// The open account's page wrote leaveStash (replacing any older one), so
+    /// it is on its way to new local records: local.erase keeps it.
+    private var leaveStashed = false
     /// The vault the shell has open (bd med-o7zq.9): one at a time, so
     /// reminders, their taps and the bridge all follow this.
     private var vault: String? { local ? LocalOrigin.host : host }
@@ -307,6 +310,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         self.host = host
         local = false
         leaveStash.clear() // an account was opened, so a pending account → local move was abandoned
+        leaveStashed = false
         reopen(to: url) // the claim link keeps its #fragment for the page; only the host is stored
     }
 
@@ -870,7 +874,6 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 guard let self else { return false }
                 return !self.local && self.host == from && JoinErase.due(from, stamp: at)
             }
-            let stash = leaveStash.written
             erasing = true
             Task {
                 // One retry: a delete blocked by the shell page's old connection
@@ -879,13 +882,11 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 if let l = left, l != 0 { left = await Shell.eraseLocalOrigin(proceed: due) }
                 let end = JoinErase.settle(left, from, stamp: at, here: !local && host == from)
                 if end.cleanUp {
-                    // The erased vault's native share. A leave stash written
-                    // during the wipe stays: the account's copy on its way to
-                    // new local records (leave.stash, then account.leave).
+                    // The erased vault's native share.
                     UserDefaults.standard.removeObject(forKey: LocalOrigin.hostsKey)
                     UserDefaults.standard.removeObject(forKey: Shell.leaveHostKey)
                     move.clear()
-                    leaveStash.clear(seen: stash)
+                    if !leaveStashed { leaveStash.clear() } // one enter() could not delete
                     await Notifications.shared.remove(vault: LocalOrigin.host)
                 }
                 // No host, no data in the log.
@@ -977,6 +978,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         case "leave.stash" where !local:
             do {
                 try leaveStash.stash((body["args"] as? [String: Any])?["vault"])
+                leaveStashed = true
                 replyHandler(true, nil)
             } catch {
                 replyHandler(nil, (error as? Move.Failure)?.message ?? "write failed")

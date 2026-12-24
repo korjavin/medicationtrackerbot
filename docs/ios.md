@@ -1310,8 +1310,8 @@ changes for it.
   every page load and `wgapp` navigation while it runs waits until it ends. Only a
   verified wipe (nothing left, one retry) spends the intent and runs the
   local.reset effects (`local.state` none already before the wipe; host mirror, `wgLeaveHost`, move/leave stashes, local
-  reminders; a leave stash written during the wipe stays, it belongs to the
-  next local records); anything left answers `"erase failed"`, the intent stays, its 10
+  reminders; a leave stash this account's page wrote since it was opened stays, it
+  belongs to the next local records); anything left answers `"erase failed"`, the intent stays, its 10
   minutes counted again from the failure if it was still due then, and
   the page offers Try again (also when no answer comes within 60 s; a call
   while a wipe still runs answers `"busy"`, never `true`). The diag log notes `wiped`, what was left,
