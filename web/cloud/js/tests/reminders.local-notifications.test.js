@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
 import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
-import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
+import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, gateLocalSchedule, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
@@ -843,6 +843,25 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(items.find((i) => i.section === 'workouts' && i.fireAtUnix === Date.UTC(2026, 0, 1, 12) / 1000).tag).toBe('w:adhoc:adhoc-7');
     expect(items[items.length - 1]).toEqual(expect.objectContaining({ body: 'Open the app to keep reminders running' }));
     expect(items[items.length - 1].tag).toBeUndefined();
+  });
+
+  it('local mode\'s gate: what is open is read after the wait, and the gate may still refuse the list', async () => {
+    const shell = shellFake(true);
+    let refuse = false;
+    vi.setSystemTime(SLOT_0800 * 1000 - 60_000);
+    gateLocalSchedule(async () => {
+      vi.setSystemTime(REPEAT_NOW);
+      return (items) => { expect(items.length).toBeGreaterThan(0); return !refuse; };
+    });
+    try {
+      const [, openTags] = await scheduleWith(shell, 'webpush');
+      expect(openTags).toContain(`s:${SLOT_0800}`);
+      refuse = true;
+      await scheduleWith(shell, 'webpush');
+      expect(shell.schedule).toHaveBeenCalledTimes(1);
+    } finally {
+      gateLocalSchedule(null);
+    }
   });
 
   it("'both': tags + openTags, no repeat rows; 'telegram': nothing; local mode: repeats whatever the channel", async () => {

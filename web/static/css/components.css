@@ -703,6 +703,17 @@ html{overscroll-behavior-y:contain}
     min-height: var(--wg-h-lg);
 }
 
+/* DL15 (bd med-4kmt.14.6): one scrolling column at least as tall as the screen,
+   the buttons at its bottom; where the text does not fit they come after it. */
+.wg-held--flow {
+    overflow-y: auto;
+}
+
+.wg-held--flow > .wg-shell {
+    flex: 1 0 auto;
+    overflow: visible;
+}
+
 .wg-held .wg-shell__title:focus {
     outline: 0;
 }

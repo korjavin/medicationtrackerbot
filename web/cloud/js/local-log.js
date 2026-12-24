@@ -74,7 +74,7 @@ export const logIsOld = (win) => {
 export function markLogOld(win) {
   try { win.localStorage.setItem(OLD_KEY, '1'); } catch { /* L12 */ }
 }
-function clearLogOld(win) {
+export function clearLogOld(win) {
   try { win.localStorage.removeItem(OLD_KEY); } catch { /* it took none */ }
 }
 
@@ -91,9 +91,13 @@ async function begin(call, info, { win, own, keep, next }) {
   // lost records', also one that says "not complete" because its first line
   // can't be read. That shows by its generation, not by ours being there: a
   // begin killed after the mint leaves one.
+  // With the keep mark always "keep", also over a log not worth it: that keeps
+  // the ones set aside too.
+  const ours = own !== null && own === info.gen;
   let old = 'drop';
-  if (info.damaged) old = own && own === info.gen && !keep ? 'aside' : 'keep';
-  else if (!mayGo(info)) old = keep ? 'keep' : own === info.gen ? 'aside' : 'drop';
+  if (keep) old = 'keep';
+  else if (info.damaged) old = ours ? 'aside' : 'keep';
+  else if (!mayGo(info) && ours) old = 'aside';
   await call('log.begin', { gen: next, old });
   clearLogOld(win);
   if (keep) await clearLogKeep(); // only now that the old log is safe
@@ -114,18 +118,18 @@ export async function beginLogAfterReplace(native, win) {
   await begin(call, info, { win, own, keep, next: await mintLogGen() });
 }
 
-// Whether this store's reminders may be set: resolves once it is known that the
-// store is not a lost one whose records the log still has, at the latest after
-// LOG_ANSWER_MS; false when the page must not touch them (any more). A lost
-// store has no reminders, and setting none would stop those that still ring.
+// Resolves once it is known whether the store is a lost one whose records the
+// log still has, at the latest LOG_ANSWER_MS after the start. Before that no
+// reminders are set: a lost store has none, and setting none would stop those
+// that still ring.
 let checked = Promise.resolve();
 let check = () => {};
+export const lossChecked = () => checked;
 // The log told of a loss, and the page may run on over it (a full phone cannot
 // store that): until this store has reminders of its own to set, an empty list
 // is not set, since the old ones are all the person has left.
 let lostHere = false;
-export async function maySetReminders(items) {
-  await within(checked, LOG_ANSWER_MS);
+export function maySetReminders(items) {
   if (items.length) lostHere = false;
   return mayLog() && !lostHere;
 }
@@ -138,7 +142,10 @@ export function startLog({ win }) {
   const native = win.LocalNotifications?.__native;
   if (typeof native?.has !== 'function') return;
 
-  checked = new Promise((resolve) => { check = resolve; });
+  checked = new Promise((resolve) => {
+    check = resolve;
+    setTimeout(resolve, LOG_ANSWER_MS);
+  });
   let gen = null; // the log's and the store's, once they agreed
   let max = 0; // characters, of a call with one row
   let maxAppend = 0; // of one with several
@@ -197,7 +204,7 @@ export function startLog({ win }) {
       over = e !== STOPPED && e?.message !== 'locked';
       throw e;
     }
-    const { gen: own, keep, filled: through } = await readLogGen();
+    let { gen: own, keep, filled: through } = await readLogGen();
     const { damaged } = info;
     if (damaged !== false) say('damaged');
     if (typeof damaged !== 'boolean') { // it does not say
@@ -212,8 +219,13 @@ export function startLog({ win }) {
       return false;
     }
     ({ max, maxAppend } = info);
-    if (healed && own !== null && own === info.gen) clearLogOld(win); // the store's own begin made this log
-    const same = !!own && own === info.gen && !damaged && !logIsOld(win);
+    const ours = !!own && own === info.gen;
+    if (healed && ours) clearLogOld(win); // the store's own begin made this log
+    if (keep && ours && !damaged) { // and kept the old ones: left by a power cut
+      await clearLogKeep();
+      keep = false;
+    }
+    const same = ours && !damaged && !logIsOld(win);
     complete = same && info.complete === true;
     marked = same && through;
     if (!complete && !marked) {
@@ -226,8 +238,6 @@ export function startLog({ win }) {
       gen = next;
     } else {
       gen = own;
-      // Our log is begun, so the old one is safe: left by a power cut.
-      if (keep) await clearLogKeep();
     }
     return true;
   };

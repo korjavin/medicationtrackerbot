@@ -10,12 +10,14 @@ import { STORE_ANSWER_MS, reloadAfterUnlock } from './local-state.js';
 import { logIsOld } from './local-log.js';
 import { diagLine } from './passkey-diag.js';
 
-// The answer, or a rejection: the shell's, or 'no answer'.
+// The answer, or a rejection: the shell's, or 'no answer', whose `late` is the
+// call that still runs.
 export function answered(native, op, ...args) {
   let timer;
+  const late = native.call(op, ...args);
   return Promise.race([
-    native.call(op, ...args),
-    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('no answer')), STORE_ANSWER_MS); }),
+    late,
+    new Promise((_, reject) => { timer = setTimeout(() => reject(Object.assign(new Error('no answer'), { late })), STORE_ANSWER_MS); }),
   ]).finally(() => clearTimeout(timer));
 }
 

@@ -523,9 +523,10 @@ function scheduleLocalNotifications(entries, pref, opts, repeats) {
   let items = [];
   localChain = localChain
     .then(async () => {
+      const allowed = await localScheduleGate?.(); // may wait: what is open now is read after it
       const device = await deviceSchedule(local, pref, repeats);
       items = localNotificationItems(entries, pref, undefined, { ...opts, device });
-      if (localScheduleGate && !(await localScheduleGate(items))) return;
+      if (allowed && !allowed(items)) return;
       // An old shell gets exactly today's call: schedule(items).
       const scheduled = await withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
       recordLocalSchedule({ ok: true, items: items.length, scheduled });
@@ -549,8 +550,9 @@ export function onLocalScheduleResult(fn) {
   localScheduleListener = fn;
 }
 
-// Asked right before each device schedule; false = leave the device's alone.
-// Local mode's (local-log.js maySetReminders); the cloud sets none.
+// Awaited before each device schedule; resolves to a function of the list,
+// asked right before it goes: false = leave the device's alone. Never hangs or
+// rejects. Local mode's (local-policy.js); the cloud sets none.
 let localScheduleGate = null;
 export function gateLocalSchedule(fn) {
   localScheduleGate = fn;

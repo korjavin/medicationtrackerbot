@@ -52,7 +52,7 @@ import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
-import { markLogOld, beginLogAfterReplace, maySetReminders } from './local-log.js';
+import { logIsOld, markLogOld, clearLogOld, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
 import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
@@ -137,12 +137,17 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
   // (the shell did not answer in time): what is set there replaces the lost
   // records' reminders.
   let maybeLost = false;
-  gateLocalSchedule(async (items) => {
-    if (!(await maySetReminders(items))) return false;
-    maybeLost = await shellNative(win)?.has?.('log.append') === true && (await readLogGen()).gen === null;
-    if (!(await maySetReminders(items))) return false; // an erase began meanwhile
-    noteRemindersGone(win, 'maybe');
-    return true;
+  gateLocalSchedule(async () => {
+    await lossChecked();
+    const native = shellNative(win);
+    const own = await readLogGen().then(({ gen }) => gen !== null, () => false);
+    // No answer in time counts as a log.
+    maybeLost = !own && typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) !== false;
+    return (items) => {
+      if (!maySetReminders(items)) return false;
+      noteRemindersGone(win, 'maybe');
+      return true;
+    };
   });
   onLocalScheduleResult((result) => {
     publish(result);
@@ -808,6 +813,8 @@ export const LOCAL_VAULT = {
     // it the next start that has the op begins a log.
     const native = shellNative(win);
     const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) === true;
+    let own = null;
+    let marked = false;
     try {
       // The mark (rule B12) goes before the replace: a stop in between is a loss
       // screen too many, never old records. But over a store without a
@@ -815,8 +822,11 @@ export const LOCAL_VAULT = {
       // replace that went through.
       // Limit L13: killed between that replace and the mark, and lost again before the next start (which sets it) = the old records come back.
       // Whatever the shell lists: a failed shell.ops reads as a shell without a log.
-      const own = (await readLogGen()).gen !== null;
-      if (own) markLogOld(win);
+      own = (await readLogGen()).gen;
+      if (own !== null && !logIsOld(win)) {
+        marked = true;
+        markLogOld(win);
+      }
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.
       // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
@@ -825,8 +835,11 @@ export const LOCAL_VAULT = {
           ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
       }), { afterLoss, newLog }));
-      if (!own) markLogOld(win);
+      if (own === null) markLogOld(win);
     } catch (e) {
+      // Nothing was replaced (the store still has its generation): the log is
+      // as good as before.
+      if (marked && (await readLogGen().catch(() => null))?.gen === own) clearLogOld(win);
       resumeHealthImport();
       throw e;
     }
@@ -971,7 +984,11 @@ export const LOCAL_VAULT = {
             // The state alone, after all the rest was cleared, and "none" is
             // stored already (beginErase): a full phone can still be erased.
             .catch((e) => { if (e?.message !== 'write failed') throw e; });
-        } catch {
+        } catch (e) {
+          // An answer after the limit: the shell did it after all, and the
+          // records are here without their reminders and their state.
+          const again = () => { recomputeState(); rearmReminders(); };
+          e?.late?.then(again, again);
           throw new Error('nothing was erased, because the phone did not confirm it.');
         }
       }
@@ -1083,13 +1100,16 @@ export async function restoreLost(json, { win = globalThis.window } = {}) {
 // notification taps and the state, which it sets to none). The store itself is
 // not touched: it is empty, or holds what a restore cut short brought back.
 // A shell that cannot keep the log yet refuses, and nothing is reset.
-// localStorage goes first: its Health bookmarks describe the lost records.
+// The Health bookmarks go first: they describe the lost records, and a stop
+// after the reset would leave them. The rest of local storage only once the
+// shell has answered: after a failed reset its marks still hold.
 export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   const native = shellNative(win);
   const args = await resetArgs(native);
-  try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
-  try { win.sessionStorage.clear(); } catch { /* same */ }
+  try { resetHealthAnchors(win.localStorage); } catch { /* storage blocked: nothing kept there */ }
   await answered(native, 'local.reset', ...args);
+  try { win.localStorage.clear(); } catch { /* same */ }
+  try { win.sessionStorage.clear(); } catch { /* same */ }
   win.location.replace('/');
 }
 

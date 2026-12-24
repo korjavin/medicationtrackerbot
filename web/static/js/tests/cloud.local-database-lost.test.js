@@ -954,6 +954,30 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 await expectBack();
             });
 
+            it.each([
+                [undefined, 'The reminders already set stop now'],
+                ['maybe', 'Any reminders still set stop now'],
+                ['yes', null],
+            ])('DL16, reminders gone: %s → "%s"', async (gone, line) => {
+                await lostWithLog((log) => { log.damaged = true; }, gone && { 'wg-reminders-gone': gone });
+                await comes(DL15);
+                press('Start new');
+                const lines = [...env.window.document.querySelectorAll('.mt-confirm-modal .wg-dialog__facts li')].map((li) => li.textContent.trim());
+                expect(lines).toEqual([...(line ? [line] : []), expect.stringContaining('The records the app kept stay on this phone')]);
+                press('Cancel');
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('DL15 alone scrolls as a whole, its buttons after the text', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                expect(screen().classList.contains('wg-held--flow')).toBe(true);
+                press('Bring back what’s left');
+                await vi.waitFor(() => expect(title()).toBe(DL12));
+                expect(screen().classList.contains('wg-held--flow')).toBe(false);
+                await expectBack();
+            });
+
             it('DL13: a file that cannot be used leaves the screen; a good one restores, and the app keeps what it had', async () => {
                 await lostWithLog(() => { failing('log.read'); });
                 await comes(DL13);

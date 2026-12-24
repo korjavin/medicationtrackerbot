@@ -202,6 +202,9 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       if (kind === 'old') frame = 'none'; // what the log holds is from before a restore (rule B12): the file has more
       else frame = FRAMES[kind] ? kind : 'failed'; // also 'tried'
       const f = FRAMES[frame];
+      // Its button agrees to the warning, so the warning is never cut off under
+      // the buttons: where it does not fit, they come after the text.
+      screen.classList.toggle('wg-held--flow', frame === 'damaged');
       title.textContent = f.title;
       lede.textContent = f.lede;
       later.textContent = f.later;
@@ -220,6 +223,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
 
     // DL12, then the reload into the app or what to do instead.
     async function bringBack(options) {
+      screen.classList.remove('wg-held--flow');
       note?.remove();
       later.remove();
       facts.remove();
@@ -270,7 +274,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       const sure = await win.safeConfirm('', null, {
         title: 'Start with an empty app?', icon: 'alert', tone: 'warn', destructive: true, confirmLabel: 'Start new',
         facts: [
-          { text: 'The reminders already set stop now', gone: true },
+          ...(gone === 'yes' ? [] : [{ text: gone ? 'Any reminders still set stop now' : 'The reminders already set stop now', gone: true }]),
           { text: frame === 'none'
             ? 'If you find a backup file later, you can restore it in Settings. It replaces what you’ve added by then.'
             // DL16

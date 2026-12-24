@@ -897,6 +897,27 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
         });
 
+        it('after a loss while the log after a damaged one is filled: a restore keeps both', async () => {
+            await logged();
+            await put(80, 'only-in-the-log');
+            await settled();
+            shell.log.damaged = true;
+            const damaged = structuredClone(shell.log.active);
+            shell.on['log.append'] = () => DEAD;
+            await boot();
+            await vi.waitFor(() => expect(logCalls('log.append')).toHaveLength(1));
+            shell.on = {};
+            expect(shell.log.aside).toEqual([damaged]);
+            const cut = structuredClone(shell.log.active);
+            await loseDatabase();
+            await boot();
+            expect(verdict).toBe('lost');
+            await (await policy()).restoreLost(VAULT_FIXTURE, { win: { LocalNotifications: env.window.LocalNotifications, localStorage: env.window.localStorage, location: { reload() {} } } });
+            await logged();
+            expect(shell.log.kept).toEqual([damaged, cut]);
+            await expectLogEqualsStore();
+        });
+
         it('after a loss: the old log is kept, and the mark goes after the shell confirmed that', async () => {
             await restoredAfterLoss();
             let atBegin;
@@ -1457,13 +1478,49 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(bodyOf('w-80')).toBeUndefined();
             });
 
+            it('a restore that failed takes its mark back: a loss is rebuilt; one from before stays', async () => {
+                const before = await withLog();
+                const full = () => vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { throw new DOMException('full', 'QuotaExceededError'); });
+                full();
+                await expect(restore()).rejects.toThrow('full');
+                expect(marked()).toBe(false);
+                env.window.localStorage.setItem(MARK, '1');
+                full();
+                await expect(restore()).rejects.toThrow('full');
+                expect(marked()).toBe(true);
+                env.window.localStorage.removeItem(MARK);
+                await loseAndStart();
+                expect(await rebuild({ auto: true })).toBe('done');
+                await expectBack(before);
+            });
+
+            it('a Start new that failed leaves the mark: the old records do not come back by themselves', async () => {
+                await withLog();
+                const { gen } = shell.log.active;
+                shell.on['log.begin'] = () => { throw new Error('write failed'); };
+                await restore();
+                await loseAndStart();
+                shell.on['local.reset'] = () => { throw new Error('erase failed'); };
+                await expect((await policy()).startNewAfterLoss({ win: lostWin() })).rejects.toThrow('erase failed');
+                expect(marked()).toBe(true);
+                await boot();
+                expect(verdict).toBe('lost');
+                delete shell.on['local.reset'];
+                await expectNeverRebuilt(gen);
+            });
+
             it('stopped between the mark and the replace: a loss is not rebuilt; without one the next start begins a new log and takes the mark back', async () => {
                 const before = await withLog();
                 const { gen } = shell.log.active;
-                const stop = () => vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { throw new Error('stopped'); });
-                stop();
-                await expect(restore()).rejects.toThrow('stopped');
-                expect(marked()).toBe(true);
+                // Killed there: nothing of the page runs on, so the mark stays.
+                const stop = async () => {
+                    let atReplace;
+                    vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { atReplace = marked(); throw new Error('stopped'); });
+                    await expect(restore()).rejects.toThrow('stopped');
+                    expect(atReplace).toBe(true);
+                    env.window.localStorage.setItem(MARK, '1');
+                };
+                await stop();
                 expect(await stored()).toEqual(before);
                 await logged();
                 expect(marked()).toBe(false);
@@ -1471,8 +1528,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await expectLogEqualsStore();
                 const next = shell.log.active.gen;
                 expect(next).not.toBe(gen);
-                stop();
-                await expect(restore()).rejects.toThrow('stopped');
+                await stop();
                 await loseAndStart();
                 await expectNeverRebuilt(next);
             });
@@ -1579,6 +1635,17 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await env.window.apiCall(`/api/medications/${med.id}`, 'POST', { name: med.name, dosage: med.dosage, schedule: med.schedule, archived: true });
             front();
             await vi.waitFor(() => expect(schedule.mock.calls.at(-1)[0]).toEqual([]));
+        });
+
+        it('a shell that never says which ops it has: a healthy store sets its reminders at once', async () => {
+            await withLog();
+            shell.on['shell.ops'] = never;
+            await boot({ patience: 900 });
+            const { schedule } = env.window.LocalNotifications;
+            expect(schedule).toHaveBeenCalled();
+            schedule.mockClear();
+            env.window.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
+            await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
         });
 
         it('a slow shell: no reminder is touched before the log told of the loss', async () => {
@@ -1791,6 +1858,22 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(verdict).toBe('start');
                 expect(bodyOf('w-80')).toBeUndefined();
             }, 30000);
+
+            it('local.reset is answered after the limit: the records stay, and so do their reminders', async () => {
+                await withLog();
+                shortLimit();
+                let answer;
+                shell.after['local.reset'] = () => new Promise((resolve) => { answer = resolve; });
+                const schedule = vi.spyOn(env.window.LocalNotifications, 'schedule');
+                await expect(erase()).rejects.toThrow('nothing was erased');
+                await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
+                await wait();
+                schedule.mockClear(); // the shell has dropped those by now
+                shell.state = 'none';
+                answer();
+                await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
+                await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+            });
 
             it('killed right after the reset: the records are still there, in a new log, with their reminders', async () => {
                 const before = await withLog();
