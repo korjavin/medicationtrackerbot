@@ -978,10 +978,16 @@ export const PRIVACY_MANIFEST = [
     mode: 'local',
     feature: 'On-device mode (Android app, test builds only for now) — the app\'s own log of your records',
     boundary: 'on-device',
-    data: 'A second copy of every on-device record as readable text: its id, type, time and content. When you delete an entry, its content is removed at the next app start; the id, the type and the time of deletion stay',
+    // Miles's three lines (Zulip 110829): one sentence group each, checked
+    // against LocalLog.kt (rewrite at start, S12; begin; erase).
+    data: 'A second copy of every on-device record as readable text: its id, type, time and content. '
+      + 'What you delete, and the old text of a diary note you change, is removed from this copy at one of the next starts of the app; if the phone is too full for that, the app tries again at each start. Of a deleted entry the id, the type and the time of deletion stay. '
+      + 'Older versions of other entries can stay longer, until the app next cleans up the whole copy. '
+      + 'After a loss or damage the app can keep an older copy, which it does not clean up: it can still hold what you deleted or changed since. If only the copy was damaged, the old one normally goes once a new one is complete; otherwise, and after a loss, it stays. '
+      + 'This copy isn\'t part of the phone\'s backup.',
     destination: 'Nowhere. A file in the app\'s private storage on the phone; not in Google\'s backup or a device-to-device transfer',
     operatorVisibility: 'none',
-    retention: 'Until "Erase data on this phone","Join and erase", or you delete the app or its data',
+    retention: 'Until "Erase data on this phone", "Join and erase", or you delete the app or its data; the same for older copies it kept',
     activation: 'on-device',
     activationNote: 'only without an account; it is there so that records can be brought back when the phone\'s web engine loses its database',
     byo: 'n/a',

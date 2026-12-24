@@ -572,15 +572,17 @@ function scheduleLocalNotifications(entries, pref, opts, repeats) {
   let items = [];
   localChain = localChain
     .then(async () => {
-      // Read before openTags is built: a dose that falls due in between is then still among the items,
-      // else no list names it and the Android shell drops it before it rang (bd med-9chj).
+      // Read before the gate waits and before openTags is built: a dose that falls due in between is then still
+      // among the items, else no list names it and the Android shell drops it before it rang (bd med-9chj).
       const nowUnix = Math.floor(Date.now() / 1000);
+      const allowed = await localScheduleGate?.(); // may wait: what is open now is read after it
       const device = await deviceSchedule(local, pref, repeats);
       items = localNotificationItems(entries, pref, nowUnix, { ...opts, device });
+      if (allowed && !allowed(items)) return;
       // An old shell gets exactly today's call: schedule(items).
-      return withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
+      const scheduled = await withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
+      recordLocalSchedule({ ok: true, items: items.length, scheduled });
     })
-    .then((scheduled) => recordLocalSchedule({ ok: true, items: items.length, scheduled }))
     .catch((e) => {
       recordLocalSchedule({ ok: false, items: items.length, error: (e && e.message) || String(e) });
       console.error('[reminders] local notification schedule failed', e);
@@ -598,6 +600,14 @@ function recordLocalSchedule(result) {
 }
 export function onLocalScheduleResult(fn) {
   localScheduleListener = fn;
+}
+
+// Awaited before each device schedule; resolves to a function of the list,
+// asked right before it goes: false = leave the device's alone. Never hangs or
+// rejects. Local mode's (local-policy.js); the cloud sets none.
+let localScheduleGate = null;
+export function gateLocalSchedule(fn) {
+  localScheduleGate = fn;
 }
 
 // scheduleReminderRecompute debounces recomputeAndPush per ctx (keyed by

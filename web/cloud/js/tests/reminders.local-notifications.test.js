@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
 import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
-import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
+import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, gateLocalSchedule, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
@@ -1113,6 +1113,62 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(items.find((i) => i.section === 'workouts' && i.fireAtUnix === Date.UTC(2026, 0, 1, 12) / 1000).tag).toBe('w:adhoc:adhoc-7');
     expect(items[items.length - 1]).toEqual(expect.objectContaining({ body: 'Open the app to keep reminders running' }));
     expect(items[items.length - 1].tag).toBeUndefined();
+  });
+
+  it('local mode\'s gate: a dose that falls due during its wait is an item and named open, and the gate may still refuse the list', async () => {
+    const shell = shellFake(true);
+    let refuse = false;
+    vi.setSystemTime(SLOT_0800 * 1000 - 60_000);
+    gateLocalSchedule(async () => {
+      vi.setSystemTime(REPEAT_NOW);
+      return (items) => { expect(items.length).toBeGreaterThan(0); return !refuse; };
+    });
+    try {
+      const [items, openTags] = await scheduleWith(shell, 'webpush');
+      expect(slotTagged(items)[0].fireAtUnix).toBe(SLOT_0800);
+      expect(openTags).toContain(`s:${SLOT_0800}`);
+      refuse = true;
+      await scheduleWith(shell, 'webpush');
+      expect(shell.schedule).toHaveBeenCalledTimes(1);
+    } finally {
+      gateLocalSchedule(null);
+    }
+  });
+
+  // The shell's half is Notifications.kt schedule (bd med-9chj): a stored row that came due in the last
+  // 300 s stays while the page names its tag, among the items or in openTags; a past item is no new row.
+  it('local mode\'s gate: a dose falls due while a second run queues behind the first: both lists name it, and the shell keeps its row', async () => {
+    const tag = `s:${SLOT_0800}`;
+    let rows = [{ tag, fireAtUnix: SLOT_0800 }]; // set by an earlier start, not rung yet
+    const shell = shellFake(true);
+    shell.schedule = vi.fn(async (items, openTags) => {
+      const now = Date.now() / 1000;
+      const named = new Set([...openTags, ...items.map((i) => i.tag)]);
+      rows = [...items.filter((i) => i.fireAtUnix > now), ...rows.filter((r) => r.fireAtUnix <= now && r.fireAtUnix >= now - 300 && named.has(r.tag))];
+      return rows.length;
+    });
+    globalThis.LocalNotifications = shell;
+    vi.setSystemTime(SLOT_0800 * 1000 - 5_000);
+    let open;
+    const waits = new Promise((resolve) => { open = resolve; });
+    const gate = vi.fn(async () => { await waits; return () => true; });
+    gateLocalSchedule(gate);
+    try {
+      const run = () => recomputeAndPush(ctx, { records: fakeRecords(repeatVault()), timeZone: 'UTC', relay: false });
+      const runs = [run(), run()];
+      await vi.waitFor(() => expect(gate).toHaveBeenCalled());
+      vi.setSystemTime(SLOT_0800 * 1000 + 25_000);
+      open();
+      await Promise.all(runs);
+      expect(shell.schedule).toHaveBeenCalledTimes(2);
+      const [[first], [second, openTags]] = shell.schedule.mock.calls;
+      expect(first.map((i) => i.tag)).toContain(tag); // cut with the clock from before the wait
+      expect(second.filter((i) => i.fireAtUnix === SLOT_0800)).toEqual([]);
+      expect(openTags).toContain(tag);
+      expect(rows.filter((r) => r.fireAtUnix === SLOT_0800)).toHaveLength(1);
+    } finally {
+      gateLocalSchedule(null);
+    }
   });
 
   it("'both': tags + openTags, no repeat rows; 'telegram': nothing; local mode: repeats whatever the channel", async () => {
