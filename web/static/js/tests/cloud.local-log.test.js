@@ -12,7 +12,7 @@ import {
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
 import { createShellLog, expectLogEqualsStore as expectEqual } from './helpers/shell-log.js';
-import { localRecordsPort, mintLogGen, onLocalStoreGone, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
+import { localRecordsPort, mintLogGen, onLocalStoreGone, onLogWaiting, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { LOG_ANSWER_MS, LOG_INFO_ANSWER_MS } from '../../../cloud/js/local-log.js';
@@ -81,6 +81,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         return s;
     }
     const logCalls = (op = 'log.') => shell.calls.filter((c) => c.op.startsWith(op));
+    // The page asked `op` by now, however slow the host; a fixed wait does not say so.
+    const asked = (op, times = 1) => vi.waitFor(() => expect(logCalls(op).length).toBeGreaterThanOrEqual(times), { timeout: 5000 });
 
     beforeEach(async () => {
         allowConsoleNoise();
@@ -112,8 +114,9 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
     const pageMocks = () => ({ reload: vi.fn(), schedule: vi.fn(async (items) => items.length), permission: vi.fn(async () => 'granted') });
 
     // One app open; resolves once it is ready, or held by the start check.
-    // quiet: the page sets no reminders.
-    async function boot({ patience = 1000, quiet = false } = {}) {
+    // quiet: the page sets no reminders. Patience: an overloaded core has stopped
+    // the whole test process for 2 s at a time.
+    async function boot({ patience = 5000, quiet = false } = {}) {
         closePage();
         shell.calls.length = 0;
         const { schedule, permission, reload } = pageMocks();
@@ -257,6 +260,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.on['log.append'] = () => { throw new Error('bridge'); };
             await put(80, 'w');
             await put(81, 'w');
+            await asked('log.append');
             await wait();
             expect(await waitingIds()).toEqual(['w']);
             shell.on = {};
@@ -282,11 +286,45 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(sentIds().filter((id) => id === 'w')).toHaveLength(2);
         });
 
+        // A derived row is written by a start, often just as the sender finishes.
+        describe('a derived row (putIfAbsent, stamp 0) does not stay out of the log', () => {
+            const floored = (id) => port().putIfAbsent('weight', { recordId: id, clientTs: 0, deleted: false, weight: 70 });
+
+            it.each([['a first fill', true], ['a log that is complete', false]])('written right behind each of the sender\'s reads, also the one that finds nothing waiting: %s', async (_, fill) => {
+                if (!fill) await logged();
+                const written = [];
+                const { transaction } = globalThis.IDBDatabase.prototype;
+                vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode, ...rest) {
+                    const tx = transaction.call(this, names, mode, ...rest);
+                    if (mode === 'readonly' && String(names) === 'records,device' && written.length < 8) written.push(floored(`derived-${written.length}`));
+                    return tx;
+                });
+                await boot();
+                await vi.waitFor(() => expect(written).toHaveLength(8), { timeout: 5000 });
+                await Promise.all(written);
+                await expectLogEqualsStore(); // not settled(): the check itself waits for a row on its way
+                for (let i = 0; i < 8; i += 1) expect(bodyOf(`derived-${i}`)).toMatchObject({ clientTs: 0, weight: 70 });
+            });
+
+            it('the page ends before it is told: the row waits, and the next start sends it', async () => {
+                await logged();
+                onLogWaiting(null);
+                await floored('derived');
+                expect(await waitingIds()).toEqual(['derived']);
+                expect(entry('derived')).toBeUndefined();
+                await logged();
+                expect(bodyOf('derived')).toMatchObject({ clientTs: 0, weight: 70 });
+                await expectLogEqualsStore();
+            });
+        });
+
         it('no answer in time counts as failed; the next save sends both', async () => {
             await logged();
             shortLimit();
             shell.on['log.append'] = never;
+            shell.calls.length = 0;
             await put(80);
+            await asked('log.append');
             await wait(100);
             expect(await waitingIds()).toEqual(['w-80']);
             shell.on = {};
@@ -456,6 +494,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.log.active = null;
             shell.after['log.append'] = () => DEAD;
             await boot();
+            await asked('log.append');
             await wait();
             shell.after = {};
             shell.log.max = 5_000_000;
@@ -578,6 +617,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shortLimit();
             shell.on['log.info'] = info;
             await boot();
+            await asked('log.info');
             await wait(100);
             shell.on = {};
             await put(80);
@@ -815,6 +855,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         it('a handshake behind the app lock is made up for when the page is visible again', async () => {
             shell.on['log.info'] = () => { shell.locked = true; };
             await boot();
+            await asked('log.info');
             await wait();
             expect(shell.log.active).toBeNull();
             shell.on = {};
@@ -878,6 +919,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             let n = 0;
             shell.on['log.append'] = () => { n += 1; if (n > 2) throw new Error('bridge'); };
             await boot();
+            await asked('log.append', 3);
             await wait();
             expect(shell.log.entries().length).toBeGreaterThan(0);
             expect(shell.log.active.complete).toBe(false);
@@ -1040,6 +1082,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.log.keeps = false;
             await boot();
             await put(81);
+            await asked('log.begin');
             await wait();
             expect(entry('only-in-the-log')).toBeTruthy();
             expect(shell.log.active.complete).toBe(true);
@@ -1076,6 +1119,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shortLimit();
             shell.on['log.begin'] = begin;
             await boot();
+            await asked('log.begin');
             await wait(100);
             expect((await logKeys()).logKeep).toBe(true);
             shell.on = {};
@@ -1154,6 +1198,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.on['local.state'] = (args) => { if (args) throw new Error('write failed'); };
             await boot({ quiet: true });
             expect(verdict).toBe('start');
+            await asked('log.info');
             await wait();
             if (has) env.window.LocalNotifications.__native.has = has;
             shell.on['log.begin'] = () => { throw new Error('write failed'); }; // left to the next start
@@ -1280,6 +1325,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await wait();
             await put(90);
             await put(91, 'w-80'); // a row of the log
+            await asked('log.info');
             await wait();
             expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
             expect(shell.log.active).toEqual(log);
@@ -1514,6 +1560,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await restore();
                 await boot();
                 await put(71, 'after');
+                await asked('log.begin');
                 await wait();
                 await loseAndStart();
                 await expectNeverRebuilt(gen);
@@ -1527,6 +1574,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await restore();
                 shell.on = { 'log.begin': () => { throw new Error('write failed'); } };
                 await boot();
+                await asked('log.begin');
                 await wait();
                 await loseAndStart();
                 await expectNeverRebuilt(gen);
@@ -1653,6 +1701,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await (await policy()).restoreLost(VAULT_FIXTURE, { win: lostWin() });
                 expect(marked()).toBe(true);
                 await boot();
+                await asked('log.begin');
                 await wait();
                 await loseAndStart();
                 await expectNeverRebuilt(gen);
@@ -1668,6 +1717,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 let atInfo;
                 shell.on['log.info'] = () => { atInfo = marked(); };
                 await boot();
+                await asked('log.begin');
                 await wait();
                 expect(atInfo).toBe(true);
                 delete shell.on['log.info'];
@@ -1712,7 +1762,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         it('a shell that never says which ops it has: a healthy store sets its reminders at once', async () => {
             await withLog();
             shell.on['shell.ops'] = never;
-            await boot({ patience: 900 });
+            await boot({ patience: STATE_ANSWER_MS - 1000 }); // before the wait for the ops ends
             const { schedule } = env.window.LocalNotifications;
             expect(schedule).toHaveBeenCalled();
             schedule.mockClear();
@@ -1812,6 +1862,26 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(Date.now() - from).toBeGreaterThan(14000);
             await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'));
         }, 40000);
+
+        it('the store does not answer the reminders\' look at the log\'s generation: the next run sets them all the same', async () => {
+            await logged();
+            await env.window.apiCall('/api/medications', 'POST', { name: 'Aspirin', dosage: '100mg', schedule: '{"type":"daily","times":["09:00"]}' });
+            await settled();
+            const { schedule } = env.window.LocalNotifications;
+            schedule.mockClear();
+            shortLimit([STATE_ANSWER_MS]);
+            const { transaction } = globalThis.IDBDatabase.prototype;
+            const reads = vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode, ...rest) {
+                if (names === 'device' && mode === 'readonly') return { objectStore: () => ({ get: () => ({}) }) };
+                return transaction.call(this, names, mode, ...rest);
+            });
+            const again = () => env.window.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
+            again();
+            await vi.waitFor(() => expect(reads.mock.calls.some(([names]) => names === 'device')).toBe(true));
+            reads.mockRestore();
+            again();
+            await vi.waitFor(() => expect(schedule.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0), { timeout: 5000 });
+        }, 15000);
 
         // Of the sender's 60 s for log.info the reminders wait 15 at most (here 30 ms).
         it('a new store, log.info is not answered: a medicine sets its reminders all the same, and with the last one deleted they are cleared', async () => {

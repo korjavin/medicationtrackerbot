@@ -138,13 +138,40 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
 
 // Rule E1: every stored row, tombstones included and read raw, is in the log
 // with its stamp and body, and the log has nothing else.
-export async function expectLogEqualsStore(log) {
-    const stored = (await readAllLocalRecords()).map(overBridge);
+// Only a complete log of this store with nothing waiting must hold every row;
+// until then a difference is looked at again, for 5 s. A start may still write a
+// derived row (ledgercut), and one that found the page before it still filling
+// begins the log anew, just after that page completed it: no row of a first fill
+// is marked as waiting.
+export async function expectLogEqualsStore(log, tries = 250) {
+    const { rows, waiting, gen } = await storeAtOnce();
+    const settled = waiting === 0 && log.active?.complete === true && log.active.gen === gen;
     const byKey = (list) => Object.fromEntries(list.map((e) => [keyOf(e), e]));
-    expect(byKey(log.entries().map(({ body, ...e }) => ({ ...e, body: JSON.parse(body) }))), 'the log equals the store').toEqual(
-        byKey(stored.map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, ...(r.recordType === 'note' && { clean: true }), body: r }))),
-    );
+    try {
+        expect(byKey(log.entries().map(({ body, ...e }) => ({ ...e, body: JSON.parse(body) }))), 'the log equals the store').toEqual(
+            byKey(rows.map(overBridge).map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, ...(r.recordType === 'note' && { clean: true }), body: r }))),
+        );
+    } catch (err) {
+        if (settled || tries === 0) throw err;
+        await new Promise((done) => { setTimeout(done, 20); });
+        await expectLogEqualsStore(log, tries - 1);
+    }
 }
+
+// The rows, how many of them wait and whose log it is, in one transaction.
+const storeAtOnce = () => new Promise((resolve, reject) => {
+    const req = indexedDB.open('medtracker-cloud');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(['records', 'device']);
+        const rows = tx.objectStore('records').getAll();
+        const waiting = tx.objectStore('device').count(IDBKeyRange.bound(['logWait'], ['logWait', []]));
+        const gen = tx.objectStore('device').get('logGen');
+        tx.oncomplete = () => { db.close(); resolve({ rows: rows.result, waiting: waiting.result, gen: gen.result }); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+});
 
 // Runs a local-mode suite with the log switched on (rule E2): call it once, at
 // the top of the file or of its describe. After each test in which the app

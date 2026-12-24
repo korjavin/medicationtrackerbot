@@ -141,7 +141,8 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
   gateLocalSchedule(async () => {
     await lossChecked();
     const native = shellNative(win);
-    const own = await readLogGen().then(({ gen }) => gen !== null, () => false);
+    // With a limit: the next schedules wait behind this one.
+    const own = (await within(readLogGen(), STATE_ANSWER_MS))?.gen != null;
     // No answer in time counts as a log.
     maybeLost = !own && typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) !== false;
     return (items) => {
