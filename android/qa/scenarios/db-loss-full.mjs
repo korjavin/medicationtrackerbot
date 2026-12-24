@@ -41,7 +41,7 @@ export default (ctx) => run(ctx, 'main');
 export function endedByAndroid(text, pkg) {
   const lines = text.split('\n'); const from = lines.findLastIndex((l) => l.includes(`:${pkg}/`) && / Start proc \d+:/.test(l)); const life = lines.slice(from); const pid = from >= 0 && / Start proc (\d+):/.exec(life[0])[1];
   const ended = pid && life.find((l) => l.includes(`Killing ${pid}:${pkg}/`)); if (!ended || !/: depends on provider \S+ in dying proc /.test(ended)) return {};
-  const own = life.some((l) => l.includes(`ANR in ${pkg}`) || l.includes(`Process ${pkg} (pid ${pid}) has died`) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
+  const own = life.some((l, k) => l.includes(`ANR in ${pkg}`) || (k < life.indexOf(ended) && l.includes(`Process ${pkg} (pid ${pid}) has died`)) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
   return own ? {} : { pid, ended: ended.trim() };
 }
 /** Was a save refused? The page says so, or the process that was saving asked for its restart; one that only opened doesn't count. */
