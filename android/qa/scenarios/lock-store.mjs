@@ -71,6 +71,8 @@ export default async function lockStore(ctx) {
       return page.evaluate(() => window.__qaLockSet);
     } finally { if (broken) r.onDisk = await shell(`grep -c 'wgLocalLock" value="true' ${prefs}/shell.xml || true`); }
   };
+  /** The lock on or off for the next try. By the switch: the page doesn't see a change made through the bridge. */
+  const put = async (on) => { if ((await status()).on !== on) await set(on, { click: true }); };
   const check = async (name, want, run) => {
     const row = { name, want };
     r.tries.push(row);
@@ -117,7 +119,7 @@ export default async function lockStore(ctx) {
             return row;
           });
           // An unfixed build may be on the wrong side now: back to where the next try starts.
-          if ((await status()).on !== before) await set(before);
+          await put(before);
         }
         await check(`turn ${on ? 'on' : 'off'}, killed right after`, { answer: 'true', askedAfterRestart: on, onAfterRestart: on }, async () => {
           const answer = await set(on);
@@ -125,13 +127,13 @@ export default async function lockStore(ctx) {
           row.onAfterRestart = (await status()).on;
           return row;
         });
-        if ((await status()).on !== on) await set(on);
+        await put(on);
       }
     });
     await ctx.step('the PIN cancelled, or the app left during it: no message, nothing changed', async () => {
       for (const on of [true, false]) {
         const before = !on;
-        if ((await status()).on !== before) await set(before);
+        await put(before);
         for (const how of ['cancelled', 'left']) {
           await check(`turn ${on ? 'on' : 'off'}, ${how}`, { asked: how === 'left' && before, message: false, shown: before, on: before }, async () => {
             await page.evaluate(() => document.querySelector('#settings-local-lock-toggle').click());
@@ -155,7 +157,7 @@ export default async function lockStore(ctx) {
       }
     });
     await ctx.step('turned on by a yes handled after the return: asked without pressing Unlock', async () => {
-      if ((await status()).on) await set(false);
+      await put(false);
       const fresh = async (extras) => { await shell(`am force-stop ${pkg}`); await sleep(1500); const asked = await start(extras); await attach(); return asked; };
       // Both hooks: the yes arrives 0.5 s after the stop and is handled 6 s later, long after the return got the focus.
       await fresh('--ez wgQALateAnswer true --ez wgQALateHandling true');
@@ -188,7 +190,7 @@ export default async function lockStore(ctx) {
         row.askedAfterRestart = await fresh('');
         return row;
       });
-      if ((await status()).on) await set(false);
+      await put(false);
     });
     await ctx.step('a really full disk, then room again', async () => {
       for (const on of [true, false]) {
@@ -224,7 +226,7 @@ export default async function lockStore(ctx) {
           row.withRoom = (await status()).on === on && (await shown()) === on && (await restart()) === on;
           return row;
         });
-        if ((await status()).on !== on) await set(on);
+        await put(on);
       }
     });
     const wrong = r.tries.filter((t) => !t.ok).length;
