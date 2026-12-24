@@ -199,6 +199,21 @@ class TodayWidgetTest {
         assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
     }
 
+    /** Erase / Start new, sign-out, account and mode switch: each drops the list through [Notifications.clear]. */
+    @Test
+    fun everyWayOutOfAVaultClears() {
+        val src = File("src/main/java/com/example/medtracker/MainActivity.kt").readText()
+        fun body(from: String, to: String) = src.substringAfter(from, "").substringBefore(to)
+        // Join and erase enters the account first (enterAccount): the wipe afterwards must not touch that account's list.
+        for ((from, to) in listOf(
+            "private fun enterAccount(" to "\n    }", "private fun forget(" to "\n    }", "private fun setLocal(" to "\n    }",
+            "\"local.reset\" -> {" to "\n            }",
+        )) assertTrue(from, "Notifications.clear(this)" in body(from, to))
+        // The mode and the open account change nowhere else than here and in leave.clear {back}, which goes through setLocal.
+        assertEquals(1, Regex("""putBoolean\(LocalOrigin\.MODE_KEY""").findAll(src).count())
+        assertTrue("setLocal(false)" in body("\"leave.clear\" -> {", "\n            }"))
+    }
+
     @Test
     fun beforeTheFirstUnlockNothingOpensTheWidgetStore() {
         TodayWidget.set(c, "a.test", list())
