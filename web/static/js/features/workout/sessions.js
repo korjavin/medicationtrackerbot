@@ -2768,12 +2768,16 @@ async function showWorkoutSessionModal(sessionId) {
     window.WorkoutSessionsState.plateGearPromise = null;
     const logsContainer = document.getElementById('workout-session-logs');
     const overlay = document.getElementById('modal-overlay');
+    // Only the last open draws, and closing the session takes it back: a read
+    // that answers later must not open it again (bd med-clw6).
+    const st = window.WorkoutSessionsState;
+    const opening = st.opening = { sessionId };
+    const dropped = () => st.opening !== opening;
 
     try {
         const data = await apiCall(`/api/workout/sessions/details?id=${sessionId}`);
-        if (!data) return;
+        if (!data || dropped()) return;
 
-        const st = window.WorkoutSessionsState;
         // A re-open of the same session (add exercise, minimise → reopen) keeps
         // the view (current exercise, row counts); another session starts fresh.
         const sameSession = !!(st.ui && st.ui.sessionId === data.session.id);
@@ -2850,6 +2854,7 @@ async function showWorkoutSessionModal(sessionId) {
                         .map(ex => plannedRow(ex.exercise_id, ex));
                 } else {
                     const plannedExercises = await apiCall(`/api/workout/exercises?variant_id=${sessionData.variant_id}`);
+                    if (dropped()) return;
                     if (Array.isArray(plannedExercises)) {
                         plannedRows = plannedExercises.map((ex) => ({ ...ex, _eid: ex.id }));
                     }
@@ -2900,6 +2905,7 @@ async function showWorkoutSessionModal(sessionId) {
                     window.WorkoutSessionsState.logs = merged;
                 }
             } catch (prefillError) {
+                if (dropped()) return;
                 console.error('Error pre-filling planned exercises:', prefillError);
             }
         }
@@ -2945,6 +2951,7 @@ async function showWorkoutSessionModal(sessionId) {
             }
         };
     } catch (error) {
+        if (dropped()) return;
         console.error('Error loading session details:', error);
         safeToast('Error loading session details', 'error');
     }
@@ -3220,6 +3227,7 @@ async function closeWorkoutSessionModal() {
     // — current exercise — is kept for a re-open of the same session).
     _stopSessionTick();
     _clearRest();
+    window.WorkoutSessionsState.opening = null; // a read under way draws nothing
     window.WorkoutSessionsState.data = null;
     window.WorkoutSessionsState.originalStatus = null;
     window.WorkoutSessionsState.targetStatus = null;
@@ -3932,7 +3940,10 @@ async function _addSessionExercise(item) {
         // with the authoritative server payload (real id, server-stamped
         // timestamps, any AI-derived fields). Reopen reloads clean state and
         // cancels any pending timer — the exercise is already persisted above,
-        // so there is nothing left to autosave here.
+        // so there is nothing left to autosave here. Not when it was closed
+        // meanwhile; opened again, it is read once more, now with the exercise.
+        const { data: shown, opening } = window.WorkoutSessionsState;
+        if ((shown ? shown.id : opening && opening.sessionId) !== sessionData.id) return;
         await showWorkoutSessionModal(sessionData.id);
         const added = window.WorkoutSessionsState.logs.findIndex((l) => result && result.id && l.id === result.id);
         if (added >= 0 && window.WorkoutSessionsState.ui === ui) {
