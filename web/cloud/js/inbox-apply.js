@@ -669,7 +669,7 @@ function noteTGEvent(event) {
   const doses = error ? [] : namedDoses(op, input).filter((d) => !refused.has(d.name));
   run.calls.push({
     round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
-    takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
+    takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at, sentMs: run.sentMs,
     extraId: op === LOG_PAST && result.id ? String(result.id) : null,
     refused: !!error && error.code === PLANNED_MEDICINE, early: (error && error.code === EARLY_DOSE && error.doses) || null,
   });
@@ -756,7 +756,8 @@ const refusedMeds = (c) => (c.early ? c.early.map((d) => d.medId) : [c.medId]);
 // refusedDoses: how many doses of a medicine the calls refused from `from` on
 // meant. The same time refused again in a later round is one dose; twice in one
 // round it is two. An early take refused in another round than a log_past, for
-// about the same time or none, is that dose again, now by its planned time.
+// about the same time (none: when the message was sent), is that dose again, now
+// by its planned time.
 function refusedDoses(calls, medId, from) {
   const refused = calls.filter((c) => (c.refused || c.early) && c.round >= from && refusedMeds(c).includes(medId));
   const logs = refused.filter((c) => c.refused);
@@ -771,7 +772,7 @@ function refusedDoses(calls, medId, from) {
   const other = new Set();
   for (const c of refused.filter((r) => r.early)) {
     const same = !logs.some((l) => l.round === c.round)
-      && logs.some((l) => !(Math.abs(Date.parse(l.takenAt) - Date.parse(c.takenAt)) > CLOCK_SLACK_MS));
+      && logs.some((l) => Math.abs(Date.parse(l.takenAt) - (c.takenAt ? Date.parse(c.takenAt) : c.sentMs)) <= CLOCK_SLACK_MS);
     c.early.filter((d) => d.medId === medId).forEach((d) => {
       const key = `${c.round} ${d.slot}`;
       inRound.set(key, (inRound.get(key) || 0) + 1);
