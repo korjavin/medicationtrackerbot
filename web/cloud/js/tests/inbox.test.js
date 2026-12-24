@@ -653,6 +653,21 @@ describe('inbox.js — drainInbox', () => {
             expect(server.inbox).toEqual([]);
         });
 
+        it.each([
+            ['is held', () => inboxHeldError(), { applied: 0, failed: 1, stalled: true, held: true }],
+            ['fails', () => new Error('boom'), { applied: 0, failed: 2, stalled: true }],
+        ])('a reset while a message %s: the tap behind it is not applied to the wiped store', async (_name, error, report) => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            server.inbox.push({ id: 40, created_at_unix: 1, ct: VECTOR.sealed_earlier_b64 }); // sent earlier, so first
+            const apply = vi.fn(async () => {
+                await otherTabReset();
+                throw error();
+            });
+            expect(await drainInbox(vaultCtx, { apply })).toEqual(report);
+            expect(apply.mock.calls.map(([, id]) => id)).toEqual([40]);
+            expect(server.inbox).toHaveLength(2);
+        });
+
         it('a store that has not caught up with the server handles nothing yet', async () => {
             const db = await openDb();
             const tx = db.transaction('sync_meta', 'readwrite');
