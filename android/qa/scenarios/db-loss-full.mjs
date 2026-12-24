@@ -138,7 +138,10 @@ export async function run(ctx, part, product = false) {
         await sleep(1500);
         return ok ? 'done' : 'refused';
       };
+      // What the person sees on the full disk, once per level and case (med-4kmt.16, med-4kmt.14.12).
+      const picture = async (when) => { if (i < 2) await ctx.shot(`${level}KB-${name.replace(/\W+/g, '-')}-${when}-${i}`); };
       row.starts.push(await open());
+      await picture('start');
       if (row.starts[0].shown === 'today') {
         if (c.burst) {
           const t = await lab.now(); const from = (n += 100_000);
@@ -150,6 +153,7 @@ export async function run(ctx, part, product = false) {
           const ok = (await lab.logs(t)).saved; row.burst.saves = ok.length; done.push(...ok);
           if (end) s.refused++;
         } else { row.save = await saveOne(); if (row.save === 'refused') s.refused++; }
+        await picture('saved');
       }
       await halt();
       row.freeAfter = await free();
