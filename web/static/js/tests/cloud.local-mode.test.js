@@ -477,6 +477,14 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             expect(errorToasts).toEqual([]);
         });
 
+        it('a new exercise in a workout, not stored: that text once', async () => {
+            const act = await SCREENS.find(([name]) => name === 'a new exercise in a workout')[2](env.window);
+            failNextSave('refused', 'exerciselibrary');
+            await act();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect(errorToasts).toEqual([]);
+        });
+
         it('a plan saved without one of its days: the text of a save, though a DELETE carries it', async () => {
             const { window } = env;
             const { id } = await api('/api/workout/groups/create', 'POST', {
