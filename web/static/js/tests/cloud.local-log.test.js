@@ -1604,6 +1604,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             // `of`: which replace they belong to, as an earlier start noted; null = from before the app did.
             const keepOld = (of = 'no replace') => {
                 localStorageKept = {};
+                env.window.localStorage.removeItem('wg.health.anchorsOf'); // a restore before this noted it
                 for (const [key, value] of Object.entries({ ...OLD, ...(of && { 'wg.health.anchorsOf': of }) })) env.window.localStorage.setItem(key, value);
             };
             // The bookmark the next start asks Health for weights with.
