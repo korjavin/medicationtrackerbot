@@ -18,6 +18,8 @@
 //                                 or, marked in the store, it is through but
 //                                 for refused rows: send what waits
 //   different, or no log          begin and fill (a restore from a file)
+//   older than a restore, by the  begin and fill, whatever the generations say
+//   mark in local storage
 //   log damaged, else             begin and fill; the old one is kept, or set
 //                                 aside until then if it is this store's own
 //   any, log unread               nothing is begun or appended in this page
@@ -34,7 +36,7 @@
 import {
   onLogWaiting, readLogGen, mintLogGen, clearLogKeep, markLogFilled, clearLogFilled, readRowsForLog, countLogWaiting, confirmLogged,
 } from './sync.js';
-import { mayLog, foundLostLog } from './local-state.js';
+import { mayLog, foundLostLog, within, STATE_ANSWER_MS } from './local-state.js';
 import { diagLine } from './passkey-diag.js';
 import { VAULT_MANAGED_TYPES } from '../../domain/vault.js';
 
@@ -60,12 +62,77 @@ const entryOf = (row) => ({ id: JSON.stringify(row.recordId), type: row.recordTy
 const costOf = (e) => e.body.length + e.id.length + e.type.length + ENTRY_CHARS;
 const STOPPED = Symbol('stopped'); // the page is erasing or leaving: no failure
 
+// "The log is older than a restore" (rule B12): over a lost store it must not
+// pass for the records. In local storage, since the database is what gets lost;
+// where that takes nothing the restore goes on without it (limit L12). Set
+// before a replace, and taken back only by a begin that went through, so after
+// a replace that failed the next start begins a new log.
+const OLD_KEY = 'wg-log-older-than-restore';
+export const logIsOld = (win) => {
+  try { return win.localStorage.getItem(OLD_KEY) !== null; } catch { return false; }
+};
+export function markLogOld(win) {
+  try { win.localStorage.setItem(OLD_KEY, '1'); } catch { /* L12 */ }
+}
+function clearLogOld(win) {
+  try { win.localStorage.removeItem(OLD_KEY); } catch { /* it took none */ }
+}
+
+// Nothing is rebuilt from a log that never got complete, so it may go, whatever
+// the store holds (rule P12): the lost records' and our own, cut short before
+// the keep mark was removed. Nor from one without an entry.
+const mayGo = (info) => info.gen === null || info.complete === false || (info.entries === 0 && info.damaged === false);
+
+// The log for `next`, the generation the store already has; `own` and `keep`
+// are the store's from before it.
+async function begin(call, info, { win, own, keep, next }) {
+  // Damaged: our own may go once the new one is complete ("aside"), and so may
+  // a good one that is ours in spite of the mark above. Any other may be the
+  // lost records', also one that says "not complete" because its first line
+  // can't be read. That shows by its generation, not by ours being there: a
+  // begin killed after the mint leaves one.
+  let old = 'drop';
+  if (info.damaged) old = own && own === info.gen && !keep ? 'aside' : 'keep';
+  else if (!mayGo(info)) old = keep ? 'keep' : own === info.gen ? 'aside' : 'drop';
+  await call('log.begin', { gen: next, old });
+  clearLogOld(win);
+  if (keep) await clearLogKeep(); // only now that the old log is safe
+}
+
+// Right after a replace of the whole store, in the page that did it: a begin
+// left to the next start may never go through, and the log would stay the one
+// from before. The next start fills it. Rejects when it did not work.
+export async function beginLogAfterReplace(native, win) {
+  const call = async (op, args) => {
+    const reply = await within(native.call(op, args).then((value) => ({ value })), op === 'log.info' ? STATE_ANSWER_MS : LOG_ANSWER_MS);
+    if (!reply) throw new Error('no answer');
+    return reply.value;
+  };
+  const info = await call('log.info');
+  if (typeof info?.damaged !== 'boolean') throw new Error('odd answer');
+  const { gen: own, keep } = await readLogGen();
+  await begin(call, info, { win, own, keep, next: await mintLogGen() });
+}
+
+// Whether this store's reminders may be set: resolves once it is known that the
+// store is not a lost one whose records the log still has, at the latest after
+// LOG_ANSWER_MS; false when the page must not touch them (any more). A lost
+// store has no reminders, and setting none would stop those that still ring.
+let checked = Promise.resolve();
+let check = () => {};
+export async function maySetReminders() {
+  await within(checked, LOG_ANSWER_MS);
+  return mayLog();
+}
+
 // Once per page, after the start check let the app go and before anything
 // writes. Neither the store nor the shell is waited for.
 export function startLog({ win }) {
+  check(); // a real page starts once; in the tests nobody waits on for the last one
   const native = win.LocalNotifications?.__native;
   if (typeof native?.has !== 'function') return;
 
+  checked = new Promise((resolve) => { check = resolve; });
   let gen = null; // the log's and the store's, once they agreed
   let max = 0; // characters, of a call with one row
   let maxAppend = 0; // of one with several
@@ -103,6 +170,12 @@ export function startLog({ win }) {
 
   // Resolves true when sends may follow.
   const handshake = async () => {
+    const at = await readLogGen();
+    if (at.gen || at.keep) check(); // no loss, whatever the log says
+    // The keep mark without the other one: stopped between a replace over a lost
+    // store and its mark (rule B12a), or the begin already went through (below).
+    const healed = at.keep && !logIsOld(win);
+    if (healed) markLogOld(win);
     if (await native.has(OP) !== true) {
       over = true;
       return false;
@@ -125,32 +198,22 @@ export function startLog({ win }) {
       over = true;
       return false;
     }
-    // Nothing is rebuilt from a log that never got complete, so it may go,
-    // whatever the store holds (rule P12): the lost records' and our own, cut
-    // short before the keep mark was removed.
-    const mayGo = info.gen === null || info.complete === false;
-    if (!own && !keep && !mayGo) {
+    if (!own && !keep && !mayGo(info)) {
       over = true;
       say('store without a generation');
       await foundLostLog();
       return false;
     }
     ({ max, maxAppend } = info);
-    const same = !!own && own === info.gen && !damaged;
+    if (healed && own !== null && own === info.gen) clearLogOld(win); // the store's own begin made this log
+    const same = !!own && own === info.gen && !damaged && !logIsOld(win);
     complete = same && info.complete === true;
     marked = same && through;
     if (!complete && !marked) {
       if (!mayLog()) throw STOPPED;
       const next = await mintLogGen(); // from here on every save waits, so the fill misses none
-      // Damaged: our own may go once the new one is complete ("aside"). Any other
-      // may be the lost records', also one that says "not complete" because its
-      // first line can't be read. That shows by its generation, not by ours being
-      // there: a begin killed after the mint above leaves one.
-      let old = 'drop';
-      if (damaged) old = own && own === info.gen && !keep ? 'aside' : 'keep';
-      else if (keep && !mayGo) old = 'keep';
-      await call('log.begin', { gen: next, old });
-      if (keep) await clearLogKeep(); // only now that the old log is safe
+      check(); // no loss
+      await begin(call, info, { win, own, keep, next });
       filling = true;
       filled = undefined;
       gen = next;
@@ -204,7 +267,7 @@ export function startLog({ win }) {
   };
 
   const round = async () => {
-    if (gen === null && !(await handshake())) return;
+    if (gen === null && !(await handshake().finally(check))) return;
     for (;;) {
       const waiting = !filling;
       const rows = await readRowsForLog(gen, waiting ? { except: refused, limit: READ_ROWS } : { after: filled, limit: READ_ROWS });

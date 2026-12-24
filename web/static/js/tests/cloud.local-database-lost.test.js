@@ -143,7 +143,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
 
     // One app open. Resolves once the start check has its verdict and, for a
     // normal start, the app is ready.
-    async function boot() {
+    // left: in local storage, by an earlier page.
+    async function boot(left = {}) {
         closePage();
         writes.length = 0;
         shell.calls.length = 0;
@@ -151,6 +152,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         reload = mocks.reload;
         env = loadFrontendEnv();
         const { window } = env;
+        for (const [key, value] of Object.entries(left)) window.localStorage.setItem(key, value);
         window.fetch = globalThis.fetch;
         vi.stubGlobal('window', window);
         let listed = null; // native/index.js has(): one answer per page, a refusal is an empty list
@@ -585,13 +587,11 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('none');
         });
 
-        it('killed after the clear, before the second local.reset: no loss', async () => {
+        it('killed after the clear: no loss', async () => {
             await withRecords();
             const killed = new Promise((resolve) => {
-                let calls = 0;
-                shell.on['local.reset'] = () => { if (++calls === 2) { resolve(); return new Promise(() => {}); } return undefined; };
+                env.window.CloudVault.eraseDevice({ win: { ...eraseWin(), location: { replace: resolve } } });
             });
-            env.window.CloudVault.eraseDevice({ win: eraseWin() });
             await killed;
             expect(await rows()).toEqual([]);
             delete shell.on['local.reset'];
@@ -851,12 +851,12 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             const comes = (heading) => vi.waitFor(() => expect(title()).toBe(heading), { timeout: 3000 });
             // As the person sees it; the drawn titles, in their order.
             let seen;
-            async function lostWithLog(change = () => {}) {
+            async function lostWithLog(change = () => {}, left) {
                 await withRecords();
                 closePage();
                 await deleteDb({ before: true }); // the log stays
                 change(appLog.log);
-                await boot();
+                await boot(left);
                 expect(verdict).toBe('lost');
                 seen = [];
                 const note = () => { if (env && title() && seen.at(-1) !== title()) seen.push(title()); };
@@ -926,6 +926,32 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(seen).toEqual([DL13]);
                 works();
                 appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('what the app kept is from before a restore: DL1, no try, by itself or by a tap', async () => {
+                await lostWithLog(() => {}, { 'wg-log-older-than-restore': '1' });
+                await comes('Your records on this phone are gone');
+                expect(seen).toEqual(['Your records on this phone are gone']);
+                expect(buttons()).toEqual(DL1);
+                expect(shell.calls).not.toContain('log.read');
+                expect(reload).not.toHaveBeenCalled();
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it.each([
+                [undefined, 'Reminders stop within a week', 'The ones already set still ring until then. After that, none ring until your records are back or you set them up again.'],
+                ['yes', 'Reminders have stopped', 'None ring until your records are back or you set them up again.'],
+                ['maybe', 'Reminders may have stopped', 'None ring until your records are back or you set them up again.'],
+            ])('reminders gone: %s → "%s"', async (gone, title, line) => {
+                let works;
+                await lostWithLog(() => { works = failing('log.read'); }, gone && { 'wg-reminders-gone': gone });
+                await comes(DL13);
+                expect(text()).toContain(title);
+                expect(text()).toContain(line);
+                expect(text().match(/Reminders (stop|have|may)/g)).toHaveLength(1);
+                works();
+                press('Try again');
+                await expectBack();
             });
 
             it('DL13: a file that cannot be used leaves the screen; a good one restores, and the app keeps what it had', async () => {

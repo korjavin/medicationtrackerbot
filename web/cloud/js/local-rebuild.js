@@ -7,6 +7,7 @@
 // "unsupported", and then nothing happens.
 import { readLogGen, probeLocalRecords } from './sync.js';
 import { STORE_ANSWER_MS, reloadAfterUnlock } from './local-state.js';
+import { logIsOld } from './local-log.js';
 import { diagLine } from './passkey-diag.js';
 
 // The answer, or a rejection: the shell's, or 'no answer'.
@@ -33,7 +34,9 @@ async function lists(native, op) {
 }
 
 // What can be brought back over the lost store:
-//   none      no log, or one that never got complete, or not a lost store
+//   none      no log, one that never got complete or has no entry, or not a
+//             lost store
+//   old       from before a restore (local-log.js markLogOld): never rebuilt
 //   ready     everything
 //   damaged   a part, and entries can be old: only after the person was told
 //   tooLarge  this version cannot read that much; the log stays
@@ -47,9 +50,11 @@ export async function lostLog({ win }) {
     const info = await answered(native, 'log.info');
     if (info?.gen === null || info?.complete === false) return 'none';
     if (info?.complete !== true || typeof info.damaged !== 'boolean' || !(info.max > 0)) return 'failed';
+    if (info.entries === 0 && !info.damaged) return 'none';
     const { gen, keep } = await readLogGen();
     // Not without the mark: the reload would end here again.
     if (gen || keep) return (await probeLocalRecords([])).restored ? 'done' : 'none';
+    if (logIsOld(win)) return 'old';
     if (!(info.chars <= info.max)) return 'tooLarge';
     return info.damaged ? 'damaged' : 'ready';
   } catch (e) {

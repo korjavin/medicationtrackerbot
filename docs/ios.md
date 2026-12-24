@@ -1753,8 +1753,7 @@ mode, gated on the bridge platform being `ios` or `android`
   and delivered reminders and the BYOK host mirror (not confirmed: nothing
   more is erased and the page says so), then this origin's databases, caches
   and local/session storage are deleted (`clearLocalVault`, so only
-  `wgapp://local`), `local.reset` runs once more for what the page still sent
-  in between, and the app reloads empty. Only after a `204` does the page send
+  `wgapp://local`), and the app reloads empty. Only after a `204` does the page send
   `local.reset {dropAttest: true}` (a JSON `true` only,
   `LocalOrigin.resetAttest`): the shell also drops `wgAttestKeyId` and
   `wgAttestAttested`, so the next enroll mints a key the server cannot link

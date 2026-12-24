@@ -525,10 +525,11 @@ function scheduleLocalNotifications(entries, pref, opts, repeats) {
     .then(async () => {
       const device = await deviceSchedule(local, pref, repeats);
       items = localNotificationItems(entries, pref, undefined, { ...opts, device });
+      if (localScheduleGate && !(await localScheduleGate())) return;
       // An old shell gets exactly today's call: schedule(items).
-      return withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
+      const scheduled = await withTimeout(device ? local.schedule(items, device.openTags) : local.schedule(items), LOCAL_SCHEDULE_TIMEOUT_MS);
+      recordLocalSchedule({ ok: true, items: items.length, scheduled });
     })
-    .then((scheduled) => recordLocalSchedule({ ok: true, items: items.length, scheduled }))
     .catch((e) => {
       recordLocalSchedule({ ok: false, items: items.length, error: (e && e.message) || String(e) });
       console.error('[reminders] local notification schedule failed', e);
@@ -546,6 +547,13 @@ function recordLocalSchedule(result) {
 }
 export function onLocalScheduleResult(fn) {
   localScheduleListener = fn;
+}
+
+// Asked right before each device schedule; false = leave the device's alone.
+// Local mode's (local-log.js maySetReminders); the cloud sets none.
+let localScheduleGate = null;
+export function gateLocalSchedule(fn) {
+  localScheduleGate = fn;
 }
 
 // scheduleReminderRecompute debounces recomputeAndPush per ctx (keyed by

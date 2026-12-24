@@ -86,6 +86,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         await deleteDb();
         vi.stubGlobal('fetch', vi.fn(async () => createMockResponse({ status: 503, json: {} })));
         shell = newShell();
+        localStorageKept = null;
     });
 
     afterEach(async () => {
@@ -99,20 +100,24 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         page += 1;
         onLocalStoreGone(null);
         cancelReminderRecompute({ accountId: 'local' });
+        if (env && localStorageKept) localStorageKept = { ...env.window.localStorage };
         env?.cleanup();
         env = null;
     }
+    // Set to {}: local storage outlives the pages of this test, as on a phone.
+    let localStorageKept = null;
 
     // Outside boot(), see cloud.local-database-lost.test.js.
     const pageMocks = () => ({ reload: vi.fn(), schedule: vi.fn(async (items) => items.length), permission: vi.fn(async () => 'granted') });
 
     // One app open; resolves once it is ready, or held by the start check.
-    async function boot() {
+    async function boot({ patience = 1000 } = {}) {
         closePage();
         shell.calls.length = 0;
         const { schedule, permission, reload } = pageMocks();
         env = loadFrontendEnv();
         const { window } = env;
+        for (const [key, value] of Object.entries(localStorageKept ?? {})) window.localStorage.setItem(key, value);
         window.fetch = globalThis.fetch;
         lines = [];
         const written = lines;
@@ -122,7 +127,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             postMessage(m) { const { line } = JSON.parse(JSON.parse(m).args.entry); if (line?.startsWith('app log') && !line.includes('no answer')) written.push(line); },
         };
         vi.stubGlobal('window', window);
-        const call = shell.callFrom(page);
+        const mine = page;
+        const call = shell.callFrom(mine);
         let listed = null;
         const notifications = {
             isSupported: () => true, copy: { device: 'phone' }, schedule, permission, onAction() {},
@@ -141,8 +147,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         });
         if (verdict !== 'start') return;
         await window.MedTrackerCloudReady;
-        // Reminders set, or the page left: the log told of a loss.
-        await vi.waitFor(() => expect(schedule.mock.calls.length + reload.mock.calls.length).toBeGreaterThan(0));
+        // Reminders set, or the page left: the log told of a loss, or a test killed it.
+        await vi.waitFor(() => expect(schedule.mock.calls.length + reload.mock.calls.length > 0 || page !== mine).toBe(true), { timeout: patience });
         if (reload.mock.calls.length === 0) await materializationSettled();
     }
 
@@ -860,7 +866,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
         // The loss screen's restore. The log of the lost records is the only good
         // copy of what the file does not hold.
-        async function restoredAfterLoss({ opsFail = false } = {}) {
+        // Its own begin is refused, so that the next start has to make it.
+        async function restoredAfterLoss({ opsFail = false, begins = false } = {}) {
             await logged();
             await put(80, 'only-in-the-log');
             await settled();
@@ -869,9 +876,10 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             if (opsFail) shell.on['shell.ops'] = () => { throw new Error('bridge'); };
             await boot();
             expect(verdict).toBe('lost');
+            if (!begins) shell.on['log.begin'] = () => { throw new Error('write failed'); };
             await (await policy()).restoreLost(VAULT_FIXTURE, { win: { LocalNotifications: env.window.LocalNotifications, localStorage: env.window.localStorage, location: { reload() {} } } });
             const { logGen, logKeep } = await logKeys();
-            expect(logKeep).toBe(true);
+            expect(logKeep).toBe(begins ? undefined : true);
             expect(typeof logGen).toBe(opsFail ? 'undefined' : 'string');
             shell.on = {};
         }
@@ -879,6 +887,14 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(shell.log.kept).toHaveLength(1);
             expect(entry('only-in-the-log', shell.log.kept[0])).toBeTruthy();
         }
+
+        it('after a loss: the page that restores sets the old log aside itself; the next start fills the new one', async () => {
+            await restoredAfterLoss({ begins: true });
+            expectOldLogKept();
+            await logged();
+            expectOldLogKept();
+            await expectLogEqualsStore();
+        });
 
         it('after a loss: the old log is kept, and the mark goes after the shell confirmed that', async () => {
             await restoredAfterLoss();
@@ -910,6 +926,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await boot();
             await vi.waitFor(async () => expect((await logKeys()).logKeep).toBeUndefined());
             expect(logCalls('log.begin')).toEqual([]);
+            expect(env.window.localStorage.getItem('wg-log-older-than-restore')).toBeNull();
             await env.window.CloudVault.importAll(VAULT_FIXTURE);
             await logged();
             expectOldLogKept(); // that one only, not our own beside it
@@ -1054,6 +1071,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(verdict).toBe('start');
             await wait();
             if (has) env.window.LocalNotifications.__native.has = has;
+            shell.on['log.begin'] = () => { throw new Error('write failed'); }; // left to the next start
             await env.window.CloudVault.importAll(VAULT_FIXTURE);
             shell.on = {};
             const { logKeep, logGen } = await logKeys();
@@ -1333,7 +1351,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(shell.state).toBe('lost');
         });
 
-        it('medicines, a ticked dose and the reminders are what they were', async () => {
+        it.each(['the log', 'a backup file'])('from %s: medicines, a ticked dose and the reminders are what they were, with nothing more to do', async (from) => {
             await logged();
             const { window } = env;
             const times = Array.from({ length: 24 }, (_, h) => `${String(h).padStart(2, '0')}:00`);
@@ -1349,10 +1367,12 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(remindersBefore.length).toBeGreaterThan(0);
             await settled();
             await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+            const file = await env.window.CloudVault.exportAll({ win: env.window });
             await loseDatabase();
             await boot();
             expect(verdict).toBe('lost');
-            expect(await rebuild({ auto: true })).toBe('done');
+            if (from === 'the log') expect(await rebuild({ auto: true })).toBe('done');
+            else await (await policy()).restoreLost(file, { win: lostWin() });
             await boot();
             expect(await doses()).toEqual(dosesBefore);
             expect(reminders()).toEqual(remindersBefore);
@@ -1367,6 +1387,226 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(await rebuild({ win, auto: true })).toBe('done');
             expect(win.localStorage.getItem('wg.health.enabled')).toBe(values['wg.health.enabled'] ?? null);
             expect(JSON.parse(win.localStorage.getItem('wg.health.anchors'))).toEqual({});
+        });
+
+        // Rule B12, acceptance 14: the log from before a restore never passes for
+        // the records of the store.
+        describe('a restore from a file in Settings, then a loss', () => {
+            const MARK = 'wg-log-older-than-restore';
+            const restore = () => env.window.CloudVault.importAll(VAULT_FIXTURE, { win: lostWin() });
+            const marked = () => env.window.localStorage.getItem(MARK) !== null;
+            async function loseAndStart() {
+                await loseDatabase();
+                await boot();
+                if (verdict === 'start') { // no state told of it: the log does
+                    await vi.waitFor(() => expect(shell.state).toBe('lost'));
+                    await boot();
+                }
+                expect(verdict).toBe('lost');
+            }
+            async function expectNeverRebuilt(gen) {
+                expect(await lostLog()).toBe('old');
+                expect(await rebuild({ auto: true })).toBe('old');
+                expect(await rebuild({ damagedOk: true })).toBe('old');
+                expect(await stored()).toEqual([]);
+                expect(shell.log.active).toMatchObject({ gen, complete: true });
+                await (await policy()).startNewAfterLoss({ win: lostWin() });
+                expect(shell.log.kept.map((l) => l.gen)).toEqual([gen]);
+                expect(marked()).toBe(false);
+            }
+            beforeEach(() => { localStorageKept = {}; });
+
+            it('every begin refused: no rebuild, by itself or by a tap; Start new keeps the log', async () => {
+                await withLog();
+                const { gen } = shell.log.active;
+                shell.on['log.begin'] = () => { throw new Error('write failed'); };
+                await restore();
+                await boot();
+                await put(71, 'after');
+                await wait();
+                await loseAndStart();
+                await expectNeverRebuilt(gen);
+            });
+
+            it('the page begins the new log itself; once it is filled a loss brings the restored records back', async () => {
+                await withLog();
+                const { gen } = shell.log.active;
+                await restore();
+                expect(shell.log.active).toMatchObject({ complete: false });
+                expect(shell.log.active.gen).not.toBe(gen);
+                expect(marked()).toBe(false);
+                await logged();
+                const before = await stored();
+                await loseAndStart();
+                expect(await rebuild({ auto: true })).toBe('done');
+                await expectBack(before);
+                expect(bodyOf('w-80')).toBeUndefined();
+            });
+
+            it('stopped between the mark and the replace: a loss is not rebuilt; without one the next start begins a new log and takes the mark back', async () => {
+                const before = await withLog();
+                const { gen } = shell.log.active;
+                const stop = () => vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { throw new Error('stopped'); });
+                stop();
+                await expect(restore()).rejects.toThrow('stopped');
+                expect(marked()).toBe(true);
+                expect(await stored()).toEqual(before);
+                await logged();
+                expect(marked()).toBe(false);
+                expect(logCalls('log.begin').map((c) => c.args.old)).toEqual(['aside']);
+                await expectLogEqualsStore();
+                const next = shell.log.active.gen;
+                expect(next).not.toBe(gen);
+                stop();
+                await expect(restore()).rejects.toThrow('stopped');
+                await loseAndStart();
+                await expectNeverRebuilt(next);
+            });
+
+            it.each([['log.info', 'on'], ['log.begin', 'on']])('stopped between the replace and the begin (%s): a loss is not rebuilt; without one the next start begins it', async (op, when) => {
+                await withLog();
+                const { gen } = shell.log.active;
+                const stopThere = async () => {
+                    const stopped = new Promise((resolve) => { shell[when][op] = () => { resolve(); return DEAD; }; });
+                    restore().catch(() => {});
+                    await stopped;
+                    shell[when] = {};
+                };
+                await stopThere();
+                expect(marked()).toBe(true);
+                const log = structuredClone({ active: shell.log.active, kept: shell.log.kept });
+                await logged();
+                expect(marked()).toBe(false);
+                await expectLogEqualsStore();
+                Object.assign(shell.log, log); // the same stop, and the loss at once
+                env.window.localStorage.setItem(MARK, '1');
+                await loseAndStart();
+                await expectNeverRebuilt(gen);
+            });
+
+            // There the log is not this store's: it holds the lost records.
+            it.each(['fails', 'is stopped'])('over a lost store, a restore that %s hides nothing: the records still come back from the log', async (how) => {
+                const before = await withLog();
+                await loseAndStart();
+                if (how === 'fails') {
+                    vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { throw new Error('full'); });
+                    await expect((await policy()).restoreLost(VAULT_FIXTURE, { win: lostWin() })).rejects.toThrow('full');
+                } else {
+                    let atReplace;
+                    vi.spyOn(globalThis.IDBObjectStore.prototype, 'clear').mockImplementationOnce(() => { atReplace = marked(); throw new Error('stopped'); });
+                    await (await policy()).restoreLost(VAULT_FIXTURE, { win: lostWin() }).catch(() => {});
+                    expect(atReplace).toBe(false);
+                }
+                expect(marked()).toBe(false);
+                expect(await lostLog()).toBe('ready');
+                expect(await rebuild({ auto: true })).toBe('done');
+                await expectBack(before);
+            });
+
+            it('over a lost store, every begin refused after it: the next loss is not rebuilt from the first log', async () => {
+                await withLog();
+                const { gen } = shell.log.active;
+                await loseAndStart();
+                shell.on['log.begin'] = () => { throw new Error('write failed'); };
+                await (await policy()).restoreLost(VAULT_FIXTURE, { win: lostWin() });
+                expect(marked()).toBe(true);
+                await boot();
+                await wait();
+                await loseAndStart();
+                await expectNeverRebuilt(gen);
+            });
+
+            it('over a lost store, stopped between the replace and the mark: the next start sets it, also when every begin is refused', async () => {
+                await withLog();
+                const { gen } = shell.log.active;
+                await loseAndStart();
+                shell.on['log.begin'] = () => { throw new Error('write failed'); };
+                await (await policy()).restoreLost(VAULT_FIXTURE, { win: lostWin() });
+                env.window.localStorage.removeItem(MARK);
+                let atInfo;
+                shell.on['log.info'] = () => { atInfo = marked(); };
+                await boot();
+                await wait();
+                expect(atInfo).toBe(true);
+                delete shell.on['log.info'];
+                await loseAndStart();
+                await expectNeverRebuilt(gen);
+            });
+
+            it('local storage takes no mark: the restore goes on', async () => {
+                await withLog();
+                const win = lostWin();
+                win.localStorage = { getItem: () => null, setItem() { throw new Error('full'); }, removeItem() { throw new Error('full'); } };
+                await env.window.CloudVault.importAll(VAULT_FIXTURE, { win });
+                await logged();
+                expect(bodyOf('w-80')).toBeUndefined();
+                await expectLogEqualsStore();
+            });
+        });
+
+        it('a slow shell: no reminder is touched before the log told of the loss', async () => {
+            await withLog();
+            await loseDatabase();
+            shell.state = 'none';
+            shell.on['log.info'] = () => wait(600);
+            await boot();
+            expect(verdict).toBe('start');
+            await vi.waitFor(() => expect(shell.state).toBe('lost'));
+            await wait();
+            expect(env.window.LocalNotifications.schedule).not.toHaveBeenCalled();
+        });
+
+        it('a silent shell stops the reminders of an empty app for 15 s only, and the loss screen will not say that the old ones ring', async () => {
+            await withLog();
+            await loseDatabase();
+            shell.state = 'none';
+            shell.on['log.info'] = () => new Promise(() => {});
+            const from = Date.now();
+            await boot({ patience: 20000 });
+            expect(env.window.LocalNotifications.schedule).toHaveBeenCalled();
+            expect(Date.now() - from).toBeGreaterThan(14000);
+            await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'));
+        }, 40000);
+
+        it('killed right after the records are in: the Health bookmarks are gone already', async () => {
+            await lost();
+            const win = lostWin();
+            win.localStorage.setItem('wg.health.anchors', '{"weight":"a1"}');
+            shell.on['local.state'] = () => DEAD;
+            rebuild({ win, auto: true });
+            await vi.waitFor(() => expect(shell.calls.at(-1)).toEqual({ op: 'local.state', args: { set: 'has-data' } }));
+            expect(JSON.parse(win.localStorage.getItem('wg.health.anchors'))).toEqual({});
+        });
+
+        it('an app nobody used loses its database: no note about records', async () => {
+            await logged();
+            await loseDatabase();
+            await boot();
+            await vi.waitFor(() => expect(shell.state).toBe('lost'));
+            await boot();
+            expect(verdict).toBe('lost');
+            expect(await rebuild({ auto: true })).toBe('done');
+            await boot();
+            expect(verdict).toBe('start');
+            expect(await back()).toBeNull();
+        });
+
+        it('a complete log with no entry is no loss: the app runs on with a new one', async () => {
+            await logged();
+            shell.log.active.file = [];
+            const { gen } = shell.log.active;
+            await loseDatabase();
+            await logged();
+            expect(verdict).toBe('start');
+            expect(shell.state).not.toBe('lost');
+            expect(shell.log.active.gen).not.toBe(gen);
+            await expectLogEqualsStore();
+            // Known as lost: nothing to bring back either.
+            shell.log.active.file = [];
+            await loseDatabase();
+            shell.state = 'lost';
+            await boot();
+            expect(await lostLog()).toBe('none');
         });
 
         describe('Start new', () => {
@@ -1515,12 +1755,16 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
             });
 
-            it('what the page set between the reset and the clear goes too', async () => {
+            it('between the reset and the clear the page sets no reminder', async () => {
                 await withLog();
+                const schedule = vi.spyOn(env.window.LocalNotifications, 'schedule');
+                shell.after['local.reset'] = async () => {
+                    schedule.mockClear();
+                    env.window.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
+                    await wait(200);
+                };
                 expect((await erase()).erased).toBe(true);
-                const ops = shell.calls.map((c) => c.op);
-                expect(ops.filter((op) => op === 'local.reset')).toHaveLength(2);
-                expect(await stored()).toEqual([]);
+                expect(schedule).not.toHaveBeenCalled();
             });
 
             // A full phone, with "none" stored already: LocalState.set answers

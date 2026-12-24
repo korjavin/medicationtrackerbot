@@ -10,7 +10,7 @@
 // the layer those two open on (--z-confirm). Back closes them as anywhere
 // (app-back.js); with nothing open it leaves the app. Nothing here writes
 // before the person chose, but DL12, which needs no question.
-import { restoreLost, startNewAfterLoss, lostLog, rebuildLost, checkStore, deviceName } from './local-policy.js';
+import { restoreLost, startNewAfterLoss, lostLog, rebuildLost, remindersGone, checkStore, deviceName } from './local-policy.js';
 import { vaultToRecords } from '../../domain/vault.js';
 
 const ACCEPT = '.gz,.age,.json,application/gzip,application/json,application/octet-stream';
@@ -105,8 +105,11 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   }
 
   function lostScreen() {
-    const until = (what) => ['bell', 'Reminders stop within a week', `The ones already set still ring until then. After that, none ring until ${what}.`];
-    const backOrNew = until('your records are back or you start new');
+    const gone = remindersGone(win);
+    const untilBack = 'until your records are back or you set them up again.';
+    const reminders = gone
+      ? ['bell', gone === 'yes' ? 'Reminders have stopped' : 'Reminders may have stopped', `None ring ${untilBack}`]
+      : ['bell', 'Reminders stop within a week', `The ones already set still ring until then. After that, none ring ${untilBack}`];
     const decide = 'You can close the app and decide later. Nothing changes until you choose.';
     // By what the app can bring back (local-rebuild.js lostLog). `main`: the
     // sun control; without one it is Restore.
@@ -117,7 +120,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         facts: [
           ['file', 'If you saved a backup file', 'It brings back the records you had when you saved it.'],
           ['info', 'If you have no backup file', `We can’t bring the records back. They were only on this ${device}, and we have no copy.`],
-          until('you restore or start new'),
+          reminders,
         ],
         later: decide,
       },
@@ -127,7 +130,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         facts: [
           ['refresh', '', `Try again. If it keeps failing, restart the ${device} or free up some space on it.`],
           ['info', 'Keep the app installed', 'Don’t clear its storage either. Both would delete your records.'],
-          backOrNew,
+          reminders,
         ],
         later: 'You can close the app. It tries again the next time you open it.',
         main: ['Try again', () => bringBack()],
@@ -138,7 +141,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         facts: [
           ['info', 'Keep the app installed', 'This version can’t bring back that many records. We’re working on it. Removing the app or clearing its storage would delete them.'],
           ['file', 'If you need the app now', `Restore a backup file or start new. The records the app kept stay on this ${device}.`],
-          backOrNew,
+          reminders,
         ],
         later: decide,
       },
@@ -148,7 +151,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         facts: [
           ['alert', 'Entries can be missing or old', 'Check your medicines, doses and stock before you rely on them.'],
           ['file', 'If you saved a backup file', 'It’s complete up to the day you saved it.'],
-          backOrNew,
+          reminders,
         ],
         later: decide,
         main: ['Bring back what’s left', () => bringBack({ damagedOk: true })],
@@ -196,7 +199,8 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
       foot.replaceChildren(...(main ? [button('wg-btn--primary wg-btn--lg', ...main)] : []), restore, startNew);
     }
     function show(kind) {
-      frame = FRAMES[kind] ? kind : 'failed'; // also 'tried'
+      if (kind === 'old') frame = 'none'; // what the log holds is from before a restore (rule B12): the file has more
+      else frame = FRAMES[kind] ? kind : 'failed'; // also 'tried'
       const f = FRAMES[frame];
       title.textContent = f.title;
       lede.textContent = f.lede;

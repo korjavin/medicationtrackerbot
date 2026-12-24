@@ -21,6 +21,10 @@ invariants:
   - Start new from these screens says that the kept records stay on the phone and that Erase data deletes them
   - Behind the app lock nothing is read; after the unlock the records come back
   - After Start new, or a restore from a file, the old records do not come back by themselves
+  - Records from before a restore in Settings never come back, also when the phone had no space for the new log; the screen then says "Your records on this phone are gone"
+  - After a restore in Settings that went through, a later loss brings the restored records back
+  - Reminders already set go on ringing while the app finds out what it kept
+  - An app nobody entered anything into shows neither the loss screen nor the note
   - Connected Health data is not imported twice
 covered_by:
   android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log, and cloud.local-database-lost.test.js#the app kept the records, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock

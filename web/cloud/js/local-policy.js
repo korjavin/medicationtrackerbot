@@ -38,10 +38,10 @@
 //
 // Privacy disclosure: the local-* rows in privacy-manifest.js.
 import {
-  scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
+  scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult, gateLocalSchedule,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, rebuildFromLog, readRecordsBack, clearRecordsBack, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, rebuildFromLog, readLogGen, readRecordsBack, clearRecordsBack, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -52,6 +52,7 @@ import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
+import { markLogOld, beginLogAfterReplace, maySetReminders } from './local-log.js';
 import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
@@ -103,6 +104,20 @@ export const LOCAL_EFFECTS = {
   },
 };
 
+// Whether the reminders set on the phone still ring, for the loss screen: null
+// = as far as we know, 'yes' = the last schedule cleared them, 'maybe' = that
+// schedule never told how it ended.
+const REMINDERS_GONE_KEY = 'wg-reminders-gone';
+export const remindersGone = (win) => {
+  try { return win.localStorage.getItem(REMINDERS_GONE_KEY); } catch { return null; }
+};
+function noteRemindersGone(win, gone) {
+  try {
+    if (gone) win.localStorage.setItem(REMINDERS_GONE_KEY, gone);
+    else win.localStorage.removeItem(REMINDERS_GONE_KEY);
+  } catch { /* storage blocked */ }
+}
+
 // The phone holds at most 64 reminders, and their last one ("Open the app to
 // keep reminders running") is the only refill, so every open and every return
 // to the front reschedules, as cloud-boot.js does. Not the debounced
@@ -118,7 +133,21 @@ export function keepLocalRemindersFresh({ ctx, records, win }) {
     lastSchedule = result;
     win.document.dispatchEvent(new win.CustomEvent(SCHEDULED_EVENT, { detail: result }));
   };
-  onLocalScheduleResult(publish);
+  // A store without a generation beside a shell with a log can be a lost one
+  // (the shell did not answer in time): what is set there replaces the lost
+  // records' reminders.
+  let maybeLost = false;
+  gateLocalSchedule(async () => {
+    if (!(await maySetReminders())) return false;
+    maybeLost = await shellNative(win)?.has?.('log.append') === true && (await readLogGen()).gen === null;
+    if (!(await maySetReminders())) return false; // an erase began meanwhile
+    noteRemindersGone(win, 'maybe');
+    return true;
+  });
+  onLocalScheduleResult((result) => {
+    publish(result);
+    if (result.ok) noteRemindersGone(win, maybeLost || !result.items || result.scheduled === 0 ? 'yes' : null);
+  });
   const run = () => recomputeAndPush(ctx, { records, relay: false })
     .catch((e) => {
       publish({ ok: false, error: (e && e.message) || String(e), at: Date.now() });
@@ -778,8 +807,16 @@ export const LOCAL_VAULT = {
     // nobody ever sends. The replace leaves its keep mark either way, and with
     // it the next start that has the op begins a log.
     const native = shellNative(win);
-    const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) === true;
+    const listed = typeof native?.has === 'function' ? await within(native.has('log.append'), STATE_ANSWER_MS) : false;
+    const newLog = listed === true;
     try {
+      // The mark (rule B12) goes before the replace: a stop in between is a loss
+      // screen too many, never old records. But over a store without a
+      // generation the log can hold the lost records: it only gets old by a
+      // replace that went through.
+      // Limit L13: killed between that replace and the mark, and lost again before the next start (which sets it) = the old records come back.
+      const own = listed !== false && (await readLogGen()).gen !== null;
+      if (own) markLogOld(win);
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.
       // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
@@ -788,10 +825,13 @@ export const LOCAL_VAULT = {
           ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
       }), { afterLoss, newLog }));
+      if (listed !== false && !own) markLogOld(win);
     } catch (e) {
       resumeHealthImport();
       throw e;
     }
+    // Refused or not answered: the mark stays, and the next start begins it.
+    if (newLog) await beginLogAfterReplace(native, win).catch((e) => console.warn('[local] no new log after the restore', e?.message));
     await afterReplace(win);
   },
   // After a rebuild from the app's own log, for the note on Today (bd
@@ -882,7 +922,8 @@ export const LOCAL_VAULT = {
   // account on this phone, is touched. Before that the shell drops this vault's
   // pending and delivered reminders and the BYOK host mirror (local.reset):
   // after the clear a failure would leave old reminders ringing over an empty
-  // app, with no way back. Killed in between, the next start has the records
+  // app, with no way back. The page sets none and logs nothing from beginErase
+  // on (mayLog). Killed in between, the next start has the records
   // and sets their reminders again. Throws, before anything is reported done,
   // when the phone did not confirm or the records could not be erased.
   // First (bd med-egb3, contract points 3-4 in its topic), while the shell
@@ -943,8 +984,6 @@ export const LOCAL_VAULT = {
     }
     try { win.localStorage.clear(); } catch { /* storage blocked: nothing kept there */ }
     try { win.sessionStorage.clear(); } catch { /* same */ }
-    // Once more, for a reminder or log row this page still sent before the clear.
-    if (native) await answered(native, 'local.reset').catch(() => {});
     win.location.replace('/');
     return { erased: true, installRecord };
   },
@@ -960,12 +999,14 @@ export { holdReads };
 
 // What follows a replace of the whole store, before the caller's reload.
 async function afterReplace(win) {
+  // First: killed later, the next start would not read what the replaced
+  // records had of Health again.
+  resetHealthAnchors(win.localStorage);
   await recomputeState(); // refused: the next start makes up for it
   // Every cached read predates the replace; evicted before the caller's
   // reload, as the cloud importAll does (bd med-sjsa). No tab refresh: the
   // caller reloads (bd med-1qds).
   await evictTags(allRecordTags(), win);
-  resetHealthAnchors(win.localStorage);
   // One sleep model, no stress (bd med-0xad.4), as the cloud importAll.
   try {
     // ORIGIN_UI: its writes ask the tab for no refetch, which could re-cache
@@ -1013,7 +1054,7 @@ export async function rebuildLost({ win = globalThis.window, auto = false, damag
     return read;
   }
   try {
-    if (await withMaterializationStopped(() => rebuildFromLog(read.gen, read.rows, { partial }))) await afterReplace(win);
+    if (await withMaterializationStopped(() => rebuildFromLog(read.gen, read.rows, { partial, note: partial || hasUserContent(read.rows) }))) await afterReplace(win);
   } catch (e) {
     console.error('[local] rebuild failed', e?.name);
   }

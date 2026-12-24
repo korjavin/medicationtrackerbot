@@ -1078,6 +1078,9 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         schedule.mockRejectedValueOnce(new Error('The operation couldn’t be completed'));
         front();
         await vi.waitFor(() => expect(state.textContent).toContain("Reminders couldn't be scheduled: The operation couldn’t be completed"));
+        // What the loss screen would say of the reminders already set.
+        const gone = () => window.localStorage.getItem('wg-reminders-gone');
+        expect(gone()).toBe('maybe');
         const chip = document.getElementById('local-notify-chip');
         expect(chip.textContent).toBe('Off');
         expect(chip.classList.contains('wg-chip--warn')).toBe(true);
@@ -1090,10 +1093,12 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         schedule.mockResolvedValueOnce(0);
         front();
         await vi.waitFor(() => expect(state.textContent).toContain('iOS accepted none of them'));
+        expect(gone()).toBe('yes');
 
         // The next schedule takes: now it is on.
         front();
         await vi.waitFor(() => expect(state.textContent).toBe('Reminders are on for this iPhone.'));
+        expect(gone()).toBeNull();
         expect(chip.textContent).toBe('On');
         expect(chip.classList.contains('wg-chip--ok')).toBe(true);
         expect(chip.classList.contains('wg-chip--warn')).toBe(false);
@@ -4099,12 +4104,7 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
                 location: { replace },
             };
         };
-        // Before the clear, and a plain one again after it.
-        const resets = () => {
-            const calls = bridge.mock.calls.filter(([op]) => op === 'local.reset');
-            if (calls.length) expect(calls.splice(1)).toEqual([['local.reset']]);
-            return calls;
-        };
+        const resets = () => bridge.mock.calls.filter(([op]) => op === 'local.reset');
         // The boot's egress registration finishes before the test ends: it
         // reads window.document, which afterEach unstubs.
         async function bootSettled(attest) {

@@ -2620,7 +2620,8 @@ export function confirmLogged(gen, rows) {
 // and waits to be sent. Nothing is cleared, so a save of another page cannot
 // get lost in between.
 // From here on the store belongs to that log: no begin and no fill follows.
-export function rebuildFromLog(gen, rows, { partial = false } = {}) {
+// note: false for an app nobody had entered anything in.
+export function rebuildFromLog(gen, rows, { partial = false, note = true } = {}) {
   return withRecordsLock(async () => {
     const byId = new Map(rows.map((r) => [r.recordId, r]));
     let done;
@@ -2643,7 +2644,7 @@ export function rebuildFromLog(gen, rows, { partial = false } = {}) {
           }
           for (const r of rows) records.put(r);
           device.put(gen, LOG_GEN_KEY);
-          device.put({ partial, changed }, RECORDS_BACK_KEY);
+          if (note) device.put({ partial, changed }, RECORDS_BACK_KEY);
           const meta = tx.objectStore('sync_meta');
           meta.put(true, RESTORED_KEY);
           meta.put(crypto.randomUUID(), IMPORT_GEN_KEY); // the store holds data, also without an entry (probeLocalRecords)
