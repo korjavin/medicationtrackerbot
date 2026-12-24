@@ -218,7 +218,7 @@ export default async function badLog(ctx) {
       await as('chmod 700 no_backup/wg-aside-1.leveldb');
       page = await phone.openTo('app', 'after the erase that did not finish');
       expect((await aside()).includes('wg-aside-1.leveldb'), 'a start deleted it');
-      const again = page.waitForEvent('framenavigated', { timeout: 60_000 });
+      const again = page.waitForEvent('load', { timeout: 120_000 }); // the reload that ends the erase; Settings itself navigates too
       await eraseFromSettings();
       await again;
       expect((await phone.outcome(page)) === 'app', 'no app after the erase');
