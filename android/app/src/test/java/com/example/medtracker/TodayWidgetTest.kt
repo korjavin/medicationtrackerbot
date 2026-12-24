@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.os.UserManager
 import android.widget.RemoteViews
+import com.example.medtracker.WidgetList.Button
 import com.example.medtracker.WidgetList.Kind
 import org.json.JSONArray
 import org.json.JSONObject
@@ -65,6 +66,7 @@ class TodayWidgetTest {
         .put("days", JSONArray().put(JSONObject().put("date", LocalDate.now().toString()).put("items", JSONArray().put(
             JSONObject().put("kind", "dose").put("slotUnix", now).put("url", "/?tab=today")
                 .put("doses", JSONArray().put(JSONObject().put("medId", "m").put("name", name).put("state", "open")))))))
+    private val presses get() = File(c.dataDir, "shared_prefs/${TodayWidget.PRESSES}.xml")
     private fun shown() = TodayWidget.frame(c).rows.map { it.names }
 
     @Before
@@ -76,7 +78,10 @@ class TodayWidgetTest {
     }
 
     @After
-    fun cleared() = Notifications.clear(c)
+    fun cleared() {
+        TodayWidget.clock = System::currentTimeMillis
+        Notifications.clear(c)
+    }
 
     @Test
     fun setStoresDrawsEveryWidgetAndArmsItsOwnInexactAlarm() {
@@ -201,7 +206,7 @@ class TodayWidgetTest {
         assertFalse(file.exists())
         Notifications.schedule(c, "b.test", JSONArray())
         assertEquals(false, TodayWidget.set(c, "a.test", list()))
-        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertEquals(Kind.NO_LIST, TodayWidget.frame(c).kind)
     }
 
     /** A failed commit() leaves the new list in memory and the old one on the disk, as the backup file. */
@@ -233,7 +238,7 @@ class TodayWidgetTest {
         }
         Widgets.drawn.clear()
         assertEquals(false, TodayWidget.set(full, "a.test", list(name = "New")))
-        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertEquals("not \"No doses\": the app is set up", Kind.NO_LIST, TodayWidget.frame(c).kind)
         assertEquals("redrawn", listOf(listOf(4, 9)), Widgets.drawn)
         assertFalse("nothing for the next process to read", file.exists() || backup.exists())
         assertTrue(alarms.isEmpty())
@@ -267,9 +272,12 @@ class TodayWidgetTest {
         val stuck = object : ContextWrapper(c) {
             override fun deleteSharedPreferences(name: String) = false
         }
+        TodayWidget().onReceive(c, TodayWidget.takeIntent(c, TodayWidget.frame(c).rows.single()))
+        assertTrue(presses.readText().contains("Candecor"))
         TodayWidget.clear(stuck)
         assertFalse(file.readText().contains("Candecor"))
-        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertFalse(presses.readText().contains("Candecor"))
+        assertTrue(TodayWidget.frame(c).rows.isEmpty())
     }
 
     /** Erase / Start new, sign-out, account and mode switch: each drops the list through [Notifications.clear]. */
@@ -290,14 +298,16 @@ class TodayWidgetTest {
     @Test
     fun beforeTheFirstUnlockNothingOpensTheWidgetStore() {
         TodayWidget.set(c, "a.test", list())
+        TodayWidget().onReceive(c, TodayWidget.takeIntent(c, TodayWidget.frame(c).rows.single()))
         val nm = c.getSystemService(NotificationManager::class.java)
         shadowOf(nm).setNotificationsEnabled(true)
         Notifications.schedule(c, "a.test", JSONArray().put(JSONObject().put("fireAtUnix", now + 3).put("body", "b").put("tag", "s:1")))
         // Credential-encrypted storage throws while locked; counted, because the widget swallows what it throws.
         var opened = 0
+        val press = Intent(c, TodayWidget::class.java).setAction("com.example.medtracker.WIDGET_TAKE")
         val locked = object : ContextWrapper(c) {
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-                if (name == TodayWidget.PREFS) { opened++; throw IllegalStateException("locked") } else super.getSharedPreferences(name, mode)
+                if (name == TodayWidget.PREFS || name == TodayWidget.PRESSES) { opened++; throw IllegalStateException("locked") } else super.getSharedPreferences(name, mode)
             override fun deleteSharedPreferences(name: String): Boolean { opened++; throw IllegalStateException("locked") }
         }
         val user = shadowOf(c.getSystemService(UserManager::class.java))
@@ -307,6 +317,8 @@ class TodayWidgetTest {
             Notifications.Fire().onReceive(locked, Intent())
             assertEquals("the reminder posts as before", listOf("s:1"), nm.activeNotifications.map { it.tag })
             TodayWidget.refresh(locked)
+            TodayWidget.commit(locked, all = true)
+            TodayWidget().onReceive(locked, press)
             TodayWidget.clear(locked)
             assertEquals(false, TodayWidget.set(locked, "a.test", list()))
             assertEquals(0, opened)
@@ -314,5 +326,382 @@ class TodayWidgetTest {
             user.setUserUnlocked(true)
         }
         assertEquals("the list survived", listOf("Candecor"), shown())
+    }
+
+    // MARK: Take and Undo (bd med-3p2h.3). At noon, so no minute crosses midnight.
+
+    private val noon = LocalDate.now().atTime(12, 0).atZone(ZoneId.systemDefault()).toEpochSecond()
+    private fun at(sec: Long) { TodayWidget.clock = { (noon + sec) * 1000 } }
+    /** One time, 12:00, with these doses to state. */
+    private fun doses(made: Long, vararg doses: Pair<String, String>) = list(noon + made).apply {
+        getJSONArray("days").getJSONObject(0).getJSONArray("items").getJSONObject(0).put("slotUnix", noon).put("url", "/?section=today")
+            .put("doses", JSONArray(doses.map { (id, state) -> JSONObject().put("medId", id).put("name", "Med $id").put("state", state) }))
+    }
+    private fun put(made: Long, vararg doses: Pair<String, String>) = assertEquals(true, TodayWidget.set(c, "a.test", doses(made, *doses)))
+    private fun row() = TodayWidget.frame(c).rows.single()
+    private fun send(i: Intent) = TodayWidget().onReceive(c, i)
+    private fun take() = send(TodayWidget.takeIntent(c, row()))
+    private fun undo() = send(TodayWidget.undoIntent(c, row()))
+    private fun queue(host: String = "a.test") = Notifications.queued(c, host)
+    private fun meds(o: JSONObject) = o.getJSONArray("medIds").let { a -> (0 until a.length()).map(a::getString) }
+    private fun reminder(tag: String, fire: Long, vararg meds: String) = JSONObject().put("fireAtUnix", fire).put("body", "b").put("tag", tag)
+        .put("slotUnix", noon).put("medIds", JSONArray(meds.toList())).put("actions", JSONArray(listOf("take", "snooze")))
+
+    /** A phone without room: a file where the prefs directory is, so every write fails. [de]: the reminders' storage, else the widget's. */
+    private fun full(de: Boolean, block: () -> Unit) {
+        val dir = File((if (de) c.createDeviceProtectedStorageContext() else c).dataDir, "shared_prefs")
+        val kept = File(dir.path + ".kept")
+        assertTrue(dir.renameTo(kept) && dir.createNewFile())
+        try { block() } finally { assertTrue(dir.delete() && kept.renameTo(dir)) }
+    }
+
+    @Test
+    fun takeWaitsAMinuteAndGoesToTheQueueOnceWithItsOwnTime() {
+        at(0)
+        put(0, "m" to "open")
+        assertEquals(Button.TAKE, row().button)
+        take()
+        assertTrue("on the disk", presses.readText().contains("${noon * 1000}"))
+        assertTrue("not in the queue", queue().isEmpty())
+        assertEquals("Taken" to Button.UNDO, row().label to row().button)
+        assertEquals("1 of 1 dose", TodayWidget.frame(c).title)
+        val alarm = alarms.single()
+        assertEquals((noon + 60) * 1000, alarm.triggerAtMs)
+        at(59)
+        TodayWidget.refresh(c)
+        TodayWidget.commit(c, all = false)
+        assertTrue("still in its minute", queue().isEmpty())
+        at(60)
+        send(shadowOf(alarm.operation).savedIntent)
+        val a = queue().single()
+        assertEquals(listOf("take", "s:$noon", noon, noon), listOf(a.getString("action"), a.getString("tag"), a.getLong("slotUnix"), a.getLong("atUnix")))
+        assertEquals(listOf("m"), meds(a))
+        assertFalse("handed over", presses.exists())
+        assertEquals("All done today", TodayWidget.frame(c).title)
+        TodayWidget.refresh(c)
+        TodayWidget.commit(c, all = true)
+        assertEquals("once", 1, queue().size)
+
+        // The page replayed it: taken here until its next list, which decides.
+        at(70)
+        Notifications.ack(c, "a.test", JSONArray().put(a.getString("id")))
+        assertTrue(queue().isEmpty())
+        assertEquals("All done today", TodayWidget.frame(c).title)
+        put(65, "m" to "open")
+        assertEquals("a list from before the replay", "All done today", TodayWidget.frame(c).title)
+        put(70, "m" to "open")
+        assertEquals("the page did not take it", Button.TAKE, row().button)
+    }
+
+    @Test
+    fun undoForgetsThePressAndASecondTapOfADoubleTapDoesNothing() {
+        at(0)
+        put(0, "m" to "open")
+        val tap = TodayWidget.takeIntent(c, row())
+        send(tap)
+        send(tap) // the button Android had not redrawn yet
+        assertEquals(1, Regex("atMs").findAll(presses.readText()).count())
+        undo()
+        assertEquals("the first second", Button.UNDO, row().button)
+        at(1)
+        val late = TodayWidget.undoIntent(c, row())
+        undo()
+        assertFalse(presses.exists())
+        assertEquals(Button.TAKE, row().button)
+        at(90)
+        TodayWidget.commit(c, all = true)
+        assertTrue("nothing was sent", queue().isEmpty())
+        take()
+        send(late)
+        assertEquals("an old Undo is not for a new Take", Button.UNDO, row().button)
+        at(150)
+        TodayWidget.refresh(c)
+        send(late)
+        assertEquals("too late", noon + 90, queue().single().getLong("atUnix"))
+    }
+
+    @Test
+    fun takeTakesOnlyWhatTheButtonShowedAndIsStillOpen() {
+        at(0)
+        put(0, "a" to "open", "b" to "open")
+        val tap = TodayWidget.takeIntent(c, row())
+        put(1, "a" to "open", "b" to "taken", "new" to "open")
+        send(tap)
+        TodayWidget.commit(c, all = true)
+        assertEquals(listOf("a"), meds(queue().single()))
+        put(2, "a" to "taken", "b" to "taken", "new" to "taken")
+        send(tap)
+        assertFalse("nothing open: nothing saved", presses.exists())
+        assertNull("and the app stays closed", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity)
+    }
+
+    /** app.restart ends the process; what the minute needs is on the disk and in Android's alarm list. */
+    @Test
+    fun theUndoMinuteSurvivesAnAppRestart() {
+        for (last in listOf(false, true)) {
+            at(0)
+            put(0, "m" to "open")
+            take()
+            val before = presses.readText()
+            Notifications.beforeEnd(c, last)
+            Notifications.armAfterRestart(c, null)
+            TodayWidget.refresh(c) // the new process
+            assertEquals(before, presses.readText())
+            assertEquals((noon + 60) * 1000, alarms.single().triggerAtMs)
+            at(5)
+            undo()
+            assertEquals(Button.TAKE, row().button)
+            take()
+            at(65)
+            send(shadowOf(alarms.single().operation).savedIntent)
+            assertEquals(noon + 5, queue().single().getLong("atUnix"))
+            Notifications.clear(c)
+            Notifications.schedule(c, "a.test", JSONArray())
+        }
+    }
+
+    /** Archie 119265: a full phone at the end of the minute. */
+    @Test
+    fun aFullPhoneKeepsThePressWithItsTimeUntilACommitPointHasRoom() {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        at(0)
+        put(0, "m" to "open")
+        Notifications.schedule(c, "a.test", JSONArray().put(reminder("s:$noon", now + 900, "m")))
+        nm.notify("s:$noon", 0, android.app.Notification.Builder(c, Notifications.CHANNEL).setSmallIcon(android.R.drawable.ic_popup_reminder).build())
+        val reminders = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val before = reminders.all.toMap()
+        take()
+        at(60)
+        full(de = true) {
+            send(shadowOf(alarms.single().operation).savedIntent)
+            assertEquals("queue and rows untouched", before, reminders.all.toMap())
+            assertEquals("the shade too", listOf("s:$noon"), nm.activeNotifications.map { it.tag })
+            val r = row()
+            assertTrue(r.waiting)
+            assertEquals("Taken 12:00", "${r.label} ${r.time}")
+            assertEquals("no Undo", Button.NONE, r.button)
+            assertFalse("no alarm of its own", alarms.any { it.triggerAtMs <= (noon + 3600) * 1000 })
+            at(3 * 86_400)
+            TodayWidget.commit(c, all = false)
+            assertTrue("never dropped by age", presses.readText().contains("${noon * 1000}"))
+        }
+        TodayWidget.commit(c, all = false)
+        assertEquals("one entry, its first time", listOf(noon), queue().map { it.getLong("atUnix") })
+        assertFalse(presses.exists())
+        assertEquals(0, nm.activeNotifications.size)
+    }
+
+    @Test
+    fun aNewerListWithTheDoseTakenOrSkippedEndsAWaitingTake() {
+        for (state in listOf("taken", "skipped")) {
+            at(0)
+            put(0, "a" to "open", "b" to "open")
+            take()
+            at(60)
+            full(de = true) {
+                TodayWidget.refresh(c)
+                put(61, "a" to state, "b" to "open")
+                assertEquals("b still waits", "Med b", row().names)
+                put(62, "a" to state, "b" to state)
+                assertFalse(presses.exists())
+            }
+            TodayWidget.commit(c, all = true)
+            assertTrue("$state: nothing is sent", queue().isEmpty())
+            Notifications.clear(c)
+            Notifications.schedule(c, "a.test", JSONArray())
+        }
+    }
+
+    /** The list is deleted then, the Take is not: without a list no name, and it is back with the next one. */
+    @Test
+    fun aListAFullPhoneCannotStoreLeavesAWaitingTake() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(60)
+        full(de = true) {
+            val noRoom = object : ContextWrapper(c) {
+                override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                    val real = super.getSharedPreferences(name, mode)
+                    return if (name != TodayWidget.PREFS) real else object : SharedPreferences by real {
+                        override fun edit(): SharedPreferences.Editor {
+                            val e = real.edit()
+                            return object : SharedPreferences.Editor by e {
+                                override fun putString(key: String?, value: String?) = apply { e.putString(key, value) }
+                                override fun putLong(key: String?, value: Long) = apply { e.putLong(key, value) }
+                                override fun commit() = false
+                            }
+                        }
+                    }
+                }
+            }
+            assertEquals(false, TodayWidget.set(noRoom, "a.test", doses(61, "m" to "open")))
+            assertEquals(WidgetList.Frame(Kind.NO_LIST, "Open the app to see today's doses"), TodayWidget.frame(c))
+            assertTrue("the Take stays", presses.exists())
+            put(62, "m" to "open")
+            assertTrue("its row is back", row().waiting)
+        }
+        TodayWidget.commit(c, all = true)
+        assertEquals(listOf(noon), queue().map { it.getLong("atUnix") })
+    }
+
+    @Test
+    fun aFullPhoneAtTheTapSavesNothingAndOpensTheApp() {
+        at(0)
+        put(0, "m" to "open")
+        full(de = false) {
+            take()
+            assertEquals("still open", Button.TAKE, row().button)
+        }
+        val app = shadowOf(RuntimeEnvironment.getApplication())
+        assertEquals("on the item's own page", "https://a.test/?section=today", app.nextStartedActivity.dataString)
+        at(60)
+        TodayWidget.commit(c, all = true)
+        assertTrue(queue().isEmpty() && !presses.exists())
+    }
+
+    /** The queue drops its oldest press at its cap: near it Take turns into Log, which writes nothing. */
+    @Test
+    fun withFortyPressesQueuedTakeBecomesLog() {
+        at(0)
+        put(0, "m" to "open")
+        val tap = TodayWidget.takeIntent(c, row())
+        for (i in 1..39L) assertTrue(Notifications.press(c, "a.test", "take", reminder("s:$i", noon, "x").put("slotUnix", i), noon))
+        assertEquals(Button.TAKE, row().button)
+        assertTrue(Notifications.press(c, "a.test", "take", reminder("s:40", noon, "x").put("slotUnix", 40L), noon))
+        assertEquals(Button.LOG, row().button)
+        send(tap) // drawn before
+        assertFalse(presses.exists())
+        assertEquals(40, queue().size)
+        assertEquals("https://a.test/?section=today", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity.dataString)
+    }
+
+    @Test
+    fun theSameDoseTakenInTheShadeAndOnTheWidgetIsOneEntry() {
+        val shade = reminder("s:$noon", now + 900, "m")
+        at(0)
+        put(0, "m" to "open")
+        assertTrue(Notifications.press(c, "a.test", "take", shade, noon))
+        TodayWidget.refresh(c)
+        assertEquals("no Take is left on the widget", "All done today", TodayWidget.frame(c).title)
+        Notifications.clear(c)
+        Notifications.schedule(c, "a.test", JSONArray())
+        put(0, "m" to "open")
+        take()
+        assertTrue(Notifications.press(c, "a.test", "take", shade, noon + 20))
+        at(60)
+        TodayWidget.refresh(c)
+        assertEquals(1, queue().size)
+        assertFalse(presses.exists())
+    }
+
+    @Test
+    fun aReminderIsQuietInTheMinuteOnlyWhenTheTakeHasAllItsDoses() {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        at(0)
+        put(0, "m" to "open")
+        take()
+        fun rings(vararg meds: String): List<String> {
+            Notifications.schedule(c, "a.test", JSONArray().put(reminder("s:$noon", System.currentTimeMillis() / 1000 + 3, *meds)))
+            Notifications.Fire().onReceive(c, Intent())
+            return nm.activeNotifications.map { it.tag }
+        }
+        assertEquals(emptyList<String>(), rings("m"))
+        assertTrue("its row stays for an Undo", rows().contains("s:$noon"))
+        at(60)
+        TodayWidget.refresh(c)
+        assertFalse("the Take takes the row with it", rows().contains("s:$noon"))
+        Notifications.clear(c)
+        Notifications.schedule(c, "a.test", JSONArray())
+        at(0)
+        put(0, "m" to "open")
+        take()
+        assertEquals(listOf("s:$noon"), rings("m", "other"))
+    }
+    private fun rows() = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", "") ?: ""
+
+    /** Archie 119407, 2: the wipe takes a saved Take along, also on a full phone; another vault's is void. */
+    @Test
+    fun anotherVaultOrAWipeDropsASavedTake() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        full(de = true) { Notifications.clear(c) }
+        assertFalse("the names are gone", presses.exists())
+        Notifications.clear(c)
+        Notifications.schedule(c, "a.test", JSONArray())
+        put(0, "m" to "open")
+        take()
+        // Without a clear in between: the stored host alone decides.
+        Notifications.schedule(c, "b.test", JSONArray())
+        TodayWidget.commit(c, all = true)
+        assertFalse(presses.exists())
+        assertTrue(queue().isEmpty() && queue("b.test").isEmpty())
+    }
+
+    /** Archie 119407, 3. */
+    @Test
+    fun removingTheLastWidgetHandsTheTakeOverAtOnceOrKeepsItOnAFullPhone() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(10)
+        Widgets.ids = intArrayOf()
+        full(de = true) {
+            TodayWidget().onDisabled(c)
+            assertTrue("no room: it stays", presses.exists())
+            assertFalse("the list does not", file.exists())
+            assertEquals(false, TodayWidget.set(c, "a.test", list()))
+            assertTrue(presses.exists())
+        }
+        TodayWidget.commit(c, all = false)
+        assertEquals("with no widget left", listOf(noon), queue().map { it.getLong("atUnix") })
+        assertFalse(presses.exists())
+
+        Notifications.clear(c)
+        Notifications.schedule(c, "a.test", JSONArray())
+        Widgets.ids = intArrayOf(4)
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(10)
+        Widgets.ids = intArrayOf()
+        TodayWidget().onDisabled(c)
+        assertEquals(listOf(noon), queue().map { it.getLong("atUnix") })
+        assertFalse(presses.exists() || file.exists())
+        assertTrue(alarms.isEmpty())
+    }
+
+    @Test
+    fun aBootAClockSetBackAndTheOpenAppEndTheMinute() {
+        val ends = mapOf<String, () -> Unit>(
+            "boot" to { Notifications.Rearm().onReceive(c, Intent(Intent.ACTION_BOOT_COMPLETED)) },
+            "clock set back" to { at(-3600); TodayWidget().onReceive(c, Intent(Intent.ACTION_TIME_CHANGED)) },
+            "the app in front asks for the presses" to {
+                val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+                var got = 0
+                Notifications(activity, inFront = { true }) { "a.test" }.handle("notifications.actions", null) { r, _ -> got = (r as JSONArray).length() }
+                assertEquals("it is in the answer", 1, got)
+            },
+        )
+        for ((why, end) in ends) {
+            at(0)
+            put(0, "m" to "open")
+            take()
+            at(5)
+            end()
+            assertEquals(why, listOf(noon), queue().map { it.getLong("atUnix") })
+            assertFalse(why, presses.exists())
+            Notifications.clear(c)
+            Notifications.schedule(c, "a.test", JSONArray())
+        }
+    }
+
+    /** Archie 119407, 1: neither file is in a backup (the exact lists: LogCutTest). The lock: the test above. */
+    @Test
+    fun neitherFileIsBackedUp() {
+        for (rules in listOf("backup_rules", "data_extraction_rules")) assertFalse(rules, File("src/main/res/xml/$rules.xml").readText().contains("path=\"widget"))
     }
 }

@@ -41,7 +41,7 @@ import java.util.UUID
  * posts all it missed. Alarms are dropped on reboot, app update and a revoked
  * grant — [Rearm] arms again from the stored rows.
  */
-class Notifications(private val activity: Activity, private val diag: (String) -> Unit = {}, private val host: () -> String?) {
+class Notifications(private val activity: Activity, private val diag: (String) -> Unit = {}, private val inFront: () -> Boolean = { false }, private val host: () -> String?) {
     private val waiting = mutableListOf<(String) -> Unit>()
     private var stage = 0
     private val back = ReturnGate()
@@ -65,6 +65,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             }
             "notifications.schedule" -> {
                 val h = host() ?: return reply(0, null)
+                TodayWidget.commit(activity, all = inFront())
                 reply(schedule(activity, h, args?.optJSONArray("items") ?: JSONArray(), args?.optJSONArray("openTags")), null)
             }
             "notifications.test" -> {
@@ -80,7 +81,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             "notifications.openRestriction" -> reply(batteryScreens(activity).any { runCatching { activity.startActivity(it) }.isSuccess }, null)
             // The native action queue (bridge contract v1, epic med-inf4): listed in shell.ops, which is the
             // page's gate for repeats. [Act] (the Take / Snooze buttons, med-inf4.6) fills it.
-            "notifications.actions" -> reply(host()?.let { actions(activity, it) } ?: JSONArray(), null)
+            // A widget Take still in its Undo minute goes first: an app in front must not show that dose open (bd med-3p2h.3).
+            "notifications.actions" -> TodayWidget.commit(activity, all = inFront()).also { reply(host()?.let { actions(activity, it) } ?: JSONArray(), null) }
             "notifications.ackActions" -> {
                 host()?.let { ack(activity, it, args?.optJSONArray("ids")) }
                 reply(true, null)
@@ -194,7 +196,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // A row without a tag gets its own id, so none replaces another still in the shade; a tagged
             // row posts under its tag, so a repeat replaces its predecessor (and alerts again).
             var id = s.getInt(NEXT_ID, 1)
-            val shown = latestPerTag(due)
+            // Taken on the widget a moment ago: no ring, although the row is still there for an Undo.
+            val shown = latestPerTag(due).filterNot { TodayWidget.covers(context, h, it) }
             for (row in shown) {
                 val tag = row.optString("tag").ifEmpty { null }
                 post(context, h, tag, if (tag != null) 0 else id, row)
@@ -218,6 +221,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> arm(context)
             }
+            // The boot took the alarm of a Take in its Undo minute with it.
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED) TodayWidget.commit(context, all = true)
         }
     }
 
@@ -237,6 +242,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // The action name only: no tag, med ids or text.
             Log.i("Notifications", "button $action queued=$queued")
             if (queued) Push.live?.get()?.notificationAction(host)
+            if (queued && action == "take") TodayWidget.refresh(context)
         }
     }
 
@@ -435,6 +441,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private fun rowTags(rows: JSONArray) = objects(rows).mapNotNull { it.optString("tag").ifEmpty { null } }
         private fun strings(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.opt(it) as? String }
 
+        internal fun queued(c: Context, host: String) = queued(store(c), host)
+
         /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
         private fun queued(s: SharedPreferences, host: String): List<JSONObject> =
             objects(runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull())
@@ -460,7 +468,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val drop = strings(ids).toSet()
             if (drop.isEmpty()) return
             val s = store(c)
-            s.edit().putString(QUEUE + host, JSONArray(queued(s, host).filter { it.optString("id") !in drop }).toString()).commit()
+            val (done, left) = queued(s, host).partition { it.optString("id") in drop }
+            TodayWidget.acked(c, host, done.filter { it.optString("action") == "take" })
+            s.edit().putString(QUEUE + host, JSONArray(left).toString()).commit()
         }
 
         /**
@@ -501,10 +511,16 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             return out
         }
 
-        /** Appends a press; a newer one replaces the same tag's un-acked press of the same action; at most [QUEUE_CAP]. */
-        internal fun enqueue(queue: List<JSONObject>, a: JSONObject): List<JSONObject> =
-            (queue.filterNot { it.optString("tag") == a.optString("tag") && it.optString("action") == a.optString("action") } + a)
-                .takeLast(QUEUE_CAP)
+        /**
+         * Appends a press; it replaces the same tag's un-acked press of the same action only when it names all of
+         * that one's meds (a widget Take may name others of the slot); at most [QUEUE_CAP].
+         */
+        internal fun enqueue(queue: List<JSONObject>, a: JSONObject): List<JSONObject> {
+            val meds = strings(a.optJSONArray("medIds")).toSet()
+            return (queue.filterNot {
+                it.optString("tag") == a.optString("tag") && it.optString("action") == a.optString("action") && meds.containsAll(strings(it.optJSONArray("medIds")))
+            } + a).takeLast(QUEUE_CAP)
+        }
 
         /**
          * A button press ([Act]): queue it for the vault the row came from, take the tag's notification
@@ -635,12 +651,13 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         }
 
         /** Opens [host]'s vault on a sanitized [path] ([tappedPath]); also the Today widget's tap. */
-        internal fun tap(c: Context, host: String, path: String): PendingIntent {
-            // The URL is the intent's identity, so each row target keeps its own PendingIntent.
-            val i = Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
+        internal fun tap(c: Context, host: String, path: String): PendingIntent =
+            PendingIntent.getActivity(c, 0, tapIntent(c, host, path), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        /** The URL is the intent's identity, so each row target keeps its own PendingIntent. */
+        internal fun tapIntent(c: Context, host: String, path: String): Intent =
+            Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            return PendingIntent.getActivity(c, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        }
 
         /** The vault the last schedule came from; null after [clear]. */
         internal fun host(c: Context): String? = store(c).getString(HOST, null)

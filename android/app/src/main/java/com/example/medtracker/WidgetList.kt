@@ -10,7 +10,7 @@ import java.util.Locale
 
 /**
  * The Today widget's list (bridge contract v1, epic med-3p2h B) and what it shows at a given moment
- * (screens-meds-widget.html WD1-WD10, WD16). No Android UI types, no clock and no storage in here:
+ * (screens-meds-widget.html WD1-WD10, WD12, WD16). No Android UI types, no clock and no storage in here:
  * [TodayWidget] owns those, WidgetListTest runs this on the JVM.
  */
 object WidgetList {
@@ -81,11 +81,36 @@ object WidgetList {
         return (0 until a.length()).map { a.getJSONObject(it) }
     }
 
-    enum class Kind { ROWS, LATER, DONE, EMPTY, STALE, SIGNED_OUT }
+    /** NO_LIST: the app is set up but this phone holds no list, a full phone could not keep it. */
+    enum class Kind { ROWS, LATER, DONE, EMPTY, STALE, NO_LIST, SIGNED_OUT }
 
-    /** One planned time on the widget: "Candecor", "Due" / "Next" / "Missed", "20:00" ("Mon 23:30" once its day is over). */
-    data class Row(val names: String, val label: String, val time: String, val meds: Int) {
+    /**
+     * A Take of these doses the list does not know yet. UNDO: saved, in its minute. WAITING: its minute is over
+     * and a full phone could not queue it. STORED: queued for the page, or replayed by it since this list;
+     * it only counts, its row is gone (WD2). [names]: one per med id.
+     */
+    enum class TakeState { UNDO, WAITING, STORED }
+    data class Take(val slotUnix: Long, val medIds: List<String>, val names: List<String>, val atMs: Long, val state: TakeState) {
+        val at get() = atMs / 1000
+    }
+
+    /** Seconds a Take can be undone. */
+    const val UNDO_FOR = 60L
+
+    /** What a row's button does. LOG opens the take sheet and writes nothing. */
+    enum class Button { NONE, TAKE, UNDO, LOG }
+
+    /**
+     * One planned time on the widget: "Candecor", "Due" / "Next" / "Missed", "20:00" ("Mon 23:30" once its day
+     * is over); "Taken" with the time of the press. [medIds]: the doses its button takes.
+     */
+    data class Row(
+        val names: String, val label: String, val time: String, val meds: Int,
+        val button: Button = Button.NONE, val slotUnix: Long = 0, val medIds: List<String> = emptyList(),
+        val url: String = ReminderPath.FALLBACK, val take: Take? = null,
+    ) {
         val missed get() = label == "Missed"
+        val waiting get() = take?.state == TakeState.WAITING
     }
 
     /**
@@ -106,11 +131,11 @@ object WidgetList {
      * [listHost]: the vault the list came from; [host]: the vault the shell has open (Notifications.host).
      * [phone]: the phone's zone. A list with fixedZone uses its own for everything instead (which day is
      * today, midnight, every time shown); without it the two must agree, or the list is out of date.
+     * [takes]: this vault's Takes the list does not know yet. [full]: no room in the queue, Take becomes Log.
      */
-    fun frame(plan: Plan?, listHost: String?, host: String?, now: Long, phone: ZoneId): Frame {
-        if (plan == null || host == null || listHost != host) {
-            return Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone")
-        }
+    fun frame(plan: Plan?, listHost: String?, host: String?, now: Long, phone: ZoneId, takes: List<Take> = emptyList(), full: Boolean = false): Frame {
+        if (host == null) return Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone")
+        if (plan == null || listHost != host) return Frame(Kind.NO_LIST, "Open the app to see today's doses")
         val own = if (plan.fixedZone) runCatching { ZoneId.of(plan.timeZone) }.getOrNull() else phone.takeIf { sameZone(plan.timeZone, it) }
         val zone = own ?: phone
         fun at(unix: Long) = Instant.ofEpochSecond(unix).atZone(zone)
@@ -123,32 +148,48 @@ object WidgetList {
         }
         fun endOf(date: LocalDate) = date.plusDays(1).atStartOfDay(zone).toEpochSecond()
 
+        // Who took which dose; a queued Take beats a saved one, it can no longer be undone.
+        val taker = takes.sortedBy { it.state }.flatMap { t -> t.medIds.map { (t.slotUnix to it) to t } }.toMap()
+        fun Item.taker(d: Dose) = taker[slotUnix to d.medId]?.takeIf { d.state == "open" }
         // Every planned time with an open dose, and when it leaves: its own day's end or slot + logAfter, the later (WD16).
         val open = plan.days.flatMap { d ->
-            d.items.filter { it.open.isNotEmpty() }.map { it to maxOf(endOf(d.date), it.slotUnix + plan.logAfter) }
-        }.sortedBy { it.first.slotUnix }
-        val next = (open.flatMap { (i, end) -> listOf(i.slotUnix - plan.showBefore, i.slotUnix, i.slotUnix + plan.missedAfter, end) } + endOf(today))
+            d.items.map { i -> i.copy(doses = i.open.filter { i.taker(it) == null }) }.filter { it.doses.isNotEmpty() }
+                .map { it to maxOf(endOf(d.date), it.slotUnix + plan.logAfter) }
+        }
+        val next = (open.flatMap { (i, end) -> listOf(i.slotUnix - plan.showBefore, i.slotUnix, i.slotUnix + plan.missedAfter, i.slotUnix + plan.logAfter, end) } +
+            takes.filter { it.state == TakeState.UNDO }.map { it.at + UNDO_FOR } + endOf(today))
             .filter { it > now }.min()
         val updated = "Updated " + (if (fresh) "" else made.format(DATE) + " ") + made.format(HM)
 
         val doses = day.items.flatMap { it.doses }
-        val taken = doses.count { it.state == "taken" }
+        val taken = day.items.sumOf { i -> i.doses.count { it.state == "taken" || i.taker(it) != null } }
         val skipped = doses.count { it.state == "skipped" }
         val count = "$taken of ${doses.size} ${if (doses.size == 1) "dose" else "doses"}"
 
-        val rows = open.filter { (i, end) -> now >= i.slotUnix - plan.showBefore && now < end }.map { (i, _) ->
-            val slot = at(i.slotUnix)
+        fun clock(unix: Long) = at(unix).let { it.format(if (it.toLocalDate() < today) DAY_HM else HM) }
+        fun late(slot: Long) = now >= slot + plan.missedAfter
+        val due = open.filter { (i, end) -> now >= i.slotUnix - plan.showBefore && now < end }.map { (i, _) ->
             Row(
-                i.open.joinToString(", ") { it.name },
+                i.doses.joinToString(", ") { it.name },
+                if (now < i.slotUnix) "Next" else if (late(i.slotUnix)) "Missed" else "Due",
+                clock(i.slotUnix), i.doses.size,
                 when {
-                    now < i.slotUnix -> "Next"
-                    now < i.slotUnix + plan.missedAfter -> "Due"
-                    else -> "Missed"
+                    now < i.slotUnix -> Button.NONE
+                    full || now >= i.slotUnix + plan.logAfter -> Button.LOG
+                    else -> Button.TAKE
                 },
-                slot.format(if (slot.toLocalDate() < today) DAY_HM else HM), i.open.size,
+                i.slotUnix, i.doses.map { it.medId }, i.url,
             )
         }
-        val later = day.items.filter { it.open.isNotEmpty() }.minOfOrNull { it.slotUnix }
+        // Without the usual limits: a Take that is not queued is on no other record.
+        val pressed = takes.filter { it.state != TakeState.STORED }.mapNotNull { t ->
+            val names = t.medIds.zip(t.names).filter { taker[t.slotUnix to it.first] === t }.map { it.second }
+            if (names.isEmpty()) null else Row(names.joinToString(", "), "Taken", clock(t.at), names.size,
+                if (t.state == TakeState.UNDO) Button.UNDO else Button.NONE, t.slotUnix, t.medIds, take = t)
+        }
+        // The one just pressed keeps its place; one not saved stands between missed and due.
+        val rows = (due + pressed).sortedWith(compareBy<Row> { if (it.waiting) 1 else if (late(it.slotUnix)) 0 else 2 }.thenBy { it.slotUnix })
+        val later = day.items.filter { i -> i.open.any { i.taker(it) == null } }.minOfOrNull { it.slotUnix }
         return when {
             rows.isNotEmpty() -> Frame(Kind.ROWS, if (doses.isEmpty()) "No doses today" else count, null, updated, rows, next)
             // No row, so today's open doses are all still ahead of their window.
