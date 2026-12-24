@@ -4170,6 +4170,15 @@ describe('replaceAllRecords(fn) computes its set inside the records lock (med-o7
     expect(ids).toEqual(['note-1', 'weight-0', 'weight-1', 'weight-late']);
     expect((await readStore('pending')).map((p) => p.recordId).sort()).toEqual(['note-1', 'weight-late']);
   });
+
+  // bd med-y5xo: another tab marked the store incomplete meanwhile.
+  it('a merge that replaces nothing leaves the queue whole', async () => {
+    const ctx = { accountId, ...(await deriveDataKeys(generateDEK())) };
+    await writeRecord(ctx, 'weight', { recordId: 'weight-1', weight: 80 });
+    await seedMeta({ integrityErrors: 1, lastSnapshotSeq: 7 });
+    expect(await replaceAllRecords((here) => ({ records: here, dropPendingIds: new Set(['weight-1']) }), { armImport: true })).toBe(false);
+    expect((await readStore('pending')).map((p) => p.recordId)).toEqual(['weight-1']);
+  });
 });
 
 // bd med-wi09.12 R3-1: two tabs share one IndexedDB store but each keeps its own

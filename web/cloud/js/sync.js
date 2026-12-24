@@ -569,16 +569,17 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
   // edit stale.
   const replaced = await withRecordsLock(async () => {
     let records = input;
+    let drop = new Set(); // leaves the queue in the replace's own tx, or not at all
+    const queued = await readPending(); // before the rows: a write after this has another token and stays
     if (typeof input === 'function') {
       const computed = await input(await readAllRecords());
       records = computed.records;
-      const drop = computed.dropPendingIds;
-      if (drop && drop.size > 0) await clearPending([...drop]);
+      drop = computed.dropPendingIds ?? drop;
     }
-    const pending = await readPending();
+    const pending = queued.filter((p) => !drop.has(p.recordId));
     const snapshotById = new Map(records.map((r) => [r.recordId, r]));
     const overlay = [];
-    const losingPending = [];
+    const losingPending = queued.filter((p) => drop.has(p.recordId)).map((p) => p.recordId);
     const repairs = [];
     const pendingIds = new Set(pending.map((p) => p.recordId));
     const here = reduceAcked ? await readAllRecords() : [];
@@ -602,7 +603,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         }
       }
     }
-    const tokens = new Map(pending.map((p) => [p.recordId, p.token]));
+    const tokens = new Map(queued.map((p) => [p.recordId, p.token]));
     // A pending local row `r` against the snapshot: `row` is what to lay over
     // the snapshot (null: the snapshot copy stands), `lose` whether its pending
     // entry leaves the queue. Synchronous: it also runs inside the clearing tx.
