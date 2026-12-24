@@ -553,7 +553,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // the import ends in a reload. A merge writes nothing: the account keeps
         // its own choice, absent included. A file restore keeps what the file says.
         async importAll(json, { mode, source } = {}) {
-            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
+            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags, getSyncStatus }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
                 import('/js/apishim.js'),
@@ -580,6 +580,12 @@ window.MedTrackerCloudReady = (async function boot() {
             // replace happens, so local data is untouched.
             if (!(await isBootstrapped())) {
                 throw new Error('Sync not ready — connect to the internet and reopen the app before importing.');
+            }
+            // A merge uploads this store as the whole account, and one marked
+            // incomplete is not (sync.js bootstrap, bd med-w614). A replace is:
+            // the file is the whole truth then.
+            if (merge && (await getSyncStatus(ctx)).integrityErrors > 0) {
+                throw new Error('This device doesn\'t have all of your account\'s records yet, so it can\'t merge. Connect to the internet, reopen the app and try again.');
             }
             // Mark before the wipe: a crash between replaceAllRecords and the
             // marker would let the next open re-bootstrap the stale server
@@ -757,7 +763,7 @@ window.MedTrackerCloudReady = (async function boot() {
             err.specifier = specifier;
             throw err;
         };
-        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh, allRecordTags }] = await Promise.all([
+        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh, allRecordTags, STORE_FAILED_TEXT }] = await Promise.all([
             import('/js/apishim.js').catch(tagSpecifier('/js/apishim.js')),
             import('/js/sync.js').catch(tagSpecifier('/js/sync.js')),
         ]);
@@ -1089,6 +1095,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 if (st.authExpired) throw new Error('Session expired · tap Re-authenticate to sync');
                 if (st.updateRequired) throw new Error('Update required · reload to keep syncing');
                 if (st.offline) throw new Error('Offline · showing what\'s on this device');
+                if (st.storeFailed) throw new Error(STORE_FAILED_TEXT);
                 return { arrived: getRecordsChangeCount() !== before };
             });
         };

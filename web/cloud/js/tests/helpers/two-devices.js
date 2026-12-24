@@ -2,7 +2,7 @@
 // real crypto, an IndexedDB per device (bd med-y5xo, bd med-w614).
 //
 // The caller's afterEach undoes the globals: vi.unstubAllGlobals(),
-// vi.resetModules() and, after failRecordPutOnce, vi.restoreAllMocks().
+// vi.resetModules() and, after failRecordPut(Once), vi.restoreAllMocks().
 import { vi } from 'vitest';
 import { IDBFactory, IDBKeyRange, IDBObjectStore } from 'fake-indexeddb';
 import { deriveDataKeys, generateDEK } from '../../crypto.js';
@@ -22,11 +22,14 @@ export function syncServer() {
   const s = {
     opsDown: false, // GET /api/sync/ops answers 503
     snapshotStatus: 0, // non-zero: POST /api/sync/snapshot is refused with it
+    snapshotGarbled: false, // GET /api/sync/snapshot answers a ciphertext nobody can decrypt
+    requests: [], // 'GET ops', 'POST snapshot', … in order
     snapshots: [], // the seqs of the snapshots that landed
     tags: () => ops.map((o) => o.record_type_tag),
     fetch: async (url, init) => {
       const u = new URL(String(url), 'https://account.example');
       const post = init?.method === 'POST' ? JSON.parse(init.body) : null;
+      s.requests.push(`${post ? 'POST' : 'GET'} ${u.pathname.split('/').pop()}`);
       if (u.pathname === '/api/sync/ops' && post) {
         const assigned = post.ops.map((op) => { lastSeq += 1; ops.push({ ...op, seq: lastSeq }); return lastSeq; });
         return json({ assigned });
@@ -47,7 +50,7 @@ export function syncServer() {
         }
         return new Response(null, { status: 204 });
       }
-      if (u.pathname === '/api/sync/snapshot') return snapshot ? json(snapshot) : new Response(null, { status: 204 });
+      if (u.pathname === '/api/sync/snapshot') return snapshot ? json(s.snapshotGarbled ? { ...snapshot, ct: btoa('garbled ciphertext') } : snapshot) : new Response(null, { status: 204 });
       throw new Error(`unexpected fetch ${url}`);
     },
   };
@@ -72,15 +75,17 @@ export async function device(server, ctx) {
   };
 }
 
-// The next write of record `id` into any device's `records` store fails and
-// aborts its transaction, as IndexedDB does on a full disk; later ones work.
-export function failRecordPutOnce(id) {
+// The next `times` writes of record `id` into any device's `records` store fail
+// and abort their transaction, as IndexedDB does on a full disk; later ones work,
+// as do all after vi.restoreAllMocks().
+export const failRecordPutOnce = (id) => failRecordPut(id, 1);
+export function failRecordPut(id, times = Infinity) {
   const realPut = IDBObjectStore.prototype.put;
-  let left = 1;
+  let left = times;
   vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function put(value, ...rest) {
     const req = realPut.call(this, value, ...rest);
     if (left && this.name === 'records' && value?.recordId === id) {
-      left = 0;
+      left -= 1;
       this.transaction.abort();
     }
     return req;

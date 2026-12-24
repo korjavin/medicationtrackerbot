@@ -85,6 +85,12 @@ let offline = false;
 // 401 = server session expired — distinct from network-offline. Pending ops are
 // never dropped; the user re-runs the passkey ceremony to re-mint the session.
 let authExpired = false;
+// Why this device could not store what it pulled last (the error's name; a full
+// disk, mostly), else null (bd med-w614). The cursor stays below the change, so
+// nothing is pushed or compacted until a pull gets past it: a push would be
+// predicted from a cursor known to be behind.
+let storeFailed = null;
+let healTried = false; // pullOnOpen's one reload of a marked store per page load
 // 426 = the server's writer gate (med-wi09.5): this build is too old to write.
 // Not a write error and not offline: pushes pause for the rest of this page
 // load, pulls keep running, 'pending' is kept untouched (and so still exports),
@@ -525,10 +531,12 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // replace's own tx, whatever cleared it since markForceSnapshotPending.
 // `afterLoss` (local mode's loss screen only): leave the mark that this restore
 // is complete, in the replace's own tx (RESTORED_KEY, probeLocalRecords).
+// `meta` (bootstrap only, bd med-w614): sync_meta values to put in the replace's
+// own tx, so the cursor never claims a snapshot the store does not hold.
 // `newLog` (local mode only; undefined = never look): to the app's own log these
 // rows are a new store, so the generation changes in the replace's own tx:
 // whenever the store had one, and with true also when it had none.
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog } = {}) {
+export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog, meta = {} } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -671,6 +679,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         for (const id of losingPending) dropIfStill(id, tokens.get(id));
         for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
         if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
+        for (const [key, value] of Object.entries(meta)) tx.objectStore('sync_meta').put(value, key);
         if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
         if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
         if (newLog === undefined) return;
@@ -742,6 +751,7 @@ export async function resetLocalSync(ctx) {
   bootstrapped = false;
   // A flight that read the pre-wipe meta must not stand in for the re-bootstrap.
   bootstrapInFlight = null;
+  storeFailed = null;
   resetBootstrapBackoff();
   offline = false;
   authExpired = false;
@@ -1184,6 +1194,23 @@ async function applyIncoming(recordType, record, epoch) {
   });
 }
 
+// Throws unless `record` has an id IndexedDB can store it under. Without one it
+// can never be stored, on any device: it counts as unreadable (bd med-w614).
+function requireStorableId(record) {
+  indexedDB.cmp(record.recordId, record.recordId);
+}
+
+// The rule for every write of localLastSeq (bd med-w614): this store holds
+// every op up to it. A snapshot is uploaded at the cursor and the server deletes
+// every op below it, so a cursor past something this device does not hold
+// deletes that for everybody. What fails to DECODE is junk or beyond reading;
+// what fails to STORE must be pulled again, so there the cursor stays.
+//
+// The one exception is a snapshot that does not decode: the cursor passes it (a
+// fetch loop otherwise), and integrityErrors > 0 marks the store as incomplete.
+// A marked store uploads no snapshot (maybeSnapshot) and takes no Keep-both
+// import (cloud-boot importAll). A stored snapshot or resetLocalSync clears it.
+//
 // Returns true once the local mirror is at a known cursor. False means "did not
 // bootstrap" — callers that would otherwise proceed on a stale cursor must bail.
 // null is a falsy "did not bootstrap" too, but without a fetch (stranded import):
@@ -1200,7 +1227,8 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
   // bootstrap is reachable from pullTail's compaction branch — which flushPending
   // reaches on any write — so the guard has to live here, at the one place that
   // calls replaceAllRecords.
-  if ((await readMeta()).forceSnapshotPending) return null;
+  const meta = await readMeta();
+  if (meta.forceSnapshotPending) return null;
   const kData = await getKData(ctx);
   let snapRes;
   try {
@@ -1224,9 +1252,18 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
   }
   offline = false;
   authExpired = false;
-  let lastSnapshotSeq = 0;
+  // A cursor that moves back (an import that landed late, a heal) starts a new
+  // generation: a pull or push still in flight, in any tab, must not put the old
+  // cursor back over the replaced store.
+  const cursorAt = (seq) => ({
+    localLastSeq: seq, lastSnapshotSeq: seq, importBumpSeq: null, integrityErrors: 0,
+    ...(seq < (meta.localLastSeq ?? 0) ? { [SYNC_GEN_KEY]: crypto.randomUUID() } : {}),
+  });
+  let records = null;
+  let cursor = cursorAt(0); // 204
   if (snapRes.status === 200) {
     const body = await snapRes.json();
+    cursor = cursorAt(body.snapshot_seq);
     try {
       const plaintext = await decryptSnapshot({
         kData,
@@ -1238,21 +1275,28 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
       // Snapshots are gzip-then-encrypt (magic 0x1f 0x8b); legacy uncompressed
       // ones start with raw JSON, so sniff and gunzip only when compressed.
       const json = isGzip(plaintext) ? await gunzip(plaintext) : plaintext;
-      const records = JSON.parse(new TextDecoder().decode(json));
-      if (!(await replaceAllRecords(records, { reduceAcked, epoch }))) return null;
-      lastSnapshotSeq = body.snapshot_seq;
+      const parsed = JSON.parse(new TextDecoder().decode(json));
+      parsed.forEach(requireStorableId);
+      records = parsed;
     } catch {
-      // Undecryptable snapshot (tampered ct or key mismatch): surface it and
+      // Unreadable snapshot (tampered ct or key mismatch): mark the store and
       // still advance the cursor past the compaction floor. Otherwise pullTail
       // sees snapshot_seq > localLastSeq(0), re-bootstraps, fails again, and
-      // spins in a tight fetch loop that never resolves. Mirrors the per-op
-      // decrypt-failure handling below (advance past the bad seq).
-      const { integrityErrors } = await readMeta();
-      if (!(await writeMetaIfEpoch(epoch, { integrityErrors: integrityErrors + 1 }))) return null;
-      lastSnapshotSeq = body.snapshot_seq;
+      // spins in a tight fetch loop that never resolves.
+      cursor = {
+        localLastSeq: Math.max(meta.localLastSeq ?? 0, body.snapshot_seq), lastSnapshotSeq: body.snapshot_seq,
+        importBumpSeq: null, integrityErrors: meta.integrityErrors || 1,
+      };
     }
   }
-  if (!(await writeMetaIfEpoch(epoch, { localLastSeq: lastSnapshotSeq, lastSnapshotSeq, importBumpSeq: null }))) return null;
+  try {
+    const landed = records ? await replaceAllRecords(records, { reduceAcked, epoch, meta: cursor }) : await writeMetaIfEpoch(epoch, cursor);
+    if (!landed) return null;
+  } catch (err) {
+    storeFailed = err?.name || 'Error';
+    return false; // nothing moved: retried on the bootstrap backoff
+  }
+  storeFailed = null;
   return true;
 }
 
@@ -1268,8 +1312,14 @@ let bootstrapInFlight = null;
 let bootstrapBackoffMs = 0;
 let bootstrapRetryAt = 0;
 function resetBootstrapBackoff() {
+  if (storeFailed) return; // a full disk closes the store too: no reason to retry sooner
   bootstrapBackoffMs = 0;
   bootstrapRetryAt = 0;
+}
+// Shared with a pull that could not store a change (storeFailed, bd med-w614).
+function backOffBootstrap() {
+  bootstrapBackoffMs = Math.min(bootstrapBackoffMs * 2 || BOOTSTRAP_BACKOFF_MIN_MS, BOOTSTRAP_BACKOFF_MAX_MS);
+  bootstrapRetryAt = Date.now() + bootstrapBackoffMs;
 }
 
 export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
@@ -1291,10 +1341,7 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
     const ok = await bootstrap(ctx);
     if (ok) { bootstrapped = true; resetBootstrapBackoff(); return; }
     // Back off only this attempt's failed fetch: a forceSnapshotPending refusal (null) never left the device.
-    if (ok === false) {
-      bootstrapBackoffMs = Math.min(bootstrapBackoffMs * 2 || BOOTSTRAP_BACKOFF_MIN_MS, BOOTSTRAP_BACKOFF_MAX_MS);
-      bootstrapRetryAt = Date.now() + bootstrapBackoffMs;
-    }
+    if (ok === false) backOffBootstrap();
   })().finally(() => { if (bootstrapInFlight === flight) bootstrapInFlight = null; });
   flight.forced = force;
   bootstrapInFlight = flight;
@@ -1302,7 +1349,7 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
 }
 
 async function pullTail(ctx) {
-  const epoch = await captureEpoch();
+  let epoch = await captureEpoch();
   const kData = await getKData(ctx);
   for (;;) {
     const meta = await readMeta();
@@ -1319,7 +1366,8 @@ async function pullTail(ctx) {
       return;
     }
     // Cheapest possible clock reference: the response's own `Date` header.
-    await noteServerDate(res, startedAt);
+    // Never worth failing a pull for: a disk this full fails below, where it counts.
+    await noteServerDate(res, startedAt).catch(() => {});
     if (!res.ok) {
       if (isAuthExpiredStatus(res.status)) {
         authExpired = true;
@@ -1347,7 +1395,11 @@ async function pullTail(ctx) {
     if (typeof body.snapshot_seq === 'number' && (body.snapshot_seq > meta.localLastSeq || importLanded)) {
       // Transient failure, or a stranded import that must be pushed first: either
       // way the cursor didn't move, so looping would spin. Retry next open.
-      if (!(await bootstrap(ctx, { reduceAcked: !importLanded, epoch }))) return;
+      if (!(await bootstrap(ctx, { reduceAcked: !importLanded, epoch }))) {
+        if (storeFailed) backOffBootstrap();
+        return;
+      }
+      epoch = await captureEpoch(); // it may have started a new generation
       // The whole mirror was replaced (e.g. a peer's full-vault import), and
       // the tail above the snapshot is usually empty — so nothing below would
       // repaint. Every type may have changed.
@@ -1356,41 +1408,56 @@ async function pullTail(ctx) {
     }
     const applied = new Set();
     if (epochMoved(epoch)) return; // pre-wipe page (bd med-7jgk)
-    if (await adoptLedgerCut(body.ledger_cut_at, epoch)) applied.add(LEDGERCUT_RECORD_TYPE);
-    for (const op of body.ops || []) {
-      const { recordType, recordId } = parseTag(op.record_type_tag);
-      try {
-        const plaintext = await decryptRecord({
-          kData,
-          accountId: ctx.accountId,
-          recordType,
-          recordId,
-          seq: op.seq,
-          nonce: fromBase64(op.nonce),
-          ct: fromBase64(op.ct),
-        });
-        const won = await applyIncoming(recordType, JSON.parse(new TextDecoder().decode(plaintext)), epoch);
+    try {
+      if (await adoptLedgerCut(body.ledger_cut_at, epoch)) applied.add(LEDGERCUT_RECORD_TYPE);
+      for (const op of body.ops || []) {
+        const { recordType, recordId } = parseTag(op.record_type_tag);
+        let record;
+        try {
+          const plaintext = await decryptRecord({
+            kData,
+            accountId: ctx.accountId,
+            recordType,
+            recordId,
+            seq: op.seq,
+            nonce: fromBase64(op.nonce),
+            ct: fromBase64(op.ct),
+          });
+          record = JSON.parse(new TextDecoder().decode(plaintext));
+          requireStorableId(record);
+        } catch {
+          // Unreadable op — almost always the benign seq-in-AAD mis-prediction
+          // junk a concurrent writer leaves behind (flushPending re-posts a good
+          // copy under a fresh seq), not tampering. Counting these as
+          // "integrity" warnings would fire on ordinary multi-device use, so
+          // just skip the row and advance. Genuine tamper detection lives on the
+          // snapshot decrypt path (bootstrap), which has no benign-failure case.
+          record = null;
+        }
+        const won = record && await applyIncoming(recordType, record, epoch);
         if (won === EPOCH_MOVED) return;
         if (won) applied.add(won);
-      } catch {
-        // Unreadable op — almost always the benign seq-in-AAD mis-prediction
-        // junk a concurrent writer leaves behind (flushPending re-posts a good
-        // copy under a fresh seq), not tampering. Counting these as
-        // "integrity" warnings would fire on ordinary multi-device use, so
-        // just skip the row and advance. Genuine tamper detection lives on the
-        // snapshot decrypt path (bootstrap), which has no benign-failure case.
+        // A pre-wipe pull stops here (bd med-7jgk).
+        if (!(await writeMetaIfEpoch(epoch, recordType === 'importbump'
+          ? { localLastSeq: op.seq, importBumpSeq: op.seq }
+          : { localLastSeq: op.seq }))) return;
       }
-      // A pre-wipe pull stops here (bd med-7jgk).
-      if (!(await writeMetaIfEpoch(epoch, recordType === 'importbump'
-        ? { localLastSeq: op.seq, importBumpSeq: op.seq }
-        : { localLastSeq: op.seq }))) return;
+      // tailCaughtUpAt: only here, on the last page of a successful pull — the
+      // one moment the mirror provably holds the whole account. hasCaughtUp()
+      // reads it (bd med-ejgf); lastSyncedAt is also stamped by any accepted
+      // push, so it cannot say that. resetLocalSync clears both with sync_meta.
+      if (!(await writeMetaIfEpoch(epoch, body.next ? { lastSyncedAt: Date.now() } : { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;
+    } catch (err) {
+      // Read but not stored: the cursor stays below it and the pull ends here.
+      storeFailed = err?.name || 'Error';
+      backOffBootstrap();
+      notifyRecordsChanged(applied, ORIGIN_EXTERNAL); // the rows before it did land
+      return;
     }
-    // tailCaughtUpAt: only here, on the last page of a successful pull — the
-    // one moment the mirror provably holds the whole account. hasCaughtUp()
-    // reads it (bd med-ejgf); lastSyncedAt is also stamped by any accepted
-    // push, so it cannot say that. resetLocalSync clears both with sync_meta.
-    if (!(await writeMetaIfEpoch(epoch, body.next ? { lastSyncedAt: Date.now() } : { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;
-    if (!body.next) tailPulls += 1;
+    if (!body.next) {
+      tailPulls += 1;
+      if (storeFailed) { storeFailed = null; resetBootstrapBackoff(); }
+    }
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);
     if (!body.next) break;
   }
@@ -1479,6 +1546,8 @@ async function maybeSnapshot(ctx) {
   const epoch = await captureEpoch();
   const meta = await readMeta();
   if (meta.localLastSeq === null) return;
+  // An incomplete store must not become the account (see bootstrap, bd med-w614).
+  if (meta.integrityErrors > 0 || storeFailed) return;
   // A wedged device holds unsynced optimistic records in 'records' that the
   // server REFUSED as ops (flushPending early-returned without clearing them).
   // Snapshotting publishes the whole local store as the compaction floor, so it
@@ -1781,6 +1850,12 @@ async function flushPendingUnlocked(ctx) {
   if ((await readMeta()).syncWedged) return false;
   // Writer gate hit earlier this page load: re-posting gets the same 426.
   if (updateRequired) return false;
+  // The last pull could not store a change (bd med-w614): get past it first.
+  if (storeFailed) {
+    if (Date.now() < bootstrapRetryAt) return false;
+    await pullTail(ctx);
+    if (storeFailed) return false;
+  }
   const kData = await getKData(ctx);
   // Convergence under concurrent writers. Each record's AAD binds account_seq
   // (docs' "Seq assignment vs AAD"), but the client can't know its assigned
@@ -1945,7 +2020,7 @@ async function flushPendingUnlocked(ctx) {
     mispredicts++;
     if (mispredicts >= FLUSH_MAX_ATTEMPTS) return false;
     await pullTail(ctx);
-    if (offline || authExpired) return false; // couldn't advance — retry next open / after re-auth
+    if (offline || authExpired || storeFailed) return false; // couldn't advance — retry next open / after re-auth
   }
 }
 
@@ -1959,6 +2034,8 @@ async function flushPendingUnlocked(ctx) {
 // would otherwise start the next retry — an unbounded upload loop while the
 // snapshot keeps failing. Open/visibility/online/reauth drains still retry.
 export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
+  // A wake is no reason to think the disk has room again (bd med-w614).
+  if (storeFailed && !retryForcedSnapshot && Date.now() < bootstrapRetryAt) return;
   await bootstrapIfNeeded(ctx, { force: true });
   // A pending forced snapshot (a C2e full-vault import a prior session couldn't
   // complete offline) means the LOCAL store is authoritative and must be PUSHED
@@ -1972,7 +2049,17 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
     if (retryForcedSnapshot) await tryForceSnapshot(ctx);
     if ((await readMeta()).forceSnapshotPending) return;
   }
+  // A store marked incomplete (see bootstrap) loads the saved state again, once
+  // per page load: replaced, not merged, because a row that is only here may be
+  // one a peer's import removed. The pull below brings back what is above it.
+  const heal = !healTried && (await readMeta()).integrityErrors > 0;
+  if (heal) {
+    healTried = true;
+    await bootstrap(ctx);
+    if (offline || authExpired) healTried = false; // nothing was downloaded
+  }
   await pullTail(ctx);
+  if (heal) invalidateAndRefresh(allRecordTags());
   await flushPending(ctx);
   await maybeSnapshot(ctx);
 }
@@ -2066,7 +2153,7 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
     .catch((e) => { rejected = typeof e?.name === 'string' && /^\w{1,40}$/.test(e.name) ? e.name : 'Error'; }) // also lands in sync status; retried on the next event
     .finally(() => {
       drainInFlight = null;
-      const failed = authExpired ? 'auth-expired' : updateRequired ? 'update-required' : offline ? 'offline' : rejected;
+      const failed = authExpired ? 'auth-expired' : updateRequired ? 'update-required' : offline ? 'offline' : storeFailed || rejected;
       const arrived = getRecordsChangeCount() !== before;
       drainSettled(ctx);
       // A mid-session expiry (the common case for a non-sliding 30-day
@@ -2268,7 +2355,7 @@ export async function isSyncWedged() {
 // written like put.
 export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTERNAL, { flush = true, ifAbsent = false, ifMatchTs, update = null } = {}) {
   // A write never skips a bootstrap on the backoff window (bd med-nqgd).
-  await bootstrapIfNeeded(ctx, { force: true });
+  await bootstrapIfNeeded(ctx, { force: !storeFailed });
   const meta = await readMeta();
   const { stamped, wrote } = await stampAndPut(recordType, record, {
     ifAbsent, ifMatchTs, update, skewMs: meta.clockSkewMs, pending: true,
@@ -2805,6 +2892,8 @@ export async function getOrCreateNK(ctx) {
   return finalNk;
 }
 
+export const STORE_FAILED_TEXT = 'This device can\'t store new changes — free up some space';
+
 // Sync-status indicator (Task 3): derived entirely from local sync-engine
 // state, no dedicated status API.
 export async function getSyncStatus(ctx) {
@@ -2827,6 +2916,7 @@ export async function getSyncStatus(ctx) {
     authExpired,
     updateRequired,
     integrityErrors: meta.integrityErrors,
+    storeFailed,
     snapshotError: meta.snapshotError || null,
     writeError: meta.writeError || null,
     clockSkewMs: meta.clockSkewMs || 0,
@@ -2841,6 +2931,7 @@ export async function describeSyncStatus(ctx) {
   // "Offline" for it is exactly the red herring this state exists to replace.
   parts.push(status.authExpired ? 'Session expired — re-authenticate' : status.offline ? 'Offline' : status.lastSyncedAt ? `Synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}` : 'Not yet synced');
   if (status.pendingCount > 0) parts.push(`${status.pendingCount} pending`);
+  if (status.storeFailed) parts.push(STORE_FAILED_TEXT);
   if (status.integrityErrors > 0) parts.push(`${status.integrityErrors} sync-integrity warning(s)`);
   // 413 is the quota; any other permanent 4xx is a refusal we can't name, so
   // say the honest general thing rather than guessing "full".
