@@ -324,26 +324,31 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
                 expect((await window.apiCallDirect('/api/workout/sessions/next')).variant_id).toBe(variants[1].id);
             });
 
-            it(`${name} keeps sets that land between the check and the delete`, async () => {
+            it(`${name} keeps sets and a log that land between the check and the delete`, async () => {
                 const { window, records } = env;
                 const { variants } = await makeRotatingGroup(window, ['Push', 'Pull', 'Legs']);
                 const { session } = await window.apiCallDirect('/api/workout/sessions/next');
                 await log(window, session.id);
                 const [row] = await records.list('exerciselog');
-                const plan = JSON.stringify([await records.list('workoutsession'), await records.list('workoutrotation')]);
-                // The empty row is filled in right before its delete, whichever way that is written.
+                // Right before its delete, whichever way that is written, the empty row is filled in and a second log arrives.
+                const late = { ...row, recordId: 'log-late', id: row.id + 1, exercise_id: 2, notes: 'late' };
                 for (const fn of ['del', 'putIfUnchanged']) {
                     const real = records[fn].bind(records);
                     records[fn] = async (type, ...args) => {
-                        if (type === 'exerciselog') await records.put(type, { ...row, sets_completed: 3, status: 'completed', clientTs: row.clientTs + 5 });
+                        if (type === 'exerciselog') {
+                            await records.put(type, { ...row, sets_completed: 3, status: 'completed', clientTs: row.clientTs + 5 });
+                            await records.put(type, late);
+                        }
                         return real(type, ...args);
                     };
                 }
 
-                await expect(swap(window, session.id, variants)).rejects.toThrow(REASON);
+                await swap(window, session.id, variants);
 
-                expect(await records.list('exerciselog')).toEqual([expect.objectContaining({ recordId: row.recordId, sets_completed: 3 })]);
-                expect(JSON.stringify([await records.list('workoutsession'), await records.list('workoutrotation')])).toBe(plan);
+                expect(await records.list('exerciselog')).toEqual([
+                    expect.objectContaining({ recordId: row.recordId, sets_completed: 3 }),
+                    expect.objectContaining({ recordId: 'log-late', notes: 'late' }),
+                ]);
             });
         }
 

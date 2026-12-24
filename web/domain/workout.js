@@ -2428,13 +2428,13 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // snooze, notes, exercise_snapshot), matching the body the re-materialization
   // used to hand back.
   async function nextVariant(id) {
-    const { session, group } = await swappableSlot(id);
+    const { session, group, logs } = await swappableSlot(id);
     const by = { replanned: session.id };
     const cursorId = await resolveVariantId(group);
     // A skip cut short left the slot on its own day and the plan past it: the
     // next day is where the plan stands, not one further.
     const planIsPast = (await slotVariantId(group, session)) !== cursorId;
-    await replaceSlotVariant(session, group, async () => {
+    await replaceSlotVariant(session, group, logs, async () => {
       if (!planIsPast) return advanceRotation(group.id, by);
       await moveRotation(group.id, cursorId, by);
       return cursorId;
@@ -2446,7 +2446,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // in-place slot replacement; the cursor jumps to variantId.
   async function setVariant(id, variantId) {
     const vid = Number(variantId);
-    const { session, group, onIt } = await swappableSlot(id, vid);
+    const { session, group, logs, onIt } = await swappableSlot(id, vid);
     const variant = Number.isInteger(vid) && vid > 0
       ? await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, vid)
       : null;
@@ -2454,7 +2454,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       throw invalidRequest('variant does not belong to the session\'s group', 'invalid_request');
     }
     if (onIt) return; // nothing to write
-    await replaceSlotVariant(session, group, async () => {
+    await replaceSlotVariant(session, group, logs, async () => {
       await moveRotation(group.id, vid, { replanned: session.id });
       return vid;
     });
@@ -2463,13 +2463,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // A day change never deletes logged work (bd med-k5eq): a not-started session
   // can hold some (the assistant logs without Start, or another device did).
   // Own code: apiCall passes it on, so the app can show this text.
-  async function refuseIfLogged(sessionId) {
-    const logs = await activeRecords(WORKOUT_RECORD_TYPES.LOG);
-    if (logs.some((l) => l.session_id === sessionId && holdsWork(l))) {
-      throw invalidRequest('Day not changed: your next workout already has sets or notes.', 'precondition_failed');
-    }
-  }
-
+  // `logs`: the rows judged empty here, the only ones the swap may delete.
   // `vid`: the picked day, when there is one. `onIt`: the slot and the EFFECTIVE
   // cursor are both on it already (a fresh plan has no rotation row yet and
   // getNext falls back to the first day), so there is nothing to refuse.
@@ -2483,22 +2477,21 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     if (!group) throw invalidRequest('workout group not found', 'not_found');
     if (!group.is_rotating) throw invalidRequest('workout group does not use rotation', 'invalid_request');
     const onIt = session.variant_id === vid && (await resolveVariantId(group)) === vid;
-    if (!onIt) await refuseIfLogged(session.id);
-    return { session, group, onIt };
+    const logs = (await activeRecords(WORKOUT_RECORD_TYPES.LOG)).filter((l) => l.session_id === session.id);
+    if (!onIt && logs.some(holdsWork)) {
+      throw invalidRequest('Day not changed: your next workout already has sets or notes.', 'precondition_failed');
+    }
+    return { session, group, logs, onIt };
   }
 
   // moveCursor advances/moves the rotation and returns the slot's new variant.
-  async function replaceSlotVariant(session, group, moveCursor) {
-    const id = session.id;
-    // Remove the session's empty rows: they were planned against the variant
-    // being swapped out. Compare-and-swap, one above the version read (bd
-    // med-k5eq): sets that land in the row meanwhile, here or on a device not
-    // synced yet, outrank the delete. Work that landed since swappableSlot
-    // looked refuses the swap here, still before the plan moves.
-    for (const l of (await activeRecords(WORKOUT_RECORD_TYPES.LOG)).filter((l) => l.session_id === id && !holdsWork(l))) {
+  async function replaceSlotVariant(session, group, logs, moveCursor) {
+    // Remove the empty rows swappableSlot judged: they were planned against the
+    // variant being swapped out. Never list again, and only the version it read
+    // (bd med-k5eq): a log or sets that land meanwhile stay.
+    for (const l of logs) {
       await records.putIfUnchanged(WORKOUT_RECORD_TYPES.LOG, { recordId: l.recordId, clientTs: 0, deleted: true }, l);
     }
-    await refuseIfLogged(id);
     // advanceRotation may itself re-point this session (it sweeps the group's
     // untouched future pendings at the derived floor); the explicit write below
     // lands after it and wins, so the order is safe either way. The doubled
