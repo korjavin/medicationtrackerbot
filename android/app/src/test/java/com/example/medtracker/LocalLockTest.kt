@@ -106,6 +106,7 @@ class LocalLockTest {
             stopped()
             assertTrue("covered", holds(true))
             finish(attempt, ok, cancelled = !ok, now = 1000)
+            assertTrue("covered until the return, a yes too", holds(true))
             started(1000 + back)
         }
         assertFalse("the PIN screen hands back: open, no second PIN", answered(true, LocalLock.AWAY_MS).holds(true))

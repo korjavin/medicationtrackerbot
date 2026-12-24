@@ -30,8 +30,8 @@ class LocalLock(on: Boolean) {
     var failed = false
         private set
 
-    /** Concealed and bridge closed. Local mode only: an account has its own passkey unlock. */
-    fun holds(local: Boolean) = local && on && state != State.UNLOCKED
+    /** Concealed and bridge closed, a yes that came while away too until [started]. Local mode only: an account has its own passkey unlock. */
+    fun holds(local: Boolean) = local && on && (state != State.UNLOCKED || answeredAway != null)
 
     fun background() {
         if (!on) return
