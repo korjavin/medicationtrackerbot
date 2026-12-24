@@ -9,7 +9,7 @@ steps:
   - On the empty day add by Search, by Scan, by Photo and by Describe
   - On an earlier day tap Photo and pick a photo taken today
   - On an earlier day tap Photo, cancel, open Today, tap Log, then Photo, and pick a photo taken today
-  - On an earlier day tap Add, then Enter manually, and save
+  - On an earlier day tap Add, then the link to enter it by hand, and save
   - Between midnight and 05:00 tap Add on Yesterday
   - Leave Food open past midnight, come back, tap Add
   - On today tap Add, change the day in the sheet, save
