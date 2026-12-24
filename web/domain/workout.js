@@ -1765,6 +1765,10 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // names the plan day, so a slot put on another day (repointSlot,
   // replaceSlotVariant) counts again. Rows closed by an app without the mark
   // are known by their status or completed_at.
+  // ponytail: row, then cursor, are two writes, as before. A stop between them
+  // leaves the plan one day behind (the user can pick the day), which is milder
+  // than the other order, where it leaves a day out. One transaction over both
+  // records closes it, if that is ever seen.
   async function closeSession(session, fields) {
     const moved = session.status === 'skipped' || session.status === 'completed' || !!session.completed_at
       || session.plan_moved_variant_id === session.variant_id;
