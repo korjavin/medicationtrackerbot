@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { loadFrontendEnv, nestedControls } from './helpers/frontend-harness.js';
 import { installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -177,6 +177,7 @@ describe('Up next card (kit WN1-WN6)', () => {
     expect(el.querySelector('.wg-wn__info .wg-meta').textContent).toBe('3 exercises · Bench press, Dips, Cable fly');
     expect(el.querySelector('.wg-wn-day .wg-meta').textContent).toBe('Day 1 of 7 · then Back & Biceps');
     expect(footLabels(c)).toEqual(['Skip today', 'Start workout']);
+    expect(nestedControls(c)).toEqual([]); // bd med-su2q
     expect(action(c, 'start').classList.contains('wg-btn--primary')).toBe(true);
     expect(action(c, 'skip').classList.contains('wg-btn--primary')).toBe(false);
     const row = c.querySelector('#workout-start-empty-row');

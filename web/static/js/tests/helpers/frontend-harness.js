@@ -174,6 +174,18 @@ export function clickRowAction(row, label) {
   return item;
 }
 
+// Every control inside another control under root, as "outer > inner" (bd
+// med-su2q): a screen reader takes a button as one element, so a button in it
+// cannot be reached. Must be [].
+const CONTROLS = 'button, a[href], input, select, textarea, [tabindex="0"], [role="button"], [role="link"], [role="menuitem"]';
+export function nestedControls(root) {
+  const name = (el) => `${el.tagName.toLowerCase()}.${el.className} "${el.getAttribute('aria-label') || el.textContent.trim()}"`;
+  return Array.from(root.querySelectorAll(CONTROLS)).flatMap((el) => {
+    const outer = el.parentElement.closest(CONTROLS);
+    return outer ? [`${name(outer)} > ${name(el)}`] : [];
+  });
+}
+
 // Pull to refresh (features/app-refresh.js): one finger drags down dy px from
 // the top of the page and lets go. jsdom has no Touch constructor, so the
 // events carry plain { clientY } touches. Pass { release: false } to stop

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadDataStoreEnv } from './helpers/data-store-harness.js';
+import { nestedControls } from './helpers/frontend-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -15,6 +16,7 @@ const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const EMPTY_STATE_JS = path.join(REPO_ROOT, 'web/static/js/components/empty-state.js');
 const WG_ICONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-icons.js');
 const WG_CHIP_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-chip.js');
+const WG_ROW_ACTIONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-row-actions.js');
 const WG_OFFER_CARD_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-offer-card.js');
 const WG_SPARKLINE_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-sparkline.js');
 const TODAY_JS = path.join(REPO_ROOT, 'web/static/js/features/today.js');
@@ -30,6 +32,7 @@ function loadRenderEnv() {
     window.eval(fs.readFileSync(EMPTY_STATE_JS, 'utf8'));
     window.eval(fs.readFileSync(WG_ICONS_JS, 'utf8'));
     window.eval(fs.readFileSync(WG_CHIP_JS, 'utf8'));
+    window.eval(fs.readFileSync(WG_ROW_ACTIONS_JS, 'utf8'));
     window.eval(fs.readFileSync(WG_OFFER_CARD_JS, 'utf8'));
     window.eval(fs.readFileSync(WG_SPARKLINE_JS, 'utf8'));
     window.eval(fs.readFileSync(TODAY_JS, 'utf8'));
@@ -240,18 +243,23 @@ describe('Today v2 — Next up', () => {
         env.render(s, root, { now: NOW, onDeeplink });
         let row = root.querySelector('[data-next="workout"]');
         expect(row.getAttribute('data-action')).toBe('start-workout');
-        expect(row.getAttribute('aria-label')).toBe('Start Daily split');
-        expect(row.getAttribute('role')).toBe('button');
+        const body = () => row.querySelector('.wg-row__body');
+        expect(body().getAttribute('aria-label')).toBe('Start Daily split');
+        expect(body().getAttribute('role')).toBe('button');
+        expect(body().tabIndex).toBe(0);
+        expect(row.hasAttribute('role')).toBe(false);
 
         // Pending today: the row tap is Start (WorkoutSessions.start keeps its confirm, WR2).
         row.querySelector('.wg-row__title').click();
         expect(env.window.WorkoutSessions.start).toHaveBeenCalledWith(7);
         expect(env.window.WorkoutNextCard.openEdit).not.toHaveBeenCalled();
-        row.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        body().dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         expect(env.window.WorkoutSessions.start).toHaveBeenCalledTimes(2);
 
-        // Buttons are not double-fired by the row handler.
-        row.querySelector('.wg-btn[data-action="start-workout"]').click();
+        // Buttons are not double-fired by the row handler, nor is a key on them.
+        const startBtn = row.querySelector('.wg-btn[data-action="start-workout"]');
+        startBtn.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        startBtn.click();
         expect(env.window.WorkoutSessions.start).toHaveBeenCalledTimes(3);
         row.querySelector('[data-action="view-workout"]').click();
         expect(onDeeplink).toHaveBeenCalledWith('workouts');
@@ -263,7 +271,7 @@ describe('Today v2 — Next up', () => {
         env.render(s, root, { now: NOW, onDeeplink });
         row = root.querySelector('[data-next="workout"]');
         expect(row.getAttribute('data-action')).toBe('resume-workout');
-        expect(row.getAttribute('aria-label')).toBe('Resume Daily split');
+        expect(body().getAttribute('aria-label')).toBe('Resume Daily split');
         row.querySelector('.wg-row__title').click();
         expect(env.window.WorkoutSessions.open).toHaveBeenCalledWith(7);
         row.querySelector('.wg-btn[data-action="resume-workout"]').click();
@@ -279,6 +287,16 @@ describe('Today v2 — Next up', () => {
         expect(env.window.WorkoutSessions.start).toHaveBeenCalledTimes(3);
     });
 
+    // bd med-su2q: the row was a button around its buttons, and TalkBack saw only the row.
+    it('Take, View and Start stand beside the row\'s own button, none inside another control', () => {
+        env.render(busyState(), root, { now: NOW });
+        const names = (kind) => [...root.querySelectorAll(`[data-next="${kind}"] :is(button, [role="button"])`)]
+            .map((b) => b.getAttribute('aria-label') || b.textContent.trim());
+        expect(names('workout')).toEqual(['Start Daily split', 'View', 'Start']);
+        expect(names('med')[1]).toMatch(/^Take/);
+        expect(nestedControls(root)).toEqual([]);
+    });
+
     it('a later day\'s workout row tap opens the plan day and never starts it (med-gmyf early start stays on the button)', () => {
         env.window.WorkoutNextCard = { openEdit: vi.fn() };
         env.window.WorkoutSessions = { start: vi.fn(), open: vi.fn() };
@@ -289,7 +307,7 @@ describe('Today v2 — Next up', () => {
         const row = root.querySelector('[data-next="workout"]');
         expect(row.getAttribute('data-action')).toBe('open-workout-plan');
         row.querySelector('.wg-row__title').click();
-        row.dispatchEvent(new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        row.querySelector('.wg-row__body').dispatchEvent(new env.window.KeyboardEvent('keydown', { key: ' ', bubbles: true }));
         expect(env.window.WorkoutNextCard.openEdit).toHaveBeenCalledTimes(2);
         expect(env.window.WorkoutSessions.start).not.toHaveBeenCalled();
         row.querySelector('.wg-btn[data-action="start-workout"]').click();
@@ -1038,7 +1056,7 @@ describe('Trackers card', () => {
         allowConsoleNoise();
         env = loadDataStoreEnv({ initialCache: { trackers: JSON.parse(JSON.stringify(list)) } });
         const w = env.window;
-        for (const f of [UTILS_JS, MODAL_MANAGER_JS, WG_PAGE_JS, EMPTY_STATE_JS, WG_ICONS_JS, WG_CHIP_JS, WG_SPARKLINE_JS, TODAY_JS]) {
+        for (const f of [UTILS_JS, MODAL_MANAGER_JS, WG_PAGE_JS, EMPTY_STATE_JS, WG_ICONS_JS, WG_CHIP_JS, WG_ROW_ACTIONS_JS, WG_SPARKLINE_JS, TODAY_JS]) {
             w.eval(fs.readFileSync(f, 'utf8'));
         }
         root = w.document.createElement('div');
@@ -1844,7 +1862,7 @@ describe('W4 protect-your-data card', () => {
         allowConsoleNoise();
         env = loadDataStoreEnv({});
         const w = env.window;
-        for (const f of [EMPTY_STATE_JS, WG_ICONS_JS, WG_CHIP_JS, WG_OFFER_CARD_JS, WG_SPARKLINE_JS, TODAY_JS]) {
+        for (const f of [EMPTY_STATE_JS, WG_ICONS_JS, WG_CHIP_JS, WG_ROW_ACTIONS_JS, WG_OFFER_CARD_JS, WG_SPARKLINE_JS, TODAY_JS]) {
             w.eval(fs.readFileSync(f, 'utf8'));
         }
         w.document.documentElement.classList.add('wg-local-vault');

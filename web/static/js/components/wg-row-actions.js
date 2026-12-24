@@ -12,9 +12,14 @@
 //       label?,       // names the row for the More button ("More actions for …")
 //       trail?,       // element the More button goes into (default: row)
 //       tapEdits?,    // a tap on the row (outside its controls) → onEdit
-//       more?,        // false: no More button/menu; with tapEdits the row is a focusable
-//                     // role=button named by label, Enter edits
+//       more?,        // false: no More button/menu; with tapEdits the row's text is a
+//                     // role=button named by label, Enter / Space edits
 //   }) → row
+//
+//   WGRowActions.tapRow(row, open, label?) — a row that opens something and may
+//   hold buttons. A tap anywhere outside its controls opens; the role=button is
+//   its .wg-row__body, never the row: a screen reader sees a button as one
+//   element and reaches nothing inside it (bd med-su2q).
 //
 // The row itself becomes the swipe host (.wg-swipe.wg-swipe--host): its
 // content slides left while the actions slide in, so row layout and
@@ -93,6 +98,23 @@
         fn(e);
     }
 
+    function bodyButton(row, open, label) {
+        const body = row.querySelector('.wg-row__body');
+        body.setAttribute('role', 'button');
+        body.tabIndex = 0;
+        if (label) body.setAttribute('aria-label', label);
+        body.addEventListener('keydown', (e) => {
+            if (e.target !== body || (e.key !== 'Enter' && e.key !== ' ')) return;
+            e.preventDefault();
+            open(e);
+        });
+    }
+
+    function tapRow(row, open, label) {
+        bodyButton(row, open, label);
+        row.addEventListener('click', (e) => { if (!e.target.closest('button')) open(e); });
+    }
+
     function attach(row, opts) {
         const o = opts || {};
         const edit = o.onEdit && { label: 'Edit', icon: 'pencil', onClick: o.onEdit };
@@ -124,16 +146,9 @@
         row.appendChild(acts);
 
         // more: false — no overflow menu (the row tap is the only edit path, e.g.
-        // a My meds "Not in use" row); the row itself takes focus and Enter edits.
+        // a My meds "Not in use" row); the row's text takes focus and Enter edits.
         if (o.more === false) {
-            if (o.tapEdits && o.onEdit) {
-                row.tabIndex = 0;
-                row.setAttribute('role', 'button');
-                if (o.label) row.setAttribute('aria-label', o.label);
-                row.addEventListener('keydown', (e) => {
-                    if (e.key === 'Enter' && e.target === row) { e.preventDefault(); o.onEdit(e); }
-                });
-            }
+            if (o.tapEdits && o.onEdit) bodyButton(row, o.onEdit, o.label);
             bindSwipe(row, o, swipeActs);
             return row;
         }
@@ -250,5 +265,5 @@
         }
     }
 
-    window.WGRowActions = { attach, swipeIntent };
+    window.WGRowActions = { attach, swipeIntent, tapRow };
 })();

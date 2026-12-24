@@ -7,7 +7,7 @@
 // The Photo / Describe review flow is covered by food.ai-mode.test.js.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv, setPageClock } from './helpers/frontend-harness.js';
+import { loadFrontendEnv, nestedControls, setPageClock } from './helpers/frontend-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
 async function settle(n = 5) {
@@ -132,6 +132,7 @@ describe('Food Add sheet', () => {
         expect(document.getElementById('food-add-foot').classList.contains('hidden')).toBe(true);
         const row = results.querySelector('.wg-food-add__result');
         expect(row.querySelector('.wg-row__meta').textContent).toBe('60 g · 216 kcal' + 'Mine');
+        expect(nestedControls(sheet())).toEqual([]); // bd med-su2q
 
         row.querySelector('button[aria-label="Add Oat flakes 60 g"]').click();
         await settle(10);
@@ -581,6 +582,7 @@ describe('Food Add sheet', () => {
             expect(hidden('food-add-search-bar')).toBe(true);
             expect(hidden('food-add-time-btn')).toBe(true);
             const rows = Array.from(document.querySelectorAll('#food-add-med-list .wg-row'));
+            expect(nestedControls(sheet())).toEqual([]);
             expect(rows.map((r) => r.querySelector('.wg-row__title').textContent)).toEqual(['Ibuprofen · 400 mg', 'Paracetamol · 500 mg']);
             expect(rows[0].querySelector('.wg-row__meta').textContent).toMatch(/^12 left · last \d\d:\d\d$/);
             expect(rows[1].querySelector('.wg-row__meta').textContent).toBe('20 left');

@@ -16,7 +16,7 @@
 //     yet"
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { loadFrontendEnv, nestedControls } from './helpers/frontend-harness.js';
 
 describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
     let env;
@@ -480,6 +480,7 @@ describe('Workouts Stats sub-tab (Phase 7, Task 7)', () => {
         expect(rows.length).toBe(2);
         expect(rows[0].textContent).toContain('Squat');
         expect(rows[1].textContent).toContain('Bench');
+        expect(nestedControls(container)).toEqual([]); // bd med-su2q
     });
 
     it('omits the Top Exercises section when top_exercises is empty', () => {

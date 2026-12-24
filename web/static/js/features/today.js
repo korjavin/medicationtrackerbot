@@ -783,21 +783,13 @@
         const body = el('span', 'wg-row__body');
         const meta = el('span', 'wg-row__meta');
         const trail = el('span', 'wg-row__trail');
+        row.append(lead, body, trail);
         let action = null;
         // Tapping the row itself (not its buttons) runs open.
         const tappable = (label, dataAction, open) => {
             row.classList.add('wg-today-next__tap');
-            row.setAttribute('role', 'button');
-            row.setAttribute('tabindex', '0');
             row.setAttribute('data-action', dataAction);
-            row.setAttribute('aria-label', label);
-            row.addEventListener('click', (e) => {
-                if (e.target.closest && e.target.closest('.wg-btn')) return;
-                open();
-            });
-            row.addEventListener('keydown', (e) => {
-                if (e.target === row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); }
-            });
+            window.WGRowActions.tapRow(row, () => open(), label);
         };
 
         if (item.kind === 'med-missed-fold') {
@@ -888,7 +880,6 @@
         }
         body.appendChild(meta);
         if (action) trail.appendChild(action);
-        row.append(lead, body, trail);
         return row;
     }
 

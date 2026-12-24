@@ -7,7 +7,7 @@
 // surface as the shared sync chips.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clickRowAction, loadFrontendEnv } from './helpers/frontend-harness.js';
+import { clickRowAction, loadFrontendEnv, nestedControls } from './helpers/frontend-harness.js';
 import { loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 
 // "YYYY-MM-DD" (UTC) `days` from today, and the Monday of today's week
@@ -192,7 +192,10 @@ describe('Workouts history (Phase 7, Task 4)', () => {
         const row = container.querySelector('.wg-workouts-history-row');
         expect(row).not.toBeNull();
         expect(row.classList.contains('wg-row')).toBe(true);
-        expect(row.getAttribute('role')).toBe('button');
+        const body = row.querySelector('.wg-row__body');
+        expect(body.getAttribute('role')).toBe('button');
+        expect(body.tabIndex).toBe(0);
+        expect(nestedControls(container)).toEqual([]); // More beside it (bd med-su2q)
         expect(row.querySelector('.wg-workouts-history-row__name').textContent).toBe('Legs');
         expect(row.querySelector('.wg-workouts-slot-tag')).toBeNull();
 
@@ -394,6 +397,7 @@ describe('Workouts history (Phase 7, Task 4)', () => {
         expect(badge.textContent).toBe('Unfinished');
         expect(rows[0].querySelector('.wg-row__lead--warn')).not.toBeNull();
         expect(rows[0].querySelector('.wg-workouts-history-row__finish').textContent).toBe('Finish');
+        expect(nestedControls(container)).toEqual([]);
     });
 
     it('the Unfinished row\'s Finish completes it in place, without opening the session', async () => {

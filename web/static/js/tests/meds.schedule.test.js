@@ -9,7 +9,7 @@
 // Stop tracking (an optimistic full-record update, bd med-h1wk).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { clickRowAction, loadFrontendEnv } from './helpers/frontend-harness.js';
+import { clickRowAction, loadFrontendEnv, nestedControls } from './helpers/frontend-harness.js';
 
 const DAILY = JSON.stringify({ type: 'daily', times: ['08:20', '21:30'] });
 const AS_NEEDED = JSON.stringify({ type: 'as_needed' });
@@ -145,13 +145,15 @@ describe('Meds My meds list (kit MY1, bd med-5uwb.1)', () => {
         const row = rowOf(document, 6);
         expect(row.querySelector('.wg-swipe__more, .wg-swipe__menu')).toBeNull();
         expect(row.querySelector('.wg-meds-row__dates')).toBeNull();
-        expect(row.tabIndex).toBe(0);
-        expect(row.getAttribute('role')).toBe('button');
-        expect(row.getAttribute('aria-label')).toBe('Amoxicillin');
+        const body = row.querySelector('.wg-row__body');
+        expect(body.tabIndex).toBe(0);
+        expect(body.getAttribute('role')).toBe('button');
+        expect(body.getAttribute('aria-label')).toBe('Amoxicillin');
+        expect(nestedControls(document.getElementById('med-list'))).toEqual([]); // Log / Stop tracking beside it
         row.querySelector('.wg-meds-row__info').click();
         expect(editSpy).toHaveBeenCalledWith(6);
         editSpy.mockClear();
-        row.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        body.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
         expect(editSpy).toHaveBeenCalledWith(6);
         // Other groups keep the overflow.
         expect(rowOf(document, 1).querySelector('.wg-swipe__more')).not.toBeNull();
