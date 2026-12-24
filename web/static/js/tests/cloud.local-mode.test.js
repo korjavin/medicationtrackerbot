@@ -4691,7 +4691,13 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
 
         // The key goes with the first try that reaches the shell, also when it answers "write failed" (MainActivity.kt,
         // Shell.swift local.reset; AppRestartTest.kt); a locked phone drops nothing, so the next try says it again.
-        it.each(['write failed', 'locked'])('204, then the shell answers "%s": the next try asks our server nothing and says dropAttest again', async (answer) => {
+        // Locked, the app runs on and may enroll again: our server is asked again, and its "unknown" is our own delete.
+        it.each([
+            ['write failed', 'asks our server nothing', 1, 'The erase did not finish: some of your data may still be on this phone.',
+                () => new Response('404 page not found\n', { status: 404 })], // would ask "Erase anyway?"
+            ['locked', 'asks our server again', 2, 'The erase did not finish. Your records are still on this phone',
+                () => new Response(JSON.stringify({ error: 'install_unknown' }), { status: 401 })],
+        ])('204, then the shell answers "%s": the next try %s and says dropAttest again', async (answer, _, asked, said, next) => {
             await bootSettled(attestedInstall());
             reply.erase = () => new Response(null, { status: 204 });
             const real = bridge.getMockImplementation();
@@ -4699,15 +4705,15 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
                 if (op === 'local.reset') throw new Error(answer);
                 return real(op, args);
             });
-            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow(said);
             expect(replace).not.toHaveBeenCalled();
             bridge.mockImplementation(real);
-            reply.erase = () => new Response('404 page not found\n', { status: 404 }); // would ask "Erase anyway?"
+            reply.erase = next;
             const win = eraseWin(false);
             expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
             expect(win.safeConfirm).not.toHaveBeenCalled();
             expect(replace).toHaveBeenCalledWith('/');
-            expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(1);
+            expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(asked);
             expect(resets()).toEqual([['local.reset', { dropAttest: true }], ['local.reset', { dropAttest: true }]]);
         });
 

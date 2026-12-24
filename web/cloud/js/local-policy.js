@@ -188,6 +188,10 @@ let resumeHealthImport = () => {};
 // eraseDevice's installRecord, once the records are erased and only the shell's
 // part is missing. One page's: the next start clears it.
 let unfinished = null;
+// Our server deleted the install record for an erase the phone then did not
+// confirm. The app ran on and may have enrolled again, so the next try asks
+// again; "unknown" is then our own delete, and the key still goes. One page's.
+let recordDeleted = false;
 
 // Apple Health import (bd med-o7zq.9): the cloud's Settings row and run loop,
 // writing into the on-device store with nothing to flush, then rescheduling
@@ -1077,6 +1081,8 @@ export const LOCAL_VAULT = {
       try {
         keepEverything = await beginErase();
         installRecord = await eraseInstallRecord(win);
+        if (recordDeleted && installRecord === 'unknown') installRecord = 'deleted';
+        recordDeleted ||= installRecord === 'deleted';
         if (installRecord === 'failed') {
           keepEverything();
           sendWaiting();
@@ -1140,6 +1146,7 @@ export const LOCAL_VAULT = {
 // 'leaving'. Its screen is local-lost.js.
 export const checkStore = ({ win, onSlow }) => {
   unfinished = null;
+  recordDeleted = false;
   return checkLocalStore(shellNative(win), win, onSlow);
 };
 // The app's own log of every save (bd med-4kmt.14.3).
