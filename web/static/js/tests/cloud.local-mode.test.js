@@ -2367,15 +2367,35 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         document.dispatchEvent(new window.Event('visibilitychange'));
         await vi.waitFor(() => expect(input.checked).toBe(true));
 
-        // A rejected lock.set ("locked") flips back too.
+        // A rejected lock.set ("locked") flips back too, without a word, as
+        // the refused one above did.
+        const dialog = () => document.querySelector('.mt-confirm-modal');
+        let error = 'locked';
         bridge.mockImplementation(async (op) => {
-            if (op === 'lock.set') throw new Error('locked');
+            if (op === 'lock.set') throw new Error(error);
             return null;
         });
-        input.checked = false;
-        input.dispatchEvent(new window.Event('change'));
-        await vi.waitFor(() => expect(input.disabled).toBe(false));
-        expect(input.checked).toBe(true);
+        const flip = async (on) => {
+            input.checked = on;
+            input.dispatchEvent(new window.Event('change'));
+            await vi.waitFor(() => expect(input.disabled).toBe(false));
+            expect(input.checked).toBe(!on);
+        };
+        await flip(false);
+        expect(dialog()).toBeNull();
+
+        // The phone could not keep the choice (bd med-o7zq.50): the switch goes
+        // back and the app says so, both ways.
+        error = 'not stored';
+        for (const on of [false, true]) {
+            input.checked = !on;
+            await flip(on);
+            await vi.waitFor(() => expect(dialog()).not.toBeNull());
+            expect(dialog().textContent).toContain(
+                `The app lock couldn't be turned ${on ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.`);
+            dialog().querySelector('button').click();
+            await vi.waitFor(() => expect(dialog()).toBeNull());
+        }
 
         group.remove();
         // An older iOS shell rejects lock.status: no row.
