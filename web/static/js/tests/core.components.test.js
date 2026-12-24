@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -85,8 +85,11 @@ describe('createEmptyState / createOfflineEmptyState / createErrorState / create
             Object.defineProperty(window.navigator, 'onLine', { value: false, configurable: true });
             window.document.documentElement.classList.add('wg-local-vault');
             const el = window.createOfflineEmptyState();
-            expect(el.querySelector('.wg-empty__title').textContent).toBe('Nothing to show yet');
-            expect(el.textContent).not.toMatch(/cached|online/);
+            // The read of its own records failed: said, never "nothing" (med-4kmt.20).
+            expect(el.querySelector('span').textContent).toBe('Couldn’t load this.');
+            window.reloadCurrentTab = vi.fn();
+            el.querySelector('button').click();
+            expect(window.reloadCurrentTab).toHaveBeenCalledTimes(1);
         } finally {
             cleanup();
         }
@@ -103,7 +106,7 @@ describe('createEmptyState / createOfflineEmptyState / createErrorState / create
             expect(title(window.createOfflineEmptyState({ reason: new Error('vault locked') }))).toBe('Nothing to show yet');
             // Device-only mode never says "back online", whatever the reason.
             window.document.documentElement.classList.add('wg-local-vault');
-            expect(title(window.createOfflineEmptyState({ reason: new TypeError('Failed to fetch') }))).toBe('Nothing to show yet');
+            expect(window.createOfflineEmptyState({ reason: new TypeError('Failed to fetch') }).textContent).toBe('Couldn’t load this.Retry');
         } finally {
             cleanup();
         }

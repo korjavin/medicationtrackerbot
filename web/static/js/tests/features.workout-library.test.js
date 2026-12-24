@@ -41,6 +41,21 @@ describe('features/workout/library.js — split-file integration', () => {
     expect(window.WorkoutEdit.editingLibraryItemId).toBeNull();
   });
 
+  it('a list that cannot be read without an account: Retry reads it again and stays on the Exercises page', async () => {
+    const { window, document } = env;
+    document.documentElement.classList.add('wg-local-vault');
+    window.reloadCurrentTab = vi.fn(); // would close the page and land on Plans
+    let answer = null;
+    window.apiCall = vi.fn(async () => answer);
+    await window.loadExerciseLibrary();
+    const list = document.getElementById('exercise-library-list');
+    expect(list.textContent).toBe('Couldn’t load this.Retry');
+    answer = [{ id: 1, name: 'Bench Press' }];
+    list.querySelector('button').click();
+    await vi.waitFor(() => expect(list.textContent).toContain('Bench Press'));
+    expect(window.reloadCurrentTab).not.toHaveBeenCalled();
+  });
+
   it('showExerciseLibraryModal clears editingLibraryItemId and resets the form', () => {
     const { window, document } = env;
     window.WorkoutEdit.editingLibraryItemId = 999;

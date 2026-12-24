@@ -9,7 +9,7 @@
 // the layer those two open on (--z-confirm). Back closes them as anywhere
 // (app-back.js); with nothing open it leaves the app, and nothing here writes
 // before the person chose.
-import { restoreLost, startNewAfterLoss, checkStore, deviceName } from './local-policy.js';
+import { restoreLost, startNewAfterLoss, checkStore, restart, deviceName } from './local-policy.js';
 import { vaultToRecords } from '../../domain/vault.js';
 
 const ACCEPT = '.gz,.age,.json,application/gzip,application/json,application/octet-stream';
@@ -30,6 +30,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   // target into the URL: it would open a form in the app underneath. The next
   // load finds the target there, except after a loss: its record is gone, and
   // the restored app opens on Today (DL3).
+  const openTarget = win.handleDeepLinks;
   const dropTarget = () => { if (kind === 'lost') win.history.replaceState({}, '', '/'); };
   win.handleDeepLinks = dropTarget;
   dropTarget();
@@ -70,31 +71,45 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   if (kind === 'lost') lostScreen(); else unreadableScreen();
 
   // The page underneath is the app's empty markup: out of reach, not removed.
-  for (const node of doc.body.children) if (!node.matches('mt-modal, script, .wg-importexport-backdrop')) node.inert = true;
+  const under = [...doc.body.children].filter((node) => !node.inert && !node.matches('mt-modal, script, .wg-importexport-backdrop'));
+  for (const node of under) node.inert = true;
   doc.body.append(screen);
   title.focus();
+  // Takes the screen away again: the store was only slow (local-boot.js).
+  return () => {
+    screen.remove();
+    for (const node of under) node.inert = false;
+    win.handleDeepLinks = openTarget;
+  };
 
   function unreadableScreen() {
     title.textContent = 'Your records can’t be opened right now';
     lede.textContent = `They may still be on this ${device}. Please don’t uninstall the app or clear its storage, because that would delete them.`;
     facts.append(
+      fact('device', `Your ${device} may be full`, 'Free up some space first, for example by deleting videos.'),
       fact('refresh', '', `Try again. If that doesn’t help, restart the ${device} and open the app once more.`),
       fact('bell', 'Until this works, don’t rely on the app’s reminders.', 'Use another alarm for your medicines.'),
     );
     const again = button('wg-btn--primary wg-btn--lg', 'Try again', async () => {
       again.disabled = true;
       again.textContent = 'Trying…';
+      // Not opened in this process: on a full phone that can delete it. Goes on
+      // only where the shell cannot restart the app.
+      await restart({ fresh: true });
+      const ready = () => {
+        again.disabled = false;
+        again.textContent = 'Try again';
+        again.focus();
+      };
       const [verdict] = await Promise.all([
-        checkStore({ win }),
+        checkStore({ win, onSlow: ready }), // still waits, and reloads below
         new Promise((resolve) => { setTimeout(resolve, TRYING_MS); }),
       ]);
       if (verdict !== 'unreadable') {
         win.location.reload(); // whatever it is now, the next start says it
         return;
       }
-      again.disabled = false;
-      again.textContent = 'Try again';
-      again.focus();
+      ready();
     });
     foot.append(again);
   }
@@ -103,7 +118,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
     title.textContent = `Your records on this ${device} are gone`;
     lede.textContent = `The app’s storage on this ${device} is empty. You didn’t do anything wrong.`;
     facts.append(
-      fact('file', 'If you saved a backup file', 'It brings back the records you had when you saved it.'),
+      fact('file', 'If you saved a backup file', `It brings back the records you had when you saved it. If your ${device} is nearly full, free up some space first, but keep that file.`),
       fact('info', 'If you have no backup file', `We can’t bring the records back. They were only on this ${device}, and we have no copy.`),
       fact('bell', 'Reminders stop within a week', 'The ones already set still ring until then. After that, none ring until you restore or start new.'),
     );
