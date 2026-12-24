@@ -35,8 +35,8 @@ export default async function dbLossInBackup(ctx) {
   await lab.keepAll(app, 'whole');
   const base = (await lab.fullStart(app)).ids;
 
-  const watch = (ms) => shell(`(am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.DblLock --ei watch ${ms} > /dev/null 2>&1 &)`);
-  const backup = '(bmgr backupnow PKG > /data/local/tmp/dbl-bmgr 2>&1; echo $EPOCHREALTIME > /data/local/tmp/dbl-bmgr-end) &'.replace('PKG', pkg);
+  const watch = (ms) => shell(`setsid am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.DblLock --ei watch ${ms} < /dev/null > /dev/null 2>&1 & sleep 0.3`);
+  const backup = `setsid sh -c 'bmgr backupnow ${pkg} > /data/local/tmp/dbl-bmgr 2>&1; echo $EPOCHREALTIME > /data/local/tmp/dbl-bmgr-end' < /dev/null > /dev/null 2>&1 &`;
   const said = async (t) => (await shell(`logcat -d -v epoch -T ${t} -s dbl; true`)).split('\n').filter((l) => /watch /.test(l)).map((l) => ({ at: Number(l.trim().split(/\s+/)[0]), is: /watch (.*?) pid/.exec(l)[1] }));
   const trace = async (t) => (await shell(`logcat -d -b all -v epoch -T ${t} | grep -iE "Start proc [0-9]+:${pkg}|Killing [0-9]+:${pkg}|Force stopping ${pkg}|PFTBT|FullBackup|BackupManagerService|agent proc|full_backup|bindBackupAgent" | cut -c1-200 | tail -40; true`)).split('\n').map((x) => x.trim());
 

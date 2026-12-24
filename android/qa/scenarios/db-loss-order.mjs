@@ -34,7 +34,7 @@ export default async function dbLossOrder(ctx) {
   const ways = {
     'force-stop': `cmd activity force-stop ${pkg}`,
     'kill -9': 'kill -9 $old',
-    'am crash': `am crash ${pkg}`,
+    // No `am crash`: the crashed process lives on behind Android's dialog, and the wait for its end never came back.
   };
   for (const [way, stop] of Object.entries(ways)) for (let i = 0; i < OVERLAP; i++) await guard(`overlap ${way} ${i}`, async () => {
     await halt(); await lab.putBack(app, 'whole');

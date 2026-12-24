@@ -39,7 +39,10 @@ export async function run(ctx, heldOnly = false) {
     throw new Error(`the helper never said ${re}`);
   };
   // In the background: `am broadcast` comes back only when the receiver has finished, so after the lock was let go.
-  const send = (hold = 0) => shell(`(am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.DblLock --ei hold ${hold} > /dev/null 2>&1 &)`);
+  // A session of its own with no stdin: a plain `&` dies with the shell or keeps the shell open, by chance.
+  const send = (hold = 0) => shell(`setsid am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.DblLock --ei hold ${hold} < /dev/null > /dev/null 2>&1 & sleep 0.3`);
+  /** Android 15 starts the app's own process by itself after the helper's (its late boot message): end only that one. */
+  const endMain = async () => { await sleep(2000); const p = await lab.alive(); if (p) { await shell(`kill -9 ${p}`); await lab.gone(); } };
   const stillHeldSince = async (t) => !/lock (free|in-use|error)/.test(await shell(`logcat -d -v epoch -T ${t} -s dbl; true`)) && Boolean(await shell(`pidof ${pkg}:qalock; true`));
   const tryLock = async () => { const t = await lab.now(); await sleep(20); await send(); return (await said(t, /lock (in-use|free|error \S+) pid=/))[1]; };
   const expect = (key, ok, ...more) => { count(key, ok ? 'ok' : 'WRONG'); if (!ok) wrong++; log(ok ? 'LOCK' : 'LOCK WRONG', key, ...more); };
@@ -90,7 +93,7 @@ export async function run(ctx, heldOnly = false) {
   for (let i = 0; i < FIRST; i++) await attempt('java first', i, async () => {
     await lab.place(app, 'whole'); const before = await lab.whole(app);
     const t = await lab.now(); await sleep(20); await send(55_000);
-    const holder = (await said(t, /lock holding pid=(\d+)/))[1];
+    const holder = (await said(t, /lock holding pid=(\d+)/))[1]; await endMain();
     const held = await look(12_000);
     const stillHeld = (await stillHeldSince(t)) ? 'yes' : 'no';
     const during = await lab.whole(app);
@@ -102,7 +105,7 @@ export async function run(ctx, heldOnly = false) {
   // The cut finds the lock taken and half a record in the log: nothing may change. Healed by the next start.
   if (has) for (let i = 0; i < FIRST; i++) await attempt('in use, half a record', i, async () => {
     await lab.place(app, 'whole');
-    const t = await lab.now(); await sleep(20); await send(45_000); await said(t, /lock holding pid=(\d+)/);
+    const t = await lab.now(); await sleep(20); await send(45_000); await said(t, /lock holding pid=(\d+)/); await endMain();
     const name = lab.newest(await lab.files(app), /\.log$/);
     const b = lab.readFile(app, name); const p = parseLog(b);
     await lab.putFile(app, name, Buffer.concat([b, b.subarray(p.last.off, p.last.off + 7 + Math.floor(p.last.len / 2))]));
