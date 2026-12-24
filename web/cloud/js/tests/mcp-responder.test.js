@@ -516,15 +516,15 @@ describe('mcp-responder dispatch', () => {
       const dispatcher = createDispatcher({ router, now: () => Date.parse('2026-12-24T18:00:00Z') });
       const send = (operation_id, params) => dispatcher.handle('mcp_call', { operation_id, mode: 'write', intent: 'x', params });
       const bp = (measured_at) => send('health.bp.create', { measured_at, systolic: 120, diastolic: 80 });
-      for (const time of ['today 1pm', '12:00', '2026/12/24 12:00', '2026-12-24T8:00', '2026-12-24T25:00', '2026-13-45', '2026-02-30T12:00', ' 2026-12-24T12:00Z ']) {
+      for (const time of ['today 1pm', '12:00', '2026/12/24 12:00', '2026-12-24T8:00', '2026-12-24T25:00', '2026-13-45', '2026-02-30T12:00', '2026-02-30T12:00Z', '2026-02-30T12:00+01:00', '2026-02-30', ' 2026-12-24T12:00Z ']) {
         await expect(bp(time)).rejects.toThrow(`cannot read measured_at="${time}"`);
       }
       await expect(send('medications.intake.update', { updates: [{ id: 'a', status: 'TAKEN', taken_at: 'noon' }] })).rejects.toThrow('cannot read taken_at="noon"');
       expect(router).not.toHaveBeenCalled();
-      for (const time of ['2026-12-24', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']) await bp(time);
+      for (const time of ['2026-12-24', '1970-01-01T00:00Z', '2028-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']) await bp(time);
       await send('medications.update', { end_date: '' }).catch((e) => expect(e.message).not.toContain('cannot read'));
-      expect(router.mock.calls.slice(0, 4).map(([, , body]) => body.measured_at))
-        .toEqual(['2026-12-24', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
+      expect(router.mock.calls.slice(0, 6).map(([, , body]) => body.measured_at))
+        .toEqual(['2026-12-24', '1970-01-01T00:00Z', '2028-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
     });
 
     it('stores nothing when the account\'s zone cannot be read', async () => {

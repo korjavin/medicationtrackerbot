@@ -508,16 +508,23 @@ const DAY_AND_TIME = /^(today|yesterday|tomorrow)[T ]\s*(?:at\s+)?(\d{1,2}:\d{2}
 // A timestamp with Z or an offset, or a bare date: passed on as sent.
 const INSTANT_OR_DAY = /^\d{4}-\d{2}-\d{2}(?:$|[T ].*(?:Z|[+-]\d{2}:?\d{2})$)/i;
 
+// Date.parse turns 30 February into 2 March.
+function isRealDay(day) {
+  const ms = Date.parse(`${day}T00:00Z`);
+  return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(day);
+}
+
+// A time or bare date to pass on as sent.
+const isReadable = (raw) => INSTANT_OR_DAY.test(raw) && isRealDay(raw.slice(0, 10)) && !Number.isNaN(Date.parse(raw));
+
 function resolveZoneless(value, nowMs, timeZone) {
   const day = DAY_AND_TIME.exec(value);
   const said = day
     ? `${resolveToken(RELATIVE_DATE_DAYS[day[1].toLowerCase()], true, nowMs, timeZone)}T${day[2].padStart(5, '0')}`
     : value;
   const m = ZONELESS_TIME.exec(said);
-  const wallMs = m ? Date.parse(`${m[1]}T${m[2]}Z`) : NaN;
-  // Date.parse turns 30 February into 2 March.
-  const real = !Number.isNaN(wallMs) && new Date(wallMs).toISOString().startsWith(m[1]);
-  return !real ? undefined : new Date(localWallToUtcMs(wallMs, timeZone)).toISOString();
+  const wallMs = m && isRealDay(m[1]) ? Date.parse(`${m[1]}T${m[2]}Z`) : NaN;
+  return Number.isNaN(wallMs) ? undefined : new Date(localWallToUtcMs(wallMs, timeZone)).toISOString();
 }
 
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
@@ -559,7 +566,7 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
     }
     const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone);
     if (iso === undefined) {
-      if (value && !isDateOnly(prop) && (!INSTANT_OR_DAY.test(raw) || Number.isNaN(Date.parse(raw)))) unread.push(`${name}="${raw}"`);
+      if (value && !isDateOnly(prop) && !isReadable(raw)) unread.push(`${name}="${raw}"`);
       continue;
     }
     out[name] = said[name] = iso;
