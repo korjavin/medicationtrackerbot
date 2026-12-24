@@ -1,6 +1,8 @@
 // A damaged database is set aside before the engine can delete it (bd med-4kmt.22, docs/android.md → The cut of the
 // database log; testscenarios/android/damaged-records-kept.yaml). Dispatch alone, on API 34 (WebView 113) and 35 (124).
 // 1. The shapes that only look damaged (leveldb-log-cases.mjs): nothing is set aside and the engine opens every record.
+//    A write refused on a full phone with only the engine's clean-ups behind it (bd med-4kmt.24): repaired, every record there.
+//    With a save behind an unfinished end: set aside.
 // 2. The move forced to fail: the start as before it, and its line.
 // 3. A full phone, 12 tries with 3.5 MB and with no room: the damaged folder is complete in no_backup before any WebView,
 //    the loss screen shows (without room perhaps first "can't be opened"), the line is in the diagnostics.
@@ -12,7 +14,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeDisk } from '../full-disk.mjs';
 import { backup } from './file-backup.mjs';
-import { crc32c, mask, parseLog, repairSize } from '../leveldb-log.mjs';
+import { crc32c, decide, entriesBehind, mask, parseLog, repairSize } from '../leveldb-log.mjs';
 import { call, expect, makePhone } from '../local-state-lib.mjs';
 import { claimAccount } from './smoke.mjs';
 
@@ -51,7 +53,9 @@ export function valid(x, file) {
     const end = off + 7 + x.readUInt16LE(off + 4);
     const intact = x[off + 6] >= 1 && x[off + 6] <= 6 && end <= x.length && mask(crc32c(x, off + 6, end)) === x.readUInt32LE(off);
     if (!intact) { off++; continue; } // behind a half piece the next one starts anywhere
-    if (x[off + 6] === 1) {
+    // A real write batch (the clean-ups of med-4kmt.24) stays as it is.
+    const batch = file === 'log' && entriesBehind(Buffer.concat([Buffer.alloc(1), x.subarray(off, end)]), 0).length > 0;
+    if (x[off + 6] === 1 && !batch) {
       nothing[file](end - off - 7, i++).copy(out, off + 7);
       out.writeUInt32LE(mask(crc32c(out, off + 6, end)), off);
     }
@@ -107,7 +111,7 @@ export default async function badLog(ctx) {
     await shell(`cat /data/local/tmp/case.bin | run-as ${pkg} sh -c 'cat > ${phone.leveldb}/${target[file]}'`);
     expect(pull(`${phone.leveldb}/${target[file]}`).equals(all), 'the file did not land');
     await shell('logcat -c');
-    return parseLog(all);
+    return file === 'log' ? { ...parseLog(all), ...decide(all) } : parseLog(all);
   };
   /** From the page, as Copy diagnostics has it: on a full phone the line may only be in memory. */
   const line = async (file) => ((await call(page, 'diag.read')).result ?? '').split('\n').filter((l) => l.includes(`shell ${file} cut `)).at(-1)?.replace(/^\S+ /, '') ?? 'no line';
@@ -127,6 +131,29 @@ export default async function badLog(ctx) {
       expect(!(await aside()).length, `set aside: ${await aside()}`);
     });
   }
+
+  for (const name of ['refused-clean-ups', 'refused-empty-clean-up', 'refused-bare-header', 'refused-over-two-blocks']) {
+    await ctx.step(`log ${name}: repaired, opened with every record, the end kept`, async () => {
+      const p = await place('log', name);
+      expect(p.kind === 'repaired', `the rule says ${p.kind} ${p.why}`);
+      page = await phone.openTo('app', name);
+      const said = await line('log');
+      expect(said.includes(` cut repaired bytes=${p.size - p.keep} cleanups=${p.cleanUps} size=${p.size} `), said);
+      const now = new Set(await phone.stored(page));
+      const error = await engineError(shell);
+      r.opened.push({ file: 'log', name, said, records: now.size, expected: kept.length, error });
+      expect(now.size === kept.length && kept.every((x) => now.has(x)) && !error, `${now.size} records, not the ${kept.length} from before; ${error}`);
+      expect((await aside()).join() === 'wg-aside-1.end', `kept: ${await aside()}`);
+      expect((await shell(`stat -c %s ${ASIDE}/wg-aside-1.end`)) === String(p.size - p.keep), 'the kept end has another size');
+    });
+  }
+  await ctx.step('a save behind an unfinished end: set aside', async () => {
+    const p = await place('log', 'behind-save');
+    expect(p.kind === 'behind', `the rule says ${p.kind}`);
+    page = await phone.openTo('lost', 'behind-save');
+    expect(/ cut behind size=\d+ aside bytes=\d+ ms=/.test(await line('log')), await line('log'));
+    expect((await aside()).join() === 'wg-aside-1.leveldb', `set aside: ${await aside()}`);
+  });
 
   await ctx.step('the move fails: the start as before it, with its line', async () => {
     await place('log', 'hand-bad-middle');
