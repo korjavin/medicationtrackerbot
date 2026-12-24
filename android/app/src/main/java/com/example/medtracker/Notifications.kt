@@ -461,6 +461,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 meds.length() in 1..50 && (0 until meds.length()).all { (meds.opt(it) as? String)?.length in 1..64 }
         }
 
+        /** Writes what a full phone refused earlier; false: still not on the disk. */
+        internal fun onDisk(c: Context): Boolean = store(c).edit().commit()
+
         /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
         private fun queued(s: SharedPreferences, host: String): List<JSONObject> =
             objects(runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull())
