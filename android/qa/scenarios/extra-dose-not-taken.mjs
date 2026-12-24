@@ -71,11 +71,9 @@ export default async function extraDoseNotTaken(ctx) {
       return ln.qaSend.call(ln, items, openTags);
     };
   });
-  /** A new daily medication, due at the next full minute at least `lead` s away with no other reminder within 40 s. */
+  /** A new daily medication, due at the next full minute at least `lead` s away. */
   const newDose = async (lead) => {
-    let slot = Math.ceil(((await deviceNow()) + lead) / 60) * 60;
-    const others = (await stored().catch(() => [])).map((x) => x.fireAtUnix); // no list yet: none
-    while (others.some((at) => Math.abs(at - slot) <= 40)) slot += 60;
+    const slot = Math.ceil(((await deviceNow()) + lead) / 60) * 60;
     const name = `QA ${slot}`;
     const id = await page.evaluate(async ([n, s]) => {
       const d = new Date(s * 1000);
@@ -122,6 +120,14 @@ export default async function extraDoseNotTaken(ctx) {
   const one = async ({ base, delta, save }) => {
     const name = `${base} ${delta} saved ${save}`;
     const t = { name };
+    // Another reminder would ring inside this try (up to 145 s to the planned dose, 41 s after it): let it pass first.
+    for (;;) {
+      const now = await deviceNow();
+      const rows = await stored().catch(() => []); // no list yet: none
+      const next = rows.find((x) => x.fireAtUnix > now - 2 && x.fireAtUnix < now + 200);
+      if (!next) break;
+      await until(next.fireAtUnix + 3);
+    }
     const from = await deviceNow();
     const dose = await newDose(save < 0 ? 85 : 60);
     const { slot } = dose;
