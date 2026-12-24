@@ -7,6 +7,7 @@ steps:
   - Open the Train tab (Timeline sub-tab)
   - Read the Up next card, then tap Skip and confirm once ("Skip <day>?"); read the card and the Timeline
   - Tap Other plan day, read the sheet, tap another day; open it again and pick the first day back
+  - Without starting it, have the assistant log sets (or a note) for today's workout, then pick another day in Other plan day, and tap Start this day on another day in Plans
   - Tap Start workout (or Start now), confirm, and come back to Train
   - Finish the workout, then tap Start empty workout under the card
   - With yesterday's day left unanswered and today's card already shown, Skip yesterday from its Telegram reminder, then start today's workout from the card
@@ -14,6 +15,7 @@ invariants:
   - The app loads without script errors and the Up next card renders (every classic script parses in the shared global scope; no duplicate top-level names)
   - 'The eyebrow is when ("Today · 18:00" or "Fri 06.11 · 18:00"), the title is the plan day, the meta line its exercises, and a rotating plan shows "Day N of M · then <next day>"'
   - 'Other plan day (rotating plans only; hidden while running) opens "Which day today?" ("Which day next?" for a future slot): every day in plan order, each with "{n} exercises · last {Weekday DD.MM}" (or "{n} exercises · not done yet"), the current day tagged "Today" ("Next" for a future slot); a tap writes once, closes, and the card shows the picked day; a failed write puts the old day back'
+  - 'A day change never deletes logged sets: when the not-started workout already has done sets or a note, Other plan day, Start this day and the assistant''s day change are refused with "Day not changed: your next workout already has sets or notes."; the sets, the workout and the plan''s position stay as they were and nothing starts'
   - 'Skip names the day ("Skip today" / "Skip Fri") and skips at once after one confirm ("Skip <day>?"): the card shows the next plan day and the skipped day is a dim "skipped" row in the Timeline; there is no "Skipping" state and no "Undo skip"'
   - A running workout shows "In progress · N min" with Finish and Continue; "Start empty workout" is hidden until it ends
   - Start empty workout opens an empty session on its "What's next?" add step
@@ -21,7 +23,7 @@ invariants:
   - 'Two devices that both moved the plan offline agree after sync: once each device shows the card again, both show the same day and Start starts that day on either device'
   - With no plan the card reads "Log a workout" with Start empty workout and Make a plan
 covered_by:
-  web: web/static/js/tests/features.workout-next-card.test.js  # late skip re-points today, cross-device tie heals: cloud.shim-contract.workout-sessions.test.js (med-q6l3, med-qsq3)
+  web: web/static/js/tests/features.workout-next-card.test.js  # late skip re-points today, cross-device tie heals: cloud.shim-contract.workout-sessions.test.js (med-q6l3, med-qsq3); logged sets refuse a day change: same file (med-k5eq)
   android: tests/visual/scenes.json#workout-next-card
   ios: tests/visual/scenes.json#workout-next-card
-source: [med-soo0.2, "#1520", med-soo0.3, med-q6l3, med-qsq3, med-az97]
+source: [med-soo0.2, "#1520", med-soo0.3, med-q6l3, med-qsq3, med-az97, med-k5eq]
