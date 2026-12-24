@@ -1308,7 +1308,7 @@
 
     function trackerToast(message, detail, onUndo) {
         const toast = (typeof window !== 'undefined' && typeof window.safeToast === 'function')
-            ? window.safeToast(message, 'success', { detail, action: { label: 'Undo', onClick: onUndo } })
+            ? window.safeToast(message, 'success', { detail, action: { label: 'Undo', onClick: onUndo }, tapPause: true })
             : null;
         const sheet = doc().getElementById(TRACKER_SHEET_ID);
         if (toast && toast.root && toast.root.parentElement && sheet && !sheet.classList.contains('hidden')) {
@@ -3116,7 +3116,7 @@
                     win.safeToast(`${names.join(', ') || 'Medication'} taken`, 'success', {
                         detail: `${fmtTimeHM(v.scheduledAt)} dose · logged ${fmtTimeHM(new Date(Date.now()).toISOString())}`,
                         action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
-                        duration: 8000,
+                        duration: 8000, tapPause: true,
                     });
                 });
             }),
@@ -3142,7 +3142,7 @@
                     win.safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
                         ...(action === 'take' ? { detail: 'At their planned times' } : {}),
                         action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
-                        duration: 8000,
+                        duration: 8000, tapPause: true,
                     });
                 });
             })),
@@ -3265,6 +3265,8 @@
         const startKeys = startHereKeys(state && state.startHere);
         const next = renderNextUp(state, h, nowMs, startKeys.length > 0, !tzSun);
         if (next.node) { root.appendChild(next.node); }
+        // A running tap pause outlives this redraw (meds.js, bd med-jr5c).
+        if (typeof window !== 'undefined' && typeof window._paintDosePause === 'function') window._paintDosePause(root);
 
         // W3: below Next up, above everything else (bd med-ta2n.3).
         const startSun = startKeys.length > 0 && !next.hasPrimary && !tzSun;

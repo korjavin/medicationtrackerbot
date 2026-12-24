@@ -6,7 +6,8 @@
 // contract bugs in the JS domain layer, not test bugs; the original
 // (network-mocked) workout.*.test.js files keep running unshimmed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createInMemoryRecordsPort, createStampingRecordsPort, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
+import { createInMemoryRecordsPort, createStampingRecordsPort, installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
+import { idle } from './helpers/settle.js';
 import { createWorkoutDomain } from '../../../domain/workout.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
 
@@ -2961,5 +2962,780 @@ describe('listPlans next.days_away is counted in the workout timezone', () => {
         const domain = createWorkoutDomain({ records: seed(), now: () => NOW, timeZone: 'UTC' });
         const [plan] = (await domain.listPlans()).plans;
         expect(plan.next).toMatchObject({ date: '2026-11-04', days_away: 0 });
+    });
+});
+
+// bd med-puzn: a workout never lowers the plan's number of sets, running or
+// finished; more sets raise it. Measured through the real domain and the real
+// session takeover.
+describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', () => {
+    const WEEK_MS = 7 * 24 * 3600 * 1000;
+    let env;
+    let records;
+    let cache;
+    let clock;
+
+    // A fresh page over the same stored vault: new JSDOM, newly evaluated
+    // scripts, a new api shim. Only `records` (the vault) and the ApiCache map
+    // (IndexedDB in a real browser) survive.
+    function boot() {
+        env = loadCloudShimFrontendEnv({
+            withWorkout: true, wrapApiCallDirect: true, records, now: () => clock,
+        });
+        records = env.records;
+        cache = installApiCache(env.window, cache ? Object.fromEntries(cache) : {});
+        return env.window;
+    }
+    async function reload() {
+        await idle(); // let fire-and-forget card reads land before the page dies
+        env.cleanup();
+        const w = boot();
+        expect(w.WorkoutSessionsState.ui).toBeFalsy(); // ui.targets is gone
+        return w;
+    }
+
+    beforeEach(() => {
+        records = null;
+        cache = null;
+        clock = Date.now();
+        // Same best-effort relay stub as the suite above (cancel-refire).
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        boot();
+    });
+    afterEach(async () => {
+        await idle();
+        delete globalThis.fetch;
+        env.cleanup();
+        env = null;
+    });
+
+    // Bench: no progression rule (the default, "mirror"). Squat: linear control.
+    async function startWorkout() {
+        const w = env.window;
+        const group = await w.apiCall('/api/workout/groups/create', 'POST', {
+            name: 'Full body', days_of_week: EVERY_DAY, scheduled_time: '23:59',
+        });
+        const variant = await w.apiCall('/api/workout/variants/create', 'POST', { group_id: group.id, name: 'A' });
+        const plan = { variant_id: variant.id, target_sets: 3, target_reps_min: 5, target_reps_max: 8, target_weight_kg: 50 };
+        const bench = await w.apiCall('/api/workout/exercises/create', 'POST', { ...plan, exercise_name: 'Bench', order_index: 0 });
+        const squat = await w.apiCall('/api/workout/exercises/create', 'POST', {
+            ...plan, exercise_name: 'Squat', order_index: 1, progression_rule: { type: 'linear', increment_kg: 2.5 },
+        });
+        const session = await startNext();
+        return { variant, bench, squat, session };
+    }
+    async function startNext() {
+        const w = env.window;
+        const next = await w.apiCallDirect('/api/workout/sessions/next');
+        await w.apiCall(`/api/workout/sessions/${next.session.id}/start`, 'POST');
+        return next.session.id;
+    }
+    const open = (id) => env.window.showWorkoutSessionModal(id);
+    const card = (i) => {
+        env.window._showSessionExercise(i);
+        return env.document.getElementById(`exercise-log-${i}`);
+    };
+    // [done, open] set rows on exercise i's card.
+    const rows = (i) => {
+        const all = card(i).querySelectorAll('.wg-set');
+        const done = card(i).querySelectorAll('.wg-set--done').length;
+        return [done, all.length - done];
+    };
+    // Tap the tick (or un-tick) on one row, then wait for "saved".
+    async function tap(i, row, { save = true } = {}) {
+        card(i).querySelector(`.wg-set[data-row="${row}"] .wg-set__done`).click();
+        if (save) expect(await env.window.flushPendingAutosave()).toBe(true);
+    }
+    const addSet = (i) => card(i).querySelector('.wg-workouts-session-exercise__add-set').click();
+    async function planSets(variant) {
+        const list = await env.window.apiCall(`/api/workout/exercises?variant_id=${variant.id}`);
+        return ['Bench', 'Squat'].map((n) => list.find((e) => e.exercise_name === n).target_sets);
+    }
+    async function finish() {
+        const done = env.window.finishWorkoutSession();
+        const btn = await vi.waitFor(() => {
+            const el = env.document.querySelector('.mt-confirm-modal__confirm');
+            expect(el).not.toBeNull();
+            return el;
+        });
+        const text = env.document.querySelector('.wg-workouts-session-finish__left').textContent;
+        btn.click();
+        await done;
+        return text;
+    }
+    async function oneSetOfEachTicked() {
+        const ids = await startWorkout();
+        await open(ids.session);
+        expect(await planSets(ids.variant)).toEqual([3, 3]); // before the tick
+        await tap(0, 0);
+        await tap(1, 0);
+        expect(await planSets(ids.variant)).toEqual([3, 3]);
+        expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
+        return ids;
+    }
+    async function nextSessionRows(variant) {
+        clock += WEEK_MS;
+        const id = await startNext();
+        await open(id);
+        const out = { plan: await planSets(variant), bench: rows(0), squat: rows(1) };
+        return out;
+    }
+
+    it('a. reload with 1 of 3 ticked keeps the 2 open rows', async () => {
+        const { variant, session } = await oneSetOfEachTicked();
+        await reload();
+        await open(session);
+        expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    it('a. reload with 2 of 3 ticked keeps the third row', async () => {
+        const { variant, session } = await startWorkout();
+        await open(session);
+        for (const i of [0, 1]) for (const r of [0, 1]) await tap(i, r);
+        expect(await planSets(variant)).toEqual([3, 3]);
+        await reload();
+        await open(session);
+        expect([rows(0), rows(1)]).toEqual([[2, 1], [2, 1]]);
+    });
+
+    it('a. control: minimise and reopen without a reload keeps the rows', async () => {
+        const { session } = await oneSetOfEachTicked();
+        await env.window.closeWorkoutSessionModal();
+        await open(session);
+        expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
+    });
+
+    // One finished workout per week, all 3 sets at 50 kg.
+    async function finishedWeek(id) {
+        await open(id);
+        for (let r = 0; r < 3; r++) await tap(0, r);
+        await finish();
+        clock += WEEK_MS;
+    }
+
+    it('a. opening a past session from History and coming back keeps the rows (no reload)', async () => {
+        const { variant, session: past } = await startWorkout();
+        await finishedWeek(past);
+        const session = await startNext();
+        await open(session);
+        await tap(0, 0);
+        await tap(1, 0);
+        expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
+        await env.window.closeWorkoutSessionModal();
+        await open(past);
+        await env.window.closeWorkoutSessionModal();
+        await open(session);
+        expect(env.window.WorkoutSessionsState.data.id).toBe(session);
+        expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    it('b. reload, finish early: the dialog names every open set and next time is planned with 3', async () => {
+        const { variant, session } = await oneSetOfEachTicked();
+        await reload();
+        await open(session);
+        expect(await finish()).toContain('Sets left: 4, across Bench and Squat.');
+        expect(await planSets(variant)).toEqual([3, 3]);
+        expect(await nextSessionRows(variant)).toEqual({ plan: [3, 3], bench: [0, 3], squat: [0, 3] });
+    });
+
+    it('b. finishing early without a reload keeps the plan at 3; History shows the open rows', async () => {
+        const { variant, session } = await oneSetOfEachTicked();
+        expect(await finish()).toContain('Sets left: 4, across Bench and Squat.');
+        await reload();
+        await open(session);
+        // The completion snapshot copies the plan, so the sets not done show as
+        // open rows (Squat, whose plan never shrank, showed them before too).
+        expect([rows(0), rows(1)]).toEqual([[1, 2], [1, 2]]);
+        expect(await nextSessionRows(variant)).toEqual({ plan: [3, 3], bench: [0, 3], squat: [0, 3] });
+    });
+
+    it('b. skipping after one tick keeps the plan at 3', async () => {
+        const { variant, session } = await oneSetOfEachTicked();
+        await env.window.apiCall(`/api/workout/sessions/status?id=${session}`, 'PUT', { status: 'skipped' });
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    it('c. a fourth set raises the plan at once, and un-ticking or finishing does not lower it', async () => {
+        const { variant, session } = await startWorkout();
+        await open(session);
+        for (const i of [0, 1]) {
+            addSet(i);
+            for (let r = 0; r < 4; r++) await tap(i, r);
+        }
+        expect(await planSets(variant)).toEqual([4, 3]); // linear never writes the count
+        await tap(0, 3);
+        expect(await planSets(variant)).toEqual([4, 3]);
+        await finish();
+        expect(await planSets(variant)).toEqual([4, 3]);
+    });
+
+    it('c. a plan already at 1 stays at 1 until more sets are logged', async () => {
+        const { variant, bench, session } = await startWorkout();
+        await env.window.apiCall(`/api/workout/exercises/update?id=${bench.id}`, 'PUT', {
+            exercise_name: 'Bench', target_sets: 1, target_reps_min: 5, target_reps_max: 8, target_weight_kg: 50, order_index: 0,
+        });
+        await open(session);
+        await tap(0, 0);
+        await reload();
+        await open(session);
+        expect(rows(0)).toEqual([1, 0]);
+        expect(await planSets(variant)).toEqual([1, 3]);
+        addSet(0);
+        await tap(0, 1);
+        expect(await planSets(variant)).toEqual([2, 3]);
+    });
+
+    it.each([[0], [null]])('c. a plan row with target_sets %s takes the first logged count', async (unset) => {
+        const { variant, bench, session } = await startWorkout();
+        const row = (await records.list('workoutexercise')).find((r) => r.id === bench.id);
+        await records.put('workoutexercise', { ...row, target_sets: unset });
+        await env.window.apiCall('/api/workout/sessions/logs/create', 'POST', {
+            session_id: session, exercise_id: bench.id, exercise_name: 'Bench', status: 'completed',
+            target_sets: 2, target_reps_min: 5, target_weight_kg: 50,
+        });
+        expect(await planSets(variant)).toEqual([2, 3]);
+    });
+
+    it('c. a flat log with fewer sets (an assistant\'s write) moves weight and reps, not the count', async () => {
+        const { variant, bench, session } = await startWorkout();
+        const { id } = await env.window.apiCall('/api/workout/sessions/logs/create', 'POST', {
+            session_id: session, exercise_id: bench.id, exercise_name: 'Bench', status: 'completed',
+            target_sets: 2, target_reps_min: 6, target_weight_kg: 52.5,
+        });
+        await env.window.apiCall('/api/workout/sessions/logs/update', 'POST', {
+            id, sets_completed: 1, reps_completed: 7, weight_kg: 55,
+        });
+        const plan = (await env.window.apiCall(`/api/workout/exercises?variant_id=${variant.id}`)).find((e) => e.id === bench.id);
+        expect(plan).toMatchObject({ target_sets: 3, target_reps_min: 7, target_weight_kg: 55 });
+        // Neither dry run shows a set count for a no-rule exercise.
+        expect((await env.window.apiCallDirect('/api/workout/progression-preview')).exercises).toEqual([]);
+        const suggested = await env.window.apiCallDirect(`/api/workout/exercises/suggest-target?name=Bench&exercise_id=${bench.id}`);
+        expect(suggested.target_weight_kg).toBeGreaterThan(0);
+        expect(suggested).not.toHaveProperty('target_sets');
+    });
+
+    it('c. an open row removed mid-workout leaves the plan alone and is back after a reload', async () => {
+        const { variant, session } = await oneSetOfEachTicked();
+        const removed = env.window._deleteSessionSet(0, 2);
+        await vi.waitFor(() => expect(env.document.querySelector('.mt-confirm-modal__confirm')).not.toBeNull());
+        env.document.querySelector('.mt-confirm-modal__confirm').click();
+        await removed;
+        expect(rows(0)).toEqual([1, 1]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+        await reload();
+        await open(session);
+        expect(rows(0)).toEqual([1, 2]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    it('d. a second page on the same vault (stands for a second synced device) shows all 3 rows', async () => {
+        const { session } = await oneSetOfEachTicked();
+        const first = env;
+        cache = null;
+        boot(); // the first page stays open
+        await open(session);
+        const seen = [rows(0), rows(1)];
+        first.cleanup(); // before the assertion: a leaked page's timers fail later tests
+        expect(seen).toEqual([[1, 2], [1, 2]]);
+    });
+
+    it('e. tick then un-tick (both saved), reload: all 3 rows are open again', async () => {
+        const { variant, session } = await startWorkout();
+        await open(session);
+        await tap(0, 0);
+        await tap(1, 0);
+        await tap(0, 0);
+        await tap(1, 0);
+        expect([rows(0), rows(1)]).toEqual([[0, 3], [0, 3]]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+        await reload();
+        await open(session);
+        expect([rows(0), rows(1)]).toEqual([[0, 3], [0, 3]]);
+    });
+
+    // bd med-zn77: the page is hidden (phone locked, app switched) or left inside
+    // the 800 ms autosave wait. The waiting save goes out at once.
+    it.each(['visibilitychange', 'pagehide'])('all 3 ticked, %s inside the 800 ms autosave wait, then the page dies: the third set is done', async (event) => {
+        const { variant, session } = await startWorkout();
+        await open(session);
+        await tap(0, 0);
+        await tap(0, 1);
+        await tap(0, 2, { save: false });
+        if (event === 'pagehide') {
+            env.window.dispatchEvent(new env.window.Event('pagehide'));
+        } else {
+            Object.defineProperty(env.document, 'hidden', { configurable: true, value: true });
+            env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+        }
+        await reload(); // waits for no timer
+        await open(session);
+        expect(rows(0)).toEqual([3, 0]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    // bd med-3i4z, med-f29p: the Notes field reports a change only once it is left.
+    // None of these leave it, and the phone's Back or lock does not either.
+    describe('a note still being typed', () => {
+        const field = () => env.document.querySelector('#exercise-log-0 .wg-workouts-session-exercise__field--notes input');
+        function type(text) {
+            field().focus();
+            field().value = text;
+        }
+        const LEAVE = {
+            Back: () => env.window.closeWorkoutSessionModal(),
+            pagehide: () => env.window.dispatchEvent(new env.window.Event('pagehide')),
+            hide() {
+                Object.defineProperty(env.document, 'hidden', { configurable: true, value: true });
+                env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            },
+        };
+        const stored = async (session) => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`))
+            .logs.find((l) => l.exercise_name === 'Bench');
+        // The notes of every log written from here on.
+        function written() {
+            const put = vi.spyOn(records, 'put');
+            return () => put.mock.calls.filter(([recordType]) => recordType === 'exerciselog').map(([, row]) => row.notes || '');
+        }
+
+        it.each(['Back', 'hide', 'pagehide'].flatMap((how) => [[how, 0], [how, 1]]))('%s with %i sets done: one save, there after the page died', async (how, done) => {
+            const { session } = await startWorkout();
+            await open(session);
+            if (done) await tap(0, 0);
+            const writes = written();
+            type('left knee');
+            await LEAVE[how]();
+            if (how !== 'Back') {
+                expect(env.document.activeElement).toBe(field()); // the person comes back to it
+                expect(field().value).toBe('left knee');
+            }
+            await idle();
+            expect(writes()).toEqual(['left knee']);
+            // The field's own change comes later: nothing new in it.
+            field().dispatchEvent(new env.window.Event('change'));
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(writes()).toEqual(['left knee']);
+            await reload();
+            await open(session);
+            expect(field().value).toBe('left knee');
+            expect(rows(0)).toEqual([done, 3 - done]);
+        });
+
+        it('typed while a save is in flight: both are stored, one save after the other', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await tap(0, 0);
+            const real = records.put.bind(records);
+            let running = 0;
+            let most = 0;
+            const writes = [];
+            vi.spyOn(records, 'put').mockImplementation(async (recordType, row) => {
+                if (recordType !== 'exerciselog') return real(recordType, row);
+                writes.push([row.sets_completed, row.notes || '']);
+                running++;
+                most = Math.max(most, running);
+                await new Promise((r) => { setTimeout(r, 20); });
+                try { return await real(recordType, row); } finally { running--; }
+            });
+            await tap(0, 1, { save: false });
+            const first = env.window.flushPendingAutosave();
+            await vi.waitFor(() => expect(running).toBe(1), { interval: 1 });
+            type('left knee');
+            LEAVE.hide();
+            expect(running).toBe(1); // still the first one
+            expect(await first).toBe(true);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(most).toBe(1);
+            expect(writes).toEqual([[2, ''], [2, 'left knee']]);
+            expect(await stored(session)).toMatchObject({ notes: 'left knee', sets_completed: 2 });
+        });
+
+        it('the logs are read again under the field, then Back: stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            type('left knee');
+            const st = env.window.WorkoutSessionsState;
+            st.logs = st.logs.map((l) => ({ ...l })); // as showWorkoutSessionModal, before it draws
+            await LEAVE.Back();
+            expect((await stored(session)).notes).toBe('left knee');
+        });
+
+        it('typed on an exercise just added, while its save and the re-read run, then Back: stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            const real = records.put.bind(records);
+            vi.spyOn(records, 'put').mockImplementation(async (recordType, row) => {
+                if (recordType === 'exerciselog') await new Promise((r) => { setTimeout(r, 200); });
+                return real(recordType, row);
+            });
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            const input = await vi.waitFor(() => {
+                const el = env.document.querySelector('#exercise-log-2 .wg-workouts-session-exercise__field--notes input');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            input.focus();
+            input.value = 'left knee';
+            await adding;
+            expect(input.isConnected).toBe(false); // drawn anew from the re-read
+            expect(env.document.querySelector('#exercise-log-2 .wg-workouts-session-exercise__field--notes input').value).toBe('left knee');
+            await LEAVE.Back();
+            const { logs } = await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`);
+            expect(logs.filter((l) => l.exercise_name === 'Dip').map((l) => l.notes)).toEqual(['left knee']);
+        });
+
+        it('a note changed elsewhere, the field focused but not typed in: the re-read one stays', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await tap(0, 0);
+            field().focus();
+            const st = env.window.WorkoutSessionsState;
+            st.logs = st.logs.map((l, i) => (i ? l : { ...l, notes: 'from the tablet' }));
+            await LEAVE.Back();
+            expect(st.logs[0].notes).toBe('from the tablet');
+        });
+
+        it('the overview opens and closes: the note is still in the field and stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            type('left knee');
+            env.window.toggleWorkoutSessionOverview(true);
+            env.window.toggleWorkoutSessionOverview(false);
+            expect(field().value).toBe('left knee');
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect((await stored(session)).notes).toBe('left knee');
+        });
+
+        it('unchanged, or a number typed in the weight dialog without Set: nothing is saved', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await tap(0, 0);
+            const before = JSON.stringify(await stored(session));
+            const writes = written();
+            field().focus();
+            LEAVE.hide();
+            await idle();
+            env.document.querySelector('#exercise-log-0 .wg-set--done [data-field="weight_kg"]').click();
+            const input = await vi.waitFor(() => {
+                const el = env.document.querySelector('.mt-confirm-modal input');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            input.focus();
+            input.value = '99';
+            LEAVE.hide();
+            LEAVE.pagehide();
+            await idle();
+            expect(writes()).toEqual([]);
+            expect(JSON.stringify(await stored(session))).toBe(before);
+        });
+    });
+
+    // A crash tells the page nothing, so the tick is lost; its row stays to tick again.
+    it('all 3 ticked but the page dies unannounced inside the 800 ms autosave wait: the third row is open again', async () => {
+        const { variant, session } = await startWorkout();
+        await open(session);
+        await tap(0, 0);
+        await tap(0, 1);
+        await tap(0, 2, { save: false });
+        await reload();
+        await open(session);
+        expect(rows(0)).toEqual([2, 1]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    it('all 3 ticked and saved, reload: nothing is lost and the plan stays 3', async () => {
+        const { variant, session } = await startWorkout();
+        await open(session);
+        for (let r = 0; r < 3; r++) await tap(0, r);
+        await reload();
+        await open(session);
+        expect(rows(0)).toEqual([3, 0]);
+        await finish();
+        expect(await planSets(variant)).toEqual([3, 3]);
+    });
+
+    it('all 3 ticked, one weight flagged as a likely typo: the plan keeps 3 sets and its weight', async () => {
+        const { variant, bench, session } = await startWorkout();
+        await finishedWeek(session);
+        await finishedWeek(await startNext());
+        await finishedWeek(await startNext());
+        const fourth = await startNext();
+        await open(fourth);
+        await tap(0, 0);
+        await tap(0, 1);
+        env.window.updateLocalSet(0, 1, 'weight_kg', '255');
+        await tap(0, 2);
+        expect(rows(0)).toEqual([3, 0]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+        const plan = (await env.window.apiCall(`/api/workout/exercises?variant_id=${variant.id}`)).find((e) => e.id === bench.id);
+        expect(plan.target_weight_kg).toBe(50);
+    });
+
+    it('a fourth set flagged as a likely typo raises the plan only once it is confirmed', async () => {
+        const { variant, session } = await startWorkout();
+        await finishedWeek(session);
+        await finishedWeek(await startNext());
+        await finishedWeek(await startNext());
+        await open(await startNext());
+        addSet(0);
+        for (const r of [0, 1, 2]) await tap(0, r);
+        // Typed before the tick: the fourth set is never saved unflagged.
+        env.window._setSessionSetField(0, 3, 'weight_kg', '255');
+        await tap(0, 3);
+        expect(rows(0)).toEqual([4, 0]);
+        expect(await planSets(variant)).toEqual([3, 3]);
+        env.window._confirmSessionSet(0, 3); // "It's right"
+        expect(await env.window.flushPendingAutosave()).toBe(true);
+        expect(await planSets(variant)).toEqual([4, 3]);
+    });
+
+    // bd med-vxp8: a log response used to carry the stored record's own array.
+    it('one save after a reopen with a likely typo and a normal set raises the plan by the normal one', async () => {
+        const { variant, session } = await startWorkout();
+        await finishedWeek(session);
+        await finishedWeek(await startNext());
+        await finishedWeek(await startNext());
+        const fourth = await startNext();
+        await open(fourth);
+        for (const r of [0, 1, 2]) await tap(0, r);
+        await env.window.closeWorkoutSessionModal();
+        await open(fourth);
+        addSet(0);
+        addSet(0);
+        env.window._setSessionSetField(0, 3, 'weight_kg', '255');
+        env.window._setSessionSetField(0, 4, 'weight_kg', '50');
+        await tap(0, 3, { save: false });
+        await tap(0, 4);
+        expect(rows(0)).toEqual([5, 0]);
+        expect(await planSets(variant)).toEqual([4, 3]);
+    });
+
+    it('editing the sets a session read returned leaves the stored log alone', async () => {
+        const { session } = await oneSetOfEachTicked();
+        const read = async () => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`)).logs[0].sets;
+        const sets = await read();
+        const before = JSON.stringify(sets);
+        sets[0].weight_kg = 999;
+        sets.push({ set_index: 1, weight_kg: 1, reps: 1, set_type: 'normal' });
+        expect(JSON.stringify(await read())).toBe(before);
+    });
+
+    describe('an un-ticked set keeps its row (med-5rpf)', () => {
+        const SETS = [[40, 'warmup'], [50, 'normal'], [60, 'drop']];
+        const stored = async (session) => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`))
+            .logs.find((l) => l.exercise_name === 'Bench');
+        const kgs = async (session) => ((await stored(session)).sets || []).map((s) => s.weight_kg);
+        // Every row of Bench: its weight, with "·" in front while it is open.
+        const view = () => [...card(0).querySelectorAll('.wg-set')].map((r) => (r.classList.contains('wg-set--done') ? '' : '·')
+            + r.querySelector('[data-field="weight_kg"]').firstChild.textContent);
+        async function threeDone() {
+            const ids = await startWorkout();
+            await open(ids.session);
+            for (const [r, [kg, type]] of SETS.entries()) {
+                env.window._setSessionSetField(0, r, 'weight_kg', String(kg));
+                env.window._setSessionSetField(0, r, 'set_type', type);
+                env.window._setSessionSetField(0, r, 'rpe', String(7 + r));
+                await tap(0, r);
+            }
+            expect(await kgs(ids.session)).toEqual([40, 50, 60]);
+            return { ...ids, all: (await stored(ids.session)).sets };
+        }
+        const reopen = async (session) => { await env.window.closeWorkoutSessionModal(); await open(session); };
+
+        it('minimise and reopen, and an exercise added meanwhile: the row waits, a tap brings the set back', async () => {
+            const { session, all } = await threeDone();
+            for (const again of [() => reopen(session), () => env.window.saveNewSessionExercise({ name: 'Dip' })]) {
+                await tap(0, 1);
+                expect(await kgs(session)).toEqual([40, 60]);
+                await again();
+                expect(view()).toEqual(['40', '·50', '60']);
+                expect(await kgs(session)).toEqual([40, 60]);
+                await tap(0, 1);
+                expect((await stored(session)).sets).toEqual(all);
+            }
+            expect(env.window.WorkoutSessionsState.logs.map((l) => l.exercise_name)).toEqual(['Bench', 'Squat', 'Dip']);
+        });
+
+        it('the log changed elsewhere before the reopen: it shows as stored', async () => {
+            const { session } = await threeDone();
+            await tap(0, 1);
+            await env.window.closeWorkoutSessionModal();
+            const { id } = await stored(session);
+            await env.window.apiCallDirect('/api/workout/sessions/logs/update', 'POST', {
+                id, sets_completed: 1, reps_completed: 6, weight_kg: 55, sets: [{ set_index: 0, weight_kg: 55, reps: 6, set_type: 'normal' }],
+            });
+            await open(session);
+            expect(view()).toEqual(['55', '·55', '·55']); // the usual suggestion, not the remembered 50
+            expect(await kgs(session)).toEqual([55]);
+        });
+
+        it('after a reload of the page the others are done as saved and an ordinary open row follows them', async () => {
+            const { variant, session, all } = await threeDone();
+            await tap(0, 1);
+            await reload();
+            await open(session);
+            expect(view()).toEqual(['40', '60', '·60']); // known limit: the un-ticked values lived in the page
+            expect((await stored(session)).sets).toEqual([all[0], { ...all[2], set_index: 1 }]);
+            expect(await planSets(variant)).toEqual([3, 3]);
+        });
+
+        it('the only done set: its row stays, the log is a placeholder until it is ticked again', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            env.window._setSessionSetField(0, 0, 'weight_kg', '42.5');
+            await tap(0, 0);
+            const before = await stored(session);
+            await tap(0, 0);
+            expect(view()[0]).toBe('·42.5');
+            expect(await stored(session)).toMatchObject({ status: '', sets_completed: 0 });
+            await tap(0, 0);
+            expect(await stored(session)).toMatchObject({ status: 'completed', sets: before.sets });
+        });
+
+        it('"It\'s right" comes back with the set, saved in between or not', async () => {
+            const { session } = await threeDone();
+            env.window._confirmSessionSet(0, 1);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            const { sets } = await stored(session);
+            expect(sets.map((s) => s.confirmed)).toEqual([undefined, true, undefined]);
+            for (const save of [true, false]) {
+                await tap(0, 1, { save });
+                await tap(0, 1);
+                expect((await stored(session)).sets).toEqual(sets);
+            }
+        });
+
+        // "It's right" on two sets with different weights, "c" when stored: a
+        // tap on the set above shifts both by one place in what is saved.
+        const answers = async (session) => ((await stored(session)).sets || []).map((s) => `${s.weight_kg}${s.confirmed ? 'c' : ''}`);
+
+        it('"It\'s right" stays on the last set when the middle one is un-ticked; ticked again, the middle one\'s answer waits for the next save', async () => {
+            const { session } = await threeDone();
+            for (const i of [1, 2]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+            await tap(0, 1);
+            expect(await answers(session)).toEqual(['40', '60c']);
+            // Known limit (R5): at its place the stored log has the confirmed 60, and no confirmed 50.
+            await tap(0, 1);
+            expect(await answers(session)).toEqual(['40', '50', '60c']);
+            env.window._setSessionSetField(0, 0, 'reps', '9');
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+        });
+
+        it('"It\'s right" stays on the other sets when the first one is deleted', async () => {
+            const { session } = await threeDone();
+            for (const i of [1, 2]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            const removed = env.window._deleteSessionSet(0, 0);
+            await vi.waitFor(() => expect(env.document.querySelector('.mt-confirm-modal__confirm')).not.toBeNull());
+            env.document.querySelector('.mt-confirm-modal__confirm').click();
+            await removed;
+            await env.window.flushPendingAutosave();
+            expect(await answers(session)).toEqual(['50c', '60c']);
+        });
+
+        it('"It\'s right" stays on the other sets when an open row above them is ticked', async () => {
+            const { session } = await threeDone();
+            await tap(0, 0);
+            for (const i of [0, 1]) env.window._confirmSessionSet(0, i);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(await answers(session)).toEqual(['50c', '60c']);
+            await tap(0, 0);
+            expect(await answers(session)).toEqual(['40', '50c', '60c']);
+        });
+
+        // A writer that echoes the stored answers with a weight changed (an old
+        // client, an assistant; med-l5yr.5). The page drops the answer itself.
+        it('an echoed "It\'s right" goes with a new weight, and holds for a weight another set has confirmed', async () => {
+            const { session } = await threeDone();
+            const { id } = await stored(session);
+            const echo = async (...kg) => {
+                await env.window.apiCallDirect('/api/workout/sessions/logs/update', 'POST', {
+                    id, sets: kg.map((w, i) => ({ set_index: i, weight_kg: w, reps: 5, confirmed: true })),
+                });
+                return answers(session);
+            };
+            expect(await echo(50, 60)).toEqual(['50c', '60c']);
+            expect(await echo(300, 60)).toEqual(['300', '60c']);
+            expect(await echo(50, 60)).toEqual(['50c', '60c']);
+            expect(await echo(60, 60)).toEqual(['60c', '60c']);
+        });
+    });
+
+    describe('a plan lowered in the editor while the workout has more sets done', () => {
+        const topPrimary = (label) => [...env.document.querySelectorAll('.wg-page button')]
+            .filter((b) => b.textContent.trim() === label).pop();
+        // Edit plan → Bench → "Fewer sets" → Done → Save.
+        async function lowerBench(target) {
+            const w = env.window;
+            const { plans } = await w.apiCall('/api/workout/plans');
+            await w.openWorkoutPlanPage(plans[0].id);
+            const row = await vi.waitFor(() => {
+                const r = [...env.document.querySelectorAll('#workout-group-flat-exercises-list .wg-workout-exercise-row')]
+                    .find((x) => x.textContent.includes('Bench'));
+                expect(r).toBeTruthy();
+                return r;
+            });
+            row.click();
+            await vi.waitFor(() => expect(w.WorkoutEdit.exerciseTarget?.snapshot).toBeTruthy());
+            const input = env.document.getElementById('workout-exercise-sets');
+            for (let n = 0; n < 20 && Number(input.value) > target; n++) env.document.querySelector('[aria-label="Fewer sets"]').click();
+            expect(Number(input.value)).toBe(target);
+            topPrimary('Done').click();
+            await vi.waitFor(() => expect(w.WorkoutEdit.exerciseTarget).toBeNull());
+            topPrimary('Save').click();
+            await vi.waitFor(() => expect(w.WorkoutEdit.planDraft).toBeNull());
+        }
+        async function doneThenLoweredTo3(done) {
+            const { variant, session } = await startWorkout();
+            await open(session);
+            while (rows(0)[1] < done) addSet(0);
+            for (let r = 0; r < done; r++) await tap(0, r);
+            expect(await planSets(variant)).toEqual([done, 3]);
+            await env.window.closeWorkoutSessionModal();
+            await lowerBench(3);
+            expect(await planSets(variant)).toEqual([3, 3]);
+            await open(session);
+            return variant;
+        }
+        async function nextWorkoutKeeps3(variant) {
+            expect(await nextSessionRows(variant)).toEqual({ plan: [3, 3], bench: [0, 3], squat: [0, 3] });
+            for (let r = 0; r < 3; r++) await tap(0, r);
+            await finish();
+            expect(await planSets(variant)).toEqual([3, 3]);
+        }
+
+        it('Finish leaves it lowered, and so does the next workout', async () => {
+            const variant = await doneThenLoweredTo3(4);
+            await finish();
+            expect(await planSets(variant)).toEqual([3, 3]);
+            await nextWorkoutKeeps3(variant);
+        });
+
+        it('a tick on another exercise leaves it lowered', async () => {
+            const variant = await doneThenLoweredTo3(4);
+            await tap(1, 0);
+            expect(await planSets(variant)).toEqual([3, 3]);
+            await finish();
+            await nextWorkoutKeeps3(variant);
+        });
+
+        it('a fifth set is a real change: the plan goes up to 5', async () => {
+            const variant = await doneThenLoweredTo3(4);
+            addSet(0);
+            await tap(0, 4);
+            expect(await planSets(variant)).toEqual([5, 3]);
+        });
+
+        it('un-ticking down to a count still above it leaves it lowered', async () => {
+            const variant = await doneThenLoweredTo3(5);
+            await tap(0, 4);
+            expect(rows(0)[0]).toBe(4);
+            expect(await planSets(variant)).toEqual([3, 3]);
+        });
     });
 });

@@ -16,6 +16,7 @@ const ALLOWED = [
   /^\.\/app_webview\/Default\/IndexedDB\/https_appassets\.androidplatform\.net_0\.indexeddb\.(leveldb|blob)(\/.*)?$/,
   /^\.\/shared_prefs\/wg_trial\.xml$/,
 ];
+const STATE_FILE = 'shared_prefs/wg_local_state.xml'; // LocalState.kt
 const CANARIES = ['shared_prefs/diag.xml', 'shared_prefs/reminders.xml', 'shared_prefs/health.xml', 'files/qa-canary', 'databases/qa-canary'];
 // Android picks <cloud-backup> or <device-transfer> by the transport's flags. is_encrypted:
 // cloud-backup says disableIfNoEncryptionCapabilities.
@@ -46,6 +47,10 @@ const getMarker = (page) => page.evaluate(() => new Promise((res) => {
   };
 }));
 
+/** The shell's local.state (bd med-4kmt.5): the answered state, or the error. */
+const localState = (page, args) => page.evaluate((a) => window.LocalNotifications.__native.call('local.state', a)
+  .then((r) => r.state, (e) => `error ${e && e.message}`), args);
+
 export default async function localBackup(ctx) {
   const { shell, pkg, log } = ctx;
   const r = (ctx.results.localBackup = { api: await shell('getprop ro.build.version.sdk') });
@@ -75,7 +80,13 @@ export default async function localBackup(ctx) {
     });
     m.cloudHost = cloudHost;
     // 2. Local origin: the data that must survive.
-    await step('local session writes local-origin data', async () => putMarker(await local(), `local-${MARK}-${mode}`));
+    await step('local session writes local-origin data', async () => {
+      const page = await local();
+      await putMarker(page, `local-${MARK}-${mode}`);
+      // bd med-4kmt.5: a real has-data in the shell's file, which must stay out of the backup.
+      const res = await localState(page, { set: 'has-data' });
+      if (res !== 'has-data') throw new Error(`local.state set: ${res}`);
+    });
     // Canaries for the stores this session does not fill (reminders need an unlocked vault):
     // every excluded prefs file and the standard dirs, so an accidental include has something to copy.
     for (const f of CANARIES) {
@@ -83,8 +94,9 @@ export default async function localBackup(ctx) {
     }
     const before = await ls();
     await step('stores to leak exist before backup', async () => {
-      const missing = [`https_${cloudHost}_0.indexeddb.leveldb`, 'Local Storage', 'shared_prefs/shell.xml', LOCAL_DIR, ...CANARIES]
+      const missing = [`https_${cloudHost}_0.indexeddb.leveldb`, 'Local Storage', 'shared_prefs/shell.xml', STATE_FILE, LOCAL_DIR, ...CANARIES]
         .filter((want) => !before.includes(want));
+      if (!(await shell(`run-as ${pkg} cat ${STATE_FILE}`)).includes('>has-data<')) missing.push(`has-data in ${STATE_FILE}`);
       if (missing.length) throw new Error(`missing before backup (the leak check would prove nothing): ${missing.join(', ')}\n${before}`);
     });
 
@@ -108,7 +120,7 @@ export default async function localBackup(ctx) {
       let seen = 0;
       for (const f of files) {
         seen += Number(await shell(`grep -c '${LOCAL_DIR}' '${f}' || true`)) || 0;
-        const hits = await shell(`grep -c '${cloudHost.replace(/\./g, '\\.')}\\|Local Storage\\|Cookies\\|shell\\.xml\\|diag\\.xml\\|reminders\\.xml\\|health\\.xml\\|qa-canary' '${f}' || true`);
+        const hits = await shell(`grep -c '${cloudHost.replace(/\./g, '\\.')}\\|Local Storage\\|Cookies\\|shell\\.xml\\|diag\\.xml\\|reminders\\.xml\\|health\\.xml\\|wg_local_state\\|qa-canary' '${f}' || true`);
         if (hits !== '0') throw new Error(`${f}: ${hits} hit(s) of the account host / Local Storage / Cookies / prefs`);
         m.entries = [...(m.entries || []), ...(await shell(`tar -tf '${f}' 2>&1`)).split('\n').filter(Boolean)];
       }
@@ -127,12 +139,16 @@ export default async function localBackup(ctx) {
       const stray = m.afterRestore.split('\n').filter((l) => l && !ALLOWED.some((re) => re.test(l)));
       if (stray.length) throw new Error(`restored outside the include list: ${stray.join(', ')}`);
       if (!m.afterRestore.includes(LOCAL_DIR)) throw new Error('local-origin IndexedDB not restored');
+      // Without the engine's LOCK file the first start after a restore would not get the log cut (LogCut.kt).
+      if (!m.afterRestore.includes(`${LOCAL_DIR}/LOCK`)) throw new Error('the LOCK file did not come back');
     });
 
     // 6. The local marker is back in the WebView.
     await step('local data back after restore', async () => {
       const page = await local();
       m.localMarker = await getMarker(page);
+      m.localState = await localState(page);
+      if (m.localState !== 'none') throw new Error(`local.state came back with the backup: ${m.localState}`);
       await ctx.shot(`${mode}-restored`);
       if (m.localMarker !== `local-${MARK}-${mode}`) throw new Error(`local marker after restore: ${m.localMarker}`);
     });

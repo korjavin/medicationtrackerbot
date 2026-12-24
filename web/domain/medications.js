@@ -24,7 +24,7 @@
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
 import { getDaysOfStockRemaining, listLowOnStock, historyRecordId } from './medschedule.js';
-import { boundary } from './lineage.js';
+import { boundary, loadHistory } from './lineage.js';
 import {
   createStockDomain, deriveStock, withDerivedStock, STOCK_RECORD_TYPE,
 } from './stock.js';
@@ -447,10 +447,14 @@ export function createMedicationsDomain({
       // row already exists), then the edit itself at a real stamp.
       await records.putIfAbsent(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, existing, existing.created_at, 0, 'base'));
       const evidence = records.listRaw ? await records.listRaw(INTAKE_RECORD_TYPE) : await records.list(INTAKE_RECORD_TYPE);
-      const lineage = boundary({
-        oldGen: { timeZone, medications: [existing] }, newGen: { timeZone, medications: [updated] }, switchAt: nowMs, evidence,
+      const entries = boundary({
+        oldGen: { timeZone, medications: [existing] },
+        newGen: { timeZone, medications: [updated] },
+        switchAt: nowMs,
+        evidence,
+        ...(await loadHistory(records)),
       });
-      await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined, lineage));
+      await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined, entries));
     }
     if (archived !== !!existing.archived) {
       // The archive flip is history too (bd med-wi09.12): doses are derived,

@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { slowWrites } from './helpers/slow-writes.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -247,6 +248,73 @@ describe('Edit-note modal (Phase 8, Task 8)', () => {
 
             expect(apiCallSpy).toHaveBeenCalled();
             expect(apiCallSpy.mock.calls[0][1]).toBe('POST');
+        });
+    });
+
+    describe('Save pressed again during a slow save (bd med-xngb)', () => {
+        let store;
+        let save;
+        let text;
+        const enter = () => env.document.getElementById('note-form')
+            .dispatchEvent(new env.window.Event('submit', { bubbles: true, cancelable: true }));
+        const hidden = () => env.document.getElementById('note-modal').classList.contains('hidden');
+        const notes = () => store.stored.map((n) => n.content);
+
+        beforeEach(() => {
+            store = slowWrites(env.window, '/api/notes', [{ id: 17, content: 'first' }, { id: 18, content: 'other' }]);
+            env.window.loadNotes = vi.fn();
+            save = env.document.getElementById('note-modal-save-btn');
+            text = env.document.getElementById('note-modal-textarea');
+        });
+
+        it('an edited note is stored once; the button is dead until the sheet closes', async () => {
+            env.window.editNote({ id: 17, content: 'first' });
+            text.value = 'second';
+            save.click();
+            save.click();
+            enter();
+            await store.settle();
+            expect(save.disabled).toBe(true);
+            save.click();
+            await store.answer();
+            expect(notes()).toEqual(['other', 'second']);
+            expect(hidden()).toBe(true);
+        });
+
+        it('after a failed or refused save the button works again and the text is still there', async () => {
+            env.window.safeAlert = vi.fn();
+            env.window.editNote({ id: 17, content: 'first' });
+            text.value = '  ';
+            save.click();
+            await store.settle();
+            expect(env.window.safeAlert).toHaveBeenCalled();
+            expect(save.disabled).toBe(false);
+            text.value = 'second';
+            save.click();
+            await store.answer(false);
+            expect(hidden()).toBe(false);
+            expect(text.value).toBe('second');
+            expect(save.disabled).toBe(false);
+            save.click();
+            await store.answer();
+            expect(notes()).toEqual(['other', 'second']);
+        });
+
+        it('closed by Back during the save and opened for another note: that one stays open and is stored', async () => {
+            env.window.editNote({ id: 17, content: 'first' });
+            text.value = 'second';
+            save.click();
+            await store.settle();
+            env.window.ModalManager.note.close();
+            env.window.editNote({ id: 18, content: 'other' });
+            text.value = 'other, longer';
+            await store.answer();
+            expect(hidden()).toBe(false);
+            expect(text.value).toBe('other, longer');
+            save.click();
+            await store.answer();
+            expect(notes()).toEqual(['second', 'other, longer']);
+            expect(hidden()).toBe(true);
         });
     });
 

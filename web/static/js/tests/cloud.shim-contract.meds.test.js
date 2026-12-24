@@ -12,6 +12,7 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadCloudShimFrontendEnv, createInMemoryRecordsPort, applyIncomingReplica } from './helpers/cloud-shim-harness.js';
+import { holdTapPause } from './helpers/frontend-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
 import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
@@ -20,6 +21,7 @@ import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
 import { sortByEffective } from '../../../domain/medschedule.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { boundary } from '../../../domain/lineage.js';
 
 const EMA_ASSET = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/ema-article57-rev90-v1.json');
 
@@ -2542,16 +2544,18 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         expect(await openLines(merged, 'Phone', BERLIN, NOON, [SPAN[0], '2026-12-10T22:59:00Z'])).toEqual(['Phone 12-10T08:00 due']);
     });
 
+    // When the reminders of a vault in `zone` fire from `now` on, 'MM-DDTHH:MM' UTC.
+    const reminders = async (records, zone, now) => computeReminderHorizon({
+        medications: await records.list('medication'), intakes: await records.listRaw('intake'), scheds: await records.list('medsched'),
+        transitions: await records.list('tztransition'), cutMs: at('2026-11-01T00:00:00Z'), timeZone: zone, now, bps: [], weights: [],
+    }).map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16));
+
     it('the reminders follow: nothing is sent for the slot of a logged dose', async () => {
         const now = at('2026-12-10T05:00:00Z');
         const account = store();
         await account.put('tzfloor', { recordId: 'tzfloor', clientTs: 0, deleted: false, timezone: BERLIN, at: 1 });
         const merged = load(await merge(account, await tokyoPhone(), now));
-        const entries = computeReminderHorizon({
-            medications: await merged.list('medication'), intakes: await merged.listRaw('intake'), scheds: await merged.list('medsched'),
-            transitions: [], cutMs: at('2026-11-01T00:00:00Z'), timeZone: BERLIN, now, bps: [], weights: [],
-        });
-        const fires = entries.map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16));
+        const fires = await reminders(merged, BERLIN, now);
         expect(fires).toContain('12-11T08:00');
         expect(fires.filter((f) => f.startsWith('12-10'))).toEqual([]);
     });
@@ -2660,6 +2664,382 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             .toEqual(['2026-12-10T05:00:00.000Z', '2026-12-10T15:00:00.000Z']);
         expect(await openLines(load(all), 'Phone', NEW_YORK, now, SPAN)).toEqual(
             ['Phone 12-10T14:00 due', ...rows('Phone', '14:00', 'upcoming', ...NEXT)]);
+    });
+
+    // bd med-sogi — an earlier boundary cancelled a slot into a logged dose; a
+    // later edit the same day must not open that slot again.
+    const edit = async (records, zone, now, name, ...times) => {
+        const m = (await records.list('medication')).find((x) => x.name === name);
+        await meds(records, zone, now).update(m.recordId, { ...m, schedule: daily(...times) });
+    };
+
+    it('the schedule edited later on the merge day does not bring the logged dose back', async () => {
+        for (const times of [['09:00', '20:00'], ['10:00', '21:00']]) {
+            const phone = store();
+            await addMed(phone, TOKYO, '2026-12-08T20:00:00Z', 'Phone', ['09:00', '21:00']);
+            await act(phone, TOKYO, at('2026-12-10T00:10:00Z'));
+            const mergedAt = at('2026-12-10T05:00:00Z');
+            const merged = load(await merge(await berlinAccount(), phone, mergedAt));
+            await edit(merged, BERLIN, mergedAt + H, 'Phone', ...times);
+            const today = await openLines(merged, 'Phone', BERLIN, mergedAt + H, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']);
+            const evening = `12-10T${Number(times[1].slice(0, 2)) - 1}:00`;
+            expect(today, times.join()).toEqual([`Phone ${evening} upcoming`]);
+            // One reminder is left that day (the account's own medicine is taken).
+            expect((await reminders(merged, BERLIN, mergedAt + H)).filter((f) => f.startsWith('12-10')), times.join()).toEqual([evening]);
+        }
+    });
+
+    // 10 Dec in New York, and 09:00 Berlin (08:00Z) logged before the move there.
+    const NY_DAY = ['2026-12-10T05:00:00Z', '2026-12-11T04:59:00Z'];
+    const movedToNewYork = async (taken) => {
+        const phone = store();
+        await addMed(phone, BERLIN, '2026-12-10T05:00:00Z', 'Phone', ['09:00', '21:00']);
+        if (taken) await act(phone, BERLIN, at('2026-12-10T08:10:00Z'));
+        await moveZone(phone, at('2026-12-10T09:00:00Z'), NEW_YORK);
+        return phone;
+    };
+
+    it('a zone change, then a schedule edit the same day: the logged dose is not open again', async () => {
+        const now = at('2026-12-10T10:00:00Z');
+        for (const [times, evening] of [[['09:00', '20:00'], '12-11T01:00'], [['10:00', '21:00'], '12-11T02:00']]) {
+            const phone = await movedToNewYork(true);
+            await edit(phone, NEW_YORK, now, 'Phone', ...times);
+            expect(await openLines(phone, 'Phone', NEW_YORK, now, NY_DAY), times.join()).toEqual([`Phone ${evening} upcoming`]);
+            expect((await reminders(phone, NEW_YORK, now))[0], times.join()).toBe(evening);
+        }
+    });
+
+    it('a new time at the logged dose\'s instant on another local date does not take that dose', async () => {
+        // 09:00 Tokyo is the evening before in New York: 19:00 in winter, 20:00 in summer.
+        for (const [eve, day, evening, nyDay, tonight] of [
+            ['2026-12-09', '2026-12-10', '19:00', NY_DAY, '12-11T00:00'],
+            ['2026-06-30', '2026-07-01', '20:00', ['2026-07-01T04:00:00Z', '2026-07-02T03:59:00Z'], '07-02T00:00'],
+        ]) {
+            const phone = store(`${eve}T00:00:00Z`);
+            await phone.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: TOKYO });
+            await addMed(phone, TOKYO, `${eve}T20:00:00Z`, 'Phone', ['09:00', '21:00']);
+            await act(phone, TOKYO, at(`${day}T00:10:00Z`));
+            await moveZone(phone, at(`${day}T09:00:00Z`), NEW_YORK);
+            const now = at(`${day}T10:00:00Z`);
+            await edit(phone, NEW_YORK, now, 'Phone', '09:00', evening);
+            expect(await openLines(phone, 'Phone', NEW_YORK, now, nyDay), day).toEqual([`Phone ${tonight} upcoming`]);
+            expect((await reminders(phone, NEW_YORK, now))[0], day).toBe(tonight);
+        }
+    });
+
+    it('across the date line and back the same day: tomorrow\'s dose and its reminder stay', async () => {
+        const APIA = 'Pacific/Apia'; // UTC+13; Pago Pago has the same clock a day behind
+        const phone = store();
+        await phone.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: APIA });
+        await addMed(phone, APIA, '2026-12-09T20:00:00Z', 'Phone', ['11:00']);
+        await act(phone, APIA, at('2026-12-09T22:10:00Z'));
+        await moveZone(phone, at('2026-12-09T23:00:00Z'), 'Pacific/Pago_Pago');
+        const now = at('2026-12-10T00:00:00Z');
+        await moveZone(phone, now, APIA);
+        expect(await openLines(phone, 'Phone', APIA, now, ['2026-12-09T11:00:00Z', '2026-12-11T10:59:00Z']))
+            .toEqual(['Phone 12-10T22:00 upcoming']);
+        expect((await reminders(phone, APIA, now))[0]).toBe('12-10T22:00');
+    });
+
+    it('the same with that dose taken 16 h early, then a third zone: the day after keeps its dose', async () => {
+        const APIA = 'Pacific/Apia';
+        const phone = store();
+        await phone.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: APIA });
+        await addMed(phone, APIA, '2026-12-09T00:00:00Z', 'Phone', ['11:00']);
+        const early = at('2026-12-09T06:00:00Z');
+        const [next] = await intake(phone, APIA, early).occurrences({ fromMs: early, toMs: early + 17 * H });
+        expect(next.plannedAt.slice(5, 16)).toBe('12-09T22:00');
+        await intake(phone, APIA, early).act({ occIds: [next.occId], action: 'take' });
+        await moveZone(phone, early + H, 'Pacific/Pago_Pago');
+        await moveZone(phone, early + 2 * H, APIA);
+        const now = early + 6 * H;
+        await moveZone(phone, now, TOKYO);
+        expect(await openLines(phone, 'Phone', TOKYO, now, ['2026-12-09T12:00:00Z', '2026-12-12T00:00:00Z']))
+            .toEqual(['Phone 12-11T02:00 upcoming']);
+        expect((await reminders(phone, TOKYO, now))[0]).toBe('12-11T02:00');
+    });
+
+    it('the same with the dose untaken: it is still due after the edit', async () => {
+        const now = at('2026-12-10T10:00:00Z');
+        for (const times of [['09:00', '20:00'], ['10:00', '21:00']]) {
+            const phone = await movedToNewYork(false);
+            await edit(phone, NEW_YORK, now, 'Phone', ...times);
+            expect(await openLines(phone, 'Phone', NEW_YORK, now, NY_DAY), times.join()).toContain('Phone 12-10T08:00 due');
+        }
+    });
+
+    it('several schedule edits on one day after a take, no zone change: one dose less than planned is open', async () => {
+        // 08:00 of 08:00/20:00 is taken at 08:10; then the edits, a minute apart
+        // from 08:20 on, and what is open after the last one (Berlin times).
+        const cases = [
+            [['09:00', '20:00'], ['10:00', '20:00'], ['20:00 upcoming']],
+            [['09:00', '20:00'], ['10:00', '20:00'], ['11:00', '20:00'], ['20:00 upcoming']],
+            [['09:00', '20:00'], ['08:00', '20:00'], ['20:00 upcoming']],
+            // 08:00 is planned again, so it takes the taken dose and 06:00 is open
+            [['09:00', '20:00'], ['06:00', '08:00'], ['06:00 due']],
+            // a slot more than before, at an instant an earlier edit cancelled
+            [['09:00', '20:00'], ['08:00', '09:00', '20:00'], ['09:00 upcoming', '20:00 upcoming']],
+            [['09:00', '20:00'], ['08:00', '09:00', '21:00'], ['09:00 upcoming', '21:00 upcoming']],
+            [['09:00', '20:00'], ['10:00', '20:00'], ['09:00', '10:00', '20:00'], ['09:00 upcoming', '20:00 upcoming']],
+        ];
+        for (const steps of cases) {
+            const open = steps[steps.length - 1];
+            const phone = store();
+            await addMed(phone, BERLIN, '2026-12-10T04:00:00Z', 'Phone', ['08:00', '20:00']);
+            await act(phone, BERLIN, at('2026-12-10T07:10:00Z'));
+            let now = at('2026-12-10T07:20:00Z');
+            for (const times of steps.slice(0, -1)) await edit(phone, BERLIN, now += 60_000, 'Phone', ...times);
+            const lines = await openLines(phone, 'Phone', BERLIN, now, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']);
+            expect(lines, JSON.stringify(steps)).toEqual(open.map((l) => `Phone 12-10T${String(Number(l.slice(0, 2)) - 1).padStart(2, '0')}${l.slice(2)}`));
+            // One reminder per dose still ahead today, none for the taken one.
+            expect((await reminders(phone, BERLIN, now)).filter((f) => f.startsWith('12-10')), JSON.stringify(steps))
+                .toEqual(lines.filter((l) => l.endsWith('upcoming')).map((l) => l.split(' ')[1]));
+        }
+    });
+
+    it('a time planned again after it has passed takes over the evening dose: both open doses are listed', async () => {
+        const phone = store();
+        await addMed(phone, BERLIN, '2026-12-10T04:00:00Z', 'Phone', ['08:00', '20:00']);
+        await act(phone, BERLIN, at('2026-12-10T07:10:00Z'));
+        await edit(phone, BERLIN, at('2026-12-10T07:20:00Z'), 'Phone', '09:00', '20:00');
+        const now = at('2026-12-10T09:00:00Z'); // 10:00 in Berlin
+        await edit(phone, BERLIN, now, 'Phone', '08:00', '09:00', '21:00');
+        expect(await openLines(phone, 'Phone', BERLIN, now, ['2026-12-09T23:00:00Z', '2026-12-10T22:59:00Z']))
+            .toEqual(['Phone 12-10T08:00 due', 'Phone 12-10T20:00 upcoming']);
+        expect((await reminders(phone, BERLIN, now)).filter((f) => f.startsWith('12-10'))).toEqual(['12-10T20:00']);
+    });
+
+    // bd med-mvvg — after any run of edits and zone changes the list is the last
+    // schedule minus what is logged. Each step is [UTC time, what, argument];
+    // `open` is every due or upcoming dose of `span` right after the last step
+    // (or at `now`), and the reminders must be exactly its upcoming ones.
+    describe('several schedule edits: every planned dose is asked for once, a logged one never again (bd med-mvvg)', () => {
+        const CUT = '2026-06-01T00:00:00Z';
+        const weekly = (days, ...times) => JSON.stringify({ type: 'weekly', days, times });
+        const full = (t) => at(`2026-${t}:00Z`);
+        const save = async (records, zone, now, patch) => {
+            const [m] = await records.list('medication');
+            await meds(records, zone, now).update(m.recordId, { ...m, ...patch });
+        };
+        const step = async (records, zone, [t, what, arg]) => {
+            const now = full(t);
+            const before = await records.list('medication');
+            if (what === 'zone') await moveZone(records, now, arg);
+            else if (what === 'take') {
+                const [dose] = await intake(records, zone, now).occurrences({ fromMs: full(arg), toMs: full(arg) });
+                expect(await intake(records, zone, now).act({ occIds: [dose.occId], action: 'take' })).toMatchObject({ updated: 1 });
+            } else await save(records, zone, now, what === 'save' ? arg : { schedule: daily(...arg.split(' ')) });
+            if (what === 'old app') { // it called boundary() without the stored history
+                const last = sortByEffective(await records.list('medsched'), 'from').pop();
+                await records.put('medsched', { ...last, boundary: boundary({
+                    oldGen: { timeZone: zone, medications: before }, newGen: { timeZone: zone, medications: await records.list('medication') },
+                    switchAt: now, evidence: await records.listRaw('intake'),
+                }) });
+            }
+            return what === 'zone' ? arg : zone;
+        };
+        const play = async (zone, times, steps) => {
+            const records = store(CUT);
+            await records.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: zone });
+            await addMed(records, zone, '2026-06-28T00:00:00Z', 'M', times.split(' '));
+            let here = zone;
+            for (const s of steps) here = await step(records, here, s);
+            return { records, zone: here, now: full(steps[steps.length - 1][0]) };
+        };
+        const expectOpen = async ({ records, zone, now }, [from, to], open, label) => {
+            const doses = await intake(records, zone, now).occurrences({ fromMs: full(from), toMs: full(to) });
+            const lines = doses.filter((d) => ['due', 'upcoming'].includes(d.state)).map((d) => `${d.plannedAt.slice(5, 16)} ${d.state}`);
+            expect(lines, label).toEqual(open);
+            const fires = computeReminderHorizon({
+                medications: await records.list('medication'), intakes: await records.listRaw('intake'), scheds: await records.list('medsched'),
+                transitions: await records.list('tztransition'), cutMs: at(CUT), timeZone: zone, now, bps: [], weights: [],
+            }).map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16)).filter((f) => f >= from && f <= to);
+            expect(fires, `${label}: reminders`).toEqual(open.filter((l) => l.endsWith('upcoming')).map((l) => l.split(' ')[0]));
+        };
+        const TWO_DAYS = ['07-01T00:00', '07-02T23:59'];
+        const wrongDays = weekly([5], '09:00'); // 1 July 2026 is a Wednesday
+        const cases = [
+            ['a time removed is not asked for', 'UTC', '08:00 20:00', [['07-01T10:00', 'edit', '08:00']], TWO_DAYS,
+                ['07-01T08:00 due', '07-02T08:00 upcoming']],
+            ['a time put back the same day is asked for again', 'UTC', '08:00 20:00',
+                [['07-01T10:00', 'edit', '08:00'], ['07-01T10:01', 'edit', '08:00 20:00']], TWO_DAYS,
+                ['07-01T08:00 due', '07-01T20:00 upcoming', '07-02T08:00 upcoming', '07-02T20:00 upcoming']],
+            ['put back twice: one dose', 'UTC', '08:00 20:00',
+                [['07-01T10:00', 'edit', '08:00'], ['07-01T10:01', 'edit', '08:00 20:00'], ['07-01T10:02', 'edit', '08:00'], ['07-01T10:03', 'edit', '08:00 20:00']],
+                TWO_DAYS, ['07-01T08:00 due', '07-01T20:00 upcoming', '07-02T08:00 upcoming', '07-02T20:00 upcoming']],
+            ['put back after a zone change', 'UTC', '20:00', [['07-01T10:00', 'edit', '08:00'], ['07-01T10:30', 'zone', BERLIN], ['07-01T11:00', 'edit', '20:00']],
+                ['07-01T12:00', '07-02T23:59'], ['07-01T18:00 upcoming', '07-02T18:00 upcoming']],
+            ['a time that never existed makes no earlier dose today', 'UTC', '20:00', [['07-01T10:00', 'edit', '08:00 20:00']], TWO_DAYS,
+                ['07-01T20:00 upcoming', '07-02T08:00 upcoming', '07-02T20:00 upcoming']],
+            ['a past time put back is due again', 'UTC', '08:00 20:00', [['07-01T10:00', 'edit', '20:00'], ['07-01T10:01', 'edit', '08:00 20:00']], TWO_DAYS,
+                ['07-01T08:00 due', '07-01T20:00 upcoming', '07-02T08:00 upcoming', '07-02T20:00 upcoming']],
+            ['a past time removed yesterday is not', 'UTC', '08:00 20:00', [['07-01T07:00', 'edit', '20:00'], ['07-02T10:00', 'edit', '08:00 20:00']], TWO_DAYS,
+                ['07-01T20:00 due', '07-02T20:00 upcoming']],
+            ['an evening time removed yesterday, put back today', 'UTC', '08:00 20:00', [['07-01T10:00', 'edit', '08:00'], ['07-02T10:00', 'edit', '08:00 20:00']], TWO_DAYS,
+                ['07-01T08:00 due', '07-02T08:00 due', '07-02T20:00 upcoming']],
+            ['a dose missed yesterday stays when its time is removed today', 'UTC', '08:00 14:00',
+                [['07-01T08:05', 'take', '07-01T08:00'], ['07-02T10:00', 'edit', '08:00'], ['07-02T10:01', 'edit', '09:00']], TWO_DAYS,
+                ['07-01T14:00 due', '07-02T09:00 due']],
+            // On the day of the edit the new schedule counts for the whole day.
+            ['a dose missed this morning goes when its time is removed at noon', 'UTC', '08:00 20:00', [['07-02T12:00', 'edit', '20:00']], TWO_DAYS,
+                ['07-01T08:00 due', '07-01T20:00 due', '07-02T20:00 upcoming']],
+            ['a dose missed yesterday stays when its time is moved today', 'UTC', '08:00 14:00',
+                [['07-01T08:05', 'take', '07-01T08:00'], ['07-02T10:00', 'edit', '08:00 15:00'], ['07-02T10:01', 'edit', '08:00 16:00']], TWO_DAYS,
+                ['07-01T14:00 due', '07-02T08:00 due', '07-02T16:00 upcoming']],
+            ['three schedules a minute apart: tomorrow has all of the last one', 'UTC', '07:00 10:30 17:00',
+                [['07-01T05:00', 'edit', '06:00 08:00 21:30'], ['07-01T05:01', 'edit', '06:00 07:00 18:00']], ['07-02T00:00', '07-02T23:59'],
+                ['07-02T06:00 upcoming', '07-02T07:00 upcoming', '07-02T18:00 upcoming']],
+            ['Kiritimati, New York and back: the next day is whole', 'Pacific/Kiritimati', '02:30 13:00 19:00',
+                [['07-01T01:00', 'zone', NEW_YORK], ['07-01T02:00', 'zone', 'Pacific/Kiritimati']], ['07-02T10:00', '07-03T09:59'],
+                ['07-02T12:30 upcoming', '07-02T23:00 upcoming', '07-03T05:00 upcoming']],
+            ['a dose taken in Kiritimati, back in Berlin, then a new time', BERLIN, '08:00 22:00',
+                [['07-01T17:05', 'zone', 'Pacific/Kiritimati'], ['07-01T17:35', 'take', '07-01T18:00'], ['07-01T18:35', 'zone', BERLIN], ['07-01T19:05', 'edit', '10:00']],
+                ['07-01T22:00', '07-02T21:59'], ['07-02T08:00 upcoming']],
+            ['a dose taken in Kiritimati, back in UTC, then a new time that day', 'UTC', '03:00 21:30 23:00',
+                [['07-01T13:05', 'zone', 'Pacific/Kiritimati'], ['07-01T13:35', 'take', '07-02T03:00'], ['07-01T14:35', 'zone', 'UTC'], ['07-01T15:05', 'edit', '07:30']],
+                ['07-01T12:00', '07-02T23:59'], ['07-02T07:30 upcoming']],
+            ['Honolulu, Niue, Kiritimati: the next day is whole', 'Pacific/Honolulu', '01:00 14:00 17:00',
+                [['07-01T13:00', 'zone', 'Pacific/Niue'], ['07-01T14:00', 'zone', 'Pacific/Kiritimati']], ['07-02T10:00', '07-03T09:59'],
+                // 12:00Z is Niue's 01:00, which the trip keeps (bd med-tye1)
+                ['07-02T11:00 upcoming', '07-02T12:00 upcoming', '07-03T00:00 upcoming', '07-03T03:00 upcoming']],
+            ['taken, moved, wrong weekdays, corrected', 'UTC', '08:00',
+                [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '09:00'], ['07-01T08:11', 'save', { schedule: wrongDays }], ['07-01T08:12', 'edit', '09:00']],
+                TWO_DAYS, ['07-02T09:00 upcoming']],
+            ['taken, moved, as needed, corrected', 'UTC', '08:00',
+                [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '09:00'], ['07-01T08:11', 'save', { schedule: JSON.stringify({ type: 'as_needed' }) }], ['07-01T08:12', 'edit', '09:00']],
+                TWO_DAYS, ['07-02T09:00 upcoming']],
+            ['taken, moved, a later start date set and removed', 'UTC', '08:00',
+                [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '09:00'], ['07-01T08:11', 'save', { schedule: daily('10:00'), start_date: '2026-07-05T00:00:00Z' }],
+                    ['07-01T08:12', 'save', { schedule: daily('09:00'), start_date: null }]], TWO_DAYS, ['07-02T09:00 upcoming']],
+            ['taken, moved, archived, restored with an evening time', 'UTC', '08:00',
+                [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '09:00'], ['07-01T08:11', 'save', { archived: true }],
+                    ['07-01T08:12', 'save', { archived: false, schedule: daily('09:00', '20:00') }]], TWO_DAYS,
+                ['07-01T20:00 upcoming', '07-02T09:00 upcoming', '07-02T20:00 upcoming']],
+            ['taken in Berlin, moved to New York, wrong weekdays, corrected', BERLIN, '08:00',
+                [['07-01T06:05', 'take', '07-01T06:00'], ['07-01T07:00', 'zone', NEW_YORK], ['07-01T07:10', 'save', { schedule: weekly([5], '08:00') }], ['07-01T07:11', 'edit', '08:00']],
+                ['07-01T04:00', '07-03T03:59'], ['07-02T12:00 upcoming']],
+            // The older app itself still asks for 14:00 on 2 July here.
+            ['edits saved by an older app: a time no longer planned goes, planned and missed doses stay', 'UTC', '14:00 18:00 21:00',
+                [['07-01T05:00', 'old app', '14:00 18:00'], ['07-01T05:01', 'old app', '18:00 20:00'], ['07-01T05:02', 'old app', '12:00 21:00']],
+                ['06-30T00:00', '07-02T23:59'], ['06-30T14:00 due', '06-30T18:00 due', '06-30T21:00 due',
+                    '07-01T12:00 upcoming', '07-01T21:00 upcoming', '07-02T12:00 upcoming', '07-02T21:00 upcoming']],
+            ['a link an older app left does not hide a due dose', 'UTC', '08:00',
+                [['07-01T09:00', 'edit', '12:00'], ['07-01T10:00', 'old app', '08:00 12:00'], ['07-02T08:30', 'take', '07-02T12:00'], ['07-02T08:40', 'edit', '09:00 12:00']],
+                ['07-02T00:00', '07-02T23:59'], ['07-02T09:00 upcoming']],
+            ['the same for tomorrow\'s dose, with one taken early', 'UTC', '08:00 20:00',
+                [['07-01T09:00', 'edit', '12:00 20:00'], ['07-01T10:00', 'old app', '08:00 12:00 20:00'], ['07-01T13:00', 'take', '07-02T12:00'], ['07-01T13:10', 'edit', '09:00 12:00 20:00']],
+                ['07-02T00:00', '07-02T23:59'], ['07-02T09:00 upcoming', '07-02T20:00 upcoming']],
+        ];
+        it.each(cases)('%s', async (name, zone, times, steps, span, open) => {
+            await expectOpen(await play(zone, times, steps), span, open, name);
+        });
+
+        it('the dose put back is due at its time, and taking it settles it', async () => {
+            const { records } = await play('UTC', '08:00 20:00', [
+                ['07-01T08:05', 'take', '07-01T08:00'], ['07-01T10:00', 'edit', '08:00'], ['07-01T10:01', 'edit', '08:00 20:00']]);
+            const evening = { records, zone: 'UTC', now: full('07-01T20:30') };
+            await expectOpen(evening, ['07-01T00:00', '07-01T23:59'], ['07-01T20:00 due'], 'at 20:30');
+            await step(records, 'UTC', ['07-01T20:31', 'take', '07-01T20:00']);
+            await expectOpen({ ...evening, now: full('07-01T20:32') }, TWO_DAYS, ['07-02T08:00 upcoming', '07-02T20:00 upcoming'], 'taken');
+        });
+
+        it('a taken dose removed and put back is taken once, and the stock does not move', async () => {
+            const { records } = await play('UTC', '08:00 20:00', [['06-30T21:00', 'save', { inventory_count: 30 }], ['07-01T08:05', 'take', '07-01T08:00']]);
+            const left = async () => (await meds(records, 'UTC', full('07-01T10:02')).list())[0].inventory_count;
+            const before = await left();
+            for (const s of [['07-01T10:00', 'edit', '20:00'], ['07-01T10:01', 'edit', '08:00 20:00']]) await step(records, 'UTC', s);
+            expect(await list(records, 'UTC', full('07-01T10:02'), '2026-07-01T00:00:00Z', '2026-07-01T23:59:00Z')).toEqual(['M 07-01T08:00 taken', 'M 07-01T20:00 upcoming']);
+            expect(await left()).toBe(before);
+        });
+
+        // Two devices that have not synced save a minute apart; the later one wins.
+        const twoDevices = async (records, now, first, second) => {
+            const other = load(await dump(records));
+            await save(records, 'UTC', now, { schedule: daily(...first.split(' ')) });
+            await save(other, 'UTC', now + 60_000, { schedule: daily(...second.split(' ')) });
+            for (const r of await dump(other)) {
+                const mine = (await records.listRaw(r.recordType)).find((x) => x.recordId === r.recordId);
+                if (!mine || r.clientTs > mine.clientTs) await records.put(r.recordType, r);
+            }
+            return { records, zone: 'UTC', now: now + 120_000 };
+        };
+
+        // What the app does today, right or wrong, so that a later change of the
+        // pairing shows here (bd med-is5q R19, med-z4uc F). The numbers are seeds
+        // of lineage-trip-count.mjs and of the generators before it.
+        const PAGO = 'Pacific/Pago_Pago';
+        const APIA = 'Pacific/Apia'; // the clock of Pago Pago, a day ahead
+        const LA = 'America/Los_Angeles';
+        const LONDON = 'Europe/London';
+        const TWICE = 'known limit med-z4uc F: the taken dose also hides';
+        const STAYS = 'right today, lost by an earlier fix attempt:';
+        const trips = [
+            [`${TWICE} 2 July 03:00 (case A)`, PAGO, '03:00',
+                [['07-01T14:05', 'take', '07-01T14:00'], ['07-01T15:00', 'zone', APIA], ['07-01T16:00', 'zone', PAGO]],
+                ['07-01T12:00', '07-03T23:59'], ['07-03T14:00 upcoming']],
+            [`${TWICE} 2 July 13:00 (153)`, PAGO, '09:00',
+                [['07-01T12:34', 'take', '07-01T20:00'], ['07-01T12:35', 'zone', APIA], ['07-01T15:20', 'edit', '13:00 20:00'], ['07-01T15:42', 'zone', PAGO]],
+                ['07-01T12:00', '07-03T12:00'], ['07-03T07:00 upcoming']],
+            [`${TWICE} 2 July 01:00, and 1 July 01:00 is asked again (194)`, PAGO, '01:00 15:00',
+                [['07-01T12:30', 'take', '07-01T12:00'], ['07-01T13:05', 'zone', APIA], ['07-01T13:46', 'zone', 'Pacific/Honolulu'], ['07-01T15:00', 'zone', PAGO]],
+                ['07-01T10:00', '07-03T03:00'], ['07-01T11:00 due', '07-02T02:00 upcoming', '07-03T02:00 upcoming']],
+            [`${TWICE} 2 July 09:00 (40)`, BERLIN, '08:00 13:00 22:00',
+                [['07-01T13:50', 'take', '07-01T20:00'], ['07-01T13:51', 'zone', TOKYO], ['07-01T17:39', 'edit', '05:00 08:00 19:00'], ['07-01T18:35', 'edit', '09:00 15:00'],
+                    ['07-01T22:11', 'zone', BERLIN]],
+                ['07-01T12:00', '07-03T12:00'], ['07-02T13:00 upcoming', '07-03T07:00 upcoming']],
+            [`${TWICE} 3 July 07:00 (26)`, LA, '07:00 22:00',
+                [['07-02T23:33', 'zone', BERLIN], ['07-03T05:05', 'take', '07-03T05:00'], ['07-03T08:39', 'zone', LA]],
+                ['07-03T00:00', '07-04T12:00'], ['07-04T05:00 upcoming']],
+            [`${TWICE} 2 July 08:00 (2613)`, TOKYO, '09:00 21:00',
+                [['07-01T12:05', 'take', '07-01T12:00'], ['07-02T00:05', 'take', '07-02T00:00'], ['07-02T02:23', 'zone', NEW_YORK], ['07-02T09:49', 'edit', '08:00 20:00']],
+                ['07-01T06:00', '07-03T12:00'], ['07-03T00:00 upcoming', '07-03T12:00 upcoming']],
+            [`${TWICE} 2 July 21:00 (150)`, LA, '06:00 14:00 22:00',
+                [['07-01T05:05', 'take', '07-01T05:00'], ['07-01T13:05', 'take', '07-01T13:00'], ['07-01T21:05', 'take', '07-01T21:00'], ['07-02T04:00', 'zone', BERLIN],
+                    ['07-02T04:05', 'take', '07-02T04:00'], ['07-02T05:05', 'take', '07-02T05:00'], ['07-02T08:55', 'zone', LA],
+                    ['07-02T16:41', 'edit', '07:00 22:00'], ['07-02T16:44', 'edit', '21:00']],
+                ['07-01T00:00', '07-04T12:00'], ['07-04T04:00 upcoming']],
+            [`${TWICE} 3 July 21:00, and 2 July 12:00 is due, never planned (1598)`, LA, '13:00',
+                [['07-02T20:05', 'take', '07-02T20:00'], ['07-02T23:38', 'zone', BERLIN], ['07-03T01:20', 'edit', '06:00 14:00 22:00'], ['07-03T04:05', 'take', '07-03T04:00'],
+                    ['07-03T04:24', 'edit', '21:00'], ['07-03T08:26', 'zone', LA]],
+                ['07-02T00:00', '07-05T12:00'], ['07-02T19:00 due', '07-05T04:00 upcoming']],
+            [`${TWICE} 2 July 14:00 (81)`, LONDON, '09:00 21:00',
+                [['07-01T21:03', 'take', '07-02T08:00'], ['07-02T00:19', 'edit', '06:00 14:00 22:00'], ['07-02T04:06', 'zone', TOKYO]],
+                ['07-02T00:00', '07-02T23:59'], ['07-02T13:00 upcoming', '07-02T21:00 upcoming']],
+            [`${STAYS} the missed 14:00 of 2 July (247)`, TOKYO, '06:00 14:00 22:00',
+                [['07-01T15:37', 'take', '07-01T21:00'], ['07-02T13:33', 'zone', LONDON], ['07-02T21:51', 'zone', TOKYO]],
+                ['07-02T00:00', '07-03T12:00'], ['07-02T05:00 due', '07-02T13:00 due', '07-03T05:00 upcoming']],
+            [`${STAYS} the missed 22:00 of 2 July (1195)`, TOKYO, '06:00 14:00 22:00',
+                [['07-01T18:30', 'take', '07-01T21:00'], ['07-02T17:09', 'zone', LA], ['07-03T03:20', 'zone', TOKYO]],
+                ['07-02T00:00', '07-03T12:00'], ['07-02T05:00 due', '07-02T13:00 due', '07-03T05:00 upcoming']],
+            [`${STAYS} the missed 09:00 of 30 June (918)`, PAGO, '09:00',
+                [['07-01T12:40', 'take', '07-01T20:00'], ['07-01T12:41', 'zone', TOKYO], ['07-01T16:26', 'zone', APIA], ['07-01T18:49', 'zone', PAGO],
+                    ['07-01T19:38', 'edit', '03:00 08:00 15:00']],
+                ['06-30T12:00', '07-02T12:00'], ['06-30T20:00 due', '07-02T02:00 upcoming']],
+            [`${STAYS} 21:00 of 2 July (499)`, NEW_YORK, '21:00',
+                [['07-01T17:22', 'zone', TOKYO], ['07-01T20:29', 'zone', BERLIN], ['07-01T21:59', 'take', '07-02T01:00'], ['07-01T22:00', 'zone', NEW_YORK],
+                    ['07-02T00:56', 'zone', BERLIN], ['07-02T03:44', 'zone', NEW_YORK]],
+                ['07-01T20:00', '07-04T12:00'], ['07-03T01:00 upcoming', '07-04T01:00 upcoming']],
+        ];
+        it.each(trips)('trips: %s', async (label, zone, times, steps, range, open) => {
+            await expectOpen(await play(zone, times, steps), range, open, label);
+        });
+
+        it('two devices edit at the same moment: the evening dose of the later edit stays', async () => {
+            const { records } = await play('UTC', '08:00 20:00', [['07-01T08:05', 'take', '07-01T08:00'], ['07-01T08:10', 'edit', '20:00 21:00']]);
+            const synced = await twoDevices(records, full('07-01T08:20'), '07:00 09:00', '08:00 20:00');
+            await expectOpen(synced, ['07-01T12:00', '07-02T23:59'], ['07-01T20:00 upcoming', '07-02T08:00 upcoming', '07-02T20:00 upcoming'], 'after the sync');
+            expect(sortByEffective(await records.list('medsched'), 'from').pop().boundary).not.toEqual([]);
+        });
+
+        it('a time put back, then dropped by a change that never saw it, is not asked for', async () => {
+            const TOMORROW = ['07-02T00:00', '07-02T23:59'];
+            const { records } = await play('UTC', '10:00', [['07-01T16:38', 'edit', '08:00 10:00'], ['07-01T17:42', 'edit', '10:00']]);
+            await expectOpen(await twoDevices(records, full('07-01T18:39'), '08:00 10:00 20:00', '20:00'), TOMORROW, ['07-02T20:00 upcoming'], 'two devices');
+            const restored = await play('UTC', '08:00 18:00', [
+                ['07-01T11:10', 'edit', '07:00 09:00'], ['07-01T11:11', 'edit', '20:00'], ['07-01T12:30', 'edit', '07:00'],
+                ['07-01T12:41', 'save', { archived: true }], ['07-01T13:34', 'save', { archived: false, schedule: daily('08:00', '18:00') }]]);
+            await expectOpen(restored, TOMORROW, ['07-02T08:00 upcoming', '07-02T18:00 upcoming'], 'archived and restored');
+        });
     });
 
     // bd med-9j4d — the file carries each dose's record id.
@@ -2866,6 +3246,131 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
                 // A second Merge changes nothing; a Merge back brings the other side to the same answer.
                 expect(ofMeds(await merge(merged, there, NOON + 60_000))).toEqual(ofMeds(await dump(merged)));
                 expect(await seen(load(await merge(there, merged, NOON + 60_000)))).toEqual([[`Same 12-10T08:00 ${state}`], left]);
+            }
+        });
+
+        // A strict medicine moved Berlin → Tokyo: an approved plan moves its next dose.
+        const planPair = async () => {
+            const account = store();
+            await moveZone(account, at('2026-11-20T06:00:00Z'), BERLIN);
+            const id = await addMed(account, BERLIN, '2026-12-08T09:00:00Z', 'Same', ['09:00'], 'strict');
+            const now = at('2026-12-08T12:00:00Z');
+            await moveZone(account, now, TOKYO);
+            await createApiRouter({}, { records: account, win: {}, effects, now: () => now, timeZone: BERLIN })('/api/tz-plan/current/approve', 'POST', {});
+            const [m] = await account.list('medication');
+            await meds(account, TOKYO, now + 60_000).update(id, { ...m, inventory_count: 30 });
+            const step = (await intake(account, TOKYO, now).occurrences({ fromMs: now, toMs: NOON })).find((d) => d.source === 'tz_step');
+            return { account, phone: load(await dump(account)), step, slot: step.occId, planned: Date.parse(step.plannedAt) };
+        };
+        const answer = async (records, { slot, planned }, steps) => {
+            for (const step of steps) {
+                const [action, min] = step.split(' ');
+                expect(await intake(records, TOKYO, planned + min * 60_000).act({ occIds: [slot], action, minutes: 600 })).toMatchObject({ updated: 1 });
+            }
+        };
+
+        // The file as an import before med-i81p left it: the plan dose under the suffixed id.
+        const suffixed = async (records, slot) => load((await dump(records)).map((r) => (r.recordId === slot ? { ...r, recordId: `${slot}-tz_step` } : r)));
+        const PLAN_DAY = ['2026-12-08T12:00:00Z', '2026-12-10T00:00:00Z'];
+        const planSeen = async (records, now) => [
+            (await records.list('intake')).map((r) => r.recordId), await list(records, TOKYO, now, ...PLAN_DAY), await pills(records, TOKYO, now),
+        ];
+
+        // bd med-i81p
+        it.each([
+            ['taken / taken', ['take 1'], ['take 2'], 'taken'],
+            ['snoozed / taken', ['snooze 1'], ['take 2'], 'taken'],
+            ['undone later / taken', ['take 1', 'undo 30'], ['take 2'], 'due'],
+            ['skipped / taken', ['skip 1'], ['take 2'], 'taken'],
+            ['taken, corrected to skipped / taken', ['take 5', 'undo 30', 'skip 31'], ['take 2'], 'skipped'],
+        ])('a dose of an approved zone plan is one dose, under either of its ids: %s', async (_, mine, theirs, state) => {
+            const p = await planPair();
+            await answer(p.account, p, mine);
+            await answer(p.phone, p, theirs);
+            expect((await p.account.list('intake')).map((r) => r.recordId)).toEqual([p.slot]);
+            const now = p.planned + 3600_000;
+            const forms = (records) => Promise.all([records, suffixed(records, p.slot)]);
+            const doses = [`Same ${p.step.plannedAt.slice(5, 16)} ${state}`];
+            for (const [a, b] of [[p.account, p.phone], [p.phone, p.account]]) {
+                for (const here of await forms(a)) {
+                    for (const there of await forms(b)) {
+                        // The row that stays keeps the receiver's id.
+                        const [id] = (await here.list('intake')).map((r) => r.recordId);
+                        const merged = load(await merge(here, there, now, TOKYO));
+                        const seen = [[id], doses, state === 'taken' ? 29 : 30];
+                        expect(await planSeen(merged, now)).toEqual(seen);
+                        expect(ofMeds(await merge(merged, there, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(merged)));
+                        const back = load(await merge(there, merged, now + 60_000, TOKYO));
+                        expect((await planSeen(back, now)).slice(1)).toEqual(seen.slice(1));
+                        expect(await back.list('intake')).toHaveLength(1);
+                    }
+                }
+            }
+        });
+
+        it('a plan dose taken before a Restore, a move or a first Merge reads as in the store it came from', async () => {
+            const p = await planPair();
+            await answer(p.phone, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            const want = await planSeen(p.phone, now);
+            expect(want).toEqual([[p.slot], [`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+            const plan = async (records) => createApiRouter({}, { records, win: {}, effects, now: () => now, timeZone: TOKYO })('/api/tz-plan/current', 'GET');
+            const restored = load([...await file(p.phone, now), ...(await p.phone.listRaw('ledgercut'))]);
+            // The import's id for it, as before; it reads the same.
+            expect((await planSeen(restored, now)).slice(1)).toEqual(want.slice(1));
+            expect(JSON.stringify(await plan(p.phone))).toContain('APPROVED');
+            expect(await plan(restored)).toEqual(await plan(p.phone));
+            expect((await planSeen(load(await merge(store(), p.phone, now, TOKYO)), now)).slice(1)).toEqual(want.slice(1));
+        });
+
+        it('a plan dose undone in the account, whose medicine was then archived, stays taken when the phone took it', async () => {
+            for (const mine of [['take 1', 'undo 30'], ['snooze 1']]) {
+                const p = await planPair();
+                await answer(p.account, p, mine);
+                await answer(p.phone, p, ['take 2']);
+                const now = p.planned + 3600_000;
+                const { recordId, ...m } = (await p.account.list('medication'))[0];
+                await meds(p.account, TOKYO, now).update(recordId, { ...m, archived: true });
+                expect(await p.account.listRaw('intake')).toMatchObject([{ recordId: p.slot, deleted: true }]);
+                const seen = async (records) => [
+                    await list(records, TOKYO, now, ...PLAN_DAY),
+                    (await meds(records, TOKYO, now).list({ archived: true })).find((x) => x.name === 'Same').inventory_count,
+                ];
+                // The phone's file names the slot id, or no id at all (an older app).
+                for (const mergeIn of [merge, mergeOldFile]) {
+                    const once = load(await mergeIn(p.account, p.phone, now, TOKYO));
+                    expect(await seen(once), mine.join()).toEqual([[`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+                    expect(ofMeds(await mergeIn(once, p.phone, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(once)));
+                }
+            }
+        });
+
+        it('a plan dose from another zone reads the same under either id', async () => {
+            const p = await planPair();
+            await answer(p.phone, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            const seen = [];
+            for (const phone of [p.phone, await suffixed(p.phone, p.slot)]) {
+                const merged = load(await merge(await berlinAccount(), phone, now));
+                expect(ofMeds(await merge(merged, phone, now + 60_000))).toEqual(ofMeds(await dump(merged)));
+                seen.push([of('Same', await list(merged, BERLIN, now, ...PLAN_DAY)), await pills(merged, BERLIN, now)]);
+            }
+            expect(seen[0]).toEqual(seen[1]);
+            expect(seen[0][0]).toContain(`Same ${p.step.plannedAt.slice(5, 16)} taken`);
+            expect(seen[0][1]).toBe(29);
+        });
+
+        it('an older file without ids meets the plan dose the account holds, once', async () => {
+            const p = await planPair();
+            for (const side of [p.account, p.phone]) await answer(side, p, ['take 1']);
+            const now = p.planned + 3600_000;
+            for (const here of [p.account, await suffixed(p.account, p.slot)]) {
+                const want = await planSeen(here, now);
+                let merged = here;
+                for (const n of [0, 1]) {
+                    merged = load(await mergeOldFile(merged, p.phone, now + n, TOKYO));
+                    expect(await planSeen(merged, now)).toEqual(want);
+                }
             }
         });
 
@@ -3378,6 +3883,7 @@ describe('acting on undone doses from Focus and Today (bd med-2l38)', () => {
         window.loadMeds = async () => {};
         window.medications = MED_IDS.map((id) => ({ id, name: `Med ${id}`, dosage: '10mg' }));
         window.eval(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../features/today.js'), 'utf8'));
+        const tapPause = holdTapPause(window);
         const acts = [];
         const realApiCall = window.apiCall;
         window.apiCall = async (p, method, body) => {
@@ -3430,6 +3936,8 @@ describe('acting on undone doses from Focus and Today (bd med-2l38)', () => {
         // Focus now holds the last dose: its Take writes that one; both
         // surfaces empty, the Focus card is done.
         await vi.waitFor(() => expect(focusRow().dataset.occIds).toBe(rest[0]));
+        await vi.waitFor(() => expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true));
+        tapPause.end();
         focusRow().querySelector('.wg-btn--primary').click();
         await vi.waitFor(() => expect(acts).toHaveLength(2));
         expect(acts[1]).toMatchObject({ updated: 1, failed: 0 });
@@ -3460,6 +3968,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         e.window.featureSettings = { medication: true, bp: false, weight: false, food: false, workout: false, health: false, gamification: false };
         e.window.featureSettingsLoaded = true;
         e.window.eval(fs.readFileSync(TODAY_JS, 'utf8'));
+        e.tapPause = holdTapPause(e.window);
         return e;
     };
     // Today's Next up rows for the med, as the page shows them now.
@@ -3469,7 +3978,9 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
             .filter((r) => r.querySelector('.wg-row__title')?.textContent === 'Metformin');
     };
     // Open the Today tab (loadToday: cache paint, refetch, repaint); it stays current.
+    // Coming back to it is later than a tap pause (bd med-jr5c).
     const openToday = async (w) => {
+        env.tapPause.end();
         w.AppStore.set('currentTab', 'today');
         await w.loadToday();        return nextUp(w);
     };
@@ -3550,7 +4061,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
             return call;
         });
         expect(type).toBe('success');
-        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, action: { label: 'Undo' } });
+        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         expect(msg).toBe('Metformin taken');
         await opts.action.onClick();
         expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[0].occ_ids });
@@ -3583,6 +4094,70 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(focusDone(window)).toBe(true);
         await window.readPendingDoses(clock);
         expect(await openToday(window)).toHaveLength(0);
+    });
+
+    // testscenarios/common/med-second-tap.yaml (bd med-jr5c): after a Take the
+    // whole of Next up moves up under the finger, a workout's Start included.
+    it.each(['Take', 'Skip all', 'Mark all taken'])('after %s the whole of Next up ignores taps for a moment, across its redraws', async (first) => {
+        clock = at(8, 50);
+        env = boot();
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        const { window, document, tapPause } = env;
+        window.featureSettings.workout = true;
+        const start = vi.fn();
+        window.WorkoutSessions = { start };
+        for (const [name, time] of [['Aspirin', '09:00'], ['Ibuprofen', '09:10'], ['Metformin', '09:57'], ['Zinc', '09:58']]) {
+            await window.apiCall('/api/medications', 'POST', { name, dosage: '1mg', schedule: JSON.stringify({ type: 'daily', times: [time] }) });
+        }
+        const realApiCall = window.apiCall;
+        const acts = [];
+        window.apiCall = async (p, method, body, ...rest) => {
+            if (p === '/api/doses/act') acts.push(body);
+            return realApiCall(p, method, body, ...rest);
+        };
+        await window.DataStore.setCachedWithTags('workout_next', {
+            group_name: 'Legs', group_id: 1, variant_id: 1,
+            session: { id: 7, status: 'pending', is_today: true, scheduled_date: '2026-10-26', scheduled_time: '10:30' },
+        }, ['workout']);
+        clock = at(10, 0);
+        await window.readPendingDoses(clock);
+        await openToday(window);
+        const section = () => document.querySelector('#today-content [data-section="next-up"]');
+        const titles = () => [...section().querySelectorAll('.wg-row__title')].map((t) => t.textContent);
+        const buttons = () => [...section().querySelectorAll('.wg-btn')];
+        const by = (label) => buttons().find((b) => b.textContent.trim() === label);
+        await vi.waitFor(() => expect(titles()).toEqual(['2 missed doses', 'Metformin', 'Zinc', 'Legs']));
+        expect(buttons().some((b) => b.hasAttribute('aria-disabled'))).toBe(false);
+        const toast = vi.spyOn(window, 'safeToast');
+        by(first).click();
+        await vi.waitFor(() => expect(titles()).toHaveLength(3));
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1)); // the write landed
+        const written = acts.length;
+        await window.loadToday(); // a redraw of its own meanwhile
+        const starts = tapPause.starts();
+        expect(buttons().length).toBeGreaterThan(2);
+        expect(buttons().every((b) => b.getAttribute('aria-disabled') === 'true')).toBe(true);
+        section().querySelectorAll('.wg-row, .wg-btn').forEach((el) => {
+            el.click();
+            el.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        });
+        await materializationSettled();
+        expect(acts).toHaveLength(written);
+        expect(start).not.toHaveBeenCalled();
+        expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true);
+        expect(tapPause.starts()).toBe(starts);
+
+        tapPause.end();
+        expect(buttons().some((b) => b.hasAttribute('aria-disabled'))).toBe(false);
+        by('Start').click();
+        expect(start).toHaveBeenCalledTimes(1);
+        by('Take').click();
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+        expect(acts).toHaveLength(written + 1);
+        // Undo (dead for its own first moment, offline-ui.test.js) puts it back.
+        toast.mock.calls.at(-1)[2].action.onClick();
+        await vi.waitFor(() => expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[written].occ_ids.map(String) }));
+        await materializationSettled();
     });
 
     // testscenarios/web/today-offline-take-grouped.yaml (bd med-s2q8): a card
@@ -3907,7 +4482,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(acts.map((a) => [a.action, a.taken_at, a.occ_ids.length])).toEqual([
             ['take', iso(day(24, 9, 0)), 1], ['take', iso(day(25, 9, 0)), 1],
         ]);
-        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, action: { label: 'Undo' } });
+        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         await vi.waitFor(() => expect(fold()).toBeNull());
         await materializationSettled();
         expect(await stock()).toBe(8);

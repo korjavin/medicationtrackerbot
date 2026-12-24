@@ -12,8 +12,9 @@ invariants:
   - A pending invite shows the passkey button; an already-claimed link shows the already-claimed screen and no passkey button
   - An expired link says so
   - After the passkey the Emergency Kit offer shows; Done enters the account without a second sign-in
+  - On the invite, add-this-device and claim screens the yellow button's text is dark, not near-white
 covered_by:
   web: web/cloud/js/tests/signup.claimed-link.test.js
   android: manual  # partial: android/qa/scenarios/smoke.mjs (pending invite, kit offer, Done, expired link via a DB-backdated invite, claimed link reopened; all with the QA soft authenticator); no real Credential Manager / Google Password Manager passkey create + PRF probe
   ios: manual  # partial: ios/UITests/FlowQACeremonyExitTests.swift#testWebExitBarLeaves (a real invite link reaches the claim page, then leaves it; no passkey, no kit offer)
-source: [med-ta2n]
+source: [med-ta2n, med-912s]

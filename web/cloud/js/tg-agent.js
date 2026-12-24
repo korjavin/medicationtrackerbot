@@ -24,6 +24,9 @@ How to work:
 - To log food from a free-text description, call food.log.from_description — it estimates the macros, so don't compute them yourself.
 - Only act on what the user actually said. If they just chat or greet, reply briefly without calling tools. Never fabricate data you did not read.
 - When the user reveals a durable shorthand or term mapping worth applying next time (e.g. "by 'my usual' I mean 2 eggs and toast"), call remember_preference once with a single concise line. Only durable phrasing — not per-message content, not health-data values.
+- When the user reports a scheduled dose as taken or skipped, call medications.doses.act for exactly that dose even if the list already shows it that way, and never log the same dose again with another operation. The app answers whether it was already recorded.
+- Every reported intake of an as-needed medicine (schedule type as_needed), and a dose of a scheduled medicine the user clearly says was an extra one, is a new dose: call medications.log_past once with the time it was taken, never doses.act on an earlier entry. A scheduled dose that is already recorded is not an extra one.
+- Never state that something was saved, logged or recorded: the app confirms a save itself. If you must say what you did, describe it only as an attempt.
 - Your final reply is sent as a plain-text Telegram message: keep it short, no markdown.`;
 
 const TOOLS = [
@@ -93,8 +96,25 @@ const NOOP_PREFS = { get: async () => '', append: async () => {} };
 // something to refer to (bd med-48x). Plain text only — see run().
 const NOOP_HISTORY = { get: async () => [], append: async () => {} };
 
-export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = NOOP_HISTORY, maxRounds = DEFAULT_MAX_ROUNDS }) {
-  async function execTool(call) {
+// onEvent reports what the run DID, so the caller's reply can follow facts
+// instead of the model's wording (bd med-w6gx.55): { round, request, response }
+// or { round, request, error } after every mcp_call, { preference: true } after
+// a stored remember_preference, and { exhausted: true } when the round budget
+// ran out before the model stopped by itself.
+export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = NOOP_HISTORY, maxRounds = DEFAULT_MAX_ROUNDS, onEvent = () => {} }) {
+  async function mcpCall(request, round) {
+    let response;
+    try {
+      response = await dispatcher.handle('mcp_call', request);
+    } catch (error) {
+      onEvent({ round, request, error });
+      throw error;
+    }
+    onEvent({ round, request, response });
+    return response;
+  }
+
+  async function execTool(call, round) {
     const name = call.function && call.function.name;
     const args = parseArgs(call.function && call.function.arguments);
     try {
@@ -102,23 +122,27 @@ export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = 
         return await dispatcher.handle('mcp_help', args || {});
       }
       if (name === 'mcp_call') {
-        return await dispatcher.handle('mcp_call', {
+        return await mcpCall({
           operation_id: args.operation_id,
           params: args.params || {},
           path_params: args.path_params || {},
           body: args.body || {},
           mode: args.mode,
           intent: args.intent,
-        });
+        }, round);
       }
       if (name === 'remember_preference') {
         const line = args.note ? String(args.note).trim() : '';
         if (!line) return { error: 'note is required' };
         await prefs.append(line);
+        onEvent({ preference: true });
         return { ok: true };
       }
       return { error: `unknown tool "${name}"` };
     } catch (e) {
+      // Only the user can fix a missing consent, so the model never gets to
+      // answer for it: the caller offers the Allow button (bd med-w6gx.55).
+      if (e && e.code === 'trial_consent_required') throw e;
       // Surface the error to the model, don't throw — self-correction beats abort.
       return { error: e && e.message ? e.message : String(e) };
     }
@@ -163,13 +187,14 @@ export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = 
       const calls = (msg && msg.tool_calls) || [];
       if (!calls.length) return finish((msg && msg.content ? String(msg.content) : '').trim());
       for (const call of calls) {
-        const result = await execTool(call);
+        const result = await execTool(call, round);
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
       }
     }
 
     // Ran the round budget out mid-tool-use. Force a final plain answer with no
     // tools so the user gets a reply instead of a dangling "Queued".
+    onEvent({ exhausted: true });
     const final = await chat({
       messages: [...messages, { role: 'user', content: 'Now reply to me in plain text, briefly, with what you did.' }],
     });

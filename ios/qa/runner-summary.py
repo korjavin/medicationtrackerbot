@@ -84,15 +84,35 @@ def titles(node):
 
 # QA.claimContinue's "claim wait N s" activities (bd med-wqj8.3): the claim
 # page's wait was raised to 120 s, so one over 60 s stays a visible row.
+# QA.tapRecorded's "tap <label> k/3, N s after load" (bd med-wqj8.4): a k over
+# 1 is a retap; "tap <label> landed k/3" follows when the page then reacted.
 claims = []
+steps = []
+read_any = False
 for path in sorted(Path(sys.argv[3]).glob("*-activities.json")) if len(sys.argv) > 3 else []:
     try:
         data = json.loads(read(path))
     except ValueError:
         continue
+    read_any = True
+    test = path.name.removesuffix("-activities.json")
+    step = None
     for title in titles(data):
         match = re.fullmatch(r"claim wait (\d+(?:\.\d+)?) s", title)
         if match:
-            claims.append((path.name.removesuffix("-activities.json"), float(match.group(1))))
+            claims.append((test, float(match.group(1))))
+        match = re.fullmatch(r"tap (.+) (\d)/3, (-?\d+(?:\.\d+)? s after load(?: \(page ready[^)]*\))?)", title)
+        if match:
+            if match.group(2) == "1" or step is None:
+                step = {"test": test, "label": match.group(1), "taps": [], "landed": False}
+                steps.append(step)
+            step["taps"].append(match.group(3))
+        elif step and re.fullmatch(r"tap (.+) landed \d/3", title):
+            step["landed"] = True
 for test, waited in claims:
     print(f"\n{'slow claim' if waited > 60 else 'Claim'}: {waited:g} s ({test})")
+print(f"\nRetaps: {sum(len(s['taps']) - 1 for s in steps) if read_any else 'n/a (no activities)'}")
+for s in steps:
+    if len(s["taps"]) > 1:
+        print(f"\n{'passed with retap' if s['landed'] else 'no reaction'}: \"{s['label']}\" "
+              f"{len(s['taps'])}/3 taps, {'; '.join(s['taps'])} ({s['test']})")

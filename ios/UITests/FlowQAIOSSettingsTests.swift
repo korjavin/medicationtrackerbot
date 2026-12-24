@@ -12,11 +12,26 @@ final class FlowQAIOSSettingsTests: XCTestCase {
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
         let preferences = XCUIApplication(bundleIdentifier: "com.apple.Preferences")
         preferences.launch()
-        // Clear of the floating search bar: a row under it counts as hittable, but the bar takes the tap.
-        func reachable(_ e: XCUIElement) -> Bool { e.exists && e.isHittable && e.frame.midY < preferences.frame.height * 0.85 }
+        // Clear of the navigation bar and the floating search bar: a row under either can
+        // count as hittable, but the bar takes the tap.
+        func reachable(_ e: XCUIElement) -> Bool {
+            let height = preferences.frame.height
+            return e.exists && e.isHittable && e.frame.midY > height * 0.15 && e.frame.midY < height * 0.85
+        }
+        func place(_ e: XCUIElement) -> String { e.exists ? "\(Int(e.frame.midY))" : "not loaded" }
+        // A slow drag held at its end leaves no fling, and moves less than the reachable
+        // band is tall, so a row cannot jump over it (a whole swipe did, by luck).
         func scroll(to e: XCUIElement) {
             _ = e.waitForExistence(timeout: 10)
-            for _ in 0..<8 where !reachable(e) { preferences.swipeUp(); Thread.sleep(forTimeInterval: 1) }
+            for _ in 0..<20 where !reachable(e) {
+                let before = place(e)
+                let back = e.exists && e.frame.midY < preferences.frame.height * 0.5
+                let from = preferences.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: back ? 0.4 : 0.7))
+                let to = preferences.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: back ? 0.7 : 0.4))
+                from.press(forDuration: 0.1, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.5)
+                Thread.sleep(forTimeInterval: 1)
+                XCTContext.runActivity(named: "scroll: row midY \(before) → \(place(e))") { _ in }
+            }
         }
         for name in ["Apps", "Med Tracker"] {
             let row = preferences.buttons[name].firstMatch

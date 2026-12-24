@@ -15,6 +15,7 @@ import {
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 
 const read = (rel) => fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const LOCAL_BOOT_SRC = read('../../../cloud/js/local-boot.js').replace(/\bimport\(/g, '__imp(');
@@ -25,11 +26,12 @@ const QA_FILES = {
     '/qa/vault-v1.json': JSON.parse(read('../../../../tests/fixtures/vault-v1.json')),
     '/qa/demo-vault.json': JSON.parse(read('../../../../tests/visual/demo-vault.json')),
 };
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test.
+const MODULES = useShellLog().modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
-};
+});
 
 function deleteDb() {
     return new Promise((resolve, reject) => {
@@ -172,6 +174,40 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(window.document.getElementById('food-add-primary-btn').textContent).toBe('Add 200 g · 130 kcal');
     });
 
+    it('a run that crosses midnight stays on the seed\'s day: the food rows and the workout are still today\'s (med-e7sq)', async () => {
+        const { window } = env;
+        const RealDate = window.Date;
+        // The device clock at that load: a fresh document has no pin yet.
+        const deviceClock = (day, h, m) => {
+            const at = new RealDate(2026, 11, day, h, m).getTime();
+            window.Date = class extends RealDate {
+                constructor(...a) { super(...(a.length ? a : [at])); }
+                static now() { return at; }
+            };
+        };
+        try {
+            deviceClock(22, 23, 58);
+            expect(await load('today')).toBeNull(); // seeds
+            deviceClock(23, 0, 2);
+            expect(await load('food-log')).toMatchObject({ ok: true, failed: [] });
+            expect(window.document.querySelectorAll('#food-list .wg-food-item-row').length).toBeGreaterThan(0);
+            expect(await load('workout-next-card')).toMatchObject({ ok: true, failed: [] });
+            expect(window.document.querySelector('#next-workout-card .wg-wn .wg-eyebrow').textContent).toMatch(/^Today · /);
+            expect(new window.Date().toDateString()).toBe('Tue Dec 22 2026');
+        } finally {
+            window.Date = RealDate;
+        }
+    }, 30000);
+
+    it('the seeded Food log shows no incomplete-day chip: it pushes the last row down, so food-last-row-menu has no room below (med-jo9z)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        expect(await load('food-log')).toMatchObject({ ok: true, failed: [] });
+        await window.loadFoodIncompleteNudge();
+        const nudge = window.document.getElementById('food-incomplete-nudge');
+        expect(nudge.classList.contains('hidden'), nudge.textContent.trim()).toBe(true);
+    });
+
     it('audits an empty vault without seeding it', async () => {
         const { window } = env;
         const empty = await load('backup-audit');
@@ -189,6 +225,53 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(seeded.vaultAudit.counts['medications.items']).toBeGreaterThan(0);
         expect(seeded.vaultAudit.counts['bp.readings']).toBeGreaterThan(0);
         expect(seeded.vaultAudit.vaultHash).toMatch(/^[a-f0-9]{64}$/);
+    });
+
+    it('a restored backup audits equal, and a changed value or kept id names its section (med-uqo5)', async () => {
+        const { window } = env;
+        const audit = async () => {
+            window.ModalManager.closeTopMostVisibleModal(); // the Backup page a reload would close
+            const report = await load('backup-audit');
+            expect(report.error).toBeUndefined();
+            return report.vaultAudit;
+        };
+        expect(await load('today')).toBeNull();
+        // The golden vault has no Apple Health rows; a restore keeps their ids.
+        const seed = JSON.parse(await window.CloudVault.exportAll());
+        const health = { source: 'apple_health', source_id: '0a1b2c3d-0000-4000-8000-000000000001' };
+        for (const rows of [seed.data.bp.readings, seed.data.weight.logs]) rows.push({ ...rows[0], ...health });
+        await window.CloudVault.importAll(JSON.stringify(seed));
+        const before = await audit();
+        const file = await window.CloudVault.exportAll();
+
+        await window.CloudVault.importAll(file);
+        const restored = await audit();
+        // The restore did give a manual reading a new id: the audit skips it, not the row.
+        const manualIds = (json) => JSON.parse(json).data.bp.readings.filter((r) => !r.source_id).map((r) => r.record_id);
+        expect(manualIds(await window.CloudVault.exportAll())).not.toEqual(manualIds(file));
+        expect(restored).toEqual(before);
+
+        const changedBy = async (edit) => {
+            const vault = JSON.parse(file);
+            edit(vault.data);
+            const spy = vi.spyOn(window.CloudVault, 'exportAll').mockResolvedValue(JSON.stringify(vault));
+            const after = await audit();
+            spy.mockRestore();
+            expect(after.vaultHash).not.toBe(before.vaultHash);
+            return Object.keys(before.sections).filter((k) => after.sections[k] !== before.sections[k]).sort();
+        };
+        const reId = (row) => { expect(row.record_id).toBeTruthy(); row.record_id += '9'; };
+        // At most one change per section in each audit, so every one has to show.
+        expect(await changedBy((d) => {
+            d.bp.readings.find((r) => !r.source_id).systolic += 1;
+            reId(d.medications.intakes[0]);
+            reId(d.trackers.logs.find((l) => l.date));
+            reId(d.weight.logs.find((r) => r.source_id));
+        })).toEqual(['bp', 'medications', 'trackers', 'weight']);
+        expect(await changedBy((d) => {
+            reId(d.bp.readings.find((r) => r.source_id));
+            reId(d.medications.restocks[0]);
+        })).toEqual(['bp', 'medications']);
     });
 
     it('reports a flow scene\'s page state and native tap targets (med-sz4k.6.1)', async () => {
@@ -647,6 +730,18 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         takeTop = window.innerHeight + 10; // below the viewport
         report = await republish();
         expect(report.failed).toContain('inView');
+
+        // med-z3vh: in view, but a sheet lies over it (jsdom has no elementFromPoint).
+        takeTop = 500;
+        const sheet = window.document.createElement('div');
+        sheet.id = 'some-sheet';
+        let hit = take.parentElement; // the card's own container (Take and Skip) is not a cover
+        window.document.elementFromPoint = () => hit;
+        expect((await republish()).failed).not.toContain('inView');
+        hit = sheet;
+        report = await republish();
+        expect(report.failed).toContain('inView');
+        expect(report.probes.inView[0]).toMatchObject({ ok: false, coveredBy: 'div#some-sheet' });
     });
 
     it('imports the store demo set through Settings → Backup: a full month, no missed dose, both reminder meds due next', async () => {

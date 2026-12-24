@@ -43,6 +43,23 @@ func TestOpen_FreshFileIsIncrementalAutoVacuum(t *testing.T) {
 	}
 }
 
+// secure_delete is per connection, so it must hold on one the pool opens later
+// too, not only on the first (bd med-w6gx.59). 1 is ON, 2 would be FAST.
+func TestOpen_SecureDeleteOnEveryConnection(t *testing.T) {
+	d, err := Open(filepath.Join(t.TempDir(), "secure.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if got := pragmaInt(t, d, "secure_delete"); got != 1 {
+		t.Fatalf("secure_delete = %d, want 1", got)
+	}
+	d.SetMaxIdleConns(0) // drops the first connection; the next query opens another
+	if got := pragmaInt(t, d, "secure_delete"); got != 1 {
+		t.Fatalf("secure_delete on a new connection = %d, want 1", got)
+	}
+}
+
 // An existing auto_vacuum=NONE file (prod cloud.db before med-tvfn) is
 // converted once by Open; the second Open is a no-op.
 func TestOpen_ConvertsLegacyFileOnce(t *testing.T) {

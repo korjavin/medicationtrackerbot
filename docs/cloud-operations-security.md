@@ -21,8 +21,8 @@ not as a settled fact.
 > ciphertext and metadata. Two things are stored in plaintext, in the live
 > database and in its backups until those expire (§3): the contact details of an
 > invite request (§4), and, for accounts with Telegram reminders, the text of
-> each coming reminder until the reminder's time has passed (Telegram relay row
-> of the boundary table).
+> each coming reminder until the reminder's time has passed or Telegram is
+> unlinked (Telegram relay row of the boundary table).
 >
 > The exception, stated up front rather than buried: the **opt-in integrations**
 > in §5 do handle plaintext by design — a trial-AI prompt, a voice transcript, a
@@ -117,32 +117,42 @@ of-the-log-in-the-first-place half.
 
 ## 2. SQLite storage reality — deleting a row is not erasing bytes
 
-`DELETE FROM …` marks rows free; it does not zero the pages. Cloud mode opens
-`cloud.db` with `PRAGMA journal_mode=WAL` (unconditional, see
-[cloud-deployment.md §6](cloud-deployment.md#6-backups-and-restore)), and
-`secure_delete` is **not** enabled. Concretely, immediately after an account is
-deleted:
+Cloud mode opens `cloud.db` with `PRAGMA journal_mode=WAL` (unconditional, see
+[cloud-deployment.md §6](cloud-deployment.md#6-backups-and-restore)) and, on
+every connection, `PRAGMA secure_delete=ON` (`storedb.Open` in
+`internal/store/db/db.go`, bd med-w6gx.59). Most of what is deleted is
+ciphertext, but the server also stores a few readable values, listed in the
+[boundary table](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs);
+this section holds for both. After a row is deleted, or a value in it is
+overwritten:
 
-- **Free pages** in `cloud.db` may still contain the old ciphertext bytes until
-  those pages are reused by later writes or truncated off the file. `cloud.db`
-  runs `auto_vacuum=INCREMENTAL` (`ensureIncrementalAutoVacuum` in
-  `internal/store/db/db.go`) and every snapshot compaction — any account's —
-  ends with `PRAGMA incremental_vacuum` (`Repo.PutSnapshot` in
-  `internal/cloudstore/sync.go`), which empties the freelist.
-- **The WAL file** (`cloud.db-wal`) may hold recently-deleted ciphertext until
-  the next checkpoint folds it into the main file (and even then, as free
-  pages).
-- No `PRAGMA secure_delete` runs, and account deletion does not itself vacuum.
-  Reclaiming the bytes waits for the next snapshot compaction, not immediate.
+- **In the live `cloud.db`** the old content is replaced with zeros, in pages
+  still in use and in pages that become free. The zeroed page is written to the
+  WAL when the delete commits and reaches `cloud.db` at the next checkpoint;
+  until then `cloud.db` holds the old page.
+- **The WAL file** (`cloud.db-wal`) can hold earlier images of the page until a
+  checkpoint has run and later writes have overwritten those WAL frames, or the
+  WAL is truncated.
+- **An off-host replica** (litestream) holds earlier pages until its retention
+  removes them. With `LITESTREAM_RETENTION_ENABLED=false`, the compose default,
+  that is never (§3).
 
-This is acceptable **because the freed bytes are ciphertext**: recovering a
-free page yields wrapped-DEK envelopes and vault ciphertext, not plaintext, and
-the account's recovery verifier is deleted in the same transaction, so nothing
-that could unwrap them survives. If an operator ever needs prompt physical
-reclamation (e.g. a contractual erasure SLA), the levers are `PRAGMA
-secure_delete=ON` (write cost) or a post-deletion `PRAGMA incremental_vacuum`
-— neither is enabled today, and neither is required by the current threat
-model.
+Two limits of the setting itself:
+
+- **Copies of moved rows.** When SQLite moves a row to another page, it can
+  leave a copy in the unused part of the old page, and deleting the row later
+  does not zero that copy. It stays until SQLite writes over that space or
+  frees the page. In a test with random inserts and deletes this was about 1 in
+  1,000 deleted values (about 150 in 1,000 without the setting).
+- **Content freed before the setting was on** is not cleaned retroactively. The
+  `PRAGMA incremental_vacuum` that ends every snapshot compaction, any account's
+  (`Repo.PutSnapshot` in `internal/cloudstore/sync.go`), cuts old free pages off
+  the file over time; old content in pages still in use goes when SQLite writes
+  over it.
+
+So a deleted value normally leaves the live file at the next checkpoint, but
+this is not a guarantee of erasure, and it says nothing about the WAL or about
+backups.
 
 ## 3. Backups — required deployment decision
 
@@ -164,7 +174,8 @@ not assert one. **Determine it for your deployment before answering a user's
 not by assuming — because the answer differs:
 
 - **Litestream not configured** → no backup copy, snapshot, or off-box replica
-  exists, and account deletion is physically immediate (modulo §2's free
+  exists, and after an account is deleted only what §2 describes can remain (for
+  example in the WAL, or as copies of moved rows in the unused part of old
   pages).
 - **Litestream configured** → a replica of the database exists off-box, and
   §4's deletion timeline is governed by that replica's expiry.
@@ -228,8 +239,8 @@ What that means for each place data can live:
 | Location | When it is gone |
 |---|---|
 | **Server database (logical)** | **Immediately.** One transaction removes every account-keyed row; the recovery verifier goes with it. |
-| **Server database (physical bytes)** | **Incrementally.** Freed ciphertext pages are reclaimed by later page reuse, not zeroed on delete (§2). |
-| **Backups** | **Depends on your deployment (§3).** Litestream not configured → no replica exists and deletion is physically immediate. Litestream configured → by **expiry only** (policy: ≤ 30 days). There is **no proactive purge** on account deletion — the operator does not reach into a replica to scrub a deleted account; the object ages out within the retention window. |
+| **Server database (physical bytes)** | **Normally at the next checkpoint.** Deleted content is zeroed in its page (`secure_delete`); the WAL and copies of rows SQLite had moved can hold it longer (§2). |
+| **Backups** | **Depends on your deployment (§3).** Litestream not configured → no replica exists; the row above applies. Litestream configured → by **expiry only** (policy: ≤ 30 days). There is **no proactive purge** on account deletion — the operator does not reach into a replica to scrub a deleted account; the object ages out within the retention window. |
 | **Local device (browser vault)** | Client-side, and **verified**: `clearLocalVault()` awaits `deleteDatabase` on both the encrypted mirror and the plaintext cache, resolving only on `onsuccess` and surfacing `blocked` as a recoverable "close other tabs" error. It runs **twice** — before `DELETE /api/account`, so a blocked wipe fails while the account is still intact, and after, as the load-bearing erase (`web/cloud/js/account-delete.js:70-77`, `web/static/js/features/settings.js:548-556`). Push unsubscribe and SW unregister are best-effort. |
 | **Third parties (§5)** | Governed by each subprocessor's own retention — the server cannot delete data already transmitted to Telegram, an AI provider, RxNav, a food DB, or a push service. |
 

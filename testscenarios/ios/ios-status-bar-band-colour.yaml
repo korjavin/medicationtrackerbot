@@ -1,0 +1,17 @@
+id: ios-status-bar-band-colour
+title: The band behind the clock has the colour of the page under it
+platforms: [ios]
+preconditions:
+  - Meds → Timeline shows the yellow-tinted "Take not logged" note
+steps:
+  - Scroll until the note is cut by the status bar, and stop
+  - Scroll on until the note is gone, and stop
+  - Open a sheet that dims the page, then close it
+invariants:
+  - With the note under the status bar the band has the note's dark tint, never solid yellow
+  - Shortly after a scroll stops the band has the colour of what is at the top now
+  - With a sheet open the band is dark, never white
+  - The clock and the battery are readable each time
+covered_by:
+  ios: web/static/js/tests/native.ios-band-colour.test.js  # the shell's own script on named layers; the iOS visual scene today-take-not-logged-open-meds (390pt) is the picture
+source: [med-7yb1, med-o7zq.44]

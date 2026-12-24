@@ -563,3 +563,80 @@ describe('chains: the fenced schedule PUT lists the med slots still due (med-acm
     expect(puts[0].chains).toEqual([{ callback: stem('09:00'), med_ids: '', text: '\u{1F48A} Medication time' }]);
   });
 });
+
+// bd med-zhrx — the relay drops and sends by its own clock, so what the upload
+// leaves out as "already past" is decided on the server's time (the skew sync.js
+// noteServerDate measured). The phone's own schedule fires by the device clock
+// and keeps it.
+describe('the uploaded schedule cuts off at the server time (med-zhrx)', () => {
+  const ctx = { accountId: 'acct-skew' };
+  const SLOT = Date.UTC(2026, 0, 1, 8, 0); // 08:00Z
+  const STEM = `s:${SLOT / 1000}`;
+  const seed = {
+    medication: [{ recordId: 2, deleted: false, name: 'A', dosage: '10mg', schedule: '{"type":"daily","times":["08:00"]}' }],
+    reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery: 'both', verbosity: 'detailed' }],
+  };
+  let phone;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    // web/static/js/native/local-notifications.js: schedule(items) resolves to a count.
+    phone = vi.fn(async () => 0);
+    globalThis.LocalNotifications = { isSupported: () => true, schedule: phone };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    delete globalThis.fetch;
+    delete globalThis.LocalNotifications;
+  });
+
+  // One upload at the server time SLOT + offset, on a clock `skew` ahead.
+  // `known` is what horizonBasis reports (absent = never measured).
+  const upload = async (offset, skew, known) => {
+    vi.setSystemTime(SLOT + offset + skew);
+    phone.mockClear();
+    let raw;
+    globalThis.fetch = vi.fn(async (url, init) => { raw = init.body; return { ok: true, status: 204 }; });
+    const records = { ...fakeRecords(seed), horizonBasis: async () => ({ seq: 7, pending: 0, ...known }) };
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+    const body = JSON.parse(raw);
+    return { raw, stems: body.entries.map((e) => e.tg_callback), fires: body.entries.map((e) => e.fire_at_unix), chains: body.chains.map((c) => c.callback), phone: phone.mock.calls[0][0] };
+  };
+
+  it('clock 90 s ahead, 60 s before the slot: the slot is uploaded at its own time, not listed as due', async () => {
+    const got = await upload(-60_000, 90_000, { skewMs: 90_000 });
+    expect(got.stems[0]).toBe(STEM);
+    expect(got.fires[0]).toBe(SLOT / 1000);
+    expect(got.chains).toEqual([]);
+    expect(got.phone).toEqual((await upload(-60_000, 90_000)).phone);
+  });
+
+  it('clock 90 s behind, 60 s after the slot: the slot is not planned again, it is listed as due', async () => {
+    const got = await upload(60_000, -90_000, { skewMs: -90_000 });
+    expect(got.stems).not.toContain(STEM);
+    expect(got.stems.length).toBeGreaterThan(0);
+    expect(got.chains).toEqual([STEM]);
+    expect(got.phone).toEqual((await upload(60_000, -90_000)).phone);
+  });
+
+  it('no measured skew: the device clock decides, as before', async () => {
+    const before = await upload(-60_000, 0);
+    expect(before.stems[0]).toBe(STEM);
+    expect(await upload(-60_000, 0, { skewMs: 0 })).toEqual(before);
+    expect((await upload(-60_000, 90_000)).stems).not.toContain(STEM);
+  });
+
+  // Network delay alone measures up to a second or a few on a right clock.
+  it.each([9_999, -9_999])('a measured skew of %i ms counts as a right clock', async (skewMs) => {
+    for (const offset of [-5_000, 5_000]) {
+      expect(await upload(offset, 0, { skewMs })).toEqual(await upload(offset, 0));
+    }
+  });
+
+  it.each([10_000, -10_000])('a measured skew of %i ms is corrected', async (skewMs) => {
+    const right = await upload(-5_000, 0);
+    expect((await upload(-5_000, skewMs, { skewMs })).raw).toBe(right.raw);
+    const after = await upload(5_000, 0);
+    expect((await upload(5_000, skewMs, { skewMs })).raw).toBe(after.raw);
+  });
+});

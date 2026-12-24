@@ -90,8 +90,8 @@ list of categories; each is stored only as long as stated.
 | Feedback | What is in the message box and what you attach, encrypted on your device to the developer; if you turn on "Attach the app log" in the iPhone or Android app, up to the last 200 lines of the app's diagnostic log and a short device header go the same way (app version, phone model and system version; on Android also the WebView version and the names of the phone's password and autofill services); the app version and feedback kind are readable | Until the developer collects it |
 | Logs | Structured application logs: account address, timestamps, request outcomes, fingerprints. Secrets, provider keys, tokens and request bodies are never logged (enforced by tests). The reverse proxy's access log is off | Bounded by size, not time: the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them |
 
-We do not build profiles, do not correlate metadata with content (we have no
-content), and do not share this metadata with anyone except the service
+We do not build profiles, do not correlate metadata with content (your
+records are encrypted; the few items we can read are listed above), and do not share this metadata with anyone except the service
 providers in section 7, each for its own narrow job.
 
 ## 3. Optional features that send data off your device
@@ -170,8 +170,8 @@ voice call to a third party end-to-end encrypted.
 passes through our server to Telegram in the clear (a chat bot cannot be
 end-to-end encrypted). This includes the assistant's answers, with any health
 data in them. The text of a coming Telegram reminder is stored on our server in
-a form we can read until the reminder's time has passed; with detailed
-reminders it includes medication names. If our server is down at that time, the
+a form we can read until the reminder's time has passed or until you unlink
+Telegram; with detailed reminders it includes medication names. If our server is down at that time, the
 text is erased once it is running again. A copy can remain in our backups until
 they expire, within 30 days. If the reminder repeats, the text for
 the repeat is kept the same way until its time has passed or the dose is
@@ -345,7 +345,7 @@ categories of service providers that handle data on our behalf are:
 
 | Provider category | What reaches them | When |
 |---|---|---|
-| Hosting | The encrypted database and the metadata in section 2 | Always |
+| Hosting | Our database: your encrypted records and the data in section 2, including the few items we can read | Always |
 | Backup storage | A copy of our database: your encrypted records and the data in section 2, including the few items we can read, expiring within 30 days | Where backups are enabled |
 | Push services (Apple, Google, browser vendors) | Browsers: reminder times and an opaque encrypted payload. Phone apps: a content-free wake-up only. Android app: Google also issues it an installation id with the push token, kept by Google and not sent to us | When you enable reminders |
 | Email relay | The email address and our approval or decline notice | When we decide an emailed invite request |
@@ -374,8 +374,11 @@ reports to Google under that setting.
   removes your account and all its data from our live database at once, in
   one transaction, and wipes this device's copy. Backups, where
   they run, expire within 30 days; in the rare case we restore an older
-  backup, a deleted account could reappear until we delete it again. Freed
-  database pages are reused, not scrubbed. Invite-request rows and the
+  backup, a deleted account could reappear until we delete it again.
+  Deleted data is normally overwritten in our live database. For a while an
+  earlier copy can remain in the database's own change file. In rare cases, and
+  for data deleted before December 2026, a copy can stay in the database itself;
+  we cannot say for how long. Invite-request rows and the
   developer's Telegram copy follow section 2 and 3h. Data already sent to a
   third party through a feature you used stays under that party's policy.
 - **If you can't sign in:** when someone asks us to delete an account they
@@ -421,7 +424,7 @@ create accounts for them.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
-- 2026-12-22: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call.
+- 2026-12-22: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

@@ -44,6 +44,26 @@ window.MedTrackerCloudReady = (async function boot() {
             import('/js/local-policy.js'),
         ]);
         policy.startLifecycleDiag(window);
+        // Same bypass routing as cloud-boot.js (see its med-1iv note): the
+        // feature modules that call window.apiCallDirect directly must reach the
+        // shim too, or their /api/* reads go to the network. cloud-boot.js is
+        // safely late because of the async warm unlock; with no unlock here the
+        // imports can resolve before the parser reaches core/api.js, whose own
+        // `window.apiCallDirect = ...` would then overwrite the wrapper below.
+        await domReady;
+        // Did the WebView lose the database (bd med-4kmt.2)? Before the shim:
+        // installing it already writes (the ledger cut). Not 'start' = nothing
+        // below runs and MedTrackerCloudReady never resolves, so the app behind
+        // it neither reads nor writes: a read materializes rows too.
+        const store = await policy.checkStore({ win: window });
+        policy.showReloadNoteOnce(store, { win: window });
+        if (store !== 'start') {
+            (await import('/js/local-lost.js')).showHeldScreen(store, { win: window });
+            return new Promise(() => {});
+        }
+        // Before the shim too, whose install writes. Waits for one read of the
+        // store, never for the shell.
+        await policy.startLog({ win: window });
         // The shell sends the CSP before the page can read its own settings, so
         // it keeps a mirror of the BYOK hosts and a change applies on the next
         // document load: this document's CSP is stale, so reload — at boot and
@@ -51,7 +71,6 @@ window.MedTrackerCloudReady = (async function boot() {
         // its own). The next load's list matches, so it reloads once. Report the
         // automatic navigation so apishim does not offer another reload toast.
         const registerEgress = async ({ settings }) => {
-            await domReady;
             const res = await policy.registerLocalEgress({ settings, win: window });
             if (!res) return null;
             if (res.changed) {
@@ -60,7 +79,7 @@ window.MedTrackerCloudReady = (async function boot() {
             }
             return res.hosts;
         };
-        const shimCall = installApiShim(LOCAL_CTX, {
+        const shimCall = policy.holdReads(installApiShim(LOCAL_CTX, {
             documentPolicy: localDocumentPolicy,
             recordsPort: localRecordsPort,
             effects: policy.LOCAL_EFFECTS,
@@ -70,15 +89,9 @@ window.MedTrackerCloudReady = (async function boot() {
             registerEgress,
             registerEgressTimeoutMs: 0, // native.call cannot revoke a pending registration/reload
             win: window,
-        });
+        }));
+        window.offlineAwareApiCall = shimCall;
         window.CloudVault = policy.LOCAL_VAULT;
-        // Same bypass routing as cloud-boot.js (see its med-1iv note): the
-        // feature modules that call window.apiCallDirect directly must reach the
-        // shim too, or their /api/* reads go to the network. cloud-boot.js is
-        // safely late because of the async warm unlock; with no unlock here the
-        // imports can resolve before the parser reaches core/api.js, whose own
-        // `window.apiCallDirect = ...` would then overwrite this wrapper.
-        await domReady;
         // The account → local move (bd med-o7zq.36.4): after domReady, as
         // restoreVault is importexport.js's; before the reminders and the
         // Health import, which a replace would only redo after its reload.

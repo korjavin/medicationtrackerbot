@@ -1,0 +1,34 @@
+id: time-zone-plan-steps
+title: After a trip, Apply lists every dose the time zone plan promised
+platforms: [web, android, ios]
+preconditions:
+  - A medicine at 08:00 and 20:00 that moves to a new time zone in steps (strict or medium)
+  - Its 08:00 dose is taken, then the phone moves to a zone several hours away
+steps:
+  - Open the app; Today shows the time zone plan with its steps
+  - Tap Apply
+  - Compare the steps on the card with Meds → Timeline and with the reminders
+invariants:
+  - With a plan of two or more steps and the medicine unchanged since, a pill taken before the plan was made never hides a step ahead, the first one included; each is listed once and has its reminder
+  - The same holds when the evening dose was logged early as well, whichever of the two was ticked first, or both in one tap
+  - With only the evening dose logged early, every step is listed and the missed 08:00 dose stays open too
+  - With nothing taken that day, step 1 stands for the 08:00 dose, which is not listed again
+  - Without a dose ticked hours early, the 08:00 dose taken after the plan was made is not asked for again as a step, whatever time was set for it (rare exceptions are listed below)
+# Known limits:
+#   - a plan of one step (Berlin to Athens or London), or a medicine edited between the plan and
+#     Apply: a pill taken before the plan can still hide a step (med-8wym)
+#   - a dose skipped before the plan can still hide a step; wrong: also one listed before
+#     med-8lev, when the pill was logged by hand or another dose that day was missed
+#   - a planned dose left open because the pill was logged by hand stays open, as without a trip
+#   - wrong: a dose ticked hours early and another taken between the plan and Apply: a step can
+#     follow soon after that dose
+#   - wrong: the same without an early tick on very long trips (Tokyo to Los Angeles), and rarely
+#     on shorter ones (New York to Los Angeles)
+#   - wrong, very long trips: an old dose can be listed next to the steps
+#   - wrong, rare: a step already past at Apply can be lost
+#   - a plan applied by an app version without med-8lev keeps its hidden step
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # "an approved plan lists every step after the pill it is counted from"
+  android: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # the same page code
+  ios: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # the same page code
+source: [med-8lev, med-wi09.12]

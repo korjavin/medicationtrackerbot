@@ -12,10 +12,23 @@ object Diag {
     const val CAP = 200
     private const val MAX_LINE = 2000
 
+    /**
+     * The log cut's kinds that say "nothing was wrong and nothing was done" (LogCut.kt; no-folder: a phone that
+     * only ever had an account). They come with every process start, reminders included, so each keeps only its
+     * latest line: they must not push out the line about a real cut. Every other kind stays. Each kind of each file has its own: a WebView update changes
+     * clean to not-needed, and a clean MANIFEST says nothing about the log.
+     */
+    private val QUIET_CUT = Regex("^\\S+ shell ((?:log|manifest) cut clean|log cut (?:not-needed|no-folder))(?: size=\\d+)? ms=\\d+$")
+
+    private fun quietKind(line: String) = QUIET_CUT.find(line)?.groupValues?.get(1)
+
     /** [log] plus one redacted line, keeping the last [CAP] lines. */
     fun append(log: String, line: String, base: String, time: String): String {
         val entry = "$time ${redact(line, base)}".replace(Regex("[\\r\\n]+"), " ").take(MAX_LINE)
-        return (log.lines().filter { it.isNotEmpty() } + entry).takeLast(CAP).joinToString("\n")
+        val old = log.lines().filter { it.isNotEmpty() }
+        val kind = quietKind(entry)
+        val kept = if (kind != null) old.filterNot { quietKind(it) == kind } else old
+        return (kept + entry).takeLast(CAP).joinToString("\n")
     }
 
     /**

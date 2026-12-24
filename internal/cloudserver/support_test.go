@@ -136,7 +136,7 @@ func TestDeleteAccountPage_RetentionIsThePolicys(t *testing.T) {
 		"Backups, where they run, expire within 30 days; in the rare case we restore an older backup, a deleted account could reappear until we delete it again.",
 		"the keys were only ever yours, so we cannot read your records in a backup. The few items we can read (section 2",
 		"stay in it until it expires.",
-		"Freed database pages are reused, not scrubbed.",
+		"Deleted data is normally overwritten in our live database. For a while an earlier copy can remain in the database's own change file. In rare cases, and for data deleted before December 2026, a copy can stay in the database itself; we cannot say for how long.",
 		"the server keeps about 30 MB of recent log lines and drops older ones; a redeploy wipes them",
 		"account address, timestamps, request outcomes, fingerprints.",
 		"Deleted within an hour after 90 days; the copy shown to the developer in their Telegram chat stays there",
