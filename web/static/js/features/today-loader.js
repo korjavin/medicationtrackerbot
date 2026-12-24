@@ -28,7 +28,7 @@
 // in-flight guard (refreshInFlight) that coalesces concurrent loadToday() runs
 // into one rerun after the pass (rerunPending), and the wall-clock repaint
 // interval handle (repaintTick).
-let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle
+let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null, filled: false }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle + a refetch has settled
 
 function todayFoodKey(nowDate) {
     const d = nowDate || new Date();
@@ -480,7 +480,12 @@ async function _todayRender(foodKey, settled) {
         getNextScheduledDate: window.MedicationUtils.getNextScheduledDate,
         parseMedicationSchedule: window.MedicationUtils.parseMedicationSchedule
     });
-    if (latestCacheTimestamp === null) {
+    // Without an account the caches start empty with each page (db.js) and fill one
+    // by one: until the first refetch has settled, a card with nothing in it would
+    // say that there are no doses (bd med-4kmt.20). Its reads need no network.
+    const local = document.documentElement.classList.contains('wg-local-vault');
+    if (settled) _todayLoaderState.filled = true;
+    if (latestCacheTimestamp === null || (local && !_todayLoaderState.filled)) {
         // No cached entry of any kind means bootstrap has never loaded on this
         // device — renderToday shows the cold-start skeleton (T6), the offline
         // state, or (once the refetch has settled) an error with Retry, rather
@@ -494,7 +499,7 @@ async function _todayRender(foodKey, settled) {
     state.startHere = await Promise.resolve()
         .then(() => apiCall('/api/today/start-here', 'GET'))
         .catch(() => null);
-    window.TodayDashboard.renderToday(state, root, { now: nowMs, cardOrder, offline: !online, settled: settled === true });
+    window.TodayDashboard.renderToday(state, root, { now: nowMs, cardOrder, offline: !online && !local, settled: settled === true });
     return { rendered: true, bootstrap, swrCaches, online };
 }
 

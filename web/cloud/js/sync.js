@@ -6,7 +6,7 @@
 // clientTs; recordsPort() below exposes the generic list/put/del trio that
 // web/domain/'s domain modules are built on.
 import { encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, toBase64, fromBase64, gzip, gunzip, isGzip } from './crypto.js';
-import { cachedDb, dropCachedDb, onCachedDbDropped, TxError } from './localdb.js';
+import { cachedDb, dropCachedDb, onCachedDbDropped, onWriteRefused, abortFor, txFailed, TxError } from './localdb.js';
 import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
@@ -236,6 +236,7 @@ async function getKData(ctx) {
 // InvalidStateError — drop the cache, reopen once, and retry. Local mode refuses
 // the retry too (localStoreDropped, at the end): the reopened store may be empty.
 async function withDb(fn, { probe = false } = {}) {
+  if (localStoreGone && !probe) throw new LocalStoreGoneError(); // before anything is opened
   const use = (db) => {
     if (localStoreGone && !probe) throw new LocalStoreGoneError();
     return fn(db);
@@ -246,6 +247,7 @@ async function withDb(fn, { probe = false } = {}) {
   } catch (err) {
     if (err && err.name === 'InvalidStateError') {
       if (!probe) localStoreDropped();
+      if (localStoreGone && !probe) throw new LocalStoreGoneError();
       dropCachedDb();
       db = await cachedDb();
       return await use(db);
@@ -264,22 +266,22 @@ function withTx(names, fn, options) {
     // Handled by the caller only if the transaction completes.
     Promise.resolve(result).catch(() => {});
     tx.oncomplete = () => resolve(result);
-    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
-async function withStore(storeName, mode, fn) {
+export async function withStore(storeName, mode, fn) {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, mode);
     const store = tx.objectStore(storeName);
     const result = fn(store);
     Promise.resolve(result).catch(() => {}); // as in withTx
     tx.oncomplete = () => resolve(result);
-    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
-function reqToPromise(req) {
+export function reqToPromise(req) {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -637,7 +639,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         fn();
       } catch (err) {
         thrown = err;
-        tx.abort();
+        abortFor(tx, err);
       }
     };
     const stores = ['records', 'pending', 'sync_meta'];
@@ -795,7 +797,7 @@ async function readHorizonBasis() {
     const skewReq = tx.objectStore('sync_meta').get('clockSkewMs');
     const countReq = tx.objectStore('pending').count();
     tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0 });
-    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
@@ -1411,7 +1413,7 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
     const all = tx.objectStore('records').getAll();
     const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
     tx.oncomplete = () => resolve({ records: all.result, importGen: gen.result });
-    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
   // gzip the JSON before encryption so the ciphertext (POST body) shrinks ~10x;
   // bootstrap sniffs the gzip magic bytes on decrypt. AAD/nonce unchanged.
@@ -2413,7 +2415,7 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
             if (logGen?.result !== undefined) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
           } catch (err) {
             thrown = err;
-            tx.abort();
+            abortFor(tx, err);
             return;
           }
         }
@@ -2613,7 +2615,7 @@ export function readRowsForLog(gen, { limit, except, ...walk }) {
       };
     };
     tx.oncomplete = () => resolve(rows);
-    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
@@ -2707,7 +2709,7 @@ export function probeLocalRecords(types, { live = true, pageOpen = false } = {})
       if (found.any && gen.result !== undefined) found.kept = true;
       resolve(found);
     };
-    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }), { probe: !pageOpen });
 }
 
@@ -2734,10 +2736,11 @@ export function onLocalStoreGone(fn) {
 }
 // The same refusal, asked for by local-state.js itself.
 export function refuseLocalStore() { localStoreGone = true; }
-function localStoreDropped() {
-  if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook() === true;
+function localStoreDropped(how) {
+  if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook(how) === true;
 }
 onCachedDbDropped(({ wiped } = {}) => { if (wiped) localStoreDropped(); });
+onWriteRefused((full) => localStoreDropped({ refused: true, full }));
 
 // --- NK (push notification key) provisioning (Task 6, docs/cloud-crypto.md
 // "The push key (NK)") -------------------------------------------------
