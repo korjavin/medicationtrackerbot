@@ -240,6 +240,41 @@ describe('data-store.js unit tests', () => {
     }
   });
 
+  it.each([
+    ['records', [{ id: 1 }]],
+    ['an empty list', []],
+  ])('loadSWR reads again when an invalidation threw the first read away and nothing is painted: %s', async (_, data) => {
+    const { window, cleanup } = loadDataStoreEnv();
+    try {
+      const fetcher = vi.fn(async () => {
+        if (fetcher.mock.calls.length === 1) await window.DataStore.invalidateByTag('medications');
+        return data;
+      });
+      const onFresh = vi.fn();
+      await window.DataStore.loadSWR({ key: 'medications', tags: ['medications'], fetcher, onFresh });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(onFresh.mock.calls).toEqual([[data, null]]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('loadSWR gives up when every read is thrown away, and reads a failed one only once', async () => {
+    const { window, cleanup } = loadDataStoreEnv();
+    try {
+      const onFresh = vi.fn();
+      const thrownAway = vi.fn(async () => { await window.DataStore.invalidateByTag('medications'); return []; });
+      await window.DataStore.loadSWR({ key: 'medications', tags: ['medications'], fetcher: thrownAway, onFresh });
+      expect(thrownAway).toHaveBeenCalledTimes(3);
+      const failed = vi.fn(async () => null);
+      await window.DataStore.loadSWR({ key: 'medications', tags: ['medications'], fetcher: failed, onFresh });
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(onFresh).not.toHaveBeenCalled();
+    } finally {
+      cleanup();
+    }
+  });
+
   it('loadSWR with allowNullFresh calls onFresh when the backend legitimately returns null', async () => {
     const { window, cleanup } = loadDataStoreEnv({
       initialCache: { history_7_all: [{ id: 1 }] }

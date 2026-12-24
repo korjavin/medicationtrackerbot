@@ -362,7 +362,7 @@ describe('Settings → Import/Export section', () => {
         it.each(['move', 'leave'])('%s: merge imports with mode merge and no confirm', async (source) => {
             const { window, result } = await pickup(source, 'merge');
             expect(window.safeConfirm).not.toHaveBeenCalled();
-            expect(window.CloudVault.importAll).toHaveBeenCalledWith(JSON_STR, { mode: 'merge' });
+            expect(window.CloudVault.importAll).toHaveBeenCalledWith(JSON_STR, { mode: 'merge', ...(source === 'move' && { source }) });
             expect(result).toEqual({ imported: true });
         });
 
@@ -371,7 +371,7 @@ describe('Settings → Import/Export section', () => {
             expect(window.safeConfirm).toHaveBeenCalledTimes(1);
             const opts = window.safeConfirm.mock.calls[0][2];
             expect(opts).toMatchObject({ destructive: true, confirmLabel: 'Replace', typedConfirm: 'REPLACE' });
-            expect(window.CloudVault.importAll).toHaveBeenCalledWith(JSON_STR, { mode: 'replace' });
+            expect(window.CloudVault.importAll).toHaveBeenCalledWith(JSON_STR, { mode: 'replace', ...(source === 'move' && { source }) });
         });
 
         it.each(['move', 'leave'])('%s: replace declined imports nothing', async (source) => {
@@ -673,7 +673,7 @@ describe('Settings → Import/Export section', () => {
         await window.SettingsImportExport.import();
 
         expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
-        expect(window.CloudVault.importAll).toHaveBeenCalledWith(JSON.stringify(SAMPLE_VAULT));
+        expect(window.CloudVault.importAll).toHaveBeenCalledWith(JSON.stringify(SAMPLE_VAULT), {}); // no source: 'move' (bd med-w6gx.37)
         expect(window.apiCall).not.toHaveBeenCalled();
     });
 
@@ -952,7 +952,16 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
     const storeData = async (dev) => {
         const { data } = JSON.parse(await dev.vault.exportAll());
         delete data.protection;
-        return data;
+        return withoutNewIds(data);
+    };
+    // A restore gives these rows new record ids (docs/vault-format.md,
+    // record_id); an intake keeps its own, so that one is compared.
+    const withoutNewIds = (d) => {
+        const lists = [
+            d.medications.restocks, d.bp.readings, d.weight.logs, d.weight.goals, d.food.logs, d.workouts.exercise_logs, d.diary.notes, d.trackers?.logs,
+        ];
+        for (const r of lists.flatMap((l) => l || [])) delete r.record_id;
+        return d;
     };
     const sections = (d) => ({
         medications: d.medications.items.length,
@@ -977,7 +986,7 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
         const bytes = new Uint8Array(await blobBytes(dev.window, downloads[0].blob));
         const { data } = JSON.parse(await dev.window.BackupCrypto.gunzipToString(bytes));
         delete data.protection;
-        return { bytes, name: downloads[0].filename, data };
+        return { bytes, name: downloads[0].filename, data: withoutNewIds(data) };
     };
     const pick = (dev, name, content) => {
         const file = new dev.window.File([content], name);

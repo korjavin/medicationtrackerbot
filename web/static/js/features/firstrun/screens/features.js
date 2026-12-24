@@ -43,7 +43,7 @@
         { key: 'bp', label: 'Blood pressure', copy: 'Readings and trends', icon: 'activity' },
         { key: 'weight', label: 'Weight', copy: 'Progress to a goal', icon: 'scale' },
         { key: 'workout', label: 'Workouts', copy: 'Plans and sets', icon: 'dumbbell' },
-        { key: 'health', label: 'Sleep', copy: 'From your watch or by hand', icon: 'moon' },
+        { key: 'health', label: 'Sleep', copy: 'From your watch', icon: 'moon' },
         { key: 'food', label: 'Food', copy: 'Meals and calories', icon: 'food' },
         { key: 'diary', label: 'Diary', copy: 'How you feel, in a line', icon: 'note', flag: false },
     ];
@@ -67,6 +67,29 @@
         if (typeof window.apiCall !== 'function') return Promise.resolve();
         return Promise.resolve(window.apiCall('/api/settings/reminder-delivery', 'PUT', { floor: 'auto' })).then(function (pref) {
             if (!pref || !pref.verbosity) throw new Error('reminder text pref not saved');
+        });
+    }
+
+    // Account mode (bd med-w6gx.37): a new account checks medicine names
+    // against the EU register, on the phone. The shim writes it only for a
+    // vault that never held a medication and has no register stored; else it
+    // writes nothing. Not confirmed (not caught up yet, a failed write) keeps
+    // W1 open like the pref above: going on would leave the account on the US
+    // register, which sends names, without a pick.
+    function _startOnEuRegister() {
+        if (document.documentElement.classList.contains('wg-local-vault')) return Promise.resolve();
+        if (typeof window.apiCall !== 'function') return Promise.resolve();
+        return Promise.resolve(window.apiCall('/api/settings/med-register/first-run', 'POST')).then(function (res) {
+            if (!res || res.ok !== true) throw new Error('medicine register not saved');
+            // Settings paints the register from its cached bundle; "Run setup
+            // again" starts there, so its row takes the register in force too.
+            var ds = window.DataStore;
+            return Promise.resolve(ds && typeof ds.invalidateTags === 'function' ? ds.invalidateTags(['settings']) : null)
+                .then(function () {
+                    if (res.med_register && typeof window.applyBundleBody === 'function') {
+                        window.applyBundleBody({ med_register: res.med_register });
+                    }
+                });
         });
     }
 
@@ -272,6 +295,7 @@
             error.textContent = '';
             _persistAll(picked)
                 .then(_keepReminderText)
+                .then(_startOnEuRegister)
                 .then(function () { return helpers.finishPicker(picked); })
                 .catch(function () {
                     // Moving on now would leave unpicked sections silently ON

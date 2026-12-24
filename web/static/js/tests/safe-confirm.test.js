@@ -117,6 +117,17 @@ describe('safeConfirm — in-page modal', () => {
         await expect(promise).resolves.toBe(true);
     });
 
+    it('tone danger with destructive: false keeps the clay icon and a sun, focused confirm (kit WD17)', async () => {
+        const { window, document } = env;
+        const promise = window.safeConfirm('Not logged.', null, { icon: 'pill', tone: 'danger', destructive: false });
+        expect(document.querySelector('.wg-dialog__icon').className).toBe('wg-dialog__icon');
+        const confirm = document.querySelector('.mt-confirm-modal__confirm');
+        expect(confirm.classList.contains('wg-btn--primary')).toBe(true);
+        expect(document.activeElement).toBe(confirm);
+        confirm.click();
+        await expect(promise).resolves.toBe(true);
+    });
+
     it('a safePrompt note callback is not mistaken for the static caution line', async () => {
         const { window, document } = env;
         const prompt = window.safePrompt('Goal', { value: '70', note: () => null });
@@ -432,6 +443,94 @@ describe('safeChoose — choose + Continue', () => {
         expect(document.activeElement).toBe(document.querySelector('.mt-confirm-modal__cancel'));
         document.querySelectorAll('.mt-confirm-modal__choice')[1].click();
         await expect(promise).resolves.toBe('b');
+    });
+
+    // med-euwj (ER2): the plain list's Cancel stands under the choices.
+    const list = (window, selected) => window.safeChoose('', [
+        { value: 'a', label: 'A' }, { value: 'b', label: 'B', selected },
+    ], { title: 'Pick', hint: 'Under the list.' });
+
+    it('a plain list: Cancel is the raised full-width row under the choices, last in tab order', async () => {
+        const { window, document } = env;
+        const promise = list(window, true);
+        const modal = document.querySelector('.mt-confirm-modal');
+        expect(modal.querySelector('.mt-confirm-modal__head')).toBeNull();
+        expect([...modal.children].map((c) => c.classList[0])).toEqual(['wg-dialog__title', 'wg-dialog__body', 'wg-dialog__acts']);
+        const buttons = [...modal.querySelectorAll('button')];
+        expect(buttons.map((b) => b.textContent)).toEqual(['A', 'B', 'Cancel']);
+        expect(buttons[2].classList.contains('wg-btn--ghost')).toBe(false);
+        expect(document.activeElement).toBe(buttons[1]);
+        buttons[2].click();
+        await expect(promise).resolves.toBeNull();
+    });
+
+    it('focusCancel: the focus on Cancel does not scroll a tall dialog past its question (med-qwkt)', async () => {
+        const { window, document } = env;
+        const focus = vi.spyOn(window.HTMLElement.prototype, 'focus');
+        const answer = window.safeChoose('Pick', [{ value: 'a', label: 'A' }], { focusCancel: true });
+        const cancel = document.querySelector('.mt-confirm-modal__cancel');
+        expect(document.activeElement).toBe(cancel);
+        expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(cancel)]).toEqual([{ preventScroll: true }]);
+        cancel.click();
+        await answer;
+    });
+
+    it('tapPause: a tap beside the dialog does nothing for 1.5 s, nor one made then and delivered later; Cancel works at once (med-qwkt)', async () => {
+        const { window, document } = env;
+        const clock = vi.spyOn(window.performance, 'now').mockReturnValue(10000);
+        const open = () => window.safeChoose('Pick', [{ value: 'a', label: 'A' }], { tapPause: true, focusCancel: true });
+        const beside = (at) => {
+            const e = new window.MouseEvent('click', { bubbles: true });
+            Object.defineProperty(e, 'timeStamp', { value: at });
+            document.querySelector('.mt-confirm-backdrop').dispatchEvent(e);
+        };
+        const paused = open();
+        beside(10000);
+        clock.mockReturnValue(11600);
+        beside(11400);
+        expect(document.querySelector('.mt-confirm-modal')).not.toBeNull();
+        beside(11600);
+        await expect(paused).resolves.toBeNull();
+
+        const cancelled = open();
+        document.querySelector('.mt-confirm-modal__cancel').click();
+        await expect(cancelled).resolves.toBeNull();
+    });
+
+    it('a plain list: Esc and Back both resolve null and remove the dialog', async () => {
+        const { window, document } = env;
+        const escaped = list(window);
+        // Nothing pressed: focus starts at the first choice, never on a Cancel
+        // that a long list has pushed out of view.
+        expect(document.activeElement).toBe(document.querySelector('.mt-confirm-modal__choice'));
+        document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        await expect(escaped).resolves.toBeNull();
+        const backed = list(window);
+        expect(window.ModalManager.closeTopMostVisibleModal()).toBe(true);
+        await expect(backed).resolves.toBeNull();
+        expect(document.querySelector('.mt-confirm-modal')).toBeNull();
+    });
+
+    it('field dialogs keep the head-row actions; confirm and alert keep their buttons', () => {
+        const { window, document } = env;
+        const shape = () => {
+            const modal = document.querySelector('.mt-confirm-modal');
+            const out = [!!modal.querySelector('.mt-confirm-modal__head'),
+                modal.querySelector('.mt-confirm-modal__cancel').className];
+            modal.querySelector('.mt-confirm-modal__cancel').click();
+            return out;
+        };
+        const ghost = 'wg-btn wg-btn--ghost mt-confirm-modal__cancel';
+        window.safePrompt('Name?');
+        expect(shape()).toEqual([true, ghost]);
+        window.safeForm('', document.createElement('div'), {});
+        expect(shape()).toEqual([true, ghost]);
+        window.safeForm('', document.createElement('div'), { actsBelow: true });
+        expect(shape()).toEqual([false, ghost]);
+        window.safeConfirm('Sure?');
+        expect(shape()).toEqual([false, ghost]);
+        window.safeAlert('Done');
+        expect(shape()).toEqual([false, 'wg-btn wg-btn--primary mt-confirm-modal__cancel']);
     });
 });
 

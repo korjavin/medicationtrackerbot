@@ -229,12 +229,6 @@
         return { slope, intercept, count };
     }
 
-    function fmtDateTick(d) {
-        const dd = String(d.getDate()).padStart(2, '0');
-        const mm = String(d.getMonth() + 1).padStart(2, '0');
-        return `${dd}.${mm}`;
-    }
-
     function makeEmptyCard(range) {
         const card = document.createElement('div');
         card.classList.add('wg-weight-chart', 'wg-weight-chart--empty');
@@ -489,7 +483,7 @@
                 makeTickText(
                     PAD_L,
                     height - 6,
-                    fmtDateTick(data[0].date),
+                    window.ChartUtils.formatDayMonth(data[0].date),
                     'wg-weight-chart__x-tick-label',
                     'start',
                 ),
@@ -498,7 +492,7 @@
                 makeTickText(
                     width - PAD_R,
                     height - 6,
-                    fmtDateTick(data[data.length - 1].date),
+                    window.ChartUtils.formatDayMonth(data[data.length - 1].date),
                     'wg-weight-chart__x-tick-label',
                     'end',
                 ),

@@ -33,6 +33,7 @@ function fpsToast(message, type, opts) {
  *                                         from-description log call.
  * @param {'photo'|'description'} [opts.source='photo']
  * @param {number} [opts.failed=0]       - Items parsed but not persisted.
+ * @param {string} [opts.day]            - "Mon 21.12 · Dinner" for a save on another day.
  * @param {function():(void|Promise<void>)} [opts.onUndo] - Called once on Undo.
  * @param {number} [opts.autoDismissMs]  - Override the auto-dismiss delay (0 = sticky).
  * @returns {{ root: (HTMLElement|null), dismiss: function():void,
@@ -49,7 +50,7 @@ function showFoodPhotoSummary(opts) {
 
     const n = items.length;
     const title = n ? `${n} item${n === 1 ? '' : 's'} logged` : 'Logged';
-    const detail = [`${fpsTotalKcal(items)} kcal`, sourceLabel, failed > 0 ? `${failed} failed` : '']
+    const detail = [o.day, `${fpsTotalKcal(items)} kcal`, sourceLabel, failed > 0 ? `${failed} failed` : '']
         .filter(Boolean).join(' · ');
 
     let current = null;

@@ -430,8 +430,10 @@ export function workoutScheduleOccurrences({
   }
 
   const rotationByGroup = new Map();
+  const movedPlan = new Set(); // sessions whose skip or completion moved their plan
   for (const r of workoutRotations.filter((r) => !r.deleted)) {
     rotationByGroup.set(r.group_id, r.current_variant_id);
+    for (const id of r.moved_by_session_ids || []) movedPlan.add(id);
   }
 
   // resolveVariantId ports next.go's resolveVariantID: rotation cursor for a
@@ -447,9 +449,14 @@ export function workoutScheduleOccurrences({
   // session (workout.go step 9), and getNext skips completed/skipped ones. Key
   // by `group_id|YYYY-MM-DD` — the scheduled_date prefix IS the local day.
   const sessionStatusByKey = new Map();
+  // Its skip was cut short after the plan moved: the slot is open and keeps its
+  // own day, as on the card (workout.js slotVariantId, bd med-ulqa).
+  const ownDayByKey = new Map();
   for (const s of workoutSessions.filter((x) => !x.deleted && x.group_id !== WORKOUT_ADHOC_GROUP_ID)) {
     const p = /^(\d{4}-\d{2}-\d{2})/.exec(String(s.scheduled_date));
-    if (p) sessionStatusByKey.set(`${s.group_id}|${p[1]}`, s.status);
+    if (!p) continue;
+    sessionStatusByKey.set(`${s.group_id}|${p[1]}`, s.status);
+    if (movedPlan.has(s.id)) ownDayByKey.set(`${s.group_id}|${p[1]}`, variantById.get(s.variant_id));
   }
   // A day deleted via deleteSession leaves a TOMBSTONE at the deterministic
   // slot, and getNext treats that as occupied — the card skips the day. This
@@ -492,8 +499,9 @@ export function workoutScheduleOccurrences({
       if (!daysOfWeek.includes(occ.getUTCDay())) continue;
       const dateStr = `${occ.getUTCFullYear()}-${String(occ.getUTCMonth() + 1).padStart(2, '0')}-${String(occ.getUTCDate()).padStart(2, '0')}`;
       const scheduledMs = localWallToUtcMs(Date.UTC(year, month - 1, day + d, hhmm.hour, hhmm.minute), timeZone);
+      const planDay = (group.is_rotating && ownDayByKey.get(`${group.id}|${dateStr}`)) || variant;
       groupOccurrences.push({
-        group, variant, variantId, dateStr, scheduledMs, hhmm,
+        group, variant: planDay, variantId: planDay.id, dateStr, scheduledMs, hhmm,
         status: sessionStatusByKey.get(`${group.id}|${dateStr}`),
       });
     }
@@ -1314,14 +1322,24 @@ export function createRemindersDomain({ records, now }) {
     };
   }
 
+  // One read of the inputs for both: horizon() and repeats(repeatPref) read
+  // nothing and compute for the moment they are called.
+  async function prepareReminders(input) {
+    const inputs = await horizonInputs(input);
+    return {
+      horizon: () => computeReminderHorizon({ ...inputs, now: now() }),
+      repeats: (repeatPref = {}) => computeReminderRepeats({ ...inputs, now: now(), repeatPref }),
+    };
+  }
+
   async function buildHorizon(input) {
-    return computeReminderHorizon({ ...(await horizonInputs(input)), now: now() });
+    return (await prepareReminders(input)).horizon();
   }
 
   // The device-only repeat rows + openTags (computeReminderRepeats) for the
   // same input; repeatPref { med, workout, bp, weight }, absent = 'default'.
   async function buildRepeats(input, repeatPref = {}) {
-    return computeReminderRepeats({ ...(await horizonInputs(input)), now: now(), repeatPref });
+    return (await prepareReminders(input)).repeats(repeatPref);
   }
 
   // The med slots still due, [now - DUE_SLOT_WINDOW_MS, now], newest first:
@@ -1347,7 +1365,7 @@ export function createRemindersDomain({ records, now }) {
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
     snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder, skipMeasureSlot,
-    getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
+    getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats, prepareReminders,
     buildDueSlots, buildOpenSlots,
   };
 }

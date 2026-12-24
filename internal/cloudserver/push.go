@@ -391,9 +391,9 @@ func parseScheduleChains(wire *[]scheduleChainWire) (*cloudstore.ScheduleChains,
 }
 
 // PutSchedule replaces the caller's session account's pending push schedule:
-// every not-yet-sent entry is dropped and the batch is inserted in its place
-// (replace-all). Entries the relay
-// has already fired are untouched.
+// every not-yet-due entry is dropped and the batch is inserted in its place
+// (replace-all). Entries already due wait for the relay's next tick (med-4tkg)
+// unless the batch names their instant; entries it has fired are untouched.
 //
 // Relay fencing (med-wi09.14): a body with {based_on_seq, generation} is
 // refused with 409 when it was built from an older acknowledged seq than the

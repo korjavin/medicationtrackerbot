@@ -68,6 +68,7 @@ const ERROR_LINE_MESSAGES = new Set([
     '[cloud-boot] degraded banner failed',
     '[cloud shim] timezone resolve failed',
     '[cloud shim] measure refire cancel failed',
+    '[cloud shim] chain reconcile after a failed save',
     '[cloud shim] ledger cut write failed',
 ]);
 // "/api" and one ":id" per further segment: a segment can be anything the
@@ -81,8 +82,8 @@ const errorLinePath = (path) => path.split('/')
 const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim cloud-boot connectors crypto devices '
     + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
-    + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
-    + 'mcp-pairing mcp-remote mcp-responder notification-actions passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
+    + 'local-boot localdb local-log local-lost local-policy local-rebuild local-state local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
+    + 'mcp-pairing mcp-remote mcp-responder notification-actions operator-name passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
     + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
 const errorLineFrame = (stack) => {
@@ -541,16 +542,25 @@ window.MedTrackerCloudReady = (async function boot() {
             return hasUserContent(await readAllLiveRecords(ctx));
         },
         // mode 'merge' (bd med-o7zq.38): keep every record here and add the
-        // file's absent ones (vault.js mergeRecords, receiver wins). Pending
-        // writes stay queued: they are rows of the receiver, so they win too.
-        async importAll(json, { mode } = {}) {
+        // file's absent ones (vault.js mergeRecords: the receiver's row stands,
+        // except a dose the file answered later). Pending writes of the rows
+        // that stand stay queued.
+        // source 'move' (bd med-w6gx.37): the local → cloud pickup. The phone-only
+        // app sends no name anywhere, so records that replace an account's from
+        // there carry on without RxNav: with no register in the file the stored
+        // settings get 'eu' (absent means US). In the same store replace, since
+        // setBodySettings may not write before the pickup settles (canFloor) and
+        // the import ends in a reload. A merge writes nothing: the account keeps
+        // its own choice, absent included. A file restore keeps what the file says.
+        async importAll(json, { mode, source } = {}) {
             const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
                 import('/js/apishim.js'),
             ]);
             const vault = typeof json === 'string' ? JSON.parse(json) : json;
-            const records = vaultToRecords(vault, { now: Date.now() });
+            const guessed = new Set();
+            const records = vaultToRecords(vault, { now: Date.now(), guessed });
             const merge = mode === 'merge';
             // Managed set is narrowed per-file: a secrets-free vault must not
             // wipe the destination's integrations keys / api tokens.
@@ -588,14 +598,16 @@ window.MedTrackerCloudReady = (async function boot() {
                 // receiver row, so it won the merge and its op flushes after
                 // the snapshot unchanged (a floored placeholder that yielded
                 // is dropped by the overlay). Except a receiver row the merge
-                // rewrote (weight trends rewalked, a vitals day gaining the
-                // file's samples): the overlay would lay its old copy back, so
+                // rewrote (a dose the file answered later, weight trends rewalked, a vitals day gaining the
+                // file's samples, the general settings gaining the fields they lack): the overlay would lay its old copy back, so
                 // its pending op goes (under the same lock); the snapshot
                 // carries the row.
                 // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
                 await replaceAllRecords((here) => {
                     const mine = new Set(here);
-                    const merged = mergeRecords(here, records);
+                    const merged = mergeRecords(here, records, {
+                        keepRegister: true, now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed,
+                    });
                     const rewritten = new Set(here.map((r) => r.recordId));
                     for (const r of merged) if (mine.has(r)) rewritten.delete(r.recordId);
                     return { records: merged, dropPendingIds: rewritten };
@@ -607,6 +619,11 @@ window.MedTrackerCloudReady = (async function boot() {
                 // the delivery pref when the file carries none) stays queued —
                 // those records are in `survive`.
                 await dropPendingForTypes(VAULT_MANAGED_TYPES);
+                if (source === 'move') {
+                    // vaultToRecords always yields this row and drops an invalid register.
+                    const general = records.find((r) => r.recordType === 'settings');
+                    if (general.med_register === undefined) general.med_register = 'eu';
+                }
                 await replaceAllRecords([...records, ...survive], { armImport: true });
             } });
             // Every cached read predates the replace, and the caller reloads
@@ -1047,7 +1064,14 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then((m) => m.recomputeOnArrival(ctx, info))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // A sync found this device's clock off by another amount than the last
+        // schedule upload was cut at (bd med-zhrx): upload once more, debounced.
+        const onSkewChange = () => {
+            import('/js/reminders.js')
+                .then((m) => m.scheduleReminderRecompute(ctx))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        };
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
@@ -1105,20 +1129,19 @@ window.MedTrackerCloudReady = (async function boot() {
         // The iOS app shell keeps this page alive across app switches, so an
         // unlock happens once while "open the app" happens many times — and the
         // phone holds only 64 reminders (bd med-w6gx.5). Re-schedule each time
-        // the app comes back to the front. Never on the web.
+        // the app comes back to the front. A web page does too, at most every
+        // 10 minutes unless something was written (recomputeOnReturn).
         let localNotifications = false;
         try { localNotifications = window.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub */ }
-        if (localNotifications) {
-            const reschedule = () => import('/js/reminders.js')
-                .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
-                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') reschedule();
-            });
-            // A Take / Snooze pressed on a notification while this page is
-            // live (bd med-inf4.5): the recompute replays it first.
-            window.LocalNotifications.onAction?.(reschedule);
-        }
+        const reschedule = () => import('/js/reminders.js')
+            .then((m) => (localNotifications ? m.recomputeAndPush(ctx) : m.recomputeOnReturn(ctx)))
+            .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        globalThis.document?.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') reschedule();
+        });
+        // A Take / Snooze pressed on a notification while this page is
+        // live (bd med-inf4.5): the recompute replays it first.
+        if (localNotifications) window.LocalNotifications.onAction?.(reschedule);
         // Safari evicts the push subscription of a PWA left unopened for a few
         // days, and nothing used to notice — reminders stopped forever, with no
         // signal, on a medication tracker (med-d5t.3). If permission is still

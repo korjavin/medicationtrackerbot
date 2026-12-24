@@ -39,8 +39,10 @@ final class FlowQABackupTests: XCTestCase {
         let plain = app.webViews.buttons["Export without encryption"]
         XCTAssertTrue(QA.tapUntil(exportBtn, shows: plain), "the passphrase sheet never showed")
         // The sheet focuses the passphrase field: the run's first keyboard
-        // can open under the slide-to-type tip.
+        // can open under the slide-to-type tip, and its Done bar can lie over
+        // the export button and take every tap (run 51196051678).
         QA.dismissKeyboardTip(app)
+        QA.hideKeyboard(app)
         tapUntilGone(plain)
         let confirm = app.webViews.buttons["Confirm"]
         let confirmed = confirm.waitForExistence(timeout: 10)
@@ -133,6 +135,7 @@ final class FlowQABackupTests: XCTestCase {
         let plain = app.webViews.buttons["Export without encryption"]
         XCTAssertTrue(QA.tapUntil(export, shows: plain))
         QA.dismissKeyboardTip(app)
+        QA.hideKeyboard(app) // its Done bar can lie over the export button
         tapUntilGone(plain)
         let confirm = app.webViews.buttons["Confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
@@ -222,6 +225,8 @@ final class FlowQABackupTests: XCTestCase {
         app.terminate()
         launch(app, scene: "backup-audit")
         let restored = try audit(app)
+        // First: the log keeps one line per failure, and this one names the section.
+        XCTAssertEqual(try changedSections(restored, before), [], "restored vault differs from exported baseline in these sections")
         XCTAssertEqual(restored as NSDictionary, before as NSDictionary, "restored vault differs from exported baseline")
         shot(flow, "restored")
 
@@ -240,6 +245,13 @@ final class FlowQABackupTests: XCTestCase {
         let report = try XCTUnwrap(QA.report(app), "unreadable backup audit")
         XCTAssertEqual(report["ok"] as? Bool, true, "backup audit failed: \(QA.json(report))")
         return try XCTUnwrap(report["vaultAudit"] as? [String: Any], "no vault audit")
+    }
+
+    /// The vault sections whose hashes differ between two audits (bd med-uqo5).
+    private func changedSections(_ a: [String: Any], _ b: [String: Any]) throws -> [String] {
+        let x = try XCTUnwrap(a["sections"] as? [String: String], "no section hashes")
+        let y = try XCTUnwrap(b["sections"] as? [String: String], "no section hashes")
+        return Set(x.keys).union(y.keys).filter { x[$0] != y[$0] }.sorted()
     }
 
     private func pickBackup(_ app: XCUIApplication, name: String, flow: String) throws {
@@ -368,7 +380,9 @@ final class FlowQABackupTests: XCTestCase {
         XCTAssertTrue(QA.tabBarShows(app, timeout: 30), "no tab bar")
         // aria-pressed makes the segment a toggle button, not a button.
         let schedule = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label IN {'Schedule', 'My meds'}")).firstMatch
-        XCTAssertTrue(QA.tapUntil(app.webViews.buttons["Meds"].firstMatch, shows: schedule), "no Meds → My meds sub-tab")
+        // "Meds 3" while doses are due, as in QA.tabBarShows.
+        let meds = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Meds'")).firstMatch
+        XCTAssertTrue(QA.tapUntil(meds, shows: schedule), "no Meds → My meds sub-tab")
         schedule.tap()
     }
 

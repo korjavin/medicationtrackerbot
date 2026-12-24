@@ -40,7 +40,8 @@
             "taken_at": "2026-07-06T19:05:00Z",
             "acted_at": "2026-07-06T19:30:00Z",
             "via": "mcp"
-          }
+          },
+          "record_id": "intake-1-1783364400"
         },
         {
           "medication_id": 1,
@@ -53,7 +54,8 @@
           "acted_at": "2026-07-07T07:05:00Z",
           "via": "telegram",
           "tz": "Europe/Berlin",
-          "snoozed_at": "2026-07-07T07:00:00Z"
+          "snoozed_at": "2026-07-07T07:00:00Z",
+          "record_id": "intake-1-1783407600"
         },
         {
           "medication_id": 1,
@@ -65,7 +67,8 @@
           "rev": 1,
           "acted_at": "2026-07-08T15:33:00Z",
           "via": "app",
-          "tz": "Europe/Berlin"
+          "tz": "Europe/Berlin",
+          "record_id": "intake-manual-1783524780000-482913"
         },
         {
           "medication_id": 1,
@@ -82,8 +85,15 @@
         {
           "medication_id": 1,
           "quantity": 30,
+          "note": "",
+          "restocked_at": "2026-06-10T10:00:00Z"
+        },
+        {
+          "medication_id": 1,
+          "quantity": 30,
           "note": "pharmacy refill",
-          "restocked_at": "2026-07-01T10:00:00Z"
+          "restocked_at": "2026-07-01T10:00:00Z",
+          "record_id": 1782900000000001
         }
       ],
       "schedules": [
@@ -150,7 +160,8 @@
           "position": "",
           "ignore_calc": false,
           "notes": "after coffee",
-          "tag": "morning"
+          "tag": "morning",
+          "record_id": "bp-1783497600000002"
         }
       ],
       "goal": {
@@ -172,7 +183,8 @@
           "weight": 82.1,
           "body_fat": null,
           "muscle_mass": null,
-          "notes": "post-run"
+          "notes": "post-run",
+          "record_id": "weight-1783492200000003"
         }
       ],
       "goals": [
@@ -186,13 +198,24 @@
           "target_weight": 78.0,
           "target_date": "2026-12-31",
           "set_at": "2026-06-01T09:00:00Z",
-          "start_weight": 85.0
+          "start_weight": 85.0,
+          "record_id": "weightgoal-1780304400000004"
         }
       ],
       "unit_pref": "kg"
     },
     "food": {
       "logs": [
+        {
+          "eaten_at": "2026-06-10T09:00:00Z",
+          "name": "Apple",
+          "weight": 150,
+          "calories": 78,
+          "carbs": 21,
+          "protein": 0,
+          "fat": 0,
+          "is_meal": false
+        },
         {
           "eaten_at": "2026-07-08T12:15:00Z",
           "name": "Greek yogurt",
@@ -202,7 +225,8 @@
           "protein": 20,
           "fat": 2,
           "is_meal": false,
-          "product_id": 100
+          "product_id": 100,
+          "record_id": "foodlog-1783512900000005"
         }
       ],
       "products": [
@@ -223,7 +247,7 @@
           "last_used_at": "2026-07-08T12:15:00Z"
         }
       ],
-      "incomplete_days": ["2026-07-06", "2026-07-07"]
+      "incomplete_days": ["2026-07-05", "2026-07-06", "2026-07-07"]
     },
     "workouts": {
       "groups": [
@@ -294,7 +318,8 @@
           "group_id": 10,
           "current_variant_id": 21,
           "last_session_date": "2026-07-07T00:00:00+02:00",
-          "updated_at": "2026-07-07T19:00:00Z"
+          "updated_at": "2026-07-07T19:00:00Z",
+          "moved_by_session_ids": [50]
         }
       ],
       "sessions": [
@@ -321,13 +346,26 @@
           "session_id": 50,
           "exercise_id": 30,
           "exercise_name": "Bench Press",
+          "sets_completed": 1,
+          "reps_completed": 10,
+          "weight_kg": 40.0,
+          "status": "completed",
+          "notes": "warm-up",
+          "logged_at": "2026-07-07T18:10:00Z",
+          "source": "schedule"
+        },
+        {
+          "session_id": 50,
+          "exercise_id": 30,
+          "exercise_name": "Bench Press",
           "sets_completed": 3,
           "reps_completed": 10,
           "weight_kg": 60.0,
           "status": "completed",
           "notes": "",
           "logged_at": "2026-07-07T18:40:00Z",
-          "source": "schedule"
+          "source": "schedule",
+          "record_id": "log-1783449600000006"
         }
       ],
       "miband": [
@@ -497,9 +535,15 @@
     "diary": {
       "notes": [
         {
+          "content": "Slept badly, short walk at noon.",
+          "tag": "SLEEP",
+          "created_at": "2026-06-10T19:00:00Z"
+        },
+        {
           "content": "Felt good after the run today.",
           "tag": "NOTE",
-          "created_at": "2026-07-08T19:00:00Z"
+          "created_at": "2026-07-08T19:00:00Z",
+          "record_id": "1783537200000007"
         }
       ]
     },
@@ -551,12 +595,14 @@
         {
           "trackerId": "tracker-1783500000000_water01",
           "at": "2026-07-08T12:00:00.000Z",
-          "amount": 2
+          "amount": 2,
+          "record_id": "trackerlog-1783512000000008"
         },
         {
           "trackerId": "tracker-1783500000001_noalc01",
           "date": "2026-07-07",
-          "done": true
+          "done": true,
+          "record_id": "trackerlog:tracker-1783500000001_noalc01:2026-07-07"
         },
         {
           "trackerId": "tracker-1783500000001_noalc01",

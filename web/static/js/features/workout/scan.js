@@ -22,7 +22,30 @@
     // tests can seed and read it without opening a picker or a modal.
     window.WorkoutScan = window.WorkoutScan || {};
     window.WorkoutScan._pending = null;
+    document.addEventListener('feedback:mounted', () => paintScanReport());
 })();
+
+// "Report this answer" (bd med-w6gx.44, core/utils.js reportAnswer): the sets
+// as the AI read them. Edits live only in the inputs, so pending.sets stays
+// the original answer and the sheet keeps the edits under the report.
+function paintScanReport() {
+    paintReportAnswer(document.getElementById('workout-scan-report-btn'), !!window.WorkoutScan._pending);
+}
+
+function reportWorkoutScan() {
+    const pending = window.WorkoutScan._pending;
+    if (!pending) return;
+    reportAnswer('workout scan', pending.sets.map((s) => {
+        const weight = scanWeightText(s.weightKg, pending.unit);
+        return `${s.exerciseName}, set ${s.setIndex}, ${s.reps} reps${weight ? `, ${weight} ${pending.unit}` : ''}`;
+    }));
+}
+
+// The weight as the review shows it, '' when the AI read none.
+function scanWeightText(weightKg, unit) {
+    if (weightKg === null || weightKg === undefined) return '';
+    return String(unit === 'lb' ? Math.round((weightKg / 0.45359237) * 10) / 10 : weightKg);
+}
 
 // buildScanPlanContext(group, days, unit) → the planContext the sheet domain
 // validates against. Pure over its inputs (no fetch, no DOM) so the mapping
@@ -133,7 +156,7 @@ function renderScanReview() {
                 reps.max = '500';
                 reps.setAttribute('data-scan-reps', '');
                 reps.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} reps`);
-                reps.className = 'wg-scan-row__input';
+                reps.className = 'wg-input';
                 reps.value = String(s.reps);
                 row.appendChild(reps);
 
@@ -144,14 +167,19 @@ function renderScanReview() {
                 weight.min = '0';
                 weight.setAttribute('data-scan-weight', '');
                 weight.setAttribute('aria-label', `${s.exerciseName} set ${s.setIndex} weight (${pending.unit})`);
-                weight.className = 'wg-scan-row__input';
-                weight.placeholder = pending.unit;
-                if (s.weightKg !== null && s.weightKg !== undefined) {
-                    weight.value = String(pending.unit === 'lb'
-                        ? Math.round((s.weightKg / 0.45359237) * 10) / 10
-                        : s.weightKg);
-                }
-                row.appendChild(weight);
+                weight.className = 'wg-input';
+                weight.value = scanWeightText(s.weightKg, pending.unit);
+
+                // The unit stays in sight once filled, so a misread one is
+                // caught; hidden from readers, the aria-label already says it.
+                const affix = doc.createElement('div');
+                affix.className = 'wg-affix wg-affix--unit';
+                const unit = doc.createElement('span');
+                unit.className = 'wg-affix__unit';
+                unit.setAttribute('aria-hidden', 'true');
+                unit.textContent = pending.unit;
+                affix.append(weight, unit);
+                row.appendChild(affix);
 
                 block.appendChild(row);
             });
@@ -169,6 +197,7 @@ function renderScanReview() {
             skipped.classList.add('hidden');
         }
     }
+    paintScanReport();
 }
 
 async function readScanPlanDays(groupId) {
@@ -230,7 +259,9 @@ async function scanWorkoutSheet(group) {
         return;
     }
 
-    window.WorkoutScan._pending = { group: g, planContext, sets, skipped, unit };
+    // The id: Log again after a save the storage failed replaces the first workout.
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    window.WorkoutScan._pending = { id, group: g, planContext, sets, skipped, unit };
     setScanStatus('');
     renderScanReview();
     const title = document.getElementById('workout-scan-modal-title');
@@ -263,6 +294,7 @@ async function confirmWorkoutScan() {
         const res = await window.CloudWorkoutSheetAI.logSheetAsSession({
             planContext: pending.planContext,
             sets,
+            scanId: pending.id,
         });
         await invalidateWorkoutCache();
         if (typeof loadWorkoutGroups === 'function') loadWorkoutGroups();
@@ -272,7 +304,7 @@ async function confirmWorkoutScan() {
     } catch (e) {
         console.error('Sheet log failed:', e);
         setScanStatus('');
-        safeToast('Failed to log the scan: ' + (e.message || e), 'error');
+        tellWriteFailed(e, () => safeToast('Failed to log the scan: ' + (e.message || e), 'error'));
     } finally {
         pending.saving = false;
         if (confirmBtn) confirmBtn.disabled = false;
@@ -282,6 +314,7 @@ async function confirmWorkoutScan() {
 window.WorkoutScan.scan = scanWorkoutSheet;
 window.WorkoutScan.close = closeWorkoutScanModal;
 window.WorkoutScan.confirm = confirmWorkoutScan;
+window.WorkoutScan.report = reportWorkoutScan;
 window.WorkoutScan.buildContext = buildScanPlanContext;
 window.WorkoutScan.readList = readScanReviewList;
 window.WorkoutScan.renderReview = renderScanReview;

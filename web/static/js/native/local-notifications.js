@@ -23,7 +23,13 @@
 //   ackActions(ids)     → drops those from the queue
 //   onAction(fn)        → fn() on the document event wg:notification-action, which
 //                         the shell fires on a live page after a button press
-// The web impl has none of actions / ackActions / onAction.
+//   restriction()       → {restricted, canOpenSettings} (bd med-nt9p.78): does
+//                         the phone's battery setting stop reminders, and is
+//                         there a system screen to lift it. A live value, no
+//                         event; null from a shell that does not list the op
+//   openRestriction()   → true once that screen was launched (not on return),
+//                         false when none could be
+// The web impl has none of these from actions on.
 //
 // Load order: after native/index.js.
 (function () {
@@ -79,6 +85,12 @@
         onAction: function (fn) {
             document.addEventListener('wg:notification-action', function () { fn(); });
         },
+        restriction: function () {
+            return foundation.has('notifications.restriction').then(function (listed) {
+                return listed ? foundation.call('notifications.restriction') : null;
+            });
+        },
+        openRestriction: function () { return foundation.call('notifications.openRestriction'); },
     };
     foundation.registerImpl('LocalNotifications', 'ios', shell);
     foundation.registerImpl('LocalNotifications', 'android', shell);

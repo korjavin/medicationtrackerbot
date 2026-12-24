@@ -72,6 +72,8 @@ describe('feedback-ui', () => {
         expect(send.disabled).toBe(true);
 
         const ta = q('.wg-feedback-modal__textarea');
+        // The kit's inset box and focus ring, not the browser's (med-d4th).
+        expect(ta.className.split(' ')).toEqual(expect.arrayContaining(['wg-input', 'wg-textarea']));
         ta.value = 'hello';
         ta.dispatchEvent(new window.Event('input', { bubbles: true }));
         expect(send.disabled).toBe(false);
@@ -345,7 +347,7 @@ describe('feedback-ui', () => {
             expect(box.checked).toBe(false);
             const row = box.closest('.wg-setting');
             expect(row.querySelector('.wg-setting__title').textContent).toBe('Attach the app log');
-            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, error codes, app version and phone model. No entries or names.');
+            expect(row.querySelector('.wg-setting__desc').textContent).toBe('App events, error codes, app version and phone details. No health entries, no account name.');
         });
 
         it('ticked: Send adds one text/plain log attachment carrying the diag.read reply', async () => {
@@ -469,6 +471,72 @@ describe('feedback-ui', () => {
             expect(enqueueFeedback.mock.calls[0][0]).toEqual({ text: 'it broke', attachments: [], errorLines: ['t [cloud-boot] x', 't [cloud shim] y'] });
             click(q('#feedback-launcher'));
             expect(q('[data-feedback-errors]').checked).toBe(false);
+        });
+    });
+
+    describe('Report an AI answer (kit RA2/RA3, bd med-w6gx.44)', () => {
+        const ANSWER = 'White rice, cooked, 160 g, 208 kcal\nBroccoli with olive oil, 120 g, 117 kcal';
+        const FIRST_LINE = 'About an AI answer: meal review';
+        // Mirrors web/static/js/core/utils.js:705 reportAnswer: the event on the
+        // launcher row, detail { about, answer: lines joined by \n }.
+        async function report(answer = ANSWER) {
+            await mountFeedbackLauncher({});
+            q('#feedback-launcher').dispatchEvent(new window.CustomEvent('feedback:report-answer', { detail: { about: 'meal review', answer } }));
+        }
+        const box = () => q('.wg-feedback-modal__textarea');
+        const send = async () => { click(q('[data-feedback-choice="send"]')); await flush(); };
+
+        it('RA2: opens with the title, the question and one line; nothing attached; Send sends exactly that line', async () => {
+            await report();
+            expect(q('#feedback-modal .wg-sheethead__title').textContent).toBe('Report an AI answer');
+            expect(q('#feedback-modal .wg-label').textContent).toBe('What is wrong with it?');
+            // One note; its second half is hidden with an account (.wg-local-only).
+            expect(q('#feedback-modal .wg-hint').firstChild.textContent).toBe('Sent as you see it, plus the app version.');
+            const local = document.querySelectorAll('#feedback-modal .wg-local-only');
+            expect(Array.from(local, (el) => el.textContent)).toEqual([' It goes encrypted to the developer through our server; the server can\'t read it.']);
+            expect(local[0].parentElement).toBe(q('#feedback-modal .wg-hint'));
+            expect(Array.from(document.querySelectorAll('.wg-feedback-modal__capture button')).map((b) => b.textContent))
+                .toEqual(['Add the answer', 'Attach image']);
+            expect(box().value).toBe(FIRST_LINE);
+            expect(q('[data-feedback-chip]').textContent).toBe('');
+            expect(enqueueFeedback).not.toHaveBeenCalled();
+            await send();
+            expect(enqueueFeedback.mock.calls[0][0]).toEqual({ text: FIRST_LINE, attachments: [] });
+        });
+
+        it('RA3: "Add the answer" puts it in the box after what was typed, then goes; an edit is what is sent', async () => {
+            await report();
+            box().value = `${FIRST_LINE}\n\nThe rice was about 300 g.`;
+            click(q('[data-feedback-add-answer]'));
+            expect(box().value).toBe(`${FIRST_LINE}\n\nThe rice was about 300 g.\n\nThe answer:\n${ANSWER}`);
+            expect(q('[data-feedback-add-answer]')).toBeNull();
+            expect(enqueueFeedback).not.toHaveBeenCalled();
+            box().value = 'Only the rice is wrong';
+            await send();
+            expect(enqueueFeedback.mock.calls[0][0]).toEqual({ text: 'Only the rice is wrong', attachments: [] });
+        });
+
+        it('no "Add the answer" when the AI found nothing', async () => {
+            await report('');
+            expect(q('[data-feedback-add-answer]')).toBeNull();
+            expect(box().value).toBe(FIRST_LINE);
+        });
+
+        it('a later Send feedback opens empty, after a close and after a send', async () => {
+            for (const leave of ['cancel', 'send']) {
+                await report();
+                click(q('[data-feedback-add-answer]'));
+                click(q(`[data-feedback-choice="${leave}"]`));
+                await flush();
+                click(q('#feedback-launcher'));
+                expect(q('#feedback-modal .wg-sheethead__title').textContent).toBe('Send feedback');
+                expect(box().value).toBe('');
+                expect(q('#feedback-modal .wg-label')).toBeNull();
+                expect(q('#feedback-modal .wg-hint')).toBeNull();
+                expect(q('[data-feedback-add-answer]')).toBeNull();
+                expect(q('[data-feedback-choice="send"]').disabled).toBe(true);
+                click(q('[data-feedback-choice="cancel"]'));
+            }
         });
     });
 

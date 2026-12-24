@@ -31,20 +31,12 @@ struct WGApp: App {
 struct RootView: View {
     @ObservedObject var shell: Shell
     @Environment(\.scenePhase) private var phase
-    /// Local-mode diagnostic (bd med-o7zq.1): exists only while its Settings toggle is on.
-    @State private var spike: LocalSpike?
     /// N6 (bd med-ckm5.15): the launch screen's mark, kept over the first page until it is ready.
     @State private var launchMark = true
 
     var body: some View {
         Group {
-            if let spike {
-                LocalSpikeView(spike: spike) {
-                    UserDefaults.standard.set(false, forKey: LocalSpike.toggleKey)
-                    spike.stop()
-                    self.spike = nil
-                }
-            } else if shell.concealed {
+            if shell.concealed {
                 // The web view leaves the window: its page goes hidden, so no
                 // visibility-triggered work (Health import, reminders) runs.
                 LockView(shell: shell)
@@ -64,10 +56,12 @@ struct RootView: View {
             // Before the app-switcher snapshot (taken after inactive): no data
             // in it, the teal and the mark (N3). Not under the lock's own
             // prompt: the lock screen shows there, dimmed. A quiet load retry
-            // (bd med-si05) keeps the mark up, with its own late lines.
+            // (bd med-si05) keeps the mark up, with its own late lines. The
+            // setting: switched on in iPhone Settings, not applied until active.
             if let since = shell.retryingSince {
                 RetryCover(shell: shell, since: since)
-            } else if launchMark || (phase != .active && shell.local && shell.lock.on && shell.lock.state != .unlocking) {
+            } else if launchMark || (phase != .active && shell.local && shell.lock.state != .unlocking
+                && (shell.lock.on || UserDefaults.standard.bool(forKey: LocalLock.settingKey))) {
                 LaunchCover()
             }
         }
@@ -86,14 +80,12 @@ struct RootView: View {
             if now == .active {
                 shell.applySettings()
                 shell.didBecomeActive()
-                openSpikeIfRequested()
             } else if now == .background {
                 shell.didEnterBackground()
             }
         }
         .onAppear {
             if phase == .active { shell.didBecomeActive() } // the lock prompts once either way
-            openSpikeIfRequested()
         }
     }
 
@@ -103,14 +95,7 @@ struct RootView: View {
         #if DEBUG
         if UserDefaults.standard.bool(forKey: "wgQAHoldMark") { return false }
         #endif
-        return shell.painted || shell.concealed || spike != nil
-    }
-
-    private func openSpikeIfRequested() {
-        guard spike == nil, LocalSpike.requested else { return }
-        let s = LocalSpike()
-        s.start()
-        spike = s
+        return shell.painted || shell.concealed
     }
 }
 
@@ -346,7 +331,8 @@ final class QuickAction: NSObject, UIApplicationDelegate, UIWindowSceneDelegate 
         Shell.current?.diag("shell push register failed \(e.domain) \(e.code)")
     }
 
-    /// content-available (UIBackgroundModes remote-notification). In front,
+    /// content-available. Dormant in the background until project.yml lists
+    /// UIBackgroundModes remote-notification (owner bead med-erq1.7). In front,
     /// willPresent (Notifications.swift) owns the wake. In the background the
     /// system already showed the alert, the fallback: a live unlocked page gets
     /// the wake and a grace to drain; otherwise this completes at once.

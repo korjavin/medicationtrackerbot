@@ -29,7 +29,7 @@ import { USER_CONTENT_TYPES, userContentCount } from '../../domain/vault.js';
 import { createGamificationNarrator } from './gamification-narrator.js';
 import {
   recordsPort, getRecordsChangeCount, ORIGIN_UI, ORIGIN_EXTERNAL, deviceValues, hasCaughtUp, notifyRecordsChanged,
-  pulledThisSession,
+  pulledThisSession, saveFailure,
 } from './sync.js';
 import * as cloudReminders from './reminders.js';
 import { createRxnormPort } from './rxnorm.js';
@@ -41,6 +41,7 @@ import { createElevenLabsAgentProvisioner } from './elevenlabs-agent.js';
 import { createDispatcher } from './mcp-responder.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { registerEgressHosts } from './egress-hosts.js';
+import { operatorName, trialAIProvider } from './operator-name.js';
 import { materializing, materializationSettled, withMaterializationStopped } from './materialize-gate.js';
 
 // Re-exported for the store replacers (cloud-boot.js, local-policy.js) and the
@@ -135,6 +136,11 @@ function apiError(status, message) {
   err.status = status;
   return err;
 }
+
+// The refusal of a meal dry run; inbox-apply.js tells it from a failed save by
+// this text, the only part of a 4xx that survives the MCP responder. It tells
+// the assistant not to retry without the flag: that would save the meal.
+export const DRY_RUN_REFUSED = 'dry_run is not supported: this operation always saves the meal. Nothing was saved. If the user only asked for an estimate, answer it yourself and do not call this again.';
 
 // workoutReminderStem rebuilds the Telegram callback stem the reminder horizon
 // put on this session's recurring reminder, so an in-app transition can end that
@@ -295,14 +301,14 @@ export function createApiRouter(ctx, {
     }
     if (rec && (rec.med_register === 'us' || rec.med_register === 'eu')) return rec.med_register;
     if (legacyMedRegister() !== 'eu') return 'us';
-    await carryLegacyMedRegister().catch(() => {}); // a failed write retries on the next read
+    // The carry-over (bd med-3u28.6, Archie 16428): the 'eu' key is the user's
+    // own pick, so it goes into the record. A failed write retries on the next read.
+    await writeEuRegister().catch(() => {});
     return 'eu';
   };
   const rxnorm = rxnormPort && {
     searchRxNorm: async (name) => ((await medRegister()) !== 'us'
       ? null : rxnormPort.searchRxNorm(name)), // null: no lookup performed
-    checkInteractions: async (rxcuis) => ((await medRegister()) !== 'us'
-      ? [] : rxnormPort.checkInteractions(rxcuis)),
   };
   const emaPort = createEmaPort({ register: medRegister, loader: emaLoader });
   // Slice 1's device-local key (bd med-3u28.2), read only while the record
@@ -318,25 +324,41 @@ export function createApiRouter(ctx, {
       return null;
     }
   }
-  // The carry-over (bd med-3u28.6, Archie 16428): 'eu' key + no field → one
-  // setBodySettings({ med_register: 'eu' }) at now() (the user's own pick;
-  // rule 12 n/a). mergeGeneral writes the whole singleton from this mirror,
-  // so only once this page may derive from it: canFloor (a pull in this page
-  // load reached the tail, the move pickup settled). Local mode has no pull
-  // and no other device, so it carries at once. Idempotent by the field's
-  // presence; single-flight so concurrent reads write once.
-  let carrying = null;
-  function carryLegacyMedRegister() {
-    carrying = carrying || (async () => {
+  // The only code that writes a register the user did not just pick, and it
+  // only ever writes 'eu' (bd med-w6gx.37): an absent field already means US,
+  // and a written 'us' would beat an 'eu' key another device still has to
+  // carry. Two callers: the carry-over above and the W1 save below.
+  // An ordinary now() write, not a floor (rule 12 n/a): setBodySettings puts
+  // the whole singleton from this mirror, so only once this page may derive
+  // from it: canFloor (a pull in this page load reached the tail, the move
+  // pickup settled). Local mode has no pull and no other device, so it writes
+  // at once. Only while the field is absent (re-read inside the write queue);
+  // single-flight so concurrent reads write once. Resolves false when canFloor
+  // refused and nothing was written.
+  let writingEu = null;
+  function writeEuRegister() {
+    writingEu = writingEu || (async () => {
       try {
-        if (!portFactory && !(await canFloor())) return;
-        const rec = (await records.list('settings')).find((r) => r.recordId === 'settings' && !r.deleted);
-        if (!rec || rec.med_register === undefined) await settings.setBodySettings({ med_register: 'eu' });
+        if (!portFactory && !(await canFloor())) return false;
+        await settings.setBodySettings({ med_register: 'eu' }, { ifAbsent: true });
+        return true;
       } finally {
-        carrying = null;
+        writingEu = null;
       }
     })();
-    return carrying;
+    return writingEu;
+  }
+  // First run (W1 save): a vault that never held a medication starts on EU.
+  // Raw, tombstones included: a deleted one's name may already have gone to
+  // RxNav, so that account keeps what it had and nothing is written.
+  // A register already stored has nothing to write either. ok: false (not
+  // caught up) keeps W1 open. med_register is the one now in force.
+  async function firstRunMedRegister() {
+    const caught = !!portFactory || await canFloor(); // before the reads below: they must see the pulled mirror
+    const stored = (await records.list('settings')).find((r) => r.recordId === 'settings' && !r.deleted);
+    const settled = (stored && stored.med_register !== undefined) || (await records.listRaw('medication')).length > 0;
+    const ok = settled || (caught && await writeEuRegister());
+    return { ok, med_register: await medRegister() };
   }
   const records = recordsOverride || (portFactory ? portFactory(origin) : recordsPort(ctx, origin));
   const reminderEffects = { ...cloudReminders, ...effects };
@@ -364,6 +386,13 @@ export function createApiRouter(ctx, {
   // reconcileMedChains below, over this router's domains (reassigned by
   // buildDomains, so read at call time) and relay effects.
   const openSlots = async (slotList) => reminderEffects.openMedSlots(ctx, slotList, { records, timeZone });
+  // The look-up around a log (bd med-qwkt) is a courtesy: one that fails, or has
+  // no answer after 2 s, counts as "none near" and never holds up the log.
+  const openPlannedNear = (medId, atMs) => {
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, 2000, null); });
+    return Promise.race([intake.openPlannedNear(medId, atMs).catch(() => null), limit]).finally(() => clearTimeout(timer));
+  };
   const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire, openSlots }, slotList, opts);
   let timeZone = deviceTimeZone;
   let bp; let weight; let notes; let settings; let vitals; let reminders;
@@ -812,6 +841,9 @@ export function createApiRouter(ctx, {
     // bmi_nudge_dismissed, med_register — settings.js BODY_FIELDS); null resets a field.
     if (path === '/api/settings/body' && method === 'PATCH') return settings.setBodySettings(body);
 
+    // The W1 save's register default (bd med-w6gx.37). Page only, no MCP op.
+    if (path === '/api/settings/med-register/first-run' && method === 'POST') return firstRunMedRegister();
+
     if (path === '/api/settings' && method === 'POST') {
       // Mirrors handleUpdateSettings: a timezone change goes through the tz
       // transition planner (proposeTimezoneChange), not a bare setTimezone —
@@ -1006,6 +1038,7 @@ export function createApiRouter(ctx, {
           if (err && err.code === 'bad_request') err.status = 400;
           throw err;
         });
+        reminderEffects.noteRepeatPref(pref);
         scheduleReminderRecompute(ctx, { records, timeZone }, 0);
         return pref;
       }
@@ -1066,13 +1099,9 @@ export function createApiRouter(ctx, {
       }
     }
     if (path === '/api/medications/next-intake' && method === 'GET') return intake.nextIntake();
-    // The med editor's Rx chip + inline interaction warning, before Save.
+    // The med editor's Rx chip, before Save.
     if (path === '/api/medications/rx-check' && method === 'GET') {
-      return medications.rxCheck({
-        name: params.get('name') || '',
-        rxcui: params.get('rxcui') || '',
-        excludeId: intParam(params, 'exclude_id', 0),
-      });
+      return medications.rxCheck({ name: params.get('name') || '' });
     }
     // The editor's EU chip (bd med-3u28.2): on-device register, nothing sent.
     if (path === '/api/medications/ema-check' && method === 'GET') {
@@ -1105,12 +1134,42 @@ export function createApiRouter(ctx, {
         states: states.length ? states : null,
       });
     }
+    // Log a dose asks before it saves (bd med-qwkt): the open planned dose near
+    // ?at for medicine ?med, or null. For the page only, not an MCP op.
+    if (path === '/api/doses/open-near' && method === 'GET') {
+      return openPlannedNear(params.get('med'), Date.parse(params.get('at') || ''));
+    }
     // Explicit dose actions on explicit occIds (bd med-wi09.2): take / skip /
     // undo / edit_time / snooze. Per-day bulk is the same route with many ids.
     // One dose-action path for /api/doses/act and the legacy snooze route.
     const doseAct = async (args) => {
       const res = await intake.act(args).catch((err) => {
         if (err && err.code === 'bad_request') err.status = 400;
+        // The doses before the one the store failed are saved: they must not ring again.
+        if (saveFailure(err)?.saveUnsure) {
+          scheduleReminderRecompute(ctx, { records, timeZone }, args.action === 'snooze' ? 0 : undefined);
+          // Telegram's chain too (an account only). Only for slots with a dose the
+          // store shows as acted on, so an empty store ends no chain; a dose still
+          // due there keeps ringing. Not awaited: the message comes first.
+          const confirmed = (r) => ['TAKEN', 'SKIPPED'].includes(r.status);
+          const stored = {
+            take: confirmed,
+            skip: confirmed,
+            undo: (r) => r.status === 'UNTAKEN',
+            snooze: (r) => Date.parse(r.snoozed_until) > now(),
+          }[args.action];
+          if (!portFactory && stored) {
+            const ids = new Set(args.occIds.map(String));
+            // act() also takes a row with an older id: same med, same planned time.
+            const named = (r) => ids.has(String(r.recordId))
+              || ids.has(`intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`);
+            records.listRaw('intake')
+              .then((rows) => reconcileChains(rows
+                .filter((r) => !r.deleted && named(r) && stored(r))
+                .map((r) => Date.parse(r.scheduled_at)), { ensure: args.action === 'undo' }))
+              .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
+          }
+        }
         throw err;
       });
       // A snooze uploads its snooze-end reminder at once, alongside the chain
@@ -1162,7 +1221,16 @@ export function createApiRouter(ctx, {
       // {id} regexes below so an action name is never mistaken for an id.
       const intakeActions = {
         '/api/medications/trigger-next-intake': () => intake.triggerNextIntake(),
-        '/api/medications/log-past': () => intake.logPast(body && body.medication_id, Date.parse(body && body.taken_at)),
+        '/api/medications/log-past': async () => {
+          const medId = body && body.medication_id;
+          const takenMs = Date.parse(body && body.taken_at);
+          const res = await intake.logPast(medId, takenMs);
+          // An assistant is told that a planned dose near this log is still open
+          // and asks the person (bd med-qwkt). The dose is saved: a look-up that
+          // fails or hangs only leaves the field out, or a retry logs it twice.
+          const near = await openPlannedNear(medId, takenMs);
+          return near ? { ...res, open_planned_dose: { occ_id: near.occId, planned_at: near.plannedAt } } : res;
+        },
         '/api/medications/cancel-intake': () => intake.cancelIntakes((body && body.intake_ids) || []),
         '/api/medications/delete-intake': () => intake.deleteFutureIntakes((body && body.intake_ids) || []),
         '/api/medications/skip': () => intake.skip(body && body.intake_id),
@@ -1260,22 +1328,23 @@ export function createApiRouter(ctx, {
 
     // --- Food logs + products (Task 2: C2c shim wiring). The frontend still
     // reaches the AI parser and the food DB browser-direct (CloudFoodAI /
-    // CloudFoodSearch below); the two routes here exist for MCP, and they call
-    // the very same domain instances, so neither the meal description nor the
-    // search term ever crosses the relay (med-csu.3).
-    // dry_run: true is the parse-only mode (med-xso6.17) — {status:'parsed',
-    // items} with per-100g values and an `uncertain` flag, nothing saved.
+    // CloudFoodSearch below); the two routes here exist for the assistants
+    // (MCP, voice, Telegram), which can send fields the catalog does not
+    // declare, so neither route takes the UI's switches (med-w6gx.52).
+    // The meal description goes to the AI provider the user set up, or to the
+    // trial. There is no parse-only mode here: dry_run is refused, not ignored,
+    // or an assistant's estimate would become a saved meal.
     if (path === '/api/food/log/from-description' && method === 'POST') {
+      if (body && String(body.dry_run) === 'true') throw apiError(400, DRY_RUN_REFUSED);
       const eatenAt = Date.parse((body && body.eaten_at) || '');
       return foodAI.parseMealFromDescription(body && body.description, {
         eatenAt: Number.isNaN(eatenAt) ? undefined : eatenAt,
-        dryRun: !!(body && body.dry_run === true),
       });
     }
-    // Bot mode streams NDJSON here and ignores the catalog's `limit`; the shim
-    // resolves the whole array at once, matching the apiCall contract.
+    // Saved products only: the term is never sent to the food database. The
+    // catalog's `limit` is ignored.
     if (path === '/api/food/products/search' && method === 'GET') {
-      return food.search(params.get('q'), { remote: params.get('remote') === 'true' });
+      return food.search(params.get('q'));
     }
     if (path === '/api/food/log/move' && method === 'POST') {
       return food.moveLogs((body && body.ids) || [], body && body.eaten_at);
@@ -1935,13 +2004,20 @@ export function createApiRouter(ctx, {
   // Needs a real zone change concurrent with a read, and the next request is
   // consistent; add a rebuild latch if that ever shows up in practice.
   async function shimCall(endpoint, method = 'GET', body = null, opts = {}) {
-    await ensureTimeZone();
-    const result = await route(endpoint, method, body, opts);
-    if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
-      tzReady = null;
+    try {
       await ensureTimeZone();
+      const result = await route(endpoint, method, body, opts);
+      if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
+        tzReady = null;
+        await ensureTimeZone();
+      }
+      return result;
+    } catch (err) {
+      if (method === 'GET') throw err;
+      // opts.deleting: the person pressed Delete. Not the method: saving a plan
+      // or un-ticking a tracker sends a DELETE too.
+      throw saveFailure(err, { deleting: opts.deleting }); // the whole tap, all its reads and saves
     }
-    return result;
   }
 
   // A getter, not a snapshot: buildDomains() replaces the instances, so a
@@ -2032,8 +2108,20 @@ export function installApiShim(ctx, {
   // to the AI + search endpoints) call these directly, entirely outside the
   // router's route table: the AI provider call and the food-DB search both go
   // straight from the browser, never through any /api surface.
-  targetWindow.CloudFoodAI = foodAI;
-  targetWindow.CloudWorkoutSheetAI = workoutSheetAI;
+  // Their saves don't pass shimCall either, and they count a failed item instead
+  // of throwing: one that the store failed gets its text here (bd med-e20g).
+  const unsure = (res) => [res, ...(res?.errors || [])].map((e) => saveFailure(e)).find((e) => e?.saveUnsure);
+  const directSave = (save) => async (...args) => {
+    const res = await save(...args).catch((err) => { throw unsure(err) || err; });
+    if (unsure(res)) throw unsure(res);
+    return res;
+  };
+  targetWindow.CloudFoodAI = { ...foodAI, logParsedItems: directSave(foodAI.logParsedItems) };
+  targetWindow.CloudWorkoutSheetAI = { ...workoutSheetAI, logSheetAsSession: directSave(workoutSheetAI.logSheetAsSession) };
+  // The operator's and the trial AI provider's public names for the classic
+  // scripts' copy (bd med-w6gx.43).
+  targetWindow.operatorName = () => operatorName(targetWindow.document);
+  targetWindow.trialAIProvider = () => trialAIProvider(targetWindow.document);
   // remoteConfigured lets products.js distinguish "no food DB configured" from
   // "no matches" — without it an unconfigured operator renders as an empty
   // result set and the user blames the search (med-1j1). remoteHint says why

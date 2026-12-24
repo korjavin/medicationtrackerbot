@@ -15,14 +15,17 @@ import {
     afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, allRecordTags } from '../../../cloud/js/sync.js';
+import { localRecordsPort, allRecordTags, readAllLocalRecords } from '../../../cloud/js/sync.js';
 import { openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { createApiRouter, installApiShim, materializationSettled } from '../../../cloud/js/apishim.js';
 import { LOCAL_EFFECTS, shellPost, BASE_POST_PATHS, registerLocalEgress, egressIdle } from '../../../cloud/js/local-policy.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
+import { createVitalsDomain } from '../../../domain/vitals.js';
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 const LOCAL_BOOT_SRC = readFileSync(
     fileURLToPath(new URL('../../../cloud/js/local-boot.js', import.meta.url)),
@@ -36,11 +39,13 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
     'utf8',
 ));
 
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test.
+const appLog = useShellLog();
+const MODULES = appLog.modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
-};
+});
 
 // The last test's install-time ledger-cut write may still be running; let it
 // settle so it never lands in the fresh store (bd med-o7zq.40).
@@ -62,6 +67,25 @@ async function egressSettled(bridge) {
     const { egressIdle } = await import('../../../cloud/js/local-policy.js');
     await egressIdle();
 }
+
+// bd med-w6gx.50 — a yes given to an older consent text: allowed, then the
+// text changes, then what the new build's first boot runs.
+const SHIPPED_ANON = TRIALCONSENT_VERSIONS.anon;
+afterEach(() => { TRIALCONSENT_VERSIONS.anon = SHIPPED_ANON; });
+async function outdatedYes(window) {
+    await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon: true });
+    TRIALCONSENT_VERSIONS.anon += 1;
+    await window.CloudVault.trial.apply();
+}
+const anonSheet = (document) => document.querySelector('.wg-trial-consent-modal[data-trial-consent-scope="anon"]');
+async function answerAnonSheet(document, choice) {
+    const sheet = await vi.waitFor(() => {
+        expect(anonSheet(document)).not.toBeNull();
+        return anonSheet(document);
+    });
+    sheet.querySelector(`[data-trial-consent-choice="${choice}"]`).click();
+}
+const storedConsent = async () => (await localRecordsPort().list('trialconsent'))[0];
 
 async function pendingRows() {
     const db = await openDb();
@@ -172,6 +196,473 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         expect(fetched.filter((u) => u.includes('/api/'))).toEqual([]);
     });
 
+    // bd med-9h3o. Seen on Android WebView 124 with a full disk (Actions run
+    // 51526427864, android-qa-db-loss-fpilot, logcat 06:35:37.563-582): one save
+    // refused with "QuotaExceededError: Encountered disk full while committing
+    // transaction.", the browser closed the connection, and the next save's
+    // request failed with AbortError while tx.error was still null, so apiCall
+    // failed on null.message and the person got no message.
+    const UNSURE = "This may not have been saved. Check that it's there before you save it again.";
+    const UNSURE_FULL = `${UNSURE} Your phone may be full.`;
+    const alerts = () => [...env.window.document.querySelectorAll('.mt-confirm-modal')];
+    const alertTexts = () => alerts().map((a) => a.querySelector('.mt-confirm-modal__message').textContent);
+    const { put } = globalThis.IDBObjectStore.prototype;
+    afterEach(() => { globalThis.IDBObjectStore.prototype.put = put; });
+
+    // The next save of the type fails (`nth`: that one). 'refused': the browser
+    // aborts the save, so the pending put fails with AbortError before tx.error
+    // is set. 'disk full': the error comes at the commit, and the row is stored
+    // all the same. 'closed': the same without an error object, on a connection
+    // that is gone.
+    function failNextSave(how, type = 'weight', nth = 1) {
+        let seen = 0;
+        globalThis.IDBObjectStore.prototype.put = function (...args) {
+            const req = put.apply(this, args);
+            if (this.name !== 'records' || args[0]?.recordType !== type) return req;
+            seen += 1;
+            if (seen < nth) return req;
+            globalThis.IDBObjectStore.prototype.put = put;
+            const tx = this.transaction;
+            if (how === 'refused') queueMicrotask(() => tx.abort());
+            else tx.oncomplete = () => {
+                if (how === 'closed') tx.db.close();
+                else if (how === 'closing') tx.error = new DOMException('Connection is closing.', 'UnknownError');
+                else tx.error = new DOMException('Encountered disk full while committing transaction.', 'QuotaExceededError');
+                tx.onabort({ target: tx });
+            };
+            return req;
+        };
+    }
+
+    describe.each(['local', 'account'])('a save the store itself fails (%s mode)', (mode) => {
+        const TEXT = UNSURE;
+        const FULL = UNSURE_FULL;
+        const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=1000')).map((w) => w.weight);
+        afterEach(async () => {
+            globalThis.IDBObjectStore.prototype.put = put;
+            vi.restoreAllMocks();
+            if (mode === 'local') return;
+            // The app's log is local mode's only: these rows never go there.
+            await deleteDb();
+            appLog.lost();
+        });
+
+        beforeEach(async () => {
+            allowConsoleNoise();
+            if (mode === 'local') return;
+            const db = await openDb();
+            await new Promise((resolve) => {
+                const tx = db.transaction('sync_meta', 'readwrite');
+                tx.objectStore('sync_meta').put(0, 'localLastSeq'); // bootstrapped
+                tx.oncomplete = resolve;
+            });
+            db.close();
+            // No reminder recompute: it would outlive the test and fail in the next one (this ctx has no keys).
+            env.window.offlineAwareApiCall = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
+                timeZone: 'UTC', origin: 'ui', effects: { scheduleReminderRecompute: () => {} },
+            });
+        });
+
+        it('a weight: one message, the form stays with what was typed, and Save works again', async () => {
+            const { window, document } = env;
+            window.loadWeightLogs = async () => {}; // the list's own reads would outlive the test
+            window.showWeightModal();
+            document.getElementById('weight-value').value = '77.7';
+            failNextSave('refused');
+            await window.handleWeightSubmit(new window.Event('submit')).catch(() => {});
+            await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+            expect(alerts()[0].textContent).toContain(TEXT);
+            expect(alerts()[0].textContent).not.toMatch(/Error:|full/);
+            expect(document.getElementById('weight-modal').classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('weight-value').value).toBe('77.7');
+            expect(await weights()).toEqual([]);
+            alerts()[0].querySelector('button').click();
+            await window.handleWeightSubmit(new window.Event('submit'));
+            expect(await weights()).toEqual([77.7]);
+        });
+
+        it('stored after all on a full disk: the message says so, and the app shows the store, not the state before', async () => {
+            const { window } = env;
+            expect(await weights()).toEqual([]);
+            failNextSave('disk full');
+            expect(await window.apiCall('/api/weight', 'POST', { weight: 80 })).toBeNull();
+            expect(alerts()).toHaveLength(1);
+            expect(alerts()[0].textContent).toContain(FULL);
+            expect(await weights()).toEqual([80]);
+        });
+
+        it.each([
+            ['the save ends with "Connection is closing."', () => failNextSave('closing')],
+            ['the read before the save fails', () => {
+                const { getAll } = globalThis.IDBIndex.prototype;
+                vi.spyOn(globalThis.IDBIndex.prototype, 'getAll').mockImplementation(function (...args) {
+                    const req = getAll.apply(this, args);
+                    const tx = this.objectStore.transaction;
+                    queueMicrotask(() => { try { tx.abort(); } catch { /* the second one of it */ } });
+                    return req;
+                });
+            }],
+            ['no transaction can be started', () => {
+                const { transaction } = globalThis.IDBDatabase.prototype;
+                vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode, ...rest) {
+                    if ([].concat(names).includes('records')) throw new DOMException('The database connection is closing.', 'InvalidStateError');
+                    return transaction.call(this, names, mode, ...rest);
+                });
+            }],
+        ])('none of the browser\'s own words: %s', async (_name, fail) => {
+            fail();
+            expect(await env.window.apiCall('/api/weight', 'POST', { weight: 80 })).toBeNull();
+            expect(alerts()).toHaveLength(1);
+            expect(alerts()[0].querySelector('.mt-confirm-modal__message').textContent).toBe(TEXT);
+        });
+
+        it('the connection is closed: the message comes, and the database is not opened for it (med-4kmt.20)', async () => {
+            const { window } = env;
+            await weights();
+            const open = vi.spyOn(globalThis.indexedDB, 'open');
+            failNextSave('closed');
+            expect(await window.apiCall('/api/weight', 'POST', { weight: 80 })).toBeNull();
+            expect(alerts()[0].textContent).toContain(TEXT);
+            expect(open.mock.calls.filter(([name]) => name === 'medtracker-cloud')).toEqual([]);
+        });
+
+        // Telegram's repeat for a slot runs on the relay, for an account only.
+        if (mode === 'account') it.each([
+            ['take', 'A is taken, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['take', 'the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['take', 'nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+            ['undo', 'A is open again, B is not: the repeat starts again for A alone', 'refused', 2, ['A'], 0],
+            ['undo', 'nothing is stored: no repeat starts', 'refused', 1, null, 0],
+            ['snooze', 'A is snoozed, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['snooze', 'the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['snooze', 'nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+            ['undo', 'A has an older id: the repeat starts again for A alone', 'refused', 2, ['A'], 0, 'TAKEN'],
+            ['snooze', 'A has an older id: the repeat goes on for B alone', 'refused', 2, ['B'], 0, 'PENDING'],
+        ])('%s for A and B, a save fails; %s', async (action, _name, how, nth, left, cancels, olderA) => {
+            const cancelMedRefire = vi.fn();
+            const rearmMedRefire = vi.fn();
+            const scheduleReminderRecompute = vi.fn();
+            let nowMs = Date.now();
+            const call = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
+                timeZone: 'UTC', origin: 'ui', now: () => nowMs,
+                effects: { scheduleReminderRecompute, cancelMedRefire, rearmMedRefire, openMedSlots: async () => new Set() },
+            });
+            await call('/api/settings/reminder-delivery', 'PUT', { delivery: 'telegram' });
+            const slot = Math.ceil(nowMs / 60_000) * 60 + 3600;
+            const times = [new Date(slot * 1000).toISOString().slice(11, 16)];
+            const ids = {};
+            for (const name of ['A', 'B']) {
+                ids[name] = (await call('/api/medications', 'POST', { name, dosage: '1', schedule: JSON.stringify({ type: 'daily', times }) })).id;
+            }
+            nowMs = slot * 1000 + 60_000;
+            const occIds = ['A', 'B'].map((name) => `intake-${ids[name]}-${slot}`);
+            if (olderA) {
+                const { recordsPort } = await import('../../../cloud/js/sync.js');
+                await recordsPort({ accountId: 'amber-falcon-8k3q9x' }, 'ui').put('intake', {
+                    recordId: 'older-id-a', clientTs: nowMs, deleted: false, medication_id: ids.A, source: 'schedule',
+                    scheduled_at: new Date(slot * 1000).toISOString(), status: olderA, taken_at: olderA === 'TAKEN' ? new Date(nowMs).toISOString() : null, snoozed_until: null,
+                });
+            }
+            if (action === 'undo') await call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' });
+            for (const effect of [cancelMedRefire, rearmMedRefire, scheduleReminderRecompute]) effect.mockClear();
+            failNextSave(how, 'intake', nth);
+            await expect(call('/api/doses/act', 'POST', { occ_ids: occIds, action })).rejects.toMatchObject({ saveUnsure: true });
+            await new Promise((done) => { setTimeout(done, 300); });
+            // A snooze plans its end at once: a closed app would drop a later plan.
+            expect(scheduleReminderRecompute.mock.calls.map((args) => args[2])).toEqual([action === 'snooze' ? 0 : undefined]);
+            expect(cancelMedRefire.mock.calls).toEqual(cancels ? [[slot * 1000]] : []);
+            // `ensure`: the relay starts the repeat again, which the take had ended.
+            expect(rearmMedRefire.mock.calls.map(([ms, meds, { ensure }]) => [ms, meds.map(String), ensure]))
+                .toEqual(left && left.length ? [[slot * 1000, left.map((n) => String(ids[n])), action === 'undo']] : []);
+        });
+
+        it('a refusal that is not the store\'s keeps its own text', async () => {
+            expect(await env.window.apiCall('/api/doses/act', 'POST', { occ_ids: [], action: 'nothing' })).toBeNull();
+            expect(alerts()).toHaveLength(1);
+            expect(alerts()[0].textContent).toContain('Error: action must be');
+            expect(alerts()[0].textContent).not.toContain(TEXT);
+        });
+    });
+
+    // bd med-e20g: a screen with a failure text of its own ("Stock wasn't
+    // updated. Try again."). A save the storage failed can be stored all the
+    // same, so doing it again can store it twice.
+    describe('a save the store fails, screen by screen', () => {
+        const GONE = "This may not have been deleted. If it's still there, delete it again.";
+        const recompute = vi.fn();
+        const plan = {
+            v: 1,
+            plan: {
+                name: 'Push', is_rotating: false, days_of_week: '[1]', scheduled_time: '18:00', library: [],
+                days: [{ name: 'Main', exercises: [{ name: 'Bench press', sets: 3, reps_min: 8 }] }],
+            },
+        };
+        const gym = { v: 1, location: { name: 'Gym A', equipment: [{ name: 'Hex DBs', kind: 'fixed', implement: 'dumbbell', loads_kg: [10] }] } };
+        const curl = { name: 'Curl', default_sets: 3, default_reps_min: 8 };
+        const rows = (type) => localRecordsPort().list(type);
+        const api = (...args) => env.window.apiCall(...args);
+        const addMed = () => api('/api/medications', 'POST', {
+            name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'as_needed' }), inventory_count: 5,
+        });
+        const count = async () => (await api('/api/medications'))[0].inventory_count;
+        let errorToasts;
+
+        beforeEach(async () => {
+            allowConsoleNoise();
+            env.cleanup();
+            env = loadFrontendEnv({ withWorkout: true });
+            const { window } = env;
+            recompute.mockClear();
+            installApiShim({ accountId: 'local' }, {
+                recordsPort: localRecordsPort, effects: { ...LOCAL_EFFECTS, scheduleReminderRecompute: recompute },
+                rxnorm: null, registerEgress: async () => null, win: window, timeZone: 'UTC',
+            });
+            window.safeConfirm = async (_msg, cb) => (cb ? cb(true) : true);
+            window.safePrompt = async () => 'Gym A';
+            // The screens' own reads would outlive the test.
+            window.requestTabRefresh = vi.fn();
+            for (const load of ['loadWorkoutEquipment', 'loadWorkoutHistoryTab', 'loadExerciseLibrary', 'loadNextWorkout', 'loadWeightLogs', 'loadBPReadings']) {
+                window[load] = vi.fn(async () => {});
+            }
+            errorToasts = [];
+            window.SyncManager = { showToast: (msg, tone) => { if (tone === 'error') errorToasts.push(msg); } };
+        });
+
+        const stock = async (w) => {
+            await addMed();
+            w.medications = await api('/api/medications');
+            w.openStockSheet(w.medications[0]);
+            const add = w.document.querySelector('.wg-meds-stocksheet__save');
+            return async () => {
+                add.click();
+                await vi.waitFor(() => expect(add.hasAttribute('data-submit-in-flight')).toBe(false));
+            };
+        };
+        const addEquipment = (w) => {
+            w.showAddWorkoutEquipmentModal(null);
+            w.document.getElementById('workout-equipment-name').value = 'Hex DBs';
+            w.document.getElementById('workout-equipment-loads').value = '10, 12';
+            return () => w.saveWorkoutEquipmentItem();
+        };
+        const newPlan = async (w) => {
+            await w.openWorkoutPlanPage(null);
+            w.document.getElementById('workout-group-name').value = 'Push';
+            w.document.getElementById('workout-group-time').value = '18:00';
+            return () => w.saveWorkoutGroup();
+        };
+        const SCREENS = [
+            ['stock', 'stock', stock],
+            ['add equipment', 'equipment', addEquipment],
+            ['add a gym', 'location', (w) => () => w.addWorkoutLocation()],
+            ['save a new plan', 'workoutgroup', newPlan],
+            ['import a plan', 'workoutgroup', (w) => async () => w.receiveSharedPlan(await w.WorkoutShare.encode(plan))],
+            ['import a gym', 'location', (w) => () => w.receiveSharedGym(gym)],
+            ['add an exercise', 'exerciselibrary', (w) => () => w._writeExerciseLibraryItem({ payload: curl, name: 'Curl', bodyPart: 'arms' })],
+            ['start an ad-hoc workout', 'workoutsession', (w) => () => w.startAdHocWorkout()],
+            ['a new exercise in a workout', 'exerciselibrary', async (w) => {
+                const { session } = await api('/api/workout/sessions/adhoc', 'POST');
+                await w.showWorkoutSessionModal(session.id);
+                return () => w.saveNewSessionExercise({ name: 'Curl' });
+            }],
+        ];
+
+        it.each(SCREENS)('%s: that text once and no "try again"; the screen reads the row that was stored', async (_name, type, prepare) => {
+            const { window } = env;
+            const act = await prepare(window);
+            const before = (await rows(type)).length;
+            failNextSave('disk full', type);
+            await act();
+            expect(alertTexts()).toEqual([UNSURE_FULL]);
+            expect(errorToasts).toEqual([]);
+            expect(window.requestTabRefresh).toHaveBeenCalled();
+            expect((await rows(type)).length).toBe(before + 1);
+        });
+
+        it.each(SCREENS)('%s: any other failure keeps its own text', async (_name, _type, prepare) => {
+            const { window } = env;
+            const act = await prepare(window);
+            const { offlineAwareApiCall } = window;
+            window.offlineAwareApiCall = async (url, method = 'GET', ...rest) => {
+                if (method !== 'GET') throw new Error('Network request failed');
+                return offlineAwareApiCall(url, method, ...rest);
+            };
+            await act();
+            expect([...alertTexts(), ...errorToasts].join(' ')).toMatch(/try again|Failed to (start|add)/i);
+        });
+
+        it('start a planned workout: that text once', async () => {
+            const { window } = env;
+            const { session } = await api('/api/workout/sessions/adhoc', 'POST');
+            failNextSave('disk full', 'workoutsession');
+            await window.startWorkoutSession(session.id);
+            expect(alertTexts()).toEqual([UNSURE_FULL]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a new exercise in a workout, not stored: that text once', async () => {
+            const act = await SCREENS.find(([name]) => name === 'a new exercise in a workout')[2](env.window);
+            failNextSave('refused', 'exerciselibrary');
+            await act();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a plan saved without one of its days: the text of a save, though a DELETE carries it', async () => {
+            const { window } = env;
+            const { id } = await api('/api/workout/groups/create', 'POST', {
+                name: 'Push', description: '', is_rotating: false, days_of_week: '[1]', scheduled_time: '18:00', notification_advance_minutes: 15,
+            });
+            const day = await api('/api/workout/variants/create', 'POST', { group_id: id, name: 'Main', rotation_order: null, description: '' });
+            await window.openWorkoutPlanPage(id);
+            window.WorkoutEdit.planDraft.removedDays.push(day.id);
+            window.WorkoutEdit.planDraft.days = [];
+            failNextSave('refused', 'workoutvariant');
+            await window.saveWorkoutGroup();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a meal logged again after one item failed: every item is there once', async () => {
+            const { CloudFoodAI } = env.window;
+            const items = ['Rice', 'Beans', 'Fish'].map((name, i) => ({ name, weight: 100, carbs_100g: 28, recordId: `foodlog_1_a-${i}` }));
+            for (const how of ['disk full', 'refused']) {
+                failNextSave(how, 'foodlog', 2);
+                await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true });
+            }
+            await CloudFoodAI.logParsedItems(items);
+            expect((await rows('foodlog')).map((r) => r.name).sort()).toEqual(['Beans', 'Fish', 'Rice']);
+            expect((await rows('foodproduct')).map((r) => r.name).sort()).toEqual(['Beans', 'Fish', 'Rice']);
+        });
+
+        it.each(['disk full', 'refused'])('a meal changed after a failed Log (%s): the second one stores what the person sees', async (how) => {
+            const { CloudFoodAI } = env.window;
+            const items = ['Rice', 'Beans', 'Fish'].map((name, i) => ({ name, weight: 100, carbs_100g: 28, recordId: `foodlog_1_b-${i}` }));
+            failNextSave(how, 'foodlog', 2);
+            await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true });
+            const seen = [{ ...items[0], name: 'Basmati', weight: 150 }, { ...items[1], name: 'Lentils' }];
+            for (let tap = 0; tap < 2; tap += 1) {
+                await CloudFoodAI.logParsedItems(seen, { removedIds: [items[2].recordId, 'foodlog_1_b-9'] });
+                expect((await rows('foodlog')).map((r) => [r.name, r.weight]).sort()).toEqual([['Basmati', 150], ['Lentils', 100]]);
+                expect((await rows('foodproduct')).filter((r) => ['Basmati', 'Lentils'].includes(r.name))).toHaveLength(2);
+            }
+        });
+
+        it.each([
+            ['the workout itself, not stored', 'refused', 'workoutsession', 1],
+            ['the workout itself, stored all the same', 'disk full', 'workoutsession', 1],
+            ['the second exercise', 'refused', 'exerciselog', 2],
+            ['the last save, which finishes it', 'refused', 'workoutsession', 2],
+        ])('a scanned sheet logged again after a failed save (%s): one workout with the corrected values', async (_name, how, type, nth) => {
+            const { CloudWorkoutSheetAI } = env.window;
+            const log = (reps) => CloudWorkoutSheetAI.logSheetAsSession({
+                planContext: { groupId: 1 },
+                scanId: 'a',
+                sets: ['Curl', 'Row'].map((exerciseName, i) => ({ variantId: 1, exerciseId: i + 1, exerciseName, setIndex: 0, reps, weightKg: 10 })),
+            });
+            failNextSave(how, type, nth);
+            await expect(log(8)).rejects.toMatchObject({ saveUnsure: true });
+            expect(await log(9)).toMatchObject({ logged: 2, failed: 0 });
+            const sessions = await rows('workoutsession');
+            expect(sessions.map((s) => s.status)).toEqual(['completed']);
+            expect((await rows('exerciselog')).map((l) => [l.session_id, l.exercise_name, l.reps_completed]).sort())
+                .toEqual([[sessions[0].id, 'Curl', 9], [sessions[0].id, 'Row', 9]]);
+        });
+
+        it('several items at once (a meal, a scanned sheet): one that the store failed is told, not only counted', async () => {
+            const { CloudFoodAI, CloudWorkoutSheetAI } = env.window;
+            const items = ['Rice', 'Beans'].map((name) => ({ name, weight: 100, carbs_100g: 28 }));
+            for (const nth of [1, 2]) {
+                failNextSave('disk full', 'foodlog', nth);
+                await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
+            }
+            const sets = [{ variantId: 1, exerciseId: 1, exerciseName: 'Curl', setIndex: 1, reps: 8, weightKg: 10 }];
+            failNextSave('disk full', 'exerciselog');
+            await expect(CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets }))
+                .rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
+            // A later exercise refused for its own sake doesn't hide it.
+            const refused = { variantId: 1, exerciseId: 2, exerciseName: 'Row', setIndex: 1, reps: -1, weightKg: 10 };
+            expect(await CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets: [...sets, refused] }))
+                .toMatchObject({ logged: 1, failed: 1 });
+            failNextSave('disk full', 'exerciselog');
+            await expect(CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets: [...sets, refused] }))
+                .rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
+        });
+
+        it('Take for two doses, the second save fails: the reminders are planned again, the first dose is taken', async () => {
+            await api('/api/medications', 'POST', { name: 'A', dosage: '1', schedule: JSON.stringify({ type: 'daily', times: ['00:00'] }) });
+            await api('/api/medications', 'POST', { name: 'B', dosage: '1', schedule: JSON.stringify({ type: 'daily', times: ['00:00'] }) });
+            const day = 24 * 60 * 60 * 1000;
+            const doses = await api(`/api/doses?from=${new Date(Date.now()).toISOString()}&to=${new Date(Date.now() + day).toISOString()}`);
+            const occIds = (doses.doses || doses).map((d) => d.occ_id || d.occId);
+            expect(occIds).toHaveLength(2);
+            recompute.mockClear();
+            failNextSave('refused', 'intake', 2);
+            expect(await api('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' })).toBeNull();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect((await rows('intake')).filter((r) => r.status === 'TAKEN')).toHaveLength(1);
+            expect(recompute).toHaveBeenCalledTimes(1);
+        });
+
+        it('a day of heart-rate samples that fails is not read back with all the other days', async () => {
+            const port = localRecordsPort();
+            await port.put('hrsample', { recordId: 'hrsample-2026-07-08', clientTs: 1, deleted: false, samples: [] });
+            const getAll = vi.spyOn(globalThis.IDBIndex.prototype, 'getAll');
+            failNextSave('refused', 'hrsample');
+            await expect(port.put('hrsample', { recordId: 'hrsample-2026-07-09', clientTs: 2, deleted: false, samples: [] })).rejects.toThrow();
+            expect(getAll).not.toHaveBeenCalled();
+            getAll.mockRestore();
+        });
+
+        it('a day of heart-rate samples stored though its save failed: the next import adds to it', async () => {
+            const vitals = createVitalsDomain({ records: localRecordsPort(), now: Date.now, timeZone: 'UTC' });
+            const at = (time) => ({ hr: [{ date_time: `2026-07-09T${time}:00Z`, tz_offset: 0, value: 60 }] });
+            await vitals.importSamples({ hr: [{ date_time: '2026-07-08T10:00:00Z', tz_offset: 0, value: 60 }] });
+            await rows('hrsample'); // the memo from before
+            failNextSave('disk full', 'hrsample');
+            await expect(vitals.importSamples(at('10:00'))).rejects.toThrow();
+            await vitals.importSamples(at('11:00'));
+            const days = Object.fromEntries((await rows('hrsample')).map((r) => [r.recordId, r.samples.length]));
+            expect(days).toEqual({ 'hrsample-2026-07-08': 1, 'hrsample-2026-07-09': 2 });
+        });
+
+        // "delete it again" is safe advice only while the second one changes nothing.
+        it.each(['disk full', 'refused'])('a dose deleted again after a failed delete (%s) gives its unit back once', async (how) => {
+            await addMed();
+            const log = await api('/api/medications/log-past', 'POST', { medication_id: (await api('/api/medications'))[0].id, taken_at: new Date(Date.now() + 1000).toISOString() });
+            expect(await count()).toBe(4);
+            const del = () => env.window.unlogPastIntake(log.id);
+            failNextSave(how, 'intake');
+            expect(await del()).toBeNull();
+            expect(alertTexts()).toEqual([how === 'refused' ? GONE : `${GONE} Your phone may be full.`]);
+            expect(await del()).toBeTruthy();
+            expect(await count()).toBe(5);
+            await del();
+            expect(await count()).toBe(5);
+        });
+
+        it.each([
+            ['one', 1, GONE],
+            ['several', 2, 'Some entries you deleted may still be there. Check your lists and delete them again if needed.'],
+        ])('deletes that the next start finishes, %s failed: one message', async (_name, n, text) => {
+            const { window } = env;
+            const ids = [];
+            for (const weight of [80, 81].slice(0, n)) ids.push((await api('/api/weight', 'POST', { weight })).id);
+            window.localStorage.setItem('wg-pending-deletes', JSON.stringify(
+                ids.map((id) => ({ id: `j${id}`, fn: '_deleteWeightApi', arg: id, at: 1, ttl: 1 }))));
+            globalThis.IDBObjectStore.prototype.put = function (...args) {
+                const req = put.apply(this, args);
+                if (args[0]?.recordType === 'weight') queueMicrotask(() => this.transaction.abort());
+                return req;
+            };
+            await window.replayPendingDeletes();
+            expect(alertTexts()).toEqual([text]);
+            globalThis.IDBObjectStore.prototype.put = put;
+            await window.replayPendingDeletes();
+            expect(alertTexts()).toEqual([text]);
+            expect(await rows('weight')).toEqual([]);
+        });
+    });
+
     // bd med-ta2n.4: the W4 protect-your-data nudge replaces the weekly
     // toast. GET /api/protection/status is what the Today card and the
     // Settings chip read; the clock is faked, the store is the real one.
@@ -278,7 +769,15 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         const exported = JSON.parse(json);
         const now = Date.parse(exported.exported_at);
         // The export itself is a backup (bd med-ta2n.4): the file carries it.
-        const withoutBackup = (d) => { const c = { ...d }; delete c.protection; return c; };
+        // Every import gives these rows new record ids (bd med-9j4d); an intake keeps its own.
+        const withoutBackup = (d) => {
+            const c = structuredClone(d);
+            delete c.protection;
+            for (const r of [
+                c.medications.restocks, c.bp.readings, c.weight.logs, c.weight.goals, c.food.logs, c.workouts.exercise_logs, c.diary.notes, c.trackers.logs,
+            ].flat()) delete r.record_id;
+            return c;
+        };
         expect(exported.data.protection).toEqual({ ...VAULT_FIXTURE.data.protection, last_backup_at: expect.any(String) });
         expect(Date.parse(exported.data.protection.last_backup_at)).toBeLessThanOrEqual(now);
         // The restore ends with the legacy pass (bd med-0xad.4): the fixture's
@@ -379,6 +878,59 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         await window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: window });
         expect(await weights()).toEqual([...fixtureWeights].sort());
         expect(fetched.filter((u) => u.includes('/api/'))).toEqual([]);
+    });
+
+    // bd med-w6gx.37 (Archie 86046): on the account → phone pickup the user's
+    // register pick fills a phone that has none; the phone's own pick stands.
+    it("merge takes the account's register when the phone has none, with or without a settings record", async () => {
+        const { window } = env;
+        const file = JSON.stringify({ format: 'medtracker-vault', version: 1, data: { settings: { med_register: 'eu' } } });
+        const merge = () => window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        const stored = async () => (await readAllLocalRecords()).find((r) => r.recordType === 'settings' && !r.deleted);
+        const patch = (body) => window.apiCall('/api/settings/body', 'PATCH', body);
+        expect(await stored()).toBeUndefined();
+        await merge();
+        expect((await stored()).med_register).toBe('eu');
+
+        await patch({ med_register: null, height_cm: 170 });
+        expect(await stored()).not.toHaveProperty('med_register');
+        await merge();
+        expect(await stored()).toMatchObject({ med_register: 'eu', height_cm: 170 });
+
+        await patch({ med_register: 'us' });
+        await merge();
+        expect((await stored()).med_register).toBe('us');
+        cancelReminderRecompute({ accountId: 'local' });
+    });
+
+    // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
+    // bd med-9j4d: and which doses the file names no record id for. At 06:00
+    // medicine 8's dose is one, so it settles nothing that is still ahead.
+    it('merge plans a medicine from another zone from today, in this device\'s zone', async () => {
+        const { window } = env;
+        const today = new Date().toLocaleDateString('en-CA');
+        const item = (id) => ({ id, name: `M${id}`, dosage: '1', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-01-01T00:00:00Z' });
+        const dose = (id) => ({
+            medication_id: id, scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), taken_at: new Date(`${today}T09:05:00+14:00`).toISOString(),
+            status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Pacific/Kiritimati',
+        });
+        const file = JSON.stringify({
+            format: 'medtracker-vault', version: 1, data: {
+                medications: { items: [item(7), item(8)], intakes: [{ ...dose(7), record_id: 'intake-7-1' }, dose(8)] },
+            },
+        });
+        vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T06:00:00`) });
+        try {
+            await window.CloudVault.importAll(file, { win: window, mode: 'merge' });
+        } finally {
+            vi.useRealTimers();
+        }
+        cancelReminderRecompute({ accountId: 'local' });
+        const rows = (await readAllLocalRecords()).filter((r) => r.recordType === 'medsched' && !r.deleted);
+        const planned = (id) => expect.objectContaining({ medication_id: id, merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining([planned(7), planned(8)]));
+        expect(rows.filter((r) => r.boundary).map((r) => r.medication_id)).toEqual([7]);
     });
 
     // bd med-o7zq.38: the merge reads the records inside replaceAllRecords'
@@ -557,6 +1109,7 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             '/js/sync.js': { localRecordsPort: () => ({}) },
             '/js/local-policy.js': {
                 LOCAL_EFFECTS: {}, LOCAL_PROTECTION: {}, LOCAL_FOOD_DB: null, LOCAL_VAULT: {},
+                checkStore: async () => 'start', showReloadNoteOnce() {}, startLog: async () => {}, holdReads: (call) => call,
                 registerLocalEgress: async () => ({ changed: false, hosts: [] }),
                 showLeaveToastOnce() {}, pickupLeaveStash: async () => {}, keepLocalRemindersFresh() {}, startLocalHealthImport() {},
                 mountLocalLockRow: async () => {}, mountLocalFeedback: async () => {}, startLifecycleDiag() {},
@@ -583,9 +1136,13 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             },
         };
         const run = new Function('window', '__imp', LOCAL_BOOT_SRC); // eslint-disable-line no-new-func
-        run(win, (spec) => MODULES[spec]());
-        // The imports resolve while the parser is still in the body scripts...
-        await vi.waitFor(() => expect(win.offlineAwareApiCall).toBeTypeOf('function'));
+        const imports = [];
+        run(win, (spec) => { imports.push(MODULES[spec]()); return imports.at(-1); });
+        // The imports resolve while the parser is still in the body scripts;
+        // the shell bridge is one of those, so the shim waits for it (bd med-4kmt.2)...
+        await Promise.all(imports);
+        await new Promise((r) => { setTimeout(r, 0); });
+        expect(win.offlineAwareApiCall).toBeUndefined();
         // ...then core/api.js runs and assigns its own apiCallDirect.
         const network = vi.fn(async () => 'network');
         win.apiCallDirect = network;
@@ -598,7 +1155,10 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
 });
 
 describe('localRecordsPort contract (med-o7zq.2)', () => {
-    beforeEach(deleteDb);
+    beforeEach(async () => {
+        await deleteDb();
+        appLog.start();
+    });
 
     it('putIfAbsent is atomic under concurrency: one winner, returned to every caller', async () => {
         const port = localRecordsPort();
@@ -986,6 +1546,9 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         schedule.mockRejectedValueOnce(new Error('The operation couldn’t be completed'));
         front();
         await vi.waitFor(() => expect(state.textContent).toContain("Reminders couldn't be scheduled: The operation couldn’t be completed"));
+        // What the loss screen would say of the reminders already set.
+        const gone = () => window.localStorage.getItem('wg-reminders-gone');
+        expect(gone()).toBe('maybe');
         const chip = document.getElementById('local-notify-chip');
         expect(chip.textContent).toBe('Off');
         expect(chip.classList.contains('wg-chip--warn')).toBe(true);
@@ -998,10 +1561,12 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         schedule.mockResolvedValueOnce(0);
         front();
         await vi.waitFor(() => expect(state.textContent).toContain('iOS accepted none of them'));
+        expect(gone()).toBe('yes');
 
         // The next schedule takes: now it is on.
         front();
         await vi.waitFor(() => expect(state.textContent).toBe('Reminders are on for this iPhone.'));
+        expect(gone()).toBeNull();
         expect(chip.textContent).toBe('On');
         expect(chip.classList.contains('wg-chip--ok')).toBe(true);
         expect(chip.classList.contains('wg-chip--warn')).toBe(false);
@@ -1077,6 +1642,41 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
             expect(window.Health.query.mock.calls.length).toBeGreaterThan(calls);
         });
         expect(offDevice()).toEqual([]);
+    });
+
+    it('an erase that fails leaves Apple Health importing', async () => {
+        const { window, document } = env;
+        await vi.waitFor(() => expect(JSON.parse(window.localStorage.getItem('wg.health.last'))?.total).toBe(1));
+        const real = indexedDB.deleteDatabase;
+        indexedDB.deleteDatabase = () => { const req = {}; queueMicrotask(() => req.onblocked()); return req; };
+        try {
+            await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('Close other open tabs');
+        } finally {
+            indexedDB.deleteDatabase = real;
+        }
+        const calls = window.Health.query.mock.calls.length;
+        await vi.waitFor(() => {
+            document.dispatchEvent(new window.Event('visibilitychange'));
+            expect(window.Health.query.mock.calls.length).toBeGreaterThan(calls);
+        });
+        expect(offDevice()).toEqual([]);
+    });
+
+    // bd med-4kmt.22: the records are gone, the shell's part is not.
+    it('an erase the shell does not finish leaves Apple Health stopped', async () => {
+        allowConsoleNoise(); // the reminders' recompute meets the refused store
+        const { window, document } = env;
+        await vi.waitFor(() => expect(JSON.parse(window.localStorage.getItem('wg.health.last'))?.total).toBe(1));
+        const real = bridge.getMockImplementation();
+        bridge.mockImplementation(async (op, args) => {
+            if (op === 'local.reset') throw new Error('write failed');
+            return real(op, args);
+        });
+        await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
+        const calls = window.Health.query.mock.calls.length;
+        document.dispatchEvent(new window.Event('visibilitychange'));
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+        expect(window.Health.query.mock.calls.length).toBe(calls);
     });
 
     // W5 (bd med-ta2n.5): the Settings Move row and the Backup page's Move
@@ -2128,15 +2728,35 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         document.dispatchEvent(new window.Event('visibilitychange'));
         await vi.waitFor(() => expect(input.checked).toBe(true));
 
-        // A rejected lock.set ("locked") flips back too.
+        // A rejected lock.set ("locked") flips back too, without a word, as
+        // the refused one above did.
+        const dialog = () => document.querySelector('.mt-confirm-modal');
+        let error = 'locked';
         bridge.mockImplementation(async (op) => {
-            if (op === 'lock.set') throw new Error('locked');
+            if (op === 'lock.set') throw new Error(error);
             return null;
         });
-        input.checked = false;
-        input.dispatchEvent(new window.Event('change'));
-        await vi.waitFor(() => expect(input.disabled).toBe(false));
-        expect(input.checked).toBe(true);
+        const flip = async (on) => {
+            input.checked = on;
+            input.dispatchEvent(new window.Event('change'));
+            await vi.waitFor(() => expect(input.disabled).toBe(false));
+            expect(input.checked).toBe(!on);
+        };
+        await flip(false);
+        expect(dialog()).toBeNull();
+
+        // The phone could not keep the choice (bd med-o7zq.50): the switch goes
+        // back and the app says so, both ways.
+        error = 'not stored';
+        for (const on of [false, true]) {
+            input.checked = !on;
+            await flip(on);
+            await vi.waitFor(() => expect(dialog()).not.toBeNull());
+            expect(dialog().textContent).toContain(
+                `The app lock couldn't be turned ${on ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.`);
+            dialog().querySelector('button').click();
+            await vi.waitFor(() => expect(dialog()).toBeNull());
+        }
 
         group.remove();
         // An older iOS shell rejects lock.status: no row.
@@ -2201,7 +2821,7 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             return createMockResponse({ status: 503, json: {} });
         });
         vi.stubGlobal('fetch', recorder);
-        env = loadFrontendEnv();
+        env = loadFrontendEnv({ withWorkout: true });
         env.window.fetch = recorder;
         // The shell: setEgressHosts {hosts} → {changed} (Shell.swift); no
         // device reminders here. window.Attest is native/attest.js's ios impl,
@@ -2260,8 +2880,8 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             expect(el).not.toBeNull();
             return el;
         });
-        // Local copy: through our server, what it keeps, per iPhone, and a
-        // reinstall continues the same allowance (bd med-o7zq.26).
+        // Local copy: through our server, what it keeps on this iPhone's
+        // trial, and that a reinstall is linked to it (bd med-o7zq.26).
         expect(modal.textContent).toMatch(/through our server/i);
         expect(modal.textContent).toMatch(/App Attest/);
         // med-ckm5.11: four facts, the iOS Device check among them; the rest under Full details.
@@ -2269,16 +2889,17 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             .toEqual(['What’s sent', 'Where it goes', 'Device check', 'Rather use your own key?']);
         expect(modal.querySelector('.wg-facts').textContent).toMatch(/Apple App Attest confirms this is the real app/);
         expect(modal.querySelector('details.wg-disc').open).toBe(false);
-        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/reinstalling the app continues the same allowance/i);
-        expect(modal.textContent).toMatch(/free AI requests on this iPhone/i);
-        expect(modal.textContent).toMatch(/reinstalling the app continues the same allowance/i);
-        expect(modal.textContent).not.toMatch(/gives up the rest/i);
+        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/a code that links a reinstall to the same trial/);
+        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/this iPhone’s trial has used/);
+        expect(modal.textContent).toMatch(/Don’t count on a new trial after reinstalling the app/);
+        expect(modal.textContent).toMatch(/imported from Apple Health\./);
+        expect(modal.textContent).not.toMatch(/Android|Google|Health Connect/);
         // Voice (bd med-o7zq.23): what goes where, and the minutes.
         expect(modal.textContent).toMatch(/voice calls/i);
         expect(modal.textContent).toMatch(/ElevenLabs account/);
         // Shown before the grant, so no numbers: the limits are the server's
         // (bd med-o7zq.28), shown in Settings once granted.
-        expect(modal.textContent).toMatch(/free minutes of voice calls on this iPhone, with a daily limit/);
+        expect(modal.textContent).toMatch(/free minutes of voice calls with a daily limit and a total limit/);
         expect(modal.textContent).toMatch(/comes back after the call ends/);
         expect(modal.textContent).not.toMatch(/\d+ (free )?minutes/);
         modal.querySelector('[data-trial-consent-choice="allow"]').click();
@@ -2294,6 +2915,221 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
         expect(bridge).toHaveBeenLastCalledWith('setEgressHosts', { hosts: [] });
         expect(await window.CloudVault.trial.status()).toEqual({ on: false });
         expect(toBase()).toEqual([]);
+    });
+
+    // bd med-w6gx.48 — a changed consent text: the trial is off as if never
+    // asked (no server of ours in the CSP), the offer shows the sheet again.
+    it('after a consent text change the trial is off until Allow, which turns it back on', async () => {
+        const { window, document } = env;
+        const shipped = TRIALCONSENT_VERSIONS.anon;
+        const lastHosts = () => bridge.mock.calls.filter(([op]) => op === 'setEgressHosts').at(-1)[1].hosts;
+        await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon: true });
+        await window.CloudVault.trial.apply();
+        expect(lastHosts()).toContain(TRIAL_BASE);
+        try {
+            TRIALCONSENT_VERSIONS.anon += 1;
+            await window.CloudVault.trial.apply(); // what the new build's first boot runs
+            expect(lastHosts()).toEqual([]);
+            expect(await window.CloudVault.trial.status()).toEqual({ on: false });
+            // The gate asks for the consent again (bd med-w6gx.50), sending nothing.
+            await expect(window.CloudFoodAI.parseMealFromDescription('two eggs'))
+                .rejects.toMatchObject({ code: 'trial_consent_required', scope: 'anon' });
+            expect(toBase()).toEqual([]);
+            expect(await window.SettingsIntegrations.trialOffer()).toBe(true);
+
+            const starting = window.SettingsIntegrations.startTrial();
+            const allow = await vi.waitFor(() => {
+                const el = document.querySelector('.wg-trial-consent-modal[data-trial-consent-scope="anon"] [data-trial-consent-choice="allow"]');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            allow.click();
+            expect(await starting).toBe(true);
+            expect(lastHosts()).toContain(TRIAL_BASE);
+            expect(await window.CloudVault.trial.status()).toMatchObject({ on: true });
+        } finally {
+            TRIALCONSENT_VERSIONS.anon = shipped;
+        }
+    });
+
+    // bd med-w6gx.50 — the interrupted AI use asks once.
+    describe('a yes to an older consent text, at the next meal description', () => {
+        const lastHosts = () => bridge.mock.calls.filter(([op]) => op === 'setEgressHosts').at(-1)[1].hosts;
+        const estimate = () => {
+            env.window.showAddFoodModal({ view: 'describe' });
+            env.document.getElementById('food-add-describe-text').value = 'two eggs';
+            return env.window.FoodLog.addSheet.estimate();
+        };
+        beforeEach(() => {
+            allowConsoleNoise(); // the refused parse, and jsdom's location.reload
+            env.window.safeAlert = vi.fn();
+        });
+
+        it('asks with our hosts off the list and nothing sent; Allow stores the new version, registers them and reloads, no replay', async () => {
+            const { window, document } = env;
+            await outdatedYes(window);
+            bridge.mockClear();
+            // The shell admits a new list with the next document only.
+            bridge.mockImplementation(async (op, args) => (op === 'setEgressHosts' ? { changed: args.hosts.length > 0 } : null));
+            estimate();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(bridge.mock.calls.filter(([op]) => op === 'setEgressHosts')).toEqual([]);
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'allow');
+            await vi.waitFor(() => expect(lastHosts()).toEqual([TRIAL_BASE, 'api.elevenlabs.io']));
+            expect((await storedConsent()).agreed.anon).toBe(SHIPPED_ANON + 1);
+            await new Promise((r) => setTimeout(r, 20));
+            expect(toBase()).toEqual([]);
+
+            // The reloaded page: the list matches, the trial is on, no sheet.
+            bridge.mockImplementation(async (op) => (op === 'setEgressHosts' ? { changed: false } : null));
+            await window.CloudVault.trial.apply();
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(toBase().length).toBeGreaterThan(0);
+        });
+
+        it('Not now stores a no; the next one shows the add-a-key message and no sheet', async () => {
+            const { window, document } = env;
+            await outdatedYes(window);
+            const first = estimate();
+            await answerAnonSheet(document, 'deny');
+            await first;
+            expect(await storedConsent()).toMatchObject({ anon: false });
+            window.safeAlert.mockClear();
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining('Add an OpenAI key'));
+            expect(lastHosts()).toEqual([]);
+            expect(toBase()).toEqual([]);
+        });
+
+        // The stats card's button for one exercise the catalog doesn't know.
+        async function tagButton({ outdated = true } = {}) {
+            const { window, document } = env;
+            const local = window.fetch;
+            window.fetch = async (url, init) => (String(url).includes('exercises-catalog.json')
+                ? { ok: true, status: 200, json: async () => ({ exercises: [{ name: 'Bench Press', body_part: 'chest' }] }) }
+                : local(url, init));
+            window.safeToast = vi.fn();
+            if (outdated) await outdatedYes(window);
+            window.WorkoutStats.setView('balance');
+            const stats = document.getElementById('workout-stats-display');
+            window._renderWorkoutStats(stats, { total_sessions: 1, exercise_totals: [{ exercise_name: 'Mystery Move', session_count: 1, sets: 2, total_volume_kg: 50 }] });
+            return vi.waitFor(() => {
+                const btn = stats.querySelector('.wg-workouts-stats__auto-tag');
+                expect(btn).not.toBeNull();
+                return btn;
+            });
+        }
+
+        it('"Tag with AI" in the workout stats asks too; Not now sends no exercise name and is not asked again', async () => {
+            const { window, document } = env;
+            const tag = await tagButton();
+            tag.click();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'deny');
+            await vi.waitFor(() => expect(tag.disabled).toBe(false));
+            expect(await storedConsent()).toMatchObject({ anon: false });
+
+            tag.click(); // a no is not asked again
+            await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledTimes(2));
+            expect(anonSheet(document)).toBeNull();
+            expect(toBase()).toEqual([]);
+        });
+
+        it('"Tag with AI": nothing goes out before Allow; after it the button reaches our server', async () => {
+            const { window, document } = env;
+            const tag = await tagButton();
+            bridge.mockImplementation(async (op, args) => (op === 'setEgressHosts' ? { changed: args.hosts.length > 0 } : null));
+            tag.click();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'allow');
+            await vi.waitFor(async () => expect(await storedConsent()).toMatchObject({ anon: true, agreed: { anon: SHIPPED_ANON + 1 } }));
+            await new Promise((r) => setTimeout(r, 20));
+            expect(toBase()).toEqual([]);
+
+            // The reloaded page, as in the meal test above.
+            bridge.mockImplementation(async (op) => (op === 'setEgressHosts' ? { changed: false } : null));
+            await window.CloudVault.trial.apply();
+            (await tagButton({ outdated: false })).click();
+            await vi.waitFor(() => expect(toBase().length).toBeGreaterThan(0));
+            expect(anonSheet(document)).toBeNull();
+        });
+
+        it.each([[null], [false]])('stored %s: the add-a-key message, no sheet', async (anon) => {
+            const { window, document } = env;
+            if (anon === false) await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon });
+            TRIALCONSENT_VERSIONS.anon += 1;
+            await window.CloudVault.trial.apply();
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(window.safeAlert).toHaveBeenCalledWith(expect.stringContaining('Add an OpenAI key'));
+        });
+
+        // Amendment E: with an own key the trial still serves food lookup and voice.
+        it('own key: the meal goes to it with no sheet, and Settings offers "Food database · voice" back', async () => {
+            const { window, document } = env;
+            const key = { openai: { api_key: 'sk-test', url: 'https://ai.example.test/v1' } };
+            await window.apiCall('/api/settings/integrations', 'PATCH', key);
+            await outdatedYes(window);
+            await estimate();
+            expect(anonSheet(document)).toBeNull();
+            expect(fetched).toContain('https://ai.example.test/v1/chat/completions');
+            expect(toBase()).toEqual([]);
+
+            const cardMeta = () => document.querySelector('#integrations-trial-card .wg-meta').textContent;
+            const offered = () => {
+                expect(document.getElementById('integrations-trial').classList.contains('hidden')).toBe(false);
+                expect(trialState(document)).toBe('offer');
+                expect(cardMeta()).toBe('Food database · voice');
+                expect(document.querySelector('#integrations-trial-card .wg-card__title').textContent).toBe('Try food search and voice for free');
+                expect(document.getElementById('integrations-trial-card').textContent)
+                    .toContain('Meals you add in Food keep going to your own AI provider; what you say or send in a call goes to the trial.');
+            };
+            await window.SettingsIntegrations.load();
+            await vi.waitFor(offered); // outdated yes
+            await window.SettingsIntegrations._setLocalTrial(false);
+            offered(); // off by hand, or Not now: the same stored no
+            expect(await window.SettingsIntegrations.trialOffer()).toBe(false); // Today's card: AI only
+
+            const turningOn = window.SettingsIntegrations._setLocalTrial(true);
+            await answerAnonSheet(document, 'allow');
+            expect(await turningOn).toBe(true);
+            expect(trialState(document)).toBe('on');
+            expect(cardMeta()).toBe('Food database · voice');
+            // Trial AI used up: no "add your own key" to someone who has one.
+            const status = vi.spyOn(window.CloudVault.trial, 'status').mockResolvedValue({ on: true, used: true, voiceRemaining: 480 });
+            await window.SettingsIntegrations._renderTrialCard();
+            status.mockRestore();
+            expect(document.getElementById('integrations-trial-status').textContent).toBe('Voice: 8 min left.');
+            expect(lastHosts()).toEqual(['ai.example.test', TRIAL_BASE, 'api.elevenlabs.io']);
+            expect(await window.CloudFoodSearch.remoteConfigured()).toBe(true);
+            expect(window.CloudVoiceLLM.askFirst).toBeUndefined();
+            expect((await window.apiCall('/api/settings/integrations')).openai.api_key).toBeTruthy();
+
+            // What the card promises: outside a call every AI request, photos
+            // included, stays on the own key while the trial is on.
+            const { createAIClient } = await import('../../../cloud/js/aiclient.js');
+            const { createSettingsDomain } = await import('../../../domain/settings.js');
+            const ai = createAIClient({ settingsDomain: createSettingsDomain({ records: localRecordsPort(), now: Date.now, timeZone: 'UTC' }) });
+            vi.stubGlobal('FileReader', window.FileReader);
+            const photo = new window.File(['x'], 'p.jpg', { type: 'image/jpeg' });
+            for (const ask of [
+                () => ai.parseMealFromDescription('two eggs'),
+                () => ai.parseMealFromImage(photo),
+                () => ai.parseActivityFromDescription('ran 5 km'),
+                () => ai.parseWorkoutSheetImage(photo, {}),
+                () => ai.classifyExercises(['Mystery Move']),
+            ]) {
+                fetched.length = 0;
+                await ask().catch(() => {}); // the stub provider answers 503
+                expect(fetched.length).toBeGreaterThan(0);
+                expect(new Set(fetched)).toEqual(new Set(['https://ai.example.test/v1/chat/completions']));
+            }
+        });
     });
 
     it('stays hidden where the shell has no App Attest (the Simulator)', async () => {
@@ -2489,6 +3325,39 @@ describe('local-only mode food database through the trial (med-o7zq.20)', () => 
         await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledWith('Food lookups paused until tomorrow.', 'info'));
         expect(foodGets()).toHaveLength(1);
     });
+
+    // bd med-w6gx.50 — a yes to an older consent text asks once, own key or not.
+    it.each([[false], [true]])('outdated yes (own key: %s): a search asks before any request; Allow finishes it', async (ownKey) => {
+        const { window, document } = env;
+        foodReply = () => new Response(JSON.stringify({ results: [{ name: 'Rolled oats', kcal100g: 370 }] }), { status: 200 });
+        if (ownKey) await window.apiCall('/api/settings/integrations', 'PATCH', { openai: { api_key: 'sk-test' } });
+        await outdatedYes(window);
+        window.FoodLog.addSheet.open();
+        await settle();
+        const search = window.FoodLog.addSheet.runSearch('oats', false);
+        await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+        expect(toServer()).toEqual([]);
+        await answerAnonSheet(document, 'allow');
+        await search;
+        await vi.waitFor(() => expect(document.getElementById('food-add-results').textContent).toContain('Rolled oats'));
+        expect(foodGets()).toHaveLength(1);
+        expect((await storedConsent()).agreed.anon).toBe(SHIPPED_ANON + 1);
+    });
+
+    it('outdated yes: Not now on a scan stores a no and says the food database is off; the next lookup does not ask', async () => {
+        const { window, document } = env;
+        await outdatedYes(window);
+        await scan(EAN);
+        await answerAnonSheet(document, 'deny');
+        await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledWith(OFF_COPY, 'info'));
+        expect(await storedConsent()).toMatchObject({ anon: false });
+        window.FoodLog.addSheet.open();
+        await settle();
+        await window.FoodLog.addSheet.runSearch('oats', false);
+        await vi.waitFor(() => expect(document.getElementById('food-add-search-status').textContent).toBe(OFF_COPY));
+        expect(anonSheet(document)).toBeNull();
+        expect(toServer()).toEqual([]);
+    });
 });
 
 // bd med-o7zq.23 — trial voice calls ride the same switch: the call trigger
@@ -2678,6 +3547,46 @@ describe('local-only mode trial voice calls (med-o7zq.23)', () => {
         await env.window.SettingsIntegrations._renderTrialCard();
         expect(env.document.getElementById('integrations-trial-status').textContent)
             .toContain('Voice: 8 min left (up to 10 min a day; each call uses up to 5 min).');
+    });
+
+    // bd med-w6gx.50 — a yes to an older consent text asks once, own key or not.
+    it.each([[false], [true]])('outdated yes (own key: %s): the trigger stays, its tap asks before any request, Allow places the call', async (ownKey) => {
+        const { document } = env;
+        if (ownKey) await env.window.apiCall('/api/settings/integrations', 'PATCH', { openai: { api_key: 'sk-test' } });
+        await outdatedYes(env.window);
+        expect(bridge.mock.calls.at(-1)[1].hosts).not.toContain(TRIAL_BASE);
+        const bar = mountBar();
+        const call = bar.querySelector('.wg-callbar__call');
+        await vi.waitFor(() => expect(call.dataset.action).toBe('call-agent'));
+        expect(shown(call)).toBe(true);
+        expect(shown(bar.querySelector('.wg-callbar__trial-hint'))).toBe(false);
+        call.click();
+        await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+        expect(toOffDevice()).toEqual([]);
+        expect(FakeSocket.instances).toEqual([]);
+        await answerAnonSheet(document, 'allow');
+        const sock = await vi.waitFor(() => {
+            expect(FakeSocket.instances).toHaveLength(1);
+            return FakeSocket.instances[0];
+        });
+        sock.recv({ type: 'hello', call: 'tok-1' });
+        await vi.waitFor(() => expect(bar.dataset.state).toBe('in_call'));
+        expect(starts()).toHaveLength(1);
+    });
+
+    it('outdated yes: Not now stores a no, places no call and leaves the hint for the trigger', async () => {
+        await outdatedYes(env.window);
+        const bar = mountBar();
+        const call = bar.querySelector('.wg-callbar__call');
+        await vi.waitFor(() => expect(call.dataset.action).toBe('call-agent'));
+        call.click();
+        await answerAnonSheet(env.document, 'deny');
+        await vi.waitFor(() => expect(shown(call)).toBe(false));
+        expect(shown(bar.querySelector('.wg-callbar__trial-hint'))).toBe(true);
+        expect(await storedConsent()).toMatchObject({ anon: false });
+        expect(bar.dataset.state).not.toBe('error');
+        expect(env.window.CloudVoiceLLM.localTrial).toBeUndefined();
+        expect(toOffDevice()).toEqual([]);
     });
 
     it('on: a 4429 close on the last minutes ends the session with the minutes-used-up copy', async () => {
@@ -2895,8 +3804,7 @@ describe('local-only mode trial pass across reinstalls (med-o7zq.26)', () => {
 describe('local-only mode trial in the Android shell (med-nt9p.32.8.4)', () => {
     const TRIAL_BASE = 'trial-base.example.test';
     const ENROLL = `https://${TRIAL_BASE}/api/attest/enroll`;
-    const TRANSIT = 'Android transit: an install id from a Keystore key, confirmed by Google Play Integrity.';
-    const TRANSIT_2 = 'Android allowance: Google Play keeps a mark, so reinstalling does not reset it.';
+    const TRIAL_COUNT = 'Android trial count: an install id confirmed by Google Play Integrity.';
     const DEVICE_CHECK = 'Android device check: Play Integrity confirms the real app.';
     const settle = async (n = 5) => {
         for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0));
@@ -2941,7 +3849,7 @@ describe('local-only mode trial in the Android shell (med-nt9p.32.8.4)', () => {
             enroll: vi.fn(async () => ({ kind: 'android', keyId: 'akey-1', publicKey: 'UEs=', integrityToken: 'play.token' })),
             assert: vi.fn(async (challenge, digest) => ({ keyId: 'akey-1', assertion: `sig:${challenge}:${digest}` })),
             setPass: vi.fn(async () => null),
-            copy: { trialTransit: [TRANSIT, TRANSIT_2], deviceCheck: DEVICE_CHECK },
+            copy: { health: 'Health Connect', trialCount: TRIAL_COUNT, deviceCheck: DEVICE_CHECK },
         };
         const run = new Function('window', '__imp', LOCAL_BOOT_SRC); // eslint-disable-line no-new-func
         run(env.window, (spec) => MODULES[spec]());
@@ -2973,18 +3881,19 @@ describe('local-only mode trial in the Android shell (med-nt9p.32.8.4)', () => {
             expect(el).not.toBeNull();
             return el;
         });
-        expect(modal.textContent).toContain(TRANSIT);
-        // The variants differ only in the Device check fact and the details text (med-ckm5.11).
+        // The variants differ only in the Device check fact, one details
+        // paragraph and the health store's name (bd med-w6gx.43).
         const details = [...modal.querySelectorAll('.wg-disc__body p')].map((p) => p.textContent);
-        expect(details).toContain(TRANSIT);
-        expect(details).toContain(TRANSIT_2);
+        expect(details).toContain(TRIAL_COUNT);
+        expect(modal.querySelector('.wg-facts').textContent).toMatch(/imported from Health Connect\./);
+        expect(modal.querySelector('.wg-disc__body').textContent).toMatch(/If you import from Health Connect,/);
         const facts = [...modal.querySelectorAll('.wg-facts > li')];
         expect(facts.map((li) => li.querySelector('b').textContent))
             .toEqual(['What’s sent', 'Where it goes', 'Device check', 'Rather use your own key?']);
         expect(facts[2].textContent).toContain(DEVICE_CHECK);
         expect(facts[2].querySelector('.wg-ico').getAttribute('data-icon')).toBe('device');
         expect(modal.textContent).toMatch(/through our server/i);
-        expect(modal.textContent).not.toMatch(/iPhone|App Attest|DeviceCheck|keychain/i);
+        expect(modal.textContent).not.toMatch(/iPhone|Apple|App Attest|DeviceCheck|keychain/i);
         modal.querySelector('[data-trial-consent-choice="allow"]').click();
         await turningOn;
         expect(bridge).toHaveBeenLastCalledWith('setEgressHosts', { hosts: [TRIAL_BASE, 'api.elevenlabs.io'] });
@@ -3232,6 +4141,7 @@ describe('Kit nudge status (cloud router, real store, fake clock)', () => {
 
     beforeEach(async () => {
         await deleteDb();
+        appLog.start();
         seq = 0;
         listed = [];
         vi.useFakeTimers({ toFake: ['Date'], now: T0 });
@@ -3526,6 +4436,38 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
         expect(JSON.parse(env.window.localStorage.getItem('wg:local-feedback'))).toMatchObject({ keyed: true, granted: false });
     });
 
+    // bd med-w6gx.44: the whole path in the no-account app, from the AI meal
+    // review to the sealed document: it holds what the box shows, nothing else.
+    it('Report this answer on a meal review sends only what the sheet shows', async () => {
+        await boot(freshInstall());
+        await vi.waitFor(() => expect(env.document.getElementById('feedback-launcher')).not.toBeNull());
+        // Mirrors web/domain/foodai.js:224, items of previewParsedMeal (:135).
+        env.window.CloudFoodAI = { parseMealFromDescription: async () => ({ status: 'parsed', items: [
+            { name: 'White rice', weight: 160, carbs: 45, protein: 4, fat: 0, calories: 196, carbs_100g: 28, protein_100g: 2.5, fat_100g: 0, uncertain: false },
+        ] }) };
+        env.window.FoodLog.addSheet.open({ view: 'describe' });
+        env.document.getElementById('food-add-describe-text').value = 'secret description';
+        env.document.getElementById('food-add-primary-btn').click();
+        const link = env.document.getElementById('food-add-report-btn');
+        await vi.waitFor(() => expect(link.classList.contains('hidden')).toBe(false));
+        link.click();
+        const modal = env.document.getElementById('feedback-modal');
+        // One note, and no "Your records stay on this phone" (the ordinary sheet's, above).
+        expect(modal.querySelector('.wg-hint').textContent).toBe('Sent as you see it, plus the app version. It goes encrypted to the developer through our server; the server can\'t read it.');
+        expect(modal.textContent).not.toContain('stay on this phone');
+        modal.querySelector('[data-feedback-add-answer]').click();
+        const shown = modal.querySelector('textarea').value;
+        expect(shown).toBe('About an AI answer: meal review\n\nThe answer:\nWhite rice, 160 g, 196 kcal');
+        expect(toBase()).toEqual([]);
+        send(modal);
+        await vi.waitFor(() => expect(toasts).toContain(SENT_TOAST));
+        const body = JSON.parse(fetched.find(({ url }) => url.endsWith('/api/attest/feedback')).body);
+        const d = new typage.Decrypter();
+        d.addIdentity(identity);
+        const plain = JSON.parse(new TextDecoder().decode(await d.decrypt(fromB64(body.ciphertext))));
+        expect(plain).toEqual({ v: 1, created_at: expect.any(String), text: shown, attachments: [] });
+    });
+
     it('a 401 install_unknown on the POST re-enrolls once and re-signs', async () => {
         await boot(freshInstall());
         let first = true;
@@ -3747,6 +4689,34 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(pageHitBase()).toBe(false);
         });
 
+        // The key goes with the first try that reaches the shell, also when it answers "write failed" (MainActivity.kt,
+        // Shell.swift local.reset; AppRestartTest.kt); a locked phone drops nothing, so the next try says it again.
+        // Locked, the app runs on and may enroll again: our server is asked again, and its "unknown" is our own delete.
+        it.each([
+            ['write failed', 'asks our server nothing', 1, 'The erase did not finish: some of your data may still be on this phone.',
+                () => new Response('404 page not found\n', { status: 404 })], // would ask "Erase anyway?"
+            ['locked', 'asks our server again', 2, 'The erase did not finish. Your records are still on this phone',
+                () => new Response(JSON.stringify({ error: 'install_unknown' }), { status: 401 })],
+        ])('204, then the shell answers "%s": the next try %s and says dropAttest again', async (answer, _, asked, said, next) => {
+            await bootSettled(attestedInstall());
+            reply.erase = () => new Response(null, { status: 204 });
+            const real = bridge.getMockImplementation();
+            bridge.mockImplementation(async (op, args) => {
+                if (op === 'local.reset') throw new Error(answer);
+                return real(op, args);
+            });
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow(said);
+            expect(replace).not.toHaveBeenCalled();
+            bridge.mockImplementation(real);
+            reply.erase = next;
+            const win = eraseWin(false);
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
+            expect(win.safeConfirm).not.toHaveBeenCalled();
+            expect(replace).toHaveBeenCalledWith('/');
+            expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(asked);
+            expect(resets()).toEqual([['local.reset', { dropAttest: true }], ['local.reset', { dropAttest: true }]]);
+        });
+
         it('install_unknown erases silently but keeps the key and pass (local.reset without dropAttest); a stale challenge is re-signed once; never an enroll', async () => {
             await bootSettled(attestedInstall());
             const answers = [
@@ -3786,6 +4756,37 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(await env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).toEqual({ erased: true, installRecord: 'failed' });
             expect(env.window.localStorage.getItem('wg.marker')).toBeNull();
             expect(resets()).toEqual([['local.reset']]);
+            expect(replace).toHaveBeenCalledWith('/');
+        });
+
+        // The app's own log (bd med-4kmt.14.5) goes only after our server's part.
+        it('the phone keeps the log at first: the record is gone, everything on the phone stays, and a second erase goes through without a question', async () => {
+            await bootSettled(attestedInstall());
+            const answers = [
+                new Response(null, { status: 204, headers: { 'X-Attest-Challenge': 'c9' } }),
+                new Response(JSON.stringify({ error: 'install_unknown' }), { status: 401 }),
+            ];
+            reply.erase = () => answers.shift();
+            env.window.localStorage.setItem('wg.marker', '1');
+            const native = env.window.LocalNotifications.__native;
+            const { call } = native;
+            const erases = [];
+            native.call = async (op, ...args) => {
+                if (op === 'shell.ops') return ['shell.ops', 'log.erase'];
+                if (op !== 'log.erase') return call(op, ...args);
+                if (erases.push(answers.length) === 1) throw new Error('erase failed');
+                return {};
+            };
+            const win = eraseWin(true);
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow('Your records are still on this phone');
+            expect(env.window.localStorage.getItem('wg.marker')).toBe('1');
+            expect(resets()).toEqual([]);
+            expect(replace).not.toHaveBeenCalled();
+            // "unknown" to our server because the first try deleted it: the key goes too.
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
+            expect(resets()).toEqual([['local.reset', { dropAttest: true }]]);
+            expect(erases).toEqual([1, 0]); // each after the server's answer
+            expect(win.safeConfirm).not.toHaveBeenCalled();
             expect(replace).toHaveBeenCalledWith('/');
         });
 

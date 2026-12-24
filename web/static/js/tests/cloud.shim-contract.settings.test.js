@@ -11,7 +11,7 @@ import { applyIncomingReplica, createInMemoryRecordsPort, installApiCache, loadC
 import { allowConsoleNoise } from './helpers/setup.js';
 import { userContentCount } from '../../../domain/vault.js';
 import { createApiRouter, installApiShim } from '../../../cloud/js/apishim.js';
-import { createSettingsDomain } from '../../../domain/settings.js';
+import { createSettingsDomain, TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 import { createAIClient } from '../../../cloud/js/aiclient.js';
 import { computeReminderEntries } from '../../../cloud/js/reminders.js';
 
@@ -690,6 +690,133 @@ describe('cloud shim contract — settings flows (features/settings.js over web/
         });
         expect(all[0].clientTs).toBeGreaterThan(0);
         expect(window.localStorage.getItem('trialconsent')).toBeNull();
+    });
+
+    // bd med-w6gx.48 — a yes counts only for the text version it was given to.
+    describe('trial-consent text versions', () => {
+        const shipped = { ...TRIALCONSENT_VERSIONS };
+        beforeEach(() => { Object.assign(TRIALCONSENT_VERSIONS, { ai: 1, voice: 1, tg: 1, anon: 1 }); });
+        afterEach(() => { Object.assign(TRIALCONSENT_VERSIONS, shipped); });
+
+        const URL_ = '/api/settings/trial-consent';
+        const read = () => env.window.apiCall(URL_, 'GET');
+        const patch = (body) => env.window.apiCall(URL_, 'PATCH', body);
+        const stored = async () => (await env.records.list('trialconsent'))[0];
+        const seedRow = (fields) => env.records.put('trialconsent', {
+            recordId: 'trialconsent', clientTs: 5, deleted: false, ai: null, voice: null, tg: null, anon: null, updated_at: 5, ...fields,
+        });
+        // What the previous bundle's setTrialConsent writes: the row rebuilt
+        // from the five fields it knows, `agreed` dropped.
+        const oldClientWrites = async (body) => {
+            const { ai, voice, tg, anon } = await stored();
+            await seedRow({ ai, voice, tg, anon, ...body });
+        };
+
+        // The shipped numbers are pinned beside their texts (features.trial-consent.test.js).
+        it('with every version at 1 a row an older bundle wrote reads exactly as before', async () => {
+            await seedRow({ ai: true, voice: false, anon: true });
+            expect(await read()).toEqual({ ai: true, voice: false, tg: null, anon: true, updated_at: 5 });
+        });
+
+        it('with the shipped versions every yes from before the approved text (bd med-w6gx.43) asks again, a no does not', async () => {
+            Object.assign(TRIALCONSENT_VERSIONS, shipped);
+            await seedRow({ ai: true, voice: true, tg: true, anon: true, agreed: { voice: 1, tg: 1 } });
+            expect(await read()).toMatchObject({ ai: null, voice: null, tg: null, anon: null });
+            await seedRow({ ai: false, voice: false, tg: false, anon: false });
+            expect(await read()).toMatchObject({ ai: false, voice: false, tg: false, anon: false });
+        });
+
+        it('a yes below the current version reads null, at it or above reads true; a no reads false at any version', async () => {
+            Object.assign(TRIALCONSENT_VERSIONS, { ai: 2, voice: 2, tg: 2 });
+            await seedRow({ ai: true, voice: true, tg: true, anon: true, agreed: { voice: 2, tg: 3 } });
+            expect(await read()).toMatchObject({ ai: null, voice: true, tg: true, anon: true });
+            await seedRow({ ai: false, voice: false, tg: false, agreed: { ai: 1, voice: 2, tg: 9 } });
+            expect(await read()).toMatchObject({ ai: false, voice: false, tg: false, anon: null });
+        });
+
+        // bd med-w6gx.50: "agreed to an older text" is told apart from "never asked".
+        it('outdated names the scopes with a yes to an older text, and is absent for a no, never asked, or a new yes', async () => {
+            Object.assign(TRIALCONSENT_VERSIONS, { ai: 2, voice: 2, tg: 2, anon: 2 });
+            await seedRow({ ai: true, voice: false, anon: true });
+            expect((await read()).outdated).toEqual(['ai', 'anon']);
+            await patch({ ai: true, anon: false });
+            expect(await read()).not.toHaveProperty('outdated');
+            expect(await stored()).not.toHaveProperty('outdated');
+        });
+
+        it.each([['2'], [NaN], [Infinity], [2.5], [true], [null], [{}]])('a malformed agreed version (%s) counts as the first text', async (v) => {
+            TRIALCONSENT_VERSIONS.ai = 2;
+            await seedRow({ ai: true, agreed: { ai: v } });
+            expect((await read()).ai).toBeNull();
+            await seedRow({ ai: true, agreed: v });
+            expect((await read()).ai).toBeNull();
+        });
+
+        it('a patch stamps only the scopes it names; the others keep their stored answer and version', async () => {
+            Object.assign(TRIALCONSENT_VERSIONS, { ai: 2, voice: 2, tg: 3 });
+            await seedRow({ ai: true, voice: false, tg: true, agreed: { tg: 2 } });
+            expect(await patch({ voice: true })).toMatchObject({ ai: null, voice: true, tg: null, anon: null });
+            // Stored as given: neither erased by the gated read nor stamped anew.
+            expect(await stored()).toMatchObject({ ai: true, voice: true, tg: true, anon: null });
+            expect((await stored()).agreed).toEqual({ voice: 2, tg: 2 });
+
+            await patch({ ai: true, tg: false });
+            expect(await stored()).toMatchObject({ ai: true, voice: true, tg: false });
+            expect((await stored()).agreed).toEqual({ ai: 2, voice: 2 });
+        });
+
+        it('a patch with no boolean scope writes nothing', async () => {
+            await seedRow({ ai: true, voice: false });
+            const before = await stored();
+            for (const body of [{}, null, { ai: 'true', voice: 1, agreed: { ai: 9 } }]) await patch(body);
+            expect(await stored()).toEqual(before);
+        });
+
+        it('a patch cannot name the version itself', async () => {
+            TRIALCONSENT_VERSIONS.ai = 2;
+            await seedRow({ ai: true });
+            await patch({ voice: true, agreed: { ai: 2 } });
+            expect(await read()).toMatchObject({ ai: null, voice: true });
+        });
+
+        it('a revoked consent stays gone: a fresh answer after a tombstone starts clean', async () => {
+            await seedRow({ ai: true, agreed: { ai: 1 } });
+            await env.records.del('trialconsent', 'trialconsent');
+            expect(await patch({ voice: false })).toMatchObject({ ai: null, voice: false });
+        });
+
+        it('an old client: reads the new row as before, and its write only ever asks once more', async () => {
+            Object.assign(TRIALCONSENT_VERSIONS, { ai: 2, tg: 2 });
+            await patch({ ai: true, tg: false });
+            // The row keeps the fields the old reader knows, as plain booleans.
+            expect(await stored()).toMatchObject({ ai: true, tg: false, voice: null, anon: null, updated_at: expect.any(Number) });
+            await oldClientWrites({ voice: true });
+            expect((await stored()).agreed).toBeUndefined();
+            expect(await read()).toMatchObject({ ai: null, tg: false, voice: true });
+            // Allowing again re-stamps it.
+            expect(await patch({ ai: true })).toMatchObject({ ai: true, tg: false, voice: true });
+        });
+
+        it('two devices on different versions: last write wins and never turns an old yes into a new one', async () => {
+            // This device still ships version 1; the peer already allowed text 2.
+            await seedRow({ ai: true, agreed: { ai: 2 } });
+            expect((await read()).ai).toBe(true);
+            await patch({ voice: true });
+            expect((await stored()).agreed).toEqual({ ai: 2, voice: 1 });
+            // Allowing here means the old text, so the peer asks again.
+            await patch({ ai: true });
+            Object.assign(TRIALCONSENT_VERSIONS, { ai: 2, voice: 2 });
+            expect(await read()).toMatchObject({ ai: null, voice: null });
+
+            // LWW on the whole row: whichever of the two rows wins, ai is not
+            // allowed for text 2 unless that row's own yes was given to it.
+            const older = { ...(await stored()), clientTs: 100 };
+            const newerNo = { ...older, ai: false, agreed: {}, clientTs: 101 };
+            for (const [a, b] of [[older, newerNo], [newerNo, older]]) {
+                await env.records.put('trialconsent', applyIncomingReplica(a, b));
+                expect((await read()).ai).toBe(false);
+            }
+        });
     });
 
     it('emergency-kit: the kit page stash files into the synced emergencykit singleton on unlock (bd med-ckm5.2)', async () => {

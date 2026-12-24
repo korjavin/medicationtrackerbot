@@ -15,12 +15,11 @@ import { openDb } from '../localdb.js';
 
 // The coverage sweep drives medications.create, whose domain module calls the
 // rxnorm port — the real one fetches RxNav over the network. Stub it file-wide;
-// no test here asserts on interaction warnings. It resolves a real rxcui so the
+// it mirrors createRxnormPort's searchRxNorm. It resolves a real rxcui so the
 // created row carries the rxcui/normalized_name that medications.list documents.
 vi.mock('../rxnorm.js', () => ({
   createRxnormPort: () => ({
     searchRxNorm: async () => ({ rxcui: '2601723', normalizedName: 'tirzepatide' }),
-    checkInteractions: async () => [],
   }),
 }));
 
@@ -2037,6 +2036,8 @@ describe('cloud MCP response_example conformance', () => {
       case 'workouts.rotation.state': return { params: { group_id: ids.groupID } };
       case 'workouts.exercise_library.merge': return { params: { id: ids.swingsDupID, into_id: ids.swingsID } };
       case 'medications.restocks.list': return { path_params: { id: String(ids.medID) } };
+      // An hour before the seeded 20:00 dose, still open: carries open_planned_dose (med-qwkt).
+      case 'medications.log_past': return { params: { medication_id: ids.medID, taken_at: '2026-07-06T19:00:00.000Z' } };
       case 'trackers.history': return { params: { days: 2 }, path_params: { id: ids.trackerID } };
       case 'food.products.search': return { params: { q: 'oat' } };
       case 'medications.intake.update': return { params: { updates: [] } };

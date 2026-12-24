@@ -2,7 +2,7 @@
 // and choice dialogs are driven by XCUITest, not this observer.
 (() => {
   if (location.pathname !== '/') return;
-  const state = { phase: 'boot', nameEgress: 0, rxnav: 0, uninspected: 0 };
+  const state = { phase: 'boot', document: crypto.randomUUID(), nameEgress: 0, rxnav: 0, uninspected: 0 };
   const rawFetch = window.fetch.bind(window);
   window.fetch = (...args) => {
     const url = String(args[0]?.url || args[0]);
@@ -42,6 +42,8 @@
     input.value = 'Candecor';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
+    // The EU list loads only on the press (bd med-w6gx.37).
+    (await wait(() => document.querySelector('#med-eu-check'), 'Check name')).click();
     await wait(() => visible(document.querySelector('#med-eu-chip')), 'EU chip');
     document.querySelector('#med-dosage').value = '8mg';
     document.querySelector('[data-schedule-type="as_needed"]').click();
@@ -56,6 +58,7 @@
     for (const [name, fn] of Object.entries({ inspect, save })) {
       const b = document.createElement('button'); b.textContent = 'QA Move ' + name;
       b.addEventListener('click', async () => {
+        if (state.phase.startsWith(name + '-')) return; // a retap must not run it twice (QA.tapRecorded)
         state.phase = name + '-running'; publish();
         try { await fn(); state.phase = name + '-done'; }
         catch (e) { state.phase = name + '-error'; state.error = String(e?.message || e); }

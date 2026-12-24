@@ -8,6 +8,9 @@ pkg=${QA_PKG:-com.example.medtracker}
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
 
+# Right after its boot the emulator can drop out of adb for a moment ("device offline"): then nothing below would land.
+for _ in $(seq 30); do adb shell true 2>/dev/null && sleep 2 && adb shell true 2>/dev/null && break; sleep 2; done
+
 # Before the app first starts (bd med-nt9p.24): the runner CA into the user trust store (the
 # debug-only network_security_config trusts it) and *.qa.test → the runner, for WebView only.
 if [ -n "${QA_CA:-}" ]; then
@@ -20,7 +23,14 @@ if [ -n "${QA_CA:-}" ]; then
   adb shell cat /data/local/tmp/webview-command-line
 fi
 
-adb install -r "$apk"
+# bd med-78aw: another WebView than the image's (the workflow's webview_snapshot).
+if [ -n "${QA_WEBVIEW_APK:-}" ]; then
+  timeout 300 adb install -r "$QA_WEBVIEW_APK" && timeout 60 adb shell cmd webviewupdate set-webview-implementation com.android.webview || exit 1
+  timeout 30 adb shell dumpsys webviewupdate | tee "$out/webview.txt"
+  grep -q "Current WebView package.*(com.android.webview, $QA_WEBVIEW_VERSION)" "$out/webview.txt" || { echo "WebView is not $QA_WEBVIEW_VERSION"; exit 1; }
+fi
+
+adb install -r "$apk" || { sleep 10; adb wait-for-device; adb install -r "$apk"; } || { echo "the app could not be installed: no scenario ran"; exit 1; }
 adb logcat -c
 node "$here/run.mjs" "$scenario" "$out"
 rc=$?

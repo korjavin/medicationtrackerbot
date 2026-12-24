@@ -21,9 +21,9 @@ final class FlowQAHeldRefreshTests: XCTestCase {
         app.launchArguments = ["-wgAccountHost", "", "-wgLocalLockOn", "NO", "-wgLocalLock", "NO", "-wgQASoftAuthn", "YES"]
         app.launch()
         XCTAssertTrue(app.webViews.buttons.firstMatch.waitForExistence(timeout: 60))
-        app.open(link)
+        let opened = Date(); app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app, timeout: 120), "account did not open")
         // Claim can navigate again after the tab bar first appears. Begin in
@@ -35,7 +35,7 @@ final class FlowQAHeldRefreshTests: XCTestCase {
         app.launch()
         XCTAssertTrue(openAccount(app, timeout: 120), "account cold open failed")
         let setup = app.webViews.buttons["QA held setup"]
-        XCTAssertTrue(setup.waitForExistence(timeout: 60)); setup.tap()
+        XCTAssertTrue(setup.waitForExistence(timeout: 60)); tapProbe(app, "setup", timeout: 120)
         // Every read kind was determined in the seed's one sheet. A second
         // sheet signals drift from HEALTH_KINDS; never accept it as coverage.
         let end = Date().addingTimeInterval(120)
@@ -93,9 +93,14 @@ final class FlowQAHeldRefreshTests: XCTestCase {
         repeat { if let s = state(app), predicate(s) { return true }; Thread.sleep(forTimeInterval: 0.5) } while Date() < end
         return false
     }
+    /// The click handler's first statement sets "<name>-running"; the probe
+    /// ignores a tap once its phase is <name>-*.
+    private func tapProbe(_ app: XCUIApplication, _ name: String, timeout: TimeInterval) {
+        QA.tapRecorded(app, "QA held " + name, timeout: timeout, ready: Date()) { (state(app)?["phase"] as? String)?.hasPrefix(name + "-") }
+    }
     private func action(_ app: XCUIApplication, _ name: String) throws {
         let button = app.webViews.buttons["QA held " + name]
-        XCTAssertTrue(button.waitForExistence(timeout: 15)); button.tap()
+        XCTAssertTrue(button.waitForExistence(timeout: 15)); tapProbe(app, name, timeout: 90)
         XCTAssertTrue(wait(app, timeout: 90) { ($0["phase"] as? String) == name + "-done" || ($0["phase"] as? String) == name + "-error" }, "\(name) timed out: \(QA.json(state(app)))")
         XCTAssertEqual(state(app)?["phase"] as? String, name + "-done", QA.json(state(app)))
     }

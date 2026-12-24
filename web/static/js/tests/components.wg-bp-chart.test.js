@@ -377,6 +377,8 @@ describe('WGBpChart.render', () => {
         const labels = ticks.map((t) => t.textContent);
         expect(labels.length).toBe(2);
         expect(new Set(labels).size).toBe(2);
+        // DD.MM in any locale, like the weight chart (bd med-3kua).
+        expect(labels).toEqual(['18.10', '19.10']);
         const xs = ticks.map((t) => Number(t.getAttribute('x')));
         const wide = env.api.render({ readings: sampleReadings() });
         const wideXs = Array.from(wide.querySelectorAll('[data-bp-axis="x"]')).map((t) => Number(t.getAttribute('x')));

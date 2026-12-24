@@ -497,11 +497,15 @@ func (c *Client) SendMessageWithButtonsReturningID(ctx context.Context, chatID i
 
 // AnswerCallbackQuery acknowledges a button tap. Telegram spins the button's
 // progress indicator until this lands, so it must be sent on EVERY callback —
-// including ones we decline to act on.
-func (c *Client) AnswerCallbackQuery(ctx context.Context, callbackQueryID, text string) error {
+// including ones we decline to act on. text is at most 200 characters; alert
+// shows it as a window the user closes instead of a short toast.
+func (c *Client) AnswerCallbackQuery(ctx context.Context, callbackQueryID, text string, alert bool) error {
 	params := map[string]any{"callback_query_id": callbackQueryID}
 	if text != "" {
 		params["text"] = text
+	}
+	if alert {
+		params["show_alert"] = true
 	}
 	return c.call(ctx, "answerCallbackQuery", params, nil)
 }

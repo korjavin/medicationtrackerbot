@@ -888,8 +888,7 @@
                 <div class="feat">
                     <span class="ico">💊</span>
                     <h3>Medications</h3>
-                    <p>Never miss a dose — reminders, refills, and interaction checks, with a full
-                        history the AI can reason over.</p>
+                    <p>Never miss a dose — reminders and refills, with a full history the AI can reason over.</p>
                 </div>
                 <div class="feat">
                     <span class="ico">❤️</span>
@@ -1001,21 +1000,25 @@
             <p class="honest">
                 <strong>The promise, and its edges.</strong> Your vault — every health record you
                 store and sync — is end-to-end encrypted. The keys never leave your devices, and the
-                server holds only ciphertext it cannot open. Optional integrations you turn on reach
-                outside that vault, and here they are, in full: <strong>Telegram</strong> (message
-                text crosses the relay in the clear both ways, and the bot token is sealed under a
-                server-held key, not your vault key); <strong>trial AI</strong> and
-                <strong>trial voice</strong>, where your prompt, meal photo, or audio travels through
-                our server to <em>our</em> OpenAI / ElevenLabs account; the <strong>hosted Claude
+                server holds your vault as ciphertext it cannot open. Optional integrations you turn on reach
+                outside that vault, and here are the main ones: <strong>Telegram</strong> (message
+                text crosses the relay in the clear both ways, a Mi Band backup you send the bot is opened
+                on our server, and the bot token is sealed under a server-held key, not your vault key); <strong>trial AI</strong> and
+                <strong>trial voice</strong>, where your prompt, meal photo, or audio travels to
+                <em>our</em> AI provider or ElevenLabs account; text and photos go through our server; the <strong>hosted Claude
                 connector</strong>, where we run the bridge and therefore see query and response
                 content in transit; the <strong>default food database</strong>, where search terms
                 cross our proxy unless you point it at your own; and <strong>drug lookups</strong> to
                 RxNav. Telegram, the trials, and the hosted connector are off until you switch them
-                on; food search and drug lookups have no separate switch and use our proxy whenever
-                you use the feature. Each is named in the app under
-                <em>What the operator can see</em>, and none of them can reach the vault. Your own
+                on; food search has no separate switch and uses our proxy whenever you use it; drug
+                lookups run while medicine names are checked in the US register, and stop with the EU
+                register, which is checked on your device and is where a new account that has
+                never held a medication starts. Each is named in the app under
+                <em>What our server can see</em>. None of them gets the key to the vault, but Telegram's
+                assistant, a voice call and a connected AI app can receive any record they look up. Your own
                 provider key takes us out of the AI and food paths specifically — it does not affect
-                Telegram, the hosted connector, RxNav, or the operational metadata any hosted service
+                Telegram, voice calls (the text of the conversation still passes through our server),
+                the hosted connector, RxNav, or the operational metadata any hosted service
                 sees. Beyond that: we don't govern any
                 third party's retention, and web-delivered crypto trusts the origin — we mitigate and
                 disclose it. Self-hosting means the trust is yours to hold.
@@ -1058,7 +1061,7 @@
         <div class="wrap">
             <h2>Your health history, finally useful — and still only yours.</h2>
             <p>Try the hosted cloud, or self-host the whole thing. Either way, point your AI at a record
-                no one else can read.</p>
+                only your devices hold the key to.</p>
             <div class="cta-row" style="justify-content:center">
                 <a class="btn btn-primary" href="https://cloud.example.com/">Open your instance →</a>
                 <a class="btn btn-ghost"

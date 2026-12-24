@@ -49,6 +49,7 @@ Also normative, narrower in scope:
 | [android.md](android.md) | Android app CI: ubuntu-runner Gradle build, debug APK artifact, signed AAB to Play internal testing, the repo secrets/variables the owner sets. |
 | [mobile-parity.md](mobile-parity.md) | iOS/Android parity rules (twins, `parity:n/a`, `for:<platform>` notes) and the feature matrix. |
 | [privacy-policy.md](privacy-policy.md) | The public privacy policy, served rendered at `https://<base>/privacy` (embedded via `docs/embed.go`; App Store / Play privacy policy URL). |
+| [support.md](support.md), [delete-account.md](delete-account.md) | The public support and account-deletion pages, served rendered at `https://<base>/support` and `/delete-account` like the policy (store listing URLs). |
 | [features.md](features.md) | User-visible feature behavior. |
 | [technical-decisions.md](technical-decisions.md) | Standing frontend decisions: offline writes, 5xx-as-offline, the write-ahead queue, vanilla JS. |
 | [mcp-evals.md](mcp-evals.md) | Can a real LLM drive the discover-then-run surface to finish a task. |
@@ -123,10 +124,11 @@ Kept for rationale and provenance. **Never cite as current behavior.**
    is `web/cloud/js/privacy-manifest.js`. Edit the manifest, run
    `pnpm privacy:docs`, commit the regenerated table. Hand-editing between the
    `<!-- BEGIN GENERATED … -->` markers fails CI.
-2. **Never flatten the three activation classes** (off-until-turned-on /
-   no-toggle-active-on-use / always-on). The operator-default food DB and RxNav
-   have no toggle, and RxNav has no bring-your-own alternative at all. A guard
-   bans the flattened phrasing.
+2. **Never flatten the activation classes** (off-until-turned-on /
+   on-until-turned-off / no-toggle-active-on-use / always-on). The
+   operator-default food DB has no toggle; RxNav is on by default for some
+   accounts and off for others ("Check names in", bd med-w6gx.37) and has no
+   bring-your-own alternative at all. A guard bans the flattened phrasing.
 3. **Ground normative claims in code**, with a `file:line` where the line
    carries weight. If you cannot verify something, say so in the document
    rather than guessing — a confidently wrong architecture doc is worse than an

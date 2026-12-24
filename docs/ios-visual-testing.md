@@ -1,6 +1,6 @@
 # iOS visual testing: runbook and agent QA
 
-Normative how-to. Design and rationale: [design/ios-visual-testing.md](design/ios-visual-testing.md). Ordinary full visual runs report scene/probe failures as warning evidence. Explicit `visual_scenes` runs and the native HealthKit diagnostic fail their jobs on XCTest errors; image diffs remain informational.
+Normative how-to. Design and rationale: [design/ios-visual-testing.md](design/ios-visual-testing.md). Ordinary full visual runs report single missing scenes, probe failures and XCTest errors as warning evidence. A Simulator job fails when a device has no screenshots at all (`no screenshots from: <device>`), or when its part lists web scenes (any not named `native-*`) and none of them has one (`no web scene screenshots from: <device>`: the app never showed the web page; native shots alone don't count), or when it stopped early: the last scene of its part has no picture (`stopped before its planned scenes were done, never shot: <scenes>`). Scenes run in catalog order (`scenes.json`, whatever order `visual_scenes` names them in) and each one leaves a picture even when it fails, so pictures missing at the end of the list mean the run ended there, while one missing in the middle stays a warning. The job summary lists, per device, the scenes never shot, all scenes without a picture, and the web scenes with a picture whose probe report is missing (the page never got ready) or not `ok`: read the last list too, a green job does not mean every picture is right. Screenshots still upload from a failed job. Explicit `visual_scenes` runs and the native HealthKit diagnostic fail their jobs on XCTest errors; image diffs remain informational.
 
 Flow tests (first run, relaunch, and later lock, stash, backup), which are a gate, are a separate job: see [ios.md → Flow QA (Simulator)](ios.md#flow-qa-simulator-bd-med-w6gx23) (label `ios-qa`).
 
@@ -44,9 +44,10 @@ gh run download <run> -n ios-visual-web-compare -D /tmp/claude-vw/<run>-webcmp
 ## What is inside
 
 - `ios-visual`: `shots/<device>/<scene>.png` plus `<scene>.json` (probe report) for `iPhone 16e` (390pt) and `iPhone 17 Pro Max` (440pt); `shots/compare/summary.md`, `summary.json` and `diff/<device>/<scene>.png` against master's latest dispatched run.
+- `visual-failure-<width>-<shard>` (7 days, only when a scene failed there): XCTest's screen recording of the run and the full `xcodebuild` log with every step's time, for a failure the last picture does not explain (a lost tap, text that never arrived).
 - `ios-visual-web`: the same scenes from Playwright WebKit (390 and 440pt), Chromium desktop and Pixel 7, and the cloud tier. `ios-visual-web-compare`: the diff against master's `ios-visual-web`.
 - `visual-web-cloud`: the cloud tier's shots.
-- `visual-web-flows`: `summary.md` of the asserting flows in `tests/visual/playwright/flows.mjs`. One device: offline-cold-open, app-update-banner, boot-degraded-reload (real service worker, two stamped builds). Two devices on one account: eu-register-check, pull-to-refresh. They run in their own `flows` job, which every PR touching `web/`, the cloud server or store, `cmd/cloud`, the Go module or `tests/visual` triggers. Unlike the shots, a failed flow fails the job; `<flow>-failed.png` (and `-failed-b.png` for the second device) is the page at the failure. Run locally: `node tests/visual/playwright/flows.mjs <outDir>` (go on PATH).
+- `visual-web-flows`: `summary.md` of the asserting flows in `tests/visual/playwright/flows.mjs`. One device: offline-cold-open, app-update-banner, boot-degraded-reload (real service worker, two stamped builds), workout-tick-moves-no-row (positions at 390 and 440; also `workout-rpe-strip-se<n>-<width>.png`, the kit frame beside the app), firstrun-expired-session (an account of its own). Two devices on one account: eu-register-check, pull-to-refresh. They run in their own `flows` job, which every PR touching `web/`, the cloud server or store, `cmd/cloud`, the Go module or `tests/visual` triggers. Unlike the shots, a failed flow fails the job; `<flow>-failed.png` (and `-failed-b.png` for the second device) is the page at the failure. Run locally: `node tests/visual/playwright/flows.mjs <outDir>` (go on PATH).
 - Read `summary.md` first. Never diff web PNGs against Simulator PNGs. Linux WebKit is not WKWebView: no focus-zoom, keyboard, safe areas or shell bands; only the Simulator tier would have caught `med-pe9g`.
 
 ## Reading probes (`<scene>.json`)
@@ -61,12 +62,33 @@ gh run download <run> -n ios-visual-web-compare -D /tmp/claude-vw/<run>-webcmp
 | `canvasOverflow` | a `canvas`/chart `svg` over 64px wider than its parent | an intentionally scrollable chart strip |
 | `focusUnderKeyboard`, `bottomNavCovered` | focused field behind the keyboard / tab bar below the viewport | `bottomNavCovered` is meaningless in scenes where the keyboard is up |
 | `readyLost` (`failed` has `ready`) | a ready selector vanished before the shot: the app switched away | race with a late redraw; re-run once before filing |
-| `inView` | a scene's target is outside the viewport or below the tab bar; fails the scene like `readyLost` | a scene step scrolled the target past the floor; inspect the PNG and steps |
-| `paint` | rect the XCUITest waits on to be non-blank | a blank-frame failure means boot starvation or a crash, not a layout bug |
+| `inView` | a scene's target is outside the viewport, below the tab bar, or has something over its centre (`coveredBy`, e.g. a sheet the app opened); fails the scene like `readyLost` | a scene step scrolled the target past the floor; inspect the PNG and steps |
+| `paint` | rect of the last `ready` element, which the XCUITest waits on to be non-blank | a blank-frame failure means boot starvation or a crash, not a layout bug; look at the PNG first: a last `ready` element that is one flat colour by design (an empty field) fails too, so end `ready` with something that has content |
 
 `keyboardShown` is inferred from viewport shrink against the pre-focus height, including WKWebView shrinking both viewport heights. It is informational; inspect the screenshot for the actual software keyboard. `focusContext` records the target, active modal and coordinate data. Only a visible editable field in the top modal can be classified as keyboard-occluded; a focused field outside the viewport without keyboard evidence instead fails `focusOutsideViewport`. A keyboard scene captured without a keyboard (for example `ConnectHardwareKeyboard` enabled) remains unverified.
 
 For a targeted four-profile web rerun, build the QA bundle and set `WG_QA_SCENES` to comma-separated exact names when running `tests/visual/playwright/run.mjs`, for example `meds-take-reminder-hint,trial-consent,settings-ai-key-keyboard`. Unknown/ineligible or empty names (including an explicitly empty variable) fail before execution; leaving it unset preserves the ordinary full run. `--list-scenes` validates and lists the selection without Playwright or starting a browser/server. Web keyboard steps still do not show a software keyboard, so native keyboard screenshots remain required.
+
+## Store screenshots
+
+The eight App Store pictures come from this tooling and one invented data set, `tests/visual/demo-vault.json` (a vault export v1; the driver moves its last day to today and reads its times as local). They are the `"demo": true` scenes of `scenes.json`, in store order. No default run takes them; name them, and only them:
+
+```bash
+gh workflow run ios.yml --ref <branch> -f visual=true -f visual_scenes=store-1-today,store-2-meds,store-3-reminder,store-4-bp,store-5-weight,store-6-workout,store-7-food,store-8-first-screen
+```
+
+Take `iPhone 17 Pro Max/*.png` (1320×2868) from the `ios-visual` artifact. The captions are store copy, not in the image:
+
+1. See what's due today
+2. Every dose, logged
+3. Take or snooze from the reminder
+4. Your readings on one chart
+5. Follow the trend
+6. Plans, sets and records
+7. Calories and macros
+8. No account needed
+
+The set, like the driver, is bundled only by `QA=1 ios/bundle-web.sh`; the app has no demo import.
 
 ## Add a scene
 

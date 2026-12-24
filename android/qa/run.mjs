@@ -168,6 +168,11 @@ const ctx = {
     await start();
     return ctx.localPage((page) => ctx.waitLocalReady(page, scene), start);
   },
+  /**
+   * Before a scenario deletes the local origin's databases itself: the shell remembers that they
+   * held records and the next start would report them lost (bd med-4kmt.2). A shell without the op ignores it.
+   */
+  forgetLocalState: (page) => page.evaluate(() => window.LocalNotifications.__native.call('local.state', { set: 'none' }).catch(() => null)),
   /** The local app is up: #wg-qa-ready attached (scene; the first one seeds + reloads) or the bottom nav visible. */
   async waitLocalReady(page, scene) {
     if (scene) await page.locator('#wg-qa-ready').waitFor({ state: 'attached', timeout: 90_000 });
@@ -183,8 +188,12 @@ const ctx = {
     const k = bounds.width / rect.w;
     await device.input.tap({ x: Math.round(bounds.x + rect.x * k), y: Math.round(bounds.y + rect.y * k) });
   },
+  /**
+   * True while the software keyboard is up. Only mInputShown: the keyboard service's
+   * mIsInputViewShown stays true once it has ever been up (API 34 and 35, bd med-a4ib).
+   */
   async imeShown() {
-    return /mInputShown=true|mIsInputViewShown=true|isInputViewShown=true/.test(await shell('dumpsys input_method'));
+    return /mInputShown=true/.test(await shell('dumpsys input_method'));
   },
   /**
    * Wait for a selector, dismissing system "<app> isn't responding" dialogs on the way: the
@@ -299,7 +308,10 @@ const ctx = {
     const rec = { scenario: ctx.scenario };
     (results.attach ||= []).push(rec);
     try {
-      const wv = await device.webView({ pkg }, { timeout: 15_000 });
+      // By the app's pid, not { pkg }: Playwright takes the last `ps -A | grep <pid>` line for the package, and a newer
+      // WebView's renderer has the app's pid in its own process name (…SandboxedProcessService1:<pid>_0).
+      const pid = (await shell(`pidof ${pkg}; true`)).split(/\s+/)[0];
+      const wv = await device.webView(pid ? { socketName: `webview_devtools_remote_${pid}` } : { pkg }, { timeout: 15_000 });
       rec.webViewMs = Date.now() - t0;
       // Bounded: a page attach to a process Play services is killing never settled (run 39534712229 hung 40 min).
       ctx.page = await Promise.race([wv.page(), ctx.sleep(30_000).then(() => { throw new Error('page attach timed out'); })]);

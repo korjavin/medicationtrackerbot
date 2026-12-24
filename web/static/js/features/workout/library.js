@@ -57,12 +57,12 @@ async function loadExerciseLibrary() {
                 renderedSomething = true;
             } else if (container) {
                 renderedSomething = true;
-                container.replaceChildren(createOfflineEmptyState({ reason: error }));
+                container.replaceChildren(createOfflineEmptyState({ reason: error, retry: loadExerciseLibrary }));
             }
         }
     });
     if (!renderedSomething && container) {
-        container.replaceChildren(createOfflineEmptyState());
+        container.replaceChildren(createOfflineEmptyState({ retry: loadExerciseLibrary }));
     }
 }
 
@@ -538,11 +538,11 @@ async function _writeExerciseLibraryItem({ payload, name, bodyPart, editingId, s
     let result = null;
     try {
         result = isCreate
-            ? await apiCall('/api/workout/exercise-library/create', 'POST', payload, { suppressWriteAlert: true })
-            : await apiCall(`/api/workout/exercise-library/update?id=${editingId}`, 'PUT', payload, { suppressWriteAlert: true });
+            ? await apiCall('/api/workout/exercise-library/create', 'POST', payload, { suppressWriteAlert: true, throwUnsure: true })
+            : await apiCall(`/api/workout/exercise-library/update?id=${editingId}`, 'PUT', payload, { suppressWriteAlert: true, throwUnsure: true });
     } catch (e) {
         if (handle) await handle.rollback().catch(() => {});
-        safeAlert('Error: ' + (e && e.message ? e.message : e));
+        tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));
         return;
     }
 
@@ -591,7 +591,7 @@ async function deleteExerciseLibraryItem(id, event) {
 }
 
 async function _deleteExerciseLibraryApi(id) {
-    const result = await apiCall(`/api/workout/exercise-library/delete?id=${id}`, 'DELETE');
+    const result = await apiCall(`/api/workout/exercise-library/delete?id=${id}`, 'DELETE', null, { deleting: true });
     if (result || result === true) {
         loadExerciseLibrary();
     }
@@ -758,13 +758,13 @@ async function _postExerciseMerge(body, mutator) {
     let res = null;
     let err = null;
     try {
-        res = await apiCall('/api/workout/exercise-library/merge', 'POST', body, { suppressWriteAlert: true });
+        res = await apiCall('/api/workout/exercise-library/merge', 'POST', body, { suppressWriteAlert: true, throwUnsure: true });
     } catch (e) {
         err = e;
     }
     if (!res) {
         if (handle) await handle.rollback().catch(() => {});
-        safeAlert(err && err.message ? `Couldn't merge: ${err.message}` : "Couldn't merge — try again.");
+        tellWriteFailed(err, () => safeAlert(err && err.message ? `Couldn't merge: ${err.message}` : "Couldn't merge — try again."));
         return null;
     }
     if (handle) await handle.commit(null).catch(() => {});
@@ -1346,7 +1346,8 @@ function _wgExerciseIco(name) {
 // Create-new half of the shared picker: resolve a typed name to a library
 // exercise id, upserting a new library row when the name is unknown (the
 // server INSERTs without dedup, so match by trimmed, case-insensitive name
-// first). Returns null on empty name or failure.
+// first). Returns null on empty name or failure; throws what the storage failed
+// (saveUnsure).
 // Domain module for the name lookup. Same convention as groups.js
 // loadWorkoutEquipmentDomain: the indirection is the test seam.
 function loadWorkoutLibraryDomain() { return import('/domain/workout.js'); }
@@ -1369,7 +1370,7 @@ async function resolveOrCreateLibraryId(name, defaults = {}) {
         default_reps_max: defaults.repsMax ?? null,
         default_weight_kg: defaults.weight ?? null,
         notes: ''
-    });
+    }, { throwUnsure: true });
     if (created && created.id) return created.id;
     // Create failed. The UNIQUE (user_id, name) index means a concurrent
     // tab/client may have just created this exact name in the gap since our

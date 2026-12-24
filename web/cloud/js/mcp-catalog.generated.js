@@ -105,7 +105,7 @@ export const CATALOG = [
         },
         "name": {
           "type": "string",
-          "description": "REQUIRED unless you pass a product_id: the food's identity. Canonical English food name in generic form, intended to be reused across many log entries. Prefer a name already present in the user's catalog (food.products.search / food.products.frequent) or the food database. Use the singular, lowercase, ingredient-style form with no situational notes — good: \"boiled egg\", \"oatmeal\", \"chicken breast\". Bad: \"вареное яйцо\" (not English), \"boiled eggs breakfast\" (meal-time note), \"boiled eggs airline\" (context note), \"2 boiled eggs\" (quantity belongs in weight)."
+          "description": "REQUIRED unless you pass a product_id: the food's identity. Canonical English food name in generic form, intended to be reused across many log entries. Prefer a name already present in the user's catalog (food.products.search / food.products.frequent). Use the singular, lowercase, ingredient-style form with no situational notes — good: \"boiled egg\", \"oatmeal\", \"chicken breast\". Bad: \"вареное яйцо\" (not English), \"boiled eggs breakfast\" (meal-time note), \"boiled eggs airline\" (context note), \"2 boiled eggs\" (quantity belongs in weight)."
         },
         "product_id": {
           "type": [
@@ -408,7 +408,7 @@ export const CATALOG = [
     "method": "GET",
     "path": "/api/food/products/search",
     "risk": "read",
-    "description": "Search the user's saved food products and the food database by name, match key (case, plurals and quantity/meal-time notes folded) and stored aliases. Use it before food.log.create to find an existing product_id: food.log.create without a product_id reconciles the name against the catalog (exact key, stored alias, or one unambiguous typo), but a name in another language or a synonym still creates a separate product, breaking history rollup and statistics. Search with the canonical English term (e.g. \"boiled egg\", not \"вареное яйцо\" or \"boiled eggs breakfast\") so you find existing rows even when the user described the meal in another language or with situational notes.",
+    "description": "Search the user's saved food products by name, match key (case, plurals and quantity/meal-time notes folded) and stored aliases. Use it before food.log.create to find an existing product_id: food.log.create without a product_id reconciles the name against the catalog (exact key, stored alias, or one unambiguous typo), but a name in another language or a synonym still creates a separate product, breaking history rollup and statistics. Search with the canonical English term (e.g. \"boiled egg\", not \"вареное яйцо\" or \"boiled eggs breakfast\") so you find existing rows even when the user described the meal in another language or with situational notes.",
     "response_summary": "JSON array of matching products with id, name, barcode, per-100g macros, and warnings when the macros look wrong. `warnings` (present only when non-empty) flags per-100 g macros that look wrong: impossible (\u003e 900 kcal, macros summing above 100 g, or a negative value), inconsistent (kcal more than 30% off 4*carbs + 4*protein + 9*fat), suspicious-low (\u003c 5 kcal with a macro of 1 g or more). Nothing is rejected: if the user's numbers are likely mistyped, ask them to check the values.",
     "params_schema": {
       "type": "object",
@@ -1106,7 +1106,7 @@ export const CATALOG = [
     "path": "/api/medications",
     "risk": "write",
     "description": "Create a new medication with a schedule. Routes through the standard create handler: deduped against existing meds, RxNorm-normalized when possible.",
-    "response_summary": "Object {id, status:\"created\", warning} where warning is reserved and currently always empty.",
+    "response_summary": "Object {id, status:\"created\"}.",
     "required": [
       "name",
       "dosage",
@@ -1327,8 +1327,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/log-past",
     "risk": "write",
-    "description": "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first.",
-    "response_summary": "IntakeLog object with id, medication_id, scheduled_at, taken_at, status.",
+    "description": "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. The log is always stored as an extra dose. If the answer has open_planned_dose, a planned dose near this time is still open: ask the person whether this log was that dose, and change nothing until they answer. If it was, do BOTH, or it counts as two doses: medications.confirm_schedule with scheduled_at = its planned_at, medication_ids = [medication_id] and taken_at = this log's taken_at; then medications.intake.update setting this log's id to SKIPPED (not medications.cancel_intake, which leaves it as an open dose). If it was an extra dose, do nothing more.",
+    "response_summary": "IntakeLog object with id, medication_id, scheduled_at, taken_at, status; plus open_planned_dose {occ_id, planned_at} when a planned dose of the same medication near taken_at is still open, absent otherwise.",
     "required": [
       "medication_id",
       "taken_at"
@@ -1349,7 +1349,8 @@ export const CATALOG = [
           "description": "RFC3339 timestamp the dose was taken"
         }
       }
-    }
+    },
+    "response_example": "{\"id\": \"intake-manual-1777450000000-482913\", \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T08:05:00.000Z\", \"taken_at\": \"2026-04-29T08:05:00.000Z\", \"status\": \"TAKEN\", \"source\": \"schedule\", \"open_planned_dose\": {\"occ_id\": \"intake-1-1777449600\", \"planned_at\": \"2026-04-29T08:00:00.000Z\"}}"
   },
   {
     "id": "medications.next_intake",
@@ -1548,7 +1549,7 @@ export const CATALOG = [
     ],
     "risk": "write",
     "description": "Update a medication via FULL REPLACEMENT (not partial update). The schema marks name, dosage, schedule as required because they cannot be sent empty; every other field decodes to a zero value (false / empty string / null) and OVERWRITES the stored row. Required workflow: (1) call medications.list to fetch the current row, (2) mutate only the field(s) you want to change, (3) send the merged COMPLETE object back. Use this to archive (set archived=true), rename, or change schedule. Sending a partial body will silently clear fields you didn't include.",
-    "response_summary": "Object {status:\"updated\", warning} where warning is reserved and currently always empty.",
+    "response_summary": "Object {status:\"updated\"}.",
     "required": [
       "id",
       "name",
@@ -2624,7 +2625,7 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/workout/sessions/logs/update",
     "risk": "write",
-    "description": "Update an exercise log row with completed sets/reps/weight. SIDE EFFECT: non-zero values propagate to the schedule's defaults so the NEXT session inherits them (e.g. consistently doing 12 reps bumps the planned target up). Zero/null values are treated as 'no data' and do NOT overwrite existing defaults. For scheduled ad-hoc workouts (placeholder logs with empty status), supplying sets_completed \u003e= 1 also flips the row's status to \"completed\" so it counts in stats and history; pass status=\"skipped\" to mark a planned exercise as deliberately skipped instead.",
+    "description": "Update an exercise log row with completed sets/reps/weight. SIDE EFFECT: non-zero values propagate to the schedule's defaults so the NEXT session inherits them (e.g. consistently doing 12 reps bumps the planned target up). The planned number of sets only goes up this way; to plan fewer sets, edit the plan with workouts.exercises.update. Zero/null values are treated as 'no data' and do NOT overwrite existing defaults. For scheduled ad-hoc workouts (placeholder logs with empty status), supplying sets_completed \u003e= 1 also flips the row's status to \"completed\" so it counts in stats and history; pass status=\"skipped\" to mark a planned exercise as deliberately skipped instead.",
     "response_summary": "Empty body on success (HTTP 200).",
     "required": [
       "id"
@@ -2644,7 +2645,7 @@ export const CATALOG = [
             "integer",
             "null"
           ],
-          "description": "Actual sets done; non-zero values may propagate to the schedule defaults"
+          "description": "Actual sets done; more sets than planned may raise the plan's set count, fewer never lower it"
         },
         "reps_completed": {
           "type": [

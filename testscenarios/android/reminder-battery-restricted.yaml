@@ -1,0 +1,24 @@
+id: reminder-battery-restricted
+title: With battery use Restricted, the app warns that reminders may not come
+platforms: [android]
+preconditions:
+  - Notifications and Alarms & reminders are allowed; battery use for Med Tracker is at Android's default (Optimized)
+  - The hint was never shown on this phone (fresh install); run once without an account and once with one
+steps:
+  - Add a medication with a time; open Settings → Reminders & notifications
+  - In Android Settings set Med Tracker's battery use to Restricted, come back and open the same page
+  - Log a dose or add another medication, answer Not now on the hint, then make one more change
+  - Close the app and wait past the medication's time
+  - Open the app, tap Open Android Settings, set battery use back to Optimized and return
+  - Set it to Restricted again and switch Med Tracker's notifications off
+invariants:
+  - At the default battery use there is no hint and no warning line
+  - While Restricted, Reminders & notifications warns that reminders may not come
+  - The hint "Your phone may stop reminders" shows after the first change made while Restricted, and never again on this phone; a second phone on the same account has its own
+  - While Restricted and the app closed, the reminder does not post; it posts once the restriction is lifted
+  - Open Android Settings (and Open Settings on the hint) lands on Med Tracker's battery page, or its app details page where the phone has none
+  - Back in the app with the restriction lifted, the warning line is gone without a restart
+  - With notifications off only "Reminders won't fire" shows, not the battery warning
+covered_by:
+  android: manual  # partial: android/qa/scenarios/reminder-restricted.mjs (emulator) covers the status in both states, the held reminder and the screen that opens; web/static/js/tests/settings.cloud-notifications.test.js covers the hint and the warning line over a fake bridge; phone makers' own battery managers need real devices
+source: [med-nt9p.78, med-nt9p.78.1]

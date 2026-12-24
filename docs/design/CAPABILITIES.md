@@ -34,7 +34,6 @@ The code is the source of truth. File paths are relative to `web/`, and line num
     - the weight-goal input
     - renaming a gym
     - "When did you eat this?"
-    - drug-interaction warnings
 - **Sync state on rows** [NEW]: rows show Pending/Failed tags (`wg-tag--pending` / `--rejected`).
   - Food, Notes and Workouts build these tags themselves.
   - BP, Weight and Meds do not show them at all.
@@ -179,7 +178,6 @@ The code is the source of truth. File paths are relative to `web/`, and line num
   - Three modes: confirm, edit intake ("Update") and log past ("Log Intake").
   - Optional "Time taken" field.
   - Checklist, "Snooze 10m", "Skip" and "Confirm selected".
-- **Drug interactions** [NEW, no UI]: RxNorm results show only *after saving*, as `safeAlert("⚠️ …")`.
 - **Duplicate medication**: shown as an alert.
 - **Archive / delete**: an archived medication with no history can be deleted.
 - **Toasts**: "✅ Confirmed: …", "Skipped!", "Updated!", "Intake logged!"
@@ -415,11 +413,9 @@ Both shells are a full-screen web view around the same web app. These native scr
 | **QR scanner** (**deleted**, onboarding v3) | None native. F1 "Have an invite?" scans through `window.Barcode` in the web view. | Same. |
 | **Health permission rationale** [NEW] | n/a (HealthKit's own sheet). | `PermissionsRationaleActivity.kt`. "Health Connect access" at 24sp, one paragraph, **Privacy policy** button. Stock DayNight. |
 | **"Diagnostics copied" alert** [NEW] | System alert, `RootView` `:64`. | Toast/clipboard (`copyDiagnostics` `:1030`). |
-| **OS-level entry points** [NEW] | iPhone Settings → Med Tracker (`ios/App/Settings.bundle/Root.plist`): toggles **Switch account**, **Local mode**, **Lock**, a test-only **Local mode diagnostic**, and a Privacy note. Home Screen quick action **Copy diagnostics** (`ios/project.yml:71`). | Launcher long-press shortcuts **Switch account** and **Copy diagnostics** (`publishShortcut` `:393`). |
+| **OS-level entry points** [NEW] | iPhone Settings → Med Tracker (`ios/App/Settings.bundle/Root.plist`): toggles **Switch account**, **Local mode**, **Lock**, and a Privacy note. Home Screen quick action **Copy diagnostics** (`ios/project.yml:71`). | Launcher long-press shortcuts **Switch account** and **Copy diagnostics** (`publishShortcut` `:393`). |
 | **Icon, splash** [NEW] | Launch colour `#132D29` (`Assets.xcassets/LaunchBackground`). | Teal window + splash showing the launcher icon (`res/values/themes.xml`). |
 | **Notifications** [NEW] | Local notifications, title "Med Tracker" (`ios/App/Notifications.swift:105`). Tapping a reminder opens the take sheet for that dose. | Channel "Reminders" (high importance, `Notifications.kt:196`), exact alarms. Tap opens the take sheet. Needs two grants: notifications + Alarms & reminders. |
-
-The local-mode debug page `LocalSpikeView` (`ios/App/LocalSpike.swift:326`) is test-only. Do not design it.
 
 ### Local-only mode ("Only on this device") [NEW]
 
@@ -469,7 +465,7 @@ Spec: [screens-onboarding-v3.html](claude-design/ui_kits/app-v2/screens-onboardi
 - **One offer card** (kit A1, `static/js/components/wg-offer-card.js` `WGOfferCard.create`): accent card, sparkle lead, title, mono meta line, one sentence, block action(s), optional × dismiss / trailing chip / meters. Today and Settings build it; the onboarding W2 step (med-ta2n.2) is its own screen.
 - **Today card "Try AI for free"** (`static/js/features/today.js renderAITrialCard`), right after Next up: meta "Food logging · no API key", raised **Try it**, × = Not now (per device). Shown while the trial is on offer, Food is on and the card hasn't been dismissed.
 - **Settings → AI & integrations → Free trial** (`integrations.js renderTrialCard`, cloud and local): the same card as an offer (**Try it**), or ON with an "On" chip, voice minutes as meters (used / total, and today's), the AI requests-left sentence and a ghost **Turn off the trial**; then "Your own keys · replace the trial" rows (OpenAI / Voice, Set / Not set, tap jumps to the key field).
-- **Consent dialog** (`static/js/features/trial-consent.js`), with variants for food, voice and Telegram. Each has a title, a "data" paragraph, a "transit" paragraph and an own-key alternative. The device-trial variants add long platform paragraphs: iOS App Attest / DeviceCheck (`trial-consent.js:57`), Android Play Integrity (`static/js/native/attest.js:69`).
+- **Consent dialog** (`static/js/features/trial-consent.js`), one text each for food and workout AI, voice calls and the Telegram assistant, and one for all of it without an account. On top the facts "What's sent", "Where it goes" and "Rather use your own key?"; the rest is closed under "Full details". The names of the operator and the AI company come from the server's settings. Without an account there is also a "Device check" fact and the phone's own lines: iPhone (App Attest, DeviceCheck) in `trial-consent.js` `IPHONE`, Android (Play Integrity) in `static/js/native/attest.js` `copy`.
 - **Limits and errors**: "Free voice minutes used up…", "Today's free voice minutes are used up…" (`static/js/features/elevenlabs-call.js:556`, `cloud/js/local-trial.js:196`), "Food lookups paused until tomorrow", "AI trial used — add your own key below".
 
 ### Settings additions [NEW]
@@ -577,7 +573,6 @@ Ordered roughly by how much a designer should care.
 - **Timezone card icon:** 🌍 (`static/js/features/tz-plan-banner.js:184`).
 - **Food:** 🍽 / 🍱 meal prefixes and ✎ ✕ ▲ glyph buttons (`static/js/features/food/log.js:823`, `food/products.js`).
 - **Toasts:** "❌" (`workout/sessions.js:1591,1751,1778`) and "✅ Confirmed" (`meds-history.js`). Feedback chips use ✓.
-- **Alerts:** drug-interaction alerts start with "⚠️".
 
 ### E. Missing or inconsistent states
 - **No empty state:**
@@ -594,7 +589,7 @@ Ordered roughly by how much a designer should care.
   - Offline cold start uses the same string everywhere ("No cached data — will load when online"), rendered with three different classes.
   - Errors appear as `<p class="error">` text.
   - `empty-state.js` is used only by BP, Weight and Meds.
-- **Text prompts used instead of modals:** the weight goal, gym rename, "When did you eat this?", validation errors, and drug interactions all use generic `safe*` dialogs.
+- **Text prompts used instead of modals:** the weight goal, gym rename, "When did you eat this?" and validation errors all use generic `safe*` dialogs.
 - **Range pills are placed inconsistently:** Vitals puts them below the tiles they control; BP, Weight and Workouts put them above.
 - **First-run wizard** has no progress indicator.
 
@@ -628,6 +623,6 @@ The handoff's `AppHeader` (title + date) was never adopted, so no screen has a t
   - Merge / Replace for move and leave pickups is a `safeChoose` with a paragraph of prose (`static/js/features/settings/importexport.js:316`).
   - ~~The local backup reminder is only a toast~~ — replaced by the Today protect-your-data card and sheet (W4, bd med-ta2n.4).
   - Erase and leave use `safeConfirm` (`static/js/features/settings.js:744,936-1010`).
-- **Trial consent is a wall of text**: the iOS and Android device-trial paragraphs run to about 120 words each (`static/js/features/trial-consent.js:57`, `static/js/native/attest.js:69`), and the AI trial is offered from three places with three different shapes: Today card, Settings card or switch, onboarding step.
+- **Trial consent is long**: the text without an account has 9 paragraphs, more than 400 words, under "Full details" (`static/js/features/trial-consent.js` `LOCAL_COPY`; closed until tapped), and the AI trial is offered from three places with three different shapes: Today card, Settings card or switch, onboarding step.
 - **The local-mode "Move to a cloud account" exists twice**: as a Settings-home row (seamless move) and as a 3-step manual list in Backup (`index.html:510`, `:1189`), with different wording.
 - **Correction to C above**: every cloud shell page (`cloud/index.html`, which serves unlock/claim/recover/devices/transfer/connectors, plus `signup.html`, `share.html`, `feedback.html`) now loads `static/css/fonts.css`. The markup and buttons are still wizard-styled (`.wizard-step`, `cloud/css/cloud.css`).

@@ -216,7 +216,7 @@
 
             <input type="file" id="food-photo-input" accept="image/*" class="hidden" aria-hidden="true">
 
-            <div id="food-log-tab" class="food-tab-content wg-pan-y active">
+            <div id="food-log-tab" class="food-tab-content active">
             <!-- Day navigator (kit F1, med-xso6.16): arrows in fixed 44px
                  cells, the relative day as a chip beside the date. The
                  hidden <input type="date"> is the picker the label opens
@@ -236,6 +236,11 @@
                     <button id="food-incomplete-nudge-btn" type="button" class="wg-gloss wg-food-incomplete-nudge__chip"></button>
                     <button id="food-incomplete-nudge-dismiss" type="button" class="wg-btn wg-btn--ghost wg-btn--icon wg-food-incomplete-nudge__dismiss" aria-label="Dismiss" title="Dismiss"><i class="wg-ico" data-icon="x"></i></button>
                 </div>
+                <!-- Day strip (med-v7g8): previous day, the day shown, next day; the
+                     outer boxes hold a date only. log.js bindFoodDayStrip. -->
+                <div id="food-days" class="wg-food-days">
+                <div class="wg-food-days__box wg-food-days__date" inert></div>
+                <div class="wg-food-days__box">
                 <!-- Stale-data chip (Task 5 of local-first read resilience).
                      Populated by _renderFoodData() from the lastFoodLogsMeta
                      captured on every cachedFetch read; hidden by default so
@@ -279,6 +284,9 @@
                 </div>
 
                 <div id="food-list" class="wg-food-meals"></div>
+                </div>
+                <div class="wg-food-days__box wg-food-days__date hidden" inert></div>
+                </div>
             </div>
 
             <div id="food-fooddb-tab" class="food-tab-content">
@@ -486,6 +494,8 @@
                  note slot (med-ckm5.4). -->
             <section class="wg-section wg-local-only">
                 <div class="wg-section__head"><span class="wg-eyebrow">This <span data-device-word>iPhone</span></span></div>
+                <!-- Kit RB2 (med-nt9p.78.1): NotifyPermission.renderRestriction. -->
+                <div class="wg-notify-slot" data-notify-restricted></div>
                 <div id="local-notify-card" class="wg-card wg-vstack">
                     <div class="wg-hstack">
                         <span id="local-notify-chip" class="wg-chip">Off</span>
@@ -503,6 +513,7 @@
             <div class="wg-vstack wg-settings-notifications-cloud wg-settings-hidden">
                 <section class="wg-section">
                     <div class="wg-section__head"><span class="wg-eyebrow">This device</span></div>
+                    <div class="wg-notify-slot" data-notify-restricted></div>
                     <div id="cloud-push-card" class="wg-card wg-vstack">
                         <div class="wg-hstack">
                             <span id="cloud-push-chip" class="wg-chip">Off</span>
@@ -529,7 +540,7 @@
                         <button type="button" class="wg-choice" data-value="generic" aria-pressed="true"><span>Generic<span class="wg-choice__sub">"Medication time"</span></span></button>
                         <button type="button" class="wg-choice" data-value="detailed" aria-pressed="false"><span>Detailed<span class="wg-choice__sub">Shows the medication or measurement</span></span></button>
                     </div>
-                    <p class="wg-hint">Applies to the lock screen and to Telegram. Anyone holding your phone can read the lock screen, even while it is locked. Telegram reminders pass through the server as readable text.</p>
+                    <p class="wg-hint">Applies to the lock screen and to Telegram. Anyone holding your phone can read the lock screen, even while it is locked. Telegram reminders are stored on the server as readable text until they are sent or you unlink Telegram.</p>
                     <div id="cloud-reminder-delivery-status" class="wg-settings-webpush-status wg-settings-hidden"></div>
                 </section>
             </div>
@@ -891,7 +902,7 @@
                         <div id="integrations-trial-card"></div>
                     </section>
                     <section class="wg-section">
-                        <div class="wg-section__head"><span class="wg-eyebrow">Your own keys</span><span class="wg-meta">replace the trial</span></div>
+                        <div class="wg-section__head"><span class="wg-eyebrow">Your own keys</span><span class="wg-meta wg-cloud-only">replace the trial</span></div>
                         <div class="wg-list">
                             <button type="button" class="wg-setting" data-own-key="openai"><span class="wg-row__lead"><i class="wg-ico" data-icon="key"></i></span><span class="wg-setting__body"><span class="wg-setting__title">AI provider</span><span class="wg-setting__desc" data-own-key-state>Not set</span></span><i class="wg-ico wg-row__chev" data-icon="chev-r"></i></button>
                             <button type="button" class="wg-setting wg-cloud-only" data-own-key="elevenlabs"><span class="wg-row__lead"><i class="wg-ico" data-icon="mic"></i></span><span class="wg-setting__body"><span class="wg-setting__title">Voice (ElevenLabs)</span><span class="wg-setting__desc" data-own-key-state>Not set</span></span><i class="wg-ico wg-row__chev" data-icon="chev-r"></i></button>
@@ -987,7 +998,7 @@
                             </div>
                             <p id="integrations-elevenlabs-trial-hint" class="wg-hint" hidden>Trial key active (rate-limited). Add your own key to remove limits.</p>
                             <p class="wg-hint">Add your key — we set up the voice agent for you.</p>
-                            <p class="wg-hint">The agent&rsquo;s answers are written by your own AI provider (or the operator&rsquo;s trial AI if you have no AI key, with your consent): each turn passes through our server in transit (never stored) to your browser, which asks the provider. Your AI key never leaves your browser.</p>
+                            <p class="wg-hint">The agent&rsquo;s answers are written by your own AI provider (or our trial AI if you have no AI key, with your consent): each turn passes through our server in transit (never stored) to your browser, which asks the provider. Your AI key never leaves your browser.</p>
                         </div>
                         <div class="wg-field">
                             <label for="integrations-elevenlabs-agent-id" class="wg-label">Agent ID · optional</label>
@@ -1183,7 +1194,7 @@
                     </div>
                     <button type="button" class="wg-setting" data-settings-open="operator">
                         <span class="wg-row__lead"><i class="wg-ico" data-icon="eye"></i></span>
-                        <span class="wg-setting__body"><span class="wg-setting__title">What the operator can see</span><span class="wg-setting__desc">Sync times and sizes. Never what your records say.</span></span>
+                        <span class="wg-setting__body"><span class="wg-setting__title">What our server can see</span><span class="wg-setting__desc">Sync times and sizes. Never what your records say.</span></span>
                         <i class="wg-ico wg-row__chev" data-icon="chev-r"></i>
                     </button>
                     <button type="button" class="wg-setting" data-settings-open="backup">
@@ -1215,7 +1226,7 @@
                  web/cloud/js/privacy.js renders into #privacy-content. -->
             <div class="wg-settings-page" data-settings-page="operator" data-settings-parent="Account">
             <section class="wg-vstack">
-                <p class="wg-hint">Your vault (every health record you store and sync) is end-to-end encrypted: the keys never leave your devices, and the server holds only ciphertext it cannot open. Optional integrations you turn on reach outside that vault and have separately disclosed boundaries. All of them are listed below.</p>
+                <p class="wg-hint">Your vault (every health record you store and sync) is end-to-end encrypted: the keys never leave your devices, and the server holds your vault as ciphertext it cannot open. Optional integrations you turn on reach outside that vault and have separately disclosed boundaries. All of them are listed below.</p>
                 <div id="privacy-content" class="wg-privacy-content"></div>
             </section>
             </div>
@@ -1586,6 +1597,7 @@
             <p id="workout-scan-status" class="wg-scan-status"></p>
             <div id="workout-scan-list"></div>
             <p id="workout-scan-skipped" class="wg-scan-skipped hidden"></p>
+            <button type="button" id="workout-scan-report-btn" class="wg-link hidden">Report this answer</button>
         </div>
     </mt-modal>
 
@@ -2027,7 +2039,7 @@
                 <div class="wg-sheethead__title" id="food-add-title">Log food</div>
             </div>
             <div class="wg-sheethead__acts">
-                <button type="button" id="food-add-time-btn" class="wg-btn wg-btn--sm" aria-label="When did you eat this?"><i class="wg-ico wg-ico--sm" data-icon="clock"></i><span id="food-add-time-label">Now</span></button>
+                <button type="button" id="food-add-time-btn" class="wg-btn wg-btn--sm" aria-label="Change day and time"><i class="wg-ico wg-ico--sm" data-icon="clock"></i><span id="food-add-time-label">Now</span></button>
                 <input type="datetime-local" id="food-add-datetime" class="hidden" aria-hidden="true" tabindex="-1">
                 <button type="button" id="food-add-close-btn" class="wg-btn wg-btn--ghost wg-btn--icon" aria-label="Close"><i class="wg-ico" data-icon="x"></i></button>
             </div>
@@ -2047,6 +2059,14 @@
                     <button type="button" id="food-add-photo-btn" class="wg-action"><span class="wg-action__icon"><i class="wg-ico" data-icon="camera"></i></span><span class="wg-action__label">Photo</span></button>
                     <button type="button" id="food-add-gallery-btn" class="wg-action" aria-label="Pick food photo from gallery" title="Pick food photo from gallery"><span class="wg-action__icon"><i class="wg-ico" data-icon="image"></i></span><span class="wg-action__label">Gallery</span></button>
                     <button type="button" id="food-add-describe-btn" class="wg-action"><span class="wg-action__icon"><i class="wg-ico" data-icon="sparkle"></i></span><span class="wg-action__label">Describe</span></button>
+                </div>
+                <!-- Kit FD2 (med-26wb): Describe's meal row, shown when the sheet
+                     names another day than today. -->
+                <div class="wg-picks hidden" id="food-add-day-picks" role="group" aria-label="Meal">
+                    <button type="button" class="wg-pick" data-meal="Breakfast" aria-pressed="false">Breakfast</button>
+                    <button type="button" class="wg-pick" data-meal="Lunch" aria-pressed="false">Lunch</button>
+                    <button type="button" class="wg-pick" data-meal="Dinner" aria-pressed="false">Dinner</button>
+                    <button type="button" class="wg-pick" data-meal="Snack" aria-pressed="false">Snack</button>
                 </div>
                 <!-- One Log sheet (kit LS1/LS3): opened from Today's Log, the
                      other kinds — a row under the food paths, or the tiles
@@ -2086,6 +2106,9 @@
                 <div id="food-add-review-list" class="wg-list"></div>
                 <div class="wg-card wg-card--tight wg-food-add__total"><span class="wg-macros__label">Total</span><span id="food-add-review-total" class="wg-macros__val">0 kcal</span></div>
                 <p class="wg-hint">Tap an item to adjust its name or grams; swipe to remove it.</p>
+                <!-- Kit RA1 (med-w6gx.44): shown only where the Send feedback
+                     row is mounted (core/utils.js paintReportAnswer). -->
+                <button type="button" id="food-add-report-btn" class="wg-link hidden">Report this answer</button>
             </div>
             <div class="wg-food-add__pane hidden" data-pane="med">
                 <div id="food-add-med-list" class="wg-list"></div>
@@ -2107,7 +2130,7 @@
         <header class="wg-sheethead">
             <div class="wg-sheethead__titles">
                 <div class="wg-eyebrow" id="food-modal-title">Manual entry</div>
-                <div class="wg-sheethead__title">Food</div>
+                <div class="wg-sheethead__title" id="food-modal-day">Food</div>
             </div>
             <div class="wg-sheethead__acts">
                 <button type="button" id="food-modal-save-btn" class="wg-btn wg-btn--primary wg-btn--sm">Save</button>
@@ -2279,9 +2302,6 @@
                     <span id="med-rx-display" class="wg-chip wg-chip--ok hidden"><i class="wg-ico" data-icon="check"></i><span id="med-rx-name"></span></span>
                     <!-- EU register check (kit ER3–ER6): meds-history.js paintMedEu. -->
                     <div id="med-eu-slot" class="wg-vstack hidden"></div>
-                    <div id="med-rx-warning" class="wg-card wg-card--tight wg-card--accent wg-hstack hidden" role="status">
-                        <i class="wg-ico wg-warn" data-icon="alert"></i><span class="wg-hint" id="med-rx-warning-text"></span>
-                    </div>
                 </div>
             </section>
 
@@ -2709,6 +2729,7 @@
     <script src="/static/js/components/mt-elements.js?v=TIMESTAMP_PLACEHOLDER"></script>
     <script src="/static/js/components/empty-state.js?v=TIMESTAMP_PLACEHOLDER"></script>
     <script src="/static/js/components/wg-row-actions.js?v=TIMESTAMP_PLACEHOLDER"></script>
+    <script src="/static/js/components/wg-snap-strip.js?v=TIMESTAMP_PLACEHOLDER"></script>
     <script src="/static/js/components/wg-icons.js?v=TIMESTAMP_PLACEHOLDER"></script>
     <script src="/static/js/components/wg-page.js?v=TIMESTAMP_PLACEHOLDER"></script>
     <script src="/static/js/components/wg-sheet.js?v=TIMESTAMP_PLACEHOLDER"></script>

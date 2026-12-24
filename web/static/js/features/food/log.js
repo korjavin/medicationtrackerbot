@@ -259,15 +259,99 @@ function formatFoodDateSubtitle(dateStr) {
     return `${parts[2]}.${parts[1]}.${parts[0]}`;
 }
 
+// "Mon 21.12"
+function foodShortDay(dateStr) {
+    const weekday = new Date(`${dateStr}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short' });
+    return `${weekday} ${formatFoodDateSubtitle(dateStr).slice(0, 5)}`;
+}
+
+// A day as the sheets and messages name it (kit FD2): "Yesterday", "Mon 21.12".
+function foodDayName(dateStr) {
+    return foodRelativeDay(dateStr) || foodShortDay(dateStr);
+}
+
+// Same buckets as web/domain/food.js mealNameForHour (the log's groups).
+function foodMealName(d) {
+    const h = d.getHours();
+    if (h >= 5 && h < 11) return 'Breakfast';
+    if (h >= 11 && h < 16) return 'Lunch';
+    if (h >= 16 && h < 22) return 'Dinner';
+    return 'Snack';
+}
+
+// Add on an earlier day (kit FD1–FD7, med-26wb). The time last used per
+// earlier day, day → [hour, minute]: in this page only, gone on reload.
+const foodLastTimes = new Map();
+
+function rememberFoodTime(eatenAt) {
+    const day = toISODateLocal(eatenAt);
+    if (day < toISODateLocal(new Date())) foodLastTimes.set(day, [eatenAt.getHours(), eatenAt.getMinutes()]);
+}
+
+// The time Add starts with on `day`: null (now) for today and later; on an
+// earlier day the time last used there, else the clock's, else 22:00 while
+// the clock is before 05:00 (00:30 would be the start of that day).
+function foodStartTime(day) {
+    const now = new Date();
+    if (!day || day >= toISODateLocal(now)) return null;
+    const [h, min] = foodLastTimes.get(day) || (now.getHours() < 5 ? [22, 0] : [now.getHours(), now.getMinutes()]);
+    const [y, m, d] = day.split('-').map(Number);
+    const at = new Date(y, m - 1, d, h, min);
+    // A clock change late in the evening can push a missing time past midnight.
+    return toISODateLocal(at) === day ? at : new Date(y, m - 1, d, 22, 0);
+}
+
+// What the Food page's own ways to add pass to the sheet: the day on screen
+// and the time to start with. The sheet never reads the page (Today's Log
+// opens the same sheet and means now).
+function foodPageStart() {
+    const pageDay = document.getElementById('food-date-filter').value || toISODateLocal(new Date());
+    return { pageDay, eatenAt: foodStartTime(pageDay) };
+}
+
+// A save's second line, "Mon 21.12 · Dinner" (kit FD4): for an entry on
+// another day than today, or than the Food page shows. '' otherwise.
+function foodSavedLine(eatenAt, pageDay) {
+    const day = toISODateLocal(eatenAt);
+    const today = toISODateLocal(new Date());
+    return day === today && (!pageDay || pageDay === today) ? '' : `${foodDayName(day)} · ${foodMealName(eatenAt)}`;
+}
+
+// The message after one food is saved; plain toasts keep the 2-arg call.
+function toastFoodSaved(label, eatenAt, pageDay) {
+    const detail = foodSavedLine(eatenAt, pageDay);
+    if (detail) safeToast(`Logged ${label}`, 'success', { detail });
+    else safeToast(`Logged ${label}`, 'success');
+}
+
+// A time button shows a calendar while its form names a day (kit FD2, FD6).
+function setFoodTimeIcon(btnId, name) {
+    const ico = document.querySelector(`#${btnId} .wg-ico`);
+    if (!ico || ico.dataset.icon === name) return;
+    ico.dataset.icon = name;
+    ico.replaceChildren(window.WGIcons.iconSvg(name));
+}
+
 // Day-navigator date (kit F1/F2): a relative day sits as a chip beside the
 // short "Thu 08.10"; any other day spells out "Wednesday · 07.10.2026".
 function formatFoodDayNavDate(dateStr) {
     const date = new Date(`${dateStr}T00:00:00`);
     const full = formatFoodDateSubtitle(dateStr);
     if (foodRelativeDay(dateStr)) {
-        return `${date.toLocaleDateString(undefined, { weekday: 'short' })} ${full.slice(0, 5)}`;
+        return foodShortDay(dateStr);
     }
     return `${date.toLocaleDateString(undefined, { weekday: 'long' })} · ${full}`;
+}
+
+// The day `steps` away from `dateStr` ('' = today): a week per step in the
+// weekly range. '' when there is no such step: nothing goes past today.
+function foodDayAt(dateStr, steps) {
+    const date = dateStr ? new Date(`${dateStr}T00:00:00`) : new Date();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    if (steps > 0 && date.getTime() >= today.getTime()) return '';
+    date.setDate(date.getDate() + steps * (window.FoodLog.statsPeriod === 'week' ? 7 : 1));
+    return toISODateLocal(date);
 }
 
 function updateFoodDateNav() {
@@ -287,80 +371,123 @@ function updateFoodDateNav() {
     }
     if (text) text.textContent = formatFoodDayNavDate(dateStr);
 
-    const date = new Date(`${dateStr}T00:00:00`);
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    nextBtn.disabled = !foodDayAt(dateStr, 1);
+}
 
-    const isTodayOrFuture = date.getTime() >= today.getTime();
-    nextBtn.disabled = isTodayOrFuture;
+// The strip's neighbours: their dates, and no next box on today. Called with the
+// day's list drawn: after a swipe the strip stands on a neighbour until then, and
+// a new date there, or the box gone, would show for a frame.
+function updateFoodStrip(dateStr) {
+    const strip = document.getElementById('food-days');
+    if (!strip) return;
+    const next = foodDayAt(dateStr, 1);
+    strip.firstElementChild.textContent = formatFoodDayNavDate(foodDayAt(dateStr, -1));
+    strip.lastElementChild.textContent = next && formatFoodDayNavDate(next);
+    strip.lastElementChild.classList.toggle('hidden', !next);
 }
 
 function shiftFoodDate(deltaDays) {
     const dateFilter = document.getElementById('food-date-filter');
     if (!dateFilter) return;
 
-    const period = window.FoodLog.statsPeriod || 'day';
-    const multiplier = period === 'week' ? 7 : 1;
-
-    const baseDate = dateFilter.value ? new Date(`${dateFilter.value}T00:00:00`) : new Date();
-    // No stepping past today (the rule updateFoodDateNav uses for the next
-    // arrow): arrows and the day swipe share it.
-    const todayStart = new Date();
-    todayStart.setHours(0, 0, 0, 0);
-    if (deltaDays > 0 && baseDate.getTime() >= todayStart.getTime()) return;
-    baseDate.setDate(baseDate.getDate() + (deltaDays * multiplier));
-    dateFilter.value = toISODateLocal(baseDate);
-    loadFoodLogs();
+    const day = foodDayAt(dateFilter.value, deltaDays);
+    if (!day) return;
+    dateFilter.value = day;
+    const loaded = loadFoodLogs();
     updateFoodDateNav();
+    return loaded;
 }
 
-// Swipe left / right on the Log pane steps the day. Rows keep their own swipe
-// (WGRowActions), so a start inside .wg-swipe is ignored; "clearly horizontal"
-// is WGRowActions.swipeIntent, the rows' rule. Pointer events only: no touch
-// listeners, no preventDefault, so scroll and pull-to-refresh are untouched.
-const FOOD_SWIPE_EDGE_PX = 24; // iOS back swipe owns the left screen edge
-const FOOD_SWIPE_CLICK_MS = 400; // the click a touch swipe's release can still fire
-function bindFoodDaySwipe() {
-    const pane = document.getElementById('food-log-tab');
-    if (!pane) return;
-    let start = null;
-    let swallowUntil = 0;
-    pane.addEventListener('pointerdown', (e) => {
-        // A second finger (not primary) never replaces or clears the first.
-        if (e.isPrimary === false) return;
-        swallowUntil = 0;
-        start = null;
-        if (e.pointerType === 'mouse' || e.clientX < FOOD_SWIPE_EDGE_PX) return;
-        if (e.target.closest('.wg-swipe, .wg-seg--scroll, input, textarea, select')) return;
-        start = { id: e.pointerId, x: e.clientX, y: e.clientY };
+// The day strip (med-v7g8): previous day, the day shown, next day, a native
+// scroll-snap scroller. The gesture is the engine's. The outer boxes hold a date
+// only. Once the strip rests on one, the day steps as with an arrow and the strip
+// jumps back to the middle box, which is never emptied.
+// Chromium sends a few swipes back (2 of 40 on the emulator, WebView 113 and 124):
+// too little of the finger's movement reached it. The lift's position is right
+// then too, so `missed` puts the strip on the neighbour the finger went for.
+function bindFoodDayStrip() {
+    const strip = document.getElementById('food-days');
+    if (!strip) return;
+    const middle = strip.children[1];
+    let drawing = false; // the day has stepped, its list is not on the page yet
+    let swiped = false; // a finger moved the strip away from the middle: only then may the day step
+    let from = null; // where a lone finger came down on the resting strip: x, y, the page's scroll, the day
+    let missed = null; // the neighbour that finger swiped to, by the rows' rule, until the strip rests
+    const day = document.getElementById('food-date-filter');
+    const resting = () => Math.abs(strip.scrollLeft - middle.offsetLeft) <= 1;
+    // Back to the middle in the frame that has the new day's list, never before:
+    // it would show the old day's rows, open to a tap, under the new date.
+    const back = () => {
+        drawn.disconnect();
+        if (!drawing) return;
+        drawing = false;
+        if (!snap.held()) snap.place(middle);
+    };
+    const drawn = new MutationObserver(back);
+    const rest = (near, between) => {
+        if (between) return swiped ? near : middle;
+        if (near === middle) {
+            const go = missed;
+            missed = null;
+            swiped = !!go && go.day === day.value && go.box.offsetWidth > 0 && !window.ModalManager.hasClosable();
+            if (swiped) snap.place(go.box); // and from there as if the engine had gone on
+            return null;
+        }
+        if (!swiped) return middle;
+        swiped = false;
+        missed = null;
+        strip.classList.remove('wg-food-days--cut');
+        // Never under an open sheet (Add or a row tapped while the strip still slid): the day stays.
+        if (window.ModalManager.hasClosable()) { snap.place(middle); return null; }
+        drawing = true;
+        drawn.observe(document.getElementById('food-list'), { childList: true });
+        // A load that ends without drawing must not leave the strip on a date.
+        Promise.resolve(shiftFoodDate(near === strip.firstElementChild ? -1 : 1)).then(back, back);
+        return null;
+    };
+    const snap = window.WGSnapStrip.bind(strip, {
+        rest,
+        paused: () => drawing,
+        patient: () => swiped,
+        down: (e) => {
+            const { clientX, clientY } = e.touches[0];
+            // Not a food row (its own swipe), nor a touch while the one before is undecided.
+            from = resting() && !missed && e.touches.length === 1 && !e.target.closest('.wg-swipe')
+                ? { x: clientX, y: clientY, top: window.scrollY, day: day.value } : null;
+            missed = null;
+            if (resting()) swiped = true;
+        },
+        up: (e) => {
+            const { clientX, clientY } = e.changedTouches[0];
+            const way = from && e.type === 'touchend' && !e.touches.length && window.scrollY === from.top
+                && window.WGRowActions.swipeIntent(clientX - from.x, clientY - from.y);
+            if (way) missed = { box: way === 'open' ? strip.lastElementChild : strip.firstElementChild, day: from.day };
+            from = null;
+        },
     });
-    pane.addEventListener('pointerup', (e) => {
-        if (!start || e.pointerId !== start.id) return;
-        const intent = window.WGRowActions.swipeIntent(e.clientX - start.x, e.clientY - start.y);
-        start = null;
-        if (!intent) return;
-        const filter = document.getElementById('food-date-filter');
-        const before = filter && filter.value;
-        shiftFoodDate(intent === 'open' ? 1 : -1);
-        // Only a swipe that changed the day swallows its click, and only
-        // for the moment it takes the browser to deliver it.
-        if (filter && filter.value !== before) swallowUntil = Date.now() + FOOD_SWIPE_CLICK_MS;
+    // Left open past midnight: today has a next day now.
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden || drawing || !day.value) return;
+        updateFoodDateNav();
+        updateFoodStrip(day.value);
     });
-    pane.addEventListener('pointercancel', (e) => {
-        if (start && e.pointerId === start.id) start = null;
-    });
-    pane.addEventListener('click', (e) => {
-        // detail 0 is a keyboard / assistive-tech activation, never the click a
-        // finger release produces (detail >= 1): leave those alone.
-        if (e.detail === 0 || Date.now() > swallowUntil) return;
-        swallowUntil = 0;
-        e.preventDefault();
-        e.stopPropagation();
-    }, true);
+    // Shown (also again after Back), or turned: on the middle, before it paints.
+    if (typeof ResizeObserver !== 'function') return; // jsdom
+    let width = 0;
+    new ResizeObserver(() => {
+        if (strip.clientWidth === width) return; // a list of another height
+        width = strip.clientWidth;
+        if (!width && swiped) strip.classList.add('wg-food-days--cut'); // left during the slide; until the day steps
+        swiped = false;
+        from = null;
+        missed = null;
+        snap.reset();
+        if (width) snap.place(middle);
+    }).observe(strip);
 }
 
 // Add (app bar, Today, empty-day shortcuts) opens the Add sheet (kit F4,
-// features/food/add-sheet.js); opts: { view: 'describe', focusSearch, eatenAt }.
+// features/food/add-sheet.js); opts: { view: 'describe', focusSearch, eatenAt, pageDay }.
 function showAddFoodModal(opts) {
     window.FoodLog.addSheet.open(opts);
 }
@@ -380,19 +507,23 @@ function syncFoodPer100gSeg() {
     });
 }
 
-// The When chip over the hidden #food-datetime input.
+// The When chip over the hidden #food-datetime input. A new entry on another
+// day than today also has the day as the form's title (kit FD6).
 function syncFoodDatetimeLabel() {
     const input = document.getElementById('food-datetime');
     const label = document.getElementById('food-datetime-label');
     if (!input || !label) return;
     const d = input.value ? new Date(input.value) : null;
-    if (!d || Number.isNaN(d.getTime())) {
+    const day = d && !Number.isNaN(d.getTime()) ? toISODateLocal(d) : '';
+    const named = day && day !== toISODateLocal(new Date()) && !document.getElementById('food-id').value;
+    document.getElementById('food-modal-day').textContent = named ? foodDayName(day) : 'Food';
+    setFoodTimeIcon('food-datetime-btn', named ? 'calendar' : 'clock');
+    if (!day) {
         label.textContent = 'Pick a time';
         return;
     }
-    const day = toISODateLocal(d);
     const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-    label.textContent = `${foodRelativeDay(day) || formatFoodDateSubtitle(day).slice(0, 5)} ${hm}`;
+    label.textContent = `${foodDayName(day)} ${hm}`;
 }
 
 // A time chip's hidden datetime-local input: the native picker, or — with no
@@ -423,9 +554,11 @@ function openFoodDatetimePicker() {
 }
 
 // Manual entry (kit F8) — the Add sheet's fallback. prefill: { name,
-// barcode, eatenAt } carried over from the sheet (search text, scanned code).
+// barcode, eatenAt, pageDay } carried over from the sheet (search text,
+// scanned code, the Food page's day).
 function showManualFoodModal(prefill) {
     const p = prefill || {};
+    window.FoodLog.manualPageDay = p.pageDay || '';
     window.ModalManager.food.open();
     document.getElementById('food-modal-title').innerText = 'Manual entry';
 
@@ -433,10 +566,10 @@ function showManualFoodModal(prefill) {
     const given = p.eatenAt && typeof p.eatenAt.getTime === 'function' ? new Date(p.eatenAt.getTime()) : null;
     const eatenAt = given && !Number.isNaN(given.getTime()) ? given : new Date();
     resetFoodTimeInput(document.getElementById('food-datetime'));
+    document.getElementById('food-id').value = '';
     document.getElementById('food-datetime').value = formatDateTimeLocalForInput(eatenAt);
     syncFoodDatetimeLabel();
 
-    document.getElementById('food-id').value = '';
     const pidEl = document.getElementById('food-log-product-id');
     if (pidEl) pidEl.value = '';
     const isMealEl = document.getElementById('food-log-is-meal');
@@ -548,9 +681,9 @@ async function saveFoodLog() {
         return;
     }
 
-    const eatenAtIso = new Date(dateStr).toISOString();
+    const eatenAt = new Date(dateStr);
     const payload = {
-        eaten_at: eatenAtIso,
+        eaten_at: eatenAt.toISOString(),
         weight: totals.weight,
         carbs: totals.carbs,
         protein: totals.protein,
@@ -573,7 +706,15 @@ async function saveFoodLog() {
     const btn = document.getElementById('food-modal-save-btn');
     await withSubmit(btn, async () => {
         const res = await writeFoodLog(payload, id);
-        if (res) closeFoodModal();
+        if (!res) return;
+        closeFoodModal();
+        if (id) return;
+        rememberFoodTime(eatenAt);
+        // Saved to the day on screen today: the row says it, no message.
+        const pageDay = window.FoodLog.manualPageDay;
+        if (foodSavedLine(eatenAt, pageDay)) {
+            toastFoodSaved([name || 'food', totals.weight > 0 ? `${totals.weight} g` : ''].filter(Boolean).join(' · '), eatenAt, pageDay);
+        }
     });
 }
 
@@ -763,6 +904,9 @@ async function loadFoodLogs() {
     // the same cache without invalidating it.
     const cacheKey = `food_${dateStr}_v2`;
     const cached = await window.DataStore.getCached(cacheKey);
+    // The day changed meanwhile: these rows must not stand under another date.
+    const left = () => dateFilter.value !== dateStr;
+    if (left()) return;
     if (cached) {
         _renderFoodData(cached.groups, cached.weekStats, window.FoodLog.macrosRange, dateStr);
         renderFoodDayStatus(cached.incomplete === true);
@@ -771,6 +915,7 @@ async function loadFoodLogs() {
     }
 
     updateFoodDateNav();
+    updateFoodStrip(dateFilter.value);
 
     const tzName = Intl.DateTimeFormat().resolvedOptions().timeZone;
     const tzOffset = new Date(`${dateStr}T00:00:00`).getTimezoneOffset();
@@ -796,12 +941,13 @@ async function loadFoodLogs() {
         // The key already matches the `food_` family prefix registered at boot.
         const incomplete = await fetchFoodDayIncomplete(dateStr, !!(cached && cached.incomplete === true));
         await window.DataStore.setCachedWithTags(cacheKey, { groups: groups || [], weekStats: persistedWeekStats, incomplete }, ['food']);
+        if (left()) return;
 
         _renderFoodData(groups || [], persistedWeekStats, window.FoodLog.macrosRange, dateStr);
         renderFoodDayStatus(incomplete);
     } catch (e) {
         console.error(e);
-        if (!cached) {
+        if (!cached && !left()) {
             list.replaceChildren(createErrorState('Failed to load food logs.', () => loadFoodLogs()));
         }
     }
@@ -922,10 +1068,10 @@ function renderFoodEmptyDay(dateStr) {
         title: foodRelativeDay(dateStr) === 'Today' ? 'No food logged today' : 'No food logged this day',
         body: 'Snap a photo, scan a barcode or just describe the meal. Totals and macros fill in here.',
         actions: [
-            { label: 'Search', icon: 'search', onClick: () => showAddFoodModal({ focusSearch: true }) },
-            { label: 'Scan', icon: 'barcode', onClick: () => { showAddFoodModal(); window.ModalManager.foodScanner.open(); } },
-            { label: 'Photo', icon: 'camera', onClick: () => triggerFoodPhotoPicker() },
-            { label: 'Describe', icon: 'sparkle', onClick: () => showAddFoodModal({ view: 'describe' }) },
+            { label: 'Search', icon: 'search', onClick: () => showAddFoodModal({ ...foodPageStart(), focusSearch: true }) },
+            { label: 'Scan', icon: 'barcode', onClick: () => { showAddFoodModal(foodPageStart()); window.ModalManager.foodScanner.open(); } },
+            { label: 'Photo', icon: 'camera', onClick: () => triggerFoodPhotoPicker(foodPageStart()) },
+            { label: 'Describe', icon: 'sparkle', onClick: () => showAddFoodModal({ ...foodPageStart(), view: 'describe' }) },
         ],
     }));
     return card;
@@ -1188,7 +1334,7 @@ function deleteFoodLog(id) {
 // The server delete. Optimistic: drop the row from the day caches before
 // awaiting the DELETE; rollback restores the prior snapshot on failure.
 // Resolves true on success.
-async function _deleteFoodLogApi(id) {
+async function _deleteFoodLogApi(id, opts) {
     const handles = [];
     if (window.DataStore && typeof window.DataStore.applyOptimistic === 'function') {
         for (const o of _foodLogDeleteOptimistic(id)) {
@@ -1198,7 +1344,7 @@ async function _deleteFoodLogApi(id) {
 
     let res;
     try {
-        res = await apiCall(`/api/food/log/${id}`, 'DELETE');
+        res = await apiCall(`/api/food/log/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         for (const h of handles) { try { await h.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

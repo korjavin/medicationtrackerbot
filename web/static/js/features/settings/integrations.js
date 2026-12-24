@@ -674,10 +674,12 @@
     const CONSENT_MOUNTS = [
         ['medtracker-trial-ai', 'integrations-openai-trial-hint', [
             ['ai', 'Trial AI — meal descriptions & photos'],
-            ['tg', 'Trial AI — Telegram assistant & narrator (reads vault data to answer)']
+            // The narrator shares this scope; name it here again with its
+            // hidden screen (gamification-narrator.js, bd med-w6gx.43).
+            ['tg', 'Trial AI — Telegram assistant (reads vault data to answer)']
         ]],
         ['medtracker-trial-voice', 'integrations-elevenlabs-trial-hint', [
-            ['voice', 'Trial voice — operator’s ElevenLabs agent']
+            ['voice', 'Trial voice — {operator}’s ElevenLabs agent']
         ]]
     ];
     let _trialConsent = null;
@@ -716,7 +718,7 @@
 
                 const label = document.createElement('span');
                 label.className = 'wg-hint wg-spacer';
-                label.textContent = labelText + ': ';
+                label.textContent = labelText.replace('{operator}', () => window.operatorName()) + ': ';
                 row.appendChild(label);
 
                 const state = document.createElement('span');
@@ -771,17 +773,18 @@
         renderTrialConsentRows();
 
         let fresh = null;
+        let failure = null;
         try {
             fresh = (typeof apiCall === 'function')
-                ? await apiCall('/api/settings/trial-consent', 'PATCH', { [scope]: allowed })
+                ? await apiCall('/api/settings/trial-consent', 'PATCH', { [scope]: allowed }, { throwUnsure: true })
                 : null;
-        } catch (_) { fresh = null; }
+        } catch (e) { failure = e; }
 
         if (!fresh) {
             if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
             _trialConsent = prev;
             renderTrialConsentRows();
-            if (typeof safeToast === 'function') safeToast('Failed to update trial consent', 'error');
+            tellWriteFailed(failure, () => safeToast('Failed to update trial consent', 'error'));
             return false;
         }
         if (handle) { try { await handle.commit(fresh); } catch (_) { /* best-effort */ } }
@@ -822,13 +825,17 @@
             on = available && _trialConsent.ai === true;
         }
         const keySet = savedMainKeySet();
-        const show = on || (available && !keySet);
+        const local = !!trial;
+        // An own key replaces the account trial, which is only the AI. The
+        // local one also serves the food database and voice, so its card
+        // stays: the only way back on (bd med-w6gx.50).
+        const show = on || (available && (local || !keySet));
         wrap.classList.toggle('hidden', !show);
         mount.textContent = '';
         syncOwnKeyRows();
         if (!show) return;
-        const local = !!trial;
-        const meta = local ? 'Food AI · food database · voice' : 'Food logging · no API key';
+        let meta = 'Food logging · no API key';
+        if (local) meta = keySet ?'Food database · voice' : 'Food AI · food database · voice';
         let card;
         if (on) {
             const body = [];
@@ -849,16 +856,20 @@
                 meta,
                 trail: window.WGChip ? window.WGChip.create({ text: 'On', state: 'ok', small: true, icon: 'check' }) : null,
                 text: local
-                    ? 'Uses our keys, so you don’t need your own. Requests go through our server to the operator’s providers.'
-                    : 'Uses the operator’s shared key, so you don’t need your own. Rate-limited.',
+                    ? `Uses our keys, so you don’t need your own. Requests go through our server to ${window.operatorName()}’s providers.`
+                    : `Uses ${window.operatorName()}’s shared key, so you don’t need your own. Rate-limited.`,
                 body,
                 actions: [{ label: 'Turn off the trial', ghost: true, sm: true, action: 'trial-stop', onClick: () => { stopTrial(); } }],
             });
         } else {
+            // Shown with an own key only in local mode: the AI in Food stays on
+            // that key, a call runs on the trial (the relay answers its turns).
             card = window.WGOfferCard.create({
-                title: 'Try AI for free',
+                title: keySet ? 'Try food search and voice for free' : 'Try AI for free',
                 meta,
-                text: 'Describe a meal or snap a photo and the AI logs it, without your own key. You’ll see what is sent before you agree.',
+                text: keySet
+                    ? 'Search the food database and talk to the assistant on the free trial. Meals you add in Food keep going to your own AI provider; what you say or send in a call goes to the trial. You’ll see what is sent before you agree.'
+                    : 'Describe a meal or snap a photo and the AI logs it, without your own key. You’ll see what is sent before you agree.',
                 actions: [{ label: 'Try it', icon: 'sparkle', action: 'trial-start', onClick: () => { startTrial(); } }],
             });
         }
@@ -897,7 +908,7 @@
     function trialStatusText(status) {
         let text = '';
         if (status.on && (status.used || status.remaining === 0)) {
-            text = 'AI trial used — add your own key below to keep using the AI.';
+            text = savedMainKeySet() ? '' : 'AI trial used — add your own key below to keep using the AI.';
         } else if (status.on && typeof status.remaining === 'number') {
             text = status.remaining + ' free AI requests left' + (status.daily ? ' (up to ' + status.daily + ' a day).' : '.');
         } else if (status.on) {
@@ -1160,7 +1171,7 @@
         ['message', 'Text the bot to log.', ' "/bp 120 80", "two eggs and toast", a photo of your plate - it lands in your log.'],
         ['bell', 'Reminders in the chat.', ' A dose reminder arrives in Telegram; one tap confirms it.'],
         ['clock', 'Recorded when the app opens.', ' The bot answers "Queued" at once; your app records the message the next time it opens on any of your devices.'],
-        ['lock', 'Your records stay yours.', ' The server stores your log but can\'t read it. Telegram itself is not end-to-end encrypted: what you type to the bot passes through Telegram and our relay as plain text and is sealed the moment it reaches us. Reminders carry only the detail you choose.'],
+        ['lock', 'Your records stay yours.', ' The server stores your log but can\'t read it. Telegram itself is not end-to-end encrypted: what you type to the bot passes through Telegram and our relay as plain text and is sealed the moment it reaches us. Reminders carry only the detail you choose. The text of a coming Telegram reminder is stored on our server in a form we can read until it is sent or you unlink Telegram; with detailed reminders it includes medication names.'],
     ];
 
     // Turn on sync: the shell slot's invite → P3 "Turn on sync?", else the W5

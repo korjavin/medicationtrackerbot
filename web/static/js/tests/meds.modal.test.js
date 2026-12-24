@@ -1,8 +1,8 @@
 // Medication editor (kit M5–M6, med-xso6.20).
 //
 // #med-modal is a pushed .wg-page on the modal stack: Cancel / Save in the
-// page bar, Basics → Schedule → Inventory → Advanced sections, Rx chip +
-// inline interaction warning, a times list, date value rows opening a hidden
+// page bar, Basics → Schedule → Inventory → Advanced sections, an
+// Rx chip, a times list, date value rows opening a hidden
 // picker, a stock stepper, a time-zone value row opening safeChoose, Archived
 // / Supplement toggles, and a destructive Delete only when deletion is
 // allowed. The saved payload keeps the existing shape.
@@ -117,7 +117,6 @@ describe('Medication editor page (kit M5–M6)', () => {
         expect(document.getElementById('med-end-date-value').textContent).toBe('Ongoing');
         expect(document.getElementById('med-tz-policy-value').textContent).toBe('Flexible');
         expect(document.getElementById('med-rx-display').classList.contains('hidden')).toBe(true);
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
         expect(document.getElementById('med-delete-block').classList.contains('hidden')).toBe(true);
     });
 
@@ -145,7 +144,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             id: 1, name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'daily', times: ['09:30'] }),
             archived: false, tz_shift_policy: 'flexible',
         }]);
-        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showEditModal(1);
         await flush();
         expect(document.getElementById('schedule-type').value).toBe('daily');
@@ -162,7 +161,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             { id: 1, name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'daily', times: ['09:30'] }), archived: false, tz_shift_policy: 'flexible' },
             { id: 2, name: 'Ibuprofen', dosage: '200mg', schedule: JSON.stringify({ type: 'as_needed' }), archived: false, tz_shift_policy: 'flexible' },
         ]);
-        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showEditModal(1);
         await flush();
         expect(document.getElementById('schedule-type').value).toBe('daily');
@@ -233,8 +232,28 @@ describe('Medication editor page (kit M5–M6)', () => {
         input.dispatchEvent(new window.Event('input'));
         expect(row.classList.contains('is-unset')).toBe(false);
         expect(row.querySelector('.wg-row__lead').classList.contains('wg-row__lead--sun')).toBe(false);
+        // A filled row has no picker button of its own (med-euwj): a tap is it.
         input.click();
-        expect(input.showPicker).toHaveBeenCalledTimes(1);
+        expect(input.showPicker).toHaveBeenCalledTimes(2);
+
+        // With a mouse the click leaves a filled time to the keyboard; the row's
+        // clock, a button in the tab order, opens the picker.
+        // Fake mirrors PointerEvent.pointerType on the real pointerdown.
+        const down = (pointerType) => input.dispatchEvent(
+            Object.assign(new window.Event('pointerdown'), { pointerType }));
+        down('mouse');
+        input.click();
+        expect(input.showPicker).toHaveBeenCalledTimes(2);
+        const clock = row.querySelector('.wg-row__lead');
+        expect(clock.tagName).toBe('BUTTON');
+        expect(clock.type).toBe('button');
+        expect(clock.getAttribute('aria-label')).toBe('Choose dose time');
+        expect(clock.tabIndex).toBe(0);
+        clock.click();
+        expect(input.showPicker).toHaveBeenCalledTimes(3);
+        down('touch');
+        input.click();
+        expect(input.showPicker).toHaveBeenCalledTimes(4);
 
         // A saved time opens as a plain time row.
         window.addTimeInput('20:00');
@@ -612,7 +631,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             stock: { counted: 20, counted_at: '2026-09-12T10:00:00Z', seed: false, refills: [{ n: 28, at: '2026-09-21T10:00:00Z' }], taken: 18 },
             tz_shift_policy: 'medium',
         }]);
-        window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'allopurinol', warning: '' }));
+        window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'allopurinol' }));
 
         window.showEditModal(1);
         await flush();
@@ -643,7 +662,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             id: 1, name: 'Metformin', dosage: '1000mg', schedule: JSON.stringify({ type: 'as_needed' }),
             archived: false, inventory_count: 47, tz_shift_policy: 'flexible',
         }]);
-        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+        window.apiCallDirect = vi.fn().mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showEditModal(1);
         await flush();
 
@@ -667,64 +686,22 @@ describe('Medication editor page (kit M5–M6)', () => {
             expect.objectContaining({ pack_size: 28, inventory_count: 47 }));
     });
 
-    it('shows the interaction warning inline once the Rx match resolves, and Save does not alert it again', async () => {
-        const { document, window } = env;
-        const warning = 'Interaction between candesartan and ibuprofen: reduced effect';
-        window.safeAlert = vi.fn();
-        window.apiCallDirect = usRegister(async (url) => {
-            if (url.startsWith('/api/medications/rx-check')) {
-                return { rxcui: '1', normalized_name: 'candesartan', warning };
-            }
-            return { id: 9, status: 'created', warning };
-        });
-        window.DataStore.invalidateTags = vi.fn().mockResolvedValue(undefined);
-        window.DataStore.invalidateKey = vi.fn().mockResolvedValue(undefined);
-        window.loadMeds = vi.fn();
-        window.showAddModal();
-
-        const name = document.getElementById('med-name');
-        name.value = 'Candesartan';
-        name.dispatchEvent(new window.Event('change'));
-        await flush();
-
-        expect(window.apiCallDirect).toHaveBeenCalledWith(
-            expect.stringContaining('/api/medications/rx-check?name=Candesartan'), 'GET');
-        expect(document.getElementById('med-rx-name').textContent).toBe('Rx · candesartan');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(false);
-        expect(document.getElementById('med-rx-warning-text').textContent).toBe(warning);
-
-        document.getElementById('schedule-type').value = 'as_needed';
-        await window.saveMedication();
-        expect(window.safeAlert).not.toHaveBeenCalled();
-
-        // A stale inline result (renamed, saved before the new check) never
-        // swallows the warning Save returns for the medication saved.
-        window.showAddModal();
-        window.setMedRxMatch('candesartan', warning);
-        document.getElementById('med-name').value = 'Warfarin';
-        document.getElementById('schedule-type').value = 'as_needed';
-        window.apiCallDirect = vi.fn().mockResolvedValue({ id: 10, status: 'created', warning: 'Interaction between warfarin and ibuprofen: bleeding' });
-        await window.saveMedication();
-        expect(window.safeAlert).toHaveBeenCalledWith('Interaction between warfarin and ibuprofen: bleeding');
-    });
-
     it('ignores an old lookup when another editor opens with the same name', async () => {
         const { document, window } = env;
         let resolveOld;
         const oldLookup = new Promise((resolve) => { resolveOld = resolve; });
         window.apiCallDirect = vi.fn()
             .mockReturnValueOnce(oldLookup)
-            .mockResolvedValue({ rxcui: '', normalized_name: '', warning: '' });
+            .mockResolvedValue({ rxcui: '', normalized_name: '' });
         window.showAddModal();
         document.getElementById('med-name').value = 'Candecor';
         const oldCheck = window.checkMedRx();
         window.showAddModal();
         document.getElementById('med-name').value = 'Candecor';
         await window.checkMedRx();
-        resolveOld({ rxcui: '999', normalized_name: 'Caldecort', warning: 'old warning' });
+        resolveOld({ rxcui: '999', normalized_name: 'Caldecort' });
         await oldCheck;
         expect(document.getElementById('med-rx-name').textContent).toBe('');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
     });
 
     it('does not paint a lookup that resolves after the medication editor closes', async () => {
@@ -735,10 +712,9 @@ describe('Medication editor page (kit M5–M6)', () => {
         document.getElementById('med-name').value = 'Candecor';
         const check = window.checkMedRx();
         window.closeModal();
-        resolveLookup({ rxcui: '999', normalized_name: 'Caldecort', warning: 'old warning' });
+        resolveLookup({ rxcui: '999', normalized_name: 'Caldecort' });
         await check;
         expect(document.getElementById('med-rx-name').textContent).toBe('');
-        expect(document.getElementById('med-rx-warning').classList.contains('hidden')).toBe(true);
     });
 
     describe('EU register check (kit ER3–ER9, bd med-3u28.2)', () => {
@@ -779,7 +755,8 @@ describe('Medication editor page (kit M5–M6)', () => {
             commitName(document, window, 'Candecor');
             await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
 
-            expect(window.apiCallDirect).toHaveBeenCalledWith('/api/medications/ema-check?name=Candecor', 'GET');
+            // The editor's own check only reads: it never starts the load.
+            expect(window.apiCallDirect).toHaveBeenCalledWith('/api/medications/ema-check?name=Candecor&poll=1', 'GET');
             expect(window.apiCallDirect.mock.calls.some(([url]) => url.includes('rx-check'))).toBe(false);
             const chip = document.getElementById('med-eu-chip');
             expect(chip.className).toBe('wg-chip wg-chip--ok');
@@ -842,20 +819,64 @@ describe('Medication editor page (kit M5–M6)', () => {
                 .toEqual(['2 separate products in one entry', '2 separate products in one entry']);
         });
 
+        // Mirrors web/domain/medications.js emaCheck over web/cloud/js/ema.js:
+        // 'idle' until a call without poll=1 starts the load.
+        const IDLE = { status: 'idle', candidates: [], ambiguous: false, source: null };
+
+        it('list not loaded (ER14): open and name commit only offer "Check name"; the press loads and checks (ER4), later names check by themselves', async () => {
+            const { document, window } = env;
+            let loaded = false;
+            window.apiCallDirect = vi.fn(async (url) => {
+                if (!url.includes('poll=1')) loaded = true;
+                return loaded ? ready(url.includes('Candecor') ? CANDECOR : []) : IDLE;
+            });
+            window.showAddModal();
+            commitName(document, window, '');
+            expect(slot(document).classList.contains('hidden')).toBe(true); // no name, no button
+
+            commitName(document, window, 'Candecor');
+            await vi.waitFor(() => expect(document.getElementById('med-eu-check')).not.toBeNull());
+            const btn = document.getElementById('med-eu-check');
+            expect(btn.className).toBe('wg-btn wg-btn--sm');
+            expect(slot(document).textContent).toBe('Check nameChecked on this phone; nothing is sent.');
+            expect(slot(document).classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('med-eu-retry')).toBeNull(); // not the "unavailable" state
+            expect(loaded).toBe(false);
+            // A press must not blur the name first (its change would repaint the slot).
+            const down = new window.MouseEvent('mousedown', { cancelable: true, bubbles: true });
+            btn.dispatchEvent(down);
+            expect(down.defaultPrevented).toBe(true);
+
+            btn.click();
+            await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
+            expect(document.getElementById('med-eu-check')).toBeNull();
+            commitName(document, window, 'Candekor');
+            await vi.waitFor(() => expect(slot(document).textContent).toContain('No exact match in the EU register.'));
+            expect(window.apiCallDirect.mock.calls.map(([url]) => url)).toEqual([
+                '/api/medications/ema-check?name=Candecor&poll=1',
+                '/api/medications/ema-check?name=Candecor',
+                '/api/medications/ema-check?name=Candekor&poll=1',
+            ]);
+        });
+
         it('first download shows real progress (ER4), then the chip; no match says the match is exact (ER6)', async () => {
             const { document, window } = env;
             window.apiCallDirect = vi.fn()
+                .mockResolvedValueOnce(IDLE)
                 .mockResolvedValueOnce({ status: 'loading', progress: 0.46, candidates: [], ambiguous: false, source: null })
                 .mockResolvedValue(ready(CANDECOR));
             window.showAddModal();
             commitName(document, window, 'Candecor');
+            await vi.waitFor(() => expect(document.getElementById('med-eu-check')).not.toBeNull());
+            document.getElementById('med-eu-check').click();
             await vi.waitFor(() => expect(slot(document).textContent).toContain('Loading the EU register, only this once.'));
             expect(slot(document).querySelector('.wg-meter__fill').style.getPropertyValue('--p')).toBe('46%');
             expect(slot(document).querySelector('.wg-macros__val').textContent).toBe('46%');
             await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
             expect(slot(document).textContent).not.toContain('Loading');
-            // Only the first call starts the load; the polls just read it.
+            // Only the press starts the load; the polls just read it.
             expect(window.apiCallDirect.mock.calls.map(([url]) => url)).toEqual([
+                '/api/medications/ema-check?name=Candecor&poll=1',
                 '/api/medications/ema-check?name=Candecor',
                 '/api/medications/ema-check?name=Candecor&poll=1',
             ]);
@@ -877,10 +898,11 @@ describe('Medication editor page (kit M5–M6)', () => {
             window.apiCallDirect = vi.fn().mockResolvedValue(ready(CANDECOR));
             document.getElementById('med-eu-retry').click();
             await vi.waitFor(() => expect(document.getElementById('med-eu-chip')).not.toBeNull());
+            expect(window.apiCallDirect.mock.calls[0][0]).toBe('/api/medications/ema-check?name=Candecor'); // starts a load
 
             window.DataStore.applyOptimistic = vi.fn().mockResolvedValue({ commit: vi.fn(), rollback: vi.fn() });
             window.loadMeds = vi.fn();
-            window.apiCallDirect = vi.fn().mockResolvedValue({ id: 1, status: 'created', warning: '' });
+            window.apiCallDirect = vi.fn().mockResolvedValue({ id: 1, status: 'created' });
             document.getElementById('schedule-type').value = 'as_needed';
             await window.saveMedication();
             expect(window.apiCallDirect).toHaveBeenCalledWith('/api/medications', 'POST', expect.objectContaining({ name: 'Candecor' }));
@@ -891,7 +913,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             const { document, window } = env;
             const loading = { status: 'loading', progress: 0.2, candidates: [], ambiguous: false, source: null };
             window.apiCallDirect = vi.fn(async (url) => (url.startsWith('/api/medications/ema-check')
-                ? loading : { id: 1, status: 'created', warning: '' }));
+                ? loading : { id: 1, status: 'created' }));
             window.DataStore.applyOptimistic = vi.fn().mockResolvedValue({ commit: vi.fn(), rollback: vi.fn() });
             window.loadMeds = vi.fn();
             window.showAddModal();
@@ -952,7 +974,7 @@ describe('Medication editor page (kit M5–M6)', () => {
             const { document, window } = env;
             window.apiCallDirect = vi.fn(async (url) => {
                 if (url.startsWith('/api/medications/ema-check')) throw new Error('shim failure');
-                return { rxcui: '1', normalized_name: 'candesartan', warning: '' };
+                return { rxcui: '1', normalized_name: 'candesartan' };
             });
             window.showAddModal();
             commitName(document, window, 'Candesartan');
@@ -962,12 +984,12 @@ describe('Medication editor page (kit M5–M6)', () => {
 
         it('US register (ema-check answers off): the Rx check runs as before and no EU DOM appears', async () => {
             const { document, window } = env;
-            window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'candesartan', warning: '' }));
+            window.apiCallDirect = usRegister(async () => ({ rxcui: '1', normalized_name: 'candesartan' }));
             window.showAddModal();
             commitName(document, window, 'Candesartan');
             await vi.waitFor(() => expect(document.getElementById('med-rx-name').textContent).toBe('Rx · candesartan'));
             expect(window.apiCallDirect.mock.calls.map(([url]) => url)).toEqual([
-                '/api/medications/ema-check?name=Candesartan',
+                '/api/medications/ema-check?name=Candesartan&poll=1',
                 '/api/medications/rx-check?name=Candesartan',
             ]);
             expect(slot(document).classList.contains('hidden')).toBe(true);

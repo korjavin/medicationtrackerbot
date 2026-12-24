@@ -10,7 +10,7 @@
 // safeConfirm, withSubmit, formatDate, editingMedId, medications, loadMeds,
 // loadTimeline, switchTab, window.DataStore, window.PushModalState, window.ModalManager,
 // window.MedTrackerDB, and meds.js's timeline flip (_applyOptimisticTimeline /
-// _tlPatchRows / _tlDoseName; its pending-set flip is what Today's Next up reads
+// _tlPatchRows / _tlDoses; its pending-set flip is what Today's Next up reads
 // too). The optimistic helpers (_commitOptimistic / _rollbackOptimistic,
 // _optimisticNextIntake / _settleDoseWrite / _actOnDoses) are also reached by
 // features/meds.js via bare name, so they stay function-scoped globals here
@@ -56,7 +56,7 @@ function fillMedEditor(med) {
     document.getElementById('med-dosage').value = m.dosage || '';
     document.getElementById('med-archived').checked = !!m.archived;
     document.getElementById('med-supplement').checked = !!m.supplement;
-    setMedRxMatch('', '');
+    setMedRxMatch('');
     // The saved EU register reference paints from the record before any
     // check (offline-safe); no pick or chip carries over from the last editor.
     _medEuSaved = med && m.ema && m.ema.for_name === m.name ? m.ema : null;
@@ -247,25 +247,23 @@ async function chooseMedTzPolicy() {
     if (picked) setMedTzPolicy(picked);
 }
 
-// Rx chip + inline interaction warning (kit M5). The check runs when the name
-// is committed and when an existing med opens, so the interaction shows
-// before Save; saveMedication's post-save alert is only the fallback for a
-// check that never resolved.
-function setMedRxMatch(normalizedName, warning) {
+// Rx chip (kit M5). The check runs when the name is committed and when an
+// existing med opens. On the EU register those checks only read a list this
+// page already loaded; start: true (the user pressed "Check name" or Retry)
+// loads it first (bd med-w6gx.37).
+function setMedRxMatch(normalizedName) {
     document.getElementById('med-rx-name').textContent = normalizedName ? `Rx · ${normalizedName}` : '';
     document.getElementById('med-rx-display').classList.toggle('hidden', !normalizedName);
-    document.getElementById('med-rx-warning-text').textContent = warning || '';
-    document.getElementById('med-rx-warning').classList.toggle('hidden', !warning);
 }
 
-async function checkMedRx() {
+async function checkMedRx({ start = false } = {}) {
     const checkVersion = ++_medRxCheckVersion;
     const editorId = editingMedId;
     const nameInput = document.getElementById('med-name');
     const name = nameInput.value.trim();
     // Only a fresh lookup verifies this editor's current name. Saved legacy
     // associations, no-match replies and outages never restore an old chip.
-    setMedRxMatch('', '');
+    setMedRxMatch('');
     paintMedEu(null);
     if (!name) return;
     // Closing/reopening, another check or a new name supersedes this answer.
@@ -274,9 +272,8 @@ async function checkMedRx() {
     const call = window.offlineAwareApiCall || window.apiCallDirect;
     // The register choice lives in the settings record: ema-check answers
     // 'off' for US, and only then does the rx-check path run.
-    if (await checkMedEu(call, name, stale)) return;
+    if (await checkMedEu(call, name, stale, start)) return;
     const params = new URLSearchParams({ name });
-    if (editingMedId) params.set('exclude_id', String(editingMedId));
     let res;
     try {
         res = await call(`/api/medications/rx-check?${params}`, 'GET');
@@ -284,7 +281,7 @@ async function checkMedRx() {
         return; // offline or no lookup: no verified chip; Save still works
     }
     if (!res || stale()) return;
-    setMedRxMatch(res.normalized_name || '', res.warning || '');
+    setMedRxMatch(res.normalized_name || '');
 }
 
 // ==================== EU register check (bd med-3u28.2, kit ER1–ER9) ====================
@@ -294,12 +291,14 @@ async function checkMedRx() {
 const MED_EU_POLL_MS = 250;
 
 // The register downloads once; while it does the check answers 'loading'
-// with the progress so far, so ask again until it settles. Only the first
-// call starts a load; polls just read it, so a failed load ends on ER6.
+// with the progress so far, so ask again until it settles. Only a `start`
+// check's first call starts a load; polls just read it, so a failed load ends
+// on ER6 and a list nobody asked for yet on 'idle' (ER14).
 // Resolves false when the answer is 'off' (US register: the caller runs
 // rx-check), true when this check is handled.
-async function checkMedEu(call, name, stale) {
+async function checkMedEu(call, name, stale, start) {
     const params = new URLSearchParams({ name });
+    if (!start) params.set('poll', '1');
     for (;;) {
         let res = null;
         try {
@@ -372,6 +371,10 @@ function medEuSavedNodes(saved, withSubstance) {
     return nodes;
 }
 
+// A press on a slot button must not blur the name field first: its change event
+// would run the automatic check, which replaces the button before the click.
+const keepNameFocus = (e) => e.preventDefault();
+
 function paintMedEu(res, name) {
     const slot = document.getElementById('med-eu-slot');
     if (!slot) return;
@@ -413,10 +416,25 @@ function paintMedEu(res, name) {
         retry.type = 'button';
         retry.id = 'med-eu-retry';
         retry.append(_medsIcon('refresh', 'wg-ico--sm'), 'Retry');
-        retry.addEventListener('click', () => checkMedRx());
+        retry.addEventListener('mousedown', keepNameFocus);
+        retry.addEventListener('click', () => checkMedRx({ start: true }));
         const row = _medsEl('span', 'wg-hstack');
         row.appendChild(retry);
         show(line, row);
+        return;
+    }
+    if (res.status === 'idle') {
+        // ER14: the list loads only on this press. A saved match stays on top.
+        show();
+        const btn = _medsEl('button', 'wg-btn wg-btn--sm', 'Check name');
+        btn.type = 'button';
+        btn.id = 'med-eu-check';
+        btn.addEventListener('mousedown', keepNameFocus);
+        btn.addEventListener('click', () => checkMedRx({ start: true }));
+        const row = _medsEl('span', 'wg-hstack');
+        row.appendChild(btn);
+        slot.append(row, _medsEl('span', 'wg-hint', 'Checked on this phone; nothing is sent.'));
+        slot.classList.remove('hidden');
         return;
     }
     if (res.status !== 'ready') { show(); return; }
@@ -616,8 +634,10 @@ function addTimeInput(value = '') {
     const row = document.createElement('div');
     row.className = 'wg-row time-row';
 
-    const lead = document.createElement('span');
-    lead.className = 'wg-row__lead';
+    const lead = document.createElement('button');
+    lead.type = 'button';
+    lead.className = 'wg-row__lead wg-meds-editor__clock';
+    lead.setAttribute('aria-label', 'Choose dose time');
     const clock = document.createElement('i');
     clock.className = 'wg-ico';
     clock.dataset.icon = 'clock';
@@ -649,11 +669,22 @@ function addTimeInput(value = '') {
     };
     input.addEventListener('input', sync);
     input.addEventListener('change', sync);
-    // Desktop Chrome only focuses a segment on click; open the picker there.
-    input.addEventListener('click', () => {
-        if (input.value || typeof input.showPicker !== 'function') return;
+    const openPicker = () => {
+        if (typeof input.showPicker !== 'function') return;
         try { input.showPicker(); } catch (_) { /* the tap already focused it */ }
+    };
+    // Desktop Chrome only focuses a segment on click, and the row hides its own
+    // picker button (styles.css, med-euwj), so a click or tap opens the picker.
+    // Except a mouse click on a filled time: the popup swallows typed digits, so
+    // there the row's clock opens it.
+    // Ask the pointer that made this click: a touchscreen laptop has both.
+    let pointer = '';
+    input.addEventListener('pointerdown', (e) => { pointer = e.pointerType; });
+    input.addEventListener('click', () => {
+        if (input.value && pointer === 'mouse') return;
+        openPicker();
     });
+    lead.addEventListener('click', openPicker);
     sync();
     body.append(unset, input);
 
@@ -917,15 +948,16 @@ function _medConfirmOccIds(indices) {
 // POST /api/doses/act — {updated, unchanged, failed, failures}. Resolves the
 // Set of refused occIds (String), empty when every id applied; a falsy res
 // (apiCall already surfaced the error) refuses them all. Per-id failures are
-// toasted here, by medication name.
-async function _actOnDoses(action, occIds, takenAt, extra = {}) {
+// toasted here, by medication name (doses: the caller's own rows, if it has them).
+async function _actOnDoses(action, occIds, takenAt, extra = {}, onResult = null, doses = null) {
     const body = { ...extra, action, occ_ids: occIds };
     if (takenAt) body.taken_at = takenAt;
     const res = await apiCall('/api/doses/act', 'POST', body);
     const all = new Set(occIds.map(String));
     if (!res || typeof res !== 'object') return all;
+    if (onResult) onResult(res);
     if (Number(res.failed) > 0) {
-        safeToast(_describeIntakeUpdateFailures(res.failures), 'error');
+        safeToast(_describeIntakeUpdateFailures(res.failures, doses), 'error');
         const refused = (Array.isArray(res.failures) ? res.failures : []).map((f) => String(f && f.id)).filter((id) => all.has(id));
         return refused.length ? new Set(refused) : all;
     }
@@ -976,6 +1008,7 @@ async function confirmSelectedMedications() {
             if (window.DataStore) await window.DataStore.invalidateTags(['gamification']).catch(() => {});
         }
         refreshMedsAfterMutation();
+        _startDosePause(); // the page behind comes under the finger
         closeMedicationConfirmModal();
     });
 }
@@ -1039,32 +1072,34 @@ async function skipSelectedMedications() {
         }
 
         refreshMedsAfterMutation();
+        _startDosePause();
         closeMedicationConfirmModal();
     });
 }
 
-// Build a user-facing error message for /api/intakes/update partial failures by
-// mapping each failed intake id back to its medication name via the modal's
-// index-aligned intakeIds/names (PushModalState). Falls back to the raw id when
-// the name is unknown. Used by updateIntakeHistory when the handler reports
-// `failed > 0` so the user sees *which* med could not be reverted instead of a
-// bogus "Updated!".
-function _describeIntakeUpdateFailures(failures) {
+// "Candecor 08:00", a refused dose's medicine and planned time: from the
+// caller's own dose (Today shows device time, so its rows have no tz), the
+// timeline row, or a slot id (_undoDoses). A dose only
+// the sheet knows has its name alone: an edit sheet's time is when it was
+// taken. Null when nothing names it.
+function _refusedDoseLabel(id, doses) {
+    const dose = _undoDoses([id], [..._tlDoses([id]), ...(doses || [])])[0] || {}; // the last row wins
+    const med = (Array.isArray(medications) ? medications : []).find((m) => String(m.id) === String(dose.medId));
+    const sheetNames = window.PushModalState.getMedConfirmNames();
+    const name = (med && med.name) || dose.name || sheetNames.find((_, i) => String(_medConfirmOccId(i)) === id);
+    if (!name) return null;
+    const at = new Date(dose.plannedAt);
+    if (Number.isNaN(at.getTime())) return name;
+    return `${name} ${at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: dose.tz })}`;
+}
+
+// The message for the doses /api/doses/act refused, so the user sees *which*
+// ones did not change. One without a name makes the whole message general; an
+// internal id is never shown (bd med-jza7).
+function _describeIntakeUpdateFailures(failures, doses = null) {
     const list = Array.isArray(failures) ? failures : [];
-    const names = window.PushModalState.getMedConfirmNames();
-    const labels = [];
-    for (const f of list) {
-        const id = f && f.id != null ? String(f.id) : null;
-        let label = null;
-        if (id != null) {
-            const idx = names.findIndex((_, i) => String(_medConfirmOccId(i)) === id);
-            if (idx !== -1 && names[idx]) label = names[idx];
-            // A timeline row's own Take has no sheet: its name is on the row.
-            if (!label && typeof _tlDoseName === 'function') label = _tlDoseName(id);
-        }
-        labels.push(label || ('intake ' + (id != null ? id : '?')));
-    }
-    if (labels.length === 0) {
+    const labels = list.map((f) => (f && f.id != null ? _refusedDoseLabel(String(f.id), doses) : null));
+    if (labels.length === 0 || labels.some((l) => !l)) {
         return "Couldn't update some medications. Please try again.";
     }
     return "Couldn't update: " + labels.join(', ') + ". Please try again.";
@@ -1135,6 +1170,7 @@ async function updateIntakeHistory() {
             await _rollbackOptimistic(handles);
         }
         refreshMedsAfterMutation();
+        _startDosePause();
         closeMedicationConfirmModal();
     });
 }
@@ -1145,12 +1181,66 @@ async function confirmLogPast() {
 
     // In log_past mode, we only support one med at a time for simplicity in this UI
     const medId = window.PushModalState.getMedConfirmIds()[0];
+    // Every opening builds its rows anew, so this row tells this opening from a later one.
+    const row = document.getElementById('med-confirm-list').firstElementChild;
+    const sheetOpen = () => !!row && row.isConnected && !document.getElementById('med-confirm-modal').classList.contains('hidden');
 
     const btn = document.getElementById('med-confirm-action-btn');
     await withSubmit(btn, async () => {
+        // A planned dose of this medicine still open near that time: only the
+        // person knows whether this was it (bd med-qwkt, kit LD1-LD2). The
+        // domain decides "open" and "near"; none, or a failed read: no question.
+        const dose = await Promise.resolve()
+            .then(() => apiCall(`/api/doses/open-near?med=${encodeURIComponent(medId)}&at=${encodeURIComponent(takenAt)}`))
+            .catch(() => null);
+        if (!sheetOpen()) return; // closed during a slow look-up: nothing asked or saved
+        if (dose && dose.occId) {
+            const words = _plannedDoseWords(dose);
+            const answer = await _askPlannedDose(dose, words, takenAt);
+            if (!answer) return; // nothing saved, the sheet stays
+            if (answer === 'planned') {
+                let already = false; // taken elsewhere meanwhile: that time stays, not this one
+                const onResult = (res) => { already = Number(res.unchanged) > 0; };
+                const taken = await _tlAct('take', [{ occIds: [dose.occId], takenAt, onResult }], [dose]);
+                if (!taken.length) return; // refused: said by then, the sheet stays
+                safeToast(already ? `Already taken: ${dose.name}.` : `${words.toast} marked taken`, 'info');
+                _startDosePause();
+                closeMedicationConfirmModal();
+                return;
+            }
+        }
         await logPastIntake(medId, takenAt, () => safeToast("Intake logged!", 'info'));
+        _startDosePause();
         closeMedicationConfirmModal();
     });
+}
+
+// How the question names a planned dose, in the dose's own zone as on the
+// timeline: "your 08:00 dose" today, "yesterday’s 20:00 dose", else "the 20:00
+// dose on Mon 21.12". The clock is the phone's 12 or 24-hour one.
+function _plannedDoseWords(dose) {
+    const at = new Date(dose.plannedAt);
+    const day = _tlDatePart(at.getTime(), dose.tz);
+    const days = Math.round((_tlDayMs(day) - _tlDayMs(_tlDatePart(Date.now(), dose.tz))) / 86400000);
+    const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: dose.tz });
+    const cap = (s) => s[0].toUpperCase() + s.slice(1);
+    if (days === 0) return { ask: `your ${time} dose`, name: `the ${time} dose`, start: `The ${time} dose`, toast: `${time} dose` };
+    const name = days === -1 ? `yesterday’s ${time} dose`
+        : days === 1 ? `tomorrow’s ${time} dose`
+            : `the ${time} dose on ${_tlDayName(day)}`;
+    return { ask: name, name, start: cap(name), toast: cap(name) };
+}
+
+// Resolves 'planned', 'extra' or null (Cancel, Back, a tap beside it).
+function _askPlannedDose(dose, words, takenAt) {
+    const at = new Date(takenAt);
+    const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const day = _tlDatePart(at.getTime());
+    const taken = day === _tlDatePart(Date.now()) ? `taken at ${time}` : `taken ${_tlDayName(day)} at ${time}`;
+    return safeChoose(`${[dose.name, dose.dosage].filter(Boolean).join(' · ')}, ${taken}`, [
+        { value: 'planned', label: `Yes, ${words.name}`, sub: 'Marks it as taken' },
+        { value: 'extra', label: 'No, an extra dose', sub: `${words.start} stays open` },
+    ], { title: `Was this ${words.ask}?`, focusCancel: true, tapPause: true });
 }
 
 // The one log_past write (the log_past sheet above, and Today's Log → Med →
@@ -1228,7 +1318,7 @@ async function unlogPastIntake(intakeId) {
     const handles = [await _applyOptimisticTimeline((rows) => rows.filter((r) => String(r.occId) !== String(intakeId)))];
     let res;
     try {
-        res = await apiCall(`/api/medications/log-past/${encodeURIComponent(intakeId)}`, 'DELETE');
+        res = await apiCall(`/api/medications/log-past/${encodeURIComponent(intakeId)}`, 'DELETE', null, { deleting: true });
     } catch (e) {
         await _rollbackOptimistic(handles);
         throw e;
@@ -1331,6 +1421,7 @@ async function snoozeMedicationConfirm() {
         if (!failed.size) safeToast(`Snoozed for ${MED_SNOOZE_MINUTES} minutes`, 'info');
 
         refreshMedsAfterMutation();
+        _startDosePause();
         closeMedicationConfirmModal();
     });
 }

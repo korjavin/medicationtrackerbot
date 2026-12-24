@@ -4,7 +4,8 @@
 // resolves, then roll back on POST/DELETE failure.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
+import { slowWrites } from './helpers/slow-writes.js';
 
 function installApiCache(window, seed = {}) {
     const map = new Map(Object.entries(seed));
@@ -170,6 +171,39 @@ describe('features/health.js — diary notes optimistic write conversion', () =>
         }
         // Composer was NOT reset on failure.
         expect(textarea.value).toBe('will fail');
+    });
+
+    it('Save pressed again during a slow save stores one note; a failed one can be saved again (bd med-xngb)', async () => {
+        const { window, document } = env;
+        installApiCache(window, { diary_notes: [] });
+        const store = slowWrites(window, '/api/notes');
+        await window.loadNotes(); // binds the composer
+        window.loadNotes = vi.fn();
+        const textarea = document.getElementById('notes-textarea');
+        const save = document.getElementById('notes-save-btn');
+        const type = (text) => {
+            textarea.value = text;
+            textarea.dispatchEvent(new window.Event('input', { bubbles: true }));
+        };
+        type('slept well');
+        save.click();
+        save.click();
+        await store.settle();
+        type('slept well'); // a key pressed meanwhile does not wake the button
+        expect(save.disabled).toBe(true);
+        save.click();
+        await store.answer(false);
+        expect(store.stored).toEqual([]);
+        expect(textarea.value).toBe('slept well');
+        expect(save.disabled).toBe(false);
+        save.click();
+        save.click();
+        await store.answer();
+        expect(store.stored.map((n) => n.content)).toEqual(['slept well']);
+        expect(textarea.value).toBe('');
+        expect(save.disabled).toBe(true); // nothing to save
+        type('next');
+        expect(save.disabled).toBe(false);
     });
 
     it('deleteNote removes the matching row from cached diary_notes before DELETE resolves', async () => {
@@ -355,8 +389,14 @@ describe('features/health.js notes — row delete undoes from the toast (med-xso
         window.apiCall = vi.fn(async (_url, method) => (method === 'DELETE' ? { ok: true } : null));
         window.loadNotes = vi.fn();
 
+        const tapPause = holdTapPause(window);
         const ctl = window.deleteNote(2);
         await vi.waitFor(() => expect(cache.get('diary_notes').map((n) => n.id)).toEqual([1]));
+        document.querySelector('.wg-toasts .wg-toast__undo').click();
+        // The second tap of a double tap on Delete: Undo is dead for its first 1.5 s (med-rnn7).
+        expect(document.querySelector('.wg-toasts .wg-toast__undo').getAttribute('aria-disabled')).toBe('true');
+        expect(cache.get('diary_notes').map((n) => n.id)).toEqual([1]);
+        tapPause.end();
         document.querySelector('.wg-toasts .wg-toast__undo').click();
 
         expect(await ctl.done).toBe('undone');
@@ -373,7 +413,7 @@ describe('features/health.js notes — row delete undoes from the toast (med-xso
         window.loadNotes = vi.fn();
 
         expect(await window.deleteNote(2).flush()).toBe('deleted');
-        expect(window.apiCall).toHaveBeenCalledWith('/api/notes/2', 'DELETE');
+        expect(window.apiCall).toHaveBeenCalledWith('/api/notes/2', 'DELETE', null, { deleting: true });
         expect(document.querySelector('.wg-toast')).toBeNull();
     });
 });

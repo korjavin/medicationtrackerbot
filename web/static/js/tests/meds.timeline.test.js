@@ -11,7 +11,7 @@
 // Rows act on their own occIds through POST /api/doses/act.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
 import { installApiCache } from './helpers/cloud-shim-harness.js';
 
 // Fri 23.10.2026 12:49 UTC = 14:49 in Berlin (CEST), 08:49 in New York (EDT).
@@ -200,6 +200,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
     beforeEach(() => {
         env = loadFrontendEnv();
         env.window.Date.now = () => NOW;
+        env.loadMeds = env.window.loadMeds;
         env.window.loadMeds = async () => {};
     });
 
@@ -948,6 +949,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 ? dose({ med: 3, at: '2026-10-23T19:35:00.000Z', localDate: '2026-10-23', localTime: '21:35', state: 'upcoming' })
                 : r));
             const server = await serve(fixture);
+            const pause = holdTapPause(env.window);
             const nextRow = () => card(env.document).querySelectorAll('.wg-timeline__row')[0];
             button(nextRow(), 'Take').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(1));
@@ -958,6 +960,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             }));
             await settle();
             await vi.waitFor(() => expect(nextRow().dataset.occIds).toBe(fixture.find((r) => r.medId === '3' && r.plannedAt === '2026-10-23T19:35:00.000Z').occId));
+            pause.end();
             button(nextRow(), 'Take').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(2));
             await vi.waitFor(async () => expect(await env.window.DataStore.getCached('next_intake')).toEqual({
@@ -974,6 +977,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         it('"Next today" outside the window: a row tap opens the take sheet with "Due at 21:30. Mark taken now?", nothing posted until Take', async () => {
             const fixture = normalDay();
             const server = await serve(fixture);
+            const pause = holdTapPause(env.window);
             const next = card(env.document).querySelectorAll('.wg-timeline__row')[0];
             const occIds = next.dataset.occIds.split(' ');
             expect(next.querySelector('button')).toBeNull();
@@ -987,8 +991,288 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await env.window.confirmSelectedMedications();
             expect(server.posts).toEqual([{ action: 'take', occ_ids: occIds }]);
             // The note belongs to that sheet only.
+            pause.end();
             yesterday().querySelector('.wg-timeline__row[data-state="due"]').click();
             expect(env.document.querySelector('#med-confirm-hint [data-early-take]')).toBeNull();
+        });
+
+        // testscenarios/common/med-second-tap.yaml (bd med-jr5c): the next dose
+        // moves up under the finger, so a quick second tap took that one too.
+        describe('the tap pause after a Take or Skip', () => {
+            const threeSlots = () => [
+                berlin(1, '2026-10-22', '08:20', 'due'),
+                berlin(2, '2026-10-23', '08:20', 'due'),
+                berlin(3, '2026-10-23', '13:00', 'due'),
+            ];
+            const dueRow = () => card(env.document).querySelector('.wg-timeline__row[data-state="due"]');
+            const press = (label) => button(dueRow(), label);
+            // The buttons and, for a screen reader, the tappable rows.
+            const pausedButtons = () => [...env.document.querySelectorAll('#med-timeline-list .wg-btn, #med-timeline-list .wg-timeline__row[role="button"]')]
+                .filter((b) => b.closest('.wg-timeline__row, .wg-timeline__bulk'))
+                .map((b) => b.getAttribute('aria-disabled'));
+
+            it.each([
+                ['two taps on Take', 'Take', ['Take']],
+                ['three taps on Take', 'Take', ['Take', 'Take']],
+                ['two taps on Skip', 'Skip', ['Skip']],
+                ['Take, then Skip', 'Take', ['Skip']],
+            ])('%s write one dose; one tap after the pause writes the next', async (_name, first, then) => {
+                const fixture = threeSlots();
+                const [, morning, noon] = fixture.map((r) => r.occId);
+                const server = await serve(fixture);
+                const pause = holdTapPause(env.window);
+                press(first).click();
+                await vi.waitFor(() => expect(dueRow().dataset.occIds).toBe(morning));
+                then.forEach((label) => press(label).click());
+                await settle();
+                await settle();
+                then.forEach((label) => press(label).click()); // after the save's own reload too
+                const action = first.toLowerCase();
+                expect(server.posts).toEqual([{ action, occ_ids: [noon] }]);
+                const starts = pause.starts();
+                pause.end();
+                await settle();
+                // No tap was kept, none renewed the pause.
+                expect(server.posts).toHaveLength(1);
+                expect(pause.starts()).toBe(starts);
+                press(first).click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+                expect(server.posts[1]).toEqual({ action, occ_ids: [morning] });
+            });
+
+            it('every Take, Skip, bulk pair and row ignores taps, Enter and Space; a redraw neither ends nor renews it', async () => {
+                const server = await serve([...pileUp(), berlin(4, '2026-10-23', '13:00', 'due'), berlin(3, '2026-10-23', '12:00', 'due')]);
+                const pause = holdTapPause(env.window);
+                expect(pausedButtons().every((v) => v === null)).toBe(true); // opens without a pause
+                press('Take').click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+                await settle();
+                await settle();
+                const starts = pause.starts();
+                await env.window.loadTimeline(); // as a sync or the dose clock does
+                expect(pausedButtons().length).toBeGreaterThan(4);
+                expect(pausedButtons().every((v) => v === 'true')).toBe(true);
+                env.document.querySelectorAll('#med-timeline-list .wg-timeline__row, #med-timeline-list .wg-timeline__row .wg-btn, #med-timeline-list .wg-timeline__bulk .wg-btn').forEach((el) => {
+                    el.click();
+                    ['Enter', ' '].forEach((key) => el.dispatchEvent(new env.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
+                });
+                await settle();
+                expect(server.posts).toHaveLength(1);
+                expect(modalOpen()).toBe(false);
+                expect(pause.starts()).toBe(starts);
+                // The focus stays where it was, and Tab is not swallowed.
+                const kept = press('Take');
+                kept.focus();
+                const tab = new env.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+                kept.dispatchEvent(tab);
+                expect(tab.defaultPrevented).toBe(false);
+                pause.end();
+                expect(env.document.activeElement).toBe(kept);
+                expect(pausedButtons().every((v) => v === null)).toBe(true);
+                dueRow().click();
+                expect(modalOpen()).toBe(true);
+            });
+
+            it('a refused Take comes back paused, and takes again after the pause', async () => {
+                const fixture = threeSlots();
+                const noon = fixture[2].occId;
+                const server = await serve(fixture, { fail: true });
+                env.window.safeAlert = vi.fn();
+                const pause = holdTapPause(env.window);
+                press('Take').click();
+                await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalled());
+                await vi.waitFor(() => expect(dueRow().dataset.occIds).toBe(noon));
+                press('Take').click();
+                await settle();
+                expect(server.posts).toHaveLength(1);
+                pause.end();
+                press('Take').click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+                expect(server.posts[1].occ_ids).toEqual([noon]);
+            });
+
+            // WebView 124 on a slow emulator: the page was busy across the end
+            // of the pause and got a tap made 0.9 s after the first only then.
+            // The pause ended a moment ago; `at` is on performance.now()'s clock,
+            // as a browser's timeStamp is (jsdom's is not).
+            const justAfterPause = async () => {
+                const server = await serve(threeSlots());
+                const pause = holdTapPause(env.window);
+                press('Take').click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+                await settle();
+                await settle();
+                const clock = vi.spyOn(env.window.performance, 'now');
+                clock.mockReturnValue(10000);
+                pause.end();
+                clock.mockReturnValue(10200);
+                const fire = async (Type, name, at, init = {}, pointer = {}, target = press('Take')) => {
+                    const e = Object.assign(new env.window[Type](name, { bubbles: true, cancelable: true, ...init }), { isPrimary: true, pointerType: 'touch', ...pointer });
+                    Object.defineProperty(e, 'timeStamp', { value: at });
+                    target.dispatchEvent(e);
+                    await settle();
+                };
+                return { server, clock, fire };
+            };
+
+            it('a press made in the pause but delivered after it does nothing: a late click, a finger down in it and up after it, a late key', async () => {
+                const { server, fire } = await justAfterPause();
+                await fire('MouseEvent', 'click', 9400, { detail: 1 });
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'click', 10100, { detail: 1 });
+                // A second finger while the first is down changes nothing.
+                await fire('MouseEvent', 'pointerdown', 9960);
+                await fire('MouseEvent', 'pointerdown', 10050, {}, { isPrimary: false });
+                await fire('MouseEvent', 'pointercancel', 10060, {}, { isPrimary: false });
+                await fire('MouseEvent', 'click', 10110, { detail: 1 });
+                // Nor does a mouse click elsewhere; an older WebView's click does not name its pointer.
+                for (const named of [true, false]) {
+                    const click = (pointerType) => (named ? { pointerType } : { pointerType: undefined });
+                    const mouse = { pointerType: 'mouse' };
+                    await fire('MouseEvent', 'pointerdown', 9970);
+                    await fire('MouseEvent', 'pointerdown', 10050, {}, mouse, env.document.body);
+                    await fire('MouseEvent', 'pointerup', 10060, {}, mouse, env.document.body);
+                    await fire('MouseEvent', 'click', 10060, { detail: 1 }, click('mouse'), env.document.body);
+                    await fire('MouseEvent', 'pointerup', 10110);
+                    await fire('MouseEvent', 'click', 10110, { detail: 1 }, click('touch'));
+                }
+                const key = new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                Object.defineProperty(key, 'timeStamp', { value: 9400 });
+                press('Take').dispatchEvent(key);
+                expect(key.defaultPrevented).toBe(true);
+                expect(server.posts).toHaveLength(1);
+                // The next finger goes down after the pause.
+                await fire('MouseEvent', 'pointerdown', 10150);
+                await fire('MouseEvent', 'click', 10180, { detail: 1 });
+                expect(server.posts).toHaveLength(2);
+            });
+
+            it('a finger that goes down in the pause and is held long after it does nothing', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(60000);
+                await fire('MouseEvent', 'pointerup', 59990);
+                await fire('MouseEvent', 'click', 59990, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+                await fire('MouseEvent', 'click', 59995, { detail: 1 });
+                expect(server.posts).toHaveLength(2);
+            });
+
+            // #1909's device runs had clicks of held presses without a touchend.
+            it('a held press whose lift the page missed does nothing when it clicks 3 s after it went down', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(12950);
+                await fire('MouseEvent', 'click', 12950, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+            });
+
+            it('a held press whose click a busy page gets almost 3 s after the lift does nothing', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(12000);
+                await fire('MouseEvent', 'pointerup', 12000);
+                clock.mockReturnValue(15000);
+                await fire('MouseEvent', 'click', 12005, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+            });
+
+            // Without a usable time of its own a click counts as made when it arrives.
+            it.each([['0', 0], ['missing', undefined], ['NaN', NaN], ['a Date', NOW], ['behind the finger-down', 5]])(
+                'a click whose timeStamp is %s belongs to a lift just before it, not to one long over', async (_name, at) => {
+                    const { server, clock, fire } = await justAfterPause();
+                    await fire('MouseEvent', 'pointerdown', 9950);
+                    await fire('MouseEvent', 'pointerup', 10190);
+                    await fire('MouseEvent', 'click', at, { detail: 1 });
+                    expect(server.posts).toHaveLength(1);
+                    await fire('MouseEvent', 'pointerdown', 9950);
+                    await fire('MouseEvent', 'pointerup', 10190);
+                    clock.mockReturnValue(60000);
+                    await fire('MouseEvent', 'click', at, { detail: 1 });
+                    expect(server.posts).toHaveLength(2);
+                },
+            );
+
+            it('a click long after a lift that made none is not that finger\'s, also when it does not name its pointer', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'pointerup', 9990);
+                clock.mockReturnValue(11300);
+                await fire('MouseEvent', 'click', 11290, { detail: 1 }, { pointerType: undefined });
+                expect(server.posts).toHaveLength(2);
+            });
+
+            it.each([
+                ['no timeStamp', undefined, 0],
+                ['timeStamp 0', 0, 0],
+                ['timeStamp NaN', NaN, 0],
+                ['a Date timeStamp', NOW, 1],
+                ['a click without its own pointerdown, after a tap in the pause', 10190, 1, 'clicked'],
+                ['a click no pointer made, a finger having gone down in the pause', 10190, 0, true],
+                ['a click without its own pointerdown, 15 s after a finger down in the pause whose lift never came', 24950, 1, true, 24950],
+                ['the same after the phone slept, the click\'s clock 10 s behind', 15000, 1, true, 25000],
+                ['a clock left behind by a sleeping phone', 5, 1, false, 11600],
+            ])('a press after the pause always works: %s', async (_name, at, detail, downInPause = false, now = 10200) => {
+                const { server, clock, fire } = await justAfterPause();
+                if (downInPause) await fire('MouseEvent', 'pointerdown', 9950);
+                if (downInPause === 'clicked') await fire('MouseEvent', 'click', 9960, { detail: 1 });
+                clock.mockReturnValue(now);
+                await fire('MouseEvent', 'click', at, { detail });
+                await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+            });
+
+            it.each([
+                ['Enter', { detail: 0 }, { pointerType: '' }],
+                ['a click that does not name its pointer', { detail: 1 }, { pointerType: undefined }],
+                ['a click of a type that never went down', { detail: 1 }, { pointerType: 'pen' }],
+            ])('a finger down in the pause that scrolls away does not hold up what follows: %s', async (name, init, pointer) => {
+                const { server, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'pointercancel', 9990);
+                if (name === 'Enter') await fire('KeyboardEvent', 'keydown', 10190, { key: 'Enter' });
+                await fire('MouseEvent', 'click', 10190, init, pointer);
+                expect(server.posts).toHaveLength(2);
+            });
+
+            // A lift without a click (the finger slid off the button) leaves no time behind for these either.
+            it.each([
+                ['Enter', { detail: 0 }, { pointerType: '' }],
+                ['a click without a pointer', { detail: 1 }, { pointerType: '' }],
+            ])('a finger lifted without a click does not hold up what follows: %s', async (_name, init, pointer) => {
+                const { server, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'pointerup', 9990);
+                await fire('MouseEvent', 'click', 10190, init, pointer);
+                expect(server.posts).toHaveLength(2);
+            });
+
+            it.each([
+                ['Take', () => env.window.confirmSelectedMedications()],
+                ['Skip', () => env.window.skipSelectedMedications()],
+                ['Snooze', () => env.window.snoozeMedicationConfirm()],
+                ['An edit', () => {
+                    env.document.querySelector('#med-confirm-state [data-dose-state="pending"]').click();
+                    return env.window.updateIntakeHistory();
+                }, 'taken'],
+            ])('%s in the dose sheet: the page behind is paused when a slow save closes it', async (_name, act, state = 'due') => {
+                const server = await serve([...threeSlots(), berlin(4, '2026-10-22', '13:00', 'taken', { takenAt: '2026-10-22T11:02:00.000Z' })]);
+                const pause = holdTapPause(env.window);
+                env.document.querySelector(`#med-timeline-list .wg-timeline__row[data-state="${state}"]`).click();
+                expect(modalOpen()).toBe(true);
+                const release = server.hold();
+                const done = act();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+                pause.end(); // the save outlasts the first pause
+                release();
+                await done;
+                expect(modalOpen()).toBe(false);
+                const take = button(card(env.document), 'Take');
+                take.click();
+                take.closest('.wg-timeline__row').click();
+                await settle();
+                expect(server.posts).toHaveLength(1);
+                expect(modalOpen()).toBe(false);
+            });
         });
 
         it('row Skip on a History day\'s pending dose skips that dose, and a failed write rolls the row back', async () => {
@@ -1002,7 +1286,12 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await settle();
             await settle();
             expect(env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${occId}"]`).dataset.state).toBe('due');
-            expect(env.window.safeAlert).toHaveBeenCalledWith("Couldn't update: Allopurinol. Please try again.");
+            expect(env.window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 08:20( AM)?\. Please try again\.$/));
+
+            // A caller's own row goes before the timeline's: the time in the zone that page shows (bd med-jza7).
+            const row = fixture.find((r) => r.occId === occId);
+            await env.window._tlAct('skip', [{ occIds: [occId] }], [{ occId, medId: row.medId, plannedAt: row.plannedAt, tz: 'UTC' }]);
+            expect(env.window.safeAlert).toHaveBeenLastCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 06:20( AM)?\. /));
         });
 
         // bd med-2l38: one refused id used to roll the whole batch back, so the
@@ -1019,7 +1308,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             env.window.apiCall = vi.fn(async (p, m, b) => (m === 'POST' ? answer(p, m, b) : null));
             button(yesterday(), 'Mark all taken').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(2));
-            await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalledWith("Couldn't update: Lercanidipin. Please try again."));
+            await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't update: Lercanidipin 08:20( AM)?\. Please try again\.$/)));
             await settle();
             const state = (id) => env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${id}"]`).dataset.state;
             expect(state(refused)).toBe('due');
@@ -1164,6 +1453,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             env.window.loadMeds = async () => {};
             const fixture = pileUp();
             const server = await serve(fixture);
+            const pause = holdTapPause(env.window);
             const skipIds = fixture.filter((r) => r.localDate === '2026-10-22' && r.state === 'due').map((r) => r.occId);
             yesterday().querySelector('.wg-timeline__bulk .wg-btn--ghost').click();
             const toast = await vi.waitFor(() => {
@@ -1175,6 +1465,11 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(toast.classList.contains('wg-toast--ok')).toBe(true);
             expect(toast.querySelector('.wg-toast__text').firstChild.textContent).toBe('6 doses skipped');
             expect(text(toast.querySelector('.wg-toast__text small'))).toBe('Thu 22.10');
+            // Dead at first: it can come up under the finger (bd med-jr5c).
+            toast.querySelector('.wg-toast__undo').click();
+            await settle();
+            expect(server.posts).toHaveLength(1);
+            pause.end();
             toast.querySelector('.wg-toast__undo').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(2));
             expect(server.posts[1]).toEqual({ action: 'undo', occ_ids: skipIds });
@@ -1256,7 +1551,20 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         expect(toast.mock.calls.at(-1)[0]).toBe('Telegram reminder out of date for 2 medications: log them in the app.');
 
         opts.action.onClick();
+        const noteText = () => text(document.querySelector('#med-timeline-list .wg-timeline__stale .wg-note__body span'));
         await vi.waitFor(() => expect(document.querySelector('#med-timeline-list .wg-timeline__stale')).not.toBeNull());
+        expect(noteText()).toMatch(/^Reminder for \d\d:\d\d .+ is out of date\. Pick the dose you mean\.$/);
+
+        // WD17 (bd med-3p2h.4): from the phone's "Take not logged" dialog the
+        // note has its own words (notification-actions.js notLoggedCopy), a med
+        // name as text, never markup; the next Telegram tap reads as before.
+        window.showMedsReminderOutOfDate({
+            medId: '3', scheduled: info.scheduled, note: { lead: 'Take not logged for <i>Met</i> 08:20.', text: 'If the <i>dose</i> is not marked taken below, log it.' },
+        });
+        await vi.waitFor(() => expect(noteText()).toBe('Take not logged for <i>Met</i> 08:20. If the <i>dose</i> is not marked taken below, log it.'));
+        window.queueMedsReminderOutOfDate(info);
+        toast.mock.calls.at(-1)[2].action.onClick();
+        await vi.waitFor(() => expect(noteText()).toMatch(/is out of date\. Pick the dose you mean\.$/));
     });
 
     it('after a zone change rows keep their own date, and the same local time in two zones never merges', async () => {
@@ -1319,6 +1627,58 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         expect(list.querySelector('.wg-section')).toBeNull();
         expect(list.querySelector('.wg-tl-focus')).toBeNull();
         expect(document.getElementById('add-btn').hidden).toBe(true);
+    });
+
+    it('the medicines could not be read: an error with Retry, never "No medications yet"; Retry reads them again', async () => {
+        const { document, window } = env;
+        document.documentElement.classList.add('wg-local-vault');
+        window.loadMeds = env.loadMeds;
+        window.medications = [];
+        let fails = true;
+        const reads = [];
+        window.apiCall = vi.fn(async (path) => {
+            if (String(path).startsWith('/api/doses')) return [];
+            if (!String(path).startsWith('/api/medications')) return null;
+            reads.push(path);
+            return fails ? null : MEDS;
+        });
+        await window.loadTimeline();
+        const list = document.getElementById('med-timeline-list');
+        expect(text(list)).toBe('Couldn’t load this.Retry');
+        fails = false;
+        const before = reads.length;
+        await window.loadTimeline();
+        expect(reads.length).toBe(before + 1);
+        expect(text(list)).not.toContain('Couldn’t load this.');
+        document.documentElement.classList.remove('wg-local-vault');
+    });
+
+    // A sync at the start, or a save, invalidates while the first read runs.
+    it.each([
+        ['without an account', true, 'medicines', MEDS], ['without an account', true, 'no medicines', []],
+        ['with an account', false, 'medicines', MEDS], ['with an account', false, 'no medicines', []],
+    ])('the first reads are thrown away by an invalidation, %s (%s), %s: no error', async (_, local, __, meds) => {
+        const { document, window } = env;
+        document.documentElement.classList.toggle('wg-local-vault', local);
+        installApiCache(window);
+        window.loadMeds = env.loadMeds;
+        window.medications = [];
+        const seen = new Set();
+        window.apiCall = vi.fn(async (path) => {
+            const route = String(path).split('?')[0] + (String(path).includes('status=') ? '?status' : '');
+            if (!/^\/api\/(doses|medications)/.test(route)) return null;
+            if (!seen.has(route)) {
+                seen.add(route);
+                await window.DataStore.invalidateTags(['medications', 'history']);
+            }
+            return route.startsWith('/api/doses') ? [] : meds;
+        });
+        await window.loadTimeline();
+        const said = text(document.getElementById('med-timeline-list')) + text(document.getElementById('med-list'));
+        expect(seen.size).toBe(3);
+        expect(said).not.toMatch(/Couldn|Nothing to show|No cached/);
+        expect(said.includes('No medications yet')).toBe(meds.length === 0);
+        document.documentElement.classList.remove('wg-local-vault');
     });
 
     it('a route that does not answer leaves no blank pane', async () => {

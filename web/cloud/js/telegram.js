@@ -76,13 +76,54 @@ const DEFAULT_PREFS_PORT = {
 
 // getStatus returns the parsed status object, or { enabled: false } when the
 // endpoint is absent (Telegram disabled → routes not registered → non-2xx).
-export async function getStatus() {
+// polling: a page already waiting on Telegram takes a 5xx as a blip and asks
+// again, instead of ending the wait (med-w6gx.58).
+export async function getStatus({ polling = false } = {}) {
   try {
     return await apiJSON('/api/telegram/status');
   } catch (e) {
-    if (e.status && e.status !== 401) return { enabled: false, state: 'none' };
+    if (e.status && e.status !== 401 && !(polling && e.status >= 500)) return { enabled: false, state: 'none' };
     throw e;
   }
+}
+
+// The server keeps no reminder text for an account without a bot
+// (med-w6gx.58), so rows uploaded before the link are blank: upload the
+// schedule again once this page sees the bot linked. The signup wizard has no
+// app context yet; the app's own boot uploads after it. A failed upload gets
+// one more try here; after that the next return to the app uploads
+// (cloud-boot.js).
+function refillReminderText(ctx, retry = true) {
+  import('./reminders.js')
+    .then(async ({ limitReturnUploads, recomputeAndPush }) => {
+      limitReturnUploads(false); // until this upload is accepted
+      await recomputeAndPush(ctx);
+      if (linkSeen.get(ctx)) limitReturnUploads(true);
+    })
+    .catch((e) => {
+      console.error('[telegram] reminder upload after linking failed', e);
+      if (retry) setTimeout(() => refillReminderText(ctx, false), POLL_MS);
+    });
+}
+
+// Whether this page last saw a chat linked, kept across Settings visits. Only
+// a change counts: opening Settings without a bot is none. After an unlink
+// Start may be pressed with Settings closed, so every return to the app
+// uploads until a link is seen (reminders.js recomputeOnReturn).
+const linkSeen = new WeakMap(); // app ctx -> boolean
+function noteLink(linked) {
+  const ctx = window.MedTrackerCloud?.ctx;
+  if (!ctx) return;
+  const before = linkSeen.get(ctx);
+  linkSeen.set(ctx, linked);
+  if (before === undefined || before === linked) return;
+  if (linked) {
+    refillReminderText(ctx);
+    return;
+  }
+  import('./reminders.js')
+    .then(({ limitReturnUploads }) => { if (!linkSeen.get(ctx)) limitReturnUploads(false); })
+    .catch((e) => console.error('[telegram] could not lift the upload limit', e));
 }
 
 // mountTelegram renders the Telegram setup UI into container, driven by the
@@ -111,7 +152,10 @@ export async function mountTelegram(container, opts = {}) {
   const steps = (n) => (inWizard ? '' : `<div class="wg-steps" role="img" aria-label="Step ${n} of 3">${
     [1, 2, 3].map((i) => `<i class="${i < n ? 'is-done' : i === n ? 'is-now' : ''}"></i>`).join('')}</div>`);
   // Settings reads this stamp for its Telegram row (integrations.js).
-  const stamp = (state) => { container.dataset.tgState = state; };
+  const stamp = (state) => {
+    container.dataset.tgState = state;
+    if (state !== 'disabled' && state !== 'error') noteLink(state === 'linked'); // those two say nothing about the link
+  };
   let timer = null;
 
   const stopPolling = () => {
@@ -133,7 +177,7 @@ export async function mountTelegram(container, opts = {}) {
       }
       const myTimer = timer;
       try {
-        const s = await getStatus();
+        const s = await getStatus({ polling: true });
         // While this fetch was in flight another path (reset, unlink, a state
         // transition) may have repainted and stopped/replaced polling; the
         // response is stale — rendering it would repaint a dead page and
@@ -205,7 +249,10 @@ export async function mountTelegram(container, opts = {}) {
         <p>Optional. Link a personal Telegram bot to log food, readings,
            medications and workouts by chat, ask about your data, and get your
            reminders there. Reminder text and the messages you send pass
-           through this server unencrypted.</p>
+           through this server unencrypted. The text of a coming Telegram
+           reminder is stored on our server in a form we can read until it is
+           sent or you unlink Telegram; with detailed reminders it includes
+           medication names.</p>
         <div class="${C.acts}">
           <button id="tg-accept" class="wg-btn wg-btn--primary">Set up my bot</button>
           <button id="tg-skip" class="wg-btn wg-btn--ghost">Skip</button>
@@ -218,22 +265,26 @@ export async function mountTelegram(container, opts = {}) {
              that bot.</p>
           <p><strong>Reminders it sends carry text.</strong> Telegram messages
              cannot be end-to-end encrypted through a bot, so your device hands
-             the server the exact reminder words to forward. By default that text
-             is <em>detailed</em> — it names the medication ("Time to take:
-             Lisinopril 10 mg"). Switch <em>Telegram reminder text</em> to
-             <em>Generic</em> in Settings → Reminders &amp; notifications and it sends only
-             "Medication time" instead, with no names leaving your vault.</p>
+             the server the exact reminder words to forward. With
+             <em>Detailed</em>, that text names the medication ("Time to take:
+             Lisinopril 10 mg"). With <em>Generic</em> it says "Medication
+             time". You choose in Settings → Reminders &amp; notifications.</p>
           <p><strong>Messages you send transit the relay.</strong> Telegram sees
              them, and because a bot cannot be end-to-end encrypted they pass
              through this server in the clear — but the server seals each one the
-             moment it arrives and never reads what it means: no parsing, no AI,
-             no logs. Only your unlocked app opens and acts on them, which is why
+             moment it arrives. It reads only a command at the start, such as /help,
+             runs no AI on the text and doesn't log it. If your app then uses the
+             free trial's AI, the text goes through our server to the AI. A Mi Band backup (.nxk) is the exception: the server opens
+             it, then seals the result. Only your unlocked app opens and acts on
+             your messages, which is why
              the bot replies "Queued" first and fills in the result once your app
              records it. Photos are fetched through the server but never stored
              there.</p>
-          <p>Everything else — your medications, readings, notes — stays
-             encrypted at rest. Only the reminder text you choose to send, and the
-             messages you type to the bot, cross this channel.</p>
+          <p>Your vault stays encrypted on our server. What crosses this
+             channel: the reminder text, the messages you send to the bot, and the
+             answers of the bot and the assistant with any health data in them. The text of a coming
+             reminder is stored on our server in a form we can read until it is
+             sent or you unlink Telegram.</p>
         </details>${BYO_DETAILS_HTML}
       </section>`;
 
@@ -425,7 +476,7 @@ export async function mountTelegram(container, opts = {}) {
           btn.disabled = false;
           result.textContent = res.ok
             ? 'Sent — check your Telegram chat.'
-            : 'Could not send. Open your bot and tap Start, then retry.';
+            : 'Could not send. Open your bot and tap Start, then retry. If it still fails, tap Unlink and set up your bot again.';
         })
         .catch(() => {
           if (renderBlocked()) return;
@@ -444,6 +495,7 @@ export async function mountTelegram(container, opts = {}) {
       fetch('/api/telegram', { method: 'DELETE' })
         .then((res) => {
           if (!res.ok) throw new Error('Could not unlink.');
+          shown = null; // the same bot linked again must repaint
           renderConsent();
         })
         .catch(showError);

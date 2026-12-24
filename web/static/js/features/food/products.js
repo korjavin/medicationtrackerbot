@@ -113,8 +113,11 @@ async function runCloudFoodSearch(query, requestId, { barcode } = {}) {
         // results we already rendered. Say so instead of silently reporting
         // zero matches — the user typed a query and deserves to know the
         // database is missing, not that their food doesn't exist (med-1j1).
+        // It rejects when the trial must be consented to again (bd
+        // med-w6gx.50): asked here; a no leaves the hint below.
+        const configured = () => window.CloudFoodSearch.remoteConfigured();
         if (typeof window.CloudFoodSearch.remoteConfigured === 'function'
-            && !(await window.CloudFoodSearch.remoteConfigured())) {
+            && !(await (window.TrialConsent ? window.TrialConsent.retryAfterConsent(configured) : configured()).catch(() => false))) {
             const hint = await remoteHint();
             if (myRequestId !== window.FoodProducts._getRequestId()) return;
             renderFoodAutocomplete(local, false, null);
@@ -618,7 +621,7 @@ async function deleteFoodProduct(id, displayName) {
         if (!ok) return;
 
         try {
-            await apiCall(`/api/food/products/${id}`, 'DELETE');
+            await apiCall(`/api/food/products/${id}`, 'DELETE', null, { deleting: true });
             window.FoodProducts.cache = [];
             if (window.MedTrackerDB) {
                 await window.MedTrackerDB.FoodProductsStore.clearCache();

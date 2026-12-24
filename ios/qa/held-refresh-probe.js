@@ -12,6 +12,7 @@
   };
   const visible = e => e && e.getClientRects().length && !e.closest('.hidden');
   const run = async (name, fn) => {
+    if (s.phase.startsWith(name + '-')) return; // a retap must not run it twice (QA.tapRecorded)
     try { s.phase = name + '-running'; s.error = ''; publish(); await fn(); s.phase = name + '-done'; }
     catch (e) { s.phase = name + '-error'; s.error = String(e?.message || e); }
     publish();

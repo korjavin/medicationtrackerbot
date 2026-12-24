@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { createVoiceLLMResponder } from '../../../cloud/js/voice-llm-responder.js';
+import { operatorName } from '../../../cloud/js/operator-name.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,6 +35,10 @@ function createEnv() {
         runScripts: 'outside-only',
     });
     const { window } = dom;
+
+    // The real helper, installed as installApiShim does (web/cloud/js/apishim.js,
+    // next to CloudWorkoutSheetAI).
+    window.operatorName = () => operatorName(window.document);
 
     // Default BYO seam: vault key present, signed URL resolves. Tests
     // override per-case (trial, consent, failures).
@@ -144,6 +149,10 @@ function createConversationEnv({ conv, setup } = {}) {
     // A fetch that throws on any URL: a fetch here is a leak. Trial tests
     // reassign window.fetch per-case.
     window.fetch = makeThrowingFetchStub();
+
+    // The real helper, installed as installApiShim does (web/cloud/js/apishim.js,
+    // next to CloudWorkoutSheetAI).
+    window.operatorName = () => operatorName(window.document);
 
     // Default BYO seam: vault key present, signed URL resolves.
     // Tests override per-case (trial, consent, failures).
@@ -1868,7 +1877,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
         const byoFetchSignedURL = vi.fn(async () => 'wss://byo.example/signed');
         const provision = vi.fn(async () => {
             // Mirrors elevenlabs-agent.js: provisioning needs the user's key.
-            if (!hasKey) throw new Error('Set your ElevenLabs API key in Settings → Integrations');
+            if (!hasKey) throw new Error('Set your ElevenLabs API key in Settings → AI & integrations');
             return 'agent-byo-1';
         });
         window.CloudElevenLabs = {
@@ -1911,7 +1920,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
         const { window, trialFetch, cleanup } = cloudEnv({ hasKey: false, trialFlag: false });
         try {
             await expect(window.WGCallAgent.fetchSignedURL())
-                .rejects.toThrow('Set your ElevenLabs API key in Settings → Integrations');
+                .rejects.toThrow('Set your ElevenLabs API key in Settings → AI & integrations');
             expect(trialFetch).not.toHaveBeenCalled();
         } finally {
             cleanup();
@@ -1932,7 +1941,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
         const { window, cleanup } = cloudEnv({ hasKey: false, trialFlag: true, trialStatus: 503 });
         try {
             await expect(window.WGCallAgent.fetchSignedURL())
-                .rejects.toThrow('Set your ElevenLabs API key in Settings → Integrations');
+                .rejects.toThrow('Set your ElevenLabs API key in Settings → AI & integrations');
         } finally {
             cleanup();
         }
@@ -1978,7 +1987,7 @@ describe('features/elevenlabs-call.js — trial-voice fallback precedence (cloud
             const err = await window.WGCallAgent.fetchSignedURL().catch((e) => e);
             expect(err.code).toBe('trial_consent_required');
             expect(err.scope).toBe('voice');
-            expect(err.message).toMatch(/needs your consent/);
+            expect(err.message).toMatch(/^Using the app provider's trial voice agent needs your consent/);
             expect(trialFetch).not.toHaveBeenCalled();
         } finally {
             cleanup();

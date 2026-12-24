@@ -100,6 +100,44 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     delete window.CloudWorkoutSheetAI;
   });
 
+  // bd med-w6gx.44, with the real feedback sheet mounted the way cloud-boot.js
+  // does where feedback has a recipient. SETS is parseSheetFromPhoto's shape
+  // (web/domain/workoutsheet.js:157).
+  it('Report this answer: only with a recipient; the sets as the AI read them; closing keeps the edits', async () => {
+    const { window, document } = env;
+    const link = document.getElementById('workout-scan-report-btn');
+    window.WorkoutScan._pending = { group: GROUP, planContext: { groupId: 5 }, sets: SETS, skipped: [], unit: 'kg' };
+    window.WorkoutScan.renderReview();
+    window.ModalManager.workoutScan.open();
+    expect(link.classList.contains('hidden')).toBe(true);
+    const { mountFeedbackLauncher } = await import('../../../cloud/js/feedback-ui.js');
+    await mountFeedbackLauncher(null, window);
+    expect(link.classList.contains('hidden')).toBe(false);
+
+    const reps = document.querySelector('[data-scan-reps]');
+    reps.value = '12';
+    window.WorkoutScan.report();
+    const modal = document.getElementById('feedback-modal');
+    const box = modal.querySelector('textarea');
+    expect(box.value).toBe('About an AI answer: workout scan');
+    modal.querySelector('[data-feedback-add-answer]').click();
+    expect(box.value).toBe('About an AI answer: workout scan\n\nThe answer:\n'
+      + 'Bench press, set 1, 8 reps, 60 kg\nBench press, set 2, 6 reps, 60 kg\nOverhead press, set 1, 10 reps');
+
+    modal.querySelector('[data-feedback-choice="cancel"]').click();
+    expect(document.getElementById('feedback-modal')).toBeNull();
+    expect(document.getElementById('workout-scan-modal').classList.contains('hidden')).toBe(false);
+    expect(document.querySelector('[data-scan-reps]')).toBe(reps);
+    expect(reps.value).toBe('12');
+
+    // No readable sets: the link stays, nothing to add.
+    window.WorkoutScan._pending = { ...window.WorkoutScan._pending, sets: [] };
+    window.WorkoutScan.renderReview();
+    expect(link.classList.contains('hidden')).toBe(false);
+    window.WorkoutScan.report();
+    expect(document.querySelector('#feedback-modal [data-feedback-add-answer]')).toBeNull();
+  });
+
   it('a cancelled picker resolves to no-op', async () => {
     const { window } = env;
     stubApi(window);
@@ -111,6 +149,33 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     expect(window.CloudWorkoutSheetAI.parseSheetFromPhoto).not.toHaveBeenCalled();
     expect(window.WorkoutScan._pending).toBeNull();
     delete window.CloudWorkoutSheetAI;
+  });
+
+  it('reps and weight wear the kit input, not a native-looking one (med-d4th)', () => {
+    const { window, document } = env;
+    window.WorkoutScan._pending = { sets: SETS, skipped: [], unit: 'kg' };
+    window.WorkoutScan.renderReview();
+    const inputs = [...document.querySelectorAll('#workout-scan-list input')];
+    expect(inputs).toHaveLength(SETS.length * 2);
+    expect(inputs.every((i) => i.classList.contains('wg-input'))).toBe(true);
+  });
+
+  it('each weight field shows its unit, filled or empty, and keeps it from readers (med-xvo5)', () => {
+    const { window, document } = env;
+    for (const unit of ['kg', 'lb']) {
+      window.WorkoutScan._pending = { sets: SETS, skipped: [], unit };
+      window.WorkoutScan.renderReview();
+      const weights = [...document.querySelectorAll('#workout-scan-list [data-scan-weight]')];
+      expect(weights.map((w) => w.value === '')).toEqual([false, false, true]);
+      for (const w of weights) {
+        const shown = w.parentElement.querySelector('.wg-affix__unit');
+        expect(w.parentElement.className).toBe('wg-affix wg-affix--unit');
+        expect(shown.textContent).toBe(unit);
+        expect(shown.getAttribute('aria-hidden')).toBe('true');
+        expect(w.getAttribute('aria-label')).toContain(`(${unit})`);
+        expect(w.placeholder).toBe('');
+      }
+    }
   });
 
   it('readList converts lb rows to kg and drops emptied rows', () => {
@@ -172,6 +237,28 @@ describe('features/workout/scan.js (med-qj4.9)', () => {
     release({ sessionId: 9, logged: 2, failed: 0 });
     await first;
     expect(btn.disabled).toBe(false);
+    delete window.CloudWorkoutSheetAI;
+  });
+
+  it('a Log the storage failed keeps the sheet open, and Log again names the same scan (bd med-e20g)', async () => {
+    const { window, document } = env;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    window.requestTabRefresh = vi.fn();
+    window.WorkoutScan._pending = { id: 'a', group: GROUP, planContext: { groupId: 5 }, sets: SETS, skipped: [], unit: 'kg' };
+    window.WorkoutScan.renderReview();
+    window.ModalManager.workoutScan.open();
+    const log = vi.fn(async () => { throw Object.assign(new Error('may not have been saved'), { saveUnsure: true }); });
+    window.CloudWorkoutSheetAI = { logSheetAsSession: log };
+
+    const reps = document.querySelector('[data-scan-set] [data-scan-reps]');
+    reps.value = '3';
+    await window.WorkoutScan.confirm();
+    expect(window.safeAlert.mock.calls).toEqual([['may not have been saved']]);
+    expect(document.getElementById('workout-scan-modal').classList.contains('hidden')).toBe(false);
+    expect(reps.value).toBe('3');
+
+    await window.WorkoutScan.confirm();
+    expect(log.mock.calls.map(([arg]) => arg.scanId)).toEqual(['a', 'a']);
     delete window.CloudWorkoutSheetAI;
   });
 

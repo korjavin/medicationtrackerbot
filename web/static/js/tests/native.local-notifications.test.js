@@ -204,6 +204,14 @@ describe('native/local-notifications.js ios ops', () => {
         expect(loadAndroid().w.LocalNotifications.cap).toBe(200);
     });
 
+    // bd med-nt9p.78.1: restriction() asks only a shell that lists the op; the
+    // Android listing path runs in settings.cloud-notifications.test.js.
+    it('restriction() is null, with no call, on a shell that does not list the op', async () => {
+        const { w, sent } = load({ ios: true });
+        expect(await w.LocalNotifications.restriction()).toBeNull();
+        expect(sent).toEqual([{ op: 'shell.ops', args: {} }]);
+    });
+
     // bd med-inf4.5: the action queue ops (bridge contract v1, epic med-inf4)
     // and the live-page event the shell fires after a button press.
     it('actions / ackActions post their op; onAction runs on wg:notification-action', async () => {

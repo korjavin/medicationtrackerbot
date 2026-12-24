@@ -8,21 +8,27 @@ GitHub-hosted macOS runner via [`.github/workflows/ios.yml`](../.github/workflow
   the runner generates the `.xcodeproj` from it. Nothing generated is committed.
 - **Triggers:** PRs/pushes touching `ios/**`, `ios.yml`, or the web app the
   build bundles for local mode (`web/static/**`, `web/cloud/**`,
-  `web/domain/**`) run an unsigned simulator build only. `workflow_dispatch`
-  (any branch) also archives, signs and uploads to TestFlight. Go-only changes
-  never start it (macOS minutes cost ~10x Linux).
+  `web/domain/**`) start the workflow; its `build` job is an unsigned simulator
+  build. On a PR, `build` runs only when the PR changes `ios/**`, `ios.yml` or
+  `tests/visual/**`: the small Linux job `gate` decides, and builds when it
+  cannot tell. A web-only PR starts no Mac, and its web code gets the iOS build
+  on the push to master; the `ios-visual` / `ios-qa` labels still work on it.
+  `workflow_dispatch` (any branch) also archives, signs and uploads to
+  TestFlight. Go-only changes never start it (macOS minutes cost ~10x Linux).
 - `deploy.yml` ignores `ios/**` and `ios.yml`, so an iOS-only merge does not
   redeploy production.
 - Build number = the workflow run number, so every upload is unique.
 
 ## Owner decisions & testing
 
-- **Shape:** a thin Swift WKWebView shell over the remote account origin, not
-  Capacitor and not a local bundle (passkeys are bound to the account
-  subdomain; `window.Capacitor` is banned by CLAUDE.md rule 10). See
-  [The shell](#the-shell-bd-med-w6gx3).
-- **Product:** free (no in-app purchase), invite-only, iOS 18+, HealthKit
-  import, plus an opt-in write-back of BP and weight (epic med-8f4s).
+- **Shape:** a thin Swift WKWebView shell, not Capacitor (`window.Capacitor` is
+  banned by CLAUDE.md rule 10). Without an account it runs the web app bundled
+  in the build ([Local mode](#local-mode-the-bundled-app-on-wgapplocal-bd-med-o7zq4));
+  with one, the remote account origin, because passkeys are bound to the account
+  subdomain. See [The shell](#the-shell-bd-med-w6gx3).
+- **Product:** free (no in-app purchase), usable without an account (an invite
+  is needed only for sync), iOS 18+, HealthKit import, plus an opt-in
+  write-back of BP with its pulse, weight and workouts (epic med-8f4s).
 - **No local iOS builds.** Every build comes from
   [`.github/workflows/ios.yml`](../.github/workflows/ios.yml) and goes to
   TestFlight.
@@ -39,15 +45,14 @@ Guideline 4.2 (minimum functionality) rejects thin web wrappers, so the app
 must justify being an app. The owner's floor is the Apple Health (HealthKit)
 integration as core native value. Native capabilities today:
 
-- **Apple Health import** of blood pressure, weight, sleep and workouts
+- **Apple Health import** of blood pressure, weight, sleep and workouts, and
+  the opt-in write-back
   ([Apple Health import](#apple-health-import-bd-med-w6gx6)).
 - **Local notifications** for reminders, offline, no Web Push
   ([Reminders as local notifications](#reminders-as-local-notifications-bd-med-w6gx5)).
 - **Files export picker and print** for downloads and printouts
   ([Downloads and printing](#downloads-and-printing-bd-med-w6gx11)).
 - **Passkeys** through the system sheet (Associated Domains).
-
-The App Review notes lead with these, before reviewer access.
 
 ## Owner setup (GitHub → Settings → Secrets and variables → Actions)
 
@@ -114,7 +119,7 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   to the labeled PR re-run it), or
   `gh workflow run ios.yml --ref <branch> -f qa=true` (runs only `qa`: no
   build, no TestFlight, no visual). Run it once before each TestFlight batch.
-- **Job (bd med-5yr8):** `ios.yml` → fourteen `qa-part (<part>)` matrix jobs,
+- **Job (bd med-5yr8):** `ios.yml` → `qa-part (<part>)` matrix jobs,
   each its own 390pt iPhone ([`ios/qa/boot-sim.sh`](../ios/qa/boot-sim.sh),
   shared with `visual`), concurrency group `iOS-qa-<ref>-<part>`, 40 min
   timeout, `fail-fast: false`: **account** (OfflineAccount, AccountGone,
@@ -125,7 +130,10 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   Stash), **update** (UpdateBanner), **degraded** (DegradedBoot), **eu**
   (EURegister), **move** (MoveAccount), **held** (HeldRefresh; also waits for healthd), **reminders**
   (grant and cold notification tap), **reminders-denied** (refusal and iOS
-  Settings handoff), **pull-delete** (account pull and deletion), **rest**
+  Settings handoff), **ios-settings** (the app's page in iOS Settings, the one
+  part built in Release), **pull-delete** (account pull and deletion),
+  **swipe** (between a workout session's exercises, bd med-gvp5),
+  **local-state** (the lost database, bd med-4kmt.6), **rest**
   (every other class in the bundle; today Lock and
   Navigation). The class lists live once, in the workflow env `QA_PARTS`;
   rest is the bundle minus every listed class, so **a new class runs in rest
@@ -145,6 +153,10 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   reference. Missing references are `n/a`. Each claim through
   `QA.claimContinue` (the claim page's "Continue with" button, 120 s) prints
   its waited seconds; a wait over 60 s prints as `slow claim: N s`.
+  `Retaps: N` counts the second and third taps of `QA.tapRecorded` (at most
+  three, only when the page shows the last one did nothing); each such step
+  prints as `passed with retap` or `no reaction`, with every tap's seconds
+  after the page load.
   It uploads `ios-qa-<part>` (14 days): `<flow>-<step>.png`, every test's
   `<Class>-<test>-activities.json` timeline,
   a failed test's UI hierarchy (`<Class>-<test>-hierarchy.txt`) and
@@ -191,6 +203,15 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   from Settings → App lock → relaunch locked (no web view) → match; a failed check holds
   the lock with Unlock enabled and no re-prompt; home → back locks; Settings →
   App lock off → relaunch opens unlocked. Leaves the lock off.
+  `testLocalLockHome` (bd med-o7zq.48): Home while the row's check is open,
+  switching on and off, with the prompt unanswered and with its yes held until
+  the background (Debug-only `-wgQALockLate YES`).
+  `testLocalLockNotStored` (bd med-o7zq.50): the choice can't be stored
+  (Debug-only `-wgQALockUnstored YES`), on and off; stopped right after on; a
+  start without the lock's file.
+  `testLocalLockFromSettings` (bd med-o7zq.51): *Lock* flipped on the app's
+  real page in iOS Settings with the app in the background and with it
+  stopped: the next opening is locked; flipped off: asked once more.
 - **Backup flows** ([`FlowQABackupTests.swift`](../ios/UITests/FlowQABackupTests.swift),
   bd med-w6gx.23.4): `testBackupExport` — Save a backup → the passphrase
   sheet → *Backup ready* → Save to device, plain then with a
@@ -202,6 +223,19 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   saves and restores the same file through Files, checks typed Replace and
   corrupt-file refusal, and audits the vault through the `backup-audit` and
   `backup-sentinel` flow-only scenes.
+- **Lost-database flows** ([`FlowQALocalStateTests.swift`](../ios/UITests/FlowQALocalStateTests.swift),
+  bd med-4kmt.6, part `local-state`): the runner damages the stopped app's
+  files and SIGKILLs processes from outside (the Simulator's are the Mac's).
+  Database deleted → the loss screen at two starts → Restore through Files,
+  audited against the vault before; again → Start new → first run. Whole or
+  middle of the file garbage → the can't-open screen, no old numbers, nothing
+  deleted. WebKit's database process killed during saves, five rounds → one
+  reload, every record there, the reload message shown once; a minute behind the home screen → none.
+  `local.state` read back after a kill right after
+  its answer. A reminder rings behind the loss screen. The shell's
+  join-and-erase wipe is no loss. The page half,
+  [`ios/qa/local-state-probe.js`](../ios/qa/local-state-probe.js), is appended to
+  every QA bundle's `driver.js` and runs only on its own `?qa=state-*`.
 - **Stash flows** ([`FlowQAStashTests.swift`](../ios/UITests/FlowQAStashTests.swift),
   bd med-w6gx.23.3): the shell's stashes from the local
   side, as files in the container's `Application Support/{move,leave}/vault.json`:
@@ -220,7 +254,7 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   (×2) in `tests/visual/scenes.json` (the visual tiers skip them). US (the
   default) checks nothing in local mode → Settings → "Check names in" shows
   the local US line, a native tap picks EU → relaunch: the choice held, the
-  first check loads the bundled register, Candecor's chip opens its sheet →
+  "Check name" loads the bundled register, Candecor's chip opens its sheet →
   relaunch: cache-first when WebKit stored it. The driver's `euRegister`
   step puts the numbers in the report; the test attaches them as
   `eu-register-<step>.json`, and the `qa-part` job writes the Simulator's
@@ -299,7 +333,9 @@ stashes and `tmp/wg-downloads` removed until they stay gone (a killed
 instance's WebKit processes can write on for a moment). Every flow starts on
 an empty store; a scene seeds what it needs. Defaults are not wiped (cfprefsd
 caches them): pin them per launch, e.g. `-wgLocalLock NO` beside
-`-wgLocalLockOn NO`, so a lock left on by a failed lock flow stays there.
+`-wgLocalLockOn NO`, so a lock left on by a failed lock flow stays there
+(its file, `Application Support/local-lock`, which no argument pins, is
+removed with the stashes).
 
 **Adding a flow:** one `func test<Flow>()` in `FlowQATests`, with
 `continueAfterFailure = false`. Launch with arguments in NSArgumentDomain
@@ -378,8 +414,9 @@ Not covered by flow QA; check on a TestFlight build before release:
    account with the platform passkey and check the records arrive.
 2. **Leave cloud → local:** in an account, Settings → "Use this iPhone without
    an account". Local mode opens with the account's records on the device.
-3. **Delete account:** Settings → delete account. The app lands in local mode
-   on "Have an invite?", and a relaunch stays local.
+3. **Delete account:** open the account again (Settings → Sync & backup →
+   "Already have an account? Open it"), then Settings → delete account. The app
+   lands in local mode on "Have an invite?", and a relaunch stays local.
 4. **Swipe back (bd med-y7b4.4, either mode):** a left-edge swipe closes an
    open sheet, then a Settings sub-page, then returns to the previous tab; on
    Today it does nothing (no Safari, no blank page). The `back-swipe-*`
@@ -402,8 +439,76 @@ build appears in App Store Connect → TestFlight after Apple's processing
 
 ## App Store submission (bd med-w6gx.8)
 
-Everything in the binary is in `ios/`; the store listing is filled in App
-Store Connect (ASC) by the owner from this section.
+The owner submits from this section, top to bottom, in App Store Connect (ASC).
+`<…>` marks a value that is entered there and never committed.
+
+### Before you start
+
+- The server has `SUPPORT_CONTACT` set ([environment.md](environment.md)), and
+  `https://<base>/support` and `https://<base>/delete-account` open. Without the
+  variable both are 404.
+- The server serves the AASA on the base domain and an account subdomain
+  (`IOS_TEAM_ID`, `IOS_BUNDLE_ID` in the cloud env).
+- The release build is on TestFlight ([Shipping a build](#shipping-a-build),
+  from `master`) and installed on your iPhone.
+- [Store screenshots](ios-visual-testing.md#store-screenshots) are made.
+- The Apple account is an organisation account, so the App Store shows the
+  organisation's name.
+- Still open: that public name as the console shows it (`<SELLER NAME>`; check
+  that Play shows the same one), the public support email and phone, and the
+  reviewer contact (`<EMAIL>`, `<PHONE>`).
+
+### Steps in App Store Connect
+
+About an hour. Minutes in brackets.
+
+1. **Business:** agreements active (including Free Apps). Digital Services Act
+   trader status: **not a trader** (5).
+2. **App Information:** name, subtitle, category ([Listing text](#listing-text)) (5).
+3. **Age rating:** Medical or Treatment Information, yes (the app records it and
+   gives no advice); Health or Wellness Topics, yes (food and calories). Nothing
+   else on the list applies (5).
+4. **App Compliance → Regulated Medical Devices:** **No** (2). The app is a
+   personal log: no diagnosis, no treatment advice.
+5. **Encryption:** confirm the build's answer yourself
+   ([Encryption export](#encryption-export)) (5).
+6. **App Privacy:** copy [Privacy label](#privacy-label-asc--app-privacy) (15).
+7. **Pricing and Availability:** price Free; all countries **except France** (3).
+8. **Version page:** texts, screenshots, URLs, build (15).
+9. Make the four invite links ([Mint the links](#mint-the-links-owner-just-before-submitting)).
+   They live 14 days, so do steps 9–12 on one day.
+10. Do the [phone checks](#phone-checks).
+11. **App Review Information:** [sign-in off, notes, contacts](#app-review-information) (5).
+12. Select the build and **Submit** (1). Then follow
+    [While it is in review](#while-it-is-in-review).
+
+### Phone checks
+
+On any TestFlight build, at any time (5 minutes, plus a 30-minute wait):
+
+1. With the app closed and the phone locked, a dose reminder → **Take** → Face
+   ID → open the app: the dose is logged at the time you pressed.
+2. Dose reminder → **Snooze** 30 min: it comes back once.
+3. Blood pressure reminder → **Skip**: no more of them today.
+
+On the release build, before Submit (about 30 minutes):
+
+1. Update over the previous build: records and app lock are still there.
+2. Get the iPhone into use without an account, with at least one record. If it
+   is signed in to your account, Settings → **Use this iPhone without an
+   account**. If the records are real, save a backup first: they move into a
+   test account that you delete.
+3. Open the sacrificial invite link (#0), tap **Turn on sync**, create a
+   passkey, and run all the
+   [account checks that need a real passkey](#owner-device-checklist-account-flows-need-a-passkey),
+   in order. #0 is the only link they need; the last account check deletes its
+   account.
+4. Scan a real food barcode.
+5. Trial voice call: you hear it, and it describes a photo you take.
+6. If you were signed in before, return: Settings → Sync & backup → **Already
+   have an account? Open it**.
+
+### In the build
 
 - **Icon:** `ios/App/Assets.xcassets/AppIcon.appiconset/icon.png` is the brand
   icon (`web/static/icons/icon.png`, 1024², no alpha); Xcode derives every
@@ -433,8 +538,20 @@ Store Connect (ASC) by the owner from this section.
 - **Privacy manifest:** `ios/App/PrivacyInfo.xcprivacy` — no tracking, the
   `UserDefaults` required-reason API (`CA92.1`, the stored account host), and
   the collected types below. Keep it in step with the label.
-- **Encryption export:** `ITSAppUsesNonExemptEncryption: false` — the only
-  crypto is the system's (WebCrypto, TLS, passkeys).
+
+### Encryption export
+
+The build sets `ITSAppUsesNonExemptEncryption: false`, which tells Apple that
+the app, bundled libraries included, uses no encryption or only encryption that
+is exempt from export-compliance documents.
+
+Not all of it is Apple's: encrypted backup files are made by a library bundled
+in the app ([`age.min.js`](../web/static/vendor/age.min.js), used by
+[`backup-crypto.js`](../web/static/js/core/backup-crypto.js)). **The owner must
+confirm the answer personally before submitting**; it is not settled here. See
+Apple's [documentation table](https://developer.apple.com/help/app-store-connect/reference/export-compliance-documentation-for-encryption).
+Leaving France out avoids the French declaration at launch; it does not answer
+this question.
 
 ### Privacy label (ASC → App Privacy)
 
@@ -446,58 +563,97 @@ several opt-in features send a request's plaintext through the operator's
 server or to its AI/voice providers, so the types they carry are declared.
 
 - **Tracking:** No. **Data used to track you:** none.
-- **Data linked to you**, every one for **App Functionality** only (no
-  analytics, no advertising, no product personalisation):
+- Every type is for **App Functionality** only (no analytics, no advertising,
+  no product personalisation). "Linked" = linked to the user:
 
-  | ASC type | From (manifest ids) |
-  |----------|---------------------|
-  | Health & Fitness → Health | `vault` (incl. Apple Health imports), `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `mcp-hosted`, `telegram-relay`, `rxnav`, `local-voice` |
-  | Health & Fitness → Fitness | `vault`, `nxk-import`, the same AI/voice/MCP rows |
-  | Identifiers → User ID | `account-existence` (account subdomain), `telegram-relay` (chat id) |
-  | Contact Info → Email Address | `invite-request` (the in-app Request an invite form; the optional note is free text, covered by Other User Content) |
-  | User Content → Photos or Videos | `trial-ai` (meal photos) |
-  | User Content → Audio Data | `trial-voice`, `local-voice`, `feedback` (voice notes) |
-  | User Content → Customer Support | `feedback`, `feedback-telegram` |
-  | User Content → Other User Content | `trial-ai` (meal text), `trial-chat`, `food-operator` (search terms), `invite-request` (the optional note) |
+  | ASC type | Linked | From (manifest ids) |
+  |----------|--------|---------------------|
+  | Health & Fitness → Health | Yes | `vault` (incl. Apple Health imports), `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted`, `telegram-relay` |
+  | Health & Fitness → Fitness | Yes | `vault`, `trial-ai`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted` |
+  | Contact Info → Email Address | Yes | `invite-request` (the in-app Request an invite form) |
+  | Identifiers → User ID | Yes | `account-existence` (account subdomain), `telegram-relay` (chat id) |
+  | Identifiers → Device ID | **No** | `local-trial`, `local-food`, `local-voice`, `local-feedback` (anonymous install key, no account). `native-push` joins when iOS push is connected (bd med-erq1.7) and makes it linked |
+  | User Content → Photos or Videos | Yes | `trial-ai`, `trial-voice`, `local-trial`, `local-voice`; screenshots in `feedback`, `local-feedback` |
+  | User Content → Audio Data | Yes | `trial-voice`, `local-voice`; voice notes in `feedback`, `local-feedback` |
+  | Search History → Search History | Yes | `food-operator`, `local-food`, `rxnav` (food and drug names) |
+  | User Content → Customer Support | Yes | `feedback`, `local-feedback` |
+  | User Content → Other User Content | Yes | `trial-ai`, `trial-chat`, `local-trial` (meal text), `invite-request` (the optional note), `workout-share-link` |
+  | Diagnostics → Other Diagnostic Data | Yes | `feedback` (app log), `feedback-error-lines`; only when the user attaches them |
 
 - **Not declared:** contact info other than the invite-request email (no name or phone
-  is ever asked), location, contacts, browsing history, purchases, diagnostics. Sync IPs and
+  is ever asked), location, contacts, browsing history, purchases. Sync IPs and
   timings (`sync-metadata`) are server operations metadata, not used for any
-  of Apple's purposes. `health-write-back` hands BP and weight to HealthKit on
-  the phone, not to us: nothing is collected.
+  of Apple's purposes. `local-records`, `local-mirror`, `local-notifications`
+  and `health-write-back` stay on the phone; `byo-*` and `food-byo` go to the
+  user's own provider: nothing is collected.
 
 A new manifest entry that carries a new kind of data means a new row here and
 in `PrivacyInfo.xcprivacy`.
 
 ### Listing text
 
-- **Privacy policy URL:** `https://<base>/privacy` (the deployment's `CLOUD_BASE_DOMAIN`)
-  ([privacy-policy.md](privacy-policy.md); iOS
-  Settings → Med Tracker → Privacy names it, and
-  the signed-in app shows its disclosures under Settings → Account & privacy;
-  a clickable link there would change the web app, so it is not added).
-  The base domain serves it at `/privacy` (med-9u3s) alongside the landing
-  page and the AASA.
-- **Support URL:** <https://github.com/korjavin/medicationtrackerbot/issues>.
-- **Medical disclaimer** — end of the description (the native first-run
-  footer that also carried it is gone, bd med-ta2n.17):
+| Field | Text |
+|-------|------|
+| Name | `Med Tracker: Private Log` |
+| Subtitle | `Pills, blood pressure, weight` |
+| Promotional text | `Track medications, blood pressure, weight, sleep, workouts and food in one private log. No account needed: your records stay on your iPhone.` |
+| Keywords | `medication,reminder,pill,dose,refill,health,diary,workout,sleep,food,calorie,barcode,bp,journal` |
+| Category | Medical; second: Health & Fitness |
+| Privacy policy URL | `https://<base>/privacy` ([privacy-policy.md](privacy-policy.md)) |
+| Support URL | `https://<base>/support` ([support.md](support.md): contacts, late reminders, links to privacy and deletion) |
 
-  > Med Tracker is a personal log, not a medical device, and does not give
-  > medical advice. Talk to your doctor before changing a treatment.
+`<base>` is the deployment's `CLOUD_BASE_DOMAIN`.
+`https://<base>/delete-account` ([delete-account.md](delete-account.md)) gives
+the deletion steps with and without an account; ASC has no field for it.
 
-- **Account deletion** (guideline 5.1.1(v)): in the app, Settings → Account &
-  privacy → Delete account (passkey re-check, then `DELETE /api/account`,
-  [`internal/cloudserver/account.go`](../internal/cloudserver/account.go)).
-  It is immediate; no web form needed. Afterwards the app lands in local
-  mode on "Have an invite?" via `account.leave` (bd med-o7zq.33,
-  med-ta2n.17); a shell without the op gets the old redirect to the base domain.
+**Description** (word for word):
+
+```text
+Med Tracker is a private log for the things you track every day: medications and doses, blood pressure, weight, sleep, workouts, food and a diary.
+
+WORKS WITHOUT AN ACCOUNT
+Open the app and start. Your records stay on this phone, and you can save a backup file at any time. If you have an invite, you can turn on encrypted sync between your devices.
+
+MEDICATION REMINDERS
+- Set the times for each medication and get a reminder on this phone, also with no network.
+- Tap Take or Snooze on the reminder itself.
+- Take several doses at once, or log a missed one later.
+- See how much is left and when to refill.
+- Choose what the lock screen shows: only "Medication time", or the name.
+
+BLOOD PRESSURE AND WEIGHT
+- Log a reading in a few seconds and see it on a chart.
+- Set a weight goal and follow the trend.
+
+APPLE HEALTH
+Import blood pressure, weight, sleep, workouts, steps, heart rate and blood oxygen. If you switch it on, the app also copies the blood pressure, weight and workouts you enter to Apple Health.
+
+WORKOUTS AND FOOD
+- Plans, sets, rest times and personal records.
+- A food log with barcode scanning, calories and macros.
+- Optional AI can fill in a meal from a photo or a short description. It is off until you turn it on.
+- AI needs the limited free trial or your own key. Without an account, food search and barcode lookup do too.
+
+PRIVATE BY DESIGN
+- No ads, and no advertising or analytics code.
+- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
+- An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
+- Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.
+- Export your records, or delete them, from Settings.
+
+Med Tracker is a personal log. It is not a medical device and does not diagnose, treat, cure, or prevent any medical condition. It does not give medical advice. Consult a healthcare professional for medical advice, diagnosis, or treatment.
+```
+
+**Screenshots:** order and captions are in
+[Store screenshots](ios-visual-testing.md#store-screenshots).
 
 ### Reviewer access
 
-Accounts are invite-only and unlock only with a passkey bound to the
-account's own subdomain, so there is no username/password to hand over. The
-reviewer gets **fresh, unused invite links** and signs up their own account
-with their own passkey. No new server code, and no shared account:
+The app opens and works without an account, so the reviewer needs no sign-in.
+Invite links are only for testing encrypted sync and account deletion. Accounts
+are invite-only and unlock with a passkey bound to the account's own subdomain,
+so there is no username/password to hand over: the reviewer gets **fresh, unused
+invite links** and signs up with their own passkey. No shared account:
 
 - A claim link is single-use: claiming it again returns
   `409 claim already used or expired`.
@@ -529,17 +685,19 @@ opens the installed app as a universal link, or the landing page, whose
 `https://<sub>.<base>/#claim=<token>` (still valid, just no longer printed).
 Note each link's subdomain and expiry somewhere private.
 
-1. **Dry run, sacrificial link (#0):** claim it end-to-end on your own device:
-   open the link, create the passkey, save the kit, see the empty Today
-   screen. Then remove it: `echo <sub> | ./cloud admin delete <sub>`. This
-   proves the claim path on prod without spending a reviewer link.
+1. **Dry run, sacrificial link (#0):** this is release-build
+   [phone check](#phone-checks) 3, which proves claim and deletion on prod
+   without spending a reviewer link. If deleting in Settings fails:
+   `echo <sub> | ./cloud admin delete <sub>`.
 2. **Check the 3 reviewer links without spending them:** for each one,
    `POST https://<sub>.<base>/api/webauthn/register/begin` with
    `{"claim_token":"<token, the part after #>"}` returns `200`
    (the token is valid and unclaimed; begin does not consume it). `403` means
    expired or wrong; `409 already_claimed` means it was used.
-3. Put the 3 links in the ASC notes (below) as **A** (main), **B** (account
-   deletion test) and **C** (spare).
+3. Put the 3 links in the ASC notes (below) as **A** (sync), **B** (account
+   deletion) and **C** (spare).
+
+#### While it is in review
 
 Claimed accounts do not expire. Only an **unclaimed** link does, after
 `CLOUD_CLAIM_TTL` days (default 14). That is a default, not a review SLA:
@@ -551,9 +709,6 @@ Claimed accounts do not expire. Only an **unclaimed** link does, after
 - **Resubmission:** run `./cloud admin list`. Keep A if it is claimed (the
   reviewer can sign in to it again). Reset-claim or re-mint any link that is
   unclaimed or close to expiry. Mint a new spare if C was used.
-- **Reviewer contact:** put a phone number and email in ASC → App Review
-  Information → Contact Information that you answer within a day, so a
-  reviewer stuck on a link can get a new one.
 
 **Cleanup, after the review is final (not while it is open):** find the
 reviewer subdomains in `./cloud admin list`. Remove a claimed one with
@@ -561,97 +716,57 @@ reviewer subdomains in `./cloud admin list`. Remove a claimed one with
 `./cloud admin revoke <sub>`. Keep A until the app is approved and no
 resubmission is pending.
 
-**ASC → App Review Information:** Sign-in required: **on**, because the app
-needs an account. ASC demands both fields, so fill them as pointers: User name
-= account A's address (`<sub>.<base>`); Password = `passkey - see notes`.
+#### App Review Information
+
+**Sign-in required: off.** Contact information: a name, `<PHONE>` and `<EMAIL>`
+that you answer within a day, so a reviewer stuck on a link can get a new one.
 Notes (fill in the links):
 
 ```text
-Med Tracker is an invite-only, end-to-end encrypted health log. Sign-in uses
-passkeys only (no passwords), so there is no demo username/password. Instead,
-here are fresh invite links that create your own account. Please use a device
-with iCloud Keychain turned on.
+No account or sign-in is needed: open the app and use it. Records stay on the
+iPhone.
 
-Sign up:
-1. Open the app and paste invite link A: <LINK A>
-2. Create a passkey when asked (Face ID creates it). Save the Emergency Kit:
-   tap "Download Emergency Kit", save it anywhere, tick "I saved my Emergency
-   Kit", and continue. The account starts empty.
-
-Suggested walkthrough:
-- Add a medication, then record a dose from Today.
+Without an account:
+- On the first screen tap Skip (or pick what to track).
+- Add a medication with a time, then record a dose from Today.
 - Record a blood pressure reading (Vitals).
-- Open the history of both to see the entries.
-- Enable reminders: Settings > Notifications > Enable, then "Send test".
+- Reminders: Settings > Reminders & notifications > Allow notifications, then
+  "Send test notification". Reminders are local notifications, so they work
+  offline.
 
-Link B: <LINK B> - a second account; please use it to test account deletion
-so account A stays available.
-Link C: <LINK C> - spare. Use it only if account A becomes unreachable
-(for example the app was reinstalled on a device without the same iCloud
-Keychain). After a reinstall on the same device, open the app, enter
-account A's address and sign in with the same passkey instead.
-Each link works once. If a link fails, contact us at the details in Contact
-Information and we will send a new one the same day.
+The invite links are only for testing encrypted sync and account deletion.
+Accounts use a passkey (no password); please have iCloud Keychain on. Paste a
+link in Settings > Sync & backup, or open it on the iPhone, and follow the
+screens. If an Emergency Kit is offered, save it or tap Done. Each link works
+once.
 
-Native features:
-- Apple Health: Settings > Apple Health. Blood pressure, weight,
-  sleep and workouts are imported into the encrypted vault. The import only
-  finds data that is already in this device's Health app, so add a blood
-  pressure or weight sample in Health first if it is empty. The app writes to
-  Health only if you switch on "Also write my entries" (blood pressure and
-  weight entries you add or change on this iPhone), and never uses Health data
-  for advertising.
-- Reminders: Settings > Notifications > Enable, then "Send test". Medication
-  reminders are scheduled on the device as local notifications.
-- Camera: food barcode scanning and meal photos (Food), scanning an invite QR.
-- Downloads and printing (backups, Emergency Kit) via the Files save picker and the print sheet.
+1. Account deletion, link B: <LINK B>
+   Once signed in: Settings > Your vault (top) > Delete account, type DELETE,
+   confirm with the passkey. The app returns to use without an account.
+2. Sync, link A: <LINK A>
+3. Spare, link C: <LINK C>
+To get back into account A after reinstalling: Settings > Sync & backup >
+"Already have an account? Open it".
+If a link fails, contact us at the details in Contact Information and we will
+send a new one the same day.
 
-Account deletion: Settings > Account & privacy > Delete account.
+Apple Health: Settings > Apple Health. The app imports blood pressure, weight,
+sleep, workouts, steps, heart rate and blood oxygen. It reads only what is
+already in Health, so add a blood pressure or weight sample there first if it
+is empty. It writes to Health only if you switch on "Also write my entries":
+blood pressure (with its pulse), weight and completed workouts that you add or
+change on this iPhone, and past entries only if you choose. Health data is
+never used for advertising.
 
-AI and voice features are optional and off until the user enables them; each
-asks for explicit consent before any data is sent to an AI provider.
+Camera: food barcode scanning, meal photos, invite QR.
+Backups and printing use the Files save picker and the print sheet.
 
-Med Tracker is a personal log, not a medical device, and does not give
-medical advice.
+AI and voice features are optional, off until turned on, and ask for consent
+before any data is sent to an AI provider.
+
+Med Tracker is a personal log, not a medical device, and does not give medical
+advice.
 ```
-
-Since onboarding v3 (bd med-ta2n.17) the app opens in no-account mode with no
-choice screen; add one line to the notes so the reviewer knows:
-`The app works without an account: records stay on the device. An invite
-(Settings → Sync & backup, or "Have an invite?") turns on sync.`
-
-### Submission checklist
-
-Repo side (done in this bead): icon, launch colour, usage strings, privacy
-manifest, privacy policy, this section.
-
-Owner only:
-
-- [ ] Apple Developer Program agreements and (free app) the Free Apps
-      agreement accepted in ASC → Business.
-- [ ] ASC app record with the `IOS_BUNDLE_ID` App ID; name, subtitle,
-      category **Medical** or **Health & Fitness**, age rating questionnaire
-      (medical/treatment information: yes — the app records it, gives no
-      advice), price Free.
-- [ ] Owner setup secrets and variables present; App Store profile
-      regenerated after the HealthKit / Associated Domains capabilities.
-- [ ] Production serves the AASA (`IOS_TEAM_ID`, `IOS_BUNDLE_ID` in the cloud
-      env) on the base domain and an account subdomain.
-- [ ] Actions → iOS → Run workflow on `master`; the build reaches TestFlight;
-      install it and run the device checks in this file (shell, notifications,
-      Health).
-- [ ] App Privacy filled in as above, including Contact Info → Email Address
-      (`invite-request`, linked, App Functionality) in the console; privacy
-      policy and support URLs set.
-- [ ] Screenshots (6.9" iPhone at least) from a TestFlight install on your
-      own account; description ends with the medical disclaimer.
-- [ ] Reviewer links minted and checked per *Reviewer access* (sacrificial
-      #0 claimed and deleted, A/B/C return `200` from register/begin, expiries
-      noted). App Review Information filled in as above, contact details set.
-- [ ] Export compliance: answers match `ITSAppUsesNonExemptEncryption: false`.
-- [ ] Select the build, submit for review. While it waits, renew unclaimed
-      links before they expire. On resubmission, re-check the links. After
-      the review is final, clean up the reviewer accounts.
 
 ## Downloads and printing (bd med-w6gx.11)
 
@@ -666,7 +781,8 @@ by a killed app is swept at the next launch). A page script sends `window.print(
 
 ## Apple Health import (bd med-w6gx.6)
 
-Import: Health → the page → the encrypted vault, like a hand-entered reading.
+Import: Health → the page → the app's records, like a hand-entered reading
+(with an account, the encrypted vault; without one, readable on the phone).
 The opt-in write-back (epic med-8f4s, switch "Also write my entries", off by
 default) copies BP entries (with the pulse noted, as a heart-rate sample),
 weight entries and completed workout sessions added or changed on this iPhone
@@ -1190,7 +1306,7 @@ changes for it.
   mode or another account, a newer intent or the TTL running out cancels it;
   every page load and `wgapp` navigation while it runs waits until it ends. Only a
   verified wipe (nothing left, one retry) spends the intent and runs the
-  local.reset effects (host mirror, `wgLeaveHost`, move/leave stashes, local
+  local.reset effects (`local.state` none already before the wipe; host mirror, `wgLeaveHost`, move/leave stashes, local
   reminders); anything left answers `"erase failed"`, the intent stays and
   the page offers Try again (also when no answer comes within 60 s; a call
   while a wipe still runs answers `"busy"`, never `true`). The diag log notes `wiped`, what was left or
@@ -1334,8 +1450,11 @@ Android's FCM (med-erq1.5, [android.md](android.md#native-push-fcm-bd-med-erq15)
   carries Push (owner bead med-erq1.7: Push capability on the App ID, then a
   regenerated `IOS_APPSTORE_PROFILE_BASE64`); without it the archive still
   signs, registration fails (Diag `shell push register failed`) and
-  `push.token` answers null. `UIBackgroundModes: remote-notification` is
-  always on.
+  `push.token` answers null. `UIBackgroundModes: remote-notification` is left
+  out until then (bd med-w6gx.40): med-erq1.7 puts it back in
+  `ios/project.yml`, drops its check in `ios.yml`, and makes Device ID linked
+  in the privacy label. Without it a background push still shows its alert,
+  but a live page gets no background wake.
 - **`push.token {}`** (account mode only; local mode answers `unsupported`)
   → `{platform: "ios", token}` (hex), or null without the notification grant
   or before APNs answered. Each call (and each return to the app with the grant)
@@ -1403,7 +1522,9 @@ mode, gated on the bridge platform being `ios` or `android`
   test suites and Go files left out). It writes `index.html` from
   `web/static/index.html` with the `?v=` fingerprints set to `ios-<run number>`
   and, after `<head>`, only what the local entry needs of `injectCloudBoot`
-  (`internal/cloudserver/router.go`): the `medtracker-build-id` meta and a
+  (`internal/cloudserver/router.go`): the `medtracker-build-id` meta, the
+  public operator and AI provider names when set
+  ([environment.md](environment.md#changing-the-trial-ai-provider)), and a
   classic `<script src="/js/local-boot.js">` (the local entry, bd med-o7zq.2;
   `web/cloud/js/local-boot.js`, which must run before every web/static script,
   as `cloud-boot.js` does). No food-DB URL, no trial flags, no
@@ -1448,7 +1569,11 @@ mode, gated on the bridge platform being `ios` or `android`
   responder that mints each voice call through it (bd med-o7zq.23;
   [cloud-mode.md → Anonymous trial](cloud-mode.md)); `<html>` then carries
   `wg-local-trial`, which shows the call trigger. Off, neither host is in the
-  CSP and the call bar says to turn the trial on.
+  CSP and the call bar says to turn the trial on. A yes given to an older
+  consent text is off too (same host list), but the next AI use, food lookup or
+  call tap opens the consent sheet once (bd med-w6gx.50): Allow stores the yes,
+  registers the hosts and reloads, and the user repeats the action; closing it
+  any other way stores a no.
   **Microphone:** a call uses WebKit's default per-origin capture prompt on
   `wgapp://local` (`NSMicrophoneUsageDescription` is in `project.yml`); there
   is no `WKUIDelegate` media-capture handler. If TestFlight shows WebKit
@@ -1466,8 +1591,29 @@ mode, gated on the bridge platform being `ios` or `android`
   called: `LOCAL_EFFECTS` replaces the push effects, `relay: false` skips the
   schedule upload, and no relay socket is opened. Privacy rows:
   `local-*` in `web/cloud/js/privacy-manifest.js`.
+- **`local.state {set?}`** (bd med-4kmt.6,
+  [`LocalState.swift`](../ios/App/LocalState.swift), twin of Android's; the
+  page's side is
+  [cloud-mode.md → the lost-database check](cloud-mode.md#local-mode--the-lost-database-check-bd-med-4kmt2)):
+  does the local origin hold records? Replies `{state}` with `none`,
+  `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three)
+  it stores the value first; anything else is error `invalid state` and
+  stores nothing, a write that fails is error `write failed` and the old value
+  stays, a file that is there but can't be read is error `read failed`. The
+  state it already has is not written again. The value is one file,
+  `Application Support/local-state`: outside `Library/WebKit`, which WebKit
+  may empty, and excluded from the phone's backup, so a restored phone starts
+  at `none` (known limit: also one restored from a backup made after a loss).
+  Written as a temp file with the backup flag on it, `F_FULLFSYNC`, then
+  `rename(2)`: from there the kernel has it, whatever happens to the app;
+  `UserDefaults` hands its writes to another process at some later time.
+  `none` removes the file, so a full phone can still erase. The page decides
+  every change; the shell writes `none` itself in `local.reset` (first; when
+  that fails the rest still goes, but the reply is error `write failed`) and in
+  `Shell.eraseLocalOrigin`, right before it deletes anything (when that fails
+  nothing is wiped: `erase failed`).
 - **Bridge:** in local mode only the main frame of `wgapp://local` reaches
-  `wgNative` (an account origin does not); `setEgressHosts`, `local.reset`,
+  `wgNative` (an account origin does not); `setEgressHosts`, `local.reset`, `local.state`,
   `local.leave`, `lock.status`, `lock.set`, `move.stash`, `leave.take`, `leave.clear` and `attest.*` (`ios/App/Attest.swift`: `status`, `enroll`,
   `assert`, `setPass` — the anonymous trial's pass in the Keychain,
   `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not iCloud-synced, so a
@@ -1498,7 +1644,7 @@ mode, gated on the bridge platform being `ios` or `android`
   The scheme is app-bound (`"wgapp:"` in `WKAppBoundDomains`), so the shell
   keeps `limitsNavigationsToAppBoundDomains` on in both modes.
 - **Backup flag:** WebKit excludes a new origin's data dir from backup for its
-  first 24 h (spike step 7, bd med-o7zq.11). In local mode the shell clears
+  first 24 h (spike check 12, bd med-o7zq.11). In local mode the shell clears
   `isExcludedFromBackup` on that dir and its parents up to `WebsiteData` at
   launch, after each page load and on going to the background.
 - **Mode:** persisted in `UserDefaults` `wgLocalMode`; it wins over a stored
@@ -1518,10 +1664,26 @@ mode, gated on the bridge platform being `ios` or `android`
 - **Lock** (bd med-o7zq.8, [`LocalLock.swift`](../ios/App/LocalLock.swift)):
   optional, off by default; opted into from the in-app Settings → *App lock* row (bd
   med-o7zq.39, under *Sync & backup*; bridge ops `lock.status` →
-  `{on, available}` and `lock.set {on}` → the same check as *Start*, `true`
-  once applied, `false` when cancelled or there is no passcode to turn it on
-  with) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
-  Settings toggle write the same key (`wgLocalLock`), so they agree. Local mode
+  `{on, available}` and `lock.set {on}` → the phone's check, then `true` when
+  the choice is in force, `false` when cancelled or there is no passcode to
+  turn it on with; a yes that arrives after the app went to the background
+  never opens it: turning on leaves the lock on and closed, turning off leaves
+  it on (bd med-o7zq.48); error `not stored`, with nothing changed, when the
+  phone could not keep the choice: the row goes back and says so) or iPhone Settings → Med Tracker → *Lock*. The row and the iPhone
+  Settings toggle write the same key (`wgLocalLock`), so they agree. Kept in
+  two places (`LockStore`, bd med-o7zq.50), and on if either says so:
+  `UserDefaults` (`wgLocalLockOn`), which reports no failed write, and the file
+  `Application Support/local-lock` (there = on), written like `local.state`'s
+  and like it not in the phone's backup. Each start brings the lagging one up to date: the
+  file after an update or a restored backup, `UserDefaults` when it lost the
+  lock. The file is written or removed first, then `wgLocalLock`, then
+  `wgLocalLockOn`, so an app that dies halfway starts locked. A Lock switched
+  on in iPhone Settings holds from the app's very next opening, which asks,
+  whether the app was closed (`LockStore.load` reads `wgLocalLock` before the
+  first page loads) or in the background, even when the file can't be written
+  (bd med-o7zq.51).
+  Nothing else changes either place: `local.reset`, Erase, Join and erase and
+  a mode switch keep the lock as it is. Local mode
   only — an account has its passkey unlock. A UI lock, not encryption, and
   Lock Screen reminders still show (their text is Settings → Lock-screen text);
   both are said where it is turned on. `LocalAuthentication`
@@ -1649,10 +1811,11 @@ mode, gated on the bridge platform being `ios` or `android`
   confirm) first asks our server to delete this phone's anonymous install
   record and trial budget (bd med-egb3: the signed `POST /api/attest/delete`
   through `base.post`; a failure asks *Erase anyway?*, Cancel keeps
-  everything), then deletes this origin's databases, caches and local/session storage
-  (`clearLocalVault`, so only `wgapp://local`), then `local.reset` makes the
-  shell drop local mode's pending and delivered reminders and the BYOK host
-  mirror, and the app reloads empty. Only after a `204` does the page send
+  everything), then `local.reset` makes the shell drop local mode's pending
+  and delivered reminders and the BYOK host mirror (not confirmed: nothing
+  more is erased and the page says so), then this origin's databases, caches
+  and local/session storage are deleted (`clearLocalVault`, so only
+  `wgapp://local`), and the app reloads empty. Only after a `204` does the page send
   `local.reset {dropAttest: true}` (a JSON `true` only,
   `LocalOrigin.resetAttest`): the shell also drops `wgAttestKeyId` and
   `wgAttestAttested`, so the next enroll mints a key the server cannot link
@@ -1663,7 +1826,8 @@ mode, gated on the bridge platform being `ios` or `android`
   not touched.
 - **EU register check** (bd med-3u28.4, web side med-3u28.2): with Settings →
   Features → "Check names in" on *EU register* (device-local, per origin), the
-  medication editor's first check loads the bundled
+  medication editor's "Check name" button (bd med-w6gx.37; opening or saving a
+  medication never loads it) loads the bundled
   `web/static/data/ema-article57-rev90-v1.json` (13 MB, already in
   `LocalApp/`) from `wgapp://local` — no network, no bridge op — and keeps it
   in memory for the page's lifetime. WKWebView treats the custom scheme as a
@@ -1677,7 +1841,8 @@ mode, gated on the bridge platform being `ios` or `android`
   "Couldn't load the EU register" with Retry; there is no "not stored" state
   (ruling on med-3u28.4). *US register* in local
   mode runs no check at all (RxNav is off, `rxnorm: null`); the choice says
-  so ("Needs an account. Without one, no name check runs.").
+  so ("Needs an account; then sends the name to RxNav (US NIH). Without one, no
+  name check runs.").
 - **Visual testing:** runbook, probe reading and bead-filing protocol in [ios-visual-testing.md](ios-visual-testing.md). Device testing by the owner comes after the Simulator matrix.
 - **Visual QA hook** (bd med-y5xx.2, [design](design/ios-visual-testing.md)):
   Debug builds only (`#if DEBUG` in `Shell.swift` / `LocalOrigin.qaHome`),
@@ -1809,15 +1974,12 @@ The GO/NO-GO gate for iOS local mode (epic `med-o7zq`): is a
 `WKURLSchemeHandler` origin in WKWebView a usable app origin on iOS 18? The
 med-w6gx.2 results above were on `https` origins and do not carry over.
 
-- **What runs:** [`ios/App/LocalSpike.swift`](../ios/App/LocalSpike.swift)
-  opens its own WKWebView (default website data store, app-bound limit on like
-  the shell) on `wgapp://local/`, served from the bundled test page
-  [`ios/LocalSpike/`](../ios/LocalSpike/) with the CSP as a response header.
-  The page ([`js/main.js`](../ios/LocalSpike/js/main.js)) runs every check it
-  can decide and shows a PASS/FAIL/MANUAL/INFO table; the native side adds the
-  data-directory scan (7, 12) and the bridge's view of the origin (8). No
-  private WebKit API, no Service Worker. The shell's normal path never creates
-  any of it; it is throwaway, kept until checks 10 and 11 have run (release gate), and shares the `wgapp://local` origin with local mode (separate database).
+- **Removed from the iOS app** (bd med-w6gx.40, after the release gate
+  med-o7zq.12 closed): the native side (`LocalSpike.swift`) and its iPhone
+  Settings switch are gone, and a `wgLocalSpike` default left on by an older
+  build is ignored. The test page [`ios/LocalSpike/`](../ios/LocalSpike/)
+  stays only for Android's debug APK
+  ([android.md](android.md)); the iOS bundle does not carry it.
 - **Why `wgapp:` is in `WKAppBoundDomains`** (bd med-o7zq.10): once Info.plist
   lists app-bound domains, WebKit refuses a non-app-bound load under the limit
   (`WKErrorDomain` 13) and drops script message handlers from any web view
@@ -1825,88 +1987,35 @@ med-w6gx.2 results above were on `https` origins and do not carry over.
   colon is an app-bound *scheme*
   (`WebsiteDataStoreCocoa.mm`, `initializeAppBoundDomains`), so
   [`ios/project.yml`](../ios/project.yml) lists `wgapp:` next to the two
-  account-domain entries and the scheme name in `LocalSpike.swift` is fixed to
+  account-domain entries and the scheme name in `LocalOrigin.swift` is fixed to
   match. The cloud shell is unchanged.
-- **Open it:** iPhone Settings → Med Tracker → *Local mode diagnostic* on →
-  back to the app. *Close* (top left) turns it off again. *App-bound* (keep it
-  ON) reloads without the app-bound limit, only to compare if the page fails
-  to load with it.
-- **Get the report out:** the page's *Share report* (that is check 4) or
-  *Copy report*; or the native *Report* button (Copy / share), which also
-  carries the page's report when the bridge works. Account host names are
-  redacted; only the first 8 characters of the vendor id appear.
-- **Build:** Actions → **iOS** → Run workflow on the spike branch (or master
-  after merge), then install from TestFlight (see *Shipping a build*).
-
-### Owner run on the device
-
-1. Fresh install of the build (or the update over an existing one) → open the
-   diagnostic with *App-bound* ON: the page must load and #8 must show the
-   bridge origin (`wgapp`, `local`) → wait for "Automatic checks done" → tap
-   *Test camera* (allow) → *Share report* (the share sheet must open: check 4)
-   → save the report, and the native *Report* too.
-2. **Kill/relaunch (2, 2k):** swipe the app away, reopen, open the diagnostic:
-   #2 and #2k turn PASS and list the earlier launch.
-   - **2a. Quick kill:** on a launch, wait for the line "Launch … persisted"
-     (shown only after the IndexedDB transaction completes), kill the app
-     within 5 seconds, relaunch: #2 must list that launch.
-3. **Update (2):** dispatch a new build, install it over this one from
-   TestFlight, open the diagnostic: #2 lists launches from the older build number.
-4. **BYOK (9):** the dummy-key probes run by themselves; for a *successful*
-   request paste a real key in the form (it is never stored or reported) →
-   *Test with my key* → `HTTP 200`.
-5. **Backup → restore (10):** with launches recorded, make an iCloud (or
-   encrypted Finder) backup, restore it onto a second iPhone (or erase this one
-   and restore), install the app from TestFlight if it is not restored, open the
-   diagnostic: #2 must still list the old launches (with the old vendor id).
-6. **Eviction (11):** note #11 (persisted, usage), fill the phone until iOS
-   warns that storage is almost full (e.g. download large videos), leave it a
-   few hours, open the diagnostic: the launch history must still be there. Also
-   iPhone Settings → General → iPhone Storage → Med Tracker → *Offload App*,
-   reinstall from TestFlight, reopen: same check.
-7. **Backup flag (12):** nothing to do on the device beyond opening the
-   diagnostic — the build clears the flag itself; the report carries the
-   result. Background (bd med-o7zq.11): on iOS WebKit excludes a *new* origin
-   directory from backup when it first writes the origin's `origin` file
-   (`NetworkStorageManager::writeOriginToFileIfNecessary`) and includes it
-   again only on a storage access 24 h later
-   (`includeOriginInBackupIfNecessary`, `defaultBackupExclusionPeriod`). Build
-   73 read `excluded=true` on a fresh install for that reason, not a build-62
-   leftover. A backup inside that window drops the origin's data, so local mode
-   must clear it (it does: see *Local mode* above). The spike, at diagnostic start
-   and on every native scan, sets `isExcludedFromBackup` back to false on the
-   origin dir and on any excluded parent up to `WebsiteData`, reads it back,
-   and appends each dir's first sighting per launch (`found=`, `cleared
-   ok`/`FAILED`) to a history file in Application Support. The Report's `#12`
-   lines are that history plus `#12 now:`; the page's #12 is PASS when nothing
-   is excluded now and no clear failed. A FAIL there makes the backup →
-   restore check (step 5) invalid.
-8. Paste the reports (Share or the native Report) into the bead; the table
-   below is filled from them.
-
-**GO** needs 1, 2, 2k, 3, 6, 8, 10 PASS and IndexedDB not evicted (11).
-A FAIL on 4, 5 or 9 is a feature gap to plan around, not a NO-GO. **NO-GO**
-→ back to the architect: the fallback (a loopback HTTP asset server, or native
-storage behind the records port) is a separate spike, not improvised.
+- **Backup exclusion (check 12, bd med-o7zq.11):** on iOS WebKit excludes a
+  *new* origin directory from backup when it first writes the origin's
+  `origin` file (`NetworkStorageManager::writeOriginToFileIfNecessary`) and
+  includes it again only on a storage access 24 h later
+  (`includeOriginInBackupIfNecessary`, `defaultBackupExclusionPeriod`). A
+  backup inside that window drops the origin's data, so local mode clears the
+  flag itself (`LocalOrigin.includeInBackup`, see *Local mode* above).
 
 ### Results
 
-Pending a device run — nothing below has been observed yet.
+Device runs of 2026-10-16 to 2026-11-19 (reports in bd med-o7zq.1 and
+med-o7zq.12), app-bound limit on.
 
-| # | Check | How | Result |
-|---|-------|-----|--------|
-| 1 | `isSecureContext`, `crypto.subtle` AES-GCM (+ PBKDF2) | auto | pending device run |
-| 2 | IndexedDB records survive kill/relaunch (incl. a kill right after "persisted") and a TestFlight update | auto + steps 2, 2a, 3 | pending device run |
-| 2k | Non-extractable AES key stored in IndexedDB still decrypts | auto + step 2 | pending device run |
-| 3 | ES modules: nested static, root-relative `/static/`, `../../domain/`, dynamic `import()`, JS MIME | auto | pending device run |
-| 4 | Blob download → share sheet (med-w6gx.11 path) | step 1 | pending device run |
-| 5 | `getUserMedia` camera + readable frame (barcode path) | step 1 | pending device run |
-| 6 | CSP from the scheme-handler header enforced (inline, eval, connect-src) | auto | pending device run |
-| 7 | Where WebKit stores the origin's data; file protection class | auto (native) | pending device run |
-| 8 | Native bridge on the custom origin (`frameInfo.securityOrigin`) | auto | pending device run |
-| 9 | BYOK fetch + CORS preflight to OpenAI / Anthropic; a successful request | auto + step 4 | pending device run |
-| 10 | Real backup → restore keeps IndexedDB | step 5 | pending device run |
-| 11 | Eviction under storage pressure / offload; `storage.persisted()` | step 6 | pending device run |
-| 12 | `isExcludedFromBackup` on the origin's data dir and parents: WebKit's exclusion of a new origin is cleared every launch; must read `false` now, per-launch history | auto (native) | pending device run |
+| # | Check | Result |
+|---|-------|--------|
+| 1 | `isSecureContext`, `crypto.subtle` AES-GCM (+ PBKDF2) | PASS |
+| 2 | IndexedDB records survive kill/relaunch (incl. a kill right after "persisted") and a TestFlight update | PASS |
+| 2k | Non-extractable AES key stored in IndexedDB still decrypts | PASS |
+| 3 | ES modules: nested static, root-relative `/static/`, `../../domain/`, dynamic `import()`, JS MIME | PASS |
+| 4 | Blob download → share sheet (med-w6gx.11 path) | PASS |
+| 5 | `getUserMedia` camera + readable frame (barcode path) | PASS (no `BarcodeDetector`) |
+| 6 | CSP from the scheme-handler header enforced (inline, eval, connect-src) | PASS |
+| 7 | Where WebKit stores the origin's data; file protection class | `WebsiteData/Default/<hash>/<hash>/IndexedDB`, `CompleteUntilFirstUserAuthentication` |
+| 8 | Native bridge on the custom origin (`frameInfo.securityOrigin`) | PASS (`wgapp`, `local`) |
+| 9 | BYOK fetch + CORS preflight to OpenAI / Anthropic | PASS with a dummy key (401); Anthropic needs `x-api-key`, not Bearer |
+| 10 | Backup keeps IndexedDB | the backup lists its files; restore onto a second iPhone not run (dropped by the owner 2026-12-21) |
+| 11 | Eviction / offload; `storage.persisted()` | Offload App + reinstall keeps the data; `persisted()` is `false` |
+| 12 | `isExcludedFromBackup` on the origin's data dir and parents | PASS: set by WebKit on the first write, cleared by the app |
 
-**Verdict:** pending device run.
+**Verdict:** GO (conditional 2026-10-18; release gate closed 2026-12-21).

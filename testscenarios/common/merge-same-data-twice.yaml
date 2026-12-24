@@ -1,0 +1,24 @@
+id: merge-same-data-twice
+title: A second Merge of the same data adds no refill again
+platforms: [web, android, ios]
+preconditions:
+  - A phone app in local mode with a medicine whose stock is counted and whose refills were entered in an app version from before 26 October 2026
+  - An account that already took the phone's data with Merge
+steps:
+  - Merge the same phone data into the account again, twice
+  - Look at the medicine's stock and its list of refills
+invariants:
+  - The stock and the list of refills are the same after one, two and three Merges
+  - Merging the account's data back into the phone adds no refill either
+  - A refill entered by hand on the phone and one entered by hand in the account are both there
+  - A backup saved by an older app version, without record ids, adds each refill once
+# Known limits:
+#   - only refills: blood pressure and weight entered by hand, weight goals, food, notes, exercise
+#     logs and count trackers are still added again at every Merge (med-zpkl, next part)
+#   - refills an older app version already doubled stay doubled
+#   - a deleted refill comes back from a backup saved without record ids
+covered_by:
+  web: web/static/js/tests/cloud.vault-roundtrip.test.js  # "restocks: one, two or three Merges"
+  android: web/static/js/tests/cloud.vault-roundtrip.test.js  # the same page code; the Merge flow itself: local-to-cloud
+  ios: web/static/js/tests/cloud.vault-roundtrip.test.js  # the same page code; the Merge flow itself: local-to-cloud
+source: [med-zpkl, med-9j4d]

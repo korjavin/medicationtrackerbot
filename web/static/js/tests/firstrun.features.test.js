@@ -116,7 +116,8 @@ describe('firstrun W1 module picker', () => {
             expect(rows.map((r) => r.getAttribute('data-firstrun-feature'))).toEqual(W1_ORDER);
             expect(rows.map((r) => r.firstChild.firstChild.textContent))
                 .toEqual(['Medications', 'Blood pressure', 'Weight', 'Workouts', 'Sleep', 'Food', 'Diary']);
-            expect(row(document, 'health').textContent).toContain('From your watch or by hand');
+            expect(row(document, 'health').textContent).toContain('From your watch');
+            expect(row(document, 'health').textContent).not.toContain('by hand');
             for (const r of rows) {
                 expect(r.classList.contains('wg-choice--check')).toBe(true);
                 expect(r.getAttribute('aria-pressed')).toBe('false');
@@ -238,6 +239,73 @@ describe('firstrun W1 module picker', () => {
             await flush();
             await flush();
             expect(completed()).toBe(true);
+        } finally { cleanup(); }
+    });
+
+    // bd med-w6gx.37: the register default is part of the W1 save too. The fake
+    // mirrors web/cloud/js/apishim.js firstRunMedRegister: { ok } (false =
+    // not caught up, nothing written); apiCall answers null on a failure.
+    it('account mode asks for the EU register default; not confirmed keeps W1 open; local mode does not ask', async () => {
+        const URL_ = '/api/settings/med-register/first-run';
+        for (const local of [false, true]) {
+            const { window, document, cleanup } = loadFlow({ fetchMock: okFetch(), ...(local && { local }) });
+            try {
+                window.medications = [];
+                const register = vi.fn()
+                    .mockResolvedValueOnce({ ok: false })
+                    .mockResolvedValueOnce(null)
+                    .mockResolvedValue({ ok: true });
+                window.apiCall = vi.fn(async (url) => (url === URL_ ? register() : { ok: true, verbosity: 'generic' }));
+                const completed = () => window.apiCall.mock.calls.some((c) => c[0] === '/api/firstrun/complete');
+                window.WGFirstRun.mount();
+                if (!local) {
+                    for (let i = 0; i < 2; i++) {
+                        action(document, 'skip-all').click();
+                        await flush();
+                        expect(completed()).toBe(false);
+                        expect(document.getElementById('wg-firstrun-overlay').textContent).toContain('Couldn’t save your choices');
+                    }
+                }
+                action(document, 'skip-all').click();
+                await flush();
+                await flush();
+                expect(completed()).toBe(true);
+                expect(window.apiCall.mock.calls.filter((c) => c[0] === URL_))
+                    .toEqual(local ? [] : [[URL_, 'POST'], [URL_, 'POST'], [URL_, 'POST']]);
+            } finally { cleanup(); }
+        }
+    });
+
+    // bd med-w6gx.37: Settings → "Run setup again" returns to a Settings page
+    // painted before W1 stored EU; its row must follow, or picking US there is
+    // taken for "no change". The fake mirrors apishim.js firstRunMedRegister.
+    it('"Run setup again": the Settings row shows the register W1 left in force, and picking US saves', async () => {
+        const { window, document, cleanup } = loadFrontendEnv();
+        try {
+            for (const file of [STATE_JS, FEATURES_JS, INDEX_JS]) {
+                window.eval(`${fs.readFileSync(file, 'utf8')}\n//# sourceURL=file://${file}`);
+            }
+            window.medications = [];
+            window.apiCall = vi.fn(async (url) => (url === '/api/settings/med-register/first-run'
+                ? { ok: true, med_register: 'eu' } : { ok: true, verbosity: 'generic' }));
+            window.bindMedRegister();
+            window.applyBundleBody({ med_register: 'us' });
+            const value = document.getElementById('med-register-value');
+            expect(value.textContent).toBe('US register');
+
+            window.WGFirstRun.mount({ needs_first_run: true });
+            // The banner strip ("Re-authenticate") sits over W1 while it is open.
+            const strip = document.getElementById('app-banners');
+            expect(strip.classList.contains('wg-banners--over-firstrun')).toBe(true);
+            action(document, 'skip-all').click();
+            await vi.waitFor(() => expect(document.getElementById('wg-firstrun-overlay')).toBeNull());
+            expect(strip.classList.contains('wg-banners--over-firstrun')).toBe(false);
+            expect(value.textContent).toBe('EU register');
+
+            window.safeChoose = vi.fn().mockResolvedValue('us');
+            document.getElementById('med-register-choose').click();
+            await vi.waitFor(() => expect(window.apiCall).toHaveBeenCalledWith('/api/settings/body', 'PATCH', { med_register: 'us' }));
+            expect(value.textContent).toBe('US register');
         } finally { cleanup(); }
     });
 

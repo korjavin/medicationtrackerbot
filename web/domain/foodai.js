@@ -166,12 +166,14 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
   // item's per-100 g estimate (none for impossible macros). A re-drain keeps
   // its log's link. No alias is learnt here: an exact or alias hit already
   // carries the key.
-  async function saveParsedItems(parsedMeal, eatenAt, recordIdFor) {
+  // reviewed: the names are the person's (see foodDomain.create).
+  async function saveParsedItems(parsedMeal, eatenAt, recordIdFor, reviewed = false) {
     const items = convertParsedMeal(parsedMeal);
     const saved = [];
     let failed = 0;
+    const errors = [];
     for (let i = 0; i < items.length; i++) {
-      const opts = { recordId: recordIdFor ? recordIdFor(i) : undefined, per100g: per100gOf(parsedMeal.items[i]), typo: false };
+      const opts = { recordId: recordIdFor ? recordIdFor(i) : undefined, per100g: per100gOf(parsedMeal.items[i]), typo: false, reviewed };
       const input = { ...items[i], eaten_at: eatenAt };
       // A reviewed item keeps the product its preview matched (med-5jq.9: a
       // re-resolve of the canonical name could pick a same-key sibling); a
@@ -183,12 +185,14 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
             if (productId && e && e.code === 'invalid_product') return foodDomain.create(input, opts);
             throw e;
           }));
-      } catch {
+      } catch (e) {
         failed++;
+        errors.push(e);
       }
     }
-    if (saved.length === 0) throw invalid('Failed to save any food items', 'save_failed');
-    return { status: 'created', items: saved, failed };
+    // `errors`: the caller tells a failed store from a refused item.
+    if (saved.length === 0) throw Object.assign(invalid('Failed to save any food items', 'save_failed'), { errors });
+    return { status: 'created', items: saved, failed, ...(failed ? { errors } : {}) };
   }
 
   // The dry run names each item as the log will (med-5jq.9): a catalog match
@@ -236,10 +240,16 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
 
   // logParsedItems commits a reviewed dry-run list ({name, weight, *_100g})
   // through the same write path as a direct parse: re-validated, macros
-  // recomputed from per-100g, reconciled against the catalog.
-  async function logParsedItems(items, { eatenAt } = {}) {
+  // recomputed from per-100g, reconciled against the catalog. An item's own
+  // recordId makes a second commit of the list overwrite its rows (bd med-e20g);
+  // `removedIds`: items taken out of the list, which a first commit may have stored.
+  async function logParsedItems(items, { eatenAt, removedIds = [] } = {}) {
+    const list = Array.isArray(items) ? items : [];
+    for (const id of removedIds) {
+      await foodDomain.remove(id).catch((e) => { if (e.code !== 'not_found') throw e; });
+    }
     const parsed = {
-      items: (Array.isArray(items) ? items : []).map((it) => ({
+      items: list.map((it) => ({
         name: it && it.name,
         weight_grams: Number(it && it.weight),
         carbs_100g: Number(it && it.carbs_100g) || 0,
@@ -248,7 +258,7 @@ export function createFoodAIDomain({ aiClient, foodDomain, now }) {
         product_id: (it && it.product_id) || undefined,
       })),
     };
-    return saveParsedItems(parsed, eatenAt ?? now());
+    return saveParsedItems(parsed, eatenAt ?? now(), (i) => (list[i] && list[i].recordId) || undefined, true);
   }
 
   return { parseMealFromDescription, parseMealFromPhoto, logParsedItems };

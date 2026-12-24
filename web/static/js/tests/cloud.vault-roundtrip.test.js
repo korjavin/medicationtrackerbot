@@ -13,8 +13,12 @@ import {
   recordsToVault, vaultToRecords, VAULT_MANAGED_TYPES, managedTypesForImport, hasUserContent,
   mergeRecords,
 } from '../../../../web/domain/vault.js';
+import { createIntakeDomain, intakeRev } from '../../../../web/domain/medintake.js';
 import { createVitalsDomain } from '../../../../web/domain/vitals.js';
 import { createRemindersDomain } from '../../../../web/domain/reminders.js';
+import { createFoodDomain } from '../../../../web/domain/food.js';
+import { createWeightDomain } from '../../../../web/domain/weight.js';
+import { deriveStock } from '../../../../web/domain/stock.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -37,13 +41,132 @@ const dropGps = (data) => {
   return d;
 };
 
+// The kinds that carry record_id (bd med-9j4d). Intakes keep theirs through an
+// import; a restock's number gets a prefix (bd med-zpkl) and the others get new
+// ids, so identity holds on them without the field.
+const REMINTED = {
+  restock: (d) => d.medications.restocks,
+  bp: (d) => d.bp.readings,
+  weight: (d) => d.weight.logs,
+  weightgoal: (d) => d.weight.goals,
+  foodlog: (d) => d.food.logs,
+  exerciselog: (d) => d.workouts.exercise_logs,
+  note: (d) => d.diary.notes,
+  trackerlog: (d) => d.trackers?.logs,
+};
+const ID_LISTS = { intake: (d) => d.medications.intakes, ...REMINTED };
+const dropIds = (data, lists = REMINTED) => {
+  const d = JSON.parse(JSON.stringify(data));
+  for (const list of Object.values(lists)) for (const r of list(d) || []) delete r.record_id;
+  return d;
+};
+// The fixture as a round trip gives it back: the one intake without an id has one.
+const roundTripped = (data) => {
+  const d = dropIds(dropGps(data));
+  d.medications.intakes.find((i) => !i.record_id).record_id = `intake-1-${Date.parse('2026-07-10T07:00:00Z') / 1000}-tz_step`;
+  return d;
+};
+
 describe('cloud vault round-trip (web/domain/vault.js)', () => {
   it('fixture -> vaultToRecords -> recordsToVault is identity on data (minus dropped gps)', () => {
     const records = vaultToRecords(fixture, { now: NOW });
     const back = recordsToVault(records, { now: NOW });
     expect(back.format).toBe('medtracker-vault');
     expect(back.version).toBe(1);
-    expect(back.data).toEqual(dropGps(fixture.data));
+    expect(dropIds(back.data)).toEqual(roundTripped(fixture.data));
+  });
+
+  // bd med-9j4d: the file names each row's record id. Only a hand log's is
+  // read; every other id is derived or minted as before.
+  describe('record_id', () => {
+    const slot = Date.parse('2026-07-07T07:00:00Z') / 1000;
+    const intakes = (recs) => recs.filter((r) => r.recordType === 'intake' && !r.deleted);
+    const importIntakes = (rows, opts) => intakes(vaultToRecords(
+      { format: 'medtracker-vault', version: 1, data: { medications: { intakes: rows } } }, { now: NOW, ...opts }));
+    const dose = (extra) => ({
+      medication_id: 1, scheduled_at: '2026-07-07T07:00:00Z', taken_at: '2026-07-07T07:05:00Z', status: 'TAKEN', source: 'schedule', ...extra,
+    });
+    const EQUAL = { taken_at: '2026-07-07T07:00:00Z' };
+
+    it('every row of a kind with no other identity carries it; no stored record does', () => {
+      const records = vaultToRecords(fixture, { now: NOW });
+      expect(records.filter((r) => 'record_id' in r)).toEqual([]);
+      const { data } = recordsToVault(records, { now: NOW });
+      for (const [type, list] of Object.entries(ID_LISTS)) {
+        const ids = records.filter((r) => r.recordType === type && !r.deleted).map((r) => r.recordId).sort();
+        expect(ids.length, type).toBeGreaterThan(1);
+        expect(list(data).map((r) => r.record_id).sort(), type).toEqual(ids);
+        // The golden fixture pins both shapes, this file and an older one.
+        expect(list(fixture.data).some((r) => 'record_id' in r), type).toBe(true);
+        expect(list(fixture.data).some((r) => !('record_id' in r)), type).toBe(true);
+      }
+    });
+
+    it('the ids of the re-minted kinds change nothing on import', () => {
+      const { restock, ...reminted } = REMINTED;
+      expect(vaultToRecords({ ...fixture, data: dropIds(fixture.data, reminted) }, { now: NOW })).toEqual(vaultToRecords(fixture, { now: NOW }));
+    });
+
+    it('a store with planned, bulk-marked, hand and tz_step doses keeps every intake id', () => {
+      const row = (recordId, body) => ({ recordType: 'intake', recordId, clientTs: 1, deleted: false, ...body });
+      const stored = [
+        row(`intake-1-${slot}`, dose()),
+        row(`intake-2-${slot}`, dose({ medication_id: 2, ...EQUAL })), // "Mark all taken"
+        row('intake-manual-1783407000000-51', dose({ ...EQUAL })),
+        row('intake-manual-1783407000000-52', dose()), // its time was corrected
+        row(`intake-3-${slot}-tz_step`, dose({ medication_id: 3, source: 'tz_step', tz_plan_id: 2, tz_step_number: 1 })),
+      ];
+      // A field an older app stored in the body does not win over the store's id.
+      stored[0].record_id = 'intake-manual-1-1';
+      const back = intakes(vaultToRecords(JSON.parse(JSON.stringify(recordsToVault(stored, { now: NOW }))), { now: NOW }));
+      const { record_id, ...first } = stored[0];
+      const byId = (rows) => Object.fromEntries(rows.map(({ clientTs, ...r }) => [r.recordId, r]));
+      expect(byId(back)).toEqual(byId([first, ...stored.slice(1)]));
+    });
+
+    it('a file without it imports as before: equal times are a hand log, the rest planned doses', () => {
+      const guessed = new Set();
+      const rows = importIntakes([dose(), dose(EQUAL), dose({ source: 'tz_step' }), dose({ record_id: `intake-1-${slot}`, medication_id: 2 })], { guessed });
+      expect(rows.map((r) => r.recordId)).toEqual([`intake-1-${slot}`, `intake-manual-${NOW}-1`, `intake-1-${slot}-tz_step`, `intake-2-${slot}`]);
+      expect([...guessed]).toEqual(rows.slice(0, 3).map((r) => r.recordId)); // what a Merge treats as uncertain
+      expect(rows[1]).toEqual({ ...dose(EQUAL), recordType: 'intake', recordId: `intake-manual-${NOW}-1`, clientTs: NOW, deleted: false });
+    });
+
+    it('no id is copied from the file but a hand log\'s of the exact shape; a manual prefix never becomes a slot id', () => {
+      const id = (record_id, extra) => importIntakes([dose({ record_id, ...extra })])[0].recordId;
+      expect(id('intake-manual-1783407000000-51')).toBe('intake-manual-1783407000000-51');
+      for (const odd of ['intake-manual-1-1-2', 'intake-manual-', 'intake-manual-x-1', 'intake-manual-1-1 ']) {
+        expect(id(odd), odd).toBe(`intake-manual-${NOW}-1`);
+      }
+      for (const other of ['settings', 'intake-9-9', '', 'constructor']) {
+        expect(id(other, EQUAL), String(other)).toBe(`intake-1-${slot}`);
+      }
+    });
+
+    // bd med-yhhj: no app writes these; the file opens and the row is guessed.
+    it('a record_id that is not a string reads as none', () => {
+      for (const odd of [{ toString: 'x' }, { toString: null }, {}, 7, ['intake-manual-5-6'], true]) {
+        for (const extra of [{}, EQUAL]) {
+          const [guessed, old] = [new Set(), new Set()];
+          expect(importIntakes([dose({ record_id: odd, ...extra })], { guessed })).toEqual(importIntakes([dose(extra)], { guessed: old }));
+          expect(guessed).toEqual(old);
+        }
+      }
+    });
+
+    it('undone_at and the undo note survive export and import (bd med-yhhj)', () => {
+      const undone = { status: 'SKIPPED', taken_at: null, undone_at: '2026-07-08T11:00:00.000Z', note: 'Undone; was taken at 2026-07-08T10:00:00.000Z' };
+      const once = importIntakes([dose(undone)]);
+      expect(once).toMatchObject([undone]);
+      expect(intakes(vaultToRecords(recordsToVault(once, { now: NOW }), { now: NOW + 1 }))).toMatchObject([undone]);
+    });
+
+    it('one hand log id twice: both rows stay, as hand logs, through a second round trip', () => {
+      const twice = importIntakes([dose({ record_id: 'intake-manual-5-6' }), dose({ record_id: 'intake-manual-5-6', medication_id: 2 })]);
+      expect(twice.map((r) => r.recordId)).toEqual(['intake-manual-5-6', 'intake-manual-5-6-2']);
+      const again = intakes(vaultToRecords(recordsToVault(twice, { now: NOW }), { now: NOW + 1 }));
+      expect(again.map((r) => [r.recordId, r.medication_id])).toEqual([['intake-manual-5-6', 1], [`intake-manual-${NOW + 1}-1`, 2]]);
+    });
   });
 
   // med-a6fb.2: the body settings ride the general singleton; a legacy file
@@ -177,7 +300,7 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     const withEma = JSON.parse(JSON.stringify(fixture));
     withEma.data.medications.items[0].ema = ema;
     const back = recordsToVault(vaultToRecords(withEma, { now: NOW }), { now: NOW });
-    expect(JSON.stringify(back.data.medications)).toBe(JSON.stringify(withEma.data.medications));
+    expect(JSON.stringify(back.data.medications.items)).toBe(JSON.stringify(withEma.data.medications.items));
 
     const bad = JSON.parse(JSON.stringify(fixture));
     bad.data.medications.items[0].ema = { for_name: 'Lisinopril', substances: 5 };
@@ -318,7 +441,7 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     future.data.some_future_section = { anything: [1, 2, 3] };
     const records = vaultToRecords(future, { now: NOW });
     expect(records).toEqual(vaultToRecords(fixture, { now: NOW }));
-    expect(recordsToVault(records, { now: NOW }).data).toEqual(dropGps(fixture.data));
+    expect(dropIds(recordsToVault(records, { now: NOW }).data)).toEqual(roundTripped(fixture.data));
   });
 
   it('re-attaches goal milestones to the re-minted goal with their goal_set_at (med-8tur.5)', () => {
@@ -391,7 +514,13 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     // normalizations (same two the Go TestVaultImportRoundTrip applies).
     const back = recordsToVault(vaultToRecords(botExport, { now: NOW }), { now: NOW });
     const strip = (data) => {
-      const d = dropGps(data);
+      // Record ids are cloud-only (med-9j4d), and so are the fixture's second
+      // rows without one: the frozen bot export predates them.
+      const d = dropIds(dropGps(data), ID_LISTS);
+      d.medications.restocks = d.medications.restocks.filter((r) => r.restocked_at !== '2026-06-10T10:00:00Z');
+      d.food.logs = d.food.logs.filter((r) => r.name !== 'Apple');
+      d.workouts.exercise_logs = d.workouts.exercise_logs.filter((r) => r.notes !== 'warm-up');
+      d.diary.notes = d.diary.notes.filter((r) => r.tag !== 'SLEEP');
       delete d.settings.med_reminder_pref;
       // Height is cloud-only too (med-a6fb); the bot file has none.
       delete d.settings.height_cm;
@@ -450,6 +579,8 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
       // Library aliases are cloud-only too (med-l5yr.1).
       for (const row of d.workouts?.library || []) { delete row.equipment_id; delete row.aliases; }
       for (const row of d.workouts?.exercises || []) delete row.equipment_id;
+      // The sessions that moved the plan on are cloud-only (med-909d).
+      for (const r of d.workouts?.rotations || []) delete r.moved_by_session_ids;
       // Food product match key + learnt aliases are cloud-only (med-5jq.3).
       for (const p of d.food?.products || []) { delete p.name_key; delete p.aliases; }
       // scheduled_date / last_session_date are DATE columns: the bot re-emits them
@@ -503,7 +634,7 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     expect(records.find((r) => r.recordType === 'miband').id).toBe(mb.source_start_ms);
 
     // Incomplete-day flags (med-0sgs) land on the id food.js writes to.
-    expect(idsByType('fooddaystatus')).toEqual(['fooddaystatus:2026-07-06', 'fooddaystatus:2026-07-07']);
+    expect(idsByType('fooddaystatus')).toEqual(['fooddaystatus:2026-07-05', 'fooddaystatus:2026-07-06', 'fooddaystatus:2026-07-07']);
     expect(records.filter((r) => r.recordType === 'fooddaystatus').every((r) => r.incomplete === true)).toBe(true);
 
     // Singletons land on their fixed recordIds (so the live domain modules read them).
@@ -911,6 +1042,122 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(mergeRecords([placeholder], [real])).toEqual([real]);
   });
 
+  // bd med-yhhj; the same rule over the real domains: cloud.shim-contract.meds.test.js.
+  it('one dose on both sides: the row that wins, and the receiver\'s own object when it does', () => {
+    const at = (h) => `2026-07-08T${h}:00:00.000Z`;
+    const dose = (status, extra = {}) => row('intake', 'intake-7-1783497600', { medication_id: 7, scheduled_at: at('08'), status, ...extra });
+    const acted = (status, h, rev = 1, via = 'app') => dose(status, { rev, via, acted_at: at(h), taken_at: status === 'TAKEN' ? at(h) : null });
+    const cases = [
+      // [receiver, file, the file wins]
+      [dose('PENDING'), acted('TAKEN', '10'), true],
+      [acted('TAKEN', '10'), dose('PENDING'), false],
+      [dose('PENDING', { rev: 0, snoozed_until: at('11') }), dose('PENDING', { rev: 0, snoozed_until: at('12') }), false],
+      // A row with no action time (older apps) is the earlier one.
+      [dose('TAKEN'), acted('UNTAKEN', '10'), true],
+      [acted('UNTAKEN', '10'), dose('TAKEN'), false],
+      [dose('SKIPPED'), acted('TAKEN', '10'), true],
+      // Taken beats skipped, whatever the times.
+      [acted('SKIPPED', '10'), dose('TAKEN'), true],
+      [acted('SKIPPED', '10', 3), acted('TAKEN', '09'), true],
+      [acted('TAKEN', '09'), acted('SKIPPED', '10', 3), false],
+      // Unless the skip corrects that take: a take undone here after it.
+      [{ ...acted('SKIPPED', '11', 3), undone_at: at('11') }, acted('TAKEN', '10'), false],
+      [acted('TAKEN', '10'), { ...acted('SKIPPED', '11', 3), undone_at: at('11') }, true],
+      [{ ...acted('SKIPPED', '11', 3), undone_at: at('09') }, acted('TAKEN', '10'), true],
+      // Without `undone_at`, or with one an older app copied along, the note tells.
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '10'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '09'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: `Undone; was taken at ${at('09')}` }, acted('TAKEN', '10'), true],
+      [{ ...acted('SKIPPED', '11', 5), undone_at: at('09'), note: `Undone; was taken at ${at('10')}` }, acted('TAKEN', '10'), false],
+      [{ ...acted('SKIPPED', '11', 3), note: 'Undone' }, acted('TAKEN', '10'), true],
+      // A take without an action time counts from taken_at.
+      [{ ...dose('TAKEN'), taken_at: at('10') }, acted('UNTAKEN', '09'), false],
+      [{ ...dose('TAKEN'), taken_at: at('10') }, acted('UNTAKEN', '11'), true],
+      // The order can't be told: taken stays.
+      [dose('SKIPPED'), dose('TAKEN'), true],
+      [dose('TAKEN'), dose('SKIPPED'), false],
+      [dose('TAKEN'), dose('TAKEN'), false],
+      [acted('UNTAKEN', '10', 2), acted('TAKEN', '10'), true],
+      [acted('TAKEN', '10'), acted('UNTAKEN', '10', 2), false],
+    ];
+    for (const [mine, theirs, fileWins] of cases) {
+      const [out, ...more] = mergeRecords([mine], [theirs], { now: NOW });
+      const label = `${JSON.stringify(mine)} / ${JSON.stringify(theirs)}`;
+      expect(more, label).toEqual([]);
+      if (!fileWins) expect(out, label).toBe(mine);
+      else {
+        const { rev, ...body } = theirs;
+        expect(out, label).toMatchObject(body);
+        expect(intakeRev(out), label).toBe(intakeRev(mine) + 1);
+      }
+    }
+  });
+
+  // bd med-i81p
+  it('a plan dose and a schedule dose at one instant stay two; only a plan dose under its other id is the same dose', () => {
+    const SLOT = 'intake-7-1783497600';
+    const PLAN = `${SLOT}-tz_step`;
+    const dose = (recordId, source, extra = {}) => row('intake', recordId, {
+      medication_id: 7, scheduled_at: '2026-07-08T08:00:00.000Z', taken_at: '2026-07-08T08:05:00.000Z', status: 'TAKEN', source, rev: 1, via: 'app', acted_at: '2026-07-08T08:05:00.000Z', ...extra,
+    });
+    const open = { status: 'PENDING', taken_at: null, acted_at: undefined, rev: 0 };
+    const tomb = (recordId) => ({ recordType: 'intake', recordId, clientTs: 1, deleted: true });
+    const merged = (mine, theirs) => {
+      const file = JSON.parse(JSON.stringify(recordsToVault(theirs, { now: NOW })));
+      const run = (here) => mergeRecords(here, vaultToRecords(file, { now: NOW }), { now: NOW, deviceTimeZone: 'UTC' }).filter((r) => r.recordType === 'intake');
+      const once = run(mine);
+      expect(run(once)).toEqual(once);
+      return Object.fromEntries(once.map((r) => [r.recordId, r.deleted ? 'deleted' : `${r.source} ${r.status}`]));
+    };
+    const [step, schedule] = ['tz_step TAKEN', 'schedule TAKEN'];
+    // A schedule dose here, a plan dose in the file: two, as before.
+    expect(merged([dose(SLOT, 'schedule')], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    expect(merged([dose(SLOT, 'schedule')], [dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    // The siblings of a bot-era file here: the file's plan dose answers the plan dose.
+    expect(merged([dose(SLOT, 'schedule'), dose(PLAN, 'tz_step', open)], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    // The siblings in the file, whatever is here.
+    for (const mine of [[], [dose(SLOT, 'schedule')], [dose(PLAN, 'tz_step')]]) {
+      expect(merged(mine, [dose(SLOT, 'schedule'), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: schedule, [PLAN]: step });
+    }
+    // One plan dose on each side: one dose, whatever id the file's row has.
+    for (const id of [SLOT, PLAN]) {
+      for (const here of [SLOT, PLAN]) expect(merged([dose(here, 'tz_step', open)], [dose(id, 'tz_step')]), `${here} ${id}`).toEqual({ [here]: step });
+    }
+    // A side that holds the plan dose twice, as an older app's Merge left it:
+    // nothing is paired across the ids, and no take is lost or counted again.
+    const waiting = 'tz_step PENDING';
+    const [bareOpen, planOpen] = [dose(SLOT, 'tz_step', open), dose(PLAN, 'tz_step', open)];
+    expect(merged([dose(PLAN, 'tz_step')], [dose(SLOT, 'tz_step'), planOpen])).toEqual({ [PLAN]: step, [`${PLAN}-2`]: waiting });
+    expect(merged([tomb(PLAN)], [bareOpen, dose(PLAN, 'tz_step')])).toEqual({ [PLAN]: 'deleted', [`${PLAN}-2`]: step });
+    expect(merged([bareOpen], [bareOpen, dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: waiting, [PLAN]: waiting, [`${PLAN}-2`]: step });
+    expect(merged([dose(SLOT, 'tz_step'), planOpen], [dose(SLOT, 'tz_step')])).toEqual({ [SLOT]: step, [PLAN]: step });
+    expect(merged([dose(SLOT, 'schedule', open)], [dose(SLOT, 'tz_step'), planOpen]))
+      .toEqual({ [SLOT]: 'schedule PENDING', [PLAN]: step, [`${PLAN}-2`]: waiting });
+    // A deleted row here is no partner. Under the import's id it holds the file's dose.
+    for (const id of [SLOT, PLAN]) {
+      expect(merged([tomb(SLOT)], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
+      expect(merged([tomb(PLAN)], [dose(id, 'tz_step')]), id).toEqual({ [PLAN]: 'deleted' });
+      expect(merged([tomb(SLOT), planOpen], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: 'deleted', [PLAN]: step });
+      expect(merged([tomb(PLAN), bareOpen], [dose(id, 'tz_step')]), id).toEqual({ [SLOT]: waiting, [PLAN]: 'deleted' });
+    }
+    // The file's deleted row under the slot id is not a second form of the dose.
+    expect(merged([bareOpen], [tomb(SLOT), dose(PLAN, 'tz_step')])).toEqual({ [SLOT]: step });
+    // Another medicine, another second, another suffix: another dose.
+    for (const other of [dose('intake-8-1783497600', 'tz_step', { medication_id: 8 }), dose('intake-7-1783497601', 'tz_step', { scheduled_at: '2026-07-08T08:00:01.000Z' }), dose(`${PLAN}-2`, 'tz_step')]) {
+      expect(Object.values(merged([other], [dose(SLOT, 'tz_step')])), other.recordId).toEqual([step, step]);
+    }
+  });
+
+  it("a file's action count never enters the store: a dose the receiver has no row for counts one action", () => {
+    const theirs = row('intake', 'intake-7-1', { medication_id: 7, status: 'TAKEN', rev: 5, via: 'app', acted_at: '2026-07-08T10:00:00Z' });
+    const med = row('medication', '7');
+    expect(mergeRecords([med], [theirs])).toEqual([med, { ...theirs, rev: 1 }]);
+    // A medicine only the file has: no device of the account can have touched its doses.
+    expect(mergeRecords([], [theirs])).toEqual([theirs]);
+    const placeholder = row('intake', 'intake-7-1', { clientTs: 0, status: 'PENDING' });
+    expect(mergeRecords([placeholder], [theirs])).toEqual([{ ...theirs, rev: 1 }]);
+  });
+
   it('an Apple Health row under a fresh id blocks its canonical hk id', () => {
     const alias = row('bp', 'bp-123', { source: 'apple_health', source_id: UUID, systolic: 120 });
     const out = mergeRecords([alias], [row('bp', `bp-hk-${UUID}`, { source: 'apple_health', source_id: UUID, systolic: 120 })]);
@@ -935,10 +1182,30 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(Object.keys(out)).toHaveLength(3);
   });
 
-  it("keeps the receiver's settings singleton", () => {
-    const mine = row('settings', 'settings', { timezone: 'Europe/Berlin' });
-    const out = mergeRecords([mine], vaultToRecords(fixture, { now: NOW }));
-    expect(out.filter((r) => r.recordId === 'settings')).toEqual([mine]);
+  // bd med-w6gx.37 (Archie 85931): first run leaves an account record holding
+  // only med_register; a whole-record win dropped the phone's zone and height.
+  it("the general settings singleton: the receiver's fields win, the file fills the gaps, med_register only without keepRegister", () => {
+    const merge = (mine, theirs, opts = { keepRegister: true }) => mergeRecords([row('settings', 'settings', mine)], [row('settings', 'settings', { ...theirs, clientTs: 999 })], opts)[0];
+    // Stamped as the receiver's, like a day batch union.
+    expect(merge({ med_register: 'eu' }, { timezone: 'Asia/Tokyo', height_cm: 180 }))
+      .toEqual(row('settings', 'settings', { med_register: 'eu', timezone: 'Asia/Tokyo', height_cm: 180 }));
+    expect(merge({ height_cm: 170 }, { height_cm: 180, height_unit: 'ftin' })).toMatchObject({ height_cm: 170, height_unit: 'ftin' });
+    expect(merge({ height_cm: null }, { height_cm: 180 }).height_cm).toBeNull();
+    expect(merge({ med_register: 'eu' }, { med_register: 'us', height_cm: 180 }).med_register).toBe('eu');
+    expect(merge({ timezone: 'UTC' }, { med_register: 'eu', height_cm: 180 })).not.toHaveProperty('med_register');
+    // No settings row on the receiver: it takes the file's, without the register.
+    for (const med_register of ['us', 'eu']) {
+      expect(mergeRecords([row('bp', 'bp-1')], [row('settings', 'settings', { timezone: 'UTC', med_register })], { keepRegister: true }))
+        .toEqual([row('bp', 'bp-1'), row('settings', 'settings', { timezone: 'UTC' })]);
+    }
+    // The account → phone pickup: the pick fills the gap, an own value stands.
+    expect(merge({ height_cm: 170 }, { med_register: 'eu' }, {})).toMatchObject({ height_cm: 170, med_register: 'eu' });
+    expect(merge({ med_register: 'us' }, { med_register: 'eu' }, {}).med_register).toBe('us');
+    // Nothing to add: the receiver's own row, so its queued write stays.
+    const mine = row('settings', 'settings', { timezone: 'UTC' });
+    expect(mergeRecords([mine], [row('settings', 'settings', { timezone: 'Asia/Tokyo', med_register: 'eu' })], { keepRegister: true })[0]).toBe(mine);
+    const tomb = { recordType: 'settings', recordId: 'settings', clientTs: 50, deleted: true };
+    expect(mergeRecords([tomb], [row('settings', 'settings', { timezone: 'UTC' })])).toEqual([tomb]);
   });
 
   it('an incoming secret lands when the receiver has none, and stays out when it has one', () => {
@@ -983,10 +1250,31 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
 
   it('renumbered tz history from another history appends under fresh indices', () => {
     const mine = [row('tzhistory', 'tzhistory-1', { tz: 'Europe/Berlin' })];
-    const out = mergeRecords(mine, [row('tzhistory', 'tzhistory-1', { tz: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-2', { tz: 'UTC' })]);
-    expect(out.map((r) => [r.recordId, r.tz])).toEqual([
+    // The file's zone history comes in with its zone.
+    const out = mergeRecords(mine, [
+      row('settings', 'settings', { timezone: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-1', { tz: 'Asia/Tokyo' }), row('tzhistory', 'tzhistory-2', { tz: 'UTC' }),
+    ]);
+    expect(out.filter((r) => r.recordType === 'tzhistory').map((r) => [r.recordId, r.tz])).toEqual([
       ['tzhistory-1', 'Europe/Berlin'], ['tzhistory-3', 'Asia/Tokyo'], ['tzhistory-2', 'UTC'],
     ]);
+  });
+
+  // bd med-w6gx.37 (Archie 86087): one boolean, whichever side is the receiver.
+  it("the file's zone records come in only together with its zone; medsched and doses always do", () => {
+    const zoneRows = [row('tztransition', 'tztransition-1-a'), row('tzplan', 'tzplan-current'), row('tzplan', 'tzplanhistory-1'), row('tzhistory', 'tzhistory-1')];
+    const rest = [row('medsched', 'medsched-1-a'), row('intake', 'intake-7-1', { status: 'TAKEN' })];
+    const file = [row('settings', 'settings', { timezone: 'Asia/Tokyo' }), ...zoneRows, ...rest];
+    const landed = (mine) => {
+      const out = byId(mergeRecords(mine, file));
+      for (const r of rest) expect(out[r.recordId]).toEqual(r);
+      return zoneRows.filter((r) => out[r.recordId]).length;
+    };
+    const med = row('medication', 7);
+    expect(landed([])).toBe(4);
+    expect(landed([row('settings', 'settings', { med_register: 'eu' }), { ...med, deleted: true }])).toBe(4);
+    expect(landed([med])).toBe(0);
+    for (const timezone of ['Europe/Berlin', '', null]) expect(landed([row('settings', 'settings', { timezone })])).toBe(0);
+    expect(landed([{ recordType: 'settings', recordId: 'settings', clientTs: 50, deleted: true }])).toBe(0);
   });
 
   it('a vitals day both sides hold keeps the receiver samples and gains the file ones', () => {
@@ -1000,6 +1288,205 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     const stats = row('daystats', 'daystats-2026-07-01', { steps: 100 });
     expect(mergeRecords([stats], [row('daystats', 'daystats-2026-07-01', { steps: 900 })])).toEqual([stats]);
   });
+
+  // bd med-1kro: a dose logged in another zone. merged_tz sits on the dose row,
+  // merged / regen_floor / boundary on the medsched row the merge adds.
+  it('a merge across zones adds fields that survive an export and import', () => {
+    const med = row('medication', 7, { name: 'M', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-06-01T00:00:00Z' });
+    const slot = Date.parse('2026-07-08T00:00:00Z') / 1000; // 09:00 Tokyo; 07:00Z is 09:00 Berlin
+    const dose = row('intake', `intake-7-${slot}`, {
+      medication_id: 7, scheduled_at: '2026-07-08T00:00:00Z', taken_at: '2026-07-08T00:05:00Z', status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Asia/Tokyo',
+    });
+    const mine = [row('settings', 'settings', { timezone: 'Europe/Berlin' }), row('ledgercut', 'ledgercut', { at: '2026-07-01T00:00:00Z' })];
+    const pick = (rows) => rows.filter((r) => ['intake', 'medsched'].includes(r.recordType)).map(({ clientTs, ...r }) => r);
+    const merged = pick(mergeRecords(mine, [med, dose], { now: NOW, deviceTimeZone: 'UTC' }));
+    const { tz, clientTs, ...moved } = dose;
+    expect(merged).toEqual([{ ...moved, merged_tz: 'Asia/Tokyo' }, {
+      recordType: 'medsched', recordId: `medsched-7-${NOW / 1000}-merge`, deleted: false, medication_id: 7,
+      schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-07-08T12:00:00.000Z', merged: true, regen_floor: '2026-07-07T22:00:00.000Z',
+      boundary: [{ medId: 7, kept: [], cancelled: [`intake-7-${slot + 7 * 3600}`], replacement: { [`intake-7-${slot + 7 * 3600}`]: `intake-7-${slot}` } }],
+    }]);
+    const file = JSON.parse(JSON.stringify(recordsToVault(merged.map((r) => ({ ...r, clientTs: 1 })), { now: NOW })));
+    const back = pick(vaultToRecords(file, { now: NOW }));
+    for (const r of merged) expect(back).toContainEqual(expect.objectContaining(r));
+  });
+
+  it('a vault that never merged across zones: the fixture\'s doses and reminders are what they were (bd med-1kro)', async () => {
+    const all = [...vaultToRecords(fixture, { now: NOW }), row('ledgercut', 'ledgercut', { at: '2026-07-01T00:00:00Z' })];
+    const records = createInMemoryRecordsPort(Object.fromEntries([...new Set(all.map((r) => r.recordType))]
+      .map((type) => [type, all.filter((r) => r.recordType === type)])));
+    const timeZone = 'Europe/Berlin';
+    const doses = await createIntakeDomain({ records, now: () => NOW, timeZone }).occurrences({ fromMs: NOW - 10 * 86400_000, toMs: NOW + 2 * 86400_000 });
+    expect(doses.map((d) => `${d.plannedAt.slice(5, 16)} ${d.state}`)).toEqual([
+      ...['01', '02', '03', '04', '05', '06'].map((d) => `07-${d}T07:00 due`), '07-06T19:00 due', '07-07T07:00 taken',
+      '07-08T07:00 due', '07-08T15:32 taken', '07-10T07:00 upcoming',
+    ]);
+    const entries = await createRemindersDomain({ records, now: () => NOW }).buildHorizon({
+      medications: await records.list('medication'), intakes: await records.listRaw('intake'), bps: [], weights: [], timeZone, tzPlan: null,
+    });
+    expect(entries.filter((e) => e.kind === 'medication').map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16)))
+      .toEqual(['10', '11', '12', '13', '14', '15'].map((d) => `07-${d}T07:00`));
+  });
+
+  // bd med-zpkl: the same file merged again and again, as importAll does it.
+  const FIRST = NOW;
+  const fileOf = (rows) => JSON.parse(JSON.stringify(recordsToVault(rows, { now: NOW })));
+  const mergeFile = (here, file, now) => mergeRecords(here, vaultToRecords(file, { now }), { now, deviceTimeZone: 'UTC' });
+  const mergeTimes = (here, file, times, from = FIRST) => {
+    let out = here;
+    for (let i = 0; i < times; i += 1) out = mergeFile(out, file, from + i * 3600_000);
+    return out;
+  };
+  const live = (rows, type) => rows.filter((r) => r.recordType === type && !r.deleted);
+  const stockOf = (rows, id = 7) => (deriveStock(live(rows, 'medication').find((m) => m.recordId === id), {
+    stock: live(rows, 'stock'), restocks: live(rows, 'restock'), intakes: live(rows, 'intake'),
+  }) || {}).count;
+  const RESTOCK_ID = 1782900000123417; // what older apps mint: restocked_at in ms * 1000 + 0..999
+  const restock = (recordId, extra = {}) => row('restock', recordId, { medication_id: 7, quantity: 30, note: '', restocked_at: '2026-07-01T10:00:00.123Z', ...extra });
+  // Seeded with 10 pills, one taken since, 30 bought: 39 left.
+  const med = row('medication', 7, { name: 'M', schedule: '', inventory_count: 39 });
+  const seed = row('stock', 'stock-7-1782000000000-seed10', { clientTs: 0, medication_id: 7, kind: 'audit', count: 10, at: '2026-06-21T00:00:00.000Z', seed: true });
+  const dose = row('intake', 'intake-manual-1782950000000-1', {
+    medication_id: 7, scheduled_at: '2026-07-02T00:00:00Z', taken_at: '2026-07-02T00:00:00Z', status: 'TAKEN', source: 'schedule', rev: 1,
+  });
+  const phone = [med, seed, dose, restock(RESTOCK_ID)];
+
+  it('a second Merge of the same file, kind by kind: rows, and the number each feeds', async () => {
+    const day = '2026-07-08';
+    const store = [
+      ...phone,
+      row('stock', 'stock-7-1782990000000-abcdefgh', { medication_id: 7, kind: 'refill', n: 5, at: '2026-07-02T10:00:00.000Z' }),
+      row('bp', 'bp-1', { measured_at: `${day}T08:00:00Z`, systolic: 120, diastolic: 80, pulse: 60 }),
+      row('weight', 'weight-1', { measured_at: '2026-07-06T08:00:00Z', weight: 100, weight_trend: 100 }),
+      row('weight', 'weight-2', { measured_at: '2026-07-07T08:00:00Z', weight: 80, weight_trend: 98 }),
+      row('weightgoal', 'weightgoal-1', { goal: 75, set_at: '2026-07-01T00:00:00Z' }),
+      row('foodlog', 'foodlog-1', { eaten_at: `${day}T09:00:00Z`, name: 'Oats', weight: 100, calories: 380, carbs: 60, protein: 13, fat: 7, product_id: null }),
+      row('exerciselog', 'log-1', { id: 5, session_id: 1, exercise_id: 1, logged_at: `${day}T10:00:00Z`, sets_completed: 3 }),
+      row('note', '1783000000000001', { created_at: `${day}T11:00:00Z`, content: 'n', tag: 'NOTE' }),
+      row('tracker', 'tracker-1', { name: 'Water', kind: 'count' }),
+      row('trackerlog', 'trackerlog-1', { trackerId: 'tracker-1', at: `${day}T11:00:00Z`, amount: 2 }),
+    ];
+    const file = fileOf(store);
+    const numbers = async (rows) => {
+      const records = createInMemoryRecordsPort(Object.fromEntries([...new Set(rows.map((r) => r.recordType))].map((t) => [t, live(rows, t)])));
+      const ports = { records, now: () => NOW, timeZone: 'UTC' };
+      const trends = (await createWeightDomain(ports).list({ days: 0 })).map((w) => Math.round(w.weight_trend * 10) / 10);
+      return {
+        intake: [live(rows, 'intake').length, stockOf(rows)],
+        stock: [live(rows, 'stock').length, stockOf(rows)],
+        restock: [live(rows, 'restock').length, stockOf(rows)],
+        bp: [live(rows, 'bp').length],
+        weight: [live(rows, 'weight').length, ...trends.sort((a, b) => b - a)],
+        weightgoal: [live(rows, 'weightgoal').length],
+        foodlog: [live(rows, 'foodlog').length, (await createFoodDomain(ports).stats({ date: day, days: 1 })).calories],
+        exerciselog: [live(rows, 'exerciselog').length],
+        note: [live(rows, 'note').length],
+        trackerlog: [live(rows, 'trackerlog').length, live(rows, 'trackerlog').reduce((n, r) => n + r.amount, 0)],
+      };
+    };
+    const before = await numbers(store);
+    const once = mergeTimes([], file, 1);
+    expect(await numbers(once)).toEqual(before);
+    // [rows, number] after the second Merge; the first one changed nothing.
+    expect(await numbers(mergeTimes(once, file, 1, FIRST + 3600_000))).toEqual({
+      ...before,
+      // Today's behaviour, still open in med-zpkl: these double.
+      bp: [2],
+      weight: [4, 100, 100, 98, 96.2],
+      weightgoal: [2],
+      foodlog: [2, 760],
+      exerciselog: [2],
+      note: [2],
+      trackerlog: [2, 4],
+    });
+  });
+
+  it('restocks: one, two or three Merges of one file leave the same rows and the same stock', () => {
+    const file = fileOf(phone);
+    const audit = row('stock', 'stock-7-1782000000001-abcdefgh', { medication_id: 7, kind: 'audit', count: 20, at: '2026-06-22T00:00:00.000Z' });
+    // A new device; the same store (its own backup); an account that counted the pills before the refill.
+    for (const [here, rows, left] of [[[], 1, 39], [phone, 1, 39], [[med, seed, audit], 1, 49]]) {
+      for (const times of [1, 2, 3]) {
+        const out = mergeTimes(here, file, times);
+        expect(live(out, 'restock'), `${left} x${times}`).toHaveLength(rows);
+        expect(stockOf(out), `${left} x${times}`).toBe(left);
+      }
+    }
+    // The way back: the account's file into the phone it came from, whose row still has the bare number.
+    const account = mergeFile([], file, FIRST);
+    expect(live(account, 'restock').map((r) => r.recordId)).toEqual([`restock-${RESTOCK_ID}`]);
+    expect(live(mergeTimes(phone, fileOf(account), 2), 'restock')).toEqual([phone[3]]);
+    // Two devices that merge the file before they sync write one id.
+    expect(live(mergeFile([], file, FIRST + 5), 'restock')[0].recordId).toBe(live(account, 'restock')[0].recordId);
+  });
+
+  it('restocks: a file without ids, and a copy an older app merged under a new id, are found by the whole body', () => {
+    const twins = [...phone, restock(RESTOCK_ID + 1)];
+    const old = { ...fileOf(twins), data: dropIds(fileOf(twins).data) };
+    // Two equal entries of one side stay two, however often they come.
+    for (const times of [1, 2, 3]) expect(live(mergeTimes([], old, times), 'restock'), `x${times}`).toHaveLength(2);
+    expect(live(mergeTimes(phone, old, 2), 'restock')).toHaveLength(2);
+    // An app of med-9j4d minted a number and kept record_id in the body.
+    const oldApp = [med, seed, dose, restock(1783500000000001, { record_id: RESTOCK_ID })];
+    expect(live(mergeTimes(oldApp, fileOf(phone), 2), 'restock')).toEqual([oldApp[3]]);
+    // Both with the id they were entered with: two entries, even in one millisecond.
+    const twin = [med, seed, dose, restock(RESTOCK_ID + 1)];
+    for (const times of [1, 2, 3]) {
+      const out = mergeTimes(twin, fileOf(phone), times);
+      expect([live(out, 'restock').length, stockOf(out)], `x${times}`).toEqual([2, 69]);
+    }
+    // A file with a copy and an own row: the copy held here stands for one of them.
+    const both = fileOf([med, seed, dose, restock(1783400000000001), restock(RESTOCK_ID)]);
+    for (const times of [1, 2]) expect(live(mergeTimes(oldApp, both, times), 'restock'), `x${times}`).toHaveLength(2);
+    // Typed by hand on two devices: another moment, so another record. Any other field counts too.
+    for (const other of [{ restocked_at: '2026-07-01T10:00:00.124Z' }, { quantity: 31 }, { note: 'x' }, { medication_id: 8 }]) {
+      const mine = [med, seed, restock(1782900000001000, other)];
+      for (const times of [1, 2]) expect(live(mergeTimes(mine, fileOf(phone), times), 'restock'), JSON.stringify(other)).toHaveLength(2);
+    }
+  });
+
+  it('restocks: the row here stands, deleted or changed; without a file id a deleted one comes back', () => {
+    const file = fileOf(phone);
+    const once = mergeFile([], file, FIRST);
+    const change = (fields) => once.map((r) => (r.recordType === 'restock' ? fields(r) : r));
+    const gone = change((r) => ({ recordType: r.recordType, recordId: r.recordId, clientTs: 1, deleted: true }));
+    expect(live(mergeTimes(gone, file, 2), 'restock')).toEqual([]);
+    expect(stockOf(mergeTimes(gone, file, 2))).toBe(9);
+    const bare = phone.map((r) => (r.recordType === 'restock' ? { recordType: r.recordType, recordId: r.recordId, clientTs: 1, deleted: true } : r));
+    expect(live(mergeTimes(bare, file, 2), 'restock')).toEqual([]);
+    const changed = change((r) => ({ ...r, quantity: 60 }));
+    expect(live(mergeTimes(changed, file, 2), 'restock')).toMatchObject([{ quantity: 60 }]);
+    // Known limit: an older app's file names no id, so nothing says it is the deleted one.
+    expect(live(mergeTimes(gone, { ...file, data: dropIds(file.data) }, 2), 'restock')).toHaveLength(1);
+  });
+
+  it('restocks: a file id is never another record\'s, whatever the file says', () => {
+    const ids = (rows) => live(rows, 'restock').map((r) => r.recordId);
+    // The number of a medicine, here and in the file: both rows stay.
+    const file = fileOf([med, seed, restock(7)]);
+    for (const times of [1, 2]) {
+      const out = mergeTimes([med, seed], file, times);
+      expect(live(out, 'medication')).toEqual([med]);
+      expect(ids(out)).toEqual(['restock-7']);
+      expect(new Set(out.map((r) => r.recordId)).size).toBe(out.length);
+    }
+    const withIds = (...list) => ({ ...file, data: { ...file.data, medications: { ...file.data.medications,
+      restocks: list.map((record_id, i) => ({ medication_id: 7, quantity: i + 1, note: '', restocked_at: '2026-07-01T10:00:00Z', record_id })) } } });
+    // Not an id any app writes: a new one, and nothing else is overwritten.
+    const bad = withIds('settings', 'restock-', 'restock-1/2', '7', -1, 1.5, 1e21, null, {}, [7], true);
+    const out = vaultToRecords(bad, { now: NOW });
+    expect(ids(out)).toHaveLength(11);
+    for (const id of ids(out)) expect(id).toMatch(new RegExp(`^restock-${NOW}\\d{3}$`));
+    expect(new Set(out.map((r) => r.recordId)).size).toBe(out.length);
+    expect(ids(mergeTimes([], bad, 2))).toHaveLength(11);
+    // One id twice in a file: two rows, found again.
+    expect(ids(mergeTimes([], withIds(5, 5), 2))).toEqual(['restock-5', 'restock-5-2']);
+    expect(ids(mergeTimes([], fileOf(mergeTimes([], withIds(5, 5), 1)), 2))).toEqual(['restock-5', 'restock-5-2']);
+    // No such medicine: the row is kept once and moves no stock.
+    const orphan = mergeTimes([med, seed], fileOf([restock(RESTOCK_ID, { medication_id: 99 })]), 2);
+    expect([ids(orphan).length, stockOf(orphan)]).toEqual([1, 10]);
+  });
+
 
   it('into an empty vault, merge lands exactly what a replace would', () => {
     const incoming = vaultToRecords(fixture, { now: NOW });

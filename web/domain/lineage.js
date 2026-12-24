@@ -18,6 +18,25 @@
 // slot is cancelled unless logged. On a later date an old slot with no
 // same-time partner is cancelled; its replacement is the first new occurrence
 // after it on the same old-zone local date, else none.
+// `anchors` (optional, a zone plan only: String(medId) → { at, seen } from
+// tzplan.js planAnchors): the steps are the doses after the pill they are
+// counted from, the last one the planner saw. So a dose it already saw as taken
+// (`seen`, occIds) stands for none of them, and an untaken old slot at or
+// before that pill (`at`) stays out of the order (bd med-8lev).
+// An old slot that an earlier stored boundary (`lineage`, its alias table)
+// already cancelled into a dose with evidence is that dose's alias (bd
+// med-sogi): it pairs like a logged one, but it and its partner are both
+// cancelled into the dose, never kept: a `kept` id leaves the table
+// (lineageTable), which would open it. When the new generation has the dose's
+// own instant on the alias's local date, that is its partner, whatever the time
+// order. A link between two slots of the old schedule is stale (an older app
+// left it) and makes no alias.
+// Every new slot that stands while the table still says it is another dose, or
+// none, is stored as `kept`, unless it is a replacement (freed as such) (bd
+// med-mvvg). One exception: a logged dose answers one slot, so when nothing
+// else in this change answers it, the slot at its alias stays that alias.
+// A time put back the day it was removed is the same dose again, also when it
+// is already past (undoneToday).
 // Output per med: {medId, kept, cancelled, replacement} — `replacement` maps
 // every cancelled occId to its canonical occId (null = no replacement). It is
 // stored on the tztransition / medsched record at approve/edit time; the
@@ -39,6 +58,10 @@ const pad2 = (n) => String(n).padStart(2, '0');
 // Same id as medintake.js's slotId — the deterministic intake id.
 const slotId = (medId, ms) => `intake-${medId}-${Math.floor(ms / 1000)}`;
 const SLOT_RE = /^intake-(.+)-(\d+)(?:-tz_step)?$/;
+
+// A manual log set to "Not taken" (bd med-25pa): no plan asked for it, so it is
+// never due and never stands in for a planned dose.
+export const isUndoneManual = (i) => String(i.recordId).startsWith('intake-manual-') && (i.status === 'UNTAKEN' || i.status === 'PENDING');
 
 // Stored intake rows (RAW, tombstones included) → slot id → evidence. Keyed by
 // (med, scheduled second), not recordId: an imported tz_step row carries a
@@ -117,12 +140,41 @@ function localDateIn(ms, tz) {
   return `${p.year}-${pad2(p.month)}-${pad2(p.day)}`;
 }
 
+// The past slots a schedule edit brings back (bd med-mvvg): real doses, still
+// open when the edit's local day began, that a change made since cancelled with
+// no replacement. A time that was never asked for, or was removed on an earlier
+// day, is not one.
+// Only the edit passes `history`; a zone change puts no time back.
+function undoneToday(history, lineage, switchAt, { timeZone, medications }) {
+  if (!history) return new Set();
+  const day = localDateIn(switchAt, timeZone);
+  const { scheds, transitions } = history;
+  const before = lineageTable([...transitions, ...scheds].filter((r) => localDateIn(Date.parse(r.switch_at ?? r.from), timeZone) !== day));
+  const gone = (table, id) => table.has(id) && canonical(table, id) === null;
+  return new Set(regenerate({
+    medications, scheds, transitions, timeZone, fromMs: switchAt - LINEAGE_WINDOW_MS, toMs: switchAt, nowMs: switchAt,
+  }).map((o) => o.occId).filter((id) => gone(lineage, id) && !gone(before, id)));
+}
+
 // Decides every slot; marks olds/news in place.
 function resolve({
-  oldGen, newGen, switchAt, evidence = [], fromMs = switchAt - LINEAGE_WINDOW_MS, toMs = switchAt + LINEAGE_WINDOW_MS,
+  oldGen, newGen, switchAt, evidence = [], lineage = new Map(), history = null, anchors = null,
+  fromMs = switchAt - LINEAGE_WINDOW_MS, toMs = switchAt + LINEAGE_WINDOW_MS,
 }) {
   const ev = evidenceMap(evidence);
-  const olds = occurrences(oldGen, fromMs, toMs);
+  // The logged dose an open slot id already stands for, or null.
+  const loggedAs = (id) => {
+    const k = ev.has(id) ? null : canonical(lineage, id);
+    return k && ev.has(k) ? k : null;
+  };
+  // Past the window only two kinds count: a logged dose's alias (one logged
+  // early and then moved across the date line sits there), so `added` can tell
+  // every slot that stands from one that is still an alias; and an earlier
+  // boundary's replacement, which this one must settle too: left out, its
+  // cancelled slot would come back in its place.
+  const replacements = new Set(lineage.values());
+  const oldAll = occurrences(oldGen, fromMs, toMs + 2 * DAY_MS);
+  const olds = oldAll.filter((o) => o.at <= toMs || loggedAs(o.occId) || replacements.has(o.occId));
   // Two days of slack each side: the same wall time on the same local date can
   // sit up to 26 h away in the other zone (UTC+14 ↔ UTC−12), and a fallback
   // replacement may lie past the window's edge.
@@ -132,22 +184,44 @@ function resolve({
   const byKey = new Map(news.map((n) => [key(n), n]));
   const cancelNew = (n, keptOld) => {
     n.state = 'cancelled';
-    n.replacement = keptOld.occId;
+    n.replacement = keptOld.alias || keptOld.occId;
     keptOld.partnerAt = n.at;
   };
+  // Two slots of one schedule are two doses: when the logged dose is itself an
+  // old slot, the link to it is a stale one (an older app wrote it).
+  const oldIds = new Set(oldAll.map((o) => o.occId));
+  for (const o of olds) {
+    o.evidence = ev.get(o.occId) || null;
+    o.alias = loggedAs(o.occId);
+    if (oldIds.has(o.alias)) o.alias = null;
+    const own = o.alias && !used.has(o.alias) && news.find((n) => n.occId === o.alias && n.localDate === o.localDate);
+    if (!own) continue;
+    used.add(own.occId);
+    own.state = 'alias';
+    o.state = 'alias';
+    o.partnerAt = own.at;
+  }
 
   const switchDate = localDateIn(switchAt, oldGen.timeZone);
   const editDay = [];
   for (const o of olds) {
-    o.evidence = ev.get(o.occId) || null;
+    if (o.state) continue;
     let n = byKey.get(key(o));
     if (n && used.has(n.occId)) n = null;
-    if (!n && o.localDate === switchDate) {
+    const pill = anchors?.get(String(o.medId));
+    if (pill && n?.occId !== o.occId && (pill.seen.has(o.occId) || pill.seen.has(o.alias))) {
+      o.state = o.alias ? 'alias' : 'kept';
+      continue;
+    }
+    if (!n && o.localDate === switchDate && !(o.at <= pill?.at)) {
       editDay.push(o);
       continue;
     }
     if (n) used.add(n.occId);
-    if (n && n.occId === o.occId) {
+    if (o.alias) {
+      o.state = 'alias';
+      if (n) cancelNew(n, o);
+    } else if (n && n.occId === o.occId) {
       o.state = 'kept';
       n.state = 'kept';
     } else if (o.evidence || o.at < switchAt) {
@@ -183,8 +257,8 @@ function resolve({
       const n = partners[k];
       o.paired = true;
       if (n) used.add(n.occId);
-      if (o.evidence) {
-        o.state = 'kept';
+      if (o.evidence || o.alias) {
+        o.state = o.alias ? 'alias' : 'kept';
         if (n) cancelNew(n, o);
       } else {
         o.state = 'cancelled';
@@ -209,7 +283,9 @@ function resolve({
     }
   }
   // A new-only occurrence exists from the switch on; before it, it never did.
-  for (const n of news) if (!n.state && n.at >= switchAt) n.state = 'kept';
+  // One put back the day it was removed did.
+  const undone = undoneToday(history, lineage, switchAt, newGen);
+  for (const n of news) if (!n.state && (n.at >= switchAt || undone.has(n.occId))) n.state = 'kept';
   // One id is one instant (intake-<med>-<sec>), so two slots can't share one.
   // Times 08:00 + 11:00 moving UTC → UTC+3 put the new 11:00 on the kept old
   // 08:00's instant: the 11:00 slot keeps its old instant instead of folding
@@ -223,12 +299,27 @@ function resolve({
   }
   const standing = new Set([...olds, ...news].filter((o) => o.state === 'kept').map((o) => o.occId));
   for (const o of [...olds, ...news]) if (o.state === 'cancelled' && standing.has(o.occId)) o.state = 'kept';
+  // A logged dose answers exactly one slot: its own, else one cancelled into
+  // it, else the first that stands at an alias of it.
+  const answered = new Set([...oldIds, ...news.map((n) => n.occId), ...news.filter((n) => n.state === 'cancelled').map((n) => n.replacement)]);
   for (const n of news) {
     if (n.replaces && !olds.some((o) => o.occId === n.replaces && o.state === 'cancelled')) delete n.replaces;
+    if (n.state !== 'kept' || !lineage.has(n.occId) || ev.has(n.occId) || (n.at < switchAt && !undone.has(n.occId))) continue;
+    const dose = !n.replaces && loggedAs(n.occId);
+    if (dose && !answered.has(dose)) {
+      answered.add(dose);
+      n.state = 'alias';
+    } else n.added = true; // stands, but the table still says it is another dose, or none
+  }
+  // The row names an alias this change decided, unless its id stands.
+  for (const o of olds) {
+    if (o.state !== 'alias' || o.partnerAt === undefined || standing.has(o.occId)) continue;
+    o.state = 'cancelled';
+    o.replacement = o.alias;
   }
   // Worth listing: what stands from the switch on, or what cancels a twin
   // that would have stood from it.
-  for (const o of olds) o.shown = o.at >= switchAt || (o.partnerAt ?? -Infinity) >= switchAt || !!o.paired;
+  for (const o of olds) o.shown = !o.alias && (o.at >= switchAt || (o.partnerAt ?? -Infinity) >= switchAt || !!o.paired);
   return { olds, news };
 }
 
@@ -248,7 +339,12 @@ export function boundary(args) {
     entry(o.medId).cancelled.push(o.occId);
     entry(o.medId).replacement[o.occId] = o.replacement;
   }
-  return [...meds.values()].filter((e) => e.cancelled.length > 0);
+  // The row as written, not n.replaces: an id cancelled on both sides (an old
+  // slot and a new one at one instant) keeps one replacement of the two.
+  const named = new Set([...meds.values()].flatMap((e) => [...e.kept, ...Object.values(e.replacement)]));
+  const added = news.filter((n) => n.added);
+  for (const n of added) if (!named.has(n.occId)) entry(n.medId).kept.push(n.occId);
+  return [...meds.values()].filter((e) => e.cancelled.length > 0 || added.some((n) => sameMed(n.medId, e.medId)));
 }
 
 // MT7 preview: Before (current zone/schedule) and After (if applied) for the
@@ -320,9 +416,14 @@ export function lineageTable(historyRows = []) {
   return table;
 }
 
+// The stored rows and their table, as boundary() takes them.
+export async function loadHistory(records) {
+  const [transitions, scheds] = await Promise.all([records.list('tztransition'), records.list('medsched')]);
+  return { history: { transitions, scheds }, lineage: lineageTable([...transitions, ...scheds]) };
+}
+
 export async function loadLineage(records) {
-  const [tz, ms] = await Promise.all([records.list('tztransition'), records.list('medsched')]);
-  return lineageTable([...tz, ...ms]);
+  return (await loadHistory(records)).lineage;
 }
 
 // Regenerated occurrences (bd med-wi09.12): the doses the schedule in force at
@@ -349,16 +450,19 @@ export function regenerate({
   const end = Math.min(toMs, nowMs + LINEAGE_WINDOW_MS);
   if (!(Number.isFinite(fromMs) && end >= fromMs)) return [];
   const tr = sortByEffective(transitions, 'switch_at');
-  const sc = sortByEffective(scheds, 'from');
+  // A medicine a Merge across zones added (vault.js mergeAcrossZones, bd
+  // med-1kro) has no slots before the regen_floor of its newest such row, and from
+  // there on that row's schedule: it counts from its floor, in its place by `from`.
+  const sc = sortByEffective(scheds, 'from').map((h) => (h.regen_floor ? { ...h, from: h.regen_floor } : h));
   // `kept`: old instants a boundary kept past its switch; `targets`: new
   // instants a boundary named as a replacement — on the edit day one can lie
   // before the switch (an untaken 08:00 replaced by 09:00 at 10:00), where the
   // segment split alone would never plan it.
-  const kept = new Set();
+  const kept = new Map(); // id → the switches that kept it
   const targets = new Set();
   for (const r of [...tr, ...sc]) {
     for (const e of Array.isArray(r.boundary) ? r.boundary : []) {
-      for (const id of e.kept || []) kept.add(id);
+      for (const id of e.kept || []) kept.set(id, (kept.get(id) || new Set()).add(Date.parse(r.switch_at ?? r.from)));
       for (const id of Object.values(e.replacement || {})) if (id) targets.add(id);
     }
   }
@@ -376,7 +480,11 @@ export function regenerate({
     .filter((t) => t > start && t <= reach);
   const bounds = [start, ...[...new Set(changes)].sort((a, b) => a - b), reach + 1];
   const lastAt = (rows, key, at) => rows.filter((r) => Date.parse(r[key]) <= at).pop();
-  const createdMs = new Map(medications.map((m) => [String(m.recordId ?? m.id), m.created_at ? Date.parse(m.created_at) : -Infinity]));
+  const floorMs = new Map(medications.map((m) => {
+    const id = m.recordId ?? m.id;
+    const merged = sc.filter((h) => h.regen_floor && sameMed(h.medication_id, id)).pop(); // the newest row, not the latest floor
+    return [String(id), Math.max(m.created_at ? Date.parse(m.created_at) : -Infinity, merged ? Date.parse(merged.regen_floor) : -Infinity)];
+  }));
   // Archiving (medications.js writes a medsched row with `archived` at each
   // flip) cancels every open dose of the med, as the old archive path
   // tombstoned every PENDING row, and nothing is due while archived. A
@@ -394,6 +502,7 @@ export function regenerate({
     return (at && at.archived) || rows.some((h) => h.archived && Date.parse(h.from) > o.at);
   };
   const out = new Map();
+  const planned = [];
   for (let s = 0; s < bounds.length - 1; s++) {
     const [a, b] = [bounds[s], bounds[s + 1]];
     const t = lastAt(tr, 'switch_at', a);
@@ -410,11 +519,19 @@ export function regenerate({
         return h ? { ...m, schedule: h.schedule, tz_shift_policy: h.tz_shift_policy } : m;
       }),
     };
-    for (const o of occurrences(gen, a - LINEAGE_WINDOW_MS, Math.min(b - 1 + LINEAGE_WINDOW_MS, end))) {
+    const occ = occurrences(gen, a - LINEAGE_WINDOW_MS, Math.min(b - 1 + LINEAGE_WINDOW_MS, end));
+    // A slot of the switch's own new schedule needs no name: that schedule lists
+    // it while it is in force. Named, it would outlive a later change that never
+    // judged it (another device's edit, an archive) (bd med-mvvg).
+    for (const o of occ) if (o.at >= a) kept.get(o.occId)?.delete(a);
+    planned.push([a, b, occ]);
+  }
+  for (const [a, b, occ] of planned) {
+    for (const o of occ) {
       const inSegment = o.at >= a && o.at < b && o.at <= nowMs;
-      const named = kept.has(o.occId) || (targets.has(o.occId) && o.at <= nowMs);
+      const named = kept.get(o.occId)?.size > 0 || (targets.has(o.occId) && o.at <= nowMs);
       if (o.at < fromMs || o.at > end || !(inSegment || named) || out.has(o.occId)) continue;
-      if (o.at < (createdMs.get(String(o.medId)) ?? -Infinity) || cancelledByArchive(o)) continue;
+      if (o.at < (floorMs.get(String(o.medId)) ?? -Infinity) || cancelledByArchive(o)) continue;
       out.set(o.occId, o);
     }
   }
@@ -501,6 +618,75 @@ export function regenerationStartMs({ transitions = [], intakes = [], timeZone, 
   return cutDayStartMs(tr, timeZone, cut);
 }
 
+// The boundary entry of one medicine whose doses a Merge brings in from another
+// zone (bd med-1kro, Archie 86391): the slots this vault lists for `med` that
+// those doses settle, each cancelled into its dose. Not boundary(): its rules 2
+// and 4 keep old instants that no segment of this vault lists.
+// `doses` {ms, tz, foreign, guessed} are the medicine's doses the Merge adds, by
+// time. A guessed one (its file named no record id, so it may be a hand log)
+// settles only a slot at or before nowMs, the merge instant (bd med-9j4d).
+// Per foreign one, on its local date in its own zone: the slot at the same
+// HH:MM; else, once all of those are taken, the free slot nearest by wall clock
+// (tie: the earlier). Nearness decides here only, once, and is stored; the
+// projection still never does. A slot is used once; one that is itself an
+// added dose, or already cancelled by a stored row, gets no entry. `row` is the
+// medsched row that will carry the entry; `vault` this vault's regenerateWindow
+// inputs, `scheds` including the ones the Merge adds. Null: nothing to cancel.
+export function mergedBoundary({ med, doses, row, vault }) {
+  const { scheds, transitions, tzPlan, cutMs, nowMs } = vault;
+  let { timeZone } = vault;
+  let tr = transitions.filter((t) => t && !t.deleted);
+  const cut = cutMs ?? nowMs;
+  if (tr.length === 0) {
+    const ev = evidenceTransitions(vault.intakes, timeZone, cut, nowMs);
+    tr = ev.transitions;
+    timeZone = ev.initialZone;
+  }
+  const medId = med.recordId;
+  const startMs = cutDayStartMs(tr, timeZone, cut);
+  // regenerate() with its clock at the range's end: today's later slots too.
+  const plan = (rows, fromMs, toMs) => regenerate({
+    medications: [med], scheds: rows, transitions: tr, tzPlan, timeZone, fromMs, toMs, nowMs: toMs,
+  });
+  // The slots before row.regen_floor as well: an old tab does not know the floor.
+  // An earlier Merge's floor that this row moves back does not hide them either:
+  // with no slot to cancel there would be no row, and that floor would stand.
+  const floor = Math.max(startMs, row.regen_floor ? Date.parse(row.regen_floor) : startMs);
+  const before = scheds.map((h) => (Date.parse(h.regen_floor) > floor ? { ...h, regen_floor: undefined } : h));
+  const slots = [
+    ...plan(before, startMs, floor - 1),
+    ...plan([...scheds, row], floor, doses[doses.length - 1].ms + 2 * DAY_MS),
+  ];
+  const table = lineageTable([...transitions, ...scheds]);
+  const settled = new Set(slots.filter((s) => table.has(s.occId)).map((s) => canonical(table, s.occId)));
+  const logged = new Set(doses.map((d) => slotId(medId, d.ms)));
+  const free = new Set(slots.filter((s) => !table.has(s.occId)));
+  const replacement = {};
+  const take = (s, d) => {
+    free.delete(s);
+    if (!logged.has(s.occId)) replacement[s.occId] = slotId(medId, d.ms);
+  };
+  const minutes = (hm) => hm.hour * 60 + hm.minute;
+  const slotMinutes = (s) => minutes(parseTimeOfDay(s.localTime));
+  const open = (d) => [...free].filter((s) => !d.guessed || s.at <= nowMs);
+  const rest = [];
+  for (const d of doses.filter((x) => x.foreign && !settled.has(slotId(medId, x.ms)))) {
+    const date = localDateIn(d.ms, d.tz);
+    // The slot's wall time read in the dose's zone, so a DST gap still matches.
+    const same = open(d).find((s) => s.localDate === date && localWallToUtcMs(Date.parse(s.localDate) + slotMinutes(s) * 60_000, d.tz) === d.ms);
+    if (same) take(same, d);
+    else if (!slots.some((s) => s.occId === slotId(medId, d.ms))) rest.push(d);
+  }
+  for (const d of rest) {
+    const date = localDateIn(d.ms, d.tz);
+    const off = (s) => Math.abs(slotMinutes(s) - minutes(localDateTimeParts(d.ms, d.tz)));
+    const [near] = open(d).filter((s) => s.localDate === date && !logged.has(s.occId)).sort((a, b) => off(a) - off(b) || a.at - b.at);
+    if (near) take(near, d);
+  }
+  const cancelled = Object.keys(replacement);
+  return cancelled.length ? { medId, kept: [], cancelled, replacement } : null;
+}
+
 export function regenerateWindow({
   medications = [], scheds = [], transitions = [], intakes = [], tzPlan = null, timeZone, cutMs = null, fromMs, toMs, nowMs,
   evidence = null,
@@ -520,7 +706,7 @@ export function regenerateWindow({
     const covered = new Set();
     for (const i of intakes) {
       const ms = Date.parse(i && i.scheduled_at);
-      if (ms >= from && ms < cut) covered.add(`${i.medication_id}|${ms}`);
+      if (ms >= from && ms < cut && !isUndoneManual(i)) covered.add(`${i.medication_id}|${ms}`);
     }
     occurrences = occurrences.filter((o) => o.at >= cut || !covered.has(`${o.medId}|${o.at}`));
   }
@@ -535,6 +721,26 @@ export function canonical(table, id) {
     k = table.get(k);
   }
   return k && seen.has(k) ? null : (k ?? null);
+}
+
+// True when the logical dose of slot `id` is settled at any instant it was
+// moved to or from: an id whose replacements end at the same slot has
+// evidence. Not canonical(): that is null for a chain whose last slot was
+// itself dropped (A → B → none), which would lose B's evidence and could not
+// tell two dropped chains apart. `intakes` RAW.
+export function settledInLineage(table, id, intakes) {
+  const ev = evidenceMap(intakes);
+  const end = (slot) => {
+    const seen = new Set([slot]);
+    let last = slot;
+    for (let k = table.get(slot); k && !seen.has(k); k = table.get(k)) {
+      seen.add(k);
+      last = k;
+    }
+    return last;
+  };
+  const last = end(id);
+  return ev.has(last) || [...table.keys()].some((c) => ev.has(c) && end(c) === last);
 }
 
 // Projection pass over projectOccurrences' rows. Per cancelled id C with

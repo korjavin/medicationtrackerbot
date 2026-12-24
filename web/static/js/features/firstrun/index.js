@@ -132,6 +132,15 @@
 
         overlay.appendChild(panel);
         document.body.appendChild(overlay);
+        _liftBanners(true);
+    }
+
+    // The banner strip shows above the overlay while it is open: with an
+    // expired session W1 cannot save, and "Re-authenticate" is the way out
+    // (bd med-w6gx.37).
+    function _liftBanners(on) {
+        const strip = document.getElementById('app-banners');
+        if (strip) strip.classList.toggle('wg-banners--over-firstrun', on);
     }
 
     function _paintSteps(stepName) {
@@ -324,6 +333,7 @@
         if (el && el.parentNode) {
             el.parentNode.removeChild(el);
         }
+        _liftBanners(false);
         _mounted = false;
         try { window.sessionStorage.removeItem(PICKED_KEY); } catch (_) { /* storage blocked */ }
         if (window.WGFirstRun && window.WGFirstRun.state && typeof window.WGFirstRun.state.clear === 'function') {

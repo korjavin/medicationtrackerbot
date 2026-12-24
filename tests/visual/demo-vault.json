@@ -1,0 +1,240 @@
+{
+  "_note": "INVENTED DEMO DATA for store screenshots (bd med-w6gx.42). Nobody's records: every value here is made up, medicine names are common generics. A vault export v1 (docs/vault-format.md) whose last day is exported_at's; the QA driver (tests/visual/driver.js demoVault) moves that day to today and reads each time as local wall time. Test tooling only: bundled by QA=1 ios/bundle-web.sh, never in a release.",
+  "format": "medtracker-vault",
+  "version": 1,
+  "exported_at": "2026-06-30T09:41:00Z",
+  "data": {
+    "medications": {
+      "items": [
+        { "id": 1, "name": "Metformin", "dosage": "500 mg", "schedule": "{\"type\":\"daily\",\"times\":[\"08:00\",\"20:00\"]}", "archived": false, "supplement": false, "start_date": "2026-06-17T00:00:00Z", "end_date": null, "rxcui": "", "normalized_name": "", "inventory_count": 74, "tz_shift_policy": "flexible", "created_at": "2026-06-17T07:00:00Z" },
+        { "id": 2, "name": "Amlodipine", "dosage": "5 mg", "schedule": "{\"type\":\"daily\",\"times\":[\"10:00\"]}", "archived": false, "supplement": false, "start_date": "2026-06-17T00:00:00Z", "end_date": null, "rxcui": "", "normalized_name": "", "inventory_count": 47, "tz_shift_policy": "flexible", "created_at": "2026-06-17T07:00:00Z" },
+        { "id": 3, "name": "Zinc", "dosage": "15 mg", "schedule": "{\"type\":\"daily\",\"times\":[\"10:00\"]}", "archived": false, "supplement": true, "start_date": "2026-06-17T00:00:00Z", "end_date": null, "rxcui": "", "normalized_name": "", "inventory_count": 82, "tz_shift_policy": "flexible", "created_at": "2026-06-17T07:00:00Z" }
+      ],
+      "intakes": [
+        { "medication_id": 1, "scheduled_at": "2026-06-17T08:00:00Z", "taken_at": "2026-06-17T08:05:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-17T10:00:00Z", "taken_at": "2026-06-17T10:04:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-17T10:00:00Z", "taken_at": "2026-06-17T10:04:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-17T20:00:00Z", "taken_at": "2026-06-17T20:11:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-18T08:00:00Z", "taken_at": "2026-06-18T08:02:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-18T10:00:00Z", "taken_at": "2026-06-18T10:01:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-18T10:00:00Z", "taken_at": "2026-06-18T10:01:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-18T20:00:00Z", "taken_at": "2026-06-18T20:04:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-19T08:00:00Z", "taken_at": "2026-06-19T08:09:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-19T10:00:00Z", "taken_at": "2026-06-19T10:08:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-19T10:00:00Z", "taken_at": "2026-06-19T10:08:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-19T20:00:00Z", "taken_at": "2026-06-19T20:07:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-20T08:00:00Z", "taken_at": "2026-06-20T08:14:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-20T10:00:00Z", "taken_at": "2026-06-20T10:12:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-20T10:00:00Z", "taken_at": "2026-06-20T10:12:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-20T20:00:00Z", "taken_at": "2026-06-20T20:03:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-21T08:00:00Z", "taken_at": "2026-06-21T08:12:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-21T10:00:00Z", "taken_at": "2026-06-21T10:03:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-21T10:00:00Z", "taken_at": "2026-06-21T10:03:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-21T20:00:00Z", "taken_at": "2026-06-21T20:09:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-22T08:00:00Z", "taken_at": "2026-06-22T08:03:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-22T10:00:00Z", "taken_at": "2026-06-22T10:02:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-22T10:00:00Z", "taken_at": "2026-06-22T10:02:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-22T20:00:00Z", "taken_at": "2026-06-22T20:05:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-23T08:00:00Z", "taken_at": "2026-06-23T08:06:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-23T10:00:00Z", "taken_at": "2026-06-23T10:05:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-23T10:00:00Z", "taken_at": "2026-06-23T10:05:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-23T20:00:00Z", "taken_at": "2026-06-23T20:16:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-24T08:00:00Z", "taken_at": "2026-06-24T08:01:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-24T10:00:00Z", "taken_at": "2026-06-24T10:06:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-24T10:00:00Z", "taken_at": "2026-06-24T10:06:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-24T20:00:00Z", "taken_at": "2026-06-24T20:02:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-25T08:00:00Z", "taken_at": "2026-06-25T08:07:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-25T10:00:00Z", "taken_at": "2026-06-25T10:01:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-25T10:00:00Z", "taken_at": "2026-06-25T10:01:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-25T20:00:00Z", "taken_at": "2026-06-25T20:08:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-26T08:00:00Z", "taken_at": "2026-06-26T08:04:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-26T10:00:00Z", "taken_at": "2026-06-26T10:09:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-26T10:00:00Z", "taken_at": "2026-06-26T10:09:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-26T20:00:00Z", "taken_at": "2026-06-26T20:06:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-27T08:00:00Z", "taken_at": "2026-06-27T08:11:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-27T10:00:00Z", "taken_at": "2026-06-27T10:11:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-27T10:00:00Z", "taken_at": "2026-06-27T10:11:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-27T20:00:00Z", "taken_at": "2026-06-27T20:13:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-28T08:00:00Z", "taken_at": "2026-06-28T08:15:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-28T10:00:00Z", "taken_at": "2026-06-28T10:07:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-28T10:00:00Z", "taken_at": "2026-06-28T10:07:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-28T20:00:00Z", "taken_at": "2026-06-28T20:04:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-29T08:00:00Z", "taken_at": "2026-06-29T08:03:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 2, "scheduled_at": "2026-06-29T10:00:00Z", "taken_at": "2026-06-29T10:02:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 3, "scheduled_at": "2026-06-29T10:00:00Z", "taken_at": "2026-06-29T10:02:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-29T20:00:00Z", "taken_at": "2026-06-29T20:05:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" },
+        { "medication_id": 1, "scheduled_at": "2026-06-30T08:00:00Z", "taken_at": "2026-06-30T08:04:00Z", "status": "TAKEN", "snoozed_until": null, "source": "schedule" }
+      ],
+      "restocks": []
+    },
+    "bp": {
+      "readings": [
+        { "measured_at": "2026-06-01T07:40:00Z", "systolic": 127, "diastolic": 82, "pulse": 68, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-02T07:35:00Z", "systolic": 124, "diastolic": 80, "pulse": 66, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-03T07:42:00Z", "systolic": 128, "diastolic": 83, "pulse": 70, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-04T07:38:00Z", "systolic": 125, "diastolic": 81, "pulse": 67, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-05T07:45:00Z", "systolic": 122, "diastolic": 79, "pulse": 65, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-06T08:10:00Z", "systolic": 126, "diastolic": 80, "pulse": 69, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-07T08:20:00Z", "systolic": 123, "diastolic": 78, "pulse": 64, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-08T07:41:00Z", "systolic": 127, "diastolic": 81, "pulse": 68, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-09T07:36:00Z", "systolic": 121, "diastolic": 79, "pulse": 66, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-10T07:44:00Z", "systolic": 124, "diastolic": 82, "pulse": 67, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-11T07:39:00Z", "systolic": 120, "diastolic": 78, "pulse": 63, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-12T07:43:00Z", "systolic": 123, "diastolic": 80, "pulse": 65, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-13T08:15:00Z", "systolic": 126, "diastolic": 81, "pulse": 70, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-14T08:25:00Z", "systolic": 122, "diastolic": 77, "pulse": 66, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-15T07:37:00Z", "systolic": 119, "diastolic": 78, "pulse": 64, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-16T07:40:00Z", "systolic": 123, "diastolic": 80, "pulse": 67, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-17T07:46:00Z", "systolic": 125, "diastolic": 79, "pulse": 68, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-18T07:34:00Z", "systolic": 120, "diastolic": 77, "pulse": 62, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-19T07:42:00Z", "systolic": 122, "diastolic": 79, "pulse": 65, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-20T08:12:00Z", "systolic": 124, "diastolic": 80, "pulse": 69, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-21T08:22:00Z", "systolic": 119, "diastolic": 76, "pulse": 63, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-22T07:38:00Z", "systolic": 121, "diastolic": 78, "pulse": 66, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-23T07:41:00Z", "systolic": 118, "diastolic": 77, "pulse": 64, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-24T07:36:00Z", "systolic": 123, "diastolic": 79, "pulse": 67, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-25T07:44:00Z", "systolic": 120, "diastolic": 76, "pulse": 65, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-26T07:39:00Z", "systolic": 117, "diastolic": 75, "pulse": 62, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-27T08:14:00Z", "systolic": 121, "diastolic": 78, "pulse": 68, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-28T08:18:00Z", "systolic": 119, "diastolic": 77, "pulse": 64, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-29T07:37:00Z", "systolic": 122, "diastolic": 78, "pulse": 66, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" },
+        { "measured_at": "2026-06-30T07:40:00Z", "systolic": 118, "diastolic": 76, "pulse": 63, "site": "left_arm", "position": "sitting", "ignore_calc": false, "notes": "", "tag": "" }
+      ],
+      "goal": { "target_systolic": 125, "target_diastolic": 80 }
+    },
+    "weight": {
+      "logs": [
+        { "measured_at": "2026-06-01T07:20:00Z", "weight": 76.4, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-02T07:18:00Z", "weight": 76.5, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-03T07:22:00Z", "weight": 76.2, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-04T07:19:00Z", "weight": 76.3, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-05T07:25:00Z", "weight": 76.0, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-06T07:50:00Z", "weight": 76.1, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-07T07:55:00Z", "weight": 76.2, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-08T07:21:00Z", "weight": 75.9, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-09T07:17:00Z", "weight": 75.8, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-10T07:24:00Z", "weight": 75.9, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-11T07:20:00Z", "weight": 75.6, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-12T07:23:00Z", "weight": 75.7, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-13T07:52:00Z", "weight": 75.5, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-14T07:58:00Z", "weight": 75.6, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-15T07:18:00Z", "weight": 75.4, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-16T07:20:00Z", "weight": 75.2, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-17T07:26:00Z", "weight": 75.3, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-18T07:15:00Z", "weight": 75.1, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-19T07:22:00Z", "weight": 75.2, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-20T07:49:00Z", "weight": 74.9, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-21T07:56:00Z", "weight": 75.0, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-22T07:19:00Z", "weight": 74.8, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-23T07:21:00Z", "weight": 74.7, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-24T07:16:00Z", "weight": 74.8, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-25T07:24:00Z", "weight": 74.6, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-26T07:20:00Z", "weight": 74.4, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-27T07:51:00Z", "weight": 74.5, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-28T07:57:00Z", "weight": 74.3, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-29T07:18:00Z", "weight": 74.3, "body_fat": null, "muscle_mass": null, "notes": "" },
+        { "measured_at": "2026-06-30T07:20:00Z", "weight": 74.1, "body_fat": null, "muscle_mass": null, "notes": "" }
+      ],
+      "goals": [
+        { "target_weight": 73.0, "target_date": "2026-07-20", "set_at": "2026-06-01T07:30:00Z", "start_weight": 76.4 }
+      ],
+      "unit_pref": "kg"
+    },
+    "food": {
+      "logs": [
+        { "eaten_at": "2026-06-29T08:15:00Z", "name": "Oatmeal with blueberries", "weight": 320, "calories": 340, "carbs": 56, "protein": 12, "fat": 7, "is_meal": true, "product_id": null },
+        { "eaten_at": "2026-06-29T08:15:00Z", "name": "Coffee with milk", "weight": 220, "calories": 45, "carbs": 4, "protein": 3, "fat": 2, "is_meal": false, "product_id": null },
+        { "eaten_at": "2026-06-29T12:40:00Z", "name": "Chicken and rice bowl", "weight": 420, "calories": 610, "carbs": 68, "protein": 44, "fat": 17, "is_meal": true, "product_id": null },
+        { "eaten_at": "2026-06-29T12:40:00Z", "name": "Apple", "weight": 160, "calories": 83, "carbs": 20, "protein": 0, "fat": 0, "is_meal": false, "product_id": null },
+        { "eaten_at": "2026-06-29T22:05:00Z", "name": "Greek yogurt with walnuts", "weight": 190, "calories": 225, "carbs": 10, "protein": 19, "fat": 12, "is_meal": false, "product_id": null },
+        { "eaten_at": "2026-06-29T19:05:00Z", "name": "Baked salmon with potatoes", "weight": 380, "calories": 560, "carbs": 40, "protein": 39, "fat": 26, "is_meal": true, "product_id": null },
+        { "eaten_at": "2026-06-29T19:05:00Z", "name": "Green salad", "weight": 130, "calories": 70, "carbs": 5, "protein": 2, "fat": 5, "is_meal": false, "product_id": null },
+        { "eaten_at": "2026-06-30T08:20:00Z", "name": "Scrambled eggs on toast", "weight": 210, "calories": 385, "carbs": 29, "protein": 22, "fat": 19, "is_meal": true, "product_id": null },
+        { "eaten_at": "2026-06-30T08:20:00Z", "name": "Coffee with milk", "weight": 220, "calories": 45, "carbs": 4, "protein": 3, "fat": 2, "is_meal": false, "product_id": null }
+      ],
+      "products": []
+    },
+    "workouts": {
+      "groups": [
+        { "id": 10, "user_id": 1, "name": "Strength", "description": "", "is_rotating": true, "days_of_week": "[2,4,6]", "scheduled_time": "18:00", "notification_advance_minutes": 30, "active": true, "created_at": "2026-06-01T08:00:00Z", "updated_at": "2026-06-01T08:00:00Z" }
+      ],
+      "variants": [
+        { "id": 20, "group_id": 10, "name": "Push", "rotation_order": 0, "description": "", "created_at": "2026-06-01T08:00:00Z" },
+        { "id": 21, "group_id": 10, "name": "Pull", "rotation_order": 1, "description": "", "created_at": "2026-06-01T08:00:00Z" },
+        { "id": 22, "group_id": 10, "name": "Legs", "rotation_order": 2, "description": "", "created_at": "2026-06-01T08:00:00Z" }
+      ],
+      "exercises": [
+        { "id": 30, "variant_id": 20, "exercise_name": "Bench press", "target_sets": 3, "target_reps_min": 8, "target_reps_max": 10, "target_weight_kg": 57.5, "order_index": 0 },
+        { "id": 31, "variant_id": 20, "exercise_name": "Overhead press", "target_sets": 3, "target_reps_min": 8, "target_reps_max": 10, "target_weight_kg": 32.5, "order_index": 1 },
+        { "id": 32, "variant_id": 21, "exercise_name": "Barbell row", "target_sets": 3, "target_reps_min": 8, "target_reps_max": 10, "target_weight_kg": 52.5, "order_index": 0 },
+        { "id": 33, "variant_id": 21, "exercise_name": "Lat pulldown", "target_sets": 3, "target_reps_min": 10, "target_reps_max": 12, "target_weight_kg": 50, "order_index": 1 },
+        { "id": 34, "variant_id": 22, "exercise_name": "Back squat", "target_sets": 3, "target_reps_min": 6, "target_reps_max": 8, "target_weight_kg": 80, "order_index": 0 },
+        { "id": 35, "variant_id": 22, "exercise_name": "Romanian deadlift", "target_sets": 3, "target_reps_min": 8, "target_reps_max": 10, "target_weight_kg": 70, "order_index": 1 },
+        { "id": 36, "variant_id": 22, "exercise_name": "Standing calf raise", "target_sets": 3, "target_reps_min": 12, "target_reps_max": 15, "target_weight_kg": 45, "order_index": 2 }
+      ],
+      "library": [],
+      "rotations": [
+        { "group_id": 10, "current_variant_id": 20, "last_session_date": "2026-06-27T00:00:00+00:00", "updated_at": "2026-06-27T18:52:00Z" }
+      ],
+      "sessions": [
+        { "id": 50, "user_id": 1, "group_id": 10, "variant_id": 20, "scheduled_date": "2026-06-09T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-09T18:04:00Z", "completed_at": "2026-06-09T18:45:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 51, "user_id": 1, "group_id": 10, "variant_id": 21, "scheduled_date": "2026-06-11T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-11T18:02:00Z", "completed_at": "2026-06-11T18:41:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 52, "user_id": 1, "group_id": 10, "variant_id": 22, "scheduled_date": "2026-06-13T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-13T18:05:00Z", "completed_at": "2026-06-13T18:55:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 53, "user_id": 1, "group_id": 10, "variant_id": 20, "scheduled_date": "2026-06-16T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-16T18:01:00Z", "completed_at": "2026-06-16T18:43:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 54, "user_id": 1, "group_id": 10, "variant_id": 21, "scheduled_date": "2026-06-18T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-18T18:06:00Z", "completed_at": "2026-06-18T18:47:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 55, "user_id": 1, "group_id": 10, "variant_id": 22, "scheduled_date": "2026-06-20T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-20T18:03:00Z", "completed_at": "2026-06-20T18:54:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 56, "user_id": 1, "group_id": 10, "variant_id": 20, "scheduled_date": "2026-06-23T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-23T18:02:00Z", "completed_at": "2026-06-23T18:46:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 57, "user_id": 1, "group_id": 10, "variant_id": 21, "scheduled_date": "2026-06-25T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-25T18:04:00Z", "completed_at": "2026-06-25T18:44:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" },
+        { "id": 58, "user_id": 1, "group_id": 10, "variant_id": 22, "scheduled_date": "2026-06-27T00:00:00+00:00", "scheduled_time": "18:00", "status": "completed", "started_at": "2026-06-27T18:03:00Z", "completed_at": "2026-06-27T18:52:00Z", "snoozed_until": null, "snooze_count": 0, "notification_message_id": null, "notes": "" }
+      ],
+      "exercise_logs": [
+        { "session_id": 50, "exercise_id": 30, "exercise_name": "Bench press", "sets_completed": 3, "reps_completed": 8, "weight_kg": 52.5, "status": "completed", "notes": "", "logged_at": "2026-06-09T18:22:00Z", "source": "schedule", "sets": [{ "weight_kg": 52.5, "reps": 10 }, { "weight_kg": 52.5, "reps": 9 }, { "weight_kg": 52.5, "reps": 8 }] },
+        { "session_id": 50, "exercise_id": 31, "exercise_name": "Overhead press", "sets_completed": 3, "reps_completed": 8, "weight_kg": 27.5, "status": "completed", "notes": "", "logged_at": "2026-06-09T18:43:00Z", "source": "schedule", "sets": [{ "weight_kg": 27.5, "reps": 10 }, { "weight_kg": 27.5, "reps": 9 }, { "weight_kg": 27.5, "reps": 8 }] },
+        { "session_id": 51, "exercise_id": 32, "exercise_name": "Barbell row", "sets_completed": 3, "reps_completed": 8, "weight_kg": 47.5, "status": "completed", "notes": "", "logged_at": "2026-06-11T18:20:00Z", "source": "schedule", "sets": [{ "weight_kg": 47.5, "reps": 10 }, { "weight_kg": 47.5, "reps": 9 }, { "weight_kg": 47.5, "reps": 8 }] },
+        { "session_id": 51, "exercise_id": 33, "exercise_name": "Lat pulldown", "sets_completed": 3, "reps_completed": 10, "weight_kg": 45, "status": "completed", "notes": "", "logged_at": "2026-06-11T18:39:00Z", "source": "schedule", "sets": [{ "weight_kg": 45, "reps": 12 }, { "weight_kg": 45, "reps": 11 }, { "weight_kg": 45, "reps": 10 }] },
+        { "session_id": 52, "exercise_id": 34, "exercise_name": "Back squat", "sets_completed": 3, "reps_completed": 6, "weight_kg": 75, "status": "completed", "notes": "", "logged_at": "2026-06-13T18:24:00Z", "source": "schedule", "sets": [{ "weight_kg": 75, "reps": 8 }, { "weight_kg": 75, "reps": 7 }, { "weight_kg": 75, "reps": 6 }] },
+        { "session_id": 52, "exercise_id": 35, "exercise_name": "Romanian deadlift", "sets_completed": 3, "reps_completed": 8, "weight_kg": 65, "status": "completed", "notes": "", "logged_at": "2026-06-13T18:41:00Z", "source": "schedule", "sets": [{ "weight_kg": 65, "reps": 10 }, { "weight_kg": 65, "reps": 9 }, { "weight_kg": 65, "reps": 8 }] },
+        { "session_id": 52, "exercise_id": 36, "exercise_name": "Standing calf raise", "sets_completed": 3, "reps_completed": 12, "weight_kg": 40, "status": "completed", "notes": "", "logged_at": "2026-06-13T18:53:00Z", "source": "schedule", "sets": [{ "weight_kg": 40, "reps": 15 }, { "weight_kg": 40, "reps": 14 }, { "weight_kg": 40, "reps": 12 }] },
+        { "session_id": 53, "exercise_id": 30, "exercise_name": "Bench press", "sets_completed": 3, "reps_completed": 8, "weight_kg": 55, "status": "completed", "notes": "", "logged_at": "2026-06-16T18:21:00Z", "source": "schedule", "sets": [{ "weight_kg": 55, "reps": 10 }, { "weight_kg": 55, "reps": 9 }, { "weight_kg": 55, "reps": 8 }] },
+        { "session_id": 53, "exercise_id": 31, "exercise_name": "Overhead press", "sets_completed": 3, "reps_completed": 8, "weight_kg": 30, "status": "completed", "notes": "", "logged_at": "2026-06-16T18:41:00Z", "source": "schedule", "sets": [{ "weight_kg": 30, "reps": 9 }, { "weight_kg": 30, "reps": 9 }, { "weight_kg": 30, "reps": 8 }] },
+        { "session_id": 54, "exercise_id": 32, "exercise_name": "Barbell row", "sets_completed": 3, "reps_completed": 8, "weight_kg": 50, "status": "completed", "notes": "", "logged_at": "2026-06-18T18:26:00Z", "source": "schedule", "sets": [{ "weight_kg": 50, "reps": 10 }, { "weight_kg": 50, "reps": 9 }, { "weight_kg": 50, "reps": 8 }] },
+        { "session_id": 54, "exercise_id": 33, "exercise_name": "Lat pulldown", "sets_completed": 3, "reps_completed": 10, "weight_kg": 47.5, "status": "completed", "notes": "", "logged_at": "2026-06-18T18:45:00Z", "source": "schedule", "sets": [{ "weight_kg": 47.5, "reps": 12 }, { "weight_kg": 47.5, "reps": 11 }, { "weight_kg": 47.5, "reps": 10 }] },
+        { "session_id": 55, "exercise_id": 34, "exercise_name": "Back squat", "sets_completed": 3, "reps_completed": 6, "weight_kg": 77.5, "status": "completed", "notes": "", "logged_at": "2026-06-20T18:23:00Z", "source": "schedule", "sets": [{ "weight_kg": 77.5, "reps": 8 }, { "weight_kg": 77.5, "reps": 7 }, { "weight_kg": 77.5, "reps": 6 }] },
+        { "session_id": 55, "exercise_id": 35, "exercise_name": "Romanian deadlift", "sets_completed": 3, "reps_completed": 8, "weight_kg": 67.5, "status": "completed", "notes": "", "logged_at": "2026-06-20T18:40:00Z", "source": "schedule", "sets": [{ "weight_kg": 67.5, "reps": 10 }, { "weight_kg": 67.5, "reps": 9 }, { "weight_kg": 67.5, "reps": 8 }] },
+        { "session_id": 55, "exercise_id": 36, "exercise_name": "Standing calf raise", "sets_completed": 3, "reps_completed": 12, "weight_kg": 42.5, "status": "completed", "notes": "", "logged_at": "2026-06-20T18:52:00Z", "source": "schedule", "sets": [{ "weight_kg": 42.5, "reps": 15 }, { "weight_kg": 42.5, "reps": 13 }, { "weight_kg": 42.5, "reps": 12 }] },
+        { "session_id": 56, "exercise_id": 30, "exercise_name": "Bench press", "sets_completed": 3, "reps_completed": 8, "weight_kg": 57.5, "status": "completed", "notes": "", "logged_at": "2026-06-23T18:23:00Z", "source": "schedule", "sets": [{ "weight_kg": 57.5, "reps": 9 }, { "weight_kg": 57.5, "reps": 9 }, { "weight_kg": 57.5, "reps": 8 }] },
+        { "session_id": 56, "exercise_id": 31, "exercise_name": "Overhead press", "sets_completed": 3, "reps_completed": 8, "weight_kg": 32.5, "status": "completed", "notes": "", "logged_at": "2026-06-23T18:44:00Z", "source": "schedule", "sets": [{ "weight_kg": 32.5, "reps": 9 }, { "weight_kg": 32.5, "reps": 8 }, { "weight_kg": 32.5, "reps": 8 }] },
+        { "session_id": 57, "exercise_id": 32, "exercise_name": "Barbell row", "sets_completed": 3, "reps_completed": 8, "weight_kg": 52.5, "status": "completed", "notes": "", "logged_at": "2026-06-25T18:23:00Z", "source": "schedule", "sets": [{ "weight_kg": 52.5, "reps": 10 }, { "weight_kg": 52.5, "reps": 9 }, { "weight_kg": 52.5, "reps": 8 }] },
+        { "session_id": 57, "exercise_id": 33, "exercise_name": "Lat pulldown", "sets_completed": 3, "reps_completed": 10, "weight_kg": 50, "status": "completed", "notes": "", "logged_at": "2026-06-25T18:42:00Z", "source": "schedule", "sets": [{ "weight_kg": 50, "reps": 12 }, { "weight_kg": 50, "reps": 10 }, { "weight_kg": 50, "reps": 10 }] },
+        { "session_id": 58, "exercise_id": 34, "exercise_name": "Back squat", "sets_completed": 3, "reps_completed": 7, "weight_kg": 80, "status": "completed", "notes": "", "logged_at": "2026-06-27T18:22:00Z", "source": "schedule", "sets": [{ "weight_kg": 80, "reps": 8 }, { "weight_kg": 80, "reps": 8 }, { "weight_kg": 80, "reps": 7 }] },
+        { "session_id": 58, "exercise_id": 35, "exercise_name": "Romanian deadlift", "sets_completed": 3, "reps_completed": 8, "weight_kg": 70, "status": "completed", "notes": "", "logged_at": "2026-06-27T18:38:00Z", "source": "schedule", "sets": [{ "weight_kg": 70, "reps": 10 }, { "weight_kg": 70, "reps": 9 }, { "weight_kg": 70, "reps": 8 }] },
+        { "session_id": 58, "exercise_id": 36, "exercise_name": "Standing calf raise", "sets_completed": 3, "reps_completed": 12, "weight_kg": 45, "status": "completed", "notes": "", "logged_at": "2026-06-27T18:50:00Z", "source": "schedule", "sets": [{ "weight_kg": 45, "reps": 15 }, { "weight_kg": 45, "reps": 13 }, { "weight_kg": 45, "reps": 12 }] }
+      ]
+    },
+    "vitals": {
+      "sleep": [
+        { "start_time": "2026-06-27T23:05:00Z", "end_time": "2026-06-28T06:50:00Z", "timezone_offset": 0, "day": "2026-06-28", "light_minutes": 245, "deep_minutes": 95, "rem_minutes": 105, "awake_minutes": 20, "total_minutes": 465, "user_modified": false, "notes": "" },
+        { "start_time": "2026-06-28T22:50:00Z", "end_time": "2026-06-29T06:30:00Z", "timezone_offset": 0, "day": "2026-06-29", "light_minutes": 238, "deep_minutes": 102, "rem_minutes": 100, "awake_minutes": 20, "total_minutes": 460, "user_modified": false, "notes": "" },
+        { "start_time": "2026-06-29T23:00:00Z", "end_time": "2026-06-30T06:40:00Z", "timezone_offset": 0, "day": "2026-06-30", "light_minutes": 236, "deep_minutes": 98, "rem_minutes": 111, "awake_minutes": 15, "total_minutes": 460, "user_modified": false, "notes": "" }
+      ],
+      "day_stats": [
+        { "day": "2026-06-28", "steps": 9120, "calories": 2280, "distance": 6900 },
+        { "day": "2026-06-29", "steps": 8460, "calories": 2210, "distance": 6350 },
+        { "day": "2026-06-30", "steps": 2340, "calories": 640, "distance": 1720 }
+      ],
+      "heart": [],
+      "spo2": []
+    },
+    "settings": {
+      "timezone": "UTC",
+      "show_bmi": false,
+      "features": { "food": true, "bp": true, "weight": true, "medication": true, "workout": true, "health": true, "gamification": false, "weekly_digest": false },
+      "food_targets": { "calories": 2100, "carbs": 230, "protein": 125, "fat": 75 },
+      "med_reminder_pref": { "enabled": true },
+      "bp_reminder": { "enabled": false, "snoozed_until": null, "dont_remind_until": null },
+      "weight_reminder": { "enabled": false, "snoozed_until": null, "dont_remind_until": null },
+      "reminder_delivery": { "delivery": "webpush", "verbosity": "detailed" }
+    },
+    "protection": { "last_backup_at": "2026-06-28T19:30:00Z", "nudge_dismissed_at": [] }
+  }
+}

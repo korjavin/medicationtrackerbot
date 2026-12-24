@@ -89,6 +89,8 @@ describe('app.js log-past -> timeline reflects new intake', () => {
           callLog.push({ type: 'api', endpoint, method });
           return newIntake;
         }
+        // The question before the write (med-qwkt): no planned dose near.
+        if (typeof endpoint === 'string' && endpoint.startsWith('/api/doses/open-near')) return null;
         if (typeof endpoint === 'string' && endpoint.startsWith('/api/doses')) {
           callLog.push({ type: 'api', endpoint, method });
           return [doseRow(newIntake)];

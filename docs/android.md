@@ -182,7 +182,8 @@ remote debugging (`chrome://inspect`) is on only in debug builds.
   that read runs, `invite.pending` replies are held (capped at 10 s) and answered
   with the slot once it settles; a page that got the invite that way needs no
   `?invite=1` reload (bd med-ydt2: W1 flashed before a late referrer). The
-  emulator has no Play: the hand-off is an owner internal-track check.
+  emulator has no Play; the hand-off passed on the owner's phone from the
+  internal track (build 738, bd med-ta2n.12.2).
   Bridge ops (both modes): `invite.pending` → `{url, receivedAt}` or `null`;
   `invite.clear` → `true`; `clipboard.read` (Android only) → the primary clip's
   text or `null`; `local.reset` also clears the slot. `local.leave {url}` /
@@ -447,12 +448,45 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   posts every row now due and arms the next. Doze rate-limits allow-while-idle
   alarms per app, so same-time reminders share one wake and a late wake still
   posts what it missed (rows missed by over an hour, e.g. while the phone was
-  off, are dropped). Without notifications it stores the rows and arms
+  off, are dropped). A new list keeps a stored row that came due at most 5
+  minutes ago, has not rung and whose tag the page still names, in `openTags` or
+  among its items (bd med-9chj): Android fires an alarm set again some 5 s later
+  at the earliest, or once a starting app's main thread is free, and a list in
+  between used to drop the dose. Limits: a full
+  phone that refused the "has rung" mark rings the dose again at each start
+  within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
+  workout moved to later the same day, in those seconds still rings for its old time;
+  a dose taken within about 2 s before the late ring rings briefly and clears itself
+  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
+  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  until the time of the last ring is reached again (med-wxc5). A list that names a dose only
+  as a passed item was built before its time: a reminder that has rung by then stays in the
+  shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
+  until the list built after the take arrives, however long the busy app holds it; if the app
+  dies before that, until the next start. A slot with two doses, one taken, rings late with both names; a dose
+  taken on another device and not pulled yet rings; a row the phone never stored (dose
+  created seconds before its time) has no first ring; switching to Telegram only in
+  those seconds still rings once here. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
   **Reminders** channel; switching that channel off counts as `denied`, and
   Enable opens its settings.
+- **Battery use "Restricted" (bd med-nt9p.78):** Android then holds the alarm
+  until the user lifts it, exact grant or not. `notifications.restriction` →
+  `{restricted, canOpenSettings}`: `restricted` is
+  `ActivityManager.isBackgroundRestricted`, `canOpenSettings` whether Android
+  has a screen for the next op. `notifications.openRestriction` opens the app's
+  battery page (`android.settings.VIEW_ADVANCED_POWER_USAGE_DETAIL`), else its
+  details page, and replies `true` once launched (not on return), `false` when
+  neither opened. No event: the page reads the value again on every return. No
+  battery-optimisation permission is asked for: ordinary optimisation does not
+  hold allow-while-idle alarms. The RESTRICTED standby bucket is left out on
+  purpose: with *Alarms & reminders* allowed our alarm is on time in it,
+  without it the day's second reminder waits up to 24 hours, but
+  `notifications.permission` already reports that grant and opening the app
+  lifts the bucket. Phone makers' own battery managers do not report here
+  (Known limitations).
 - **Before the first unlock (Direct Boot, bd med-nt9p.57):** the `Fire` and
   `Rearm` receivers are `directBootAware` and `Rearm` also takes
   `LOCKED_BOOT_COMPLETED`, so after a reboot (e.g. an overnight OTA) the
@@ -583,8 +617,9 @@ Reminders stay local notifications (above).
   (nothing posted), tapped from the shade in the background (Add a device's
   "not open here" state) in both posting orders against `dry-queue`, and a
   server-style launch (`am start` launcher + `--activity-clear-top` + kind)
-  over a live flow (same page, flow resumed). A real FCM delivery is an owner device check after
-  med-erq1.7.
+  over a live flow (same page, flow resumed). A real FCM delivery is unproven and not part of the
+  [Owner checklist](#owner-checklist): builds carry no FCM until med-erq1.7 sets the `FIREBASE_*`
+  variables.
 
 ### Health Connect import (bd med-nt9p.8, med-nt9p.9)
 
@@ -814,6 +849,9 @@ the capability (`window.Health.label` / `accessHint`, `native/health.js`).
 
 ### Device check (CI debug APK)
 
+**Historical — not an owner step.** The owner's checks are in
+[Owner checklist](#owner-checklist).
+
 Needs med-nt9p.14 deployed (server accepts the app's `android:apk-key-hash`
 origin) and med-nt9p.19 (claim PRF-probe fix) for the claim to finish; a
 claim failure before those is not a shell bug. Dispatch the workflow on the
@@ -942,7 +980,8 @@ deploy local-mode OTA.
 The dismiss-during-install race stays covered by the owning update-check logic suite; the native
 run dismisses after B reaches waiting and does not claim that race as device evidence.
 
-**Physical Home visibility check (med-jyxy):** Download the `android-visibility-debug-apk` artifact
+**Physical Home visibility check (med-jyxy)** (historical, needs a debug APK and
+USB; not part of the [Owner checklist](#owner-checklist)): Download the `android-visibility-debug-apk` artifact
 from an `update-resume` Android QA run and install its placeholder `com.example.medtracker` debug
 app on a test phone. This is a separate QA install, not a Play update; use no real vault data.
 Open Only on this device and leave the page open. Connect the phone to a computer with USB debugging,
@@ -1070,6 +1109,53 @@ the same way.
   `gh workflow run android-qa.yml --ref master -f scenario=local-visual`;
   rerun it after an intended UI change. Shots are Playwright's
   `AndroidDevice.screenshot()`, which is `adb` `screencap` underneath.
+- **`store-shots`** (on its own; bd med-nt9p.76): the Play listing graphics.
+  `gh workflow run android-qa.yml --ref <branch> -f scenario=store-shots -f api_level=36`
+  (the run fails if Today's Fuel bar does not span its tile, bd med-imo8) →
+  artifact `android-qa-store-shots`, folder `play/`: the eight
+  [`store-*` scenes](ios-visual-testing.md#store-screenshots) at 1080×1920 and
+  `feature-graphic.png` (checked in with its source,
+  [`docs/design/store/`](design/store/feature-graphic.html)). Nothing is
+  uploaded to Play.
+- **`workout-swipe`** (on its own; bd med-gvp5): real swipes between a workout
+  session's exercises, with gesture navigation on: slow, quick, two in a row,
+  over a set's tick, from both screen edges, taps while the page still moves and
+  right after it stops (within 100 ms none may change a set, later each must), a scroll down right after a swipe, swipes while the page is frozen for 150-850 ms,
+  and Next / Prev and swipes with the keyboard open, also with the exercise scrolled to its very end (med-mtpw).
+  Last it opens a dialog, a sheet and a toast from an exercise: each must lie outside the strip and on top
+  (`results.workoutSwipe.opened`). `results.workoutSwipe.sets` holds all done sets before and after every
+  check, with every click a tick got; `rightEdge` measures how far from the
+  right edge a left swipe still becomes Back. Known limit: that edge. Stops
+  itself after 25 minutes and logs who hung. Run it on WebView 113 and 124
+  (`api_level=35`). Twin of the iOS `swipe` part.
+- **`food-swipe`** (on its own; bd med-v7g8): the Food log's day strip under the
+  same kinds of swipes, DevTools' and adb's; `results.foodSwipe.table` has the day
+  in the data, the day of the rows and where the strip stands after each. When
+  WebView 113 stops answering DevTools touches (med-gu60) it is named in `hangs`,
+  the app restarted and the check repeated.
+- **`food-swipe-entries`** (on its own; bd med-v7g8): entries edited, deleted and
+  added right after a swipe, while the page slides, on a slow list, offline, at
+  today's edge and in the weekly range. All stored logs are compared before and
+  after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
+  WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
+- **`meds-second-tap`** (on its own; bd med-jr5c): two `adb input tap`s 120, 300 and
+  900 ms apart on Take and Skip, on the Timeline and on Today, also where the toast
+  comes up: only the first may write, and one tap after the pause writes once.
+  Three jobs run side by side: the five places, and twice 24 tries on Today's
+  Take. In half of those the page is kept busy across the end of the pause, so
+  that it gets the second tap only after it. All tries are made and counted;
+  `results.secondTap.rows` has for each when the second finger went down, when
+  its click came, when the pause ended, the writes and whether the try was
+  valid; `counts` has the sums per place.
+  WebView 113 and 124.
+- **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
+  once (Home, screen off), kill it when the page is hidden, reopen: the set must
+  be done, 10-20 rounds each; then coming straight back without a kill; then a
+  note still being typed must be stored after Home, screen off and the phone's
+  Back (bd med-3i4z, `results.workoutHide.notes`).
+  `results.workoutHide.rounds` holds each round's times from the tick; only the
+  `early` ones (hidden before the 0.8 s autosave timer) tell the save on hide
+  from the timer, and API 35 rarely gives one.
 
 ### Local cloud on the runner (bd med-nt9p.24)
 
@@ -1078,7 +1164,7 @@ production, so the job runs its own:
 
 ```
 cmd/cloud :8080 (CLOUD_BASE_DOMAIN=qa.test, throwaway SESSION_SECRET + DB, one `admin invite` per run)
-  ← android/qa/tlsfront :443 (sudo; fresh CA + leaf for qa.test, *.qa.test and the invite host)
+  ← android/qa/tlsfront 127.0.0.1:443 (sudo; fresh CA + leaf for qa.test, *.qa.test and the invite host)
   ← emulator: WebView flag --host-resolver-rules="MAP *.qa.test 10.0.2.2" (/data/local/tmp/webview-command-line)
               + the CA in the user store (/data/misc/user/0/cacerts-added/<subject_hash_old>.0, via adb root)
 ```
@@ -1196,6 +1282,123 @@ Shots: `reminders-offline-*` (system screens, the shade, the take sheets,
 `stale-taken-toast`, `stale-moved-mt6`, the offline start, `shade-locked`,
 `locked-prompt` (black: FLAG_SECURE), `locked-take-sheet`).
 
+**`switch-reminder`** (bd med-nt9p.75; claims the invite, dispatch it alone:
+not in `all`, which it would push against the job timeout): a phone-only
+reminder rings with the app killed (the control) → a second one armed → the
+invite, *Turn on sync* (records left on the phone) → the claim page past its
+due time: nothing posts, no alarm, an empty shade → claimed, the account's own
+reminder rings.
+
+**`local-state`** (bd med-4kmt.5; dispatch alone, on API 34 and 35): the
+`local.state` op on a fresh install; 30 times set, `am force-stop` as soon as
+it answered, the value read from disk and after a new start; a reminder with
+`lost` stored and the app force-stopped (its alarm asserted gone), not opened
+(measured only); `local.reset` after `lost`.
+
+**`local-lost`**, **`local-lost-restore`**, **`local-lost-live`** (bd
+med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
+124): the lost-database screen of med-4kmt.2 on a real database
+(`android/qa/local-state-lib.mjs` holds the shared parts).
+- `local-lost`: controls (a new install, only settings changed, every entry
+  deleted by hand, starts over records: no screen); a
+  reminder set, `am force-stop`, the database directory deleted, opened: the
+  screen, the reminder rings with the stored rows unchanged; how long the empty
+  app shows before the screen (`results.localLost.emptyMs`, frames in
+  `frames/`); Restore through the button and Android's picker, every record
+  compared; Start new, cancelled and confirmed.
+- `local-lost-restore`: the app force-stopped as soon as Restore finished (10
+  tries), and at set times around that moment (10 tries).
+- `local-lost-live`: table files overwritten under the running app, open and
+  behind the app lock; also with the lock's refusal reaching the page only
+  after 3.5 s (an init script of the test holds it back). Where the PIN prompt
+  is missing after a return from Home (med-5yht) it presses Unlock; each press
+  is a warning on the run's page and in `results.localLostLive.unlockPressed`.
+
+**`log-cut`** (bd med-4kmt.13; dispatch alone, on API 34 = WebView 113 and API
+35 = WebView 124): [the cut of the database log](#the-cut-of-the-database-log-bd-med-4kmt13).
+A broadcast to the boot receiver starts the process, and so the cut, without a
+WebView: with a clean end no byte in the folder changes; half a piece added by
+hand is gone and nothing else is; a save and two more starts keep every record;
+a forced throw and a forced out-of-memory do not stop the start;
+`results.logCut.ms` is the cut's time over a log of 4 and of 32 MB.
+
+**`bad-log`** (bd med-4kmt.22; dispatch alone, on API 34 = WebView 113 and API 35 =
+WebView 124): [a damaged database is set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22).
+Damage made by hand behind the app's real log and MANIFEST. The shapes that only look
+damaged: nothing is set aside and every record opens. The move forced to fail
+(`files/wgQALogCut` = `stay`): the loss as before. 12 tries on a full phone, with 3.5 MB
+and with no room: a broadcast starts the process without a WebView, every file is in
+`no_backup` byte for byte, then the loss screen. Start new keeps them. An erase that can't
+delete them says so, and after a restart Settings → Erase in the empty app does.
+
+**`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
+35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
+the plain document. In front: a new process, the cut's line before its first WebView
+line, never "in-use" at its end, 1, 2, 3 in a row, also with `quiet` (no message; `kept` tells whether an owed
+one was seen to stay), 2 with `fresh`, a message sent behind the call unanswered. A fourth within a
+minute: ended, not started, the system message on the screen, also without the
+notification permission. In the background: nothing starts; opened by hand 0 and the message
+owed (or already said by the app's own page, which starts first). Ended by hand after a restart, opened
+from the launcher and from Recents: 0. Measured in `results.appRestart.dueInRestart`: 30 reminders stored, one due
+around the restart; whether it rang, and whether it was due while no process could ring it. Twice fails.
+
+**`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
+forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
+(`wgQAPinScreen`). In between: the 10 s of a late yes with the clock moved and with
+the process ended, a yes that a busy app handles late (`wgQALateHandling`), and the
+activity recreated under the prompt. `results.lockRace.prompt` names the window and process that show
+the real PIN and the phone's sensors. The hooks are in `src/debug` only. API 31's WebView can't run
+the app, so there it checks the unlock prompt only.
+
+**`lock-store`** (bd med-frxn): the lock turned on and off while every preferences
+write fails: the page's message, the switch, a return from Home, a new activity in
+the same process and a restart must all agree. Where the build has `app.restart`,
+one restart goes through it. Then a kill right after a stored change, the PIN
+cancelled or left (no message), a switch-on yes handled after the return (both
+`lock-race` hooks: it must ask by itself), and once each way a really full disk
+(`full-disk.mjs`), then room again.
+
+**`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
+app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
+from Home by the app's icon and 30 by `am start`; then a few times each: a cancel
+(no second prompt, also after the focus comes back), a focus that comes late (the
+notification shade over the return: nothing is asked until it closes), split
+screen (Unlock works without the focus), Home with the prompt open, screen off and on, rotation, a cold start, a notification tap. No page in the
+window before the PIN. `results.lockPrompt.count` holds the numbers,
+`lock-prompt-events.txt` the resume, focus and prompt times of each return. A
+try in which Android killed the app as not responding (the software GPU can need
+6 s for one page frame) is listed in `killed` and made again, at most 5 in all.
+
+**`reminder-press-full`** (bd med-5zu8; dispatch alone): Take, Skip and Snooze
+30 min pressed on a completely full disk ([`full-disk.mjs`](../android/qa/full-disk.mjs)).
+The reminder stays and nothing is stored, also after the process ended; with room
+the same press counts once (Take: one dose, stock down by one, also one open later;
+Snooze: one alarm, 30 min after the second press).
+
+**`reminder-due-start`** (bd med-9chj; dispatch alone): a real medication falls
+due while the app starts. A start sends up to three lists; each sets the alarm
+again, which Android then fires about 5 s later at the earliest, and an alarm also
+waits while the starting app keeps its main thread busy. So a list can come after
+the dose's time and before its alarm. The closed app is opened some seconds before
+the time, with repeats on and off: the reminder rings once; so does the
+repeat, reached by setting the clock forward, and a dose due during an
+`app.restart`. A dose taken just before its time, or after it and before the
+ring and before `app.restart`, stays quiet; one snoozed then comes back at the end of
+the snooze. A reminder that has rung stays in the shade when a list built before its
+time comes after the ring (bd med-yrpo), and leaves it when the dose is taken in the
+app, also while such a list waits (`left`: seconds from the take). For these, and once
+for a list before the ring, the script holds the open page's list back and hands it over
+at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
+`ORDERS` in the script says which order a case needs; a try in another order is made
+again (`results.reminderDueStart.tries`).
+
+**`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
+invite without claiming it): `notifications.restriction` follows the app's
+battery use (set through its app op) in local mode and on an account page; a
+due reminder is held while the app is restricted and closed, and posts once the
+restriction is lifted; `notifications.openRestriction` opens the system screen
+(`reminder-restricted-system-screen`) and Back returns.
+
 **Agent how-to.**
 
 ```bash
@@ -1224,6 +1427,9 @@ landscape, api_level), the run id, and the matching `logcat.txt` excerpt
 (`chromium` tag for page console lines) or `diag.xml` entry.
 
 ## Spike (med-nt9p.4): passkey PRF, Service Worker, IndexedDB in Android System WebView
+
+**Historical record, finished.** Nothing here is asked of the owner; see
+[Owner checklist](#owner-checklist).
 
 The GO/NO-GO gate for the remote-origin design, twin of the iOS spike
 med-w6gx.2 ([ios.md](ios.md)). The spike app (a diagnostic `MainActivity.kt`
@@ -1432,6 +1638,8 @@ not force-stop before it.
 
 ### Owner run on the phone
 
+**Historical — not an owner step** ([Owner checklist](#owner-checklist)).
+
 Install the CI debug APK (Actions → **Android** on the branch or master →
 `medtracker-debug-apk`), then the *Local spike* icon:
 
@@ -1485,12 +1693,14 @@ and `<device-transfer>`) and the same list in
 | In the backup set | Why |
 |---|---|
 | `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb` (+ `.blob`) | the local-mode records (dir names from the spike's `run-as` listing) |
+| `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0` | the same records where a newer WebView keeps them in SQLite ([below](#a-database-in-sqlite-bd-med-78aw)) |
 | `shared_prefs/wg_trial.xml` | the Android trial pass + counter (bd med-nt9p.32.8.4): Keystore keys never restore, so a reinstall rejoins its trial bucket only through this file |
 
 Everything else is **out**: every account origin's WebView data (decrypted
 records, the warm-unlock key — cloud mode's posture is unchanged), the shared
 `Local Storage` leveldb (all origins write it), every other prefs file
-(`shell` = account host, `diag` = PII log, `reminders`, `widget` = medicine names, `health` anchors), and
+(`shell` = account host, `diag` = PII log, `reminders`, `widget` = medicine names, `health` anchors,
+`wg_local_state` = `local.state`, so a restored phone starts at `none`), and
 the local → cloud move stash (`no_backup/move/`, bd med-nt9p.32.17 — the
 platform never backs up `no_backup/` either). So
 a restore loses UI prefs and Health Connect anchors; the import re-reads from
@@ -1525,7 +1735,357 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup
 | Run | Result |
 |---|---|
 | Emulator API 34 (run `39245263862`) | PASS, cloud backup and D2D: set = `_manifest` + the local origin's leveldb only (~24 KB); restored dir = that dir + empty standard dirs; local marker back |
-| Owner phone (D2D or Google One restore) | pending — owner action, record here |
+| Owner phone (D2D or Google One restore) | not run — the owner decided to skip it (2026-12) |
+
+### A database in SQLite (bd med-78aw)
+
+Chromium has a trial (`IdbSqliteOnDiskRollout`, off by default, can be switched on
+remotely) that keeps **new** IndexedDB stores in SQLite, in the folder without a
+suffix; an existing LevelDB store stays LevelDB unless a stage of the trial moves
+it. Without that folder in the rules such a phone's records were in no backup.
+The log cut, set-aside and repair below only know LevelDB.
+
+What a WebView does with a restored SQLite folder and no LevelDB one (read in
+Chromium's `bucket_context.cc` at each milestone's branch; 113 and 161 also seen on the emulator):
+
+| WebView | Trial off | Trial on |
+|---|---|---|
+| up to 146 | not read, the app starts empty (140 to 146 have a switch, off by default, that would use SQLite) | – (no trial yet) |
+| 147 to 158 | not read, the app starts empty, and the folder is **deleted** at that start | the same in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, else read |
+| 159 and later | read | read; not in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, which delete it |
+
+If both folders are there (147 and later), LevelDB is used and the SQLite one
+deleted; in the stage `UseSqliteOnly` it is the other way round, for an existing
+LevelDB store without a backup too.
+
+**Accepted limit for 1.0:** on an old WebView the app starts empty after the
+move, and a later WebView update deletes those records on that phone.
+(On 147 to 158 without the trial the first start deletes them, see the table.)
+Until then the unread folder counts towards the 25 MB too. SQLite's `-wal` file
+can grow to about 40 MB before Chromium shortens it, so after a very large import
+the cloud backup may be skipped for a while.
+
+**Erase and "Join and erase"** delete the SQLite folder on a WebView older than
+140, where nothing can open it (`LogCut.eraseAside`); if that fails, the erase did
+not finish. "Start new" keeps it. **Limit:** from 140 on the shell can't tell
+whether it is the open database, and leaves it alone. On 140 to 146 an unread
+folder therefore stays after an Erase that says it is done. Updating Android System
+WebView (to 147 or later, in every stage but `UseSqliteOnly`) or uninstalling the app
+removes those records too; after uninstalling,
+Google's backup copy can bring them back on a reinstall until a later backup
+replaces it, as for LevelDB. From 147 on the WebView deletes the unread folder
+itself; in the stage `UseSqliteOnly` that is the LevelDB one.
+
+**Diagnostics:** every process start (before the first unlock: the first WebView) says which folders hold a database, by
+file names only: `shell engine <leveldb|sqlite|both|none> webview=<version>`
+(the latest line of each kind is kept). `both`, or `sqlite` on a WebView before
+159, means records that this WebView may not read. No path, no content.
+
+**Emulator proof:** QA scenario `sqlite-backup` with WebView 161 from a Chromium
+snapshot; `local-backup` runs with it too (its test config has the trial on).
+
+```bash
+gh workflow run android-qa.yml --ref <branch> -f scenario=sqlite-backup -f webview_snapshot=true
+gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup -f webview_snapshot=true
+```
+
+## The cut of the database log (bd med-4kmt.13)
+
+IndexedDB in the WebView is a LevelDB folder, and its newest `.log` file takes
+every save first. A stop can cut the last record in half. WebView below
+160.0.8195.60 then writes on **behind** that half record; the start after that
+finds a damaged log and **deletes the whole database**, in local mode the
+person's only copy. So the shell takes the unfinished end off before the engine
+opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracker/LogCut.kt)).
+The folder's MANIFEST, the engine's list of its own files, has the same format
+and the same fault, and gets the same cut. No real stop has left half a record
+there so far (0 of 1,921); made by hand it cost the database 20 of 20 times on
+WebView 113.
+
+- **When:** once per process and finished before its first WebView: in
+  `App.onCreate`, and again on the line before every `WebView(...)`, because
+  while Android backs the app up `App.onCreate` does not run. An ordering, never
+  a timer; a second caller waits for the first. Also before
+  `WebView.setWebContentsDebuggingEnabled`, which starts the engine. A process
+  started before the phone's first unlock can't read the folder and makes no
+  WebView; it leaves the cut to the first WebView. **A new `WebView(...)` in the
+  app needs `LogCut.beforeWebView` on the line above it** (`LogCutTest` checks).
+- **Which WebView:** the check runs on every version. Only the cut of an unfinished end depends on
+  the installed package's version, all four numbers: from 160.0.8195.60 on that end stays, because
+  the engine there drops it itself and starts a new log. It still writes on behind a write that a full
+  phone refused, in the same process, and by its source still deletes a damaged database, so
+  [setting it aside](#a-damaged-database-is-set-aside-bd-med-4kmt22) has no limit. A version that
+  can't be read runs the cut.
+- **What it costs:** every start reads the whole newest log. Emulator, median of 5: 32 ms for 4 MB and
+  134 ms for 32 MB on WebView 113, 202 and 326 ms on 124.
+- **What:** in the local origin's folder (the one the
+  [backup rules](#local-mode-backup-bd-med-nt9p325) name) the `.log` with the
+  highest number, never the latest time. It is read from its first byte, one
+  32 KB block in memory at a time, every piece's check number included. Only
+  when nothing before the end is bad **and** the file ends inside a record, it
+  is shortened to the end of the last complete record and synced. What goes is
+  what the engine's own reader drops at that place. Then the same for the one
+  MANIFEST that `CURRENT` names; an error at one file doesn't keep the other
+  from being checked. `CURRENT` is only read. When it is missing, is anything but
+  `MANIFEST-<number>` and a line end (a path counts as invalid), or names a file
+  that isn't there, no MANIFEST is touched.
+- **What counts as bad** is exactly what the engine's reader reports as damage (LevelDB's
+  `db/log_reader.cc`, the same file in WebView 113, 124 and 160.0.8195.60; bd med-4kmt.22), because on such a report it deletes the database.
+  Four shapes that only look damaged follow it too. In the last, partly filled block a
+  piece that claims more bytes than the file has is an unfinished end, whatever its type and
+  length say. A first piece without content, then the record from its start, is fine.
+  A piece of type 5 with a right check number is the reader's own number for the end of the
+  file: cut there. One of type 6 outside a record is passed over. LevelDB doesn't write the
+  last three today. [`leveldb-refused.mjs`](../android/qa/leveldb-refused.mjs) compares the rule
+  with a copy of the reader, over 40,000 rebuilt refused writes, 40,000 with saves and clean-ups and 40,000 random logs: no difference.
+- **Never touched:** a file with a clean end or with zeros at its end; every other file in
+  the folder, a MANIFEST that `CURRENT` doesn't name included; an account's folder; Local
+  Storage. Nothing is written or copied, and only [a damaged
+  database](#a-damaged-database-is-set-aside-bd-med-4kmt22) is moved, all of it.
+- **Only under the engine's own lock:** an old process of the app that is still
+  alive could go on writing behind the cut, and that would damage a healthy
+  database. So the shell first takes the engine's lock on the existing `LOCK`
+  file, without waiting, holds it over both cuts and lets it go before the first
+  WebView. Held by another process, or any error while taking it: nothing is cut
+  in this start. No `LOCK` file: nothing is cut either, and the file is not made;
+  without the lock, cutting nothing is the safe side. Its size and time don't change.
+  It is in the backup, so a restored phone gets the cut in its first start (scenario
+  `local-backup` checks). **No other code may ever open `LOCK`:** closing it
+  while our own engine runs drops the engine's lock (`LogCutTest` checks).
+- **The rule** is [`android/qa/leveldb-log.mjs`](../android/qa/leveldb-log.mjs);
+  the Kotlin copy must answer the same for every file in
+  `android/app/src/test/resources/leveldb-log/` (written by
+  `leveldb-log-cases.mjs`). Change the script first, never the copy alone.
+- **It can't stop a start:** everything is caught, out-of-memory included, and
+  the cut is not tried again in that process.
+- **Diagnostics:** one line per file and process, `shell log cut <kind> …ms=<n>`
+  and `shell manifest cut <kind> …ms=<n>`: `cut
+  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad … aside bytes=<n>` (what was set
+  aside, blobs included; left out if it can't be read) or
+  `bad … aside failed <class>` (next section), `unfinished` (not cut: the WebView is new enough, or the other file is bad), `no-folder`, `no-log`,
+  `changed` (the file grew while it was read) or `error <class>`;
+  for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
+  `no-lock`, `in-use` (another process has the database open; tried again
+  for about a second [after a restart](#the-restart-on-a-full-phone-bd-med-4kmt19)) and an
+  error while taking the lock stand for both files, in the log's line.
+  The two times add up to all that the check adds to a start, but for storing the
+  last line. No path, no content. `clean`, `unfinished` and `no-folder` say that nothing was
+  wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
+  because every reminder's start writes one and they would push out the line
+  about a cut. Every other kind stays, each time.
+
+Limits:
+
+- **A log that already has saves behind the half record** when the cut first runs
+  (damage from before the update, or saving on after a full disk). Two outcomes.
+  The save behind it is long enough to end the half record wrongly: the log reads
+  as bad, the database is set aside, and the loss screen shows. Or the
+  save is **short**: the log still reads as unfinished, and the cut removes that
+  save together with the half record. The older records stay, but an entry the
+  person had seen as saved is gone without a message. The engine drops that save
+  too, and without the cut everything is gone one start later. The same holds for
+  the MANIFEST: a short entry behind a half one goes with it, as in the engine.
+- **A new start while Android 15 backs the app up** (C6; by reading, the damage
+  reproduced on a computer only; for SQLite not reproduced: a backup between two
+  steps of its own could copy the `-wal` and the database file from different moments). The backup runs inside the app's process and
+  opens and closes `LOCK`, which releases the engine's lock. A new start at that
+  very moment doesn't see that the old process still has the database open, and may
+  cut a file it is writing. Two outcomes. The cut hits the MANIFEST: the database is
+  deleted at the second start (loss screen). It hits the log: the app opens as usual,
+  but the saves of the next start are gone **without a message**. The shell can't
+  prevent it. Leaving `LOCK` out of the backup is no way out: a restored phone would
+  get no cut in its first start.
+- **Damage elsewhere** in the files is not covered; it can end on the loss screen
+  or with part of the records: a whole record with a right check number but wrong
+  content, an older `.log` (only the newest is read), a missing table file.
+- **A full disk** when the app goes on saving in the same process is not covered by
+  the cut alone: the next save lands behind the half record, as above. For that the
+  app restarts itself (next section).
+
+QA scenario
+[`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
+### A write refused on a full phone (bd med-4kmt.24)
+
+A full phone refuses a write at a multiple of 4,096 bytes, and the engine's own clean-up can then
+go through behind the half entry, in the same process. The engine reports that as damage at the next
+opening. So where the log is bad or unfinished, the shell looks at what stands behind the half
+entry: byte by byte, for whole entries (type 1, inside the file, check number right, content a write
+batch with nothing left over).
+
+- **A clean-up** only deletes, and only keys that start with `00 00 00 00 32`, the engine's notes for
+  undoing a save. An entry without any operation is one too. It confirms nothing to the page, and
+  the engine does it again at its next start.
+- **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header (a type
+  and a length that LevelDB writes) and is cut short, no other piece with a right check number stands in front of the
+  first whole entry, that entry starts at a multiple of 4,096, and from there clean-ups
+  follow one another to the last byte. The bytes from the last complete record on go to
+  `no_backup/wg-aside-<n>.end` first, then the log is cut there. The engine then undoes the refused
+  save, which the page was told had failed.
+- **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
+  piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
+  open record should go on. From there the same holds. Damage of any other kind at a border is not this shape.
+- **The look itself fails** (no memory, or a read error behind a bad end; an unfinished end is not read again): it
+  is tried once more. After that a bad log is set aside unrepaired, and behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
+  own error says nothing bad about the file.
+- **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
+- **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
+  that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
+  without a word. The folder is set aside like a bad one.
+- **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
+  and setting aside run on every version.
+- **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
+  almost <why> aside …` where whole entries stand behind the damage but it isn't that shape:
+  `manifest`, `header`, `grid` (not at a multiple of 4,096), `between` (more than the half entry in front of the clean-ups:
+  a whole piece, or whole entries), `whole` (the damaged entry isn't cut short), `gap` or `other`
+  (no clean-up).
+
+Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
+a word. An entry in two pieces, as at a border between two blocks, is no whole entry for the look. Behind a bad end the
+folder is set aside then; behind an unfinished one the entry goes with the end, as today, even if it is a confirmed save. The clean-up of a large restore is
+usually split. On a phone that stays full, the start after a repair can end set aside too, when the
+engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
+erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more
+where the refused entry or the clean-ups are larger. It is evidence, not a way back.
+
+## A damaged database is set aside (bd med-4kmt.22)
+
+Where the log or the MANIFEST is bad, the engine would delete the whole database at the
+next opening, the person's only copy. So the shell moves it out of the engine's reach, as it
+is, in the same place as the cut: under the engine's lock, before the first WebView
+(`LogCut.setAside`).
+
+- **Where to:** `no_backup/wg-aside-<n>.leveldb`, and the blob folder beside the database,
+  if there is one, to `no_backup/wg-aside-<n>.blob`. Each time the next free number, so
+  nothing is ever overwritten. `no_backup` is in no backup list. A rename on the same volume:
+  no data is written, so it needs no room. Never a copy.
+- **Order:** the blobs first. Next to a fresh database the engine deletes a blob folder it
+  finds. Killed between the two, the next start still finds the damaged log and moves the rest
+  to the same number. `LOCK` goes along, still held. Both files are read before either
+  is cut: when one is bad, the other's unfinished end stays too. Only when an error ended the first read of
+  the MANIFEST and a second one finds it bad is the log already cut: what is set aside then lacks its unfinished end.
+- **The person** sees the loss screen, as after a deletion: the page finds no records under
+  `has-data`. The texts are the same. With less than about 100 KB free the engine can't make a
+  new database either: then first "can't be opened right now", and the loss screen once there is room.
+- **A move that fails** is as bad as before this: the start goes on and the engine deletes the
+  database. The blobs go back; if that fails too, they stay in `no_backup` until an erase. One line
+  says so. No copy, no second try.
+- **Deleted by an erase only,** the kept ends of repaired logs too: `local.reset` (Settings → Erase) and the wipe of "Join and
+  erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
+  that the erase did not finish. Until the next try or a restart that page saves nothing; the next
+  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
+  on the loss screen keep it: the page sends `local.reset {keep: true}` there, and only there.
+  Uninstalling removes it.
+- **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
+
+Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
+where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
+itself end as a damaged database: it is set aside too, and each further try can take more room.
+Way out: free room elsewhere on the phone first, then restore again. Only last "Start new", then
+Settings → Erase: that also deletes what was set aside, perhaps the person's only records.
+**Joining an account after a loss does not delete it:** "Start new" left no records, so the invite
+sheet offers no erase. Way out: back to the app without an account, Settings → Erase.
+**"Join and erase", Try again after more than 10 minutes** can say it is done with the old records still
+there (bd med-4kmt.25).
+**An unfinished erase is forgotten at a restart:** nothing then tells the person that files are left. Erasing again
+deletes them, and with them what was entered since.
+**A phone that locks exactly at `local.reset`** keeps the attest key when the app is closed before the next try. It names
+a server record that no longer exists.
+**Not back below this version:** an older build doesn't know these folders, so its erase answers
+that all is deleted and leaves them. A database whose state was still
+`none` (LocalState) opens as a new install without a word, as before. With no room at all the
+diagnostics line may never reach the disk.
+
+QA scenario
+[`bad-log`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
+## The restart on a full phone (bd med-4kmt.19)
+
+On a full phone Chromium closes the database after a refused write. Opened again in
+the same process, it can be lost (9 of 15 tries with the cut, 0 of 15 when nothing
+opened it again; Android 15, WebView 124). So the page opens nothing, calls
+`app.restart`, and the new process makes the cut before the first WebView
+([`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)).
+
+- **Order:** the page's process is ended (`WebViewRenderProcess.terminate()`, where the
+  WebView has a process of its own;
+  `destroy()` alone only queues its work on the thread that ends here), the `shell`
+  and `diag` settings still waiting in `apply()` are written, the owed message is
+  noted, the app is started again, its process ends. Nothing after the first step
+  stops the end; a failed write is a diagnostics line.
+- **No answer means accepted.** A refusal is always an error and comes before the
+  first step. Without an answer the page opens nothing, however long it takes.
+- **Started again only in front.** In the background, or with a file picker, print,
+  Settings or Android's permission window on top, the process only ends; the next
+  opening is a new one. A file being picked at that moment is not delivered. The
+  permission window stays, and closing it leads to the home screen.
+- **`restarts`** (0 to 3): automatic restarts in a row. One more than this process's
+  own number when it is younger than 60 s, else 1; `{fresh: true}`, the person's own
+  *Try again*, gives 2. At 3 the page stops asking; if it asks all the same within
+  those 60 s, the shell ends the app and doesn't start it again; a system message
+  (Toast) then says "Your phone may be full. Free some space." The number travels in
+  the launch, never on disk, with the time since boot: it counts only in a process that started 0
+  to 10 s after that, and not in an activity Android rebuilt. It stays the same for
+  the life of the process.
+- **`note`**: the app restarted by itself and the page has not told the person yet. In
+  `wg_local_state`, set by a restart without `fresh` or `quiet`; cleared by
+  `local.state {noted: true}`, `local.reset` and `LocalWipe.run`. A full phone may
+  refuse it, so the launch carries it too, under the number's rule, and each start, stop
+  and restart tries to store it again. It is missing only when the disk refused it up to
+  the end of a process that no restart followed.
+- **`quiet`**: `app.restart {quiet: true}` counts like any other, but sets no new `note`
+  and keeps an owed one: the start's first reading failed, no save was lost.
+- **`full`**: `app.restart {full: true}` said that the phone had no room, for the
+  message's extra line. Only in the launch, never stored: `false` after a restart that
+  only ended the app. It ends with the message. Only a restart that sets a message counts:
+  with `quiet` or `fresh` it is ignored, and an owed message keeps what it said. The
+  no-room line shows if at least one of the owed messages came from a restart with `full`.
+- **Reminders:** an alarm that goes off while the process ends is lost, and with it the
+  next one. The first start after a restart sets it again from the stored rows, also
+  behind the app lock and at "can't be opened". On a full
+  phone a past row on the disk may have rung already, and the dose been taken. So a past
+  row rings only if it came due in the last minute, or while the phone was off or
+  starting (up to an hour ago, as after every boot), and never if the old process knew
+  that it was posted: the launch carries that. Without the exact-alarm grant, after a
+  restart that started the app again, any past row of the last hour rings that the old
+  process didn't know as posted: its late alarm may still have been to come. After an end
+  without a start no launch tells what was posted. Opened by hand, a past row then rings
+  only by the first rule, also without the grant: one whose late alarm was still to come
+  is dropped, rather than ringing for a dose already taken. Later repeats still ring; with
+  reminders set to ring only once there is none, and only Today shows the dose. Before the end the shell writes the list again, if the disk
+  takes it now, and an end without a start sets the alarm again too.
+  Limits, all on a phone that stays full: a later repeat of a dose already taken can ring
+  while no page starts (app lock, "can't be opened"), because the old list still names it;
+  a reminder that rang while the disk refused the mark can ring once more after Android
+  ended the app by itself; one that came due later than 2 minutes after the phone started,
+  before Android told the app of the start or while its first alarm was still inexact,
+  doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
+  reminder shown twice records one dose.
+  A reminder that is due and has not rung when the started page sends its list stays in it (bd med-9chj, Schedule above).
+- **The old process still has the database open** (`in-use`): the cut is tried again for
+  about a second, only in a process a restart started and before its first WebView, on every WebView
+  version: an engine opened over an unchecked log could delete a damaged database. If
+  it is still held then, `local.state` answers `restarts: 3`: the page opens nothing and
+  shows "can't be opened". The first `in-use` line stays in the log also when a later try
+  worked: the last line of a start counts.
+- **A save picker answered after the process ended:** the file to save is gone. The
+  app says that the file could not be saved. Limit: the document the picker made stays,
+  empty. It is not deleted, because nothing proves that it isn't the person's own file.
+
+Limits: another app can start the activity with a forged number, which shows one
+"can't be opened" screen and touches no record. A running rest timer, an opening
+from a reminder that waits behind the lock, and a backup running at that moment are
+lost with the process. So are the last seconds of `localStorage`, which Chromium
+writes with a delay: a delete still in its Undo time comes back, and a stock number
+can stay old until the next change of the stock. L8: writes refused more than 60 s
+after each start restart the app every time, without an end to the row. An opening
+already waiting in Chromium's queue when the database closes can still run before the
+process ends (seen on WebView 113 with 0.2 MB left), and the records can then be lost;
+the page prevents it by opening one database, once (med-4kmt.20).
+
+QA scenario
+[`app-restart`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
 ## Local mode: the bundled app (bd med-nt9p.32.2)
 
 The Android half of local mode (epic `med-nt9p.32`, the twin of
@@ -1536,15 +2096,17 @@ so local IndexedDB never mixes with an account's. The mode switch, first run
 and bridge ops are below ([Local mode: the shell](#local-mode-the-shell-bd-med-nt9p324)).
 
 The EU medicine register is bundled too: choosing **Settings → Features → Check
-names in → EU register** loads it on the first medication-name check from the
-local `appassets.androidplatform.net` origin. The explicit `medtracker-ema-*`
+names in → EU register** lets the editor's **Check name** button load it (opening
+or saving a medication never does, bd med-w6gx.37) from the local `appassets.androidplatform.net` origin. The explicit `medtracker-ema-*`
 Cache API cache stores the register on that origin and reuses it after an app
 relaunch; `LocalApp`'s HTTP `no-store` header does not disable this cache.
 Storage is best-effort: if denied or evicted, an already loaded register still
 works in memory and a later page load needs to read the bundled asset again.
-The choice persists locally across relaunches, separately from every account
-origin; moving into an account starts at US, so pick EU again there. The local
-US option needs an account and performs no name check without one.
+The choice persists locally across relaunches and travels with a move into an
+account; a move that replaces the account's store with no choice made on the
+phone starts it on EU, a Merge keeps the account's own
+([cloud-mode.md](cloud-mode.md#eu-medicines-register-on-device)). The local US
+option needs an account and performs no name check without one.
 
 - **Bundle (CI only):** `android.yml` (and `android-qa.yml`, with `QA=1` and
   prefix `android-qa`) runs [`ios/bundle-web.sh`](../ios/bundle-web.sh) before Gradle with
@@ -1644,7 +2206,9 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | op | does |
   |---|---|
   | `setEgressHosts {hosts}` | `LocalOrigin.validHosts` (≤ 8 bare DNS names, whole list or `invalid hosts`), stored under `wgLocalEgressHosts`; replies `{changed}` — the page reloads itself when true and the next document's CSP `connect-src` lists the hosts |
-  | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
+  | `local.reset` | the page erased its storage: removes the host mirror, clears reminders, deletes the move and leave stashes and the invite slot (A4), replies `true`. First it sets `local.state` to `none`; when that write fails the rest still goes, but the reply is error `write failed` (bd med-4kmt.5). It also deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22), with the same error if one stays; not with `{keep: true}` (a JSON `true` only), which only "Start new" on the loss screen sends. `{dropAttest: true}` (bd med-egb3; a JSON `true` only, `LocalOrigin.dropsAttest`), which the page sends only after `POST /api/attest/delete` answered `204`: before replying, `Attest.drop()` also deletes the Keystore entries of both the current and the attested alias and removes `alias`, `attested` and `counter` from `wg_trial` with `commit()`, so the next enroll mints an unlinkable key. `pass` stays (it may name an older bucket the delete did not reach; a pass for a deleted bucket, also one restored from Auto Backup, is refused with `trial_pass_invalid` and the page enrolls without it), and so does `keyN`, so a new alias never reuses an old name |
+  | `local.state {set?, noted?}` | does the local origin hold records (bd med-4kmt.5, [`LocalState.kt`](../android/app/src/main/java/com/example/medtracker/LocalState.kt)): replies `{state, restarts, note, full}`, `state` = `none`, `has-data` or `lost`; nothing stored = `none`. With `set` (one of the three) it stores the value first; anything else is error `invalid state` and stores nothing, a write that does not reach the disk is error `write failed` and the old value stays. The state it already has is not written again, so a full disk does not refuse it. The WebView can delete a damaged database, and the empty one looks like a new install, so the value lives outside it: prefs file `wg_local_state`, written with `commit()`, never in the backup rules. The page decides every change (med-4kmt.2); the shell writes `none` itself in `local.reset` and in `LocalWipe.run`, before the wipe deletes anything. Every `lost` answer, get or set, arms the reminder alarm again from the stored rows (`Notifications.arm`): a force-stop drops the alarm, and behind the loss screen no page sends a new list. `restarts`, `note` and `full` belong to [`app.restart`](#the-restart-on-a-full-phone-bd-med-4kmt19); `{noted: true}` ends `note` (`write failed` when that does not reach the disk). Emulator proof: `local-state`, `local-lost`, `invite-link` (reset, join and erase, an account page refused), `local-backup` |
+  | `app.restart {fresh?, quiet?, full?}` | ends the app and, when it is in front, starts it again (bd med-4kmt.19, [`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)): [the restart on a full phone](#the-restart-on-a-full-phone-bd-med-4kmt19). Never answered once accepted; refused with `forbidden` or `unsupported: app.restart`, before anything changed. Also accepted behind the app lock |
   | `local.leave {url?}` | without `url`: replies `true`, stays in local mode and reloads home with `?invite=1` (F1; nothing else changes, the move stash stays; bd med-ta2n.12). With `url` (bd med-ta2n.12.1): `AccountUrl.parse` or `invalid url` (nothing changes; a `null`/empty/non-string `url` too), else `true` and `enterAccount` — the account opens on that URL, the move stash is **kept** for it, the leave stash and the invite slot go. With `erase: true` too ("Join and erase", bd med-r1j2.8) **and a `/claim` path** (the add-device hand-off `https://<sub>.<base>/claim#<slot>.<TK>`; `Invite.armsErase`, bd med-r1j2.14, as iOS): the same open, nothing erased yet; the move stash is dropped (no merge) and the shell remembers the erase for that URL's host only (`wgJoinEraseHost` + `wgJoinEraseAt`) for 10 minutes, the add-device code's life — see `local.erase`. `erase: true` on any other URL (an invite) is a plain leave: nothing armed, the move stash kept |
   | `move.stash {vault}` | the local → cloud move (bd med-nt9p.32.17, [`Move.kt`](../android/app/src/main/java/com/example/medtracker/Move.kt)): writes the vault v1 JSON string to `no_backup/move/vault.json` (temp file + rename, one stash at a time, replaces the old one); `invalid vault` when missing, empty or not a string, `too large` above 64 MB (UTF-8 bytes); replies `true` |
   | `leave.take` | local pickup (bd med-o7zq.36.3): replies `{vault}` or `null`; does not delete (same as `move.take`) |
@@ -1662,7 +2226,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | `account.leave {then?, forget?}` | replies `true`, then forgets the account host (bd med-nt9p.32.13, iOS twin PR #1179): with `{then: "local"}` straight into local mode (Settings → Account *Use this phone without an account*); with `{then: "local", forget: true}` (bd med-r1j2.19, iOS twin med-r1j2.18) the same plain local home but `leaveHost` removed, so no *Return to account* (`forget` without `then: "local"` is the no-arg leave; `shell.ops` lists the marker `account.leave.forget`, which itself answers `unsupported`); without args local mode with F1 and no way back (`leaveHost` removed; after an account delete, bd med-ta2n.12). Nothing is erased: the account and its origin's WebView data stay. With `{url}` (bd med-ta2n.12.1): as `local.leave {url}`, `then` ignored, and the move stash is **deleted** (a stale one must not land in the next account) |
   | `move.take` | the new account's pickup (bd med-nt9p.32.17): replies `{vault}` (the stashed string) or `null` when there is none; does not delete, so a failed import retries on the next open |
   | `move.clear` | deletes the stash once the page imported it, replies `true` |
-  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept**, so the next unlocked boot within the 10 minutes retries. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. When not due: a no-op replying `true` that spends the flag. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
+  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). `local.state` is set to `none` before that; if it can't be stored, nothing is wiped and the reply is `erase failed` (bd med-4kmt.5). The shell itself deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22); one that stays is `erase failed` too. sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept**, so the next unlocked boot within the 10 minutes retries. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. When not due: a no-op replying `true` that spends the flag. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
   | `leave.stash {vault}` | account → local (bd med-o7zq.36.3, a second `Move` over `no_backup/leave/vault.json`): same contract and errors as `move.stash` (`invalid vault`, `too large`, `write failed`), but **account mode only** |
 
   **The move stash** (`Move.kt`, `MoveTest`): the two origins share no
@@ -1731,18 +2295,35 @@ account has its passkey, and cloud mode never shows or checks it.
   dependency); turning on needs a screen lock. Stored as the `shell` pref
   `wgLocalLock`: absent on every install before it, so an upgrade never
   locks anyone out. Not in the backup rules, so a restored phone starts off.
+  Stored before it applies (bd med-frxn): when the write fails nothing changes
+  and `lock.set` rejects with `not stored`, as on iOS.
 - **Lifecycle:** locked at launch and on every `onStop` (Home, Recents, a
   call, another app, the browser, the screen going off) except, while the
   screen is on, the app's own screens — what it starts through
   `startActivityForResult` / `startIntentSender` (file picker, save, share,
-  print, the exact-alarm Settings page) — and the phone's screen-lock check.
+  print, the exact-alarm Settings page).
   Permission screens are not exempt (`requestPermissions` is final): the
-  return from Health Connect's asks to unlock. The next `onResume` prompts
-  **once**; a cancel
+  return from Health Connect's asks to unlock. The next return prompts
+  **once**, when the activity is resumed **and** its window has the focus (bd
+  med-5yht: `onResume` runs while Android still switches from the launcher; a
+  prompt asked for then was refused, "Caller is not foreground", or closed again
+  with the user-cancelled code, so the two can't be told apart afterwards); a cancel
   leaves the lock screen (N3: the mark tile at the splash's spot, *Med Tracker
   is locked* → *Unlock*), no prompt loop; a failed check (any prompt error but
   a cancel) adds the warn note "Not recognised. Try again, or use your screen
   lock."; a result from before a background is dropped.
+- **Leaving with one of the lock's prompts open** (bd med-ntfw): Android stops
+  the app before or after that prompt's answer, so both orders must lock.
+  *Turn off*: the stop locks and a later answer, a yes too, changes nothing; the
+  lock stays on. *Turn on*: a later yes leaves it on and locked, as on iOS.
+  *Unlock*: covered already, so its prompt stays valid — a phone may show the PIN
+  as a screen of its own, which stops the app too — but its answer counts only
+  if the app is back within 10 s (`LocalLock.AWAY_MS`); later the return locks and
+  asks. The 10 s run from the answer's arrival, not from its handling by a busy
+  app. The answer to a destroyed activity counts for nothing, and every start
+  takes over the stored setting. **Limits** on a phone with such a PIN screen
+  (none known): the lock can't be switched off, and if the way back from the PIN
+  took over 10 s every time, the app would ask again each time (slowest measured: 2 s).
 - **While locked:** the WebView is detached from the window (the page is
   hidden, so `visibilitychange` work waits), every load is deferred, a
   reminder tap is kept and opened after the unlock, Files' bridge ignores
@@ -1758,6 +2339,9 @@ account has its passkey, and cloud mode never shows or checks it.
   page is not dismissed.
 
 ### Device check (CI debug APK, local mode)
+
+**Historical — not an owner step.** The owner's phone checks, on the Play build,
+are batch B of the [Owner checklist](#owner-checklist).
 
 1. Fresh install, airplane mode → the bundled app opens straight into the
    web W1 module picker (no native screen): it renders offline,
@@ -1882,7 +2466,7 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-to-cloud
 
 | Run | Result |
 |---|---|
-| Owner phone | pending — release gate `med-nt9p.32.7`, check 9 below |
+| Owner phone | not run — not in the [Owner checklist](#owner-checklist) (emulator-covered) |
 
 ### Local mode: free trial (bd med-nt9p.32.8.4)
 
@@ -1909,8 +2493,8 @@ Integrity](cloud-mode.md#android--play-integrity).
   Auto Backup include rules ([Local mode backup](#local-mode-backup-bd-med-nt9p325)).
   A restored file brings the pass and counter back but not the key, so the
   first enroll makes a new key and presents the pass. Without a backup (off,
-  or no encryption) a reinstall founds a fresh bucket, so the Android consent
-  copy (`Attest.copy.trialTransit`) does not promise a rejoin.
+  or no encryption) a reinstall founds a fresh bucket. The consent text says
+  where the code is kept (`Attest.copy.trialCount`) and promises no rejoin.
 - **Play-installed build:** the server accepts `PLAY_RECOGNIZED` by default,
   which only a build installed from Play gets; a sideloaded CI APK reads
   `UNRECOGNIZED_VERSION` and needs the server's
@@ -1938,77 +2522,172 @@ Later, after the server part merges (owner approval asked then): the JSON goes o
 
 ## Play Store submission (bd med-nt9p.69)
 
-The written pack for the Play Console forms; the twin of
+The one page for the whole submission (bd med-nt9p.11; the Health Connect part
+is med-0xad.8); the twin of
 [ios.md → App Store submission](ios.md#app-store-submission-bd-med-w6gx8).
-The forms, the screenshots from the phone and the submission itself are
-Developer's (bd med-nt9p.11). Everything here can be pasted as is; only the
-`<…>` placeholders are filled in privately. This section also covers owner
-bead med-0xad.8 (declare steps, heart rate and SpO2, `READ_HEALTH_DATA_HISTORY`
-and the four write permissions, plus their Data safety rows, before the next
-Play build): its Play Console items are [Health Connect
-declaration](#health-connect-and-health-apps-declarations) and [Data
-safety](#data-safety-form) below.
+Paste the texts as they are and fill the `<…>` placeholders privately. One
+build carries both modes (without an account, and with one), so there is one
+Data safety form and one Health Connect declaration.
 
-One APK carries both modes (on-device, and a cloud account), so there is one
-Data safety form and one Health Connect declaration for both.
+**Play Console menu paths below are from Google's docs, not seen by us.**
+
+### Owner checklist
+
+Have first: the release build (bd med-nt9p.74) on the internal testing track;
+the screenshots and banner (bd med-nt9p.76, made by an agent); the public
+support email and phone set as `SUPPORT_CONTACT` on the server
+([environment.md](environment.md); `/support` and `/delete-account` are 404
+until then); the Data safety wording approved by Miles. The Play account is an
+organization account, so no closed test is required.
+
+Console, about 60 minutes, in this order:
+
+1. [ ] **App content → Health apps**, and **Health Connect**
+   ([declarations](#health-connect-and-health-apps-declarations)). 15 min.
+2. [ ] **App content → Data safety** ([form](#data-safety-form)). 20 min.
+3. [ ] **Main store listing**: texts, category, contact, graphics
+   ([listing](#listing-text-and-assets)). 10 min.
+4. [ ] **App content**: [privacy policy](#privacy-policy); Ads **no**; content
+   rating (no violence, no user-to-user content, no purchases; it records
+   medical information and gives no advice); target audience 18 and over;
+   government and financial features none; EU trader **no**. Not a medical
+   device. 10 min.
+5. [ ] **App content → App access**: "no account needed" plus fresh invite
+   links ([Reviewer access](#reviewer-access-bd-med-nt9p12)). Links live 14
+   days, so do 5 and 7 the same day. 5 min.
+6. [ ] **Phone checks**, batches A, B and C below, about 30 min.
+7. [ ] **Production**: promote the tested release, staged rollout, send for
+   review. 5 min. While it waits, renew unclaimed reviewer links before they
+   expire; after the review is final, clean up the reviewer accounts and add a
+   note on med-nt9p.11 and med-0xad.8.
+
+#### Phone checks
+
+Only the build installed from Play: no USB, no debug APK, no `chrome://inspect`.
+Note yes or no for each line, with a screenshot of anything that fails.
+
+**A — signed into your account** (network on)
+
+- [ ] Update from Play and open the app.
+- [ ] Settings → Reminders & notifications (tap **Enable** if it is off) →
+  **Send test notification** arrives.
+- [ ] A medication reminder rings with the app closed, and in airplane mode.
+- [ ] On the next one, swipe the app away, then tap the reminder itself (not its
+  buttons) and watch: the sheet to take the dose should show within about 2
+  seconds. If another screen shows first, don't tap; count the seconds until the
+  sheet appears and tell us (on the slow CI emulator the previous screen stayed
+  about 10 seconds).
+- [ ] After restarting the phone, a reminder rings without opening the app.
+- [ ] Passkey in Chrome, on a throwaway account only (about 5 min). Ask an agent
+  for a spare invite link. First note your own account address (Settings →
+  Devices & connectors).
+  1. Open the link so that it opens in Med Tracker, answer **Switch**, and
+     create the passkey there.
+  2. In Chrome on the same phone open the throwaway account's address and tap
+     **Unlock with passkey**.
+  3. Does Chrome offer the passkey, and does the account open?
+  4. In the app, check the address is the throwaway one, then Settings → Your
+     vault → **Delete account**.
+  5. The phone is now without an account, with the **Have an invite?** sheet
+     open (the first screen may sit behind it). Tap **Not now**, and **Skip** if
+     the first screen shows. Go back to your own account: Settings → Sync &
+     backup → **Already have an account? Open it**. Send a test notification
+     again.
+
+**B — without an account.** Your account stays on the server. Records already
+kept on this phone without an account are safe only if you never pick
+**Replace**.
+
+- [ ] Settings → Backup & import → **Save a backup** (a safety copy of the
+  account), and note your account address.
+- [ ] Settings → **Use this phone without an account** → **Leave**. A copy of the
+  account's records comes along. If it asks **Records already on this phone**,
+  keep **Merge** (records on both sides may appear twice). **Cancel** goes back
+  to the account with its records unchanged.
+- [ ] A new test medicine rings, and is still there after closing the app.
+  Delete it afterwards.
+- [ ] Settings → Health Connect on: a reading from another app appears in Vitals.
+- [ ] Settings → **App lock** on: reopening the app asks for your fingerprint.
+
+**C — free trial** (still without an account; this is bd med-nt9p.32.8.5 and
+med-adje). Settings → AI & integrations → **Try it** → **Allow**. The trial has
+daily limits; reaching one is not a failure.
+
+- [ ] A meal from text (**Describe**) and from a photo (**Photo**).
+- [ ] **Scan** a real barcode.
+- [ ] A trial call (**Call agent**) describes a photo you send (**Send photo**).
+
+Then go back: Settings → Sync & backup → **Already have an account? Open it** →
+your address → **Unlock with passkey**. Do not use **Turn on sync** or paste an
+invite here. What you logged in B and C stays on the phone, not in the account.
+Send a test notification once more.
 
 ### Listing text and assets
 
 Play Console → Grow users → Store presence → Main store listing. English only.
 
-- **App name** (max 30): `Med Tracker`
+- **App name** (max 30): `Med Tracker: Private Log`
 - **Short description** (max 80):
   `Private log for meds, blood pressure, weight, workouts, sleep and food`
 - **Category:** Medical.
-- **Contact details:** a public email `<public support email>`; website
-  <https://github.com/korjavin/medicationtrackerbot/issues> (the iOS support URL).
-- **Full description** (max 4000; it ends with the medical disclaimer, as on iOS):
+- **Contact details:** `<public support email>` and `<public phone>`; website
+  `https://<base>/support`.
+- **Full description** (max 4000):
 
 ```text
-Med Tracker is a private health log for what you track every day: medications
-and doses, blood pressure, weight, workouts, sleep, food and a diary.
+Med Tracker is a private log for the things you track every day: medications and doses, blood pressure, weight, sleep, workouts, food and a diary.
 
-Works without an account
-Open the app and start: your records stay on this phone, and you can export a
-backup file at any time. An invite turns on encrypted sync across your
-devices.
+WORKS WITHOUT AN ACCOUNT
+Open the app and start. Your records stay on this phone, and you can save a backup file at any time. If you have an invite, you can turn on encrypted sync between your devices.
 
-Reminders on time
-Medication reminders arrive at the scheduled time, also after the phone
-restarts. You choose whether the lock screen shows only "Medication time" or
-the medication name.
+MEDICATION REMINDERS
+- Set the times for each medication and get a reminder on this phone, also with no network.
+- Tap Take or Snooze on the reminder itself.
+- Take several doses at once, or log a missed one later.
+- See how much is left and when to refill.
+- Choose what the lock screen shows: only "Medication time", or the name.
 
-Health Connect (Android 14 and later)
-Import blood pressure, weight, sleep, workouts, steps, heart rate and blood
-oxygen from Health Connect. If you switch it on, the app also copies the blood
-pressure, weight and workouts you enter to Health Connect.
+BLOOD PRESSURE AND WEIGHT
+- Log a reading in a few seconds and see it on a chart.
+- Set a weight goal and follow the trend.
 
-Everything in one place
-- Record a dose from Today and see what is due.
-- Blood pressure and weight history with trends.
-- Workouts with plans, sets and personal records.
-- A food log with barcode scanning.
-- Export, print or share your records.
+HEALTH CONNECT (ANDROID 14 AND LATER)
+Import blood pressure, weight, sleep, workouts (with distance and calories), steps, heart rate and blood oxygen. If you switch it on, the app also copies the blood pressure (with pulse), weight and workouts you enter to Health Connect.
 
-Private by design
-With an account, your records are encrypted on your device before they are
-synced: our server stores only ciphertext and cannot read them. Sign-in uses
-passkeys, no passwords. No ads, no tracking, no analytics. A few features send
-data off the phone, such as AI meal parsing, voice calls and drug-name checks;
-the privacy policy lists each one, and the AI and voice features are off until
-you turn them on.
+WORKOUTS AND FOOD
+- Plans, sets, rest times and personal records.
+- A food log with barcode scanning, calories and macros.
+- Optional AI can fill in a meal from a photo or a short description. It is off until you turn it on.
+- AI needs the limited free trial or your own key. Without an account, food search and barcode lookup do too.
 
-Med Tracker is a personal log, not a medical device, and does not give medical
-advice. Talk to your doctor before changing a treatment.
+PRIVATE BY DESIGN
+- No ads, and no advertising or analytics code.
+- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
+- An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
+- Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.
+- Export your records, or delete them, from Settings.
+
+Med Tracker is a personal log. It is not a medical device and does not diagnose, treat, cure, or prevent any medical condition. It does not give medical advice. Consult a healthcare professional for medical advice, diagnosis, or treatment.
 ```
 
-**Graphics** (Developer supplies them; no images in the repo):
+**Graphics** (bd med-nt9p.76: the android-qa scenario
+[`store-shots`](#local-mode-scenarios-bd-med-nt9p326), no alpha, from the invented demo
+data set
+[`tests/visual/demo-vault.json`](../tests/visual/demo-vault.json) and the
+`store-*` scenes shared with iOS,
+[ios-visual-testing.md](ios-visual-testing.md#store-screenshots)):
 
-| Asset | Spec | Source |
-|---|---|---|
-| App icon | 512 × 512 PNG, max 1 MB | [`web/static/icons/icon-512.png`](../web/static/icons/icon-512.png); the launcher's adaptive icon is already in the APK (`mipmap-anydpi-v26/ic_launcher.xml`) |
-| Feature graphic | 1024 × 500 JPEG or 24-bit PNG, no alpha | to make: the app mark on `--wg-bg-screen`, no text needed |
-| Phone screenshots | 2–8, PNG or JPEG, each side 320–3840 px, the long side at most twice the short; 4 or more portrait 9:16 at 1080 px or more for promotion | from Developer's phone on a Play internal-testing install: Today, Meds with a reminder, Vitals (BP chart), Health Connect in Settings, a workout, Food |
+| Asset | Spec |
+|---|---|
+| App icon | 512 × 512 PNG, max 1 MB: [`web/static/icons/icon-512.png`](../web/static/icons/icon-512.png) |
+| Feature graphic | 1024 × 500 JPEG or 24-bit PNG, no alpha |
+| Phone screenshots | 2–8, PNG or JPEG, up to 8 MB each, each side 320–3840 px, **the long side at most 2.3 times the short**; for promotion eligibility at least 4 at 1080 × 1920 (9:16) or larger ([Google](https://support.google.com/googleplay/android-developer/answer/9866151)) |
+
+Screenshots in order, with captions: Today "See what's due today"; Meds
+timeline "Every dose, logged"; dose reminder "Take or snooze from the
+reminder"; blood pressure chart, 30 days, "Your readings on one chart"; weight
+with goal "Follow the trend"; workout session "Plans, sets and records"; food
+day "Calories and macros"; first screen "No account needed".
 
 ### Data safety form
 
@@ -2019,44 +2698,52 @@ boundary](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs))
 every row names the manifest ids it comes from. Rulings applied (med-nt9p.11,
 2026-10-19), not re-decided here:
 
-- Encrypted sync counts as **collected**: Google's form has no end-to-end
-  encryption carve-out for it. "Encrypted" does not mean the operator can read
-  it; it cannot (`vault`).
+- Health and fitness data is declared **collected**. Google does exempt data
+  that nobody but the sender and recipient can read because it is end-to-end
+  encrypted ([definitions](https://support.google.com/googleplay/android-developer/answer/10787469)),
+  and the operator cannot read synced records (`vault`). The exemption does not
+  cover us as a whole: AI, voice, Telegram and hosted MCP handle the same kinds
+  of data readable.
+- "Shared" for the AI providers is the careful answer.
 - The optional free trial **shares** health text and meal photos with the
   operator's server and AI provider, plus an anonymous install id (Device or
   other IDs); at trial enrollment Google receives one Play Integrity token.
 - Everything is **optional**: the app works fully with no account and no
-  trial, and then sends nothing (`local-egress`). A cloud account and each
-  carve-out is a choice the user makes.
+  trial. It then sends only requests to an AI provider or food database the
+  user added with their own key, and an invite request or feedback the user
+  sends (`local-egress`). A cloud account and each carve-out is a choice the
+  user makes.
 
 Overview answers:
 
 - Does the app collect or share any of the required user data types? **Yes.**
 - Is all user data encrypted in transit? **Yes** (HTTPS only).
+- Can users create an account? **Yes** (by invite, with a passkey).
+- Does the app contain ads? **No.**
 - Do you provide a way for users to request that their data is deleted?
   **Yes.** Account: Settings → Account & privacy → Delete account, in the app
   or in any browser at the account's address. On-device mode: Settings →
-  Backup & import → Erase data on this device, which also deletes the
+  Sync & backup → Erase data on this phone, which also deletes the
   anonymous trial record (`local-trial`). **Delete account URL:**
-  `https://<base>/privacy` (section 8 describes account deletion, section 4
-  the on-device erase).
+  `https://<base>/delete-account` ([delete-account.md](delete-account.md): the
+  account and the on-device erase; 404 until the server has `SUPPORT_CONTACT`).
 
 Data types (every type not listed: not collected, not shared):
 
 | Play data type | Collected | Shared (with whom, manifest id) | Ephemeral | Optional / required | Purpose | Manifest ids |
 |---|---|---|---|---|---|---|
-| Health and fitness → Health info | Yes | Yes: the operator's AI provider (`trial-ai`, `trial-chat`, `local-trial`), its ElevenLabs account and AI provider (`trial-voice`, `voice-llm-relay`, `local-voice`), Telegram (`telegram-relay`: reminder text naming medications, at Detailed) | No | Optional | App functionality | `vault`, `record-type-tag`, `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted`, `telegram-relay`, `telegram-inbound` |
-| Health and fitness → Fitness info | Yes | Yes: `trial-ai`, `local-trial` (activity text, exercise names), `trial-voice`, `voice-llm-relay`, `local-voice` | No | Optional | App functionality | `vault`, `trial-ai`, `local-trial`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted` |
+| Health and fitness → Health info | Yes | Yes: the operator's AI provider (`trial-ai`, `trial-chat`, `local-trial`), its ElevenLabs account and AI provider (`trial-voice`, `voice-llm-relay`, `local-voice`), Telegram (`telegram-relay`: reminder text naming medications, at Detailed) | No | Optional | App functionality | `vault`, `record-type-tag`, `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted`, `telegram-relay`, `telegram-inbound`, `byo-openai`, `byo-elevenlabs` |
+| Health and fitness → Fitness info | Yes | Yes: `trial-ai`, `local-trial` (activity text, exercise names), `trial-voice`, `voice-llm-relay`, `local-voice` | No | Optional | App functionality | `vault`, `trial-ai`, `local-trial`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted`, `workout-share-link` |
 | Photos and videos → Photos | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal and workout-sheet photos; `trial-voice`, `local-voice`: a photo sent during a call) | No | Optional | App functionality | `trial-ai`, `local-trial`, `trial-voice`, `local-voice`, `feedback`, `local-feedback` (screenshots, encrypted to the developer) |
-| Audio → Voice or sound recordings | Yes | Yes: the operator's ElevenLabs account (`trial-voice`, `local-voice`) | No | Optional | App functionality | `trial-voice`, `local-voice`, `feedback`, `local-feedback` (voice notes, encrypted to the developer) |
+| Audio → Voice or sound recordings | Yes | Yes: the operator's ElevenLabs account (`trial-voice`, `local-voice`) | No | Optional | App functionality | `trial-voice`, `local-voice`, `byo-elevenlabs`, `feedback`, `local-feedback` (voice notes, encrypted to the developer) |
 | Messages → Other in-app messages | Yes | Yes: Telegram (`telegram-relay`), the operator's AI provider (`trial-chat`) | No | Optional | App functionality | `telegram-relay`, `telegram-inbound`, `trial-chat` |
-| App activity → In-app search history | Yes | Yes: RxNav (NIH) for drug names (`rxnav`) | No (the term travels in the query string, so it can sit in HTTP access logs) | Optional | App functionality | `food-operator`, `local-food`, `rxnav` |
-| App activity → Other user-generated content | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal text) | No | Optional | App functionality | `trial-ai`, `local-trial`, `feedback`, `local-feedback`, `workout-share-link` |
-| App activity → App interactions | Yes | No | No | Optional | App functionality | `sync-metadata`, `push-relay`, `mcp-local` |
+| App activity → In-app search history | Yes | Yes: RxNav (NIH) for drug names, only with "Check names in" on US register (`rxnav`; EU register sends nothing) | No (the term travels in the query string, so it can sit in HTTP access logs) | Optional | App functionality | `food-operator`, `local-food`, `rxnav`, `food-byo` |
+| App activity → Other user-generated content | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal text) | No | Optional | App functionality | `trial-ai`, `local-trial`, `feedback`, `local-feedback` (including "Report this answer"), `invite-request`, `workout-share-link` |
+| App activity → App interactions | Yes | No | No | Optional | App functionality; Fraud prevention, security, and compliance | `sync-metadata`, `push-relay`, `mcp-local`, `local-trial` (trial counters) |
 | Personal info → Email address | Yes | No | No | Optional | Account management | `invite-request` (the in-app "Request an invite" form) |
 | Personal info → User IDs | Yes | No | No | Optional | App functionality, Account management | `account-existence` (the account subdomain), `telegram-relay` (the Telegram chat id) |
 | Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token; Google also issues a Firebase installation id when the app asks for it), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
-| App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback` (the app log, only when "Attach the app log" is ticked), `feedback-error-lines` (account mode, only when "Attach recent app error lines" is ticked) |
+| App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback`, `local-feedback` (the app log, only when "Attach the app log" is on), `feedback-error-lines` (account mode, only when "Attach recent app error lines" is ticked) |
 
 Optional assumes the submitted build ships on-device mode; account-only build
 → mark these rows Required: Health info, Fitness info, App interactions, User
@@ -2069,10 +2756,10 @@ Not declared, and why (so a later reader does not add them by mistake):
   on the same phone; nothing is transmitted, so nothing is collected or
   shared). The phone's own Google backup of `local-records` is Google's
   backup, not ours.
-- **User-initiated, to a provider the user configured:** `byo-openai`,
-  `byo-elevenlabs`, `food-byo`, the BYO half of `local-egress`, and the hosted
-  AI client of `mcp-hosted` (Play's exemption for user-initiated transfers;
-  the operator receives nothing from the first four).
+- **Not "shared": user-initiated, to a provider the user configured:**
+  `byo-openai`, `byo-elevenlabs`, `food-byo`, the BYO half of `local-egress`,
+  and the hosted AI client of `mcp-hosted` (Play's exemption for user-initiated
+  transfers).
 - **Outside the app:** `feedback-telegram`, `nxk-import` and the bot path of
   `invite-request` start in Telegram, not in the app; `invite-play-referrer`
   happens on the invite web page and in Google Play before the install.
@@ -2090,10 +2777,10 @@ Not declared, and why (so a later reader does not add them by mistake):
 
 ### Health Connect and Health apps declarations
 
-Play Console → App content → **Health apps**: tick the features that match —
-medication management and reminders, tracking of vitals such as blood
-pressure, activity and fitness, nutrition, sleep — and nothing for research,
-diagnosis or clinical use.
+Play Console → App content → **Health apps**: tick **Medication and Treatment
+Management**, **Activity and Fitness**, **Nutrition and Weight Management** and
+**Sleep Management**. Not Medical Device, not Clinical Decision Support,
+nothing for research. Regulated medical device: **no**.
 
 Play Console → App content → **Health Connect**: one row per health permission
 in [`AndroidManifest.xml`](../android/app/src/main/AndroidManifest.xml), these
@@ -2105,20 +2792,20 @@ and never sold.
 
 | Permission | Feature that uses it | Justification |
 |---|---|---|
-| `READ_BLOOD_PRESSURE` | Health Connect import → Vitals, blood pressure | Imports the readings a cuff or another app saved, so the user's blood pressure history sits next to their medications. |
-| `READ_WEIGHT` | Health Connect import → weight history | Imports weigh-ins from a scale app into the weight history and its trend. |
-| `READ_SLEEP` | Health Connect import → Vitals, sleep | Imports sleep sessions and stages recorded by a wearable into the sleep log. |
-| `READ_EXERCISE` | Health Connect import → workout history | Imports workout sessions from fitness apps so all workouts are in one history. |
-| `READ_HEART_RATE` | Vitals heart-rate card; an imported workout's average heart rate | Shows the user's heart rate over time and each imported workout's average. |
-| `READ_TOTAL_CALORIES_BURNED` | An imported workout's energy | Shows the total calories of an imported workout session. |
-| `READ_DISTANCE` | An imported workout's distance | Shows the distance of an imported workout session. |
-| `READ_STEPS` | Vitals daily steps card | Shows the user's daily step totals. |
-| `READ_OXYGEN_SATURATION` | Vitals blood oxygen (SpO2) card | Shows the blood oxygen readings a wearable recorded. |
-| `READ_HEALTH_DATA_HISTORY` | The first import | Imports readings older than 30 days, so the history does not start on the day the user connected; requested only where Health Connect offers it. |
-| `WRITE_BLOOD_PRESSURE` | "Also write my entries" (off by default) | Copies the blood pressure entries the user adds in the app to Health Connect, so their other health apps see them. |
-| `WRITE_HEART_RATE` | "Also write my entries" | Copies the pulse the user noted with a blood pressure entry as a heart-rate entry. |
-| `WRITE_EXERCISE` | "Also write my entries" | Copies the workouts the user completes in the app (start, end and type only). |
-| `WRITE_WEIGHT` | "Also write my entries" | Copies the weight entries the user adds in the app. |
+| `READ_BLOOD_PRESSURE` | Health Connect import → Vitals, blood pressure | Imports readings from a cuff or another app so the user sees them beside their medication log. |
+| `READ_WEIGHT` | Health Connect import → weight history | Imports weigh-ins into the weight history and trend chart. |
+| `READ_SLEEP` | Health Connect import → Vitals, sleep | Imports sleep sessions into Vitals. The app has no manual sleep entry, so this is its source. |
+| `READ_EXERCISE` | Health Connect import → workout history | Imports workout sessions so all workouts are in one history. |
+| `READ_HEART_RATE` | Vitals heart-rate card; an imported workout's average | Shows heart rate in Vitals and the average of an imported workout. |
+| `READ_TOTAL_CALORIES_BURNED` | An imported workout's energy | Shows the calories of an imported workout. |
+| `READ_DISTANCE` | An imported workout's distance | Shows the distance of an imported workout. |
+| `READ_STEPS` | Vitals daily steps card | Shows daily step totals in Vitals. |
+| `READ_OXYGEN_SATURATION` | Vitals blood oxygen card | Shows blood oxygen readings in Vitals. |
+| `READ_HEALTH_DATA_HISTORY` | The first import; requested only where Health Connect offers it | Lets the first import include readings older than 30 days. |
+| `WRITE_BLOOD_PRESSURE` | "Also write my entries" (off by default) | Copies the readings the user enters, if they switch on "Also write my entries". |
+| `WRITE_HEART_RATE` | "Also write my entries" | Copies the pulse the user noted with a blood pressure reading. |
+| `WRITE_WEIGHT` | "Also write my entries" | Copies the weights the user enters. |
+| `WRITE_EXERCISE` | "Also write my entries" | Copies completed workouts: start, end and type only. |
 
 The debug build adds `WRITE_STEPS`, `WRITE_OXYGEN_SATURATION` and
 `WRITE_SLEEP` (and repeats two of the writes above) in
@@ -2127,13 +2814,11 @@ does not contain them, so they are not declared.
 
 ### Exact alarms and the other permissions
 
-`SCHEDULE_EXACT_ALARM` (manifest line 11): medication reminders at the
-scheduled minute — the app's core, user-facing function. The user grants it in
-Settings → Reminders & notifications → Enable (Android's *Alarms & reminders*
-page); without it reminders still fire, inexactly. The app does **not**
-request `USE_EXACT_ALARM` (Play keeps it for alarm and calendar apps), so the
-mandatory exact-alarm declaration form does not apply; if Play Console asks
-anyway, answer with the first sentence of this paragraph.
+**No exact-alarm form.** Play's declaration is for `USE_EXACT_ALARM` only
+([Google](https://support.google.com/googleplay/android-developer/answer/9888170)),
+which the app does not request. It requests `SCHEDULE_EXACT_ALARM`, granted by
+the user on Android's *Alarms & reminders* page, for medication reminders at the
+scheduled minute; without it reminders still fire, inexactly.
 
 The rest of the manifest's `uses-permission` lines, for a reviewer's question:
 
@@ -2168,48 +2853,6 @@ Console's App bundle explorer lists them and they need no declaration.
   workouts with their calories and distance, steps and blood oxygen, the
   Android read of data older than 30 days, and the four writes (bd
   med-nt9p.71). Keep it in step when a health permission is added.
-
-### Reviewer access
-
-Do not rewrite it here: [Reviewer access](#reviewer-access-bd-med-nt9p12)
-below holds the runbook and the App access wording. Per med-nt9p.11: on-device
-mode is the primary path (no account, so the reviewer and the pre-launch
-report's crawler reach the full app, Health Connect, reminders and export at
-once); the invite links are the secondary path for the cloud account and
-account deletion.
-
-### Submission checklist
-
-Repo side (done in this bead): this section.
-
-Developer only (bd med-nt9p.11):
-
-- [ ] The device check (bd med-nt9p.32.7) passed on a Play internal-testing install.
-- [ ] Main store listing filled from *Listing text and assets*; icon, feature
-      graphic and screenshots uploaded.
-- [ ] App content: privacy policy; App access (local mode first, links A/B/C
-      minted per *Reviewer access*); Ads: **no**; content rating
-      questionnaire (no violence, no user-to-user content, no purchases; it
-      records medical information and gives no advice); target audience 18
-      and over; Data safety as above; Health apps and Health Connect as above;
-      government and financial features: none.
-- [ ] Data safety wording approved by Miles (bd med-nt9p.69) before it is entered.
-- [x] The privacy policy's section 5 names everything the Health Connect
-      table reads (bd med-nt9p.71).
-- [ ] **Internal testing:** a green Android dispatch on `master` lands in the
-      track (the first AAB by hand); install from Play and check that
-      passkeys bind (Play's App Signing fingerprint is in
-      `ANDROID_CERT_SHA256S`) and that the trial enrolls (Play Integrity
-      answers `PLAY_RECOGNIZED`).
-- [ ] **Closed or open testing:** the Play account was opened as an
-      organization account (bd med-nt9p.1), where it is optional; use it to
-      get the pre-launch report on more devices. A new personal account
-      instead needs a closed test with at least 12 testers for 14 days before
-      production access.
-- [ ] **Production:** promote the tested release, staged rollout, send for
-      review. While it waits, renew unclaimed reviewer links before they
-      expire; after it is final, clean up the reviewer accounts.
-- [ ] After acceptance: a note on med-nt9p.11 and med-0xad.8.
 
 **Rejection playbook:**
 
@@ -2253,14 +2896,14 @@ codes and the owner's account never go in this repo.
 restricted"; add instructions). Suggested wording, with the links filled in
 privately:
 
-> No account is needed: the app opens in "Only on this device" mode, with
-> the logs, Health Connect import, reminders and export; pick the modules on
-> the first screen and continue. To test the cloud account:
+> No account is needed: the app works on the device alone, with the logs,
+> Health Connect import, reminders and export; on the first screen ("What do
+> you want to track?") pick the modules and continue. To test the cloud account:
 > accounts are invite-only and have no password. Paste
 > invite link A into the "Have an invite?" sheet (or open the link on the phone) and create a passkey on this device
 > (Google Password Manager; a screen lock is required). The account starts
 > empty. Link B is for testing account deletion (Settings → Account &
-> privacy → Delete account); link C is a spare, for a new device or a
+> privacy, shown as "Your vault" → Delete account); link C is a spare, for a new device or a
 > reinstall. Suggested walk-through: add a medication, record a dose and a
 > blood-pressure reading, open History, enable reminders. Health Connect
 > import needs data in the reviewer device's Health Connect. Contact for a new
@@ -2312,4 +2955,10 @@ means installing the newer release over the old one.
   services and a passkey provider (Google Password Manager or another).
   Devices without them (some de-Googled and Huawei phones) cannot create or
   unlock an account in the app.
+- **Another database after a WebView update, without an account** (very rare). A
+  backup with SQLite records was restored on WebView 146 or older, which doesn't
+  read them, and the database written since is damaged at the first start after
+  the update to WebView 159 or later. The app then shows the older restored
+  records as current, without a message. With the app's own log on, the newer
+  ones are kept in it, but not offered yet (med-4kmt.14.8). A stopgap only.
 - Minimum Android 12 (API 31); Health Connect needs Android 14 (see the top of this doc).

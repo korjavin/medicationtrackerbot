@@ -2,7 +2,7 @@
 // scheduling bridge. The page and device clocks are not pinned.
 (() => {
   if (location.pathname !== '/') return;
-  const state = { phase: 'boot', error: '' };
+  const state = { phase: 'boot', error: '', document: crypto.randomUUID() };
   const wait = async (f, name, ms = 60000) => {
     const end = Date.now() + ms;
     while (Date.now() < end) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 200)); }
@@ -77,6 +77,15 @@
   // presses); the probe calls the bridge itself. FlowQARemindersTests presses
   // the buttons in the shade: phases buttons-snooze → buttons-take → buttons-skip → buttons-done.
   const raw = (op, args) => window.webkit.messageHandlers.wgNative.postMessage({ op, args });
+  // The shell stores a press before it edits the pending rows (bd med-tnhh):
+  // wait for the tag's rows to be exactly those at `times`.
+  const pendingBecomes = async (tag, times, name) => {
+    let rows;
+    await wait(async () => {
+      rows = (await raw('notifications.qaPending', {})).filter(p => p.tag === tag);
+      return JSON.stringify(rows.map(p => p.fireAtUnix)) === JSON.stringify(times);
+    }, name, 15000).catch((e) => { throw new Error(e.message + ' ' + JSON.stringify(rows)); });
+  };
   let held;
   async function buttons() {
     const local = window.LocalNotifications;
@@ -102,8 +111,7 @@
       if (snz.action !== 'snooze' || snz.slotUnix !== now || JSON.stringify(snz.medIds) !== '["qa-m1"]' || !/^[A-Za-z0-9_-]{1,64}$/.test(snz.id)) throw new Error('snooze entry ' + JSON.stringify(snz));
       if (JSON.stringify(Object.keys(snz).sort()) !== '["action","atUnix","id","medIds","slotUnix","tag"]' || snz.tag !== 'qa:snz') throw new Error('fields ' + Object.keys(snz));
       await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === 'qa:snz'), 'snoozed left the shade', 15000);
-      const back = (await raw('notifications.qaPending', {})).filter(p => p.tag === 'qa:snz').map(p => p.fireAtUnix);
-      if (JSON.stringify(back) !== JSON.stringify([snz.atUnix + 1800])) throw new Error('snooze pending ' + JSON.stringify(back));
+      await pendingBecomes('qa:snz', [snz.atUnix + 1800], 'snooze pending');
       state.events = events;
       if (events !== 1) throw new Error('wg:notification-action ' + events);
       // A schedule built before the press (still holding the repeat) is edited again.
@@ -116,8 +124,7 @@
       const take = await wait(async () => (await raw('notifications.actions', {})).find(a => a.action === 'take'), 'take queued', 300000);
       if (JSON.stringify(take.medIds) !== '["qa-m1"]') throw new Error('take entry ' + JSON.stringify(take));
       await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === 'qa:take'), 'taken left the shade', 15000);
-      const left = (await raw('notifications.qaPending', {})).filter(p => p.tag === 'qa:take');
-      if (left.length) throw new Error('take left pending ' + JSON.stringify(left));
+      await pendingBecomes('qa:take', [], 'take left pending');
       // bd med-inf4.20: a BP row asking for Snooze 30 min + Skip (no medIds) gets
       // wg-measure; Skip ends every row of its tag. Phase buttons-skip.
       const m = Math.floor(Date.now() / 1000), bpTag = 'bp:' + m;
@@ -131,8 +138,7 @@
       const skip = await wait(async () => (await raw('notifications.actions', {})).find(a => a.action === 'skip'), 'skip queued', 300000);
       if (skip.tag !== bpTag || skip.slotUnix !== m || JSON.stringify(skip.medIds) !== '[]') throw new Error('skip entry ' + JSON.stringify(skip));
       await wait(async () => !(await raw('notifications.qaDelivered', {})).some(d => d.tag === bpTag), 'skipped left the shade', 15000);
-      const bpLeft = (await raw('notifications.qaPending', {})).filter(p => p.tag === bpTag);
-      if (bpLeft.length) throw new Error('skip left pending ' + JSON.stringify(bpLeft));
+      await pendingBecomes(bpTag, [], 'skip left pending');
       await wait(() => events > heard, 'skip wg:notification-action', 15000);
       await raw('notifications.ackActions', { ids: (await raw('notifications.actions', {})).map(a => a.id) });
       if ((await raw('notifications.actions', {})).length) throw new Error('ack left the queue');

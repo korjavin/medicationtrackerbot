@@ -333,7 +333,8 @@ function toLogResponse(record) {
   if (hasValue(record.sets_completed)) resp.sets_completed = record.sets_completed;
   if (hasValue(record.reps_completed)) resp.reps_completed = record.reps_completed;
   if (hasValue(record.weight_kg)) resp.weight_kg = record.weight_kg;
-  if (Array.isArray(record.sets)) resp.sets = record.sets;
+  // Copies: the session page edits what it gets, and the record is sync's memo.
+  if (Array.isArray(record.sets)) resp.sets = record.sets.map((s) => ({ ...s }));
   if (record.notes) resp.notes = record.notes;
   return resp;
 }
@@ -1622,8 +1623,8 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // C2d (see plan Overview), so nothing else in this file would ever call
   // initializeRotation. Auto-initializing here (to the first variant) keeps
   // rotation actually advancing in cloud mode instead of silently never
-  // starting.
-  async function advanceRotation(groupId) {
+  // starting. `by` goes to moveRotation: who moves it.
+  async function advanceRotation(groupId, by) {
     const variants = await listVariants(groupId);
     if (variants.length === 0) throw invalidRequest(`no variants found for group ${groupId}`);
 
@@ -1633,14 +1634,27 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     let currentIndex = variants.findIndex((v) => v.id === state.current_variant_id);
     if (currentIndex === -1) currentIndex = 0;
     const nextVariantId = variants[(currentIndex + 1) % variants.length].id;
-    await moveRotation(groupId, nextVariantId);
+    await moveRotation(groupId, nextVariantId, by);
     return nextVariantId;
+  }
+
+  // The sessions whose skip or completion last moved the group's cursor, newest
+  // first (bd med-909d). On the cursor's own record, so that a move and its mark
+  // are stored and synced as one.
+  async function movedBySessions(groupId) {
+    const rec = (await activeRecords(WORKOUT_RECORD_TYPES.ROTATION)).find((r) => r.recordId === rotationRecordId(groupId));
+    return (rec && Array.isArray(rec.moved_by_session_ids)) ? rec.moved_by_session_ids : [];
   }
 
   // moveRotation puts the group's cursor on variantId (a user action: now())
   // and re-points the untouched pendings from today on at the derived floor. Shared by
   // advanceRotation (circular next) and setVariant (a picked plan day).
-  async function moveRotation(groupId, nextVariantId) {
+  // `closed`: the session whose closing moves it, kept in moved_by_session_ids.
+  // `replanned`: the session whose slot the user puts on another plan day; it
+  // leaves the list, so closing it counts again.
+  async function moveRotation(groupId, nextVariantId, { closed = null, replanned = null } = {}) {
+    const movedBy = (await movedBySessions(groupId)).filter((id) => id !== closed && id !== replanned);
+    if (closed) movedBy.unshift(closed);
     const nowMs = now();
     await records.put(WORKOUT_RECORD_TYPES.ROTATION, {
       recordId: rotationRecordId(groupId),
@@ -1650,6 +1664,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       current_variant_id: nextVariantId,
       last_session_date: new Date(nowMs).toISOString(),
       updated_at: new Date(nowMs).toISOString(),
+      moved_by_session_ids: movedBy.slice(0, 10),
     });
     // A future day materialized off the OLD cursor keeps its stale variant_id.
     // getNext's PRIORITY 2 renders the LIVE cursor for that day, so the card and
@@ -1684,6 +1699,9 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const todayStr = localDateStr(nowMs, timeZone);
     for (const s of await activeRecords(WORKOUT_RECORD_TYPES.SESSION)) {
       if (s.group_id !== groupId || s.variant_id === nextVariantId) continue;
+      // Moved the plan, so it was done or skipped on the day it holds: the one
+      // being closed now (closeSession stores it next) or one cut short there.
+      if (movedBy.includes(s.id)) continue;
       // Date prefix as a STRING, never via UTC parts: scheduled_date is local
       // midnight stamped with the minting device's offset, so re-rendering it in
       // another zone shifts the day (same rule reminders.js documents).
@@ -1733,7 +1751,9 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     if (String(s.scheduled_date).slice(0, 10) < localDateStr(now(), timeZone)) return s;
     const group = await findByNumericId(records, WORKOUT_RECORD_TYPES.GROUP, s.group_id);
     if (!group || !group.is_rotating) return s;
-    const variantId = await resolveVariantId(group);
+    // Its own day when it moved the plan and its closing is not stored or synced
+    // yet: it keeps the day that was done (closeSession, bd med-909d).
+    const variantId = await slotVariantId(group, s);
     if (!variantId || s.variant_id === variantId) return s;
     // deleteVariant leaves the cursor where it was, so the cursor can name a
     // dead day. Never move a row onto one.
@@ -1742,18 +1762,34 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     return stored && !stored.deleted ? stored : s;
   }
 
-  // tryAdvanceRotation is the best-effort wrapper service.go's SkipSession/
-  // CompleteSession use: rotation-advance failures never fail the primary
-  // transition, they're swallowed (the Go side logs and moves on).
+  // tryAdvanceRotation moves the plan on for a session being closed, unless it
+  // did already. A session without a rotating plan, or whose plan has no days
+  // left, closes all the same. A failed write propagates, unlike service.go's
+  // best effort: closeSession then stores nothing, so the user's retry still
+  // moves the plan (bd med-909d).
   async function tryAdvanceRotation(session) {
     if (!session) return;
     const group = await findByNumericId(records, WORKOUT_RECORD_TYPES.GROUP, session.group_id);
     if (!group || !group.is_rotating) return;
-    try {
-      await advanceRotation(group.id);
-    } catch {
-      // best-effort — matches service.go's tryAdvanceRotation swallowing the error.
-    }
+    if ((await movedBySessions(group.id)).includes(session.id)) return;
+    if ((await listVariants(group.id)).length === 0) return;
+    await advanceRotation(group.id, { closed: session.id });
+  }
+
+  // closeSession is the one write of a skip or completion: it moves the plan on,
+  // once per workout, and stores the row (bd med-909d). A session is one workout
+  // however often it is closed: skipped by button, then done after all by text;
+  // started again and finished again. Closed before = the plan has moved; the
+  // cursor's moved_by_session_ids remembers that across a re-open to in_progress.
+  // The cursor goes first: cut short before the row is stored, the workout is
+  // still open, and closing it again finds the mark and does not count twice.
+  // ponytail: the list holds 10 sessions and is last-writer-wins with its
+  // cursor. A session skipped, re-opened after 10 later ones (or after losing
+  // its mark to a peer's concurrent move) and finished counts again.
+  async function closeSession(session, fields) {
+    const closedBefore = session.status === 'skipped' || session.status === 'completed' || !!session.completed_at;
+    if (!closedBefore) await tryAdvanceRotation(session);
+    await records.put(WORKOUT_RECORD_TYPES.SESSION, { ...session, ...fields });
   }
 
   // resolveVariantId ports next.go's resolveVariantID: the rotation cursor for
@@ -1766,6 +1802,17 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     }
     const variants = await listVariants(group.id);
     return variants.length > 0 ? variants[0].id : 0;
+  }
+
+  // slotVariantId is the day an open slot stands for: the plan's position, or
+  // the slot's own day when its skip or completion moved the plan and was cut
+  // short before the row was stored (closeSession, bd med-ulqa). A day deleted
+  // from the plan since does not count.
+  async function slotVariantId(group, session) {
+    const cursorId = await resolveVariantId(group);
+    if (!session || !group.is_rotating || session.variant_id === cursorId) return cursorId;
+    if (!(await movedBySessions(group.id)).includes(session.id)) return cursorId;
+    return (await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, session.variant_id)) ? session.variant_id : cursorId;
   }
 
   // -- Sessions --
@@ -1830,8 +1877,14 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // a deterministic recordId (tg-<eventId>) makes a re-drain overwrite the same
   // session instead of logging a second workout — the same idempotency the /bp
   // command path relies on — and notes carries the optional workout label.
-  async function createAdHocSession({ recordId, notes } = {}) {
+  // `replace`: a session stored under that recordId goes first, with its logs
+  // (a scanned sheet logged again after a failed save, bd med-e20g).
+  async function createAdHocSession({ recordId, notes, replace = false } = {}) {
     const nowMs = now();
+    if (replace) {
+      const prior = (await activeRecords(WORKOUT_RECORD_TYPES.SESSION)).find((s) => s.recordId === recordId);
+      if (prior) await deleteSession(prior.id);
+    }
     // At most one IN-FLIGHT session at a time: a second Start tap resumes the
     // session already running today instead of minting a duplicate (bd med-9tx).
     // Only `in_progress` counts — a `pre_skipped` session was explicitly
@@ -2070,8 +2123,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   async function skipSession(id) {
     const session = await findSession(id);
     if (!session) return;
-    await records.put(WORKOUT_RECORD_TYPES.SESSION, { ...session, status: 'skipped', clientTs: now() });
-    await tryAdvanceRotation(session);
+    await closeSession(session, { status: 'skipped', clientTs: now() });
   }
 
   // findOrCreateScheduledSession resolves the deterministic slot for a recurring
@@ -2158,18 +2210,22 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   }
 
   async function skipScheduledSession({ groupId, date }) {
-    const session = await findOrCreateScheduledSession(groupId, date);
+    const slot = await findOrCreateScheduledSession(groupId, date);
     // Deleted day: already "not happening", and re-creating it to mark it
     // skipped would also advance the rotation (bd med-w0fe).
-    if (!session) return;
-    // Same at-least-once re-apply guard: advanceRotation is NOT idempotent, so
-    // only advance on a real transition into a terminal state. A redelivery — or
-    // a session already terminal (skipped OR completed elsewhere) — must no-op:
-    // a stale/re-delivered Skip must not overwrite a completed session to skipped
-    // nor advance rotation a second time on top of the completion.
+    if (!slot) return;
+    // A day without a row is stored open first, as getNext would materialize it:
+    // closeSession moves the plan on before it stores the skip, and cut short
+    // there the row is what still knows which day this was (bd med-ulqa). The
+    // raw slot decides, so a row or tombstone that landed meanwhile stays. At
+    // the floor, so the skip below still gets its own corrected stamp.
+    const session = await records.putIfAbsent(WORKOUT_RECORD_TYPES.SESSION, { ...slot, status: 'pending', clientTs: 0 });
+    if (session.deleted) return;
+    // Same at-least-once re-apply guard. A redelivery — or a session already
+    // terminal (skipped OR completed elsewhere) — must no-op: a stale/re-delivered
+    // Skip must not overwrite a completed session to skipped.
     if (session.status === 'skipped' || session.status === 'completed') return;
-    await records.put(WORKOUT_RECORD_TYPES.SESSION, { ...session, status: 'skipped', clientTs: now() });
-    await tryAdvanceRotation(session);
+    await closeSession(session, { status: 'skipped', clientTs: now() });
   }
 
   async function completeSession(id) {
@@ -2177,15 +2233,13 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     if (!session) return;
     // Already completed: no-op, mirroring skipSession's guard above. A second
     // completion is not cosmetic — it re-stamps completed_at with a fresh
-    // clientTs (so the rewrite wins LWW across devices) and re-runs
-    // tryAdvanceRotation, which is NOT idempotent: a rotating group would skip
-    // a variant (Push -> Legs). Only `completed` bails; pending / notified /
-    // pre_skipped / in_progress -> completed all stay live transitions, and so
-    // does skipped -> completed (a genuine correction).
+    // clientTs (so the rewrite wins LWW across devices). Only `completed` bails;
+    // pending / notified / pre_skipped / in_progress -> completed all stay live
+    // transitions, and so does skipped -> completed (a genuine correction, which
+    // closeSession does not count as a second workout).
     if (session.status === 'completed') return;
     const nowMs = now();
-    const updated = {
-      ...session,
+    const fields = {
       ...(await locationStamp(session)),
       status: 'completed',
       completed_at: await completionInstant(session, nowMs),
@@ -2198,13 +2252,12 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     // library, or targets don't retroactively rewrite this completed session.
     // Ad-hoc sessions render exclusively from logs, so skip them. The snapshot
     // is immutable "plan as performed": once a session carries one (already
-    // spread into `updated`), a repeat/retry completed-status call must not
+    // kept by closeSession), a repeat/retry completed-status call must not
     // rebuild it against a now-changed variant.
-    if (session.variant_id !== ADHOC_ID && !updated.exercise_snapshot) {
-      updated.exercise_snapshot = await buildExerciseSnapshot(session.variant_id);
+    if (session.variant_id !== ADHOC_ID && !session.exercise_snapshot) {
+      fields.exercise_snapshot = await buildExerciseSnapshot(session.variant_id);
     }
-    await records.put(WORKOUT_RECORD_TYPES.SESSION, updated);
-    await tryAdvanceRotation(session);
+    await closeSession(session, fields);
   }
 
   // completionInstant derives completed_at for completeSession. A session
@@ -2344,7 +2397,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
 
   // nextVariant ports transitions.go's NextVariant: advance the rotation and put
   // the day's slot on the new variant, so the card shows the swapped workout.
-  // Errors propagate (unlike tryAdvanceRotation).
+  // A plan without days is an error here (unlike tryAdvanceRotation).
   //
   // It is an explicit REPLACEMENT of the slot, not a delete (bd med-qhpu). The Go
   // original deleted the row and let the next resolution re-create it, and the
@@ -2368,7 +2421,16 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // used to hand back.
   async function nextVariant(id) {
     const { session, group } = await swappableSlot(id);
-    await replaceSlotVariant(session, group, () => advanceRotation(group.id));
+    const by = { replanned: session.id };
+    const cursorId = await resolveVariantId(group);
+    // A skip cut short left the slot on its own day and the plan past it: the
+    // next day is where the plan stands, not one further.
+    const planIsPast = (await slotVariantId(group, session)) !== cursorId;
+    await replaceSlotVariant(session, group, async () => {
+      if (!planIsPast) return advanceRotation(group.id, by);
+      await moveRotation(group.id, cursorId, by);
+      return cursorId;
+    });
   }
 
   // setVariant is nextVariant with a picked plan day instead of the circular
@@ -2387,7 +2449,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     // rotation row yet and getNext falls back to the first day): nothing to write.
     if (session.variant_id === vid && (await resolveVariantId(group)) === vid) return;
     await replaceSlotVariant(session, group, async () => {
-      await moveRotation(group.id, vid);
+      await moveRotation(group.id, vid, { replanned: session.id });
       return vid;
     });
   }
@@ -2483,7 +2545,8 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     return { sets: kept.sets_completed, reps: kept.reps_completed, weight: kept.weight_kg, perSet: kept.sets };
   }
 
-  async function propagateExerciseToSchedule(sessionId, exerciseId, exerciseName, sets, reps, weight, perSet) {
+  // `prior` is the log as stored before this write; null for a new log.
+  async function propagateExerciseToSchedule(sessionId, exerciseId, exerciseName, sets, reps, weight, perSet, prior = null) {
     const session = await findSession(sessionId);
     if (!session || !['pending', 'notified', 'in_progress'].includes(session.status)) return;
     const exercise = await findByNumericId(records, WORKOUT_RECORD_TYPES.EXERCISE, exerciseId);
@@ -2508,6 +2571,20 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const bound = await resolveEquipmentLoads(exercise,
       { locationId: isLocationStamped(session) ? session.location_id : undefined });
     const { patch } = progressionPatch(exercise, sets, reps, weight, perSet, await effectiveGoal(exercise), bound.loads);
+    // A workout never lowers the plan's number of sets, running or finished
+    // (med-puzn): a partial save would drop the sets still to do. Only a write
+    // that adds sets raises it: the session view re-sends every log on each
+    // save, and that must not undo a plan lowered in the editor meanwhile.
+    // "Adds" compares accepted counts, so confirming a flagged set adds it.
+    // An unset plan (0 / null) takes any count.
+    if (exercise.target_sets > 0) {
+      const was = patch.target_sets > exercise.target_sets && prior
+        ? await acceptedPerformance(exerciseName, sessionId, prior,
+          { sets: prior.sets_completed, reps: prior.reps_completed, weight: prior.weight_kg, perSet: prior.sets })
+        : null;
+      const floor = Math.max(exercise.target_sets, (was && was.sets) || 0);
+      if (!(patch.target_sets > floor)) delete patch.target_sets;
+    }
     await records.put(WORKOUT_RECORD_TYPES.EXERCISE, {
       ...exercise,
       ...patch,
@@ -2670,10 +2747,13 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       // confirm echoed back with a changed weight is stale and dropped, from
       // any writer (the session view does the same; MCP agents too). A fresh
       // confirm arriving in the same save as its weight is kept, as in
-      // createLog. A flat log's stored rows are its synthesized ones.
+      // createLog. A flat log's stored rows are its synthesized ones. A weight
+      // confirmed at another place is no change: a set added or taken out above
+      // it moves every set below by one (med-5rpf).
       const was = setsOf(log);
+      const confirmedKg = new Set(was.filter((s) => s && s.confirmed === true).map((s) => Number(s.weight_kg)));
       for (const [i, s] of perSet.entries()) {
-        if (s.confirmed && was[i] && was[i].confirmed === true && Number(was[i].weight_kg) !== s.weight_kg) delete s.confirmed;
+        if (s.confirmed && was[i] && was[i].confirmed === true && !confirmedKg.has(s.weight_kg)) delete s.confirmed;
       }
       setsWrite = { sets: perSet };
     } else if (stored.length > 0) {
@@ -2724,7 +2804,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       // so a re-save that changes reps but omits weight falls back to the stable
       // logged weight rather than the mutable plan target (which would compound
       // the increment on each save). Matches createLog, which passes effWeight.
-      await propagateExerciseToSchedule(log.session_id, log.exercise_id, log.exercise_name, propagateSets, propagateReps, effWeight, propagatePerSet);
+      await propagateExerciseToSchedule(log.session_id, log.exercise_id, log.exercise_name, propagateSets, propagateReps, effWeight, propagatePerSet, log);
     }
   }
 
@@ -2922,7 +3002,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
 
   // nextOccurrence is one active group's first open slot in the next two
   // weeks at its scheduled_time, on the day its rotation cursor points to
-  // (resolveVariantId), skipping slots that are completed, skipped or in
+  // (slotVariantId), skipping slots that are completed, skipped or in
   // `suppressed`. sessionId is the existing live row's id, or null when the
   // slot is not materialized yet. Null when the group has no slot (bad
   // days_of_week / scheduled_time, no variant, every day taken). A pure read.
@@ -2979,13 +3059,15 @@ export function createWorkoutDomain({ records, now, timeZone }) {
         sessionId = existing.id;
       }
 
-      const exercises = await listExercises(variantId);
+      const dayId = await slotVariantId(group, existing);
+      const day = dayId === variantId ? variant : await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, dayId);
+      const exercises = await listExercises(dayId);
       return {
         sessionId,
         groupId: group.id,
         groupName: group.name,
-        variantId,
-        variantName: variant.name,
+        variantId: dayId,
+        variantName: day.name,
         scheduledMs,
         dateStr,
         scheduledTime: group.scheduled_time,

@@ -25,8 +25,8 @@ retention, deletion, subprocessors, incident response), and
 ## 1. The claim being defended
 
 > Your vault — every health record you store and sync — is end-to-end
-> encrypted. The keys never leave your devices, and the server holds only
-> ciphertext it cannot open. Optional integrations you turn on reach outside
+> encrypted. The keys never leave your devices, and the server holds it
+> as ciphertext it cannot open. Optional integrations you turn on reach outside
 > that vault and have separately disclosed boundaries.
 
 This threat model exists to say precisely **what that does and does not
@@ -198,9 +198,15 @@ disclosure defect:
    `web/cloud/js/aiclient.js:312-313`). Skipping key setup is not consent.
 2. **No toggle; active whenever the feature is used** — the operator-default
    food-DB proxy (setting your own endpoint removes the operator from the
-   path) and RxNav drug lookups (**always** proxied; there is no
-   bring-your-own alternative at all).
-3. **Always on, inherent to running the service** — the operational metadata
+   path).
+3. **On for some accounts, a setting turns it off** — RxNav drug lookups
+   (**always** proxied; there is no bring-your-own alternative at all). On
+   while "Check names in" is US register, which is what nothing stored means;
+   off on the EU register, where an account starts that finished first run
+   having never held a medication, with no register stored, or took its records
+   from the app used without an account (bd med-w6gx.37). Restoring a backup
+   takes the backup's register; none means US.
+4. **Always on, inherent to running the service** — the operational metadata
    in §6.1–§6.3.
 
 The canonical, code-derived enumeration with per-row evidence is the
@@ -316,12 +322,13 @@ frame AAD.
 
 ### 7.8 Deleted rows are not erased bytes
 
-`DELETE` frees SQLite pages without zeroing them and `secure_delete` is off;
-free pages are truncated off the file only by the `PRAGMA incremental_vacuum`
-that follows each snapshot compaction (any account's). The freed bytes are **ciphertext**, and the
-account's recovery verifier is deleted in the same transaction, so nothing
-that could unwrap them survives. Full semantics — including backup expiry and
-third-party retention — in
+`secure_delete` is on, so deleted and overwritten content is zeroed in its page
+of the live database. That is not erasure: the WAL holds earlier page images for
+a while, a replica holds them until its retention removes them, and a copy
+SQLite left when it moved a row between pages is not zeroed. For vault
+ciphertext, the account's recovery verifier is deleted in the same transaction
+as the account; the few readable values the server stores have no such second
+barrier. Full semantics — including backup expiry and third-party retention — in
 [cloud-operations-security.md §2–§4](../cloud-operations-security.md#2-sqlite-storage-reality--deleting-a-row-is-not-erasing-bytes).
 
 ### 7.9 Capability material can enter someone else's logs

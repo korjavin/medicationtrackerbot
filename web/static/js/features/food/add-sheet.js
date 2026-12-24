@@ -15,10 +15,12 @@
 //     saved. Rows are editable, uncertain ones carry a warn chip; Log commits
 //     them through CloudFoodAI.logParsedItems, then the Undo toast follows.
 // The time chip (hidden datetime-local + showPicker) replaces the datetime
-// field; null means "now" at the moment of the write.
+// field; null means "now" at the moment of the write. A time on another day
+// than today makes that day the sheet's title and adds the meal row to the
+// home view (kit FD2–FD5, med-26wb).
 //
-// Entry points (window.FoodLog.addSheet): open({view, eatenAt}),
-// startPhotoReview(file, eatenAt) — photo.js, and onScan(rawText, numeric)
+// Entry points (window.FoodLog.addSheet): open({view, eatenAt,
+// pageDay}), startPhotoReview(file, eatenAt, pageDay) — photo.js, and onScan(rawText, numeric)
 // — scanner.js when the manual form is not the one scanning.
 //
 // One Log sheet (kit LS1–LS4): Today's Log opens it with
@@ -40,6 +42,9 @@
     const st = {
         view: 'home',
         eatenAt: null,
+        // The day the Food page showed when it opened the sheet, '' from
+        // elsewhere: only the message after a save looks at it.
+        pageDay: '',
         results: [],
         remoteSearched: false,
         picked: null,
@@ -49,6 +54,9 @@
         searchTimer: undefined,
         searchSeq: 0,
         review: null,
+        // The AI's items as they first came, before any edit: what "Report
+        // this answer" offers to add (med-w6gx.44).
+        answer: [],
         reviewSource: 'photo',
         reviewSeq: 0,
         // One Log sheet: 'today' when Today's Log opened it; food false =
@@ -78,15 +86,6 @@
         return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
     }
 
-    // Same buckets as web/domain/food.js mealNameForHour (the log's groups).
-    function mealFor(d) {
-        const h = d.getHours();
-        if (h >= 5 && h < 11) return 'Breakfast';
-        if (h >= 11 && h < 16) return 'Lunch';
-        if (h >= 16 && h < 22) return 'Dinner';
-        return 'Snack';
-    }
-
     // Duck-typed: a Date from another realm (an iframe, the test harness)
     // fails instanceof.
     function validDate(d) {
@@ -97,10 +96,15 @@
         return st.eatenAt || new Date();
     }
 
+    // The day the sheet names, '' while it logs to today.
+    function namedDay() {
+        const day = toISODateLocal(when());
+        return day === toISODateLocal(new Date()) ? '' : foodDayName(day);
+    }
+
     function timeLabel() {
         if (!st.eatenAt) return `Now ${hhmm(new Date())}`;
-        const day = toISODateLocal(st.eatenAt);
-        return `${foodRelativeDay(day) || formatFoodDateSubtitle(day).slice(0, 5)} ${hhmm(st.eatenAt)}`;
+        return namedDay() ? hhmm(st.eatenAt) : `Today ${hhmm(st.eatenAt)}`;
     }
 
     function kcal100(p) {
@@ -131,16 +135,17 @@
         const eyebrow = $('food-add-eyebrow');
         const back = $('food-add-back-btn');
         const n = st.review ? st.review.length : 0;
+        const day = namedDay();
         if (eyebrow) {
             eyebrow.textContent = {
-                home: st.food ? mealFor(when()) : `Now · ${hhmm(new Date())}`,
+                home: day ? 'Log food' : st.food ? foodMealName(when()) : `Now · ${hhmm(new Date())}`,
                 describe: 'Describe · AI',
                 review: st.review ? `Review · ${n} item${n === 1 ? '' : 's'}` : 'Estimating…',
                 med: 'When needed',
             }[st.view];
         }
         const title = $('food-add-title');
-        if (title) title.textContent = st.view === 'med' ? 'Log a med' : st.from ? 'Log' : 'Log food';
+        if (title) title.textContent = st.view === 'med' ? 'Log a med' : day || (st.from ? 'Log' : 'Log food');
         if (back) {
             back.classList.toggle('hidden', st.view === 'home' || (st.view === 'med' && medOnly()));
             const label = $('food-add-back-label');
@@ -153,8 +158,13 @@
         if (timeBtn) timeBtn.classList.toggle('hidden', !st.food || st.view === 'med');
         const time = $('food-add-time-label');
         if (time) time.textContent = timeLabel();
-        document.querySelectorAll('#food-add-meal-picks .wg-pick').forEach((b) => {
-            b.setAttribute('aria-pressed', b.dataset.meal === mealFor(when()) ? 'true' : 'false');
+        setFoodTimeIcon('food-add-time-btn', day ? 'calendar' : 'clock');
+        const sheet = $('food-add-sheet');
+        if (sheet) sheet.classList.toggle('wg-food-add--day', !!day && st.view !== 'med');
+        const dayPicks = $('food-add-day-picks');
+        if (dayPicks) dayPicks.classList.toggle('hidden', !day);
+        document.querySelectorAll('#food-add-sheet [data-meal]').forEach((b) => {
+            b.setAttribute('aria-pressed', b.dataset.meal === foodMealName(when()) ? 'true' : 'false');
         });
     }
 
@@ -182,6 +192,17 @@
             primary.disabled = noGrams || (st.view === 'review' && !(st.review && st.review.length));
         }
         if (discard) discard.classList.toggle('hidden', st.view !== 'review');
+        renderReport();
+    }
+
+    // Kit RA1–RA3 (med-w6gx.44, core/utils.js reportAnswer).
+    function renderReport() {
+        paintReportAnswer($('food-add-report-btn'), st.view === 'review' && !!st.review);
+    }
+
+    // Names, grams and kcal only: never the photo or the description.
+    function reportMeal() {
+        reportAnswer('meal review', st.answer.map((it) => `${it.name}, ${Math.round(it.weight)} g, ${Math.round(it.calories)} kcal`));
     }
 
     function setView(view) {
@@ -209,6 +230,7 @@
         st.food = !st.from || o.food !== false;
         st.kinds = st.from && Array.isArray(o.kinds) ? o.kinds : [];
         st.eatenAt = validDate(o.eatenAt);
+        st.pageDay = o.pageDay || '';
         st.picked = null;
         st.offer = null;
         st.results = [];
@@ -267,7 +289,7 @@
 
     // The meal pick only moves the time: the log groups by hour.
     function pickMeal(meal) {
-        if (!MEAL_HOURS[meal] || mealFor(when()) === meal) return;
+        if (!MEAL_HOURS[meal] || foodMealName(when()) === meal) return;
         const d = new Date(when().getTime());
         d.setHours(MEAL_HOURS[meal], 0, 0, 0);
         st.eatenAt = d;
@@ -308,7 +330,7 @@
     async function remoteConfigured() {
         const s = window.CloudFoodSearch;
         if (!s || typeof s.remoteConfigured !== 'function') return true;
-        try { return !!(await s.remoteConfigured()); } catch (_) { return false; }
+        try { return !!(await withConsent(() => s.remoteConfigured())); } catch (_) { return false; }
     }
 
     // Why the food database cannot be asked (local mode: the trial is off, or
@@ -606,7 +628,7 @@
         const confirmed = fresh && Date.parse(fresh.last_taken_at) >= takenAt.getTime();
         const left = confirmed ? stockLeft(fresh) : '';
         // Undo (bd med-aa18.5) removes exactly this log, by the id it returned.
-        const undo = res.id ? { action: { label: 'Undo', onClick: () => untakeMed(med, res.id, takenAt) }, duration: 8000 } : {};
+        const undo = res.id ? { action: { label: 'Undo', onClick: () => untakeMed(med, res.id, takenAt) }, duration: 8000, tapPause: true } : {};
         safeToast(`${med.name} taken`, 'success', { detail: `Logged ${hhmm(takenAt)}${left ? ` · ${left}` : ''}`, ...undo });
     }
 
@@ -704,8 +726,10 @@
                 return;
             }
             if (!res) return;
+            const eatenAt = new Date(payload.eaten_at);
+            rememberFoodTime(eatenAt);
             close();
-            safeToast(`Logged ${label}`, 'success');
+            toastFoodSaved(label, eatenAt, st.pageDay);
         });
         return res;
     }
@@ -859,7 +883,10 @@
             return;
         }
         if (seq !== st.reviewSeq) return;
-        st.review = (result && Array.isArray(result.items) ? result.items : []).map((it) => ({ ...it }));
+        // Fixed ids: after a save the storage failed, a second Log stores no item twice.
+        const id = `foodlog_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+        st.review = (result && Array.isArray(result.items) ? result.items : []).map((it, i) => ({ ...it, recordId: `${id}-${i}` }));
+        st.answer = st.review.slice(); // edits replace items, never change them
         renderReview();
     }
 
@@ -874,8 +901,15 @@
             () => setView('describe'));
     }
 
-    function startPhotoReview(file, eatenAt) {
-        if (!isOpen()) open({ eatenAt });
+    // The day a photo picked from this sheet belongs to (photo.js): the
+    // sheet's own when it is an earlier one, else the photo's.
+    function photoTarget() {
+        const day = toISODateLocal(when());
+        return { pageDay: st.pageDay, eatenAt: day < toISODateLocal(new Date()) ? when() : null };
+    }
+
+    function startPhotoReview(file, eatenAt, pageDay) {
+        if (!isOpen()) open({ eatenAt, pageDay });
         else if (validDate(eatenAt)) st.eatenAt = validDate(eatenAt);
         return runReview('photo',
             () => window.CloudFoodAI.parseMealFromPhoto(file, { dryRun: true }),
@@ -975,6 +1009,8 @@
     async function commitReview() {
         const items = st.review ? st.review.slice() : [];
         if (!items.length) return;
+        // An item removed after a failed Log may be stored already.
+        const removedIds = st.answer.map((it) => it.recordId).filter((id) => !items.some((it) => it.recordId === id));
         const eatenAt = when();
         const source = st.reviewSource;
         await withSubmit($('food-add-primary-btn'), async () => {
@@ -1007,11 +1043,11 @@
             try {
                 // The description / photo never leave the device via /api:
                 // CloudFoodAI is the browser-direct domain (web/domain/foodai.js).
-                res = await window.CloudFoodAI.logParsedItems(items, { eatenAt: eatenAt.getTime() });
+                res = await window.CloudFoodAI.logParsedItems(items, { eatenAt: eatenAt.getTime(), removedIds });
             } catch (e) {
                 await settle('rollback');
                 console.error('Food AI log failed:', e);
-                safeToast(`Failed to log food: ${e && e.message ? e.message : e}`, 'error');
+                tellWriteFailed(e, () => safeToast(`Failed to log food: ${e && e.message ? e.message : e}`, 'error'));
                 return;
             }
             await settle('commit');
@@ -1024,13 +1060,14 @@
             if (typeof todayFoodKey === 'function' && ds.clearCached && !keep.includes(todayFoodKey(new Date()))) {
                 await ds.clearCached(todayFoodKey(new Date()));
             }
+            if (saved.length) rememberFoodTime(eatenAt);
             close();
             loadFoodLogs();
             if (typeof loadToday === 'function') loadToday();
             if (typeof showFoodPhotoSummary === 'function') {
                 let summary;
                 summary = showFoodPhotoSummary({
-                    items: saved, failed, source,
+                    items: saved, failed, source, day: foodSavedLine(eatenAt, st.pageDay),
                     onUndo: () => undoFoodAIItems(saved, summary),
                 });
             }
@@ -1047,7 +1084,7 @@
         const name = p.name !== undefined ? p.name : (($('food-add-search') || {}).value || '').trim();
         const eatenAt = st.eatenAt;
         close();
-        showManualFoodModal({ ...p, name, eatenAt });
+        showManualFoodModal({ ...p, name, eatenAt, pageDay: st.pageDay });
     }
 
     function onPrimary() {
@@ -1068,13 +1105,15 @@
         on('food-add-datetime', 'change', () => onTimeChange());
         on('food-add-search', 'input', () => onSearchInput());
         on('food-add-scan-btn', 'click', () => window.ModalManager.foodScanner.open());
-        on('food-add-photo-btn', 'click', () => triggerFoodPhotoPicker());
-        on('food-add-gallery-btn', 'click', () => triggerFoodPhotoPicker({ gallery: true }));
+        on('food-add-photo-btn', 'click', () => triggerFoodPhotoPicker(photoTarget()));
+        on('food-add-gallery-btn', 'click', () => triggerFoodPhotoPicker({ ...photoTarget(), gallery: true }));
         on('food-add-describe-btn', 'click', () => openDescribe());
         on('food-add-manual-btn', 'click', () => openManual());
         on('food-add-primary-btn', 'click', () => onPrimary());
         on('food-add-discard-btn', 'click', () => discard());
-        document.querySelectorAll('#food-add-meal-picks .wg-pick').forEach((b) => {
+        on('food-add-report-btn', 'click', () => reportMeal());
+        document.addEventListener('feedback:mounted', () => renderReport());
+        document.querySelectorAll('#food-add-sheet [data-meal]').forEach((b) => {
             b.addEventListener('click', () => pickMeal(b.dataset.meal));
         });
     }

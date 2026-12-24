@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +24,15 @@ func setupRepo(t *testing.T) *Repo {
 		t.Fatalf("New: %v", err)
 	}
 	return r
+}
+
+// linkTestBot gives the account a bot row: without one no Telegram text is
+// stored (tgPlaintext).
+func linkTestBot(t *testing.T, r *Repo, accountID string) {
+	t.Helper()
+	if err := r.UpsertBot(t.Context(), TGBot{AccountID: accountID, BotID: 1, BotUsername: "b", TokenCT: []byte("x"), TokenNonce: []byte("y"), Kind: "byo", WebhookSecret: "s", CreatedAt: time.Now().UTC()}); err != nil {
+		t.Fatalf("UpsertBot: %v", err)
+	}
 }
 
 func TestSubdomainByAccount(t *testing.T) {
@@ -503,6 +513,7 @@ func TestScheduledPushDeliveryRoundtrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
@@ -678,10 +689,11 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
-		// Stemless: a due row with a stem now survives the replace (med-dmd9).
+		// Already due, so only a batch that names its instant replaces it (med-4tkg).
 		{FireAt: past, Delivery: DeliveryTelegram, TGText: "client reminder"},
 	}, now); err != nil {
 		t.Fatalf("ReplaceSchedule (first): %v", err)
@@ -723,9 +735,9 @@ func TestReplaceSchedulePreservesRelayRefire(t *testing.T) {
 
 // TestReplaceScheduleKeepsDueStemRows pins med-dmd9: a fenced replace keeps an
 // unsent client row that is already due and carries a stem (the client leaves a
-// due dose out of its horizon), unless the batch plans the same (stem, fire_at)
-// again. Stemless due rows and future rows are wiped as before; a stale fence
-// changes nothing.
+// due dose out of its horizon), unless the batch plans the same instant again.
+// A due row without a stem is kept too (med-4tkg), future rows are wiped as
+// before; a stale fence changes nothing.
 func TestReplaceScheduleKeepsDueStemRows(t *testing.T) {
 	r := setupRepo(t)
 	ctx := context.Background()
@@ -734,6 +746,7 @@ func TestReplaceScheduleKeepsDueStemRows(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	if _, err := r.AppendOps(ctx, acc.ID, []OpInput{{RecordTypeTag: "note:n", Nonce: []byte("n"), CT: []byte("c")}, {RecordTypeTag: "note:n", Nonce: []byte("n"), CT: []byte("c")}}, 0, true, now); err != nil {
 		t.Fatalf("AppendOps: %v", err)
 	}
@@ -761,32 +774,100 @@ func TestReplaceScheduleKeepsDueStemRows(t *testing.T) {
 	}
 	fence := func(seq int64) *ScheduleFence { return &ScheduleFence{BasedOnSeq: seq, Generation: 2} }
 
-	// The PUT without the due slot: both due stem rows stay; the stemless due
-	// row and the future row are wiped.
+	// The PUT without the due slot: all three due rows stay; the future row is
+	// wiped.
 	next := []ScheduledPushInput{{FireAt: now.Add(2 * time.Hour), Delivery: DeliveryTelegram, TGText: "next", TGCallback: "s:400"}}
 	if err := r.ReplaceScheduleFenced(ctx, acc.ID, next, fence(2), true, now); err != nil {
 		t.Fatalf("fenced replace: %v", err)
 	}
-	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Time to take: C|next" {
-		t.Fatalf("after replace = %q, want both due s:100 rows kept and the new row", got)
+	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Low stock|Time to take: C|next" {
+		t.Fatalf("after replace = %q, want the three due rows kept and the new row", got)
 	}
 
 	// A stale fence changes nothing: no delete, no insert.
 	if err := r.ReplaceScheduleFenced(ctx, acc.ID, nil, fence(1), true, now); !errors.Is(err, ErrScheduleStale) {
 		t.Fatalf("stale replace = %v, want ErrScheduleStale", err)
 	}
-	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Time to take: C|next" {
+	if got := strings.Join(texts(), "|"); got != "Time to take: A, B|Low stock|Time to take: C|next" {
 		t.Fatalf("after stale replace = %q, want unchanged", got)
 	}
 
-	// A batch that plans the same (stem, fire_at) again replaces that row only:
-	// one row per pair, the snooze-end row at its own time stays.
+	// A batch that plans the slot's instant again replaces the rows kept there,
+	// the low-stock one it no longer names too; the snooze-end row at its own
+	// time stays.
 	replan := []ScheduledPushInput{{FireAt: slot, Delivery: DeliveryTelegram, TGText: "replanned", TGCallback: "s:100", TGMedIDs: "1,2"}}
 	if err := r.ReplaceScheduleFenced(ctx, acc.ID, replan, fence(2), true, now); err != nil {
 		t.Fatalf("replan replace: %v", err)
 	}
 	if got := strings.Join(texts(), "|"); got != "replanned|Time to take: C" {
 		t.Fatalf("after replan = %q, want the snooze-end row and the replanned row", got)
+	}
+}
+
+// TestReplaceScheduleKeepsDueStemlessRows pins med-4tkg: an unsent client row
+// already due survives a replace without a stem too, and a batch that names its
+// instant replaces everything kept there.
+func TestReplaceScheduleKeepsDueStemlessRows(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	at := now.Add(-5 * time.Second)
+	next := ScheduledPushInput{FireAt: now.Add(2 * time.Hour), CT: []byte("next")}
+	push := func(at time.Time, ct string) ScheduledPushInput {
+		return ScheduledPushInput{FireAt: at, CT: []byte(ct)}
+	}
+	stem := func(ct string) ScheduledPushInput {
+		return ScheduledPushInput{FireAt: at, CT: []byte(ct), Delivery: DeliveryBoth, TGText: "t", TGCallback: "bp:100"}
+	}
+	for _, c := range []struct {
+		name       string
+		seed, put  []ScheduledPushInput
+		want, dues string // all unsent rows; those due now
+	}{
+		{"webpush", []ScheduledPushInput{push(at, "a")}, []ScheduledPushInput{next}, "a|next", "a"},
+		{"telegram", []ScheduledPushInput{{FireAt: at, CT: []byte("a"), Delivery: DeliveryTelegram, TGText: "t"}}, []ScheduledPushInput{next}, "a|next", "a"},
+		{"both", []ScheduledPushInput{{FireAt: at, CT: []byte("a"), Delivery: DeliveryBoth, TGText: "t"}}, []ScheduledPushInput{next}, "a|next", "a"},
+		{"due this very second", []ScheduledPushInput{push(now, "a")}, nil, "a", "a"},
+		{"unlisted future row goes", []ScheduledPushInput{push(now.Add(time.Second), "a")}, []ScheduledPushInput{next}, "next", ""},
+		{"empty PUT", []ScheduledPushInput{push(at, "a"), push(now.Add(time.Hour), "b")}, nil, "a", "a"},
+		{"two at one instant, neither named", []ScheduledPushInput{push(at, "a"), push(at, "b")}, []ScheduledPushInput{next}, "a|b|next", "a|b"},
+		{"two at one instant, one named", []ScheduledPushInput{push(at, "a"), push(at, "b")}, []ScheduledPushInput{push(at, "a2")}, "a2", "a2"},
+		{"two named again", []ScheduledPushInput{push(at, "a"), push(at, "b")}, []ScheduledPushInput{push(at, "a2"), push(at, "b2")}, "a2|b2", "a2|b2"},
+		{"another due instant stays", []ScheduledPushInput{push(at, "a"), push(at.Add(time.Second), "b")}, []ScheduledPushInput{push(at, "a2")}, "a2|b", "a2|b"},
+		// The delivery switched between the two uploads.
+		{"push only, then both", []ScheduledPushInput{push(at, "a")}, []ScheduledPushInput{stem("a2")}, "a2", "a2"},
+		{"both, then push only", []ScheduledPushInput{stem("a")}, []ScheduledPushInput{push(at, "a2")}, "a2", "a2"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := setupRepo(t)
+			ctx := t.Context()
+			acc, err := r.CreateAccount(ctx, "acc-stemless", "keen-heron-sls019", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+			if err != nil {
+				t.Fatalf("CreateAccount: %v", err)
+			}
+			linkTestBot(t, r, acc.ID)
+			if err := r.ReplaceSchedule(ctx, acc.ID, c.seed, at.Add(-time.Minute)); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			if err := r.ReplaceSchedule(ctx, acc.ID, c.put, now); err != nil {
+				t.Fatalf("replace: %v", err)
+			}
+			rows := func(until time.Time) string {
+				due, err := r.DueScheduledPushes(ctx, until)
+				if err != nil {
+					t.Fatalf("DueScheduledPushes: %v", err)
+				}
+				var out []string
+				for _, p := range due {
+					out = append(out, string(p.CT))
+				}
+				return strings.Join(out, "|")
+			}
+			if got := rows(now.Add(3 * time.Hour)); got != c.want {
+				t.Errorf("unsent rows = %q, want %q", got, c.want)
+			}
+			if got := rows(now); got != c.dues {
+				t.Errorf("due rows = %q, want %q", got, c.dues)
+			}
+		})
 	}
 }
 
@@ -801,6 +882,7 @@ func TestCancelAndRetargetClientPushes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
 		{FireAt: now.Add(-time.Second), Delivery: DeliveryTelegram, TGText: "due", TGCallback: "s:100", TGMedIDs: "1,2"},
 		{FireAt: now.Add(time.Hour), Delivery: DeliveryTelegram, TGText: "snooze end", TGCallback: "s:100", TGMedIDs: "1"},
@@ -916,6 +998,7 @@ func TestRescheduleRelayRefire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.RescheduleRelayRefire(ctx, acc.ID, past, "snooze 1h", "w:6:20260720", "", 111); err != nil {
@@ -983,6 +1066,7 @@ func TestEnsureRelayRefire(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	past := now.Add(-time.Minute)
 
 	// No pending row: inserted at fireAt, relay-origin, Telegram, supersedes 0.
@@ -1052,7 +1136,7 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	if got := pendingRefires(); got != 1 {
 		t.Fatalf("before LinkChat, pending re-fires = %d; want 1", got)
 	}
-	if err := r.LinkChat(ctx, acc.ID, 42, now); err != nil {
+	if err := r.LinkChat(ctx, acc.ID, "s", 42, now); err != nil {
 		t.Fatalf("LinkChat: %v", err)
 	}
 	if got := pendingRefires(); got != 0 {
@@ -1090,7 +1174,7 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 5000 {
 		t.Fatalf("before relink, LastReminderMessageID = %d, %v; want 5000", id, err)
 	}
-	if err := r.LinkChat(ctx, acc.ID, 43, now); err != nil {
+	if err := r.LinkChat(ctx, acc.ID, "s", 43, now); err != nil {
 		t.Fatalf("LinkChat (new chat): %v", err)
 	}
 	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 0 {
@@ -1103,7 +1187,7 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 		t.Fatalf("MarkPushSent (re-stamp): %v", err)
 	}
 	scheduleRefire()
-	if err := r.LinkChat(ctx, acc.ID, 43, now); err != nil {
+	if err := r.LinkChat(ctx, acc.ID, "s", 43, now); err != nil {
 		t.Fatalf("LinkChat (same chat): %v", err)
 	}
 	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 6000 {
@@ -1111,6 +1195,66 @@ func TestRelayRefiresClearedOnChatRelink(t *testing.T) {
 	}
 	if got := pendingRefires(); got != 1 {
 		t.Fatalf("repeat /start in the same chat cleared the nag chain: pending re-fires = %d, want 1", got)
+	}
+
+	// med-xmo1: any other chat is refused, and the chain and message id stay.
+	if err := r.LinkChat(ctx, acc.ID, "s", 44, now); !errors.Is(err, ErrChatLinkedElsewhere) {
+		t.Fatalf("LinkChat (another chat) = %v, want ErrChatLinkedElsewhere", err)
+	}
+	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:9:20260720"); err != nil || id != 6000 {
+		t.Fatalf("refused link dropped the message id: got %d, %v; want 6000", id, err)
+	}
+	if got := pendingRefires(); got != 1 {
+		t.Fatalf("refused link cleared the nag chain: pending re-fires = %d, want 1", got)
+	}
+	if err := r.LinkChat(ctx, "no-such-account", "s", 44, now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("LinkChat without a bot = %v, want sql.ErrNoRows", err)
+	}
+
+	// A new setup has its own secret: a /start of the earlier setup links nothing.
+	bot.WebhookSecret = "s2"
+	if err := r.UpsertBot(ctx, bot); err != nil {
+		t.Fatalf("UpsertBot (new setup): %v", err)
+	}
+	if err := r.LinkChat(ctx, acc.ID, "s", 43, now); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("LinkChat with the earlier setup's secret = %v, want sql.ErrNoRows", err)
+	}
+	if got, err := r.BotByAccount(ctx, acc.ID); err != nil || got.ChatID != nil {
+		t.Fatalf("new setup = %+v, %v; want no chat linked", got, err)
+	}
+}
+
+// Of several first /starts at once exactly one chat is linked; the rest are refused.
+func TestLinkChatConcurrentFirstLink(t *testing.T) {
+	r := setupRepo(t)
+	ctx := context.Background()
+	now := time.Now().UTC()
+	acc, err := r.CreateAccount(ctx, "acc-firstlink", "keen-heron-fst019", []byte("hash"), now.Add(time.Hour), now, "", "", "")
+	if err != nil {
+		t.Fatalf("CreateAccount: %v", err)
+	}
+	if err := r.UpsertBot(ctx, TGBot{AccountID: acc.ID, BotID: 1, BotUsername: "b", TokenCT: []byte("x"), TokenNonce: []byte("y"), Kind: "byo", WebhookSecret: "s", CreatedAt: now}); err != nil {
+		t.Fatalf("UpsertBot: %v", err)
+	}
+	const chats = 8
+	errs := make([]error, chats)
+	var wg sync.WaitGroup
+	for i := range chats {
+		wg.Go(func() { errs[i] = r.LinkChat(ctx, acc.ID, "s", int64(100+i), now) })
+	}
+	wg.Wait()
+	winner := int64(0)
+	for i, err := range errs {
+		switch {
+		case err == nil && winner == 0:
+			winner = int64(100 + i)
+		case !errors.Is(err, ErrChatLinkedElsewhere):
+			t.Fatalf("chat %d: err = %v, winner so far %d; want one link, the rest refused", 100+i, err, winner)
+		}
+	}
+	bot, err := r.BotByAccount(ctx, acc.ID)
+	if err != nil || winner == 0 || bot.ChatID == nil || *bot.ChatID != winner {
+		t.Fatalf("linked bot = %+v, %v; want chat %d", bot, err, winner)
 	}
 }
 
@@ -1392,6 +1536,7 @@ func TestMedIDsForMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{
 		{FireAt: now.Add(-time.Minute), Delivery: DeliveryTelegram, TGText: "t", TGCallback: "s:1767225600", TGMedIDs: "2,9"},
 		{FireAt: now.Add(10 * time.Minute), Delivery: DeliveryTelegram, TGText: "t", TGCallback: "s:1767225600", TGMedIDs: "2"},
@@ -1429,6 +1574,7 @@ func TestScheduledPushMedIDs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 
 	past := now.Add(-time.Minute)
 	if err := r.ReplaceSchedule(ctx, acc.ID, []ScheduledPushInput{

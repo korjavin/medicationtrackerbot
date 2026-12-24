@@ -57,6 +57,8 @@ type Handler struct {
 	aasa           []byte // apple-app-site-association JSON; nil = route off, see SetAppleAppSiteAssociation
 	assetLinks     []byte // assetlinks.json; nil = route off, see SetAndroidAssetLinks
 
+	supportPages map[string][]byte // /support and /delete-account; nil without SUPPORT_CONTACT, see renderSupportPages
+
 	privacyPage  []byte // docs/privacy-policy.md rendered with this base domain, see privacy.go
 	landingRaw   []byte // web/cloud/index.html verbatim, used to build landingIndex
 	landingIndex []byte // landingRaw + "request an invite" contact line; nil = serve the raw shell file (today's behavior), see SetRequestInviteEmail
@@ -107,19 +109,21 @@ func New(baseDomain string, store accountStore, shellFS fs.FS, appFS fs.FS, doma
 	handoff, _ := fs.ReadFile(shellFS, "handoff.html")
 	buildID := buildIDFrom(idx)
 	idx, buildID = stampDevVersion(idx, buildID, vcsRevision())
-	productName := privacyEnv("PRIVACY_NAME", "MyHealthBot")
+	productName := ProductName()
+	operator := privacyEnv("PRIVACY_OPERATOR", defaultOperator)
 	return &Handler{
 		baseDomain:   baseDomain,
 		store:        store,
 		shell:        http.FileServerFS(shellFS),
 		app:          http.StripPrefix("/static/", http.FileServerFS(appFS)),
 		domain:       http.StripPrefix("/domain/", http.FileServerFS(domainFS)),
-		appIndex:     injectCloudBoot(idx, foodDBURL, trialAI, trialVoice, buildID, productName),
+		appIndex:     injectCloudBoot(idx, foodDBURL, trialAI, trialVoice, buildID, productName, appNameTags()),
 		shellIndex:   signup,
 		buildID:      buildID,
 		api:          api,
 		landingRaw:   landing,
-		privacyPage:  renderPrivacyPage(docs.PrivacyPolicy, baseDomain, privacyContact(), productName, privacyEnv("PRIVACY_OPERATOR", "its developer")),
+		privacyPage:  renderPublicPage(docs.PrivacyPolicy, baseDomain, privacyContact(), productName, operator),
+		supportPages: renderSupportPages(baseDomain, supportContact(), productName, operator),
 		inviteIndex:  invite,
 		handoffIndex: handoff,
 	}
@@ -249,7 +253,7 @@ func (h *Handler) BuildID() string {
 // data-store.js ever check it — so it goes first, ahead of
 // even native-bootstrap.js. web/static/index.html itself stays untouched;
 // this only rewrites the copy cmd/cloud serves.
-func injectCloudBoot(idx []byte, foodDBURL string, trialAI, trialVoice bool, buildID, productName string) []byte {
+func injectCloudBoot(idx []byte, foodDBURL string, trialAI, trialVoice bool, buildID, productName, nameTags string) []byte {
 	const marker = "<head>"
 	// Flag only: the operator's food-DB host is private and must never reach
 	// the browser (requests go through same-origin /api/food/*).
@@ -260,6 +264,7 @@ func injectCloudBoot(idx []byte, foodDBURL string, trialAI, trialVoice bool, bui
 	inject += "\n    <meta name=\"medtracker-build-id\" content=\"" + html.EscapeString(buildID) + "\">"
 	// The voice provisioner uses the same instance identity as the privacy page.
 	inject += "\n    <meta name=\"medtracker-product-name\" content=\"" + html.EscapeString(productName) + "\">"
+	inject += nameTags // escaped in appNameTags
 	if trialAI {
 		inject += "\n    <meta name=\"medtracker-trial-ai\" content=\"1\">"
 	}
@@ -448,8 +453,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			h.serveVersion(w, r)
 			return
 		case privacyPath:
-			servePrivacy(w, h.privacyPage)
+			servePublicPage(w, h.privacyPage)
 			return
+		case supportPath, deleteAccountPath:
+			// Without a contact there is no page: on to the shell's ordinary 404.
+			if page, ok := h.supportPages[r.URL.Path]; ok {
+				servePublicPage(w, page)
+				return
+			}
 		case feedbackReaderPath:
 			noStore(w)
 			// Decrypted attachments only exist in page memory, so they are shown

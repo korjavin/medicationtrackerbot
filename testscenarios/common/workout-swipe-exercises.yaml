@@ -1,0 +1,41 @@
+id: workout-swipe-exercises
+title: Swiping to another exercise never ticks a set and loses no note
+platforms: [web, android, ios]
+preconditions:
+  - A running workout with at least three exercises, one of them taller than the screen
+steps:
+  - Swipe left slowly, then quickly, then twice in a row without a pause
+  - Swipe left and right with the finger starting on a set's tick, and ending on one
+  - Scroll down in the long exercise, then swipe to the next one
+  - Type in Notes, hide the keyboard, swipe to the next exercise and back
+  - Type in Notes and, with the keyboard still open, tap Next, then Prev
+  - Type in Notes and, with the keyboard still open and the exercise scrolled to its very end, swipe left, then right
+  - Tap a tick right after a swipe
+  - Swipe, then at once scroll down the list
+  - Swipe while the phone is busy and stutters
+  - Drag half way to the next exercise, hold the finger still for two seconds, then lift it
+  - Tap a done set's tick while the page is still moving, and at the moment it stops
+  - On the second exercise, use the phone's Back gesture
+  - Put a second finger on the header or the buttons below during a swipe, then lift both
+  - Minimise the workout, or open the overview, while the page still slides; open it again and swipe a little to the right on the first exercise
+  - Hold the page between two exercises and tap Next, then Prev
+invariants:
+  - A swipe goes one exercise on; after the last one comes "What's next?"
+  - Two quick swipes in a row go one or two exercises on, never more; a second one begun before the first page is halfway across may go only one (known limit)
+  - It always stops on a whole exercise, never between two or on an empty one, and doesn't slide past it first
+  - The page stays under a resting finger until it lifts
+  - Next and Prev go from the exercise most in view, also while the page is between two
+  - Opened again after it was left during a slide, a short swipe back on the first exercise stays there
+  - No swipe ticks, removes or changes a set, starts the rest timer or asks anything
+  - The next exercise starts at its top
+  - The note is still there, on the exercise it was typed on
+  - A swipe, Next and Prev all change the exercise while the keyboard is open, also with the exercise scrolled to its very end
+  - The tap right after a swipe ticks that set, and that exercise stays on screen
+  - A tap while the page is still moving, or in the first 0.1 s after it stops, does nothing and does not come back later; after that a tap is a tap, so one on a done set un-ticks it. After a swipe that fell short and sprang back this can hit the exercise you meant to leave (known limit); a second tap there brings that set back (workout-untick-keeps-row)
+  - On a page that hasn't moved sideways the first tap works at once, also right after scrolling down; Next and Prev always work at once
+  - Back minimises the workout and does not also change the exercise
+source: [med-gvp5, med-5rpf, med-iyim, med-mtpw, med-5ot3]
+covered_by:
+  web: 'web/static/js/tests/workout.session-detail.test.js#the exercise strip (med-gvp5)'
+  android: android/qa/scenarios/workout-swipe.mjs#workoutSwipe  # emulator, gesture navigation, WebView 113 and 124
+  ios: ios/UITests/FlowQAWorkoutSwipeTests.swift#testSwipeExercises  # simulator; the two swipes in a row are about 2 s apart there

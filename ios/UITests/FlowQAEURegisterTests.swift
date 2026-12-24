@@ -3,7 +3,7 @@ import XCTest
 /// Flow QA: the EU register check in local mode (bd med-3u28.4, web contract
 /// med-3u28.2; twin of android/qa eu-register.mjs). The register is bundled
 /// (`/static/data/ema-article57-rev90-v1.json`) and loads from wgapp://local on
-/// the first check. Same contract as FlowQATests. The page's numbers come from
+/// "Check name" (bd med-w6gx.37). Same contract as FlowQATests. The page's numbers come from
 /// the driver's `euRegister` step (tests/visual/driver.js) through the
 /// #wg-qa-ready report and are attached as `eu-register-<step>.json`; the qa
 /// job's `webcontent-rss-<part>.log` holds the memory side.
@@ -31,7 +31,7 @@ final class FlowQAEURegisterTests: XCTestCase {
         // Settings → Features → "Check names in": ER2's local-mode copy, then EU.
         launch(app, "eu-register-pick")
         XCTAssertTrue(QA.readyNode(app).waitForExistence(timeout: 90), "the register choice never opened")
-        let usCopy = webText(app, "Needs an account. Without one, no name check runs.")
+        let usCopy = webText(app, "Needs an account; then sends the name to RxNav (US NIH). Without one, no name check runs.")
         XCTAssertTrue(usCopy.waitForExistence(timeout: 10), "the US option lacks ER2's local-mode line")
         shot(flow, "choice")
         let eu = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'EU register'")).firstMatch
@@ -45,8 +45,8 @@ final class FlowQAEURegisterTests: XCTestCase {
         shot(flow, "picked")
         app.terminate()
 
-        // Relaunch: the choice held (the step fails otherwise); the first check
-        // downloads the bundled register, the chip shows, its sheet opens.
+        // Relaunch: the choice held (the step fails otherwise); "Check name"
+        // loads the bundled register, the chip shows, its sheet opens.
         let first = try scene(app, "eu-register", flow: flow, step: "first", timeout: 180)
         XCTAssertEqual(first["storedBefore"] as? Bool, false, "a stored register before the first download: \(first)")
         XCTAssertEqual(first["assetFetches"] as? Int, 1, "the first load did not read the bundled register once: \(first)")
@@ -85,9 +85,9 @@ final class FlowQAEURegisterTests: XCTestCase {
         app.launchArguments = ["-wgAccountHost", "", "-wgLocalLockOn", "NO", "-wgLocalLock", "NO", "-wgQASoftAuthn", "YES"]
         app.launch()
         XCTAssertTrue(app.webViews.buttons.firstMatch.waitForExistence(timeout: 60))
-        app.open(link)
+        let opened = Date(); app.open(link)
         let offer = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Turn on sync' OR label BEGINSWITH 'Sign in with'")).firstMatch
-        XCTAssertTrue(offer.waitForExistence(timeout: 60)); offer.tap()
+        XCTAssertTrue(offer.waitForExistence(timeout: 60)); QA.tapOffer(app, offer, ready: Date(), opened: opened)
         QA.claimContinue(app).tap()
         XCTAssertTrue(openAccount(app, timeout: 120), "claim did not open account")
         let before = try QA.receipts().count

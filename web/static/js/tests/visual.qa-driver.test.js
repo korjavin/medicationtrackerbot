@@ -15,6 +15,7 @@ import {
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 
 const read = (rel) => fs.readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8');
 const LOCAL_BOOT_SRC = read('../../../cloud/js/local-boot.js').replace(/\bimport\(/g, '__imp(');
@@ -23,12 +24,14 @@ const TODAY_SRC = read('../features/today.js');
 const QA_FILES = {
     '/qa/scenes.json': JSON.parse(read('../../../../tests/visual/scenes.json')),
     '/qa/vault-v1.json': JSON.parse(read('../../../../tests/fixtures/vault-v1.json')),
+    '/qa/demo-vault.json': JSON.parse(read('../../../../tests/visual/demo-vault.json')),
 };
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test.
+const MODULES = useShellLog().modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
-};
+});
 
 function deleteDb() {
     return new Promise((resolve, reject) => {
@@ -91,9 +94,9 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         }
     });
 
-    async function load(scene) {
+    async function load(scene, clock) {
         const { window } = env;
-        window.history.replaceState({}, '', `/?qa=${scene}`);
+        window.history.replaceState({}, '', `/?qa=${scene}${clock ? `&clock=${clock}` : ''}`);
         window.eval(DRIVER_SRC);
         // The domain (apishim, imported in Node's realm) reads Node's Date, not
         // the page's: share the driver's pinned clock (and a clockAdvance) so
@@ -144,6 +147,13 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         // Idempotent: the later loads found content and never imported again.
         expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
         expect(window.document.querySelectorAll('#wg-qa-ready')).toHaveLength(1);
+
+        // An open modal hides the rest from XCUITest, focused or not: the node stays inside it.
+        window.document.activeElement.blur();
+        window.document.dispatchEvent(new window.Event('focusout'));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(window.document.activeElement).toBe(window.document.body);
+        expect(window.document.getElementById('wg-qa-ready').closest('#food-add-sheet')).not.toBeNull();
     });
 
     it('the food portion scenes (PS1/PS2) show the seeded food from the real food.search: its last portion, chips from its history', async () => {
@@ -164,6 +174,40 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(window.document.getElementById('food-add-primary-btn').textContent).toBe('Add 200 g · 130 kcal');
     });
 
+    it('a run that crosses midnight stays on the seed\'s day: the food rows and the workout are still today\'s (med-e7sq)', async () => {
+        const { window } = env;
+        const RealDate = window.Date;
+        // The device clock at that load: a fresh document has no pin yet.
+        const deviceClock = (day, h, m) => {
+            const at = new RealDate(2026, 11, day, h, m).getTime();
+            window.Date = class extends RealDate {
+                constructor(...a) { super(...(a.length ? a : [at])); }
+                static now() { return at; }
+            };
+        };
+        try {
+            deviceClock(22, 23, 58);
+            expect(await load('today')).toBeNull(); // seeds
+            deviceClock(23, 0, 2);
+            expect(await load('food-log')).toMatchObject({ ok: true, failed: [] });
+            expect(window.document.querySelectorAll('#food-list .wg-food-item-row').length).toBeGreaterThan(0);
+            expect(await load('workout-next-card')).toMatchObject({ ok: true, failed: [] });
+            expect(window.document.querySelector('#next-workout-card .wg-wn .wg-eyebrow').textContent).toMatch(/^Today · /);
+            expect(new window.Date().toDateString()).toBe('Tue Dec 22 2026');
+        } finally {
+            window.Date = RealDate;
+        }
+    }, 30000);
+
+    it('the seeded Food log shows no incomplete-day chip: it pushes the last row down, so food-last-row-menu has no room below (med-jo9z)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        expect(await load('food-log')).toMatchObject({ ok: true, failed: [] });
+        await window.loadFoodIncompleteNudge();
+        const nudge = window.document.getElementById('food-incomplete-nudge');
+        expect(nudge.classList.contains('hidden'), nudge.textContent.trim()).toBe(true);
+    });
+
     it('audits an empty vault without seeding it', async () => {
         const { window } = env;
         const empty = await load('backup-audit');
@@ -181,6 +225,53 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(seeded.vaultAudit.counts['medications.items']).toBeGreaterThan(0);
         expect(seeded.vaultAudit.counts['bp.readings']).toBeGreaterThan(0);
         expect(seeded.vaultAudit.vaultHash).toMatch(/^[a-f0-9]{64}$/);
+    });
+
+    it('a restored backup audits equal, and a changed value or kept id names its section (med-uqo5)', async () => {
+        const { window } = env;
+        const audit = async () => {
+            window.ModalManager.closeTopMostVisibleModal(); // the Backup page a reload would close
+            const report = await load('backup-audit');
+            expect(report.error).toBeUndefined();
+            return report.vaultAudit;
+        };
+        expect(await load('today')).toBeNull();
+        // The golden vault has no Apple Health rows; a restore keeps their ids.
+        const seed = JSON.parse(await window.CloudVault.exportAll());
+        const health = { source: 'apple_health', source_id: '0a1b2c3d-0000-4000-8000-000000000001' };
+        for (const rows of [seed.data.bp.readings, seed.data.weight.logs]) rows.push({ ...rows[0], ...health });
+        await window.CloudVault.importAll(JSON.stringify(seed));
+        const before = await audit();
+        const file = await window.CloudVault.exportAll();
+
+        await window.CloudVault.importAll(file);
+        const restored = await audit();
+        // The restore did give a manual reading a new id: the audit skips it, not the row.
+        const manualIds = (json) => JSON.parse(json).data.bp.readings.filter((r) => !r.source_id).map((r) => r.record_id);
+        expect(manualIds(await window.CloudVault.exportAll())).not.toEqual(manualIds(file));
+        expect(restored).toEqual(before);
+
+        const changedBy = async (edit) => {
+            const vault = JSON.parse(file);
+            edit(vault.data);
+            const spy = vi.spyOn(window.CloudVault, 'exportAll').mockResolvedValue(JSON.stringify(vault));
+            const after = await audit();
+            spy.mockRestore();
+            expect(after.vaultHash).not.toBe(before.vaultHash);
+            return Object.keys(before.sections).filter((k) => after.sections[k] !== before.sections[k]).sort();
+        };
+        const reId = (row) => { expect(row.record_id).toBeTruthy(); row.record_id += '9'; };
+        // At most one change per section in each audit, so every one has to show.
+        expect(await changedBy((d) => {
+            d.bp.readings.find((r) => !r.source_id).systolic += 1;
+            reId(d.medications.intakes[0]);
+            reId(d.trackers.logs.find((l) => l.date));
+            reId(d.weight.logs.find((r) => r.source_id));
+        })).toEqual(['bp', 'medications', 'trackers', 'weight']);
+        expect(await changedBy((d) => {
+            reId(d.bp.readings.find((r) => r.source_id));
+            reId(d.medications.restocks[0]);
+        })).toEqual(['bp', 'medications']);
     });
 
     it('reports a flow scene\'s page state and native tap targets (med-sz4k.6.1)', async () => {
@@ -564,6 +655,76 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(report.probes.readyLost).toContain('#today-view.active');
     });
 
+    // Each load restores the previous scene's tab, so boot's own read of the
+    // same key can still be running when the scene stubs it (med-7hr6).
+    it('the empty scenes show no data while boot\'s own read of the restored tab is still running (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        const slow = (name, path) => {
+            const real = window[name];
+            window[name] = async (endpoint, ...rest) => {
+                const answer = await real(endpoint, ...rest);
+                if (String(endpoint).startsWith(path)) await new Promise((r) => setTimeout(r, 1000));
+                return answer;
+            };
+        };
+        slow('apiCall', '/api/health/overview');
+        slow('apiCallDirect', '/api/workout/records');
+
+        await window.DataStore.clearCached(window.healthOverviewCacheKey());
+        window.switchTab('health');
+        await new Promise((r) => setTimeout(r, 50));
+        expect(await load('health-vitals-empty')).toMatchObject({ ok: true, failed: [] });
+
+        window.switchTab('workouts');
+        window.document.querySelector('.workout-tab[data-tab="stats"]').click();
+        await new Promise((r) => setTimeout(r, 50));
+        expect(await load('workouts-records-empty')).toMatchObject({ ok: true, failed: [] });
+    }, 40000);
+
+    // The app shell answers invite.pending late: boot's first-run mount runs
+    // only then, and its needs_first_run: false takes down an open overlay.
+    it('a first-run scene keeps its overlay when the shell answers the pending invite late (med-7hr6)', async () => {
+        const { window } = env;
+        for (const file of ['state', 'screens/features', 'screens/trial', 'index']) window.eval(read(`../features/firstrun/${file}.js`));
+        expect(await load('today')).toBeNull();
+        const answered =new Promise((r) => setTimeout(r, 2000));
+        window.InviteSheet.boot = () => answered;
+        window.AuthBootstrap.mountFirstRun(false); // boot's, on the seeded vault
+        expect(await load('firstrun-w1')).toMatchObject({ ok: true, failed: [] });
+        await answered;
+        await new Promise((r) => setTimeout(r, 50));
+        expect(window.document.getElementById('wg-firstrun-overlay')).not.toBeNull();
+    }, 20000);
+
+    // The join dialog shows over a later scene only when the link is under 10
+    // minutes old at the pinned 23:00, so the driver judges the slot, not the age.
+    it('fails a scene that starts with another scene\'s invite link in the shell slot, whatever its age (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        let slot = { url: 'https://demo.qa.test/claim#a.b', receivedAt: 0 };
+        window.webkit = { messageHandlers: { wgNative: { postMessage: vi.fn(async ({ op }) => {
+            if (op === 'invite.pending') return slot;
+            throw new Error(`unsupported: ${op}`);
+        }) } } };
+        expect(await load('today')).toMatchObject({ ok: false, error: expect.stringContaining('invite link') });
+        expect(await load('add-device-from-link')).toMatchObject({ ok: true }); // its own link
+        slot = null;
+        expect(await load('today')).toMatchObject({ ok: true, failed: [] });
+    });
+
+    it('a scene\'s click never confirms a destructive dialog that is not its own (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        const answer = vi.fn();
+        window.safeConfirm('Everything will be erased.', null, { title: 'Join demo.qa.test?', destructive: true, confirmLabel: 'Join and erase' }).then(answer);
+        // Its press runs through import(), which this harness has no loader for.
+        const scene = QA_FILES['/qa/scenes.json'].scenes.find((s) => s.name === 'today-take-not-logged-open-meds');
+        window.__wgQAFiles = { ...QA_FILES, '/qa/scenes.json': { scenes: [{ ...scene, steps: scene.steps.filter((s) => !s.notificationMissed) }] } };
+        expect(await load(scene.name)).toMatchObject({ ok: false, error: expect.stringContaining('Join and erase') });
+        expect(answer).not.toHaveBeenCalled();
+    }, 20000);
+
     it.each(['sleep', 'steps', 'hr', 'spo2', 'missing'])('rejects incorrect rendered Health values (%s) while the API remains correct', async (defect) => {
         const { window } = env;
         expect(await load('today')).toBeNull();
@@ -639,6 +800,48 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         takeTop = window.innerHeight + 10; // below the viewport
         report = await republish();
         expect(report.failed).toContain('inView');
+
+        // med-z3vh: in view, but a sheet lies over it (jsdom has no elementFromPoint).
+        takeTop = 500;
+        const sheet = window.document.createElement('div');
+        sheet.id = 'some-sheet';
+        let hit = take.parentElement; // the card's own container (Take and Skip) is not a cover
+        window.document.elementFromPoint = () => hit;
+        expect((await republish()).failed).not.toContain('inView');
+        hit = sheet;
+        report = await republish();
+        expect(report.failed).toContain('inView');
+        expect(report.probes.inView[0]).toMatchObject({ ok: false, coveredBy: 'div#some-sheet' });
+    });
+
+    it('imports the store demo set through Settings → Backup: a full month, no missed dose, both reminder meds due next', async () => {
+        const { window } = env;
+        await load('store-1-today', '09:41'); // seeds demo-vault.json, not the golden vault
+        expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
+        const { data } = JSON.parse(await window.CloudVault.exportAll());
+        const demo = QA_FILES['/qa/demo-vault.json'].data;
+        expect(data.medications.items.map((m) => m.name).sort()).toEqual(['Amlodipine', 'Metformin', 'Zinc']);
+        expect(data.bp.readings).toHaveLength(30);
+        expect(data.weight.logs).toHaveLength(30);
+        expect(data.food.logs).toHaveLength(demo.food.logs.length);
+        expect(data.workouts.sessions).toHaveLength(demo.workouts.sessions.length);
+        expect(data.workouts.exercise_logs).toHaveLength(demo.workouts.exercise_logs.length);
+        // Every time lands on local wall time, the last day on today.
+        const last = new Date(Math.max(...data.bp.readings.map((r) => Date.parse(r.measured_at))));
+        expect([last.toDateString(), last.getHours(), last.getMinutes()]).toEqual([new Date().toDateString(), 7, 40]);
+
+        const doses = await window.apiCall(`/api/doses?from=${new Date(Date.now() - 30 * 86400000).toISOString()}&to=${new Date().toISOString()}`);
+        expect(doses).toHaveLength(demo.medications.intakes.length);
+        expect(new Set(doses.map((d) => d.state))).toEqual(new Set(['taken']));
+        // The 10:00 pair is what Today and the reminder scene show.
+        const next = await window.apiCall(`/api/doses?from=${new Date().toISOString()}&to=${new Date(Date.now() + 3600000).toISOString()}`);
+        const name = (id) => data.medications.items.find((m) => String(m.id) === String(id)).name;
+        expect(next.map((d) => [name(d.medId), d.state]).sort()).toEqual([['Amlodipine', 'upcoming'], ['Zinc', 'upcoming']]);
+    });
+
+    it('refuses a store scene over the golden seed', async () => {
+        await load('today');
+        expect((await load('store-1-today', '09:41')).error).toContain('run the store-* scenes on their own');
     });
 
     it('publishes a failed report for a scene the list does not have', async () => {
@@ -660,6 +863,8 @@ describe('web visual scene selection', () => {
         const absent = list(undefined);
         expect(absent.status).toBe(0);
         expect(JSON.parse(absent.stdout)).toEqual(expect.arrayContaining(['today', 'meds-take-reminder-hint', 'trial-consent']));
+        expect(absent.stdout).not.toContain('store-'); // other data set: by name only
+        expect(JSON.parse(list('store-1-today,store-7-food').stdout)).toEqual(['store-1-today', 'store-7-food']);
         const empty = list('');
         expect(empty.status).toBe(1);
         expect(empty.stderr).toContain('WG_QA_SCENES contains an empty scene name');

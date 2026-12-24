@@ -262,6 +262,15 @@ describe('cloud shim contract — food products flows (features/food/{products,d
         const [url, opts] = fetchSpy.mock.calls[0];
         expect(url).toBe('https://fooddb.example.test/api/v1/food/search?q=yogurt&limit=20');
         expect(opts.headers).toMatchObject({ 'X-API-Key': 'test-key' });
+
+        // The assistants' search never asks the food DB, whatever they add (med-w6gx.52).
+        fetchSpy.mockClear();
+        const viaMcp = async (params) => (await window.CloudMCPDispatcher.handle('mcp_call', { op: 'food.products.search', params })).result;
+        const plain = await viaMcp({ q: 'yogurt' });
+        expect(plain.map((p) => p.name)).toEqual(['Local Yogurt']);
+        expect(await viaMcp({ q: 'yogurt', remote: true })).toEqual(plain);
+        expect(await window.apiCall('/api/food/products/search?q=yogurt&remote=true')).toEqual(plain);
+        expect(fetchSpy).not.toHaveBeenCalled();
     });
 
     it('CloudFoodSearch.search: remote rows drop all-zero entries, collapse same-nutrition case duplicates, rank name matches first (med-43ma)', async () => {

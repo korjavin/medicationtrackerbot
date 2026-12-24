@@ -1,0 +1,19 @@
+id: workout-tick-survives-background
+title: A set ticked just before the phone is locked is still done after the app was killed
+platforms: [web, android, ios]
+preconditions:
+  - A running workout with an open set
+steps:
+  - Tick the set and at once (within a second) lock the phone, or go to the home screen
+  - Close the app fully (or let the phone kill it), open it again and continue the workout
+  - Do it again, but come straight back without closing the app, and tick another set
+invariants:
+  - The ticked set is done, with its weight and reps
+  - Coming straight back shows no error; both sets are done and stay done
+  - A number typed in the weight or reps dialog counts once Set is tapped (for a note see workout-typed-note-kept)
+  - Known limit - an app that crashes, or is killed while it is still on screen, within a second of the tick can lose that tick
+covered_by:
+  web: 'web/static/js/tests/cloud.shim-contract.workout-sessions.test.js#a workout keeps its planned sets (med-puzn)'
+  android: android/qa/scenarios/workout-hide.mjs#workoutHide  # emulator, Home and screen off, WebView 113 and 124
+  ios: manual  # run once on the Simulator with a one-off probe (med-zn77); no standing test
+source: [med-zn77]

@@ -257,7 +257,7 @@ async function toError(resp, action) {
     detail = body ? ` — ${body.slice(0, 300)}` : '';
   } catch { /* ignore */ }
   let msg;
-  if (resp.status === 401) msg = 'Invalid ElevenLabs API key — check Settings → Integrations';
+  if (resp.status === 401) msg = 'Invalid ElevenLabs API key — check Settings → AI & integrations';
   else if (resp.status === 429) msg = 'ElevenLabs quota or rate limit reached — try again later';
   else msg = `ElevenLabs ${action} failed (${resp.status})`;
   const err = new Error(msg + detail);
@@ -352,6 +352,17 @@ export async function ensureTools(key, onEvent) {
   return map;
 }
 
+// The shared trial agent's platform_settings for what ElevenLabs keeps of a call
+// (bd med-w6gx.49). The trial consent and privacy policy texts quote these values
+// (med-w6gx.43 / .47): changing one here means changing the texts.
+// retention_days must not be 0: the refund reads the finished conversation for
+// 30 minutes (internal/cloudserver/trial_proxy.go). Fields per
+// https://elevenlabs.io/docs/api-reference/agents/update.
+export const TRIAL_AGENT_PRIVACY = {
+  privacy: { record_voice: false, retention_days: 1, apply_to_existing_conversations: false },
+  data_collection: {},
+};
+
 // buildAgentConfig is the single source of truth for the agent body — persona,
 // first message, voice, tool wiring. BOTH the BYO path (ensureAgent below) and
 // the operator's trial-agent script consume it, so a prompt change reaches the
@@ -384,7 +395,11 @@ export async function ensureTools(key, onEvent) {
 // without it the agent id, public in every signed URL, opens sessions on the
 // operator's key. Only the trial script passes it; BYO agents keep the default.
 // No allowlist: ElevenLabs allows one auth method per agent.
-export function buildAgentConfig(toolIds, { productName = DEFAULT_PRODUCT_NAME, llmURL, llmHeaders, maxDurationSeconds, silenceEndCallSeconds, requireSignedURL } = {}) {
+//
+// trialPrivacy (bd med-w6gx.49) adds TRIAL_AGENT_PRIVACY to platform_settings.
+// Only the trial script passes it: an agent in a person's own ElevenLabs
+// account keeps whatever its owner chose there.
+export function buildAgentConfig(toolIds, { productName = DEFAULT_PRODUCT_NAME, llmURL, llmHeaders, maxDurationSeconds, silenceEndCallSeconds, requireSignedURL, trialPrivacy } = {}) {
   if (!llmURL) throw new Error('buildAgentConfig: llmURL (voice LLM relay URL) is required');
   return {
     conversation_config: {
@@ -446,6 +461,7 @@ export function buildAgentConfig(toolIds, { productName = DEFAULT_PRODUCT_NAME, 
     platform_settings: {
       overrides: { custom_llm_extra_body: true },
       ...(requireSignedURL ? { auth: { enable_auth: true } } : {}),
+      ...(trialPrivacy ? TRIAL_AGENT_PRIVACY : {}),
     },
   };
 }
@@ -536,7 +552,7 @@ export function createElevenLabsAgentProvisioner({ settingsDomain, llmURL, produ
       settingsDomain.getVoiceProvisioning(), settingsDomain.readIntegrationsUnmasked(),
     ]);
     const key = elevenlabs?.api_key;
-    if (!key) throw new Error('Set your ElevenLabs API key in Settings → Integrations');
+    if (!key) throw new Error('Set your ElevenLabs API key in Settings → AI & integrations');
     const identity = {
       agentId: elevenlabs.agent_id || stored.agentId || '', key,
       toolsetVersion: stored.toolsetVersion, productName, llmURL,

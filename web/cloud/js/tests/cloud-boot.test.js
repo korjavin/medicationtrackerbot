@@ -345,6 +345,86 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     expect(seen).toEqual([['a', true]]);
   });
 
+  // bd med-zhrx: a sync that found another clock offset uploads the reminders
+  // once more, debounced (sync.js noteServerDate decides when).
+  it('schedules one full reminder recompute when a sync finds another clock offset', async () => {
+    let drainOpts;
+    const scheduled = [];
+    await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => async () => null },
+        'sync.js': {
+          pullOnOpen: async () => {},
+          pulledThisSession: () => false,
+          hasCaughtUp: async () => true,
+          startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+          getSyncStatus: async () => ({ authExpired: false }),
+        },
+        'reminders.js': { scheduleReminderRecompute: (...args) => scheduled.push(args), recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    await flush();
+    const base = scheduled.length;
+    drainOpts.onSkewChange();
+    await flush();
+    expect(scheduled.slice(base)).toEqual([[expect.objectContaining({ accountId: 'a' })]]);
+  });
+
+  // bd med-3p2h.4: a phone Take drained while the page is hidden keeps its
+  // "not logged" report for the drain this recompute starts.
+  // med-w6gx.58: a web page returns through recomputeOnReturn, the same upload
+  // with a 10-minute limit. Both upload at the cold open (the waitFor below).
+  it.each([
+    ['in a shell with local notifications', true, 1, 0],
+    ['on the web', false, 0, 1],
+  ])('%s, the page becoming visible recomputes; becoming hidden does not', async (_where, shell, full, onReturn) => {
+    const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
+    const doc = dom.window.document;
+    let state = 'visible';
+    Object.defineProperty(doc, 'visibilityState', { get: () => state, configurable: true });
+    vi.stubGlobal('document', doc);
+    try {
+      const recomputeAndPush = vi.fn(async () => {});
+      const recomputeOnReturn = vi.fn(async () => {});
+      await runBoot({
+        // Mirrors native/local-notifications.js isSupported() / onAction(fn) (:24, :80).
+        setupWindow(win) { win.LocalNotifications = { isSupported: () => shell, onAction() {} }; },
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => async () => null },
+          'sync.js': {
+            pullOnOpen: async () => {},
+            pulledThisSession: () => false,
+            hasCaughtUp: async () => true,
+            startReconnectAutoDrain: () => () => {},
+            getSyncStatus: async () => ({}),
+          },
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush, recomputeOnReturn },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      const turn = async (to) => {
+        state = to;
+        doc.dispatchEvent(new dom.window.Event('visibilitychange'));
+        await new Promise((r) => setTimeout(r, 0));
+      };
+      await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalled());
+      recomputeAndPush.mockClear();
+      await turn('hidden');
+      expect(recomputeAndPush).not.toHaveBeenCalled();
+      expect(recomputeOnReturn).not.toHaveBeenCalled();
+      await turn('visible');
+      expect(recomputeAndPush).toHaveBeenCalledTimes(full);
+      expect(recomputeOnReturn).toHaveBeenCalledTimes(onReturn);
+    } finally {
+      vi.unstubAllGlobals();
+      dom.window.close();
+    }
+  });
+
   // bd med-vjxz.1: in the app shells, the first drain to settle after a return
   // to the front logs its outcome as words, never record ids or error text.
   it('logs the resume pull outcome to the shell diagnostic log, words only', async () => {
@@ -925,7 +1005,8 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       '[cloud-boot] move pickup failed (Error)',
       '[cloud-boot] move pickup failed (Error)',
     ]);
-    const all = JSON.stringify(lines());
+    // Without each line's own time, which can hold '142' or ':12:5' (bd med-i1yf).
+    const all = JSON.stringify(lines().map((l) => l.replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z /, '')));
     for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2', 'aspirin.js', '..', '%2e', '123456789', '987654321', ':604', ':12:5']) {
       expect(all).not.toContain(leak);
     }
@@ -1580,6 +1661,54 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     }
   });
 
+  // bd med-w6gx.37: a move that replaces the store puts the account on the EU
+  // register in that same replace; no other import adds the field.
+  it('a move stores med_register "eu" unless the file holds a pick or it merges; a file restore adds nothing', async () => {
+    const file = (settings) => JSON.stringify({
+      format: 'medtracker-vault', version: 1,
+      data: { settings, medications: { items: [{ id: 1, name: 'Lipitor', dosage: '10mg', schedule: '{"type":"as_needed"}' }] } },
+    });
+    const register = async (settings, opts, here = []) => {
+      const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => here });
+      const { window } = await runBoot({
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+          'sync.js': sync.mod,
+          '/domain/vault.js': realVault,
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      await window.CloudVault.importAll(file(settings), opts);
+      expect(sync.calls.replaceAllRecords).toBe(1);
+      expect(sync.calls.replaced.some((r) => r.recordType === 'medication')).toBe(true);
+      return sync.calls.replaced.find((r) => r.recordType === 'settings').med_register;
+    };
+    const move = { source: 'move' };
+    expect(await register({}, move)).toBe('eu');
+    expect(await register(undefined, move)).toBe('eu');
+    expect(await register({ med_register: 'uk' }, move)).toBe('eu'); // not a valid pick
+    expect(await register({}, { ...move, mode: 'replace' })).toBe('eu');
+    expect(await register({ med_register: 'us' }, move)).toBe('us');
+    expect(await register({ med_register: 'us' }, { ...move, mode: 'replace' })).toBe('us');
+    // Merge: absent stays absent, with and without a settings record here.
+    const settingsHere = { recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, timezone: 'UTC' };
+    expect(await register({}, { ...move, mode: 'merge' }, [settingsHere])).toBeUndefined();
+    expect(await register({}, { ...move, mode: 'merge' })).toBeUndefined();
+    // ...and a pick made on the phone does not come in.
+    for (const med_register of ['us', 'eu']) {
+      expect(await register({ med_register }, { ...move, mode: 'merge' }, [settingsHere])).toBeUndefined();
+      expect(await register({ med_register }, { ...move, mode: 'merge' })).toBeUndefined();
+    }
+    expect(await register({ med_register: 'us' }, { ...move, mode: 'merge' }, [{ ...settingsHere, med_register: 'eu' }])).toBe('eu');
+    // Settings → Restore: a backup without the field means US, also over an
+    // account that was on EU (privacy policy 3e says so).
+    expect(await register({}, undefined, [{ ...settingsHere, med_register: 'eu' }])).toBeUndefined();
+    expect(await register({})).toBeUndefined();
+    expect(await register({}, {})).toBeUndefined();
+  });
+
   it('drops pending managed writes before the replace so they cannot survive the backup', async () => {
     // Replace-only: a not-yet-flushed managed write (create/update/delete) must
     // be discarded before replaceAllRecords, or its pending overlay resurrects
@@ -1713,6 +1842,68 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(sync.calls.computed.dropPendingIds).toEqual(new Set());
     expect(sync.calls.dropPendingForTypes).toHaveLength(0);
     expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot', 'evict']);
+  });
+
+  // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
+  // bd med-9j4d: and which doses the file names no record id for. At 06:00
+  // medicine 8's dose is one, so it settles nothing that is still ahead.
+  it('merge plans a medicine from another zone from today, in this device\'s zone', async () => {
+    const today = new Date().toLocaleDateString('en-CA');
+    const theirs = [7, 8].flatMap((id) => [
+      {
+        recordType: 'medication', recordId: id, clientTs: 9, deleted: false, name: 'M', created_at: '2026-01-01T00:00:00Z',
+        schedule: '{"type":"daily","times":["09:00"]}',
+      },
+      {
+        recordType: 'intake', recordId: `intake-${id}-1`, clientTs: 9, deleted: false, medication_id: id, status: 'TAKEN',
+        scheduled_at: new Date(`${today}T09:00:00+14:00`).toISOString(), tz: 'Pacific/Kiritimati',
+      },
+    ]);
+    const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => [] });
+    const { window } = await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+        'sync.js': sync.mod,
+        '/domain/vault.js': { ...VAULT_MOD, vaultToRecords: (_, { guessed }) => { guessed.add('intake-8-1'); return theirs; } },
+        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(`${today}T06:00:00`) });
+    try {
+      await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
+    } finally {
+      vi.useRealTimers();
+    }
+    const rows = sync.calls.replaced.filter((r) => r.recordType === 'medsched');
+    const planned = (id) => expect.objectContaining({ medication_id: id, merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
+    expect(rows).toEqual([planned(7), planned(8)]);
+    expect(rows.filter((r) => r.boundary).map((r) => r.medication_id)).toEqual([7]);
+  });
+
+  // bd med-yhhj: one dose on both sides. The account's row that stands keeps its
+  // queued write; the one the file's later answer replaces loses it.
+  it('merge drops the pending write of a dose the file answered later, and of no other', async () => {
+    const dose = (id, status, at) => ({
+      recordType: 'intake', recordId: `intake-7-${id}`, clientTs: 5, deleted: false, medication_id: 7, status, rev: 1, via: 'app', acted_at: `2026-07-08T${at}:00Z`,
+    });
+    const mine = [dose(1, 'UNTAKEN', '08:00'), dose(2, 'UNTAKEN', '12:00')];
+    const theirs = [dose(1, 'TAKEN', '10:00'), dose(2, 'TAKEN', '10:00')];
+    const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => mine });
+    const { window } = await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+        'sync.js': sync.mod,
+        '/domain/vault.js': { ...VAULT_MOD, vaultToRecords: () => theirs },
+        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
+    expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['intake-7-1']));
+    expect(sync.calls.replaced.map((r) => [r.recordId, r.status, r.rev]).sort()).toEqual([['intake-7-1', 'TAKEN', 2], ['intake-7-2', 'UNTAKEN', 1]]);
   });
 
   it('merge also refuses to touch anything before the account cursor exists', async () => {
@@ -2170,7 +2361,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     const { window, log } = await boot();
     await vi.waitFor(() => expect(log).toContain('move.clear'));
     expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'importAll', 'move.clear']);
-    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT);
+    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { source: 'move' });
     expect(window.safeConfirm).not.toHaveBeenCalled();
     expect(MOVED).toBeGreaterThan(1);
     expect(window.sessionStorage.getItem('wg-move-picked-up')).toBe(String(MOVED));
@@ -2297,14 +2488,14 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'choose', 'confirm', 'importAll', 'move.clear']);
     expect(window.safeChoose.mock.calls[0][2]).toMatchObject({ title: 'Records already in your account', confirmLabel: 'Continue', selected: 'merge' });
     expect(window.safeConfirm.mock.calls[0][2]).toMatchObject({ destructive: true, confirmLabel: 'Replace', typedConfirm: 'REPLACE' });
-    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'replace' });
+    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'replace', source: 'move' });
   });
 
   it('stash + account with content: Merge imports with no confirm', async () => {
     const { window, log } = await boot({ content: true, choice: 'merge' });
     await vi.waitFor(() => expect(log).toContain('move.clear'));
     expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'choose', 'importAll', 'move.clear']);
-    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'merge' });
+    expect(window.CloudVault.importAll).toHaveBeenCalledWith(VAULT, { mode: 'merge', source: 'move' });
   });
 
   it.each([
@@ -2350,7 +2541,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
       const byType = {};
       for (const r of rows) (byType[r.recordType] = byType[r.recordType] || []).push(r);
       const rxnav = vi.fn(async () => ({ rxcui: '', normalizedName: '' }));
-      const router = createApiRouter({}, { ...OPTS, records: createInMemoryRecordsPort(byType), rxnorm: { searchRxNorm: rxnav, checkInteractions: rxnav } });
+      const router = createApiRouter({}, { ...OPTS, records: createInMemoryRecordsPort(byType), rxnorm: { searchRxNorm: rxnav } });
       return { router, rxnav };
     }
 
@@ -2372,7 +2563,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
       await vi.waitFor(() => expect(log).toContain('move.clear'));
       expect(log).toEqual(['shell.ops', 'move.take', 'probe', 'choose', 'confirm', 'importAll', 'move.clear']);
       expect(window.safeConfirm.mock.calls[0][2]).toMatchObject({ typedConfirm: 'REPLACE' });
-      expect(window.CloudVault.importAll).toHaveBeenCalledWith(file, { mode: 'replace' });
+      expect(window.CloudVault.importAll).toHaveBeenCalledWith(file, { mode: 'replace', source: 'move' });
       // Replace = the file's rows only; the account's own US settings are gone.
       const { router, rxnav } = await accountRouter(realVault.vaultToRecords(JSON.parse(file), { now: Date.now() }));
       expect((await router('/api/settings')).med_register).toBe('eu');
@@ -2385,7 +2576,7 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
       const { log } = await boot({ content: true, choice: 'merge', stash: { vault: await localStash() }, importAll: (json) => { file = json; return { upload: 'synced' }; } });
       await vi.waitFor(() => expect(log).toContain('move.clear'));
       const here = [{ recordType: 'settings', recordId: 'settings', clientTs: 5, deleted: false, timezone: 'UTC' }];
-      const { router, rxnav } = await accountRouter(realVault.mergeRecords(here, realVault.vaultToRecords(JSON.parse(file), { now: Date.now() })));
+      const { router, rxnav } = await accountRouter(realVault.mergeRecords(here, realVault.vaultToRecords(JSON.parse(file), { now: Date.now() }), { keepRegister: true }));
       expect((await router('/api/settings')).med_register).toBe('us');
       await router('/api/medications', 'POST', MED('Lipitor'));
       expect(rxnav).toHaveBeenCalled();

@@ -7,7 +7,7 @@ options:
     iOS: "18.0"
 settings:
   base:
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
     SWIFT_VERSION: "5.0"
     TARGETED_DEVICE_FAMILY: "1"
@@ -21,10 +21,6 @@ targets:
     platform: iOS
     sources:
       - App
-      # Local-mode diagnostic page (bd med-o7zq.1), copied as a folder to
-      # <bundle>/LocalSpike and served by ios/App/LocalSpike.swift.
-      - path: LocalSpike
-        type: folder
       # Local mode (bd med-o7zq.4): the web app, copied from web/ by
       # bundle-web.sh before `xcodegen generate`, served by App/LocalApp.swift.
       - path: LocalApp
@@ -110,8 +106,9 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         # Portrait-only is legal for iPad only with full screen (App Store 90474).
         UIRequiresFullScreen: true
-        # Native push's content-available wake (bd med-erq1.4, App.swift QuickAction).
-        UIBackgroundModes: [remote-notification]
+        # No UIBackgroundModes (bd med-w6gx.40): remote-notification, for native
+        # push's content-available wake (App.swift QuickAction), comes back when
+        # push is connected (owner bead med-erq1.7).
         ITSAppUsesNonExemptEncryption: false
         # Home Screen quick action (bd med-w6gx.24, App.swift QuickAction).
         UIApplicationShortcutItems:
@@ -131,7 +128,8 @@ targets:
         NSCameraUsageDescription: Scan food barcodes, take meal photos and scan your account QR code.
         # Voice calls and voice notes in feedback (getUserMedia audio).
         NSMicrophoneUsageDescription: Talk to the voice assistant and record voice notes in feedback.
-        NSHealthShareUsageDescription: Import your blood pressure, weight, sleep, workouts, steps, heart rate and blood oxygen from Apple Health into your encrypted vault.
+        # Same claims as Android's Health Connect text (bd med-nt9p.74): true with and without an account.
+        NSHealthShareUsageDescription: 'When you switch on the Apple Health import in Settings, Med Tracker reads your blood pressure, weight, sleep, workouts, steps, heart rate and blood oxygen, only while the app is open. These records are kept in the app on this iPhone. If you use an account, they are encrypted on the iPhone before they sync. Features you turn on yourself, such as AI, voice calls or Telegram, can send some of them to those services.'
         # The opt-in write-back (bd med-8f4s, copy med-8f4s.4); App Store upload
         # validation also demands this string of any HealthKit app.
         NSHealthUpdateUsageDescription: 'Only if you switch on "Also write my entries": copy the blood pressure entries (with the pulse you noted), weight entries and the workouts you complete (start, end and type only) that you add or change on this iPhone to Apple Health, where apps you allow can read them. Turning it off stops updates and keeps the copies there.'
@@ -140,8 +138,7 @@ targets:
         # Service Workers only run on app-bound domains (max 10); the wildcard
         # entry covers every account subdomain (spike med-w6gx.2, check 3).
         # "wgapp:" (trailing colon) is an app-bound SCHEME: local mode's
-        # wgapp://local/ (App/LocalOrigin.swift, bd med-o7zq.4) and its
-        # diagnostic (App/LocalSpike.swift, bd med-o7zq.10). Without it WebKit
+        # wgapp://local/ (App/LocalOrigin.swift, bd med-o7zq.4). Without it WebKit
         # refuses the load under the app-bound limit and, with the limit off,
         # drops the page's script message handlers.
         WKAppBoundDomains:

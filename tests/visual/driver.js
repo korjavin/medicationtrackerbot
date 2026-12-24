@@ -40,11 +40,19 @@
         loads = Number(window.sessionStorage.getItem('wg-qa-loads') || 0) + 1;
         window.sessionStorage.setItem('wg-qa-loads', String(loads));
     } catch (_) { /* no storage: stays 1 */ }
+    // The iOS shell's invite slot as this launch found it, asked before the app
+    // can clear it. A link left by another scene opens its join dialog over this
+    // one, but only when the 10 minutes still hold at the pinned 23:00: run()
+    // fails on the link itself, at any hour (bd med-7hr6). ?invite=1 is a link
+    // opened during this launch (a flow test's).
+    const bridge = window.webkit?.messageHandlers?.wgNative;
+    const leftInvite = bridge && !new URLSearchParams(window.location.search).has('invite')
+        ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
     qa.done = run(scene).catch((e) => publish({ scene, ok: false, error: String((e && e.message) || e) }));
 
     // Time-dependent text ("Now 05:28", "in 3h 25m", past/future readings)
     // must not depend on when the job runs: every Date the page makes reads
-    // today at 23:00 local, after all of the fixture's (shifted) entries, and
+    // the seed's day at 23:00 local, after all of the fixture's (shifted) entries, and
     // ticks from there so timeouts and debounces keep working. Installed at
     // document start (QA=1 loads this script right after the local entry; the
     // cloud pass injects it with addInitScript), before any app script.
@@ -54,8 +62,17 @@
         const Real = window.Date;
         // The jsdom suite re-evaluates the driver: keep its clock, drop a clockAdvance.
         if (Real.wgQAPinned) { Real.wgQAShift = 0; return; }
-        const d = new Real();
-        const pin = new Real(d.getFullYear(), d.getMonth(), d.getDate(), hour, minute, 0).getTime();
+        // The seed's rows sit on the day it was imported, so a run that crosses
+        // midnight must stay on it (bd med-e7sq): the store's first pinned load
+        // records the day. It lives in localStorage, next to the store: an app
+        // relaunch keeps both, an erase or a fresh install clears both.
+        let day = localDate(new Real());
+        try {
+            day = window.localStorage.getItem('wg-qa-day') || day;
+            window.localStorage.setItem('wg-qa-day', day);
+        } catch (_) { /* no storage: today */ }
+        const [y, m, d] = day.split('-').map(Number);
+        const pin = new Real(y, m - 1, d, hour, minute, 0).getTime();
         const t0 = window.performance.now();
         const now = () => pin + QADate.wgQAShift + Math.floor(window.performance.now() - t0);
         function QADate(...args) {
@@ -76,6 +93,7 @@
         const def = (Array.isArray(list) ? list : list.scenes || []).find((s) => s.name === name);
         const nativeOnly = def && (def.nativeOnly !== undefined ? def.nativeOnly : def.name.startsWith('native-'));
         if (!def || nativeOnly) throw new Error(`no in-page scene "${name}"`);
+        if (await leftInvite && !(def.args || []).includes('-wgQACapture')) throw new Error('an invite link from an earlier scene is still in the shell\'s slot');
         // checkAuth (bootstrap.js) awaits the local boot, then the first
         // switchTab sets currentTab and the same sync callback runs the deep
         // links: once currentTab is set and a task has passed, the app owns no
@@ -86,8 +104,14 @@
         // cloud pass opts in for its fresh test account.
         if (!document.documentElement.classList.contains('wg-local-vault') && !window.__wgQACloud) throw new Error('not local mode');
         if (!def.allowEmpty && !(await window.CloudVault.hasUserContent())) {
-            await seed();
+            await seed(def.demo);
             return; // the import reloads the page; the next load runs the scene
+        }
+        // The store is seeded once per run, so a store screen after a golden
+        // scene would shoot the wrong data.
+        if (def.demo && !def.allowEmpty) {
+            const meds = JSON.parse(await window.CloudVault.exportAll()).data.medications.items;
+            if (!meds.some((m) => m.name === 'Metformin')) throw new Error('demo scene over another seed: run the store-* scenes on their own');
         }
         // A view's own load can still undo a step after the ready check passed
         // (run 39214150540: workouts-stats shot Plans with ok:true), so check
@@ -119,16 +143,31 @@
             // accessibility tree or CI artifacts. The two backup clock fields
             // change on each export; all records and settings remain covered.
             delete vault.exported_at;
-            if (vault.data.protection) vault.data.protection.last_backup_at = '<export time>';
+            const d = vault.data;
+            if (d.protection) d.protection.last_backup_at = '<export time>';
+            // A restore gives these rows new record ids (docs/vault-format.md,
+            // record_id; the Android twin is content() in file-backup.mjs).
+            // Every id a restore keeps is compared: doses, restocks, a tracker's
+            // check days and Apple Health readings.
+            const manual = (rows) => rows?.filter((r) => !(r.source === 'apple_health' && r.source_id));
+            for (const rows of [manual(d.bp?.readings), manual(d.weight?.logs), d.weight?.goals, d.food?.logs,
+                d.workouts?.exercise_logs, d.diary?.notes, d.trackers?.logs?.filter((l) => l.date === undefined)]) {
+                for (const row of rows || []) delete row.record_id;
+            }
             const canonical = (value) => {
                 if (Array.isArray(value)) return value.map(canonical);
                 if (value && typeof value === 'object') return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])]));
                 return value;
             };
-            const bytes = new TextEncoder().encode(JSON.stringify(canonical(vault)));
-            const digest = await window.crypto.subtle.digest('SHA-256', bytes);
-            const vaultHash = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
-            qa.vaultAudit = { counts, vaultHash };
+            const hash = async (value) => {
+                const bytes = new TextEncoder().encode(JSON.stringify(canonical(value)));
+                const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+                return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+            };
+            // Per section too, so a mismatch names what differs (bd med-uqo5).
+            const sections = {};
+            for (const key of Object.keys(d)) sections[key] = await hash(d[key]);
+            qa.vaultAudit = { counts, sections, vaultHash: await hash(vault) };
         }
         publish(report(def));
         watch(def);
@@ -137,8 +176,8 @@
     // Seeds once, through Settings → Backup & import's own path. The store is
     // empty here, so the import's replace confirm never shows (importexport.js
     // skips it when hasUserContent() === false).
-    async function seed() {
-        const vault = seedVault(await getJSON('/qa/vault-v1.json'));
+    async function seed(demo) {
+        const vault = demo ? demoVault(await getJSON('/qa/demo-vault.json')) : seedVault(await getJSON('/qa/vault-v1.json'));
         // The fixture is Europe/Berlin; a different device zone would raise the
         // timezone confirm over every screenshot (bootstrap.js maybeUpdateTimezone).
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -163,6 +202,20 @@
         input.dispatchEvent(new window.Event('change'));
         await window.SettingsImportExport.import();
         if (!(await window.CloudVault.hasUserContent())) throw new Error('seed import failed');
+    }
+
+    // The invented demo set (tests/visual/demo-vault.json, bd med-w6gx.42) as
+    // of today: every "…Z" time is read as local wall time, so the 08:00 dose
+    // is 08:00 in any device zone. withTimelineNow puts the plan's days on the
+    // weekdays its sessions land on after the shift (3, 5, 7… days back).
+    function demoVault(file) {
+        const local = (v) => {
+            if (typeof v === 'string') return /^\d{4}-\d\d-\d\dT[\d:]+Z$/.test(v) ? new Date(v.slice(0, -1)).toISOString() : v;
+            if (Array.isArray(v)) return v.map(local);
+            if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, local(x)]));
+            return v;
+        };
+        return withTimelineNow(local(shiftDates(file, new Date())));
     }
 
     function seedVault(fixture) {
@@ -416,6 +469,21 @@
         return walk(vault);
     }
 
+    // The app's own drain (notification-actions.js) over a stub shell queue of
+    // these presses; the stub mirrors the shell impl's actions() /
+    // ackActions(ids) (web/static/js/native/local-notifications.js :77-78).
+    async function drainPresses(presses) {
+        let queue = presses;
+        const stub = {
+            actions: async () => queue,
+            ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
+        };
+        const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
+        const local = document.documentElement.classList.contains('wg-local-vault');
+        const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
+        await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+    }
+
     async function runStep(step) {
         if (step.tab) {
             window.switchTab(step.tab);
@@ -438,7 +506,14 @@
                 if (step.optional) return;
                 throw e;
             }
-            firstVisible(step.click).click();
+            const target = firstVisible(step.click);
+            // No scene confirms a destructive dialog, so this one is not the
+            // scene's own, e.g. "Join and erase" of a leftover invite link
+            // (bd med-7hr6).
+            if (target.matches('.mt-confirm-modal__confirm:is(.wg-btn--danger, .wg-btn--danger-ghost)')) {
+                throw new Error(`click ${step.click}: refused the destructive "${target.textContent.trim()}"`);
+            }
+            target.click();
         } else if (step.api) {
             // Writes through the app's own API, e.g. PATCH /api/settings/body.
             // The write stays in the store for later scenes.
@@ -476,6 +551,10 @@
                     await window.apiCall(`/api/workout/sessions/delete?id=${s.id}`, 'DELETE');
                 }
             }
+        } else if (step.keepToasts) {
+            const sm = window.SyncManager;
+            const show = sm.showToast.bind(sm);
+            sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
         } else if (step.clockAdvance) {
             // Moves this load's pinned clock on by that many minutes: every
             // load reads 23:00, so a session started in an earlier scene would
@@ -497,6 +576,51 @@
             };
             for (const kg of wc.earlier || []) await logSession([kg, kg, kg]);
             await window.showWorkoutSessionModal(await logSession(wc.sets));
+        } else if (step.swipeSession) {
+            // A running session of three exercises for the swipe checks (bd
+            // med-gvp5): 3, 11 (taller than a phone) and 2 done sets, each
+            // with one pending row, opened on the first. qa.memo.strip records
+            // what a person would see while the strip moves. "timer": the page
+            // of an engine without scrollend, before the session opens: no
+            // event, and 'onscrollend' in window (what the app asks) is false.
+            if (step.swipeSession === 'timer') hideScrollend();
+            // As coreLocalSetup: the notification ask opened over the session (run 51304215365).
+            window.localStorage.setItem('wg.notifyPermission.asked', '1');
+            const s = (await window.apiCall('/api/workout/sessions/adhoc', 'POST')).session;
+            for (const [i, [name, sets]] of [['Swipe one', 3], ['Swipe two', 11], ['Swipe three', 2]].entries()) {
+                await window.apiCall('/api/workout/sessions/logs/create', 'POST', {
+                    session_id: s.id, exercise_id: 9001 + i, exercise_name: name, source: 'library', status: 'completed',
+                    sets: Array.from({ length: sets }, () => ({ weight_kg: 20 + i, reps: 8 })),
+                });
+            }
+            await window.showWorkoutSessionModal(s.id);
+            [0, 1, 2].forEach((i) => window.addLocalSet(i));
+            traceStrip();
+        } else if (step.swipeFood) {
+            // Fifteen days of food for the day swipe (bd med-v7g8): 100 + N kcal a
+            // row N days ago, 25 rows in five meals yesterday (taller than a
+            // phone), 3 on the others; one row 16 days ago, none the days beside it.
+            // "timer": as in swipeSession.
+            // "entries": also foodGate.
+            if (step.swipeFood.endsWith('timer')) hideScrollend();
+            window.localStorage.setItem('wg.notifyPermission.asked', '1');
+            for (const n of [...Array(15).keys(), 16]) {
+                const at = new Date();
+                at.setDate(at.getDate() - n);
+                at.setHours(0, 5, 0, 0);
+                const have = await window.apiCall(`/api/food/log?date=${localDate(at)}`, 'GET') || [];
+                for (const log of have.flatMap((g) => g.logs || [])) await window.apiCall(`/api/food/log/${log.id}`, 'DELETE');
+                for (let k = 1; k <= ({ 1: 25, 16: 1 }[n] || 3); k++) {
+                    if (n) at.setHours(7 + 3 * Math.floor((k - 1) / 5));
+                    await window.apiCall('/api/food/log', 'POST', {
+                        name: 'Swipe food', weight: 100, calories: 100 + n, carbs: 10, protein: 5, fat: 2, eaten_at: at.toISOString(),
+                    });
+                }
+            }
+            await window.DataStore.invalidateTags(['food']);
+            await window.loadFoodLogs();
+            await traceFood();
+            if (step.swipeFood.startsWith('entries')) await foodGate(qa.memo.food);
         } else if (step.exerciseIdentity) {
             // Kit EI1–EI6 (bd med-l5yr.4): library rows with other names and
             // history-only names, then the Edit sheet on `edit`. Seeded once
@@ -560,6 +684,15 @@
             window.showAddFoodModal({ view: 'describe' });
             document.getElementById('food-add-describe-text').value = 'breakfast';
             document.getElementById('food-add-primary-btn').click();
+        } else if (step.scanReview) {
+            // The workout sheet scan's review without a camera or a provider on
+            // CI: "Scan a filled sheet" picks a blank file and the parse answers
+            // step.scanReview ({ sets, skipped }, the shape
+            // web/domain/workoutsheet.js convertParsedSheet returns).
+            window.MediaCapture.pickPhoto = async () => new File(['qa'], 'sheet.jpg', { type: 'image/jpeg' });
+            window.CloudWorkoutSheetAI = Object.assign({}, window.CloudWorkoutSheetAI, {
+                parseSheetFromPhoto: async () => step.scanReview,
+            });
         } else if (step.photoTrace) {
             // The photo the Add sheet's review got (bd med-w6gx.33), without a
             // provider on CI: the parse records the File into flow.memo.photo
@@ -611,7 +744,7 @@
             if (!el.id) el.id = step.id;
             el.setAttribute('aria-label', step.id);
         } else if (step.holdUndo) {
-            // A row delete's Undo window (deleteWithUndo, 5 s) outlives a slow
+            // A row delete's Undo window (deleteWithUndo, 6.5 s) outlives a slow
             // native tap: this load's deletes wait 10 min, so the scene can tap
             // Undo and later scenes keep the seeded rows (med-l578).
             const orig = window.deleteWithUndo;
@@ -627,6 +760,11 @@
             // "Re-run onboarding" does. Nothing is written until a tap.
             // firstrun: "trial" opens W2 (bd med-ta2n.2) the way a resumed
             // session does, skipping W1's gate.
+            // In an app shell, boot's own mount runs once the pending invite is
+            // answered (auth-bootstrap.js mountFirstRun) and, first run being
+            // done, takes an open overlay down: let it go first (bd med-7hr6).
+            // Memoized, so this is the same promise; null on the web.
+            await window.InviteSheet?.boot?.();
             window.WGFirstRun.state.clear();
             if (step.firstrun === 'trial') window.WGFirstRun.state.setStep('trial');
             // firstrun: "invite" answers a placeholder shell base first, so the
@@ -731,6 +869,24 @@
                 window.handleDeepLinks();
                 await until(() => firstVisible('.wg-toast, .wg-timeline__stale, #med-confirm-modal'), STEP_MS, 'reminder landing');
             }
+        } else if (step.doseReminder) {
+            // The app's own next dose reminder (its text, slot and Take /
+            // Snooze buttons), fired 15 s from now on the real clock for the
+            // native openNotification step. The app's schedules are
+            // replace-all, so each one becomes that single row until it fires.
+            const ln = window.LocalNotifications;
+            if (!ln || !ln.isSupported()) throw new Error('doseReminder: no shell that schedules');
+            const realNow = () => Math.floor((window.performance.timeOrigin + window.performance.now()) / 1000);
+            const send = ln.schedule;
+            let fireAtUnix = 0;
+            ln.schedule = async (items, openTags) => {
+                const dose = items.find((i) => (i.actions || []).includes('take'));
+                if (!dose || await ln.permission() !== 'granted') return 0;
+                if (!fireAtUnix) fireAtUnix = realNow() + 15;
+                return realNow() < fireAtUnix ? send([{ ...dose, fireAtUnix }], openTags) : 0;
+            };
+            // Not awaited: the native allowNotifications step answers iOS's alert.
+            ln.requestPermission().then(() => document.dispatchEvent(new window.CustomEvent('wg:local-reminders-reschedule')));
         } else if (step.notificationTake) {
             // Kit RT1 / RT2 (bd med-inf4.5): a Take pressed on the newest
             // slot's notification, replayed by the app's real drain over a stub
@@ -764,15 +920,17 @@
             const sm = window.SyncManager;
             const show = sm.showToast.bind(sm);
             sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
-            let queue = [{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }];
-            const stub = {
-                actions: async () => queue,
-                ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
-            };
-            const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
-            const local = document.documentElement.classList.contains('wg-local-vault');
-            const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
-            await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+            await drainPresses([{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }]);
+        } else if (step.notificationMissed) {
+            // Kit WD17 (bd med-3p2h.4): a phone Take whose dose is not in the
+            // schedule: the seed's first med pressed at times it does not have.
+            // The drain writes nothing and opens the dialog.
+            // notificationMissed: "one" | "several" (six presses, one dialog).
+            const med = (await window.apiCall('/api/medications')).find((m) => !m.archived);
+            if (!med) throw new Error('notificationMissed: no medication in the seed');
+            const today = (h, m) => Math.floor(new Date().setHours(h, m, 0, 0) / 1000);
+            const hours = step.notificationMissed === 'several' ? [7, 10, 12, 14, 17, 19] : [19];
+            await drainPresses(hours.map((h) => ({ id: `qa${h}`, action: 'take', slotUnix: today(h, 30), atUnix: today(h, 36), medIds: [String(med.id)] })));
         } else if (step.inviteRequest) {
             // The W5 "Request an invite" sheet (bd med-ta2n.14). Its button
             // needs the shell's base.post op, which no QA pass has: open it
@@ -839,6 +997,74 @@
                 onAction: () => {},
                 copy: { os: 'Android', device: 'phone', settingsPath: 'Android Settings → Apps → Med Tracker → Notifications' },
             });
+        } else if (step.restrictedShell) {
+            // Kit RB1 / RB2 (bd med-nt9p.78.1): Android's battery setting
+            // "Restricted", which no QA pass has. For this load, a stub of
+            // native/local-notifications.js's restriction() / openRestriction()
+            // (contract: docs/android.md, notifications.restriction).
+            // "hint" also opens the RB1 dialog as the first write would.
+            window.LocalNotifications = Object.assign(Object.create(window.LocalNotifications), {
+                isSupported: () => true,
+                permission: async () => 'granted',
+                schedule: async (items) => items.length,
+                restriction: async () => ({ restricted: true, canOpenSettings: true }),
+                openRestriction: async () => true,
+                copy: { os: 'Android', device: 'phone', settingsPath: 'Android Settings → Apps → Med Tracker → Notifications' },
+            });
+            // Local mode: boot scheduled against the QA stub (0 taken, "Off"); do it again on this one.
+            document.dispatchEvent(new window.CustomEvent('wg:local-reminders-reschedule'));
+            if (step.restrictedShell === 'hint') {
+                window.localStorage.removeItem('wg.reminderRestrictedHint.shown');
+                window.NotifyPermission.restrictionHint();
+            }
+        } else if (step.lostRecords) {
+            // Kit DL12-DL15 (bd med-4kmt.14.6): the app's own screen over the
+            // seeded app, with a stub of the shell's log ops that never lets a
+            // rebuild through: "working" gives no answer (DL12 until the app's
+            // 15 s limit), "failed", "tooLarge", "damaged". Nothing is written.
+            // Web pass only ("platform": "web"): on an Android shell with its
+            // own log the seeded store carries the log's mark, so it is not lost.
+            const kind = step.lostRecords;
+            const ops = ['log.info', 'log.read'];
+            window.LocalNotifications = Object.assign(Object.create(window.LocalNotifications), {
+                copy: { os: 'Android', device: 'phone' },
+                __native: {
+                    platform: 'android',
+                    has: async () => true,
+                    call: async (op) => {
+                        if (op === 'shell.ops') return ops;
+                        if (op === 'log.info') return { gen: 'qa', complete: true, damaged: kind === 'damaged', chars: kind === 'tooLarge' ? 2 : 1, max: 1 };
+                        if (op === 'log.read' && kind === 'working') return new Promise(() => {});
+                        throw new Error('read failed');
+                    },
+                },
+            });
+            window.sessionStorage.removeItem('wg-rebuild-tried'); // an earlier scene's try
+            // The seed's import marks its records as put there on purpose: not
+            // lost, and the log as older than them.
+            await (await import('/js/sync.js')).clearLogKeep();
+            window.localStorage.removeItem('wg-log-older-than-restore');
+            window.localStorage.removeItem('wg-reminders-gone');
+            (await import('/js/local-lost.js')).showHeldScreen('lost');
+            const title = { working: 'Bringing your records back', failed: 'aren’t back yet', tooLarge: 'are still on this phone', damaged: 'can be brought back' }[kind];
+            await until(() => window.document.querySelector('.wg-held')?.textContent.includes(title), STEP_MS, `the screen "${title}"`);
+        } else if (step.recordsBack) {
+            // Kit DL17: the note as the start after a rebuild shows it. The
+            // app reads its mark once per load: write it, reload, and once the
+            // note is up take the mark away, so the next scene has none.
+            const FLAG = 'wg-qa-records-back';
+            if (qa.memo.recordsBack) return;
+            const { deviceValues } = await import('/js/sync.js');
+            if (!window.sessionStorage.getItem(FLAG)) {
+                await deviceValues.set('recordsBack', step.recordsBack);
+                window.sessionStorage.setItem(FLAG, '1');
+                window.location.reload();
+                await new Promise(() => {}); // the next load runs the scene
+            }
+            window.sessionStorage.removeItem(FLAG);
+            await until(() => firstVisible('[data-section="records-back"]'), STEP_MS, 'the records-back note');
+            await window.CloudVault.closeRecordsBack();
+            qa.memo.recordsBack = true;
         } else if (step.localFeedback) {
             // Settings → Send feedback in local mode (bd med-ta2n.20) mounts
             // only where the shell has App Attest and base.post, which no QA
@@ -918,6 +1144,10 @@
             window.apiCall = (endpoint, method, ...rest) => (String(endpoint).startsWith('/api/health/overview') && (!method || method === 'GET')
                 ? Promise.resolve({})
                 : call(endpoint, method, ...rest));
+            // Boot restores the previous scene's tab (Health here), so the real
+            // read may be running already, and the tab step would join it: drop
+            // it, so the next read asks the stub (bd med-7hr6).
+            await window.DataStore.clearCached(window.healthOverviewCacheKey());
         } else if (step.emptyRecords) {
             // Progress with no weighted set (TA2, bd med-u7er.3): answer the
             // records read (stats.js reads it through apiCallDirect) with no
@@ -926,6 +1156,7 @@
             window.apiCallDirect = (endpoint, ...rest) => (endpoint === '/api/workout/records'
                 ? Promise.resolve({ records: [] })
                 : call(endpoint, ...rest));
+            await window.DataStore.clearCached('workout_records'); // as emptyOverview: workouts-stats runs before it
         } else if (step.kitNudge) {
             // The Emergency Kit nudge (bd med-ta2n.15) waits 2 days after
             // sign-in, and the cloud pass signs in fresh: answer the card's
@@ -1540,6 +1771,8 @@
         // inView: each selector's first visible match sits wholly between the
         // visible top and the viewport bottom, or the top of a bottom tab bar
         // (a desktop side rail is not a floor): reachable without scrolling.
+        // Nothing may lie over its centre either: a sheet the app opened on its
+        // own hides the target while every ready selector still matches (bd med-z3vh).
         if (def.inView && def.inView.length) {
             const { viewportTop, viewportBottom } = probes.focusContext;
             const bar = firstVisible('.wg-tabbar');
@@ -1548,8 +1781,10 @@
             probes.inView = def.inView.map((selector) => {
                 const el = firstVisible(selector);
                 const r = el && el.getBoundingClientRect();
-                return { selector, top: r ? r.top : null, bottom: r ? r.bottom : null, floor,
-                    ok: !!r && r.top >= viewportTop - 0.5 && r.bottom <= floor + 0.5 };
+                const hit = r && document.elementFromPoint ? document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2) : null; // jsdom has none
+                const coveredBy = hit && !el.contains(hit) && !hit.contains(el) ? hit.tagName.toLowerCase() + (hit.id ? `#${hit.id}` : '') + (hit.classList[0] ? `.${hit.classList[0]}` : '') : undefined;
+                return { selector, top: r ? r.top : null, bottom: r ? r.bottom : null, floor, coveredBy,
+                    ok: !!r && !coveredBy && r.top >= viewportTop - 0.5 && r.bottom <= floor + 0.5 };
             });
             if (probes.inView.some((v) => !v.ok)) failed.push('inView');
         }
@@ -1561,7 +1796,7 @@
     // eu-register.mjs): `want` is the choice Settings must have stored (a
     // relaunch keeps it). "us": local mode has no RxNav, so after the editor's
     // name commit (the scene's steps before) nothing checks and nothing loads.
-    // "eu": opens the editor and commits the name itself, timing the real
+    // "eu": opens the editor, commits the name and presses "Check name", timing the real
     // first load to the chip with a 50 ms timer probe (its worst lateness is
     // the freeze proxy; WebKit has no longtask entries and no heap API, so
     // memory is the runner's WebContent RSS log, matched by the epoch ms
@@ -1600,7 +1835,7 @@
             return realFetch.call(this, input, ...rest);
         };
         r.storedBefore = await cacheHit(ASSET);
-        // The editor's own path: open it, commit the name, wait for the chip.
+        // The editor's own path: open it, commit the name, press "Check name", wait for the chip.
         probe();
         r.firstAt = epoch();
         const t0 = window.performance.now();
@@ -1611,6 +1846,10 @@
         input.value = 'Candecor';
         input.dispatchEvent(new window.Event('input', { bubbles: true }));
         input.dispatchEvent(new window.Event('change', { bubbles: true }));
+        // ER14 (bd med-w6gx.37): opening and naming load nothing; the button does.
+        await until(() => document.getElementById('med-eu-check'), STEP_MS, 'Check name');
+        if (assetFetches) throw new Error('euRegister: the register loaded before "Check name"');
+        document.getElementById('med-eu-check').click();
         let progress = false;
         const end = Date.now() + 60000;
         while (!visible(document.getElementById('med-eu-chip'))) {
@@ -1742,9 +1981,485 @@
             fuel: all('#today-content [data-section="fuel"] .wg-stat__value').map(text),
             bp: all('#bp-list .wg-bp-reading-row').map((r) => ({ id: r.dataset.readingId, text: text(r) })),
             weight: all('#weight-list .wg-weight-history-row').map((r) => ({ id: r.dataset.weightId, text: text(r) })),
-            memo: qa.memo,
+            session: sessionState(),
+            foodDay: qa.memo.food ? { ...foodDayState(), head: foodSpot('.wg-section__head'), row: foodSpot('.wg-food-item-row'), more: foodSpot('.wg-swipe__more'), bar: screenRect(firstVisible('.wg-tabbar')) } : null,
+            memo: { ...qa.memo, food: undefined }, // in foodDay
             targets,
         };
+    }
+
+    // The page of an engine without scrollend: no event, and 'onscrollend' in
+    // window is false.
+    function hideScrollend() {
+        window.addEventListener('scrollend', (e) => e.stopImmediatePropagation(), true);
+        for (let o = window; o; o = Object.getPrototypeOf(o)) delete o.onscrollend;
+        if ('onscrollend' in window) throw new Error('onscrollend is still there');
+    }
+
+    // The Food log's day strip as the user sees it (bd med-v7g8). Days are counted
+    // back from today: `date` is the day in the data (the date filter), `list` the day
+    // of the rows on the page (null: none, 'mixed': of two days), `pos` where the
+    // strip stands in widths (1 = the day shown).
+    qa.foodDay = foodDayState;
+    function foodDayState() {
+        const strip = document.getElementById('food-days');
+        if (!strip || !qa.memo.food) return null;
+        const back = (ymd) => Math.round((new Date(`${localDate(new Date())}T00:00:00`) - new Date(`${ymd}T00:00:00`)) / 86400000);
+        const days = new Set(Array.from(document.querySelectorAll('#food-list .wg-food-item-row .wg-row__value')).map((r) => parseInt(r.textContent, 10) - 100));
+        return {
+            shown: visible(strip),
+            date: back(document.getElementById('food-date-filter').value),
+            nav: document.getElementById('food-date-text').textContent,
+            list: days.size === 1 ? [...days][0] : days.size ? 'mixed' : null,
+            rows: document.querySelectorAll('#food-list .wg-food-item-row').length,
+            pos: strip.clientWidth ? +(strip.scrollLeft / strip.clientWidth).toFixed(3) : null,
+            boxes: Array.from(strip.children).filter((b) => b.offsetWidth).length,
+            neighbours: [strip.firstElementChild.textContent, strip.lastElementChild.textContent],
+            top: Math.round(window.scrollY),
+            actions: document.querySelectorAll('#food-list .wg-swipe--open').length,
+            sheet: !!firstVisible('mt-modal, .wg-sheet, .mt-confirm-modal'),
+            trace: qa.memo.food,
+        };
+    }
+
+    // Where the strip lies in screen pixels, and everything in it (itself included)
+    // with a vertical scroll range of its own (Andy, med-mtpw: a strip off the pixel
+    // grid with such a box at its end loses the next sideways swipe).
+    qa.foodGeometry = () => {
+        const strip = document.getElementById('food-days');
+        const r = strip.getBoundingClientRect();
+        const k = window.devicePixelRatio;
+        const own = [strip, ...strip.querySelectorAll('*')].filter((e) => e.scrollHeight > e.clientHeight && /auto|scroll|hidden/.test(window.getComputedStyle(e).overflowY) && e.clientHeight);
+        return {
+            dpr: k, top: +(r.top * k).toFixed(3), height: +(r.height * k).toFixed(3), page: [Math.round(window.scrollY), document.documentElement.scrollHeight - window.innerHeight],
+            vertical: own.map((e) => [e.id || String(e.className), e.scrollHeight - e.clientHeight, window.getComputedStyle(e).overflowY]),
+        };
+    };
+
+    // For a native touch: the middle one of the elements a finger can reach.
+    function foodSpot(sel) {
+        const all = Array.from(document.querySelectorAll(`#food-list ${sel}`)).filter(visible).map((e) => screenRect(e))
+            .filter((r) => r.y > 130 && r.y + r.h < window.innerHeight - 90);
+        return all[Math.floor(all.length / 2)] || null;
+    }
+
+    // `logs`: every stored food log of the 15 days, read again each second.
+    // `changes`: each day change, [from, to, ms the middle box then stood in view
+    // with the rows of the day before, ms with none].
+    async function traceFood() {
+        const strip = document.getElementById('food-days');
+        const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null };
+        qa.foodLogs = async () => {
+            const groups = await window.apiCall(`/api/food/log?date=${localDate(new Date())}&days=15`, 'GET') || [];
+            return groups.flatMap((g) => g.logs || []).map((l) => [l.id, l.name, l.weight, l.calories, l.eaten_at].join(' ')).sort().join('\n');
+        };
+        qa.foodSum = (s) => {
+            let h = 0;
+            for (const c of s) h = (h * 31 + c.charCodeAt(0)) | 0;
+            return `${s ? s.split('\n').length : 0} logs, ${h}`;
+        };
+        const sum = async () => {
+            const was = t.logs;
+            t.logs = qa.foodSum(await qa.foodLogs());
+            if (was && was !== t.logs) qa.again?.();
+        };
+        await sum();
+        window.setInterval(sum, 1000);
+        traceTouches(() => strip, () => {});
+        // For XCUITest, which can't reach into the page: the first three taps on the
+        // title each freeze the page once, 150, 300 and 850 ms from the second scroll
+        // event after the next swipe's lift; the fourth tells the page it is offline.
+        const freezes = [150, 300, 850];
+        t.froze = [];
+        document.querySelector('#food-view .wg-appbar__title').addEventListener('click', () => {
+            const ms = freezes.shift();
+            if (!ms) {
+                Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => false });
+                window.dispatchEvent(new window.Event('offline'));
+                t.offline = true;
+                return;
+            }
+            strip.addEventListener('touchend', () => {
+                let seen = 0;
+                const moved = () => {
+                    if (++seen < 2) return;
+                    strip.removeEventListener('scroll', moved);
+                    window.requestAnimationFrame(() => {
+                        t.froze.push([ms, +(strip.scrollLeft / strip.clientWidth).toFixed(2)]);
+                        const end = window.performance.now() + ms;
+                        while (window.performance.now() < end) { /* the page is busy */ }
+                    });
+                };
+                strip.addEventListener('scroll', moved);
+            }, { once: true });
+        });
+        let date = foodDayState().date;
+        let last = window.performance.now();
+        let was = 0; // what the frame before left on screen: 2 old rows, 3 none, 0 the right ones
+        const frame = () => {
+            const now = window.performance.now();
+            const s = foodDayState();
+            if (was) t.changes.at(-1)[was] += Math.round(now - last);
+            if (s.date !== date) {
+                t.changes = [...t.changes.slice(-59), [date, s.date, 0, 0]];
+                date = s.date;
+            }
+            was = t.changes.length && s.pos !== null && Math.abs(s.pos - 1) < 0.5 && s.list !== s.date ? (s.list === null ? 3 : 2) : 0;
+            last = now;
+            const g = window.__swipeTrace.at(-1);
+            if (g) t.gesture = { ...g, at: g.at.filter((_, i) => i === g.at.length - 1 || i % Math.ceil(g.at.length / 40) === 0) };
+            window.requestAnimationFrame(frame);
+        };
+        window.requestAnimationFrame(frame);
+    }
+
+    // Entries right after a day swipe, for XCUITest (Android's twin reads the page
+    // itself: android/qa/scenarios/food-swipe-entries.mjs). The finger swipes and
+    // taps a row, its More or Add; what that opens is finished here through its own
+    // buttons, then all stored logs are compared with those before. `down` is what
+    // the finger came down on: the visible date (days back) and the row's text. An
+    // edit or a delete must be of that day, an added entry at the day and time its
+    // sheet shows. Every third Add picks a time by hand. The title: a first tap
+    // slows every food read by 700 ms, a second one tells the page it is offline.
+    // `busy`: the entry being finished; the finger must not come again meanwhile.
+    // `nav`: when Save was pressed, the page went back or a tab opened (ms); an own
+    // back() the app got its answer to is "answered", any other one "popstate".
+    // `taps`: fingers that came down and up on the strip or Add without moving, and
+    // `beats`: seconds this page has run: a frozen page's report is old, not idle.
+    // `logs`: what is stored by the entries counted in `n`, to compare with t.logs.
+    async function foodGate(t) {
+        const sleep = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
+        const el = (id) => document.getElementById(id);
+        const midnight = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        const back = (d) => Math.round((midnight(new Date()) - midnight(d)) / 86400000);
+        const readDay = (text) => { // "dd.mm" on the page
+            const m = /(\d\d)\.(\d\d)/.exec(text);
+            for (let n = 0; m && n < 40; n++) {
+                const d = new Date();
+                d.setDate(d.getDate() - n);
+                if (d.getDate() === +m[1] && d.getMonth() + 1 === +m[2]) return n;
+            }
+            return null;
+        };
+        const lines = async () => (await qa.foodLogs()).split('\n');
+        const when = (line) => { const d = new Date(line.split(' ').at(-1)); return [back(d), d.getHours() * 60 + d.getMinutes()]; };
+        const shut = (id) => el(id).classList.contains('hidden');
+        const menu = () => document.querySelector('#food-list .wg-menu:not([hidden]) .wg-menu__item--danger');
+        const g = t.gate = { n: 0, bad: [], last: null, busy: null, nav: [], taps: 0, beats: 0 };
+        window.setInterval(() => { g.beats += 1; qa.again?.(); }, 1000);
+        const spot = (e) => el('food-days').contains(e.target) || !!e.target.closest('#add-food-inline-btn');
+        let still = false;
+        window.addEventListener('touchstart', (e) => { still = spot(e); }, { capture: true, passive: true });
+        window.addEventListener('touchmove', () => { still = false; }, { capture: true, passive: true });
+        window.addEventListener('touchend', () => { if (still) g.taps += 1; still = false; }, { capture: true, passive: true });
+        const note = (what) => { g.nav = [...g.nav.slice(-29), [Math.round(window.performance.now()), what]]; };
+        const goBack = window.History.prototype.back;
+        window.History.prototype.back = function back() { note('back()'); return goBack.call(this); };
+        window.addEventListener('popstate', () => note('popstate'), true);
+        const stop = window.Event.prototype.stopImmediatePropagation;
+        window.Event.prototype.stopImmediatePropagation = function stopNow() {
+            if (this.type === 'popstate') note('answered');
+            return stop.call(this);
+        };
+        new window.MutationObserver(() => note(`tab ${window.AppStore.get('currentTab')}`)).observe(el('food-view'), { attributes: true, attributeFilter: ['class'] });
+        let slow = 0;
+        const real = window.apiCall;
+        window.apiCall = async (url, method = 'GET', ...rest) => {
+            if (slow && method === 'GET' && url.startsWith('/api/food/')) await sleep(slow);
+            return real(url, method, ...rest);
+        };
+        document.querySelector('#food-view .wg-appbar__title').addEventListener('click', () => {
+            if (!slow && !t.offline) { slow = 700; return; }
+            slow = 0;
+            Object.defineProperty(window.navigator, 'onLine', { configurable: true, get: () => false });
+            window.dispatchEvent(new window.Event('offline'));
+            t.offline = true;
+        });
+        let down = null;
+        window.addEventListener('touchstart', (e) => {
+            if (spot(e)) {
+                const row = e.target.closest('.wg-food-item-row');
+                down = {
+                    day: readDay(el('food-date-text').textContent), pos: foodDayState().pos,
+                    row: row && [row.querySelector('.wg-row__title').textContent.trim(), parseInt(row.querySelector('.wg-row__value').textContent, 10)],
+                };
+            }
+        }, { capture: true, passive: true });
+
+        let stored = await lines();
+        g.logs = qa.foodSum(stored.join('\n'));
+        let adds = 0;
+        const finish = async (op) => {
+            const under = readDay(el('food-date-text').textContent);
+            const e = { id: `${op[0].toUpperCase()}${g.n + 1}`, op, down };
+            const bad = (why) => { e.why = (e.why ? `${e.why}; ` : '') + why; };
+            if (op === 'delete') {
+                await sleep(300);
+                if (!menu()) return; // drawn anew, the menu went with it: the finger comes again
+                menu().click();
+            } else {
+                if (op === 'add') {
+                    if (++adds % 3 === 0) {
+                        const at = new Date();
+                        at.setDate(at.getDate() - 2);
+                        el('food-add-datetime').value = `${localDate(at)}T12:30`;
+                        el('food-add-datetime').dispatchEvent(new window.Event('change', { bubbles: true }));
+                    }
+                    const sheetDay = () => `${el('food-add-title').textContent} ${el('food-add-time-label').textContent.replace(/\d\d:\d\d/, '')}`; // another day is the title (med-26wb)
+                    const label = sheetDay();
+                    await sleep(6000); // the test swipes over the open sheet
+                    if (sheetDay() !== label) bad('the sheet changed its day');
+                    el('food-add-manual-btn').click();
+                }
+                await sleep(1000);
+                const put = (id, v) => { el(id).value = v; el(id).dispatchEvent(new window.Event('input', { bubbles: true })); };
+                put('food-name', e.id);
+                if (op === 'add') for (const [f, v] of [['weight', 100], ['carbs', 10], ['protein', 10], ['fat', 1]]) put(`food-${f}`, v);
+                e.sheet = el('food-datetime-label').textContent;
+                if (readDay(el('food-date-text').textContent) !== (op === 'add' ? under : down.day)) bad('the day changed under the open sheet');
+                note(`save ${e.id}`);
+                el('food-modal-save-btn').click();
+            }
+            const same = stored.join('\n');
+            let now = stored;
+            for (let i = 0; i < 30 && now.join('\n') === same; i++) { await sleep(500); now = await lines(); }
+            await sleep(700); // a second write would show here
+            now = await lines();
+            const gone = stored.filter((l) => !now.includes(l));
+            const added = now.filter((l) => !stored.includes(l));
+            if (op === 'add') {
+                const hm = /(\d\d):(\d\d)/.exec(e.sheet);
+                const says = [/Today/.test(e.sheet) ? 0 : /Yesterday/.test(e.sheet) ? 1 : readDay(e.sheet), hm && +hm[1] * 60 + +hm[2]];
+                e.stored = added[0] && when(added[0]);
+                if (gone.length || added.length !== 1) bad('not exactly one entry added');
+                else if (`${e.stored}` !== `${says}`) bad('not at the day and time the sheet shows');
+                else if (adds % 3 && e.stored[0] !== under) bad('not on the day on screen'); // every third picks another day
+            } else {
+                // No row: a slow list was drawn between the finger's down and up; the stored day decides.
+                const rows = stored.filter((l) => down.row && l.includes(` ${down.row[0]} `) && Math.round(+l.split(' ').at(-2)) === down.row[1]);
+                if (down.row && !rows.length || rows.some((l) => when(l)[0] !== down.day)) bad('the row under the finger is of another day than the date on screen');
+                e.stored = gone[0] && when(gone[0]);
+                if (gone.length !== 1 || added.length !== (op === 'edit' ? 1 : 0)) bad('not exactly one entry changed');
+                else if (e.stored[0] !== down.day) bad('of another day than the one on screen');
+                else if (op === 'edit' && `${when(added[0])}` !== `${e.stored}`) bad('the edit moved the entry');
+            }
+            if (e.why) g.bad.push({ ...e, gone, added });
+            stored = now;
+            g.logs = qa.foodSum(stored.join('\n'));
+            g.last = e;
+            g.n += 1;
+        };
+        (async () => {
+            for (;;) {
+                await sleep(200);
+                const op = !shut('food-add-sheet') ? 'add' : !shut('food-modal') ? 'edit' : menu() ? 'delete' : null;
+                if (!op) continue;
+                g.busy = op;
+                qa.again?.(); // nothing else on the page may change: the report would stay old
+                await finish(op);
+                // Stored, but the app closes the sheet only later on a slow phone: still
+                // the same one, not another entry (run 51474045746).
+                while (!shut('food-add-sheet') || !shut('food-modal')) await sleep(200);
+                g.busy = null;
+                qa.again?.();
+            }
+        })();
+    }
+
+    // The open workout session as the user sees it (bd med-gvp5). `box` is the
+    // box in view (null between two), `filled` the ones with content, `live`
+    // the ones that are not inert.
+    qa.session = sessionState;
+    function sessionState() {
+        const st = window.WorkoutSessionsState;
+        const strip = document.querySelector('#workout-session-logs > .wg-session-strip');
+        if (!st || !st.ui || !strip) return null;
+        const boxes = Array.from(strip.children);
+        const box = visible(strip) ? boxes.findIndex((b) => Math.abs(b.getBoundingClientRect().left - strip.getBoundingClientRect().left) <= 1) : -1;
+        const idx = (ok) => boxes.map((b, i) => (ok(b) ? i : -1)).filter((i) => i >= 0);
+        return {
+            open: visible(document.getElementById('workout-session-modal')),
+            current: st.ui.addStep ? boxes.length - 1 : st.ui.current,
+            box: box < 0 ? null : box,
+            name: box < 0 ? null : (boxes[box].querySelector('.wg-ex__name') || {}).textContent,
+            top: box < 0 ? null : Math.round(boxes[box].scrollTop),
+            room: box < 0 ? null : boxes[box].scrollHeight - boxes[box].clientHeight,
+            filled: idx((b) => b.firstChild), live: idx((b) => !b.hasAttribute('inert')),
+            sets: st.logs.map((l) => (l.sets || []).length),
+            done: st.logs.map((l) => (l.sets || []).map((s) => Object.entries(s).sort().map((e) => e.join('=')).join(' ')).join(' | ')), // every field; an added set only appends
+            notes: st.logs.map((l) => l.notes || ''),
+            rest: visible(document.getElementById('workout-session-rest')),
+            prompt: !!firstVisible('.mt-confirm-modal'),
+            strip: qa.memo.strip,
+        };
+    }
+
+    // Per frame while the strip is off a box start: how many frames, and in
+    // how many of them a box in view was empty. `path`: each box it stood on,
+    // with the exercise shown there. `touches`: ms between finger-downs.
+    // `ticks`: every click a set's tick got, so a set that changed without a
+    // meant tap shows whether a touch pressed it; `ignored`: the ones the app
+    // stopped because the strip was moving. `off`: px between the strip and
+    // the exercise at each finger-down.
+    // A tap on the session's title holds the strip 10 px off its exercise for
+    // 12 s: XCUITest can't touch within a real movement (about 2 s between
+    // touches), so this is how a real tap meets a strip that isn't standing.
+    // Without scrollend the first tap leaves it 0.3 of a width off instead, with
+    // no snap until it stands again: where Chromium 113 stops when it drops its
+    // own snap. Only the app can bring it back from there.
+    // `settled`: ms from the last scroll event to each change of the exercise
+    // by a swipe: without scrollend never less than the app's quiet time.
+    // `clicks`: the pointerId each click carried. `gesture`: the last touch, traceTouches.
+    function traceStrip() {
+        const t = qa.memo.strip = { scrollend: 'onscrollend' in window, frames: 0, blank: 0, path: [], touches: [], off: [], ticks: [], ignored: [], settled: [], clicks: [] };
+        const live = () => document.querySelector('#workout-session-logs > .wg-session-strip');
+        const touch = traceTouches(live, () => changed());
+        let titleTaps = 0;
+        let parked = false;
+        let current = 0;
+        let clicked = false; // since the last finger-down: then the change was a button's
+        document.addEventListener('click', (e) => {
+            clicked = true;
+            t.clicks = [...t.clicks.slice(-5), `${e.pointerType || 'no type'} ${e.pointerId === undefined ? 'no pointerId' : e.pointerId}`];
+        }, { capture: true });
+        let down = 0;
+        let ticked = null;
+        document.addEventListener('click', (e) => {
+            const tick = e.target.closest && e.target.closest('.wg-session-strip .wg-set__done');
+            ticked = null;
+            if (!tick) return;
+            const card = tick.closest('.wg-session-strip__box');
+            ticked = `exercise ${Array.from(card.parentNode.children).indexOf(card)}, set ${Array.from(card.querySelectorAll('.wg-set__done')).indexOf(tick)}, ${Math.round(window.performance.now()) - down} ms after finger-down`;
+            t.ignored.push(ticked);
+        }, { capture: true });
+        document.addEventListener('click', () => { if (ticked) t.ticks.push(t.ignored.pop()); }); // it got through
+        document.addEventListener('touchstart', () => {
+            const now = Math.round(window.performance.now());
+            t.touches = [...t.touches.slice(-5), now - down];
+            down = now;
+            clicked = false;
+            const s = live();
+            const k = (sessionState() || {}).current;
+            t.off = [...t.off.slice(-5), s && s.children[k] ? Math.round(s.scrollLeft - s.children[k].offsetLeft) : null];
+        }, { passive: true, capture: true });
+        document.getElementById('workout-session-modal-heading').addEventListener('click', () => {
+            const s = live();
+            const at = s.children[sessionState().current].offsetLeft;
+            const end = window.performance.now() + 12000;
+            s.style.scrollSnapType = 'none';
+            if (!t.scrollend && !titleTaps++) {
+                s.scrollLeft = at + Math.round(s.clientWidth * 0.3);
+                parked = true;
+                return;
+            }
+            const hold = () => {
+                if (window.performance.now() > end) { s.style.scrollSnapType = ''; return; }
+                s.scrollLeft = at + 10 + (Math.round(window.performance.now() / 100) % 2); // keeps the scroll events coming
+                window.requestAnimationFrame(hold);
+            };
+            hold();
+        });
+        // Also asked before each scroll event counts: one that follows the change in
+        // the same frame is not the movement the change waited for.
+        const changed = () => {
+            const ui = window.WorkoutSessionsState.ui || {};
+            const now = ui.addStep ? 'next' : ui.current;
+            if (now === undefined || now === current) return;
+            current = now;
+            if (!clicked) t.settled = [...t.settled.slice(-11), Math.round(window.performance.now() - touch.moved)];
+        };
+        const frame = () => {
+            if (qa.memo.strip !== t) return;
+            const strip = live();
+            changed();
+            if (parked && sessionState().box !== null) { parked = false; strip.style.scrollSnapType = ''; }
+            const g = window.__swipeTrace.at(-1);
+            if (g) t.gesture = { ...g, path: undefined, at: g.at.filter((_, i) => i === g.at.length - 1 || i % Math.ceil(g.at.length / 40) === 0) };
+            if (strip && strip.clientWidth) {
+                const view = strip.getBoundingClientRect();
+                const seen = Array.from(strip.children).map((b, i) => ({ b, i, r: b.getBoundingClientRect() }))
+                    .filter(({ r }) => r.right > view.left + 1 && r.left < view.right - 1);
+                if (seen.some(({ b }) => !b.firstChild)) t.blank++;
+                if (seen.length > 1) t.frames++;
+                else if (seen.length === 1) {
+                    const at = `${seen[0].i} ${(seen[0].b.querySelector('.wg-ex__name') || {}).textContent}`;
+                    if (t.path.at(-1) !== at) t.path = [...t.path.slice(-11), at];
+                }
+            }
+            window.requestAnimationFrame(frame);
+        };
+        window.requestAnimationFrame(frame);
+    }
+
+    // window.__swipeTrace: what each touch was for the page. `ms`: its real length;
+    // `at`: [ms since the finger-down, where the strip stood in widths], per frame
+    // until 2.5 s after the lift; `still`: how long the strip hadn't moved before
+    // the finger-down, from the two events' own times, as the app decides (bd
+    // med-iyim); `heard`: the same by the clock when the page got them;
+    // `late`: how long after its own time the page got the finger-down, never
+    // negative unless another clock stamped it; `end` and `pointer`: touchend or touchcancel, pointerup or
+    // pointercancel; `path`: [event, ms since the finger-down, x, y] of each touch event;
+    // `click`: the click it became, if any. Returns when the strip last moved; `before`
+    // runs ahead of each move.
+    function traceTouches(live, before) {
+        const all = (window.__swipeTrace = []);
+        const seen = { moved: 0, stamp: 0, left: null };
+        const on = { passive: true, capture: true };
+        let id = null; // pointerdown comes ahead of its touchstart
+        let still = 0;
+        let late = 0;
+        window.addEventListener('pointerdown', (e) => {
+            id = e.pointerId;
+            still = Math.floor((e.timeStamp - seen.stamp) * 10) / 10;
+            late = Math.round((window.performance.now() - e.timeStamp) * 10) / 10;
+        }, on);
+        window.addEventListener('click', (e) => {
+            const g = e.pointerId > 0 && all.findLast((x) => x.id === e.pointerId);
+            if (g) g.click = { on: String(e.target.className), field: e.target.dataset.field, x: Math.round(e.clientX), y: Math.round(e.clientY) };
+        }, on);
+        window.addEventListener('scroll', (e) => {
+            if (e.target !== live()) return;
+            before();
+            seen.moved = window.performance.now();
+            if (e.target.scrollLeft === seen.left) return;
+            seen.left = e.target.scrollLeft;
+            seen.stamp = e.timeStamp;
+        }, on);
+        window.addEventListener('scrollend', (e) => { if (e.target === live() && all.length) all.at(-1).scrollendAt = Math.round(window.performance.now() - all.at(-1).t0); }, on);
+        for (const type of ['pointerup', 'pointercancel']) window.addEventListener(type, () => { if (all.length) all.at(-1).pointer = type; }, on);
+        window.addEventListener('touchstart', (e) => {
+            const from = window.performance.now();
+            const g = { t0: Math.round(from), ms: null, moves: 0, dx: 0, on: String(e.target.className), at: [], still, late, heard: Math.round(from - seen.moved), end: null, pointer: null, id, path: [] };
+            const x = e.touches[0].clientX;
+            const log = (m) => { const p = m.changedTouches[0]; g.path.push([m.type, Math.round(m.timeStamp - e.timeStamp), Math.round(p.clientX), Math.round(p.clientY)]); };
+            log(e);
+            all.push(g);
+            const move = (m) => { g.moves++; g.dx = Math.round(m.changedTouches[0].clientX - x); log(m); };
+            const end = (m) => {
+                log(m);
+                g.ms = Math.round(m.timeStamp - e.timeStamp);
+                g.end = m.type;
+                g.endAt = Math.round(window.performance.now() - from); // when the page got it
+                window.removeEventListener('touchmove', move, on);
+                window.removeEventListener('touchend', end, on);
+                window.removeEventListener('touchcancel', end, on);
+            };
+            window.addEventListener('touchmove', move, on);
+            window.addEventListener('touchend', end, on);
+            window.addEventListener('touchcancel', end, on);
+            let last = 0;
+            const sample = () => {
+                const s = live();
+                const now = Math.round(window.performance.now() - from);
+                g.gap = Math.max(g.gap || 0, now - last); // the longest time between two frames
+                last = now;
+                const pos = s && s.clientWidth ? +(s.scrollLeft / s.clientWidth).toFixed(2) : null;
+                if (!g.at.length || g.at.at(-1)[1] !== pos) g.at.push([now, pos]);
+                if (all.at(-1) === g && (g.ms === null || now < g.ms + 2500)) window.requestAnimationFrame(sample);
+            };
+            sample();
+        }, on);
+        return seen;
     }
 
     // An element's rect in points of the web view's visible area (as paintRect).
@@ -1768,11 +2483,12 @@
             node.setAttribute('role', 'status');
             node.className = 'wg-qa-hidden';
         }
-        // WebKit drops everything outside an aria-modal that holds focus
-        // (mt-modal pages, sheets) from the accessibility tree, so XCUITest
-        // would lose the node: keep it inside that modal.
+        // WebKit drops everything outside an open aria-modal (mt-modal pages,
+        // sheets) from the accessibility tree, so XCUITest would lose the
+        // node: keep it inside the one that holds focus, else the last shown.
         const focused = document.activeElement;
-        const host = (focused && focused.closest && focused.closest('[aria-modal="true"]')) || document.body;
+        const host = (focused && focused.closest && focused.closest('[aria-modal="true"]'))
+            || Array.from(document.querySelectorAll('[aria-modal="true"]')).filter(visible).at(-1) || document.body;
         if (node.parentNode !== host) host.appendChild(node);
         node.setAttribute('aria-label', JSON.stringify(r));
         qa.report = r;
@@ -1785,6 +2501,7 @@
             clearTimeout(timer);
             timer = setTimeout(() => publish(report(def)), 150);
         };
+        qa.again = again;
         if (window.visualViewport) {
             window.visualViewport.addEventListener('resize', again);
             window.visualViewport.addEventListener('scroll', again);

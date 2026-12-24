@@ -197,6 +197,7 @@ func TestPostTestPush_GoneDisablesSubscription(t *testing.T) {
 func TestPutSchedule_DeliveryValidation(t *testing.T) {
 	store := setupStore(t)
 	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
 	host := account.Subdomain + ".localhost"
 
 	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")

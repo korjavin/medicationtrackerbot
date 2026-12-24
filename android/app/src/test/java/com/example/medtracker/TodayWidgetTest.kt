@@ -113,6 +113,35 @@ class TodayWidgetTest {
         assertTrue(Widgets.drawn.isEmpty() && alarms.isEmpty())
     }
 
+    /** Without a widget the reminders are what they were before there was one: rows, mark, shade and alarm. */
+    @Test
+    fun withoutAWidgetTheRemindersAreUntouched() {
+        Widgets.ids = intArrayOf()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        val am = c.getSystemService(AlarmManager::class.java)
+        Notifications.schedule(c, "a.test", JSONArray()
+            .put(JSONObject().put("fireAtUnix", now + 3).put("body", "b").put("tag", "s:1"))
+            .put(JSONObject().put("fireAtUnix", now + 900).put("body", "b").put("tag", "s:2")))
+        Notifications.Fire().onReceive(c, Intent()) // s:1 is in the shade, the alarm is at s:2
+        fun reminders() = listOf(
+            c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).all.toMap(),
+            nm.activeNotifications.map { it.tag },
+            shadowOf(am).scheduledAlarms.map { shadowOf(it.operation).savedIntent.component?.className to it.triggerAtMs },
+        )
+        val before = reminders()
+        assertEquals(listOf("s:1"), before[1])
+        assertEquals("only the reminders' alarm", listOf(Notifications.Fire::class.java.name to (now + 900) * 1000), before[2])
+        TodayWidget.refresh(c) // app start
+        assertEquals(false, TodayWidget.set(c, "a.test", list()))
+        TodayWidget().onReceive(c, Intent(Intent.ACTION_TIMEZONE_CHANGED))
+        TodayWidget().onReceive(c, Intent(Intent.ACTION_TIME_CHANGED))
+        TodayWidget.clear(c)
+        assertEquals(before, reminders())
+        assertFalse(file.exists())
+        assertTrue(Widgets.drawn.isEmpty())
+    }
+
     @Test
     fun removingTheLastWidgetDeletesTheFile() {
         TodayWidget.set(c, "a.test", list())

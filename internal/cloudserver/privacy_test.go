@@ -59,7 +59,7 @@ func TestRouter_PrivacyPage(t *testing.T) {
 
 // The policy text carries {{HOST}} / {{CONTACT}}; the deployment fills them in.
 func TestRenderPrivacyPage_Placeholders(t *testing.T) {
-	body := string(renderPrivacyPage(docs.PrivacyPolicy, "example.test", "privacy@example.test", "MyHealthBot", "its developer"))
+	body := string(renderPublicPage(docs.PrivacyPolicy, "example.test", "privacy@example.test", "MyHealthBot", "its developer"))
 	for _, want := range []string{"<code>example.test</code>", `<a href="mailto:privacy@example.test">`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q", want)
@@ -71,7 +71,7 @@ func TestRenderPrivacyPage_Placeholders(t *testing.T) {
 }
 
 func TestRenderPrivacyPage_NoContact(t *testing.T) {
-	body := string(renderPrivacyPage(docs.PrivacyPolicy, "example.test", "", "MyHealthBot", "its developer"))
+	body := string(renderPublicPage(docs.PrivacyPolicy, "example.test", "", "MyHealthBot", "its developer"))
 	if !strings.Contains(body, "the in-app feedback form") {
 		t.Error("empty contact should point at the in-app feedback form")
 	}
@@ -119,7 +119,7 @@ func TestDocs_NoRealDomainsOrEmails(t *testing.T) {
 }
 
 func TestRenderPrivacyPage_NameAndOperator(t *testing.T) {
-	body := string(renderPrivacyPage(docs.PrivacyPolicy, "example.test", "", "Acme Health", "Acme Ltd"))
+	body := string(renderPublicPage(docs.PrivacyPolicy, "example.test", "", "Acme Health", "Acme Ltd"))
 	for _, want := range []string{"<title>Acme Health — Privacy Policy</title>", "<h1>Acme Health — Privacy Policy</h1>", "run by Acme Ltd"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q", want)
@@ -130,12 +130,32 @@ func TestRenderPrivacyPage_NameAndOperator(t *testing.T) {
 	}
 }
 
+// bd med-w6gx.47: the policy names the trial's AI company from the settings the
+// consent text uses, and never guesses one.
+func TestRenderPrivacyPage_TrialAICompany(t *testing.T) {
+	for _, tc := range []struct{ text, photos, want string }{
+		{"", "", "to the AI provider we chose."},
+		{"", "Photo Co", "to the AI provider we chose."},
+		{"two\nlines", "", "to the AI provider we chose."},
+		{" Text & Co ", "", "to the AI provider we chose (Text &amp; Co)."},
+		{"Text Co", "Text Co", "to the AI provider we chose (Text Co)."},
+		{"Text Co", "Photo Co", "to the AI provider we chose (Text Co for text, Photo Co for photos)."},
+	} {
+		t.Setenv("TRIAL_AI_PROVIDER_NAME", tc.text)
+		t.Setenv("TRIAL_AI_PHOTO_PROVIDER_NAME", tc.photos)
+		body := string(renderPublicPage(docs.PrivacyPolicy, "example.test", "", "MyHealthBot", "its developer"))
+		if !strings.Contains(strings.ReplaceAll(body, "\n", " "), tc.want) {
+			t.Errorf("text %q, photos %q: body missing %q", tc.text, tc.photos, tc.want)
+		}
+	}
+}
+
 func TestRenderPrivacyPage_ContactNotEmailAndNoReexpansion(t *testing.T) {
-	body := string(renderPrivacyPage(docs.PrivacyPolicy, "example.test", "not-an-email", "MyHealthBot", "its developer"))
+	body := string(renderPublicPage(docs.PrivacyPolicy, "example.test", "not-an-email", "MyHealthBot", "its developer"))
 	if strings.Contains(body, "not-an-email") || !strings.Contains(body, "the in-app feedback form") {
 		t.Error("non-email contact must fall back to the feedback-form text")
 	}
-	body = string(renderPrivacyPage(docs.PrivacyPolicy, "example.test", "", "{{HOST}}", "its developer"))
+	body = string(renderPublicPage(docs.PrivacyPolicy, "example.test", "", "{{HOST}}", "its developer"))
 	if !strings.Contains(body, "<h1>{{HOST}} — Privacy Policy</h1>") {
 		t.Error("NAME value was re-expanded")
 	}

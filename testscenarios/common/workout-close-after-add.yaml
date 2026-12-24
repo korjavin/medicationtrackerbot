@@ -1,0 +1,16 @@
+id: workout-close-after-add
+title: A workout closed right after adding an exercise stays closed, and the exercise is in it
+platforms: [web, android, ios]
+preconditions:
+  - A running workout
+steps:
+  - Add an exercise and close the workout at once, before the list has settled
+  - Wait a few seconds, then open the workout again
+invariants:
+  - The workout does not open again by itself, and no error is shown
+  - The added exercise is there once, with no set done
+covered_by:
+  web: 'web/static/js/tests/features.workout-sessions.test.js#closing right after the add keeps the session closed'
+  android: manual  # partial: the same page code, tested on the web only
+  ios: manual  # partial: the same page code, tested on the web only
+source: [med-clw6]

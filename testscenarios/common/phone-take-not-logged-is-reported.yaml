@@ -1,0 +1,24 @@
+id: phone-take-not-logged-is-reported
+title: A phone Take that could not be logged is reported at the next open
+platforms: [android, ios]
+preconditions:
+  - The app shell supports notification actions, and a dose reminder is on this phone
+  - The same account is open on a second device
+steps:
+  - On the second device, archive that medicine or change its time
+  - On the phone, without opening the app, press Take on the reminder
+  - Open and unlock the app
+invariants:
+  - A dialog reads "Take not logged for <medicine> <time>" with the press time and the reason, and says to look in Meds first; several doses give one dialog, "Take not logged for N doses", naming at most four
+  - Nothing is logged by the dialog or the press; stock is unchanged
+  - Open Meds lands on Meds → Timeline under a note with the dialog's title ("If the dose is not marked taken below, log it."), and for several doses its list ("Log any you took that are not marked taken below."); Close only closes, and has the focus
+  - The dialog comes once, and never behind the unlock or over the first-run screen (there it waits for a later open)
+  - A press replayed while the app is in the background is reported when the app is next shown
+  - A dose moved to another time (schedule edit, time-zone plan) and already taken, skipped or deleted there is not reported; still open there, it is
+  - A dose changed in the app after the press and still open is reported too
+  - A dose already taken, skipped or deleted by the user is never named or counted, and a Snooze is never reported
+  - A Take that lands shows only the receipt toast
+covered_by:
+  android: manual  # partial: web/cloud/js/tests/inbox-apply.test.js "a Take that could not be logged (WD17)" drives queued presses through the drain (copy, count, ack, first-run hold, landing call); tests/visual scenes today-take-not-logged* show the dialog; the shell's queue and the second device need a device check
+  ios: manual  # partial: same page-side tests as android
+source: [med-3p2h.4]
