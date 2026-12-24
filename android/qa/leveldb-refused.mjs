@@ -5,7 +5,7 @@
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { crc32c, mask, parseLog } from './leveldb-log.mjs';
+import { crc32c, mask, parseLog, repairSize } from './leveldb-log.mjs';
 
 const BLOCK = 32768;
 let seed = 7;
@@ -88,7 +88,9 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
   const seen = new Set();
   let badAndReports = 0; let badButOpens = 0; let notBadButReports = 0; let neither = 0;
   const check = (log, name) => {
-    const { bad } = parseLog(log); const { reports } = engine(log);
+    const { bad } = parseLog(log); const { reports, records } = engine(log);
+    const keep = repairSize(log); // what the cut leaves gives the reader every record it gave before
+    if (keep !== null) assert.deepEqual(engine(log.subarray(0, keep)), { reports: [], records }, name);
     seen.add(createHash('md5').update(log).digest('base64'));
     if (bad && reports.length) badAndReports++; else if (bad) badButOpens++; else if (reports.length) notBadButReports++; else neither++;
     if (Boolean(bad) !== reports.length > 0) console.log(name ?? 'a random log', log.length, bad, reports);

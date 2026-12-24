@@ -1783,11 +1783,13 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
   no data is written, so it needs no room. Never a copy.
 - **Order:** the blobs first. Next to a fresh database the engine deletes a blob folder it
   finds. Killed between the two, the next start still finds the damaged log and moves the rest
-  to the same number. `LOCK` goes along, still held. With a bad log the MANIFEST is only read.
+  to the same number. `LOCK` goes along, still held. Both files are read before either
+  is cut: when one is bad, the other's unfinished end stays too.
 - **The person** sees the loss screen, as after a deletion: the page finds no records under
   `has-data`. The texts are the same. With less than about 100 KB free the engine can't make a
   new database either: then first "can't be opened right now", and the loss screen once there is room.
-- **A move that fails** changes nothing: the blobs go back, the start goes on and the engine
+- **A move that fails** loses nothing: the blobs go back (if that fails too, they stay in
+  `no_backup` until an erase), the start goes on and the engine
   deletes the database, as before this. One line says so. No copy, no second try.
 - **Deleted by an erase only:** `local.reset` (Settings → Erase) and the wipe of "Join and
   erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
@@ -1798,7 +1800,10 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 - **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
 
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
-where the engine's deletion used to make room for a restore. A database whose state was still
+where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
+itself end as a damaged database: it is set aside too, and each further try can take more room.
+**Not back below this version:** an older build doesn't know these folders, so its erase answers
+that all is deleted and leaves them. A database whose state was still
 `none` (LocalState) opens as a new install without a word, as before. With no room at all the
 diagnostics line may never reach the disk. A WebView from 160.0.8195.60 on is not checked, so nothing is
 set aside there.

@@ -125,17 +125,16 @@ internal object LogCut {
             val held = try { ch.tryLock() } catch (_: OverlappingFileLockException) { null }
             if (held == null) return IN_USE
             bad = false
+            // Read before either is cut: when one of them is damaged, the folder goes as it is.
+            val read = cutManifest(dir, write = false)
             // The hook is acceptance 11's forced failure.
-            val log = guarded { DebugHooks.logCut(c); cutIn(dir) }
+            val log = guarded { DebugHooks.logCut(c); cutIn(dir, write = !bad) }
             if (bad) {
-                // The folder goes as it is, so the MANIFEST is only read.
-                val other = cutManifest(dir, write = false)
                 val aside = setAside(c, dir)
-                said(c, "log", t0, log + aside) to if (other.startsWith(End.BAD.kind)) other + aside else other
+                fun line(kind: String) = if (kind.startsWith(End.BAD.kind)) kind + aside else kind
+                said(c, "log", t0, line(log)) to line(read)
             } else {
-                val since = said(c, "log", t0, log)
-                val other = cutManifest(dir)
-                since to if (bad) other + setAside(c, dir) else other
+                said(c, "log", t0, log) to cutManifest(dir)
             }
         } finally {
             try { ch.close() } catch (_: Throwable) {}
@@ -177,9 +176,12 @@ internal object LogCut {
 
     private const val ASIDE = "wg-aside-"
 
-    /** An erase: everything [setAside] ever moved. False when something is left. */
-    fun eraseAside(c: Context): Boolean =
-        c.noBackupFilesDir.listFiles { f -> f.name.startsWith(ASIDE) }.orEmpty().count { !it.deleteRecursively() } == 0
+    /** An erase: everything [setAside] ever moved. False when something is left, or when a folder that is there can't be read. */
+    fun eraseAside(c: Context): Boolean {
+        val place = c.noBackupFilesDir
+        val all = place.listFiles { f -> f.name.startsWith(ASIDE) } ?: return !place.exists()
+        return all.count { !it.deleteRecursively() } == 0
+    }
 
     /** One file's line, its time counted from [since]; answers up to when. An error here does not reach the other file. */
     private fun said(c: Context, file: String, since: Long, kind: String): Long {
@@ -202,13 +204,13 @@ internal object LogCut {
     }
 
     /** The log. Answers the kind (never a path or content) for the diagnostics line. */
-    fun cutIn(dir: File): String {
+    fun cutIn(dir: File, write: Boolean = true): String {
         val names = dir.list() ?: return "error list"
         // By number, never by time: a restored backup has any times. Only this one is written on.
         val newest = names.filter { Tables.LOG.matches(it) }
             .mapNotNull { n -> n.removeSuffix(".log").toULongOrNull()?.let { it to n } }
             .maxByOrNull { it.first }?.second
-        return if (newest == null) "no-log" else guarded { cut(File(dir, newest)) }
+        return if (newest == null) "no-log" else guarded { cut(File(dir, newest), write) }
     }
 
     /** The MANIFEST that CURRENT names, and no other. CURRENT is only read. */

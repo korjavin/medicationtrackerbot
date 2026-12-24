@@ -159,10 +159,10 @@ class LogCutTest {
             assertFalse(what, dir.exists() || blobs.exists())
             assertEquals(what, blobsBefore, tree(File(aside, "wg-aside-1.blob")))
             val there = tree(File(aside, "wg-aside-1.leveldb"))
-            // With a bad log not even the MANIFEST's unfinished end is cut; an unfinished log was, before the MANIFEST was read.
-            assertEquals(what, if (inLog) before else before + ("000007.log" to half.copyOf(164).toList()), there)
+            assertEquals("$what: the other file's unfinished end is not cut either", before, there)
             assertTrue("$what: $line", Regex("shell \\w+ cut bad size=\\d+ aside ms=\\d+$").containsMatchIn(line))
-            if (inLog) assertTrue("${lines("manifest")}", " cut unfinished size=224 ms=" in lines("manifest").single())
+            val other = lines(if (inLog) "manifest" else "log").single()
+            assertTrue("$what: $other", " cut unfinished size=224 ms=" in other)
         }
         assertTrue("$moved", moved >= 30)
     }
@@ -258,6 +258,10 @@ class LogCutTest {
         assertEquals(5, setAside().size)
         assertTrue(LogCut.eraseAside(c))
         assertEquals(setOf("move"), setAside())
+        fun at(place: File) = object : ContextWrapper(c) { override fun getNoBackupFilesDir() = place }
+        assertTrue("no folder yet", LogCut.eraseAside(at(File(c.cacheDir, "not/there"))))
+        // A file in its place can't be listed, like a folder with a read error.
+        assertFalse("can't be read: not said to be empty", LogCut.eraseAside(at(File(c.cacheDir, "unlisted").apply { writeText("x") })))
     }
 
     private fun scan(b: ByteArray, size: Int = b.size): LogCut.Scan {
