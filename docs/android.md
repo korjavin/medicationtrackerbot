@@ -544,7 +544,7 @@ the grammar and the pure list → frame function; states WD1-WD16 in
 [`screens-meds-widget.html`](design/claude-design/ui_kits/app-v2/screens-meds-widget.html)). Display
 only so far: a tap opens the app on Today.
 
-- **`widget.set {v: 1, generatedAtUnix, timeZone, rules, days}`** → `{stored}`. `stored: false`: no
+- **`widget.set {v: 1, generatedAtUnix, timeZone, fixedZone?, rules, days}`** → `{stored}`. `stored: false`: no
   widget on the home screen, or this vault has sent no `notifications.schedule` since the last
   clear; nothing is kept. Any breach of the grammar, or a list older than the stored one, answers
   `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
@@ -558,6 +558,10 @@ only so far: a tap opens the app on Today.
 - **Honest states:** a list that does not cover today or was made for another time zone shows "Open
   the app to see today's doses", without names or a count. Zones compare by their rules: the page
   and Android may name one zone differently.
+- **`fixedZone: true`** (the zone is the vault's own; nearly every list): the widget uses the list's
+  zone for everything, "Updated" included, and never compares it with the phone's. A zone Android
+  does not know reads as out of date. Absent or `false`: the phone's zone must match, as above. Any
+  other value, `null` included, refuses the list.
 - **Redraw without the app:** one inexact `setAndAllowWhileIdle` alarm at the next moment the frame
   changes, `TIMEZONE_CHANGED`, `TIME_SET`, and every 30 minutes as a backstop.
 - **Colours** follow the phone's theme (`res/values*/widget.xml`); the app itself stays dark only.

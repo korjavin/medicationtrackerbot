@@ -140,6 +140,68 @@ class WidgetListTest {
         assertEquals("Updated 19:04", frame(dueList, t(mon, "20:04"), ZoneId.of("Europe/London")).updated)
     }
 
+    /** A vault with its own zone (nearly every list): the phone's zone changes nothing on the widget. */
+    @Test
+    fun aFixedZoneListIsDrawnInItsOwnZoneWhereverThePhoneIs() {
+        // Kiritimati (+14) is a day ahead of Berlin at 20:04, Honolulu (-10) a day behind it at 08:00.
+        val l = list(t(mon, "20:04"), day(mon, item(mon, "08:00", dose("A")), item(mon, "20:00", dose("Candecor")), item(mon, "23:30", dose("Late"))),
+            day(tue, item(tue, "08:00", dose("B")))).put("fixedZone", true)
+        for (now in listOf("08:00", "20:04", "23:59").map { t(mon, it) } + listOf("00:00", "03:29", "03:30", "09:00").map { t(tue, it) }) {
+            val home = frame(l, now)
+            assertTrue("$now", home.kind != Kind.STALE)
+            for (away in listOf("Pacific/Kiritimati", "Pacific/Honolulu", "UTC")) assertEquals("$now $away", home, frame(l, now, ZoneId.of(away)))
+        }
+        val away = ZoneId.of("Pacific/Kiritimati")
+        val f = frame(l, t(mon, "20:04"), away)
+        assertEquals(listOf("A | Missed 08:00", "Candecor | Due 20:00"), f.lines())
+        assertEquals("the list's zone too", "Updated 20:04", f.updated)
+        val quiet = list(t(mon, "20:04"), day(mon, item(mon, "20:00", dose("A", "taken"))), day(tue)).put("fixedZone", true)
+        assertEquals("the redraw is at the list's midnight", t(tue, "00:00"), frame(quiet, t(mon, "20:04"), away).next)
+        assertEquals("Mon 21 Dec · 1 taken", frame(quiet, t(mon, "23:59"), away).sub)
+        assertEquals("Tue 22 Dec", frame(quiet, t(tue, "00:00"), away).sub)
+        // Not covered in the list's own zone: out of date, its time in that zone too.
+        val old = frame(list(t(mon, "20:04"), day("2026-12-20")).put("fixedZone", true), t(mon, "20:04"), away)
+        assertEquals(Kind.STALE, old.kind)
+        assertEquals("Updated 20:04", old.updated)
+    }
+
+    @Test
+    fun aFixedZoneClockChangeDayEndsAtItsOwnMidnight() {
+        // Berlin: 23 hours on 2026-03-29, 25 on 2026-10-25. The phone's zone has no clock change.
+        for ((date, next, hours) in listOf(Triple("2026-03-29", "2026-03-30", 23), Triple("2026-10-25", "2026-10-26", 25))) {
+            assertEquals(hours * 3600L, t(next, "00:00") - t(date, "00:00"))
+            val l = list(t(date, "10:00"), day(date, item(date, "09:00", dose("A", "taken")), item(date, "20:00", dose("B")))).put("fixedZone", true)
+            val tokyo = ZoneId.of("Asia/Tokyo")
+            assertEquals("Nothing until 20:00", frame(l, t(date, "10:00"), tokyo).title)
+            assertEquals(listOf("B | Missed 20:00"), frame(l, t(next, "00:00") - 1, tokyo).lines())
+            assertEquals(t(next, "00:00"), frame(l, t(date, "21:00"), tokyo).next)
+        }
+    }
+
+    @Test
+    fun aFixedZoneAndroidDoesNotKnowIsOutOfDate() {
+        val f = frame(JSONObject(dueList.toString()).put("timeZone", "Not/AZone").put("fixedZone", true), t(mon, "20:04"))
+        assertEquals(Kind.STALE, f.kind)
+        assertFalse(f.toString().contains("Candecor"))
+        assertEquals("false is the same as no field", Kind.STALE,
+            frame(JSONObject(dueList.toString()).put("fixedZone", false), t(mon, "20:04"), ZoneId.of("Asia/Tokyo")).kind)
+    }
+
+    /** A dose logged ahead comes on its day with its real state. */
+    @Test
+    fun aLaterDaysTakenDoseIsNeverOfferedAndCountsOnItsDay() {
+        val l = list(t(mon, "22:00"), day(mon, item(mon, "20:00", dose("A", "taken"))),
+            day(tue, item(tue, "00:30", dose("Ahead", "taken"), dose("Open")), item(tue, "01:00", dose("Skipped", "skipped")))).put("fixedZone", true)
+        val f = frame(l, t(mon, "23:30"))
+        assertEquals(listOf("Open | Next 00:30"), f.lines())
+        assertEquals("tomorrow's do not count today", "1 of 1 dose", f.title)
+        assertEquals("1 of 3 doses", frame(l, t(tue, "00:30")).title)
+        val all = list(t(mon, "22:00"), day(mon, item(mon, "20:00", dose("A", "taken"))), day(tue, item(tue, "00:30", dose("Ahead", "taken")))).put("fixedZone", true)
+        assertEquals("Mon 21 Dec · 1 taken", frame(all, t(mon, "23:30")).sub)
+        assertEquals("All done today", frame(all, t(tue, "09:00")).title)
+        assertEquals("Tue 22 Dec · 1 taken", frame(all, t(tue, "09:00")).sub)
+    }
+
     @Test
     fun sameZoneUnderAnotherNameIsNotAZoneChange() {
         assertTrue(WidgetList.sameZone("Asia/Calcutta", ZoneId.of("Asia/Kolkata")))
@@ -193,6 +255,9 @@ class WidgetListTest {
         assertEquals("m-A", only.doses.single().medId)
         assertEquals(7200L, plan.showBefore)
         assertEquals("the stored form reads back the same", plan, WidgetList.parse(JSONObject(plan.json().toString())))
+        assertFalse(plan.fixedZone)
+        val fixed = plan.copy(fixedZone = true)
+        assertEquals("the fixed zone too", fixed, WidgetList.parse(JSONObject(fixed.json().toString())))
     }
 
     @Test
@@ -217,6 +282,8 @@ class WidgetListTest {
             "no generatedAt" to top { remove("generatedAtUnix") }, "text generatedAt" to top { put("generatedAtUnix", "5") },
             "fractional generatedAt" to top { put("generatedAtUnix", 5.5) }, "negative generatedAt" to top { put("generatedAtUnix", -1) },
             "empty zone" to top { put("timeZone", "") }, "long zone" to top { put("timeZone", x.repeat(65)) },
+            "text fixedZone" to top { put("fixedZone", "true") }, "number fixedZone" to top { put("fixedZone", 1) },
+            "null fixedZone" to top { put("fixedZone", JSONObject.NULL) },
             "no rules" to top { remove("rules") }, "missing rule" to top { getJSONObject("rules").remove("keepAfterSec") },
             "text rule" to top { getJSONObject("rules").put("showBeforeSec", "7200") },
             "no days" to top { remove("days") }, "9 days" to list(5, *Array(9) { day(mon) }), "day not an object" to top { getJSONArray("days").put(3) },

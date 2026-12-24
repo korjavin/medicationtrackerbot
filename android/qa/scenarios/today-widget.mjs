@@ -4,7 +4,7 @@
 // 1. no widget → widget.set answers stored: false and no file exists;
 // 2. WD9 (a list from last week), WD6 (14:10), WD1 (20:04): texts, no name where none may show, light + dark;
 // 3. without the app: process killed at 20:04, the widget's own alarm redraws it as Missed at 20:05;
-// 4. another time zone → WD9; a tap opens the app;
+// 4. another time zone → WD9, but a fixedZone list stays as it is; a tap opens the app;
 // 5. local.reset (Notifications.clear) → WD10 on both widgets and the file is gone;
 // 6. the last widget removed → the file is gone.
 // results.todayWidget has the checks.
@@ -109,6 +109,19 @@ export default async function todayWidget(ctx) {
       for (const end = Date.now() + 30_000; !(await lastDraw()).includes('STALE'); await sleep(1000)) expect(Date.now() < end, `not redrawn: ${await lastDraw()}`);
       await shell(`cmd alarm set-timezone ${deviceZone}`);
       for (const end = Date.now() + 30_000; !(await lastDraw()).includes('ROWS'); await sleep(1000)) expect(Date.now() < end, `not redrawn back: ${await lastDraw()}`);
+    });
+    await ctx.step('another time zone, a fixedZone list: unchanged', async () => {
+      await setClock(at(20, 4));
+      await put({ ...list(at(20, 4), today), fixedZone: true });
+      const before = await lastDraw();
+      await shell(`cmd alarm set-timezone ${deviceZone === 'Asia/Tokyo' ? 'Europe/Berlin' : 'Asia/Tokyo'}`);
+      for (const end = Date.now() + 30_000; (await lastDraw()) === before; await sleep(1000)) expect(Date.now() < end, 'not redrawn');
+      expect((await lastDraw()).includes('ROWS'), `fixedZone: ${await lastDraw()}`);
+      await home();
+      await ctx.waitFor({ text: 'Updated 20:04' }, 30_000);
+      expect(await shows('Next 22:00', 5000), 'fixedZone: no "Next 22:00"');
+      await ctx.shot('fixed-zone-away');
+      await shell(`cmd alarm set-timezone ${deviceZone}`);
     });
     await ctx.step('local.reset: WD10 and no file', async () => {
       const reset = await call('local.reset', {});

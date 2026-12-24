@@ -6,13 +6,14 @@ preconditions:
   - The app has handed over a list with a dose at 20:00 today
 steps:
   - Look at the widget more than two hours before 20:00, at 20:00, and at 20:05 without opening the app
-  - Change the phone's time zone, then change it back
+  - Change the phone's time zone, then change it back; once with a list that follows the phone's zone, once with a vault that has its own zone
   - Erase the data on this phone, sign out or switch account
   - Put the widget back and hand over a list, then remove the last widget from the home screen
 invariants:
   - More than two hours ahead it names the next time but no medicine
   - The dose reads Due at 20:00 and Missed from 20:05 (Android may redraw a little late), with the app closed
-  - When the list does not cover today or is for another time zone it says so, with no medicine name and no count, never "All done"
+  - A vault with its own time zone reads the same whatever zone the phone is in, "Updated" included
+  - When the list does not cover today, or follows the phone and is for another time zone, it says so, with no medicine name and no count, never "All done"
   - After erase, sign-out or an account switch every widget reads "Open Med Tracker" and the phone keeps no list
   - Without a widget on the home screen the phone keeps no list
 covered_by:

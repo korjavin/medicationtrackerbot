@@ -28,10 +28,13 @@ object WidgetList {
     data class Day(val date: LocalDate, val items: List<Item>)
     data class Plan(
         val generatedAt: Long, val timeZone: String,
+        /** The vault's own zone, not the phone's: the frame is drawn in it wherever the phone is. */
+        val fixedZone: Boolean,
         val showBefore: Long, val missedAfter: Long, val logAfter: Long, val keepAfter: Long, val days: List<Day>,
     ) {
         /** What is stored: the fields and kinds this shell knows, never the page's JSON as it came. [parse] reads it back. */
         fun json(): JSONObject = JSONObject().put("v", 1).put("generatedAtUnix", generatedAt).put("timeZone", timeZone)
+            .put("fixedZone", fixedZone)
             .put("rules", JSONObject().put("showBeforeSec", showBefore).put("missedAfterSec", missedAfter)
                 .put("logAfterSec", logAfter).put("keepAfterSec", keepAfter))
             .put("days", JSONArray(days.map { d ->
@@ -49,6 +52,7 @@ object WidgetList {
         val rules = o.getJSONObject("rules")
         Plan(
             unix(o, "generatedAtUnix"), text(o, "timeZone", 64),
+            if (o.has("fixedZone")) o.get("fixedZone") as Boolean else false,
             unix(rules, "showBeforeSec"), unix(rules, "missedAfterSec"), unix(rules, "logAfterSec"), unix(rules, "keepAfterSec"),
             objects(o.getJSONArray("days"), MAX_DAYS).map { d ->
                 // A kind this shell does not know is skipped, not a breach.
@@ -98,17 +102,23 @@ object WidgetList {
     private val DATE = DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH)
     private val DAY_DATE = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ENGLISH)
 
-    /** [listHost]: the vault the list came from; [host]: the vault the shell has open (Notifications.host). */
-    fun frame(plan: Plan?, listHost: String?, host: String?, now: Long, zone: ZoneId): Frame {
+    /**
+     * [listHost]: the vault the list came from; [host]: the vault the shell has open (Notifications.host).
+     * [phone]: the phone's zone. A list with fixedZone uses its own for everything instead (which day is
+     * today, midnight, every time shown); without it the two must agree, or the list is out of date.
+     */
+    fun frame(plan: Plan?, listHost: String?, host: String?, now: Long, phone: ZoneId): Frame {
         if (plan == null || host == null || listHost != host) {
             return Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone")
         }
+        val own = if (plan.fixedZone) runCatching { ZoneId.of(plan.timeZone) }.getOrNull() else phone.takeIf { sameZone(plan.timeZone, it) }
+        val zone = own ?: phone
         fun at(unix: Long) = Instant.ofEpochSecond(unix).atZone(zone)
         val today = at(now).toLocalDate()
         val made = at(plan.generatedAt)
         val fresh = made.toLocalDate() == today
         val day = plan.days.firstOrNull { it.date == today }
-        if (day == null || !sameZone(plan.timeZone, zone)) {
+        if (day == null || own == null) {
             return Frame(Kind.STALE, "Open the app to see today's doses", "This list is out of date", "Updated ${made.format(if (fresh) HM else DATE)}")
         }
         fun endOf(date: LocalDate) = date.plusDays(1).atStartOfDay(zone).toEpochSecond()
