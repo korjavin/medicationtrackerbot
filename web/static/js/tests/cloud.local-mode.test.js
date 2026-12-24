@@ -558,6 +558,13 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             failNextSave('disk full', 'exerciselog');
             await expect(CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets }))
                 .rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
+            // A later exercise refused for its own sake doesn't hide it.
+            const refused = { variantId: 1, exerciseId: 2, exerciseName: 'Row', setIndex: 1, reps: -1, weightKg: 10 };
+            expect(await CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets: [...sets, refused] }))
+                .toMatchObject({ logged: 1, failed: 1 });
+            failNextSave('disk full', 'exerciselog');
+            await expect(CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets: [...sets, refused] }))
+                .rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
         });
 
         it('Take for two doses, the second save fails: the reminders are planned again, the first dose is taken', async () => {

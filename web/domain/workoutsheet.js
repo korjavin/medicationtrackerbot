@@ -207,7 +207,7 @@ export function createWorkoutSheetAIDomain({ aiClient, workoutDomain, now }) {
 
     let logged = 0;
     let failed = 0;
-    let error;
+    const errors = [];
     for (const entry of byExercise.values()) {
       const perSet = entry.sets
         .slice()
@@ -230,13 +230,13 @@ export function createWorkoutSheetAIDomain({ aiClient, workoutDomain, now }) {
         logged += 1;
       } catch (e) {
         failed += 1;
-        error = e;
+        errors.push(e);
       }
     }
-    // `error` (the last one): the caller tells a failed store from a refused exercise.
-    if (logged === 0) throw Object.assign(invalid('Failed to save any scanned sets', 'save_failed'), { cause: error });
+    // `errors`: the caller tells a failed store from a refused exercise.
+    if (logged === 0) throw Object.assign(invalid('Failed to save any scanned sets', 'save_failed'), { errors });
     await workoutDomain.setSessionStatus(sessionId, 'completed');
-    return { sessionId, logged, failed, ...(failed ? { error } : {}) };
+    return { sessionId, logged, failed, ...(failed ? { errors } : {}) };
   }
 
   return { parseSheetFromPhoto, logSheetAsSession };

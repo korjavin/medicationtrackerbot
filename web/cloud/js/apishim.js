@@ -2078,10 +2078,10 @@ export function installApiShim(ctx, {
   // straight from the browser, never through any /api surface.
   // Their saves don't pass shimCall either, and they count a failed item instead
   // of throwing: one that the store failed gets its text here (bd med-e20g).
-  const unsure = (err) => [err, err?.cause].map((e) => saveFailure(e)).find((e) => e?.saveUnsure);
+  const unsure = (res) => [res, ...(res?.errors || [])].map((e) => saveFailure(e)).find((e) => e?.saveUnsure);
   const directSave = (save) => async (...args) => {
     const res = await save(...args).catch((err) => { throw unsure(err) || err; });
-    if (unsure(res.error)) throw unsure(res.error);
+    if (unsure(res)) throw unsure(res);
     return res;
   };
   targetWindow.CloudFoodAI = { ...foodAI, logParsedItems: directSave(foodAI.logParsedItems) };
