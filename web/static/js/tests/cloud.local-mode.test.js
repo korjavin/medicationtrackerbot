@@ -2920,7 +2920,6 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             allowConsoleNoise(); // the refused parse, and jsdom's location.reload
             env.window.safeAlert = vi.fn();
         });
-        afterEach(() => new Promise((r) => setTimeout(r, 20))); // the Add sheet's own reads
 
         it('asks with our hosts off the list and nothing sent; Allow stores the new version, registers them and reloads, no replay', async () => {
             const { window, document } = env;
