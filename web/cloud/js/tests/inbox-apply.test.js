@@ -4037,13 +4037,15 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             // The answer says what is stored, whatever the model does or says after a refusal.
             it.each(['generic', 'detailed'])('a model that does not follow the refusal never leaves a "saved" behind (%s)', async (verbosity) => {
                 const claim = { content: 'Logged your extra dose!' };
+                const asRead = call('medications.doses.act', { action: 'take', occ_ids: [at(EVENING)] }, 'read_only');
                 const line = (text) => (verbosity === 'generic' ? text : text.replace(DONE_TEXT, SAVED_LINE)); // never the claim
                 const cases = [
                     ['it stops', [early(at(EVENING), {}), claim], question(verbosity), 0],
                     ['it repeats the call', [early(at(EVENING), {}), early(at(EVENING), {}), claim], question(verbosity), 0],
                     ['it tried an extra dose first', [logPast(), early(at(EVENING), {}), claim], question(verbosity), 0],
-                    ['it forgot to say that it writes, then stops', [{ ...early(at(EVENING), {}), tool_calls: early(at(EVENING), {}).tool_calls.map((t) => ({ ...t, function: { ...t.function, arguments: t.function.arguments.replace('"write"', '"read_only"') } })) }, early(at(EVENING), {}), claim], question(verbosity), 0],
+                    ['it forgot to say that it writes, then stops', [asRead, early(at(EVENING), {}), claim], question(verbosity), 0],
                     // Something else may be missing: no question about that dose alone.
+                    ['it forgot that for two doses, repeats one, then stops', [both(asRead, asRead), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops after two in one step', [both(early(at(EVENING), {}), logPast()), claim], NOT_SAVED_TEXT, 0],
                     ['it stops, a dose that is due was in the call', [early([PLANNED, at(EVENING)], {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops, another entry failed', [call('health.bp.create', { systolic: 120 }), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],

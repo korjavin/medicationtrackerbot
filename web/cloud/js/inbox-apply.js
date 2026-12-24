@@ -909,7 +909,11 @@ async function namedText(doses, text, { records, verbosity }) {
 async function earlyQuestion(run, { records, verbosity, nowMs, timeZone }) {
   const { calls } = run;
   const told = (c) => c.refused || (c.early && c.op !== 'medications.intake.update' && c.early.every((d) => d.early));
-  if (run.exhausted || !calls.every((c) => told(c) || calls.some((o) => told(o) && o.round > c.round && o.op === c.op && o.args === c.args))) return '';
+  const cameBack = (c) => {
+    const same = calls.filter((o) => o.op === c.op && o.args === c.args);
+    return same.some((o) => told(o) && o.round > c.round) && same.filter((o) => o.round === c.round).length === 1; // two may be two doses
+  };
+  if (run.exhausted || !calls.every((c) => told(c) || cameBack(c))) return '';
   const doses = new Map(calls.filter((c) => c.early).flatMap((c) => c.early
     .map((d) => [d.slot, { medId: d.medId, plannedMs: d.plannedMs, takenMs: Date.parse(c.takenAt) || run.sentMs }])));
   const once = (medId) => refusedDoses(calls, medId, 0) === [...doses.values()].filter((d) => d.medId === medId).length;
