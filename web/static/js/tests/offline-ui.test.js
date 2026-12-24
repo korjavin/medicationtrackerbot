@@ -296,6 +296,27 @@ describe('Offline UI indicators', () => {
       }
     });
 
+    it('tapPause: a new toast does not pause a row delete\'s Undo again: its time is fixed, so Undo keeps its 5 s (med-rnn7)', () => {
+      const { window, cleanup } = loadSyncEnv();
+      try {
+        const run = fakeTime(window);
+        const onClick = vi.fn();
+        const btn = window.SyncManager.showToast('Entry deleted', 'info', { action: { label: 'Undo', onClick }, duration: 0, tapPause: true })
+          .root.querySelector('.wg-toast__undo');
+        run(1000);
+        window.SyncManager.showToast('Aspirin taken', 'success', { action: { label: 'Undo', onClick: () => {} }, duration: 8000, tapPause: true });
+        expect(btn.getAttribute('aria-disabled')).toBe('true');
+        run(500);
+        expect(btn.hasAttribute('aria-disabled')).toBe(false);
+        run(2500);
+        window.SyncManager.showToast('Another message', 'info');
+        btn.click();
+        expect(onClick).toHaveBeenCalledOnce();
+      } finally {
+        cleanup();
+      }
+    });
+
     it('tapPause: Undo on the newest dose toast drops the older one under the finger: a double tap undoes one dose', () => {
       const { window, cleanup } = loadSyncEnv();
       const run = fakeTime(window);
