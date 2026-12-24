@@ -187,8 +187,6 @@ class TodayWidget : AppWidgetProvider() {
         private fun list(json: String?) = runCatching { JSONArray(json ?: "[]").let { a -> (0 until a.length()).map(a::getJSONObject) } }.getOrDefault(emptyList())
         private fun strings(o: JSONObject, key: String) = o.optJSONArray(key).let { a -> (0 until (a?.length() ?: 0)).map { a!!.getString(it) } }
         private fun tag(slotUnix: Long) = "s:$slotUnix"
-        /** The press names a dose. One that does not is the page's to refuse; it counts nowhere here. */
-        private fun names(o: JSONObject) = o.optLong("slotUnix") > 0 && o.optJSONArray("medIds").let { a -> a != null && a.length() > 0 && (0 until a.length()).all { a.opt(it) is String } }
 
         /** False: not on the disk. With [undoable] the copy in memory is then as it was too (as [Notifications.press]). */
         private fun save(c: Context, presses: List<JSONObject>, undoable: Boolean): Boolean {
@@ -208,7 +206,7 @@ class TodayWidget : AppWidgetProvider() {
             fun of(o: JSONObject, atMs: Long, state: WidgetList.TakeState) = WidgetList.Take(o.getLong("slotUnix"), strings(o, "medIds"), strings(o, "names"), atMs, state)
             return saved(c).filter { it.getString("host") == host }.map {
                 of(it, it.getLong("atMs"), if (undoable(it, now)) WidgetList.TakeState.UNDO else WidgetList.TakeState.WAITING)
-            } + (Notifications.queued(c, host).filter { it.optString("action") == "take" && names(it) } + acked(c)).map { of(it, 0, WidgetList.TakeState.STORED) }
+            } + (Notifications.queued(c, host).filter { Notifications.isTake(it) } + acked(c)).map { of(it, 0, WidgetList.TakeState.STORED) }
         }
 
         /**
@@ -285,8 +283,7 @@ class TodayWidget : AppWidgetProvider() {
          * The page replayed these Takes: still taken here until its next list, which decides. False: not on the disk,
          * and after a restart the stored list would offer them again; they must stay in the queue.
          */
-        internal fun acked(c: Context, host: String, replayed: List<JSONObject>): Boolean {
-            val takes = replayed.filter(::names)
+        internal fun acked(c: Context, host: String, takes: List<JSONObject>): Boolean {
             if (takes.isEmpty()) return true
             var safe = false
             guarded {

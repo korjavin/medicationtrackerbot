@@ -576,7 +576,7 @@ tap beside the button opens the app on Today.
   press that is still waiting; dropping the list, a full phone and removing the last widget do not.
 - **Acknowledged Takes:** noted beside the list before they leave the queue. A note that cannot be written leaves
   them there; the page's next replay of the same press writes nothing. A Take
-  that names no dose needs no note: the page refuses it and it leaves the queue.
+  the page refuses (`refuseReason`) counts nowhere on the widget and leaves the queue without a note.
 - **Honest states:** a list that does not cover today or was made for another time zone shows "Open
   the app to see today's doses", without names or a count. Zones compare by their rules: the page
   and Android may name one zone differently.

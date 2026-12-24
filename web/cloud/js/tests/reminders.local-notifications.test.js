@@ -9,6 +9,7 @@ import { pushSchedule } from '../push.js';
 import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
 import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, gateLocalSchedule, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
+import { refuseReason } from '../notification-actions.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
@@ -1475,6 +1476,12 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
 // bd med-inf4.5 — Take / Snooze on dose rows, and the queued presses replayed
 // at the top of every recompute.
 describe('notification actions: rows and the replay before the schedule (med-inf4.5)', () => {
+  it('accepts and refuses the same queued Takes as the Android shell (TodayWidgetTest reads this file too, med-3p2h.3)', () => {
+    const takes = JSON.parse(readFileSync(new URL('./fixtures/queued-takes.json', import.meta.url), 'utf8'));
+    for (const { why, press } of takes.accepted) expect(refuseReason(press), why).toBe('');
+    for (const { why, press } of takes.refused) expect(refuseReason(press), why).not.toBe('');
+  });
+
   const ctx = { accountId: 'acct-actions' };
   beforeEach(() => {
     vi.useFakeTimers();

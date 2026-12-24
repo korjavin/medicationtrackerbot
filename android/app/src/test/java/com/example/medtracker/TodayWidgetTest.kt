@@ -631,26 +631,43 @@ class TodayWidgetTest {
         assertEquals("All done today", TodayWidget.frame(c).title)
     }
 
-    /** A press without its dose, refused and acknowledged by the page, holds nothing back. */
+    /** The page's own test reads the same file (reminders.local-notifications.test.js). */
+    private fun queuedTakes(kind: String) = JSONObject(File("../../web/cloud/js/tests/fixtures/queued-takes.json").readText()).getJSONArray(kind)
+        .let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("why") to a.getJSONObject(it).getJSONObject("press") } }
+
     @Test
-    fun aMalformedTakeLeavesTheQueueAndTheValidOnesAreCovered() {
-        fun seed(vararg bad: String) = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).edit().putString(
-            "actions@a.test", JSONArray(bad.map(::JSONObject) + queue().filter { it.getString("id").length > 2 }).toString()).commit()
-        val bad = arrayOf("""{"id":"b1","action":"take","medIds":["m"]}""", """{"id":"b2","action":"take","slotUnix":$noon}""", """{"id":"b3","action":"take","slotUnix":$noon,"medIds":[null]}""")
+    fun aQueuedTakeIsOneExactlyWhenThePageAcceptsIt() {
+        for ((why, press) in queuedTakes("accepted")) assertTrue(why, Notifications.isTake(press))
+        for ((why, press) in queuedTakes("refused")) assertFalse(why, Notifications.isTake(press))
+    }
+
+    /** What the page refuses and only acknowledges was never logged: it counts nowhere and holds nothing back. */
+    @Test
+    fun aRefusedTakeLeavesTheQueueAndOnlyTheValidOneIsCovered() {
+        // Each names the open dose "n" where it names a medicine at all.
+        val refused = queuedTakes("refused").map { it.second }.filter { it.opt("id") == "p1" }.mapIndexed { i, a ->
+            if (a.optLong("slotUnix") > 0 && a.opt("slotUnix") is Int) a.put("slotUnix", noon)
+            a.optJSONArray("medIds")?.let { if (it.length() > 0) it.put(0, "n") }
+            a.put("id", "b$i")
+        }
+        assertTrue(refused.size > 10)
         at(0)
         put(0, "m" to "open")
         take()
         at(60)
         TodayWidget.refresh(c)
-        assertTrue(seed(*bad))
-        assertEquals(4, queue().size)
+        val valid = queue().single()
+        put(61, "m" to "open", "n" to "open")
+        at(62)
+        assertTrue(c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).edit()
+            .putString("actions@a.test", JSONArray(refused + valid).toString()).commit())
+        assertEquals(refused.size + 1, queue().size)
+        assertEquals("only the valid one counts", "1 of 2 doses", TodayWidget.frame(c).title)
         Notifications.ack(c, "a.test", JSONArray(queue().map { it.getString("id") }))
         assertEquals(emptyList<String>(), queue().map { it.getString("id") })
         restart()
-        assertEquals("the valid one is still taken", "All done today", TodayWidget.frame(c).title)
-        put(61, "m" to "open")
-        assertTrue(seed(*bad))
-        assertEquals("a malformed one does not stop the drawing", Button.TAKE, row().button)
+        assertEquals("and stays covered", "1 of 2 doses", TodayWidget.frame(c).title)
+        assertEquals(listOf("n"), row().medIds)
     }
 
     /** Else a restart would hand over a Take the person has undone. */

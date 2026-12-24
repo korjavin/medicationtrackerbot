@@ -289,6 +289,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private val FIELDS = listOf("id", "action", "tag", "slotUnix", "medIds", "atUnix")
         /** A queued press's id (bridge contract v1): shell-minted, 1-64 of [A-Za-z0-9_-] (a UUID here). */
         private val ID = Regex("[A-Za-z0-9_-]{1,64}")
+        /** A BP / weight reminder (MEASURE_TAG_RE in web/cloud/js/reminders.js). */
+        private val MEASURE_TAG = Regex("(bp|wt):[0-9]{1,12}")
         private const val EXTRA_HOST = "host"
         private const val EXTRA_ACTION = "action"
         private const val EXTRA_ROW = "row"
@@ -446,8 +448,18 @@ class Notifications(private val activity: Activity, private val diag: (String) -
 
         internal fun queued(c: Context, host: String) = queued(store(c), host)
 
-        /** Writes what a full phone refused earlier; false: still not on the disk. */
-        internal fun onDisk(c: Context): Boolean = store(c).edit().commit()
+        /**
+         * A Take the page accepts: exactly the rules of `refuseReason` in web/cloud/js/notification-actions.js, and
+         * the one check wherever the widget counts, covers or acknowledges a queued Take. One the page refuses is
+         * acknowledged without being logged. Both sides read web/cloud/js/tests/fixtures/queued-takes.json; change them together.
+         */
+        internal fun isTake(a: JSONObject): Boolean {
+            fun unix(key: String) = (a.opt(key) as? Number)?.toDouble()?.let { it > 0 && it % 1.0 == 0.0 } == true
+            val meds = a.opt("medIds") as? JSONArray ?: return false
+            return a.opt("action") == "take" && (a.opt("id") as? String)?.let(ID::matches) == true &&
+                (a.opt("tag") as? String)?.let(MEASURE_TAG::matches) != true && unix("slotUnix") && unix("atUnix") &&
+                meds.length() in 1..50 && (0 until meds.length()).all { (meds.opt(it) as? String)?.length in 1..64 }
+        }
 
         /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
         private fun queued(s: SharedPreferences, host: String): List<JSONObject> =
@@ -475,7 +487,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             if (drop.isEmpty()) return
             val s = store(c)
             val all = queued(s, host)
-            val takes = all.filter { it.optString("id") in drop && it.optString("action") == "take" }
+            val takes = all.filter { it.optString("id") in drop && isTake(it) }
             // Not covered on the widget's disk: these stay, and the page's next replay of them writes nothing.
             val stay = if (TodayWidget.acked(c, host, takes)) emptyList() else takes
             s.edit().putString(QUEUE + host, JSONArray(all.filter { it.optString("id") !in drop || it in stay }).toString()).commit()
