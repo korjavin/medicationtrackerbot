@@ -7,8 +7,12 @@ import android.widget.LinearLayout
 
 /** Debug source set only (bd med-ntfw): stands for a phone whose PIN check is an activity of its own. DebugHooks.qaPinScreen. */
 class QaPinScreen : Activity() {
+    /** This screen's own: it stops after the app already opened the next one. */
+    private var mine: ((Boolean, Boolean) -> Unit)? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        mine = answer
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 400, 0, 0)
@@ -30,8 +34,9 @@ class QaPinScreen : Activity() {
     }
 
     private fun reply(ok: Boolean) {
-        answer?.invoke(ok, !ok)
-        answer = null
+        val reply = mine
+        mine = null
+        reply?.invoke(ok, !ok)
     }
 
     companion object {
