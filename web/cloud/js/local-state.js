@@ -3,11 +3,11 @@
 // damaged deletes it and opens an empty one: to the page that looks like a new
 // install. The one witness outside the database is the shell, which keeps one
 // of none / has-data / lost for this origin (bridge op local.state, bd
-// med-4kmt.5: no args → { state }, { set } → { state }, stored before it
-// answers). The page decides every change; the shell also resets it to none on
+// med-4kmt.5, iOS med-4kmt.6: no args → { state }, { set } → { state }, stored
+// before it answers). The page decides every change; the shell also resets it to none on
 // its own wipes (local.reset, local.erase).
 //
-// Where the shell has no such op (the web, iOS, an older shell), or does not
+// Where the shell has no such op (the web, an older shell), or does not
 // answer it at the start, nothing here blocks the app. "locked" is neither:
 // while the app lock holds, both shells refuse every op with it, before they
 // look at the op (MainActivity.kt onBridge, Shell.swift), and a page that
@@ -52,6 +52,9 @@ const LOCK_RETRY_MS = 5_000;
 const RELOADS_KEY = 'wg-store-gone-reloads';
 export const MAX_RELOADS = 3;
 export const RELOADS_WINDOW_MS = 60_000;
+// Set before a reload for a store that was not found empty: the next start that
+// runs says that the app had to reload (local-policy.js showReloadNoteOnce).
+export const RELOAD_NOTE_KEY = 'wg-store-gone-note';
 
 // module-state: one page = one origin = one shell; checkLocalStore resets it.
 let page = null; // the window
@@ -248,7 +251,11 @@ function storeGone() {
   if (erasing) return false;
   leave(async () => {
     const store = await readStore();
-    if (erasing || !store || store.kept) return;
+    if (erasing) return;
+    if (!store || store.kept) {
+      try { page.sessionStorage.setItem(RELOAD_NOTE_KEY, '1'); } catch { /* storage blocked */ }
+      return;
+    }
     if (await within(ask(shell), STATE_ANSWER_MS) === 'has-data' && !erasing) await setState('lost');
   });
   return true;

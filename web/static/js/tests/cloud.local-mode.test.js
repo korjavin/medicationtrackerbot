@@ -22,6 +22,7 @@ import { createApiRouter, installApiShim, materializationSettled } from '../../.
 import { LOCAL_EFFECTS, shellPost, BASE_POST_PATHS, registerLocalEgress, egressIdle } from '../../../cloud/js/local-policy.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
@@ -37,11 +38,13 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
     'utf8',
 ));
 
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test.
+const appLog = useShellLog();
+const MODULES = appLog.modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
-};
+});
 
 // The last test's install-time ledger-cut write may still be running; let it
 // settle so it never lands in the fresh store (bd med-o7zq.40).
@@ -638,7 +641,7 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             '/js/sync.js': { localRecordsPort: () => ({}) },
             '/js/local-policy.js': {
                 LOCAL_EFFECTS: {}, LOCAL_PROTECTION: {}, LOCAL_FOOD_DB: null, LOCAL_VAULT: {},
-                checkStore: async () => 'start', startLog: async () => {}, holdReads: (call) => call,
+                checkStore: async () => 'start', showReloadNoteOnce() {}, startLog: async () => {}, holdReads: (call) => call,
                 registerLocalEgress: async () => ({ changed: false, hosts: [] }),
                 showLeaveToastOnce() {}, pickupLeaveStash: async () => {}, keepLocalRemindersFresh() {}, startLocalHealthImport() {},
                 mountLocalLockRow: async () => {}, mountLocalFeedback: async () => {}, startLifecycleDiag() {},
@@ -684,7 +687,10 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
 });
 
 describe('localRecordsPort contract (med-o7zq.2)', () => {
-    beforeEach(deleteDb);
+    beforeEach(async () => {
+        await deleteDb();
+        appLog.start();
+    });
 
     it('putIfAbsent is atomic under concurrency: one winner, returned to every caller', async () => {
         const port = localRecordsPort();
@@ -3570,6 +3576,7 @@ describe('Kit nudge status (cloud router, real store, fake clock)', () => {
 
     beforeEach(async () => {
         await deleteDb();
+        appLog.start();
         seq = 0;
         listed = [];
         vi.useFakeTimers({ toFake: ['Date'], now: T0 });
