@@ -7,7 +7,7 @@
 // docs/cloud-mode.md Onboarding ("install first, then enable push").
 import { encryptPushPayload, toBase64 } from './crypto.js';
 import { getOrCreateNK, hasRichNotifications, disableRichNotifications, WRITE_HEADERS, markUpdateRequired } from './sync.js';
-import { openDb } from './localdb.js';
+import { openDb, TxError } from './localdb.js';
 import { reminderDeeplink } from './reminder-deeplink.js';
 import { doseRefireText } from '../../domain/reminders.js';
 import { isIOS, isMobile } from './platform.js';
@@ -79,7 +79,7 @@ async function writeReminders(list) {
       const tx = db.transaction('device', 'readwrite');
       tx.objectStore('device').put(list, REMINDERS_KEY);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
     });
   } finally {
     db.close();

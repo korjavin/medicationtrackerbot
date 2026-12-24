@@ -3275,6 +3275,163 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
         expect(await planSets(variant)).toEqual([3, 3]);
     });
 
+    // bd med-3i4z, med-f29p: the Notes field reports a change only once it is left.
+    // None of these leave it, and the phone's Back or lock does not either.
+    describe('a note still being typed', () => {
+        const field = () => env.document.querySelector('#exercise-log-0 .wg-workouts-session-exercise__field--notes input');
+        function type(text) {
+            field().focus();
+            field().value = text;
+        }
+        const LEAVE = {
+            Back: () => env.window.closeWorkoutSessionModal(),
+            pagehide: () => env.window.dispatchEvent(new env.window.Event('pagehide')),
+            hide() {
+                Object.defineProperty(env.document, 'hidden', { configurable: true, value: true });
+                env.document.dispatchEvent(new env.window.Event('visibilitychange'));
+            },
+        };
+        const stored = async (session) => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`))
+            .logs.find((l) => l.exercise_name === 'Bench');
+        // The notes of every log written from here on.
+        function written() {
+            const put = vi.spyOn(records, 'put');
+            return () => put.mock.calls.filter(([recordType]) => recordType === 'exerciselog').map(([, row]) => row.notes || '');
+        }
+
+        it.each(['Back', 'hide', 'pagehide'].flatMap((how) => [[how, 0], [how, 1]]))('%s with %i sets done: one save, there after the page died', async (how, done) => {
+            const { session } = await startWorkout();
+            await open(session);
+            if (done) await tap(0, 0);
+            const writes = written();
+            type('left knee');
+            await LEAVE[how]();
+            if (how !== 'Back') {
+                expect(env.document.activeElement).toBe(field()); // the person comes back to it
+                expect(field().value).toBe('left knee');
+            }
+            await idle();
+            expect(writes()).toEqual(['left knee']);
+            // The field's own change comes later: nothing new in it.
+            field().dispatchEvent(new env.window.Event('change'));
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(writes()).toEqual(['left knee']);
+            await reload();
+            await open(session);
+            expect(field().value).toBe('left knee');
+            expect(rows(0)).toEqual([done, 3 - done]);
+        });
+
+        it('typed while a save is in flight: both are stored, one save after the other', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await tap(0, 0);
+            const real = records.put.bind(records);
+            let running = 0;
+            let most = 0;
+            const writes = [];
+            vi.spyOn(records, 'put').mockImplementation(async (recordType, row) => {
+                if (recordType !== 'exerciselog') return real(recordType, row);
+                writes.push([row.sets_completed, row.notes || '']);
+                running++;
+                most = Math.max(most, running);
+                await new Promise((r) => { setTimeout(r, 20); });
+                try { return await real(recordType, row); } finally { running--; }
+            });
+            await tap(0, 1, { save: false });
+            const first = env.window.flushPendingAutosave();
+            await vi.waitFor(() => expect(running).toBe(1), { interval: 1 });
+            type('left knee');
+            LEAVE.hide();
+            expect(running).toBe(1); // still the first one
+            expect(await first).toBe(true);
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect(most).toBe(1);
+            expect(writes).toEqual([[2, ''], [2, 'left knee']]);
+            expect(await stored(session)).toMatchObject({ notes: 'left knee', sets_completed: 2 });
+        });
+
+        it('the logs are read again under the field, then Back: stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            type('left knee');
+            const st = env.window.WorkoutSessionsState;
+            st.logs = st.logs.map((l) => ({ ...l })); // as showWorkoutSessionModal, before it draws
+            await LEAVE.Back();
+            expect((await stored(session)).notes).toBe('left knee');
+        });
+
+        it('typed on an exercise just added, while its save and the re-read run, then Back: stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            const real = records.put.bind(records);
+            vi.spyOn(records, 'put').mockImplementation(async (recordType, row) => {
+                if (recordType === 'exerciselog') await new Promise((r) => { setTimeout(r, 200); });
+                return real(recordType, row);
+            });
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            const input = await vi.waitFor(() => {
+                const el = env.document.querySelector('#exercise-log-2 .wg-workouts-session-exercise__field--notes input');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            input.focus();
+            input.value = 'left knee';
+            await adding;
+            expect(input.isConnected).toBe(false); // drawn anew from the re-read
+            expect(env.document.querySelector('#exercise-log-2 .wg-workouts-session-exercise__field--notes input').value).toBe('left knee');
+            await LEAVE.Back();
+            const { logs } = await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`);
+            expect(logs.filter((l) => l.exercise_name === 'Dip').map((l) => l.notes)).toEqual(['left knee']);
+        });
+
+        it('a note changed elsewhere, the field focused but not typed in: the re-read one stays', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await tap(0, 0);
+            field().focus();
+            const st = env.window.WorkoutSessionsState;
+            st.logs = st.logs.map((l, i) => (i ? l : { ...l, notes: 'from the tablet' }));
+            await LEAVE.Back();
+            expect(st.logs[0].notes).toBe('from the tablet');
+        });
+
+        it('the overview opens and closes: the note is still in the field and stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            type('left knee');
+            env.window.toggleWorkoutSessionOverview(true);
+            env.window.toggleWorkoutSessionOverview(false);
+            expect(field().value).toBe('left knee');
+            expect(await env.window.flushPendingAutosave()).toBe(true);
+            expect((await stored(session)).notes).toBe('left knee');
+        });
+
+        it('unchanged, or a number typed in the weight dialog without Set: nothing is saved', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await tap(0, 0);
+            const before = JSON.stringify(await stored(session));
+            const writes = written();
+            field().focus();
+            LEAVE.hide();
+            await idle();
+            env.document.querySelector('#exercise-log-0 .wg-set--done [data-field="weight_kg"]').click();
+            const input = await vi.waitFor(() => {
+                const el = env.document.querySelector('.mt-confirm-modal input');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            input.focus();
+            input.value = '99';
+            LEAVE.hide();
+            LEAVE.pagehide();
+            await idle();
+            expect(writes()).toEqual([]);
+            expect(JSON.stringify(await stored(session))).toBe(before);
+        });
+    });
+
     // A crash tells the page nothing, so the tick is lost; its row stays to tick again.
     it('all 3 ticked but the page dies unannounced inside the 800 ms autosave wait: the third row is open again', async () => {
         const { variant, session } = await startWorkout();

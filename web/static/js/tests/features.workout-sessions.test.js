@@ -3443,7 +3443,7 @@ describe('features/workout/sessions.js — plate-loading chip (med-v75c.2)', () 
 
       const toast = window.SyncManager.showToast;
       expect(toast).toHaveBeenCalledWith('Equipment: Loadable KB', 'success', expect.objectContaining({
-        detail: 'Saved to PPL · Push Day',
+        detail: 'Saved to PPL · Push Day', tapPause: true,
       }));
       toast.mock.calls[0][2].action.onClick();
       await drainSwap();
