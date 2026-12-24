@@ -371,7 +371,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             }
             carried.forEach { keep.put(it) }
             // Counts only: tells a page's list from the other callers of [arm].
-            Log.i("Notifications", "schedule items=${items.length()} carried=${carried.size}")
+            Log.i("Notifications", "schedule items=${items.length()} openTags=${openTags?.length() ?: "none"} carried=${carried.size}")
             // Every press the page has not acked yet edits the new list too, or a schedule built before
             // the press would bring the taken / snoozed rows back. A snooze adds its row only for a
             // tag the page still has (read before the edits): a dose logged since must not ring again.

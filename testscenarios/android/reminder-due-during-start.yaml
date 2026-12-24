@@ -13,6 +13,7 @@ invariants:
   - A dose that is still open rings once, late by some seconds at most, with repeats on or off
   - With repeats on, the repeat comes at its planned time, once, also after a late first ring
   - A dose taken or skipped before its reminder rang stays quiet
+  - A dose snoozed in those seconds may still ring for its time, and comes back at the end of the snooze, once
   - A reminder that has rung does not ring again when the app is opened
 covered_by:
   android: manual  # partial: NotificationsTest scheduleCarriesADueDoseThatHasNotRung... covers the shell's rule; android/qa/scenarios/reminder-due-start.mjs does the steps with a real medication on an emulator; not covered: a real phone

@@ -855,6 +855,23 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(slotTagged(local)).toHaveLength(8);
   });
 
+  // bd med-9chj: the Android shell keeps a due dose that has not rung only when the list names its tag.
+  it.each([['webpush', 'off'], ['both', 'default']])('a dose that falls due while the list is built is still named (%s, repeats %s)', async (delivery, med) => {
+    const vault = { ...repeatVault(delivery), reminderrepeatpref: [{ recordId: 'reminderrepeatpref', deleted: false, med }] };
+    const list = async (before, after) => {
+      vi.setSystemTime(SLOT_0800 * 1000 + before);
+      const shell = shellFake(true);
+      // Read right after openTags was built: the clock moves on there.
+      Object.defineProperty(shell, 'cap', { get() { vi.setSystemTime(SLOT_0800 * 1000 + after); return 200; } });
+      globalThis.LocalNotifications = shell;
+      await recomputeAndPush(ctx, { records: fakeRecords(vault), timeZone: 'UTC' });
+      const [items, openTags] = shell.schedule.mock.calls[0];
+      return { items: slotTagged(items).map((i) => i.fireAtUnix), open: openTags.includes(`s:${SLOT_0800}`) };
+    };
+    expect(await list(-50, 50)).toEqual({ items: [SLOT_0800], open: false });
+    expect(await list(0, 0), 'at the exact second').toEqual({ items: [], open: true });
+  });
+
   // The debounced recompute after an in-app take (apishim doseAct) is what
   // removes the slot's repeats from the device.
   it('a take through /api/doses/act drops the slot\'s repeats and its open tag on the next schedule', async () => {

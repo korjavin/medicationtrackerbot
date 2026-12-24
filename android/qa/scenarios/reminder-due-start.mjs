@@ -8,6 +8,7 @@
 // 5. the dose taken and app.restart right after it, before its new list: it stays quiet.
 // 6. the page open, the dose taken: before its time with the new list before it too; before its time with the new
 //    list after it; after its time and before the ring. It stays quiet.
+// 7. the page open, the dose snoozed for 10 minutes after its time and before the ring: it comes back then, once.
 // The order is read from the shell's own log lines (Notifications: schedule = a page's list, arm, fire); a try in which it did not come
 // about proves nothing and is made again. results.reminderDueStart has every try.
 
@@ -33,10 +34,10 @@ export default async function reminderDueStart(ctx) {
     const t = Number((l.match(/^\s*(\d+\.\d+)/) || [])[1]);
     const arm = l.match(/: arm \w+ next=(\d+)/);
     const fire = l.match(/: fire posted \d+ of (\d+) due through=(\d+)/);
-    const list = l.match(/: schedule items=(\d+) carried=(\d+)/);
+    const list = l.match(/: schedule items=(\d+) openTags=(\w+) carried=(\d+)/);
     if (l.includes('QADUE')) return { t, go: true };
     if (l.includes('AppRestart')) return l.includes('reminders ms=') ? { t, restart: true } : null;
-    if (list) return { t, list: +list[1], carried: +list[2] };
+    if (list) return { t, list: +list[1], tags: list[2], carried: +list[3] };
     return arm ? { t, arm: +arm[1] } : fire ? { t, fire: +fire[2], due: +fire[1] } : null;
   }).filter((l) => l && l.t >= from);
   /** On the device itself: at `sec` (its clock) plus `ms`, run `cmd`. */
@@ -153,22 +154,29 @@ export default async function reminderDueStart(ctx) {
   });
   await ctx.shot('after-repeats-on');
 
-  // The clock jumps to half a minute before the repeat and then runs on, so the alarm itself goes off as usual.
-  // It stays ahead for the rest: moved back, the dose times would lie before the last ring and stay silent.
-  await ctx.step('the repeat of the last dose, one hour later: rings once', async () => {
-    const repeat = last + 3600;
-    const rows = JSON.parse((await shell(`run-as ${pkg} cat ${DE_PREFS}`)).match(/name="rows">([^<]*)</)[1].replaceAll('&quot;', '"').replaceAll('&amp;', '&'));
-    const t = (r.repeat = { slot: last, stored: rows.filter((x) => x.tag === `s:${last}`).map((x) => x.fireAtUnix - last) });
+  /**
+   * The rings of `tag` at `time`, reached by the phone's clock: it jumps to half a minute before and then runs on,
+   * so the alarm itself goes off as usual. The clock stays ahead for the rest: moved back, the dose times would
+   * lie before the last ring and stay silent.
+   */
+  const ringsAt = async (time, tag) => {
     await close();
     await shell('settings put global auto_time 0');
-    await shell(`date @${repeat - 30}`).catch(() => '');
-    t.clock = (await deviceNow()) - repeat;
-    expect(Math.abs(t.clock + 30) < 10, `the clock did not move: ${t.clock}`);
+    await shell(`date @${time - 30}`).catch(() => '');
+    const clock = (await deviceNow()) - time;
+    expect(Math.abs(clock + 30) < 10, `the clock did not move: ${clock}`);
     await sleep(60_000);
-    const l = await lines(repeat - 40);
-    t.log = l.map((x) => ({ ...x, t: +(x.t - repeat).toFixed(2) }));
-    t.rings = l.filter((x) => x.fire === repeat && x.due > 0).length;
-    t.inShade = await posted(`s:${last}`);
+    const log = (await lines(time - 40)).map((x) => ({ ...x, t: +(x.t - time).toFixed(2) }));
+    return { clock, log, rings: log.filter((x) => x.fire === time && x.due > 0).length, inShade: await posted(tag) };
+  };
+  /** The stored rows of a tag: their times. */
+  const stored = async (tag) => JSON.parse((await shell(`run-as ${pkg} cat ${DE_PREFS}`)).match(/name="rows">([^<]*)</)[1]
+    .replaceAll('&quot;', '"').replaceAll('&amp;', '&')).filter((x) => x.tag === tag).map((x) => x.fireAtUnix).sort((x, y) => x - y);
+
+  await ctx.step('the repeat of the last dose, one hour later: rings once', async () => {
+    const tag = `s:${last}`;
+    const t = (r.repeat = { slot: last, stored: (await stored(tag)).map((x) => x - last) });
+    Object.assign(t, await ringsAt(last + 3600, tag));
     ctx.log('due-start repeat', JSON.stringify(t));
     if (!once(t)) failures.push(`the repeat rang ${t.rings} times, in the shade: ${t.inShade}`);
     if (JSON.stringify(t.stored) !== '[3600,7200,10800,14400]') failures.push(`the dose's later rows: ${t.stored}`);
@@ -238,6 +246,31 @@ export default async function reminderDueStart(ctx) {
     await ctx.step(name, () => until(name, quiet, taken(back, take, right), { want: 1, shifts: [0, 0.5, -0.5, 1, -1] }));
   }
   await ctx.shot('after-taken');
+
+  // Snoozed in the app while the late ring waits: it may still ring for its time, and comes back after the 10 minutes.
+  await ctx.step('snoozed for 10 minutes after its time, before the ring: rings at the snooze end, once', async () => {
+    let t;
+    await until('snoozed', (x) => x.rings <= 1, async (shift) => {
+      page = await open();
+      const { slot, id, tag } = await newDose(page);
+      const go = slot - 3.5 + shift;
+      await at(Math.floor(go), (go % 1) * 1000, `input keyevent KEYCODE_HOME; sleep 2; ${main}`);
+      await at(slot, 300, 'true');
+      const res = await page.evaluate(([s, m]) => window.apiCall('/api/doses/act', 'POST', {
+        occ_ids: [`intake-${m}-${s}`], action: 'snooze', minutes: 10,
+      }).then((x) => ({ x, at: Date.now() / 1000 })), [slot, id]);
+      await sleep(15_000);
+      const v = await verdict(slot, slot - 15);
+      const snoozedAt = +(res.at - slot).toFixed(2);
+      t = { ...v, slot, snoozedAt, updated: res.x.updated, end: (await stored(tag)).at(-1), forced: res.x.updated === 1 && !(v.ringAt < snoozedAt), inShade: await posted(tag) };
+      return t;
+    }, { want: 1, shifts: [0, 0.5, -0.5, 1, -1] });
+    expect(Math.abs(t.end - t.slot - 600) < 30, `no row at the snooze end: ${t.end - t.slot}`);
+    r.snoozeEnd = await ringsAt(t.end, `s:${t.slot}`);
+    ctx.log('due-start snooze end', JSON.stringify(r.snoozeEnd));
+    if (!once(r.snoozeEnd)) failures.push(`the snooze end rang ${r.snoozeEnd.rings} times, in the shade: ${r.snoozeEnd.inShade}`);
+  });
+  await ctx.shot('after-snooze-end');
   ctx.log('reminderDueStart', JSON.stringify(r, null, 2));
   await ctx.step('every open dose rang once, a taken one not', async () => expect(!failures.length, failures.join('; ')));
 }

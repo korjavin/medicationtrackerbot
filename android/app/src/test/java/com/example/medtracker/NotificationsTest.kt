@@ -491,6 +491,15 @@ class NotificationsTest {
         assertEquals("so does a Skip", none, pressed(measure(due), measurePress("skip", now)))
         assertEquals("a Snooze brings it back in 30 minutes, not now", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now)))
 
+        // Snoozed in the app while the late ring waits: the dose stays open, so it rings; the snooze end comes too.
+        val snoozeEnd = med(now + 600)
+        assertEquals("open", listOf(due), after(med(due), items = listOf(snoozeEnd, next)))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        Notifications.schedule(c, "a.test", JSONArray(listOf(snoozeEnd, next)), open)
+        assertEquals("the snooze end stays, once", listOf(now + 600), times(JSONArray(prefs.getString("rows", "[]"))))
+        assertEquals("and has the alarm", (now + 600) * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        nm.cancelAll()
+
         Notifications.clear(c)
         prefs.edit().putString("host", "a.test").putString("rows", JSONArray(listOf(med(due), med(due, tag = "s:200"), med(due, tag = "s:300"))).toString()).commit()
         Notifications.schedule(c, "a.test", JSONArray(listOf(next)), JSONArray(listOf("s:100", "s:200")))
