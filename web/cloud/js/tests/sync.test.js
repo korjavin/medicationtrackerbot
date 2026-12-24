@@ -5,6 +5,7 @@ import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords,
 import { recomputeAndPush, scheduleReminderRecompute } from '../reminders.js';
 import { openDb, cachedDb, dropCachedDb, onCachedDbDropped } from '../localdb.js';
 import { mergeSleep } from '../../../domain/healthsource.js';
+import { device, failRecordPutOnce, fixtureAccount, syncServer } from './helpers/two-devices.js';
 
 // reauthenticate() dynamic-imports unlock.js for the passkey ceremony; the real
 // module drives navigator.credentials, which doesn't exist in jsdom.
@@ -5586,4 +5587,91 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       expect(await getAll('pending')).toEqual([]);
     });
   });
+});
+
+// bd med-w614: a snapshot claims every change up to the cursor, and the server
+// deletes those. A device whose cursor passed a change it never stored would
+// drop that change for the whole account at its next ordinary compaction.
+describe('ordinary compaction claims only what this device holds', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+  const bp = (id) => ({ recordId: id, clientTs: 1751000000000, deleted: false, systolic: 120, diastolic: 80, measured_at: '2026-07-02T08:00:00Z' });
+
+  // The account's saved state holds bp-1; saveOnB adds bp-2 as a change.
+  async function setup() {
+    const server = syncServer();
+    const ctx = await fixtureAccount();
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    await b.sync.writeRecord(ctx, 'bp', bp('bp-1'));
+    expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    return {
+      server,
+      ctx,
+      saveOnB: async () => {
+        b.use();
+        await b.sync.writeRecord(ctx, 'bp', bp('bp-2'));
+        expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      },
+      // What B and a new device hold once A has compacted.
+      expectNothingLost: async () => {
+        expect(server.snapshots).toHaveLength(2);
+        b.use();
+        await b.sync.pullOnOpen(ctx);
+        const onB = await b.ids(/^bp-/);
+        const c = await device(server, ctx);
+        await c.sync.pullOnOpen(ctx);
+        expect({ onB, onServer: await c.ids(/^bp-/) }).toEqual({ onB: ['bp-1', 'bp-2'], onServer: ['bp-1', 'bp-2'] });
+      },
+    };
+  }
+
+  // Past SNAPSHOT_THRESHOLD, each write pushed at once.
+  async function writeUntilCompaction(a, ctx) {
+    for (let i = 0; i < 510; i += 1) {
+      await a.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 });
+      await a.sync.flushConfirmed(ctx);
+    }
+  }
+
+  it('another device saves after this one pulled', async () => {
+    const { server, ctx, saveOnB, expectNothingLost } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    await saveOnB();
+    a.use();
+    await writeUntilCompaction(a, ctx);
+    await expectNothingLost();
+  }, 30000);
+
+  it('the pull of the changes fails, this device writes, a later pull works', async () => {
+    const { server, ctx, saveOnB, expectNothingLost } = await setup();
+    await saveOnB();
+    const a = await device(server, ctx);
+    server.opsDown = true;
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1']);
+    await a.sync.writeRecord(ctx, 'weight', { recordId: 'w-early', clientTs: 1, deleted: false, weight: 70 });
+    expect(await a.sync.flushConfirmed(ctx)).toBe(false);
+    server.opsDown = false;
+    await a.sync.pullOnOpen(ctx);
+    await writeUntilCompaction(a, ctx);
+    await expectNothingLost();
+  }, 30000);
+
+  it.each([
+    ['one pulled change', 'bp-2'],
+    ['the saved state', 'bp-1'],
+  ])('this device could not store %s once', async (_what, id) => {
+    const { server, ctx, saveOnB, expectNothingLost } = await setup();
+    await saveOnB();
+    const a = await device(server, ctx);
+    failRecordPutOnce(id);
+    await a.sync.pullOnOpen(ctx).catch(() => {}); // refusing out loud is fine too
+    expect(await a.ids(/^bp-/)).not.toContain(id);
+    await a.sync.pullOnOpen(ctx);
+    await writeUntilCompaction(a, ctx);
+    await expectNothingLost();
+  }, 30000);
 });
