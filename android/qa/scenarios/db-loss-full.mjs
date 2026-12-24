@@ -96,12 +96,12 @@ export async function run(ctx, part, product = false) {
       return { name, bytes: b.length, behind: behind.length, onlyCleanUps: behind.length > 0 && behind.at(-1).end === b.length && behind.every((x) => x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(NOTE))) };
     });
     const said = [...new Set(lines.filter((l) => /\brepaired\b/.test(l || '')))];
-    return { said, ends, repaired: said.length > 0 || ends.length > 0, agree: said.length > 0 === ends.length > 0 && ends.every((x) => x.onlyCleanUps) };
+    return { said, ends, repaired: said.length > 0 || ends.length > 0, agree: said.filter((l) => !/\bunkept\b/.test(l)).length === ends.length && ends.every((x) => x.onlyCleanUps) };
   };
   // The words of med-4kmt.24 L7, line by line and in order: repaired, almost + its reason, behind, or a plain bad.
   const words = (lines) => lines.flatMap((l) => { const m = /log cut (.*)/.exec(l || '')?.[1]; if (!m) return []; const a = /\balmost\W+(\w+)/.exec(m);
-    const w = /\brepaired\b/.test(m) ? 'repaired' : a ? `almost ${a[1]}` : /^behind\b/.test(m) ? 'behind' : /^bad\b/.test(m) ? 'bad' : null; return w ? [w + (w !== 'repaired' && /\baside\b/.test(m) ? ' aside' : '')] : []; });
-  const asideAfterRepair = (w) => w.includes('repaired') && w.slice(w.indexOf('repaired')).some((x) => /aside$/.test(x));
+    const w = /\brepaired\b/.test(m) ? (/\bunkept\b/.test(m) ? 'repaired unkept' : 'repaired') : a ? `almost ${a[1]}` : /^behind\b/.test(m) ? 'behind' : /^bad\b/.test(m) ? 'bad' : null; return w ? [w + (!/^repaired/.test(w) && /\baside\b/.test(m) ? ' aside' : '')] : []; });
+  const asideAfterRepair = (w) => { const at = w.findIndex((x) => /^repaired/.test(x)); return at >= 0 && w.slice(at).some((x) => /aside$/.test(x)); };
   const look = async () => {
     const d = await lab.inspect(app);
     const of = (x) => (!x ? 'none' : x.bad ? 'damaged' : x.tail === 'unfinished' ? 'half' : 'clean');
@@ -271,7 +271,7 @@ export async function run(ctx, part, product = false) {
   if (part === 'kept') {
     const KEPT_DB = { 26: { saves: 5626, refused: 2055726 }, 28: { saves: 512, refused: 2200612 }, 58: { saves: 7681, refused: 4457781 } }; // one save by hand is in each
     const flags = async (low) => { const was = (await shell('cat /data/local/tmp/webview-command-line')).trim().replace(' --enable-low-end-device-mode', ''); await shell(`echo '${was}${low ? ' --enable-low-end-device-mode' : ''}' > /data/local/tmp/webview-command-line`); };
-    for (let i = 0; i < 3; i++) for (const [name, level] of [['0 KB', 0], ['200 KB', 200], ...(i ? [] : [['room', null], ['low RAM 0 KB', 0]])]) for (const [k, want] of Object.entries(KEPT_DB)) {
+    for (let i = 0; i < 3; i++) for (const [name, level] of [['0 KB', 0], ['3584 KB', 3584], ...(i ? [] : [['room', null], ['low RAM 0 KB', 0]])]) for (const [k, want] of Object.entries(KEPT_DB)) {
       const key = `lost-${k} | ${name}`; const slot = `${k}-${name.replace(/ /g, '')}-${i}`; const s = (r.sum[key] ||= { tries: 0, allThere: 0, openedOnlyWithRoom: 0, setAside: 0, wrong: 0, words: {} }); const row = { kept: k, name, i, starts: [] };
       try {
         await shell(`rm -rf ${ASIDE}/aside-* ${ASIDE}/wg-aside-*; true`); await empty(); await lab.place(app, 'whole'); await flags(/^low/.test(name));
@@ -281,16 +281,20 @@ export async function run(ctx, part, product = false) {
         await lab.load(app, src); rmSync(src, { recursive: true }); await shell('rm -rf /data/local/tmp/dbl-load');
         row.before = await look(); if (row.before.log !== 'damaged') throw new Error(`not placed: ${JSON.stringify(row.before)}`);
         if (level !== null) row.free = await fill(level);
+        const log0 = await lab.path(app, /\.log$/); const good = parseLog(lab.bytes(log0)).good;
         const t0 = await lab.now();
         for (let j = 0; j < 2; j++) {
           const tj = await lab.now(); const o = await go(); const after = await settle(tj, 60_000);
           row.starts.push({ shown: o.shown, loss: o.loss, openErrors: o.openErrors, screens: after.shown, processes: after.started.length }); await ctx.shot(`kept-${slot}-start${j + 1}`); await halt(); row.starts.at(-1).log = await look();
+          // At 0 KB the line itself can be refused: then the file tells whether it was cut (112683).
+          const b = await lab.as(`test -f ${log0} && echo there; true`).then((x) => (/there/.test(x) ? lab.bytes(log0) : null)); row.starts.at(-1).file = !b ? 'gone' : b.length === good ? 'cut, nothing written on' : parseLog(b).bad ? `not cut: ${b.length}` : `cut, ${b.length - good} bytes written on`;
         }
         await empty(); const end = await read(await go(), []); await halt();
         row.cutsByProcess = await lab.processCuts(t0); row.lines = row.cutsByProcess.flatMap((x) => x.lines); row.words = words(row.lines); for (const w of row.words) s.words[w] = (s.words[w] || 0) + 1;
         row.repair = await repairs(join(ctx.out, 'repaired', slot), row.lines); row.aside = await aside(join(ctx.out, 'aside', slot), confirmed, base);
         row.end = { shown: end.shown, records: end.records ?? null, missing: end.missing ?? null, saves: end.ns?.length ?? null, refusedThere: end.ns?.includes(want.refused) ?? null };
-        const there = !row.aside.folders.length && end.missing === 0 && end.records === base.length && end.ns?.length === want.saves && confirmed.every((x) => end.ns.includes(x)) && row.repair.repaired && row.repair.agree;
+        const there = !row.aside.folders.length && end.missing === 0 && end.records === base.length && end.ns?.length === want.saves && confirmed.every((x) => end.ns.includes(x)) && row.starts[0].file !== undefined && !/^not cut/.test(row.starts[0].file) && (row.repair.agree || !row.repair.said.length);
+        if (there && !row.repair.said.length) s.withoutLine = (s.withoutLine || 0) + 1;
         const moved = !there && row.aside.gate === 'set aside'; const opened = row.starts.every((x) => x.shown === 'today');
         row.result = there ? (opened ? 'all there' : 'all there, opened only with room') : moved ? 'SET ASIDE, for Miles' : 'WRONG';
         s.tries++; if (there) s.allThere++; else if (moved) s.setAside++; else s.wrong++; if (there && !opened) s.openedOnlyWithRoom++;
@@ -584,6 +588,7 @@ export async function run(ctx, part, product = false) {
           if (!row.repair.agree) s.repairLineAndFileDisagree = (s.repairLineAndFileDisagree || 0) + 1;
           if (row.unconfirmed?.length) row.aside.gate = 'FAILED: the refused save is there after a repair';
         } else if (row.unconfirmed?.length) s.unconfirmedThere = (s.unconfirmedThere || 0) + 1;
+        if (there && !row.repair.repaired && (row.burst?.disk?.log === 'damaged' || row.starts.some((x) => x.fileBefore?.end === 'bad'))) s.damagedThenAllThereWithoutLine = (s.damagedThenAllThereWithoutLine || 0) + 1;
         row.words = words(row.cutsByProcess.flatMap((x) => x.lines)); s.words ||= {}; for (const w of row.words) s.words[w] = (s.words[w] || 0) + 1;
         if (asideAfterRepair(row.words)) { s.asideAfterRepair = (s.asideAfterRepair || 0) + 1; log('SET ASIDE AFTER A REPAIR, FOR MILES', level, i, JSON.stringify(row.words)); }
         row.aside.app = { shown: end.shown, records: end.records ?? null, missing: end.missing ?? null, confirmedMissing: row.doneMissing };
