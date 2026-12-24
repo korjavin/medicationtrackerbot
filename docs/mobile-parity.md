@@ -55,7 +55,7 @@ Re-audited 2026-10-23 for iOS (bd med-w6gx.26) over `1ff23578..ab598cd5`: two iO
 | Account gone (`X-Account-Gone`) | ✓ → local mode, home `?invite=1` (med-ta2n.17) | ✓ → local mode, home `?invite=1` (med-ta2n.12, #1251) | parity |
 | Load-error screen (503 / 404 / local), Try again keeps the `#claim=` fragment, renderer-crash reload | ✓ (med-w6gx.3, med-ckm5.15) | ✓ (med-ckm5.16, med-nt9p.32.14) | parity |
 | Failed invite claim → native "Use another invite" exit | ✓ (med-w6gx.21) | ✓ (med-nt9p.20) | parity |
-| Local app lock (`lock.status` / `lock.set`; lifecycle: resume, taps deferred, snapshot cover, bridge says `locked`, screen-off) | ✓ Face ID (med-o7zq.8, .39); `lock.set` rejects with `not stored` when the phone could not keep the choice, and the shared row says so (med-o7zq.50) | ✓ BiometricPrompt (med-nt9p.32.9); `not stored`: med-frxn | gap: Android answers `true` without checking the write until med-frxn |
+| Local app lock (`lock.status` / `lock.set`; lifecycle: resume, taps deferred, snapshot cover, bridge says `locked`, screen-off) | ✓ Face ID (med-o7zq.8, .39); `lock.set` rejects with `not stored` when the phone could not keep the choice, and the shared row says so (med-o7zq.50) | ✓ BiometricPrompt (med-nt9p.32.9); `not stored` the same (med-frxn) | — |
 | Switch account entry | Settings.bundle | launcher long-press shortcut (`MainActivity.kt`) | divergent: platform convention |
 | Local-mode storage diagnostic (owner spike page) | removed for the App Store build (med-w6gx.40) | debug-only `LocalSpikeActivity` (med-nt9p.32.1) | divergent: Android debug builds only, not user-facing |
 | Native token mirror (N1 first run / N2 local intro deleted, kit v2.1) | ✓ mirror only (med-ta2n.17) | ✓ mirror only (med-ta2n.12) | parity |

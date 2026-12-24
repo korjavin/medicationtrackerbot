@@ -1,6 +1,6 @@
 // Leaving the app with one of the app lock's prompts open (bd med-ntfw). Android may stop the app before
 // that prompt's answer; wgQALateAnswer forces it, wgQALateHandling a busy app that handles it late. Then the
-// 5 s of a late yes (the clock moved, the process ended), the activity recreated under the prompt, and
+// 10 s of a late yes (the clock moved, the process ended), the activity recreated under the prompt, and
 // wgQAPinScreen: a phone whose PIN is a screen of its own.
 // Every try is recorded before the scenario fails, so an unfixed build shows all its forms in one run.
 import { writeFileSync } from 'node:fs';
@@ -10,7 +10,7 @@ import { CREDENTIAL_FIELD } from './local-lock.mjs';
 export const retry = false;
 const PIN = '1234';
 const TIMES = 3;
-const AWAY = 8000; // longer than LocalLock.AWAY_MS
+const AWAY = 13_000; // longer than LocalLock.AWAY_MS
 
 export default async function lockRace(ctx) {
   const { shell, pkg, device, sleep } = ctx;
@@ -163,7 +163,7 @@ export default async function lockRace(ctx) {
       }
     });
 
-    // The 5 s of a late yes to unlocking (LocalLock.AWAY_MS), on a clock of their own.
+    // The 10 s of a late yes to unlocking (LocalLock.AWAY_MS), on a clock of their own.
     const OPEN = 'RECORDS OPEN, not asked';
     const limit = async (cases) => {
       for (const [form, wait, got, meanwhile] of cases) await record(`unlock, yes: ${form}`, 0, { got }, async (row) => {
@@ -193,8 +193,8 @@ export default async function lockRace(ctx) {
     await ctx.step('the time limit of a late yes', async () => {
       await shell('settings put global auto_time 0');
       await limit([
-        ['back in 3 s, clock an hour on', 2000, OPEN, () => shell('date @$(($(date +%s)+3600))')],
-        ['back after 6 s, clock an hour back', 6000, 'asked', () => shell('date @$(($(date +%s)-3600))')],
+        ['back in 8 s, clock an hour on', 7000, OPEN, () => shell('date @$(($(date +%s)+3600))')],
+        ['back after 12 s, clock an hour back', 12_000, 'asked', () => shell('date @$(($(date +%s)-3600))')],
         ['back in 3 s, process ended', 2000, 'asked', () => shell(`kill -9 $(pidof ${pkg})`)],
       ]);
     });
@@ -202,8 +202,8 @@ export default async function lockRace(ctx) {
     await ctx.step('the yes came in time, a busy app handled it late', async () => {
       await launch(' --ez wgQALateHandling true');
       await open();
-      // About 3 s from the PIN to the handling, 3.5 s more to the return: over 5 s from the PIN, under 5 s from the handling.
-      await limit([['handled late, back over 5 s after the PIN', 3500, 'asked', () => {}]]);
+      // About 3 s from the PIN to the handling, 8.5 s more to the return: over 10 s from the PIN, under 10 s from the handling.
+      await limit([['handled late, back over 10 s after the PIN', 8500, 'asked', () => {}]]);
     });
 
     if (web) await ctx.step('the activity recreated with the switch-on prompt open', async () => {

@@ -5,8 +5,9 @@
 // 2. At 3 within a minute: ended, not started, Android's own message on the screen, also without the permission
 //    to send notifications.
 // 3. In the background: the process ends, nothing starts; opened by hand 0, the message owed until {noted}.
-// 4. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
-// 5. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
+// 4. With 30 reminders stored, one due while the app restarts: it comes, once; the time before the end is measured.
+// 5. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
+// 6. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
 //    then, and after the window is answered?
 import { PLAIN, call, expect, makePhone } from '../local-state-lib.mjs';
 
@@ -130,6 +131,31 @@ export default async function appRestart(ctx) {
     await byHand();
     page = await attach();
     is(await state(page), 0, true, 'opened by hand');
+  });
+
+  await ctx.step('30 reminders stored: one due while the app restarts still comes, once', async () => {
+    const now = async () => Number(await shell('date +%s%3N'));
+    r.dueInRestart = [];
+    for (const before of [900, 600, 300]) { // ms ahead of the due second; adb takes some of it, the log lines tell where the end fell
+      const at = Math.ceil((await now()) / 1000) + 6;
+      const tag = `s:${at}`;
+      const row = (fireAtUnix, t) => ({ title: 'Med Tracker', url: '/?section=meds', tag: t, slotUnix: at, medIds: ['m1', 'm2'], actions: ['take', 'snooze'], fireAtUnix, body: `QA ${t}` });
+      const items = [row(at, tag), ...Array.from({ length: 29 }, (_, i) => row(at + 1200 * (i + 1), `s:${at + 1200 * (i + 1)}`))];
+      const res = await call(page, 'notifications.schedule', { openTags: [tag], items });
+      expect(res.ok && res.result === 30, `schedule: ${JSON.stringify(res)}`);
+      await page.waitForFunction((t) => Date.now() >= t, at * 1000 - before, { polling: 10 });
+      page = await inFront(page, { fresh: true }, 2, true);
+      const fired = async () => (await shell('logcat -d -v epoch -s Notifications:I AppRestart:I')).split('\n')
+        .filter((l) => l.includes(`through=${at} `) || l.includes('reminders ms=')).map((l) => l.trim());
+      await until(async () => (await shell('dumpsys notification --noredact')).includes(tag), `${tag} did not come (called ${before} ms before)`);
+      await sleep(3000);
+      const lines = await fired();
+      const posts = lines.filter((l) => /fire posted 1 of/.test(l));
+      r.dueInRestart.push({ before, at, lines: lines.slice(-3) });
+      expect(posts.length === 1, `${tag} rang ${posts.length} times: ${lines.join(' | ')}`);
+    }
+    const none = await call(page, 'notifications.schedule', { openTags: [], items: [] });
+    expect(none.ok, `cleared: ${JSON.stringify(none)}`);
   });
 
   /** What storing and setting the reminders adds to the end. */
