@@ -279,6 +279,11 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
         expect(root.style.getPropertyValue('--wg-vv-top')).toBe('120px');
         expect(sheet.classList.contains('wg-scrim--kb')).toBe(true);
 
+        // Panned all the way to the layout bottom: still a keyboard (med-ip52).
+        window.visualViewport = { height: 500, offsetTop: 300, scale: 1 };
+        window.WGSheet.dock();
+        expect(sheet.classList.contains('wg-scrim--kb')).toBe(true);
+
         // Pinch-zoom shrinks the visual viewport too — not a keyboard; the
         // layout-viewport defaults from :root take over.
         window.visualViewport = { height: 500, offsetTop: 0, scale: 2 };

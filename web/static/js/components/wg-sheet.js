@@ -98,11 +98,12 @@
             root.style.removeProperty('--wg-vv-top');
             root.style.removeProperty('--wg-vv-h');
         }
-        // Keyboard up = the visual viewport ends above the layout viewport's
-        // bottom. clientHeight, not innerHeight: iOS reports innerHeight as the
-        // visible height, so innerHeight - vv.height is ~0 there (why the old
-        // innerHeight-based dock never engaged on iOS).
-        const kb = on && Math.round(root.clientHeight - vv.height - vv.offsetTop) > 0;
+        // Keyboard up = the visual viewport is shorter than the layout one,
+        // wherever it is panned: iOS can pan it all the way to the layout
+        // bottom (med-ip52). clientHeight, not innerHeight: iOS reports
+        // innerHeight as the visible height, so innerHeight - vv.height is ~0
+        // there (why the old innerHeight-based dock never engaged on iOS).
+        const kb = on && Math.round(root.clientHeight - vv.height) > 0;
         for (const sheet of document.querySelectorAll('mt-modal.wg-sheet')) {
             sheet.classList.toggle('wg-scrim--kb', kb && !sheet.classList.contains('hidden'));
         }
@@ -121,8 +122,8 @@
     // an inputmode change on the focused field makes WebKit reload the input
     // views, and iOS then announces the real frame. So once the height settles
     // the mode is flipped and put straight back — once per height and field,
-    // which also bounds it. Already right: iOS repeats the same frame and
-    // nothing moves.
+    // which also bounds it. Already right: iOS repeats the same frame; on a
+    // password field its suggestions row can blink and move the sheet with it.
     const SETTLE_MS = 300;
     let settle = 0;
     let field = null;
