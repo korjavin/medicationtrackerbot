@@ -2624,22 +2624,28 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             expect(toBase()).toEqual([]);
         });
 
-        it('"Tag with AI" in the workout stats asks too, and sends no exercise name before Allow', async () => {
+        // The stats card's button for one exercise the catalog doesn't know.
+        async function tagButton({ outdated = true } = {}) {
             const { window, document } = env;
             const local = window.fetch;
             window.fetch = async (url, init) => (String(url).includes('exercises-catalog.json')
                 ? { ok: true, status: 200, json: async () => ({ exercises: [{ name: 'Bench Press', body_part: 'chest' }] }) }
                 : local(url, init));
             window.safeToast = vi.fn();
-            await outdatedYes(window);
+            if (outdated) await outdatedYes(window);
             window.WorkoutStats.setView('balance');
             const stats = document.getElementById('workout-stats-display');
             window._renderWorkoutStats(stats, { total_sessions: 1, exercise_totals: [{ exercise_name: 'Mystery Move', session_count: 1, sets: 2, total_volume_kg: 50 }] });
-            const tag = await vi.waitFor(() => {
+            return vi.waitFor(() => {
                 const btn = stats.querySelector('.wg-workouts-stats__auto-tag');
                 expect(btn).not.toBeNull();
                 return btn;
             });
+        }
+
+        it('"Tag with AI" in the workout stats asks too; Not now sends no exercise name and is not asked again', async () => {
+            const { window, document } = env;
+            const tag = await tagButton();
             tag.click();
             await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
             expect(toBase()).toEqual([]);
@@ -2651,6 +2657,26 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalledTimes(2));
             expect(anonSheet(document)).toBeNull();
             expect(toBase()).toEqual([]);
+        });
+
+        it('"Tag with AI": nothing goes out before Allow; after it the button reaches our server', async () => {
+            const { window, document } = env;
+            const tag = await tagButton();
+            bridge.mockImplementation(async (op, args) => (op === 'setEgressHosts' ? { changed: args.hosts.length > 0 } : null));
+            tag.click();
+            await vi.waitFor(() => expect(anonSheet(document)).not.toBeNull());
+            expect(toBase()).toEqual([]);
+            await answerAnonSheet(document, 'allow');
+            await vi.waitFor(async () => expect(await storedConsent()).toMatchObject({ anon: true, agreed: { anon: SHIPPED_ANON + 1 } }));
+            await new Promise((r) => setTimeout(r, 20));
+            expect(toBase()).toEqual([]);
+
+            // The reloaded page, as in the meal test above.
+            bridge.mockImplementation(async (op) => (op === 'setEgressHosts' ? { changed: false } : null));
+            await window.CloudVault.trial.apply();
+            (await tagButton({ outdated: false })).click();
+            await vi.waitFor(() => expect(toBase().length).toBeGreaterThan(0));
+            expect(anonSheet(document)).toBeNull();
         });
 
         it.each([[null], [false]])('stored %s: the add-a-key message, no sheet', async (anon) => {
