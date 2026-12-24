@@ -1286,6 +1286,11 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             else await new Promise((r) => { setTimeout(r, 50); });
             expect(shell.calls.includes('replace')).toBe(opens);
             expect(env.window.localStorage.getItem('wg-probe')).toBe(opens ? null : '1');
+            if (then === 'tries') {
+                await vi.waitFor(() => expect(answers).toHaveLength(2));
+                answers[1]();
+                await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+            }
             if (then !== 'restores') return;
             await vi.waitFor(() => expect(reload).toHaveBeenCalled());
             await boot();
