@@ -91,7 +91,7 @@ export function compare(a, b, confirmed = []) {
   for (const [id, x] of a.whole) { const y = b.whole.get(id); if (x.n !== null) out.savesBefore++;
     if (y?.hash === x.hash) { if (x.n !== null) out.same++; } else if (x.n !== null) (y ? out.changed : out.gone).push(x.n); else out[y ? 'othersChanged' : 'othersGone']++; }
   for (const [id, y] of b.whole) { if (y.n !== null) out.savesAfter++; if (!a.whole.has(id)) { if (y.n !== null) out.added.push(y.n); else out.othersAdded++; } }
-  out.ok = out.savesBefore > 0 && !out.gone.length && !out.changed.length && !out.added.length && !out.confirmedMissing.length && !out.unread.length && !Object.keys(out.damage).length;
+  out.ok = out.savesBefore > 0 && out.savesAfter === out.savesBefore && !out.gone.length && !out.changed.length && !out.added.length && !out.confirmedMissing.length && !out.unread.length && !Object.keys(out.damage).length;
   return out;
 }
 // The whole entries of a log, as the engine reads them: up to the first bad or unfinished place.
