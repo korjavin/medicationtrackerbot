@@ -147,8 +147,16 @@ export async function run(ctx, part, product = false) {
         // The file itself, read with the app stopped: the line can be missing on a full disk (31 starts in 51531798456).
         const b = (await lab.inspect(app)).log;
         const file = b && { size: b.size, good: b.good, end: b.bad ? 'bad' : b.tail };
+        // Followed through the start: the cut is the moment the file is exactly as long as its last whole entry (51539429365,
+        // try 18: before and after alike, because as many bytes of the next entry fitted in again).
+        const watched = file?.end === 'unfinished' && lab.watchSize(await lab.path(app, /\.log$/));
         const o = await go(hold);
         o.fileBefore = file;
+        if (watched) {
+          const sizes = watched(); const k = sizes.findIndex((x) => x.size !== file.size);
+          o.cutSeen = sizes.some((x) => x.size === file.good); o.firstChange = k < 0 ? null : sizes[k].size - file.good;
+          o.looks = sizes.length; o.lookEveryMs = Math.round((sizes.at(-1)?.at - sizes[0]?.at) * 1000 / sizes.length);
+        }
         // On a full disk the lines themselves may not be kept.
         if (product) { const l = (await lab.cutLines()).at(-1); o.line = l?.line; o.manifestLine = l?.manifest?.line; }
         return o;
@@ -224,7 +232,7 @@ export async function run(ctx, part, product = false) {
         const a = x.fileBefore; const b = row.starts[k + 2].fileBefore;
         if (a?.end !== 'unfinished' || !b) return `began ${a?.end}`;
         const said = b.end === 'bad' ? 'damaged' : b.good > a.good || b.size === a.good ? 'cut' : b.size === a.size && b.good === a.good ? 'not cut' : 'unclear';
-        return `${said}${x.line ? '' : ', no line'}`;
+        return `${x.cutSeen ? 'cut seen' : `${said}, not seen`}${x.line ? '' : ', no line'}`;
       });
       for (const x of row.byFile) { s.byFile ||= {}; s.byFile[x] = (s.byFile[x] || 0) + 1; }
       row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0;
