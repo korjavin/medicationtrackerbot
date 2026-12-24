@@ -16,11 +16,13 @@ const BLOCK = 32768;
 
 export function parseLog(b) {
   // good: where the last complete record ends (all its fragments there), the place a repair would cut at.
-  const r = { size: b.length, records: 0, tail: 'clean', why: null, last: null, bad: null, good: 0 };
+  // at: where the piece starts that ended the reading, for bad the first damaged one.
+  const r = { size: b.length, records: 0, tail: 'clean', why: null, last: null, bad: null, good: 0, at: 0 };
   let inRecord = false;
   let held = 0; // content of the record's pieces so far
   for (let off = 0; off < b.length;) {
     const left = BLOCK - (off % BLOCK);
+    r.at = off;
     if (left < 7) { off += left; continue; }
     if (b.length - off < 7) { r.tail = 'unfinished'; r.why = `header cut at ${off}`; return r; }
     const len = b.readUInt16LE(off + 4);
@@ -52,6 +54,7 @@ export function parseLog(b) {
     off = end;
     if (!inRecord) r.good = end;
   }
+  r.at = b.length;
   if (inRecord) { r.tail = 'unfinished'; r.why = 'fragmented record without its last part'; }
   return r;
 }
@@ -60,6 +63,76 @@ export function parseLog(b) {
 export function repairSize(b) {
   const r = parseLog(b);
   return !r.bad && r.tail === 'unfinished' && r.good < b.length ? r.good : null;
+}
+
+/**
+ * A write batch, whole and with nothing left over: does it only delete, and only under the engine's own prefix (IndexedDB's
+ * notes for undoing a save, 00 00 00 00 32)? Then it is a clean-up: it confirms nothing, and the engine does it again. null: no batch.
+ */
+function cleanUp(p) {
+  if (p.length < 12) return null;
+  let i = 12; let ops = 0; let only = true;
+  const bytes = () => {
+    let n = 0;
+    for (let shift = 0; ; shift += 7) {
+      if (i >= p.length || shift > 28) return null;
+      const x = p[i++];
+      n = (n | ((x & 127) << shift)) >>> 0;
+      if (x < 128) break;
+    }
+    return n > p.length - i ? null : p.subarray(i, i += n);
+  };
+  for (; i < p.length; ops++) {
+    const tag = p[i++];
+    if (tag > 1) return null;
+    const key = bytes();
+    if (!key || (tag === 1 && !bytes())) return null;
+    only &&= tag === 0 && key.length >= 5 && key.readUInt32BE(0) === 0 && key[4] === 0x32;
+  }
+  return ops === p.readUInt32LE(8) ? only : null;
+}
+
+/** Every whole entry behind the piece at `at`, found byte by byte (med-4kmt.24, L1): where it starts and ends, and whether it is a clean-up. */
+export function entriesBehind(b, at) {
+  const found = [];
+  for (let q = at + 1; q + 7 <= b.length;) {
+    const end = q + 7 + b.readUInt16LE(q + 4);
+    // The content first: it costs a few bytes, the check number the whole length.
+    const only = b[q + 6] === 1 && end <= b.length ? cleanUp(b.subarray(q + 7, end)) : null;
+    if (only === null || mask(crc32c(b, q + 6, end)) !== b.readUInt32LE(q)) { q++; continue; }
+    found.push({ start: q, end, cleanUp: only });
+    q = end;
+  }
+  return found;
+}
+
+const GRID = 4096; // a full phone refuses a write at a multiple of this
+/**
+ * What the shell does with the newest log (med-4kmt.24): { kind, keep, why, cleanUps }.
+ * repaired: the engine would report damage, but only its own clean-ups stand behind a half entry: cut to `keep`, the rest kept.
+ * behind: the engine would open it, but without a whole entry that is no clean-up: set aside, like bad.
+ * bad with `why`: whole entries behind it, but not the one shape that is repaired. Else parseLog's answer.
+ */
+export function decide(b, manifestBad = false) {
+  const r = parseLog(b);
+  const kind = r.bad ? 'bad' : r.tail;
+  const found = kind === 'clean' ? [] : entriesBehind(b, r.at);
+  const as = (k, why = null, keep = b.length) => ({ kind: k, keep, why, cleanUps: found.length });
+  if (kind === 'unfinished') return found.some((e) => !e.cleanUp) ? as('behind') : as(kind, null, r.good);
+  if (kind === 'clean' || !found.length) return as(kind);
+  const toTheEnd = (from) => from.every((e, i) => e.end === (from[i + 1]?.start ?? b.length));
+  const p = found[0].start;
+  if (manifestBad) return as('bad', 'manifest');
+  if (p < r.at + 7) return as('bad', 'header');
+  if (p % GRID) {
+    // A chain that starts right further on: what stands before it is not the half entry alone.
+    const later = found.findIndex((e, i) => e.start % GRID === 0 && toTheEnd(found.slice(i)) && found.slice(i).every((x) => x.cleanUp));
+    return as('bad', later > 0 ? 'between' : 'grid');
+  }
+  if (p >= r.at + 7 + b.readUInt16LE(r.at + 4)) return as('bad', 'whole');
+  if (!toTheEnd(found)) return as('bad', 'gap');
+  if (!found.every((e) => e.cleanUp)) return as('bad', 'other');
+  return as('repaired', null, r.good);
 }
 
 // Self-check: node leveldb-log.mjs
