@@ -1795,11 +1795,11 @@ batch with nothing left over).
   save, which the page was told had failed.
 - **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
   piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
-  open record should go on. From there the same holds.
+  open record should go on. From there the same holds. Damage of any other kind at a border is not this shape.
 - **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
   that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
-  without a word. The folder is set aside like a bad one.
+  without a word. The folder is set aside like a bad one. The same when the look itself fails (`behind … error <class>`).
 - **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
   and setting aside run on every version.
 - **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
@@ -1811,8 +1811,9 @@ batch with nothing left over).
 Limits: an entry that is split over two blocks is not seen by the look, so behind a bad end the
 folder is set aside, and behind an unfinished one it goes with the end, as today. The clean-up of a large restore is
 usually split. On a phone that stays full, the start after a repair can end set aside too, when the
-engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file of about 0.5 KB until an erase. It is
-evidence, not a way back.
+engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
+erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more
+where the refused entry or the clean-ups are larger. It is evidence, not a way back.
 
 ## A damaged database is set aside (bd med-4kmt.22)
 

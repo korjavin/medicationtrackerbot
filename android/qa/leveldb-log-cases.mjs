@@ -118,6 +118,14 @@ put('refused-bare-header', cat(refused(4089, 371, 4096), cleans(9), cleans(9), c
   put('almost-grid-second-part', early, 'bad', early.length, 'a first piece that ends before the border, a clean-up right behind it', { why: 'grid' });
 }
 const almost = (why, name, x, note) => put(name, x, 'bad', x.length, note, { why });
+{ // An entry of clean-ups larger than a block, at a border: the reader reports its length, not a missing second part.
+  const large = cleans(1900); const edge = piece(BLOCK - 7, FULL);
+  almost('header', 'almost-second-part-at-start', cat(large, cleans(5)), 'at the very start of the file: nothing before it, nothing to cut to');
+  almost('header', 'almost-second-part-none-open', cat(edge, large, cleans(5)), 'a whole record up to the border: none is open');
+  almost('header', 'almost-second-part-other-reason', cat(piece(3000 - 7, FULL), piece(BLOCK - 3000 - 7, FIRST, 0x62), large, cleans(5)), 'a record is open at the border, but the damage reported there is another');
+  const x = cat(piece(3000 - 7, FULL), piece(4096 - 3000 - 7, FIRST, 0x62), cleans(5));
+  almost('grid', 'almost-grid-second-part-at-mark', x, 'a first piece that ends at a multiple of 4,096 that is no border, a clean-up right behind it');
+}
 almost('header', 'almost-header', cat(refused(4090, 371, 4096), cleans(9), cleans(9), cleans(9)), '6 of the half entry\'s 7 header bytes');
 almost('grid', 'almost-grid', cat(refused(3700, 371, 4000), cleans(5)), 'the half entry does not end at a multiple of 4,096');
 almost('grid', 'almost-grid-bare-header', cat(refused(4000, 371, 4007), cleans(9), cleans(9), cleans(9)), 'the same with its header alone, as a forced stop leaves it');

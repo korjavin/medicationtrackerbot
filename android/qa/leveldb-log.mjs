@@ -125,12 +125,12 @@ export function decide(b, manifestBad = false) {
   if (manifestBad) return as('bad', 'manifest');
   // Right at `at`: a whole entry where an open record should go on. The refused entry lay across a block's border: its first
   // part is whole up to there, the second is missing altogether (L3x). Anywhere else that is not the shape.
-  const secondPart = p === r.at;
+  const secondPart = p === r.at && r.bad.why === 'partial record without end' && r.good < r.at;
   if (!secondPart && p < r.at + 7) return as('bad', 'header');
   if (p % (secondPart ? BLOCK : GRID)) {
     // A chain that starts right further on: what stands before it is not the half entry alone.
-    const later = found.findIndex((e, i) => e.start % GRID === 0 && toTheEnd(found.slice(i)) && found.slice(i).every((x) => x.cleanUp));
-    return as('bad', later > 0 ? 'between' : 'grid');
+    const later = found.some((e, i) => i > 0 && e.start % GRID === 0 && toTheEnd(found.slice(i)) && found.slice(i).every((x) => x.cleanUp));
+    return as('bad', later ? 'between' : 'grid');
   }
   if (!secondPart && p >= r.at + 7 + b.readUInt16LE(r.at + 4)) return as('bad', 'whole');
   if (!toTheEnd(found)) return as('bad', 'gap');

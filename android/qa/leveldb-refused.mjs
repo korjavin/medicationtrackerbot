@@ -76,7 +76,7 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
       const out = [];
       let done = 0;
       do {
-        if (BLOCK - at < 7) { out.push(Buffer.alloc(BLOCK - at)); at = 0; }
+        if (BLOCK - at < 7) { if (at < BLOCK) out.push(Buffer.alloc(BLOCK - at)); at = 0; }
         const n = Math.min(payload.length - done, BLOCK - at - 7);
         const last = n === payload.length - done;
         out.push(piece(payload.subarray(done, done + n), done || out.at(-1)?.[6] === 2 ? (last ? 4 : 3) : (last ? 1 : 2)));
@@ -104,7 +104,11 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
   };
 
   const dir = new URL('../app/src/test/resources/leveldb-log/', import.meta.url);
-  for (const { file } of JSON.parse(readFileSync(new URL('cases.json', dir)))) check(readFileSync(new URL(file, dir)), file);
+  for (const { file, kind, keep, why } of JSON.parse(readFileSync(new URL('cases.json', dir)))) {
+    const x = readFileSync(new URL(file, dir)); const d = decide(x);
+    check(x, file);
+    assert.deepEqual([d.kind, d.keep, d.why], [kind, keep, why ?? null], file);
+  }
   say('test files');
 
   const N = Number(process.argv[2]) || 40_000;
@@ -161,6 +165,7 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
       if (at < stop) assert.equal(entriesBehind(log, at).length, whole.length, say);
       if (d.kind === 'repaired') {
         assert.ok(bad && allClean && stop % 4096 === 0 && d.cleanUps === kinds.length, say);
+        assert.ok(at < stop ? stop - at >= 7 : stop % BLOCK === 0 && d.keep < at && bad.why === 'partial record without end', say);
         const left = log.subarray(0, d.keep);
         assert.equal(d.keep, parts.slice(0, before).reduce((n, x) => n + x.length, 0), say); // the refused entry gone, all of it
         assert.deepEqual(engine(left), { reports: [], records: before }, say);

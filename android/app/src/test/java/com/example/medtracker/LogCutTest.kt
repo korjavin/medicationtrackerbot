@@ -29,7 +29,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowWebView
 import java.io.File
+import java.io.FileDescriptor
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.file.AccessDeniedException
@@ -233,6 +235,30 @@ class LogCutTest {
         })
         assertArrayEquals(bytes.copyOf(3729), File(dir, "000007.log").readBytes())
         assertEquals(said, lines().size)
+    }
+
+    /** What was written of the end before the phone refused is deleted. */
+    @Test
+    fun aKeptEndThatIsNotSafeIsDeletedAndTheLogStillCut() {
+        val log = put("000007.log", res("real-log-repaired-1.bin"))
+        withFault("sync", log, on = "java/io/FileDescriptor")
+        assertEquals(3729L, log.length())
+        assertEquals(emptySet<String>(), setAside())
+        assertTrue(lines().single(), " cut repaired unkept bytes=472 " in lines().single())
+    }
+
+    /** Nobody knows then whether a save stands behind the damage: never on without a word. */
+    @Test
+    fun aLookBehindThatFailsSetsTheFolderAside() {
+        for ((bytes, said) in listOf(half to "behind size=224 error IOException", damaged to "bad size=271", res("real-log-repaired-1.bin") to "bad size=4201")) {
+            fresh()
+            nothingSetAside()
+            val log = put("000007.log", bytes)
+            withFault("readFully", log, calls = 2, on = "java/io/RandomAccessFile") // the look and the kept end
+            assertEquals(said, setOf("wg-aside-1.leveldb"), setAside())
+            assertArrayEquals(said, bytes, File(aside, "wg-aside-1.leveldb/000007.log").readBytes())
+            assertTrue(lines().last(), Regex(" shell log cut $said aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
+        }
     }
 
     @Test
@@ -733,6 +759,12 @@ class LogCutTest {
         fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { atSync(); throw IOException("no space") }
         @JvmStatic
         fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
+        /** What stands behind the damage can't be read. */
+        @JvmStatic
+        fun readFully(@Suppress("UNUSED_PARAMETER") f: RandomAccessFile, @Suppress("UNUSED_PARAMETER") to: ByteArray): Unit = throw IOException("no read")
+        /** The kept end is written, but not safe. */
+        @JvmStatic
+        fun sync(@Suppress("UNUSED_PARAMETER") fd: FileDescriptor): Unit = throw IOException("no space")
         var unreadableOnce: File? = null
         /** [log] can be read, but not opened for writing; any other file can. */
         @JvmStatic
@@ -747,7 +779,7 @@ class LogCutTest {
      * A new process with the app's own compiled LogCut, in which only the [calls] of FileChannel.[method] go to
      * [Faults]. So the cut needs no opening for tests.
      */
-    private fun withFault(method: String, log: File, calls: Int = 1) {
+    private fun withFault(method: String, log: File, calls: Int = 1, on: String = CHANNEL) {
         Faults.log = log
         var changed = 0
         val loader = object : ClassLoader(LogCut::class.java.classLoader) {
@@ -760,9 +792,9 @@ class LogCutTest {
                     override fun visitMethod(access: Int, n: String?, d: String?, sig: String?, ex: Array<out String>?): MethodVisitor =
                         object : MethodVisitor(Opcodes.ASM9, super.visitMethod(access, n, d, sig, ex)) {
                             override fun visitMethodInsn(op: Int, owner: String, called: String, desc: String, itf: Boolean) {
-                                if (owner != CHANNEL || called != method) return super.visitMethodInsn(op, owner, called, desc, itf)
+                                if (owner != on || called != method) return super.visitMethodInsn(op, owner, called, desc, itf)
                                 changed++
-                                val static = if (op == Opcodes.INVOKESTATIC) desc else "(L$CHANNEL;" + desc.drop(1)
+                                val static = if (op == Opcodes.INVOKESTATIC) desc else "(L$on;" + desc.drop(1)
                                 super.visitMethodInsn(Opcodes.INVOKESTATIC, "com/example/medtracker/LogCutTest\$Faults", called, static, false)
                             }
                         }

@@ -140,11 +140,14 @@ internal object LogCut {
             // The hook is acceptance 11's forced failure.
             var log = guarded { DebugHooks.logCut(c); cutIn(dir, write = cuts && !manifestBad) }
             look?.let {
-                val almost = it.almost(manifestBad)
-                if (almost != null) log += " almost $almost" else try {
-                    log = repair(c, it)
-                    bad = false
-                } catch (_: Throwable) {} // the log is as it was: still bad
+                // Whatever fails in here leaves it at bad: set aside.
+                try {
+                    val almost = it.almost(manifestBad)
+                    if (almost != null) log += " almost $almost" else {
+                        log = repair(c, it)
+                        bad = false
+                    }
+                } catch (_: Throwable) {}
             }
             look = null // its bytes
             if (bad) {
@@ -289,9 +292,17 @@ internal object LogCut {
             // A look that fails leaves it at bad.
             if (log) look = try { Look(file, s).takeIf { it.entries.isNotEmpty() } } catch (_: Throwable) { null }
         }
-        if (log && s.end == End.UNFINISHED && Look(file, s).entries.any { !it.cleanUp }) {
-            bad = true
-            return "$BEHIND size=${s.size}"
+        if (log && s.end == End.UNFINISHED) {
+            // A look that fails counts as a save behind it: the engine would leave that one out without a word.
+            val behind = try {
+                if (Look(file, s).entries.any { !it.cleanUp }) "" else null
+            } catch (e: Throwable) {
+                " error ${e.javaClass.simpleName}"
+            }
+            if (behind != null) {
+                bad = true
+                return "$BEHIND size=${s.size}$behind"
+            }
         }
         if (s.end != End.UNFINISHED || !write) return "${s.end.kind} size=${s.size}"
         val unsynced = shorten(file, s.size, s.good) ?: return "changed size=${s.size}"
@@ -325,14 +336,13 @@ internal object LogCut {
             val p = entries[0].start
             // Right at the start: a whole entry where an open record should go on. The refused entry lay across a block's
             // border: its first part is whole up to there, the second is missing altogether.
-            val secondPart = p == 0
+            val secondPart = p == 0 && scan.open
             return when {
                 manifestBad -> "manifest"
                 !secondPart && p < HEADER -> "header"
                 // A chain that starts right further on: what stands before it is not the half entry alone.
-                !(if (secondPart) scan.at % BLOCK == 0L else onGrid(entries[0])) -> if (entries.indices.any { i ->
-                        val rest = entries.drop(i)
-                        onGrid(rest[0]) && toTheEnd(rest) && rest.all { it.cleanUp }
+                !(if (secondPart) scan.at % BLOCK == 0L else onGrid(entries[0])) -> if ((1 until entries.size).any { i ->
+                        onGrid(entries[i]) && entries.subList(i, entries.size).let { rest -> toTheEnd(rest) && rest.all { it.cleanUp } }
                     }) "between" else "grid"
                 !secondPart && p >= HEADER + length(tail, 0) -> "whole"
                 !toTheEnd(entries) -> "gap"
@@ -405,8 +415,9 @@ internal object LogCut {
     /**
      * [good]: where the last complete record ends. [size]: the bytes read, for [End.BAD] only up to that block.
      * [at]: where the piece starts that ended the reading, for [End.BAD] the first damaged one.
+     * [open]: bad only because at [at] another record starts while one with content is still open.
      */
-    class Scan(val end: End, val good: Long, val size: Long, val at: Long)
+    class Scan(val end: End, val good: Long, val size: Long, val at: Long, val open: Boolean = false)
 
     private const val BLOCK = 32768
     private const val HEADER = 7
@@ -453,7 +464,7 @@ internal object LogCut {
                 if (type == 6 && !inRecord) { off = end; continue }
                 if (type !in 1..4) return Scan(End.BAD, good, size, at)
                 // A first or full piece inside a record that has content, or a middle or last one outside.
-                if (if (type <= 2) held else !inRecord) return Scan(End.BAD, good, size, at)
+                if (if (type <= 2) held else !inRecord) return Scan(End.BAD, good, size, at, open = type <= 2)
                 inRecord = type == 2 || type == 3
                 held = inRecord && (len > 0 || held)
                 off = end
