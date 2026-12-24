@@ -121,9 +121,9 @@ async function apiCall(endpoint, method = "GET", body = null, opts = {}) {
             // precondition_failed joins the carve-out (bd med-qop3): the plan
             // delete flow branches on the guard (open-session count) to offer
             // cancel-and-delete, and a swallowed null gives it nothing to
-            // branch on. Only deleteGroup throws that code, and its sole
-            // apiCall caller catches it — every other write keeps the
-            // alert-and-null path. Still surface the alert for writes first:
+            // branch on. A plan day change refused over logged sets throws it
+            // too (bd med-k5eq). Their apiCall callers catch it — every other
+            // write keeps the alert-and-null path. Still surface the alert for writes first:
             // uncaught cloud write handlers (e.g. saveExercise) rely on
             // apiCall for feedback, so a silent rethrow would leave a
             // malformed save with no explanation.

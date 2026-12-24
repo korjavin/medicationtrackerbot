@@ -457,8 +457,9 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
   workout moved to later the same day, in those seconds still rings for its old time;
   a dose taken within about 2 s before the late ring rings briefly and clears itself
-  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
-  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  (med-ldz3); a page that gets no `shell.ops` answer within 3 s sends no `openTags`:
+  the due dose is dropped and nothing is cleared, so the reminder of a taken dose stays
+  until the next complete list (med-409x); after the clock is set back, reminders stay silent
   until the time of the last ring is reached again (med-wxc5). A list that names a dose only
   as a passed item was built before its time: a reminder that has rung by then stays in the
   shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
@@ -1363,6 +1364,13 @@ at a fixed time, so a slow emulator meets them too. Each try is one line of even
 `ORDERS` in the script says which order a case needs; a try in another order is made
 again (`results.reminderDueStart.tries`).
 
+**`extra-dose-not-taken`** (bd med-25pa; dispatch alone): an extra dose, logged by
+hand, is set to "Not taken" on the Meds timeline before or after a planned dose of the
+same medication rings. The extra one never rings, has no row in the shell and is not due
+on Today; the planned one rings once and stays in the shade
+(`results.extraDose.tries`). In the same second both share one row and one notification:
+there it checks only one ring, and that the extra one is skipped and not due.
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
@@ -1944,10 +1952,21 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 - **Deleted by an erase only,** the kept ends of repaired logs too: `local.reset` (Settings → Erase) and the wipe of "Join and
   erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
   that the erase did not finish. Until the next try or a restart that page saves nothing; the next
-  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
-  on the loss screen keep it: the page sends `local.reset {keep: true}` there, and only there.
+  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new"
+  on the loss screen keeps it: the page sends `local.reset {keep: true}` there, and only there. A restore there
+  keeps it too: it sends no `local.reset`.
   Uninstalling removes it.
 - **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
+
+**Known limit in 1.0: the loss screen although the records are still on the phone.** After a save that a
+full phone refused, the engine's own mark "undo finished" can stand behind the half entry. The mark is
+harmless, but it is a write, so the repair above counts it as `behind` and the folder is set aside.
+The person sees the loss screen, and in 1.0 it stays after there is room again, until a restore or "Start
+new": nothing opens the folder yet, and 1.0 has no log of its own to rebuild from (later versions with a
+usable one do: [cloud-mode.md](cloud-mode.md), *Rebuild*). Seen once in 75 tries on WebView 161, never in 180 on 113 and 124; every confirmed save was in the
+folder. It survives "Start new" and goes only with an erase (Settings, or "Join and erase"), with
+the app's data cleared in Android's settings, or with uninstalling. Planned for the first update: repair this shape
+(bd med-4kmt.28) and bring the folder back (bd med-4kmt.23).
 
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can

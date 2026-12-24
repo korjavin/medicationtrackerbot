@@ -1388,6 +1388,7 @@ function _buildSessionExerciseCard(log, index) {
     const drawn = notesInput.value;
     let typed = false;
     notesInput._takeNote = () => {
+        if (log._addFailed) return; // its key may find the same exercise, added before
         // Not by index: an exercise deleted above moves it. A re-read of the session
         // (exercise added) brings new log objects while this field is still up.
         const logs = window.WorkoutSessionsState.logs;
@@ -3040,7 +3041,7 @@ async function deleteExerciseLog(index) {
 
         const restore = async () => {
             logs.splice(index, 0, removed);
-            if (logsContainer) renderWorkoutSessionLogs(logsContainer);
+            _rerenderSessionLogs();
             if (historyHandle) await historyHandle.rollback();
         };
 
@@ -3386,6 +3387,9 @@ async function saveWorkoutSessionDetails(opts) {
         // workout" flow would silently skip progression.
         // Only save new entries that the user actually edited (_dirty).
         for (const log of logs) {
+            // An exercise just added: update it once it has its id, never create it
+            // twice. Its add failed: nothing to save, and the add says so.
+            if (log._dirty && log._creating && !(await log._creating)) continue;
             let logResult;
             let attempted = false;
             // Claim the dirty flags BEFORE the await, and snapshot the per-set
@@ -3689,9 +3693,9 @@ async function completeWorkoutSession(sessionId) {
 // moves on; no pre-skip, no undo (a mis-tap is fixed from the Timeline row).
 // Resolves true once the user confirmed (the write may still have failed),
 // false on Cancel (or while another skip is open or writing).
-// The domain skip has no already-skipped guard: a second skip of the same
-// session would advance a rotating plan twice. So one skip at a time, from
-// its confirm opening until its write settles; a tap meanwhile does nothing.
+// One skip at a time, from its confirm opening until its write settles; a tap
+// meanwhile does nothing, so it can't open a second confirm or repeat the write.
+// (The plan itself moves on once per session: closeSession, bd med-909d.)
 let _skipWorkoutPending = false; // module-state: one skip (confirm + write) at a time, card + modal
 async function skipWorkoutSession(sessionId, dayName) {
     if (_skipWorkoutPending) return false;
@@ -3874,7 +3878,11 @@ async function _addSessionExercise(item) {
     // as completed (history, stats, 1RM/PR, gamification all read 'completed').
     // Not _dirty: the create below is its whole persistence; a dirty id:0 row
     // would make a racing autosave POST a second (conflicting) create.
+    // A save with edits of this row waits for _creating (saveWorkoutSessionDetails):
+    // the stored log, or null when the add failed.
+    let created;
     const optimisticLog = {
+        _creating: new Promise((resolve) => { created = resolve; }),
         id: 0,
         exercise_id: parseInt(exerciseId),
         exercise_name: name,
@@ -3902,31 +3910,33 @@ async function _addSessionExercise(item) {
     if (logsContainer) renderWorkoutSessionLogs(logsContainer);
     closeAddExerciseToSessionModal();
 
-    // Optimistic cache: bump the affected session's exercise count in the
-    // cached workout_history payload so the History sub-tab repaints with
-    // the new total before the POST resolves. Not exercises_completed — the
-    // new exercise isn't done yet.
-    const historyHandle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
-        ? await window.DataStore.applyOptimistic('workout_history', (prev) => {
-            if (!prev || !Array.isArray(prev.sessions)) return prev;
-            const next = { ...prev };
-            next.sessions = prev.sessions.map((s) => {
-                if (s?.session?.id !== sessionData.id) return s;
-                return { ...s, exercises_count: (s.exercises_count || 0) + 1 };
-            });
-            return next;
-        }, ['workout'])
-        : null;
-
+    let historyHandle = null;
     function restoreOptimistic() {
+        created(null);
         const current = window.WorkoutSessionsState.logs;
+        optimisticLog._addFailed = true;
         window.WorkoutSessionsState.logs = current.filter((l) => l !== optimisticLog);
         ui.current = prevCurrent;
         ui.addStep = prevAddStep;
-        if (logsContainer) renderWorkoutSessionLogs(logsContainer);
+        _rerenderSessionLogs();
     }
 
     try {
+        // Optimistic cache: bump the affected session's exercise count in the
+        // cached workout_history payload so the History sub-tab repaints with
+        // the new total before the POST resolves. Not exercises_completed — the
+        // new exercise isn't done yet.
+        if (window.DataStore && typeof window.DataStore.applyOptimistic === 'function') {
+            historyHandle = await window.DataStore.applyOptimistic('workout_history', (prev) => {
+                if (!prev || !Array.isArray(prev.sessions)) return prev;
+                const next = { ...prev };
+                next.sessions = prev.sessions.map((s) => {
+                    if (s?.session?.id !== sessionData.id) return s;
+                    return { ...s, exercises_count: (s.exercises_count || 0) + 1 };
+                });
+                return next;
+            }, ['workout']);
+        }
         const result = await apiCall('/api/workout/sessions/logs/create', 'POST', {
             session_id: sessionData.id,
             exercise_id: parseInt(exerciseId),
@@ -3946,9 +3956,13 @@ async function _addSessionExercise(item) {
             if (historyHandle) await historyHandle.rollback();
             return;
         }
+        if (result.id) optimisticLog.id = result.id;
+        created(result);
 
         if (historyHandle) await historyHandle.commit(null);
         await invalidateWorkoutCache();
+        // Edits of the new row are stored before it is read again.
+        const saved = await flushPendingAutosave();
         // Refresh session modal so the local optimistic entry is replaced
         // with the authoritative server payload (real id, server-stamped
         // timestamps, any AI-derived fields). Reopen reloads clean state and
@@ -3956,6 +3970,7 @@ async function _addSessionExercise(item) {
         // so there is nothing left to autosave here. Not when it was closed
         // meanwhile or another one was asked for; opened again, it is read once
         // more, now with the exercise. `opening` is the last session asked for.
+        if (!saved) return; // the edit stays on screen, with its error
         const { data: shown, opening } = window.WorkoutSessionsState;
         const wanted = opening ? opening.sessionId : shown && shown.id;
         if (String(wanted) !== String(sessionData.id)) return;

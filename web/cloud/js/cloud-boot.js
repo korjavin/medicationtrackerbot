@@ -553,7 +553,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // the import ends in a reload. A merge writes nothing: the account keeps
         // its own choice, absent included. A file restore keeps what the file says.
         async importAll(json, { mode, source } = {}) {
-            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
+            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags, getSyncStatus, healMarkedStore }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
                 import('/js/apishim.js'),
@@ -565,13 +565,30 @@ window.MedTrackerCloudReady = (async function boot() {
             // Managed set is narrowed per-file: a secrets-free vault must not
             // wipe the destination's integrations keys / api tokens.
             const VAULT_MANAGED_TYPES = managedTypesForImport(vault);
+            // A store marked incomplete (sync.js bootstrap, bd med-w614) loads the
+            // account again first: `survive` is read from it. Still unreadable: a
+            // merge would upload it as the whole account, so it is refused; a
+            // replace is the way out, without what sat only in that saved state.
+            // After the first bootstrap, which can set the mark itself.
+            await bootstrapIfNeeded(ctx);
+            const healed = await healMarkedStore(ctx);
+            if (!healed && !merge) {
+                if ((await getSyncStatus(ctx)).storeFailed) throw new Error('Couldn\'t save changes from other devices · this device may be full');
+                throw Object.assign(
+                    new Error('Nothing was replaced. This device must first load all of your account\'s records, but it couldn\'t reach the server. Check your internet connection.'),
+                    { alertTitle: 'Backup not restored' }, // importexport.js: a dialog, not a toast
+                );
+            }
+            if (merge && (!healed || (await getSyncStatus(ctx)).integrityErrors > 0)) {
+                throw new Error('This device couldn\'t load all of your account\'s records yet, so nothing was merged. Your account is not changed.');
+            }
             // Replace: preserve records the vault never manages (nk push key,
             // voice provisioning, un-carried secrets) across the wholesale
-            // replace. Both paths bootstrap first, so isBootstrapped below
-            // reflects whether that bootstrap actually reached the server.
-            if (merge) await bootstrapIfNeeded(ctx);
+            // replace. The bootstrap above ran first, so isBootstrapped below
+            // reflects whether it actually reached the server.
             const survive = merge ? null
-                : (await readAllLiveRecords(ctx)).filter((r) => !VAULT_MANAGED_TYPES.has(r.recordType));
+                : (await readAllLiveRecords(ctx)).concat(Array.isArray(healed) ? healed.filter((r) => !r.deleted) : [])
+                    .filter((r) => !VAULT_MANAGED_TYPES.has(r.recordType));
             // Refuse to wipe until the account cursor exists. Without it,
             // forceSnapshot can't propagate the import (null cursor → nothing to
             // snapshot at) and the next open re-bootstraps the stale server
@@ -673,32 +690,19 @@ window.MedTrackerCloudReady = (async function boot() {
             return { upload };
         },
         async resetLocalSync() {
-            // Clear the server inbox backlog FIRST — while sync is still wedged.
-            // A permanently un-appliable sealed event is what wedged sync
-            // (med-eas.51), and un-wedging alone would just let the drain
-            // re-fetch and re-wedge. Order is load-bearing: while syncWedged is
-            // set the inbox poller's drain is PAUSED (drainInbox's wedge guard),
-            // so clearing the server backlog now — before resetLocalSync clears
-            // syncWedged below — closes the window where a live poll tick could
-            // otherwise re-fetch the poison event between un-wedge and clear and
-            // recreate doomed pending ops locally (re-wedging the account). Best-
-            // effort: a failed network clear must not block local recovery, so it
-            // proceeds to the reset regardless (same recovery the un-wedge gives).
-            try {
-                const { clearInbox } = await import('/js/inbox.js');
-                await clearInbox({});
-            } catch (err) {
-                console.warn('[cloud] server inbox backlog not cleared; proceeding with local reset', err);
-            }
+            // Local only: the messages waiting on the server stay (bd med-rxhu).
             const { resetLocalSync } = await import('/js/sync.js');
             await resetLocalSync(ctx);
         },
-        async getInboxUnopenableCount() {
-            // med-0tp: Settings reads the last drain's un-openable seal count so
-            // a "Queued" command stuck on a superseded device key is visible, with
-            // the reset escape hatch right next to it. Lazy import like resetLocalSync.
-            const { getUnopenableCount } = await import('/js/inbox.js');
-            return getUnopenableCount();
+        // The waiting messages this device can't open (med-0tp), by id, and
+        // their deletion when the user asks for it (Settings, bd med-rxhu).
+        async getInboxUnopenableIds() {
+            const { getUnopenableIds } = await import('/js/inbox.js');
+            return getUnopenableIds();
+        },
+        async deleteInboxUnopenable(ids) {
+            const { deleteUnopenable } = await import('/js/inbox.js');
+            return deleteUnopenable(ctx, ids);
         },
         // Leaving the account on this device (here and invite.js Switch account,
         // bd med-erq1.3): the relay stops waking this phone for it. Best-effort,
@@ -1089,6 +1093,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 if (st.authExpired) throw new Error('Session expired · tap Re-authenticate to sync');
                 if (st.updateRequired) throw new Error('Update required · reload to keep syncing');
                 if (st.offline) throw new Error('Offline · showing what\'s on this device');
+                if (st.storeFailed) throw new Error('Couldn\'t save changes from other devices · this device may be full');
                 return { arrived: getRecordsChangeCount() !== before };
             });
         };

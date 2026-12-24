@@ -19,6 +19,6 @@ invariants:
   - A planned dose set to "Not taken" is due again and reminds as before
 covered_by:
   web: web/cloud/js/tests/reminders.local-notifications.test.js
-  android: manual  # partial: the web test asserts the list handed to the shell; the notification leaving the shade needs a device check
+  android: manual  # partial: android/qa/scenarios/extra-dose-not-taken.mjs asserts the rings, the shell's rows, the shade, Today and the timeline; the rest, and a reminder already showing for the extra dose, need a device check
   ios: manual  # partial: the web test asserts the list handed to the shell; the notification leaving the shade needs a device check
 source: [med-25pa]

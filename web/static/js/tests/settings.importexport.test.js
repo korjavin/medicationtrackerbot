@@ -107,6 +107,19 @@ describe('Settings → Import/Export section', () => {
         expect(window.SyncManager.showToast).toHaveBeenCalledWith(expect.stringMatching(/Not a medtracker-vault/), 'error');
     });
 
+    // bd med-w614: refused because the account could not be loaded first.
+    it('a refusal with a title is a dialog, not a toast', async () => {
+        const { window, document } = env;
+        window.SyncManager = { showToast: vi.fn() };
+        window.safeAlert = vi.fn(async () => {});
+        window.CloudVault = { exportAll: vi.fn(), hasUserContent: async () => false,
+            importAll: vi.fn(async () => { throw Object.assign(new Error('Nothing was replaced.'), { alertTitle: 'Backup not restored' }); }) };
+        setFile(window, document.getElementById('importexport-import-file'), 'vault.json', JSON.stringify(SAMPLE_VAULT));
+        await window.SettingsImportExport.import();
+        expect(window.safeAlert).toHaveBeenCalledWith('Nothing was replaced.', { title: 'Backup not restored' });
+        expect(window.SyncManager.showToast).not.toHaveBeenCalled();
+    });
+
     it('include-secrets checkbox is checked by default', () => {
         expect(env.document.getElementById('importexport-include-secrets').checked).toBe(true);
     });
@@ -693,6 +706,11 @@ describe('Settings → Import/Export section', () => {
             await window.SettingsImportExport.resetSync();
 
             expect(window.safeConfirm).toHaveBeenCalled();
+            expect(window.safeConfirm.mock.calls[0][2].facts).toEqual([
+                { text: 'Changes on this device not synced yet', gone: true },
+                { text: 'Everything already on the server' },
+                { text: 'Telegram messages still waiting for the app' },
+            ]);
             expect(window.CloudVault.resetLocalSync).toHaveBeenCalledTimes(1);
         });
 
@@ -707,58 +725,161 @@ describe('Settings → Import/Export section', () => {
         });
     });
 
-    // med-0tp — the un-openable inbox count. Seals for a device key this one
-    // does not have stay QUEUED forever for another device; the count surfaces
-    // inside the reset group so the escape hatch is reachable from it.
-    describe('un-openable inbox note', () => {
-        it('lives inside the reset-sync group, next to the escape hatch', () => {
-            const note = env.document.getElementById('importexport-inbox-unopenable-note');
-            expect(note).not.toBeNull();
-            expect(note.closest('#importexport-reset-sync-group')).not.toBeNull();
-        });
+    // med-0tp / med-rxhu (kit RS1–RS3) — waiting Telegram messages this device
+    // can't open: said above the reset row, deleted only on the user's word.
+    describe('messages this device can’t open', () => {
+        const node = (id) => env.document.getElementById(`importexport-unopenable-${id}`);
+        const errorText = () => (node('error').hidden ? '' : node('error').textContent.trim());
+        // inbox.js's contract: the ids still on the list, an event when they
+        // change, and a delete that returns how many it deleted and throws at
+        // the first id the server does not delete.
+        function messages(...ids) {
+            const box = {
+                ids, failsAt: null,
+                changeTo(...next) { box.ids = next; env.document.dispatchEvent(new env.window.CustomEvent('inbox:unopenable')); },
+            };
+            env.window.SyncManager = { showToast: vi.fn() };
+            env.window.CloudVault = {
+                getInboxUnopenableIds: vi.fn(async () => box.ids.slice()),
+                deleteInboxUnopenable: vi.fn(async (wanted) => {
+                    let deleted = 0;
+                    for (const id of wanted) {
+                        if (!box.ids.includes(id)) continue;
+                        if (id === box.failsAt) throw new Error('could not ack inbox event');
+                        deleted++;
+                        box.changeTo(...box.ids.filter((other) => other !== id));
+                    }
+                    return deleted;
+                }),
+            };
+            return box;
+        }
+        const toasts = () => env.window.SyncManager.showToast.mock.calls;
+        const press = async () => {
+            node('delete').click();
+            await vi.waitFor(() => expect(env.window.safeConfirm).toHaveBeenCalled());
+        };
 
-        it('stays hidden when the vault is not ready', () => {
-            // The harness provides no CloudVault; bindControls ran at load.
-            const note = env.document.getElementById('importexport-inbox-unopenable-note');
-            expect(note.hidden).toBe(true);
-            expect(note.textContent).toBe('');
-        });
-
-        it('shows the count when seals are stuck', async () => {
+        it('stays hidden with no vault, no such message, or a failing read; sits above the reset row', async () => {
             const { window, document } = env;
-            window.CloudVault = { getInboxUnopenableCount: vi.fn(async () => 2) };
-            window.SettingsImportExport.load();
-            const note = document.getElementById('importexport-inbox-unopenable-note');
-            await vi.waitFor(() => expect(note.hidden).toBe(false));
-            expect(note.textContent).toContain('2 messages could not be opened on this device');
-            expect(note.textContent).toContain('sealed to a device key');
-            expect(window.CloudVault.getInboxUnopenableCount).toHaveBeenCalled();
-        });
-
-        it('uses the singular for one stuck message', async () => {
-            const { window, document } = env;
-            window.CloudVault = { getInboxUnopenableCount: vi.fn(async () => 1) };
-            window.SettingsImportExport.load();
-            const note = document.getElementById('importexport-inbox-unopenable-note');
-            await vi.waitFor(() => expect(note.hidden).toBe(false));
-            expect(note.textContent).toContain('1 message could not be opened on this device');
-            expect(note.textContent).toContain('sealed to a device key');
-        });
-
-        it('stays hidden when the count is 0', async () => {
-            const { window, document } = env;
-            window.CloudVault = { getInboxUnopenableCount: vi.fn(async () => 0) };
+            expect(node('note').hidden).toBe(true); // the harness has no CloudVault
+            expect(node('note').compareDocumentPosition(document.getElementById('importexport-reset-sync-btn'))
+                & window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+            messages();
             await window.SettingsImportExport.refreshUnopenableNote();
-            const note = document.getElementById('importexport-inbox-unopenable-note');
-            expect(note.hidden).toBe(true);
+            expect(node('note').hidden).toBe(true);
+            window.CloudVault = { getInboxUnopenableIds: async () => { throw new Error('vault locked'); } };
+            await window.SettingsImportExport.refreshUnopenableNote();
+            expect(node('note').hidden).toBe(true);
         });
 
-        it('stays hidden when the getter rejects', async () => {
-            const { window, document } = env;
-            window.CloudVault = { getInboxUnopenableCount: vi.fn(async () => { throw new Error('vault locked'); }) };
+        it.each([
+            [[4, 9], {
+                title: 'This device can’t open 2 of your Telegram messages.', text: 'it may be able to open them.', button: 'Delete these messages',
+                dialog: 'Delete 2 Telegram messages?', body: 'Open the app on your other devices first. One of them may still be able to open these messages.',
+                gone: 'The 2 messages. What you sent or tapped won’t be added to your records.', toast: '2 messages deleted',
+            }],
+            [[4], {
+                title: 'This device can’t open one of your Telegram messages.', text: 'it may be able to open this message.', button: 'Delete this message',
+                dialog: 'Delete this Telegram message?', body: 'Open the app on your other devices first. One of them may still be able to open it.',
+                gone: 'The message. What you sent or tapped won’t be added to your records.', toast: '1 message deleted',
+            }],
+        ])('says how many (%j), asks, deletes exactly those and says so', async (ids, copy) => {
+            const { window } = env;
+            const box = messages(...ids);
+            window.SettingsImportExport.load();
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+            expect(node('title').textContent).toBe(copy.title);
+            expect(node('text').textContent).toContain(copy.text);
+            expect(node('delete').textContent).toBe(copy.button);
+            expect(errorText()).toBe('');
+
+            // One that arrives while the dialog is open stays.
+            window.safeConfirm = vi.fn(async () => { box.ids.push(77); return true; });
+            await press();
+            const [body, , opts] = window.safeConfirm.mock.calls[0];
+            expect(body).toBe(copy.body);
+            expect(opts).toMatchObject({ title: copy.dialog, icon: 'trash', confirmLabel: 'Delete', destructive: true });
+            expect(opts.facts[0]).toEqual({ text: copy.gone, gone: true });
+            expect(opts.facts.slice(1).some((fact) => fact.gone)).toBe(false);
+            await vi.waitFor(() => expect(toasts()).toEqual([[copy.toast, 'success']]));
+            expect(window.CloudVault.deleteInboxUnopenable).toHaveBeenCalledWith(ids);
+            expect(box.ids).toEqual([77]);
+            // The open page follows the list: the last one is handled elsewhere, a new one comes.
+            box.changeTo();
+            await vi.waitFor(() => expect(node('note').hidden).toBe(true));
+            box.changeTo(78);
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+        });
+
+        it('claims no delete when the messages were handled while the dialog was open', async () => {
+            const { window } = env;
+            const box = messages(4, 9);
+            window.SettingsImportExport.load();
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+            window.safeConfirm = vi.fn(async () => { box.changeTo(9); return true; });
+            await press();
+            await vi.waitFor(() => expect(toasts()).toEqual([['1 message deleted', 'success']]));
+            box.changeTo(5);
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+            window.safeConfirm = vi.fn(async () => { box.changeTo(); return true; });
+            await press();
+            await vi.waitFor(() => expect(node('delete').disabled).toBe(false));
+            await vi.waitFor(() => expect(node('note').hidden).toBe(true));
+            expect(window.CloudVault.deleteInboxUnopenable).toHaveBeenCalledTimes(2);
+            expect(toasts()).toHaveLength(1);
+        });
+
+        it('deletes nothing when the dialog is cancelled', async () => {
+            const { window } = env;
+            messages(4, 9);
             await window.SettingsImportExport.refreshUnopenableNote();
-            const note = document.getElementById('importexport-inbox-unopenable-note');
-            expect(note.hidden).toBe(true);
+            window.safeConfirm = vi.fn(async () => false);
+            await press();
+            expect(window.CloudVault.deleteInboxUnopenable).not.toHaveBeenCalled();
+            expect(node('delete').disabled).toBe(false);
+        });
+
+        it('shows Deleting…, then what is really left, until the next try', async () => {
+            const { window } = env;
+            const box = messages(4, 9);
+            box.failsAt = 9;
+            const remove = window.CloudVault.deleteInboxUnopenable;
+            let go;
+            window.CloudVault.deleteInboxUnopenable = vi.fn(async (ids) => { await new Promise((r) => { go = r; }); return remove(ids); });
+            await window.SettingsImportExport.refreshUnopenableNote();
+            window.safeConfirm = vi.fn(async () => true);
+            await press();
+            await vi.waitFor(() => expect(go).toBeTypeOf('function'));
+            expect(node('delete').textContent).toBe('Deleting…');
+            expect(node('delete').disabled).toBe(true);
+            go();
+            await vi.waitFor(() => expect(errorText()).toBe('1 message wasn’t deleted. Check your connection and try again.'));
+            expect(node('title').textContent).toBe('This device can’t open one of your Telegram messages.');
+            expect(node('delete').textContent).toBe('Delete this message');
+            expect(node('delete').disabled).toBe(false);
+            expect(toasts()).toEqual([]);
+            await window.SettingsImportExport.refreshUnopenableNote();
+            expect(errorText()).not.toBe(''); // still there when Settings opens again
+
+            // The next try fails too, but another device handled it meanwhile: gone, not deleted.
+            window.CloudVault.deleteInboxUnopenable = vi.fn(async () => { box.changeTo(); throw new Error('offline'); });
+            node('delete').click();
+            await vi.waitFor(() => expect(node('note').hidden).toBe(true));
+            expect(toasts()).toEqual([]);
+            // A new message does not bring the old error back.
+            box.changeTo(12);
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+            expect(errorText()).toBe('');
+        });
+
+        it('says that none were deleted when the connection is down', async () => {
+            const { window } = env;
+            messages(4, 9).failsAt = 4;
+            await window.SettingsImportExport.refreshUnopenableNote();
+            window.safeConfirm = vi.fn(async () => true);
+            await press();
+            await vi.waitFor(() => expect(errorText()).toBe('2 messages weren’t deleted. Check your connection and try again.'));
         });
     });
 
