@@ -949,12 +949,13 @@ function _medConfirmOccIds(indices) {
 // Set of refused occIds (String), empty when every id applied; a falsy res
 // (apiCall already surfaced the error) refuses them all. Per-id failures are
 // toasted here, by medication name.
-async function _actOnDoses(action, occIds, takenAt, extra = {}) {
+async function _actOnDoses(action, occIds, takenAt, extra = {}, onResult = null) {
     const body = { ...extra, action, occ_ids: occIds };
     if (takenAt) body.taken_at = takenAt;
     const res = await apiCall('/api/doses/act', 'POST', body);
     const all = new Set(occIds.map(String));
     if (!res || typeof res !== 'object') return all;
+    if (onResult) onResult(res);
     if (Number(res.failed) > 0) {
         safeToast(_describeIntakeUpdateFailures(res.failures), 'error');
         const refused = (Array.isArray(res.failures) ? res.failures : []).map((f) => String(f && f.id)).filter((id) => all.has(id));
@@ -1179,6 +1180,9 @@ async function confirmLogPast() {
 
     // In log_past mode, we only support one med at a time for simplicity in this UI
     const medId = window.PushModalState.getMedConfirmIds()[0];
+    // Every opening builds its rows anew, so this row tells this opening from a later one.
+    const row = document.getElementById('med-confirm-list').firstElementChild;
+    const sheetOpen = () => !!row && row.isConnected && !document.getElementById('med-confirm-modal').classList.contains('hidden');
 
     const btn = document.getElementById('med-confirm-action-btn');
     await withSubmit(btn, async () => {
@@ -1188,14 +1192,17 @@ async function confirmLogPast() {
         const dose = await Promise.resolve()
             .then(() => apiCall(`/api/doses/open-near?med=${encodeURIComponent(medId)}&at=${encodeURIComponent(takenAt)}`))
             .catch(() => null);
+        if (!sheetOpen()) return; // closed during a slow look-up: nothing asked or saved
         if (dose && dose.occId) {
             const words = _plannedDoseWords(dose);
             const answer = await _askPlannedDose(dose, words, takenAt);
             if (!answer) return; // nothing saved, the sheet stays
             if (answer === 'planned') {
-                const taken = await _tlAct('take', [{ occIds: [dose.occId], takenAt }], [dose]);
+                let already = false; // taken elsewhere meanwhile: that time stays, not this one
+                const onResult = (res) => { already = Number(res.unchanged) > 0; };
+                const taken = await _tlAct('take', [{ occIds: [dose.occId], takenAt, onResult }], [dose]);
                 if (!taken.length) return; // refused: said by then, the sheet stays
-                safeToast(`${words.toast} marked taken`, 'info');
+                safeToast(already ? `Already taken: ${dose.name}.` : `${words.toast} marked taken`, 'info');
                 _startDosePause();
                 closeMedicationConfirmModal();
                 return;

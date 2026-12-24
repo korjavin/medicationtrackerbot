@@ -18,7 +18,9 @@ invariants:
   - Only the nearest planned dose is asked about; when that one is taken or skipped, when it is outside the 12 h / 4 h, for an as-needed medicine, or when the look-up fails, the dose is logged without a question
   - A dose after midnight logged the evening before is called tomorrow's in the question, the answers and the message
   - At the largest text size the question opens at its top; both answers and Cancel can be reached and tapped, by scrolling when it is taller than the screen
-  - An assistant's log is stored as an extra dose; its answer names the planned dose that is still open
+  - An assistant's log is stored as an extra dose; its answer names the planned dose that is still open. When the person says it was that dose, the planned one is taken at the logged time, the extra is marked skipped and the stock is down by one
+  - When the dose was taken elsewhere while the question was open, Yes says "Already taken" and the time recorded there stays
+  - A look-up that hangs holds the log up for 2 seconds at most; a sheet closed meanwhile asks and saves nothing
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds-history.test.js#Log a dose near an open planned dose
   android: manual  # web-rendered in every shell; logic: the web test above

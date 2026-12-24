@@ -1327,7 +1327,7 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/log-past",
     "risk": "write",
-    "description": "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. The log is always stored as an extra dose. If the answer has open_planned_dose, a planned dose near this time is still open: ask the person whether this log was that dose, and change nothing until they answer.",
+    "description": "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. The log is always stored as an extra dose. If the answer has open_planned_dose, a planned dose near this time is still open: ask the person whether this log was that dose, and change nothing until they answer. If it was, do BOTH, or it counts as two doses: medications.confirm_schedule with scheduled_at = its planned_at, medication_ids = [medication_id] and taken_at = this log's taken_at; then medications.intake.update setting this log's id to SKIPPED (not medications.cancel_intake, which leaves it as an open dose). If it was an extra dose, do nothing more.",
     "response_summary": "IntakeLog object with id, medication_id, scheduled_at, taken_at, status; plus open_planned_dose {occ_id, planned_at} when a planned dose of the same medication near taken_at is still open, absent otherwise.",
     "required": [
       "medication_id",
