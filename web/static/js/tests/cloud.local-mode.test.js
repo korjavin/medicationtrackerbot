@@ -4782,7 +4782,9 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(env.window.localStorage.getItem('wg.marker')).toBe('1');
             expect(resets()).toEqual([]);
             expect(replace).not.toHaveBeenCalled();
-            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'unknown' });
+            // "unknown" to our server because the first try deleted it: the key goes too.
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
+            expect(resets()).toEqual([['local.reset', { dropAttest: true }]]);
             expect(erases).toEqual([1, 0]); // each after the server's answer
             expect(win.safeConfirm).not.toHaveBeenCalled();
             expect(replace).toHaveBeenCalledWith('/');
