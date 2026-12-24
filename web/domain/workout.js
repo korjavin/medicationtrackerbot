@@ -1623,8 +1623,8 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // C2d (see plan Overview), so nothing else in this file would ever call
   // initializeRotation. Auto-initializing here (to the first variant) keeps
   // rotation actually advancing in cloud mode instead of silently never
-  // starting.
-  async function advanceRotation(groupId) {
+  // starting. `by` goes to moveRotation: who moves it.
+  async function advanceRotation(groupId, by) {
     const variants = await listVariants(groupId);
     if (variants.length === 0) throw invalidRequest(`no variants found for group ${groupId}`);
 
@@ -1634,14 +1634,27 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     let currentIndex = variants.findIndex((v) => v.id === state.current_variant_id);
     if (currentIndex === -1) currentIndex = 0;
     const nextVariantId = variants[(currentIndex + 1) % variants.length].id;
-    await moveRotation(groupId, nextVariantId);
+    await moveRotation(groupId, nextVariantId, by);
     return nextVariantId;
+  }
+
+  // The sessions whose skip or completion last moved the group's cursor, newest
+  // first (bd med-909d). On the cursor's own record, so that a move and its mark
+  // are stored and synced as one.
+  async function movedBySessions(groupId) {
+    const rec = (await activeRecords(WORKOUT_RECORD_TYPES.ROTATION)).find((r) => r.recordId === rotationRecordId(groupId));
+    return (rec && Array.isArray(rec.moved_by_session_ids)) ? rec.moved_by_session_ids : [];
   }
 
   // moveRotation puts the group's cursor on variantId (a user action: now())
   // and re-points the untouched pendings from today on at the derived floor. Shared by
   // advanceRotation (circular next) and setVariant (a picked plan day).
-  async function moveRotation(groupId, nextVariantId) {
+  // `closed`: the session whose closing moves it, kept in moved_by_session_ids.
+  // `replanned`: the session whose slot the user puts on another plan day; it
+  // leaves the list, so closing it counts again.
+  async function moveRotation(groupId, nextVariantId, { closed = null, replanned = null } = {}) {
+    const movedBy = (await movedBySessions(groupId)).filter((id) => id !== closed && id !== replanned);
+    if (closed) movedBy.unshift(closed);
     const nowMs = now();
     await records.put(WORKOUT_RECORD_TYPES.ROTATION, {
       recordId: rotationRecordId(groupId),
@@ -1651,6 +1664,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       current_variant_id: nextVariantId,
       last_session_date: new Date(nowMs).toISOString(),
       updated_at: new Date(nowMs).toISOString(),
+      moved_by_session_ids: movedBy.slice(0, 10),
     });
     // A future day materialized off the OLD cursor keeps its stale variant_id.
     // getNext's PRIORITY 2 renders the LIVE cursor for that day, so the card and
@@ -1685,6 +1699,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const todayStr = localDateStr(nowMs, timeZone);
     for (const s of await activeRecords(WORKOUT_RECORD_TYPES.SESSION)) {
       if (s.group_id !== groupId || s.variant_id === nextVariantId) continue;
+      if (s.id === closed) continue; // still open here, closed right after (closeSession): it keeps the day it was
       // Date prefix as a STRING, never via UTC parts: scheduled_date is local
       // midnight stamped with the minting device's offset, so re-rendering it in
       // another zone shifts the day (same rule reminders.js documents).
@@ -1751,31 +1766,27 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const group = await findByNumericId(records, WORKOUT_RECORD_TYPES.GROUP, session.group_id);
     if (!group || !group.is_rotating) return;
     try {
-      await advanceRotation(group.id);
+      if ((await movedBySessions(group.id)).includes(session.id)) return;
+      await advanceRotation(group.id, { closed: session.id });
     } catch {
       // best-effort — matches service.go's tryAdvanceRotation swallowing the error.
     }
   }
 
-  // closeSession is the one write of a skip or completion: it stores the row and
-  // moves the plan on, once per workout (bd med-909d). A session is one workout
+  // closeSession is the one write of a skip or completion: it moves the plan on,
+  // once per workout, and stores the row (bd med-909d). A session is one workout
   // however often it is closed: skipped by button, then done after all by text;
-  // started again and finished again. Closed before = the plan has moved.
-  // plan_moved_variant_id remembers that across a re-open to in_progress; it
-  // names the plan day, so a slot put on another day (repointSlot,
-  // replaceSlotVariant) counts again. Rows closed by an app without the mark
-  // are known by their status or completed_at.
-  // ponytail: row, then cursor, are two writes, as before. A stop between them
-  // leaves the plan one day behind (the user can pick the day), which is milder
-  // than the other order, where it leaves a day out. One transaction over both
-  // records closes it, if that is ever seen.
+  // started again and finished again. Closed before = the plan has moved; the
+  // cursor's moved_by_session_ids remembers that across a re-open to in_progress.
+  // The cursor goes first: cut short before the row is stored, the workout is
+  // still open, and closing it again finds the mark and does not count twice.
+  // ponytail: the list holds 10 sessions and is last-writer-wins with its
+  // cursor. A session skipped, re-opened after 10 later ones (or after losing
+  // its mark to a peer's concurrent move) and finished counts again.
   async function closeSession(session, fields) {
-    const moved = session.status === 'skipped' || session.status === 'completed' || !!session.completed_at
-      || session.plan_moved_variant_id === session.variant_id;
-    await records.put(WORKOUT_RECORD_TYPES.SESSION, {
-      ...session, ...fields, plan_moved_variant_id: session.variant_id,
-    });
-    if (!moved) await tryAdvanceRotation(session);
+    const closedBefore = session.status === 'skipped' || session.status === 'completed' || !!session.completed_at;
+    if (!closedBefore) await tryAdvanceRotation(session);
+    await records.put(WORKOUT_RECORD_TYPES.SESSION, { ...session, ...fields });
   }
 
   // resolveVariantId ports next.go's resolveVariantID: the rotation cursor for
@@ -2389,7 +2400,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // used to hand back.
   async function nextVariant(id) {
     const { session, group } = await swappableSlot(id);
-    await replaceSlotVariant(session, group, () => advanceRotation(group.id));
+    await replaceSlotVariant(session, group, () => advanceRotation(group.id, { replanned: session.id }));
   }
 
   // setVariant is nextVariant with a picked plan day instead of the circular
@@ -2408,7 +2419,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     // rotation row yet and getNext falls back to the first day): nothing to write.
     if (session.variant_id === vid && (await resolveVariantId(group)) === vid) return;
     await replaceSlotVariant(session, group, async () => {
-      await moveRotation(group.id, vid);
+      await moveRotation(group.id, vid, { replanned: session.id });
       return vid;
     });
   }
@@ -2454,7 +2465,6 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       snooze_count: 0,
       notification_message_id: null,
       exercise_snapshot: null,
-      plan_moved_variant_id: null, // the user put the plan on this day: closing it counts (closeSession)
       notes: '',
       clientTs: now(),
     });

@@ -420,7 +420,9 @@ Workout entities carry a numeric body `id` (FK glue; `-1` is the ad-hoc sentinel
   active-gym singleton, present only when the account has one; a file without
   it clears the active gym on the replace import.
 - **rotation** — `group_id`, `current_variant_id`, `last_session_date` (RFC3339|null),
-  `updated_at`. No stored `id`; re-mints deterministically as `rotation-<groupId>`
+  `updated_at`, `moved_by_session_ids` (num[], optional: the last 10 sessions whose skip or
+  completion moved the plan on, newest first; med-909d; absent in older files).
+  No stored `id`; re-mints deterministically as `rotation-<groupId>`
   (one row per group) on cloud import.
 - **session** — `id`, `user_id`, `group_id` (`-1` = ad-hoc), `variant_id` (`-1` ad-hoc),
   `scheduled_date` (RFC3339 carrying the **local** offset, e.g.
@@ -429,9 +431,7 @@ Workout entities carry a numeric body `id` (FK glue; `-1` is the ad-hoc sentinel
   `in_progress`|`pre_skipped`|`completed`|`skipped`), `started_at`, `completed_at`,
   `snoozed_until` (RFC3339|null), `snooze_count` (int), `notification_message_id`
   (num|null), `notes` (str), and once stamped (med-8j5w.1) `location_id`
-  (num|null) + `location_name` (str|null), and once skipped or completed (med-909d)
-  `plan_moved_variant_id` (num|null, the plan day this session already moved the plan on
-  from; absent in older files). Scheduled sessions re-mint deterministically as
+  (num|null) + `location_name` (str|null). Scheduled sessions re-mint deterministically as
   `session-<groupId>-<YYYY-MM-DD>` (local date prefix); ad-hoc keep/mint a random id.
 - **exercise_log** (leaf, no `id`) — `session_id` (num → session.id), `exercise_id`
   (num → exercise.id), `exercise_name`, `sets_completed` (int|null), `reps_completed`

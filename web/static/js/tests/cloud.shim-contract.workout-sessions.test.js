@@ -2182,7 +2182,13 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             const { id } = (await env.window.apiCallDirect('/api/workout/sessions/next')).session;
             return (await env.records.list('workoutsession')).find((s) => s.id === id);
         };
-        const domain = () => createWorkoutDomain({ records: env.records, now: () => Date.now(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+        const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        const domain = () => createWorkoutDomain({ records: env.records, now: () => Date.now(), timeZone: zone });
+        const rotation = async (group) => (await env.records.list('workoutrotation')).find((r) => r.group_id === group.id);
+        // What a second device holds after a full sync.
+        const copyOf = async (from) => createInMemoryRecordsPort(Object.fromEntries(await Promise.all(
+            ['workoutgroup', 'workoutvariant', 'workoutrotation', 'workoutsession'].map(async (t) => [t, await from.list(t)])
+        )));
         const act = {
             // The Telegram reminder's Skip, found by plan and day.
             tapSkip: (s) => domain().skipScheduledSession({ groupId: s.group_id, date: s.scheduled_date.slice(0, 10) }),
@@ -2218,22 +2224,63 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
             const session = await today();
             await act.appSkip(session);
-            const row = (await env.records.list('workoutsession')).find((s) => s.id === session.id);
-            const { plan_moved_variant_id: mark, ...old } = row;
-            expect(mark).toBe(variants[0].id);
-            await env.records.put('workoutsession', old);
+            const { moved_by_session_ids: mark, ...old } = await rotation(group);
+            expect(mark).toEqual([session.id]);
+            await env.records.put('workoutrotation', old);
             await act.done(session);
             expect(await cursor(group)).toBe(variants[1].id);
+        });
+
+        it.each(['appSkip', 'done'])('%s cut short before the session is stored: doing it again closes it, one step in all', async (step) => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            const put = env.records.put;
+            env.records.put = async (type, r) => {
+                if (type === 'workoutsession' && r.id === session.id) throw new Error('stopped');
+                return put(type, r);
+            };
+            const status = step === 'done' ? 'completed' : 'skipped';
+            await expect(domain().setSessionStatus(session.id, status)).rejects.toThrow('stopped');
+            env.records.put = put;
+            expect((await env.records.list('workoutsession')).find((s) => s.id === session.id)).toMatchObject({ status: session.status, variant_id: variants[0].id });
+            await act[step](session);
+            expect((await env.records.list('workoutsession')).find((s) => s.id === session.id).status).toBe(status);
+            expect(await cursor(group)).toBe(variants[1].id);
+        });
+
+        it('a second device that has the new plan position but not yet the closed session does not move it again', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            const peer = await copyOf(env.records);
+            await act.tapSkip(session);
+            await peer.put('workoutrotation', await rotation(group));
+            await createWorkoutDomain({ records: peer, now: () => Date.now(), timeZone: zone }).setSessionStatus(session.id, 'completed');
+            expect((await peer.list('workoutrotation'))[0].current_variant_id).toBe(variants[1].id);
+        });
+
+        it('a workout corrected after the next one was closed is not counted again; the list keeps 10', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const first = await today();
+            await act.tapSkip(first);
+            const next = await today();
+            await act.done(next);
+            await act.reopen(first);
+            await act.done(first);
+            expect(await cursor(group)).toBe(variants[2].id);
+            expect((await rotation(group)).moved_by_session_ids).toEqual([next.id, first.id]);
+
+            await env.records.put('workoutrotation', { ...(await rotation(group)), moved_by_session_ids: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] });
+            const third = await today();
+            await act.done(third);
+            expect((await rotation(group)).moved_by_session_ids).toEqual([third.id, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         });
 
         it('two devices closing the same workout offline agree on one step', async () => {
             const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
             const session = await today();
-            const other = createInMemoryRecordsPort(Object.fromEntries(await Promise.all(
-                ['workoutgroup', 'workoutvariant', 'workoutrotation', 'workoutsession'].map(async (t) => [t, await env.records.list(t)])
-            )));
+            const other = await copyOf(env.records);
             await act.tapSkip(session);
-            await createWorkoutDomain({ records: other, now: () => Date.now() + 1000, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }).setSessionStatus(session.id, 'completed');
+            await createWorkoutDomain({ records: other, now: () => Date.now() + 1000, timeZone: zone }).setSessionStatus(session.id, 'completed');
             for (const t of ['workoutrotation', 'workoutsession']) for (const r of await other.list(t)) await env.records.put(t, r);
             expect(await cursor(group)).toBe(variants[1].id);
             await act.done(session);
