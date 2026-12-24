@@ -1366,9 +1366,10 @@ again (`results.reminderDueStart.tries`).
 
 **`extra-dose-not-taken`** (bd med-25pa; dispatch alone): an extra dose, logged by
 hand, is set to "Not taken" on the Meds timeline before or after a planned dose of the
-same medication rings, also in the same second. The extra one never rings, has no row
-in the shell and is not due on Today; the planned one rings once and stays in the shade
-(`results.extraDose.tries`).
+same medication rings. The extra one never rings, has no row in the shell and is not due
+on Today; the planned one rings once and stays in the shade
+(`results.extraDose.tries`). In the same second both share one row and one notification:
+there it checks only one ring, and that the extra one is skipped and not due.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's

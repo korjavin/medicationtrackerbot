@@ -16,7 +16,9 @@ const TRIES = [
   { base: 'hour', delta: 9, save: 8 }, // the list goes out 2 s after the save: due just before it
   { base: 'hour', delta: 13, save: 8 }, // due just after it
   { base: 'own', delta: 4, save: -25 },
-  { base: 'own', delta: 0, save: -25 }, // the same second as the planned one
+  // The same second as the planned one: both share one row and one notification, so no check here can tell them apart
+  // in the shell. Only one ring, the state, Today's due doses and the timeline are checked.
+  { base: 'own', delta: 0, save: -25 },
   { base: 'own', delta: 9, save: 8 },
   { base: 'own', delta: 13, save: 8 },
 ];
@@ -69,9 +71,11 @@ export default async function extraDoseNotTaken(ctx) {
       return ln.qaSend.call(ln, items, openTags);
     };
   });
-  /** A new daily medication, due at the next full minute at least `lead` s away. */
+  /** A new daily medication, due at the next full minute at least `lead` s away with no other reminder within 40 s. */
   const newDose = async (lead) => {
-    const slot = Math.ceil(((await deviceNow()) + lead) / 60) * 60;
+    let slot = Math.ceil(((await deviceNow()) + lead) / 60) * 60;
+    const others = (await stored().catch(() => [])).map((x) => x.fireAtUnix); // no list yet: none
+    while (others.some((at) => Math.abs(at - slot) <= 40)) slot += 60;
     const name = `QA ${slot}`;
     const id = await page.evaluate(async ([n, s]) => {
       const d = new Date(s * 1000);
@@ -122,8 +126,6 @@ export default async function extraDoseNotTaken(ctx) {
     const dose = await newDose(save < 0 ? 85 : 60);
     const { slot } = dose;
     const plan = `s:${slot}`;
-    const other = (await stored()).filter((x) => ![plan].includes(x.tag) && Math.abs(x.fireAtUnix - slot) <= 40).map((x) => [x.tag, x.fireAtUnix - slot]);
-    if (other.length) t.other = other;
     t.todayBefore = await today(dose.name);
     const x = await extra(dose, base, delta);
     const same = x.tag === plan;
@@ -152,7 +154,8 @@ export default async function extraDoseNotTaken(ctx) {
     check(t, t.shade.planned, 'the planned dose is not in the shade');
     check(t, t.rings.filter((y) => y.ring === 0).length === 1, 'the planned dose did not ring exactly once');
     check(t, sent.length > 0, 'no list after the change');
-    check(t, t.rings.length === 1 || other.length, 'something else rang');
+    // One alarm can post several tags: exactly one reminder was due in all, the planned one.
+    check(t, t.rings.length === 1 && t.rings[0].due === 1 && t.rings[0].posted === 1, 'something else rang');
     check(t, t.state === 'skipped' && t.shown === 'skipped', `state ${t.state}, timeline ${t.shown}`);
     check(t, same || !t.rowsAfter.length, `rows of the extra dose: ${t.rowsAfter}`);
     check(t, same || !t.named, `${t.named} lists name the extra dose`);
