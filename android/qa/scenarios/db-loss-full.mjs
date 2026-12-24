@@ -13,6 +13,8 @@ const CASES = {
   'one save | today': {}, 'one save | cut': { cut: true },
   'half record | today': { half: true }, 'half record | cut': { half: true, cut: true },
   'saves until refused, then stopped | today': { burst: true }, 'saves until refused, then stopped | cut': { burst: true, cut: true },
+  // The finished restart (med-4kmt.19 and .20), nothing held back by the test: the app is left alone until it settles.
+  'saves until refused, then the app alone | cut': { burst: true, cut: true, alone: true },
   // med-4kmt.16, Archie 110923: at the engine's first close the page opens nothing more and the script stops the app.
   'saves until refused, then stopped | cut, nothing reopens': { burst: true, cut: true, hold: true },
 };
@@ -20,7 +22,7 @@ const names = Object.keys(CASES);
 // `hold`: the arm "nothing reopens" alone (Miles 111167); 0 KB on Android 15 is done (51531798456). In its first
 // WATCHED tries per level the log's length is followed, for the state at the moment of a refusal (Archie 111035).
 const WATCHED = 4;
-const PLAN = { hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(6) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: names.slice(4) }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+const PLAN = { hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: [0, 200], fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -103,6 +105,37 @@ export async function run(ctx, part, product = false) {
     return outcome(t, 45_000, hold);
   };
 
+  /** The app left alone since `t` until nothing changed for 15 s: its processes, its screens, every opening. */
+  const settle = async (t, ms = 180_000) => {
+    let was = ''; let since = Date.now(); let o;
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(1000)) {
+      const text = await lab.raw(t);
+      const started = [...text.matchAll(/Start proc (\d+):com\.example\.medtracker\/u0a\d+ for (\S+)/g)].map((m) => `${m[1]} ${m[2]}`);
+      const shown = [...text.matchAll(/^\s*([\d.]+)\s+(\d+) .*dbl shown (\w+)/gm)].map((m) => `${m[1]} ${m[2]} ${m[3]}`);
+      o = { started, shown, alive: await lab.alive() };
+      const now = JSON.stringify(o);
+      if (now !== was) { was = now; since = Date.now(); } else if (Date.now() - since > 15_000) { o.settled = true; break; }
+    }
+    const l = await lab.logs(t);
+    // An opening after a close in the same process is what the restart must prevent. seq starts anew in a new process,
+    // so the process id of the log line counts.
+    const shut = new Set(); const reopened = [];
+    for (const line of (await lab.raw(t)).split('\n')) {
+      const m = /^\s*([\d.]+)\s+(\d+) .*dbl open \{.*?"db":"([^"]+)","ev":"(close|asked)"/.exec(line); if (!m) continue;
+      if (m[4] === 'close') shut.add(m[2]); else if (shut.has(m[2])) reopened.push(`${m[1]} ${m[2]} ${m[3]}`);
+    }
+    return { ...o, reopened, loss: l.opens.some((x) => x.dataLoss === 'total') || l.chromium.some((x) => /corrupted \(and deleted\)/.test(x)), damageFound: l.chromium.some((x) => /Corruption/.test(x)) };
+  };
+  /** The lasting message of #1892 / med-4kmt.20 W5: there, still there after 30 s, gone once closed. */
+  const message = async (shoot) => {
+    const p = await page(); const there = () => p.evaluate(() => document.querySelector('#store-reload-banner .wg-banner__text')?.textContent || null);
+    const text = await there(); if (!text) return { text };
+    await shoot(); await sleep(30_000);
+    const stays = Boolean(await there());
+    await p.evaluate(() => document.querySelector('#store-reload-banner button').click());
+    return { text, stays, closed: !(await there()) };
+  };
+
   let base;
   await ctx.step('store', async () => {
     await empty();
@@ -172,6 +205,13 @@ export async function run(ctx, part, product = false) {
       const told = (m) => { const k = m === 'none' ? 'refusedWithoutMessage' : m.startsWith('not read') ? 'refusedMessageNotRead' : 'refusedWithMessage'; s[k] = (s[k] || 0) + 1; };
       // What the person sees on the full disk, once per level and case (med-4kmt.16, med-4kmt.14.12).
       const picture = async (when) => { if (i < 2) await ctx.shot(`${level}KB-${name.replace(/\W+/g, '-')}-${when}-${i}`); };
+      const alone = async (t, when) => {
+        const o = { when, ...(await settle(t)) };
+        const last = o.shown.at(-1)?.split(' ')[2];
+        await picture(when);
+        if (last === 'today' && !row.note?.text) { const m = await message(() => picture('message')); if (m.text) row.note = { when, ...m }; }
+        return o;
+      };
       row.starts.push(await open());
       await picture('start');
       if (row.starts[0].shown === 'today') {
@@ -205,6 +245,7 @@ export async function run(ctx, part, product = false) {
             row.burst.message = /dbl message (.*?)\."/.exec(await shell(`logcat -d -v epoch -T ${t} | grep "dbl message"; true`))?.[1] || 'not read: no line';
             told(row.burst.message);
           }
+          if (c.alone) { row.alone = [await alone(t, 'after the refusal')]; }
         } else { 
           const asked = await lab.now();
           row.save = await saveOne();
@@ -220,10 +261,21 @@ export async function run(ctx, part, product = false) {
       const before = await lab.topLog(app);
       for (let k = 0; k < fullStarts; k++) {
         // `zero`: no reading here, it would be one more opening, by the test.
-        const o = await open(); row.starts.push(part === 'zero' ? o : await read(o, base)); await halt();
+        const t = await lab.now();
+        const o = await open(); if (c.alone) row.alone.push(await alone(t, `full start ${k + 1}`));
+        row.starts.push(part === 'zero' || c.alone ? o : await read(o, base));
+        if (!(c.alone && k === fullStarts - 1)) await halt();
       }
       await empty();
-      const end = await read(await open(false), base); await halt();
+      if (c.alone) { // the app still stands as the full phone left it: with room again, the person taps Try again
+        const t = await lab.now();
+        const tapped = (await lab.alive()) && await (await page()).evaluate(() => { const b = [...document.querySelectorAll('.wg-held button')].find((x) => /Try again/.test(x.textContent)); b?.click(); return Boolean(b); });
+        if (tapped) row.alone.push(await alone(t, 'Try again with room'));
+        await halt();
+      }
+      const tEnd = await lab.now();
+      const last = await open(false); if (c.alone) row.alone.push(await alone(tEnd, 'opened with room'));
+      const end = await read(last, base); await halt();
       row.starts.push(end);
       if (end.shown !== 'lost' && !end.ns) throw new Error(`not counted: with room again the store was not read: ${JSON.stringify(end)}`);
       // A start that began with half an entry: was that end taken off? Whole entries now stand where it was, or the file
@@ -235,7 +287,13 @@ export async function run(ctx, part, product = false) {
         return `${x.cutSeen ? 'cut seen' : `${said}, not seen`}${x.line ? '' : ', no line'}`;
       });
       for (const x of row.byFile) { s.byFile ||= {}; s.byFile[x] = (s.byFile[x] || 0) + 1; }
-      row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0;
+      row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0 || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y))));
+      if (c.alone) {
+        s.message ||= {}; const m = !row.note ? 'never shown' : row.note.stays && row.note.closed ? 'stays until closed' : 'does not stay'; s.message[m] = (s.message[m] || 0) + 1;
+        if (row.alone.some((x) => x.reopened.length)) s.reopenedInSameProcess = (s.reopenedInSameProcess || 0) + 1;
+        if (row.alone.some((x) => !x.settled)) s.neverSettled = (s.neverSettled || 0) + 1;
+        s.mostProcesses = Math.max(s.mostProcesses || 0, ...row.alone.map((x) => x.started.length));
+      }
       // Lost inside one running app, with no app start (so no cut) between the refused write and the loss: limit C5.
       row.damageFoundAtStart = row.starts.findIndex((x) => x.damageFound) + 1 || null;
       // Every save the app had shown as done must be there at the end.
