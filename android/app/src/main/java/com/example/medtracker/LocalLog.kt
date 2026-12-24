@@ -302,16 +302,31 @@ class LogFile(
     /** How many logs are kept. */
     fun kept(): Int = beside(KEEP).size
 
-    private fun dropAside() = beside(ASIDE).forEach { it.delete() } // not deleted: the next start tries again
+    private fun dropAside() {
+        beside(ASIDE).forEach { it.delete() } // not deleted: the next start tries again
+        dropMarks()
+    }
+
+    /** What told that a log which is gone was complete. With logs kept or set aside all stay: one may be theirs. */
+    private fun dropMarks() {
+        if (beside(KEEP).isEmpty() && beside(ASIDE).isEmpty()) beside(COMPLETED.removeSuffix("-")).forEach { if (it != completed) it.delete() }
+    }
 
     /**
-     * The active log becomes a kept one; every log kept before stays. Throws, and it is the active one still,
-     * unless the disk has confirmed it. Never reads it: what nobody can read is kept too.
+     * Logs set aside become kept ones, under their own random ids, so none meets another. Always before the
+     * active log moves: after a stop in between it is still there, and no new one can complete and delete them.
+     */
+    private fun keepAside() = beside(ASIDE).forEach { if (!it.renameTo(File(dir, KEEP + it.name.removePrefix(ASIDE)))) throw IOException() }
+
+    /**
+     * The active log and those set aside become kept ones; every log kept before stays. Throws, and the active
+     * one is still active, unless the disk has confirmed it. Never reads it: what nobody can read is kept too.
      */
     fun keep() {
         takeBack()
         known = null
         named = false
+        keepAside()
         val to = File(dir, "$KEEP-${UUID.randomUUID()}")
         try {
             if (file.exists() && !file.renameTo(to)) throw IOException()
@@ -324,13 +339,14 @@ class LogFile(
     }
 
     /**
-     * Starts a new log. [how]: the old one goes ([DROP], never a damaged one), stays as a kept log ([KEEP]), or
-     * stays until the new one is complete ([ASIDE]); logs kept or set aside before are not touched. One that
+     * Starts a new log. [how]: the old one goes ([DROP], never a damaged one), stays as a kept log ([KEEP], and
+     * so do those set aside before), or stays until the new one is complete ([ASIDE]). One that
      * can't be read stays as it is. A stop leaves the old one or the new one, a failure the old one.
      */
     fun begin(gen: Any?, how: String = DROP) {
         if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
         if (how == DROP) whole() else state()
+        if (how == KEEP) keepAside()
         val old = file.isFile
         dir.mkdirs()
         known = null
@@ -423,8 +439,7 @@ class LogFile(
         if (!named) {
             sync(dir)
             // Only now no power loss brings a replaced log back: what told that it was complete can go.
-            // With kept logs they all stay: one of them may be a kept log's.
-            if (kept() == 0) dir.listFiles()?.forEach { if (it.name.startsWith(COMPLETED) && it != completed) it.delete() }
+            dropMarks()
         }
         named = true
         RandomAccessFile(file, "rw").use { f ->

@@ -477,6 +477,15 @@ class LocalLogTest {
         assertTrue(ok("log.info").getBoolean("damaged"))
         reset("damaged")
         assertEquals(2, kept.size)
+        // One set aside, whose place no log took to its end, is kept too: with an active log and without one.
+        for (without in listOf(false, true)) {
+            start()
+            kept += active.readBytes().toList()
+            ok("log.begin", JSONObject().put("gen", "generation-2").put("old", "aside"))
+            if (without) assertTrue(active.delete())
+            reset("set aside, no active log: $without")
+        }
+        assertEquals(5, kept.size)
     }
 
     /** The content of a deleted record is gone at the next start; a rewrite that fails has its one line and no op fails. */

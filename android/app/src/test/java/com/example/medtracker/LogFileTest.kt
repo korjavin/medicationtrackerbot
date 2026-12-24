@@ -695,6 +695,55 @@ class LogFileTest {
         assertFalse(dir.exists())
     }
 
+    /**
+     * Set aside damaged, the new log's fill cut short, then the database lost: Start new, or a begin that keeps,
+     * keeps the old log too (B5a), with what told that it was complete, also after a stop between two renames.
+     */
+    @Test
+    fun aLogSetAsideIsKeptWithTheActiveOne() {
+        fun kept() = dir.listFiles()!!.filter { it.name.startsWith("keep-") }.map { it.readBytes().toList() }.toSet()
+        for (active in listOf(true, false)) for (begin in listOf(false, true)) for (stopped in listOf(false, true)) {
+            val case = "active $active, begin $begin, stopped $stopped"
+            started(entry("a", 1, "OLD-LOG"))
+            val mark = marker()
+            file.writeBytes(file.readBytes().also { it[20] = 0 })
+            val logs = mutableSetOf(file.readBytes().toList())
+            for (g in listOf("generation-2", "generation-3")) { // both fills cut short
+                log().begin(g, LogFile.ASIDE)
+                log().append(g, listOf(entry("b", 1, g)))
+                logs += file.readBytes().toList()
+            }
+            if (!active) {
+                logs -= file.readBytes().toList()
+                assertTrue(file.delete())
+            }
+            val aside = dir.listFiles()!!.filter { it.name.startsWith("aside-") }
+            assertEquals(case, 2, aside.size)
+            val first = File(dir, aside[0].name.replace("aside-", "keep-"))
+            if (stopped) assertTrue(aside[0].renameTo(first))
+            else {
+                // One that can't be renamed: an error, and the active log hasn't moved, so none can complete over the rest.
+                assertTrue(File(first, "in the way").mkdirs())
+                assertThrows(case, IOException::class.java) { if (begin) log().begin("generation-4", LogFile.KEEP) else log().keep() }
+                assertEquals(case, active, file.exists())
+                assertTrue(first.deleteRecursively())
+            }
+            if (begin) log().begin("generation-4", LogFile.KEEP) else {
+                log().keep()
+                log().begin("generation-4")
+            }
+            assertEquals(case, logs.size, log().kept())
+            log().append("generation-4", listOf(entry("c", 1, "new")))
+            log().complete("generation-4")
+            log().info()
+            assertEquals(case, logs.size, log().kept())
+            assertEquals(case, logs, kept())
+            assertTrue(case, mark.exists())
+            assertEquals(case, "generation-4" to listOf("new"), log().read())
+            assertTrue(log().erase())
+        }
+    }
+
     /** A begin that keeps, or a keep, that fails: the old log is the active one, and nothing counts as kept. */
     @Test
     fun aKeepThatFailsKeepsTheOldLogActive() {

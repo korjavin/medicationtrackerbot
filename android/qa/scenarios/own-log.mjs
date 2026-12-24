@@ -86,6 +86,8 @@ async function shellAlone(ctx) {
     const left = await shell(`find ${root} -type f 2>/dev/null; true`);
     expect(left === '', `${why}: left on disk: ${left}`);
   };
+  /** Whether a file of the log holds `text`. Split at the zero bytes: as one line of 10 MB grep did not find it. */
+  const has = async (text) => Number(await shell(`cat ${root}/*/* 2>/dev/null | tr '\\000' '\\n' | grep -ac ${text}; true`)) > 0;
   const must = async (page, op, args) => {
     const res = await call(page, op, args);
     expect(res.ok, `${op}: ${JSON.stringify(res)}`);
@@ -189,7 +191,7 @@ async function shellAlone(ctx) {
       await must(page, 'log.append', one(2 * i + 1, false, `QA-SECRET-${i}`));
       await must(page, 'log.append', one(2 * i + 2, true, `tombstone-${i}`));
       const entries = (await must(page, 'log.info')).entries;
-      expect((await shell(`grep -rl QA-SECRET-${i} ${root}; true`)) !== '', 'the content was never in the file (nothing was tested)');
+      expect(await has(`QA-SECRET-${i}`),'the content was never in the file (nothing was tested)');
       await phone.stop();
       await shell('sync; echo 3 > /proc/sys/vm/drop_caches');
       // On the phone: how long the new file is being written. The check of the old one comes before (openAndCheckMs).
@@ -198,8 +200,8 @@ async function shellAlone(ctx) {
       const info = await must(page, 'log.info');
       r.rewrite.ms.push(Number(await took));
       expect(info.entries === entries && info.complete && !info.damaged && info.gen === GEN, `after the rewrite: ${JSON.stringify(info)}`);
-      expect((await shell(`grep -rl QA-SECRET ${root}; true`)) === '', 'the content of a deleted entry is still there');
-      expect((await shell(`grep -c tombstone-${i} ${file}; true`)) !== '0', 'the delete entry is gone');
+      expect(!(await has('QA-SECRET')), 'the content of a deleted entry is still there');
+      expect(await has(`tombstone-${i}`), 'the delete entry is gone');
     }
     const inode = () => shell(`stat -c %i ${file}`);
     const before = await inode();
@@ -379,7 +381,6 @@ async function shellAlone(ctx) {
     await must(page, 'log.begin', { gen: GEN });
     await must(page, 'log.append', { gen: GEN, make: ['set-aside', 1, 100] });
     await must(page, 'log.begin', { gen: GEN, old: 'aside' });
-    const has = async (text) => (await shell(`grep -rl ${text} ${root} 2>/dev/null; true`)) !== '';
     expect(await has('set-aside:'), 'the log set aside is gone before the new one is complete');
     await must(page, 'log.complete', { gen: GEN });
     expect(!(await has('set-aside:')), 'the log set aside is still there');
