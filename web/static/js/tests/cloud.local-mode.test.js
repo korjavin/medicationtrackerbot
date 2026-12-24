@@ -328,17 +328,24 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
 
         // Telegram's repeat for a slot runs on the relay, for an account only.
         if (mode === 'account') it.each([
-            ['A is taken, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
-            ['the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
-            ['nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
-        ])('Take for A and B, a save fails; %s', async (_name, how, nth, left, cancels) => {
+            ['take', 'A is taken, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['take', 'the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['take', 'nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+            ['undo', 'A is open again, B is not: the repeat starts again for A alone', 'refused', 2, ['A'], 0],
+            ['undo', 'nothing is stored: no repeat starts', 'refused', 1, null, 0],
+            ['snooze', 'A is snoozed, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['snooze', 'the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['snooze', 'nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+        ])('%s for A and B, a save fails; %s', async (action, _name, how, nth, left, cancels) => {
             const cancelMedRefire = vi.fn();
             const rearmMedRefire = vi.fn();
+            const scheduleReminderRecompute = vi.fn();
             let nowMs = Date.now();
             const call = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
                 timeZone: 'UTC', origin: 'ui', now: () => nowMs,
-                effects: { scheduleReminderRecompute: () => {}, cancelMedRefire, rearmMedRefire, openMedSlots: async () => new Set() },
+                effects: { scheduleReminderRecompute, cancelMedRefire, rearmMedRefire, openMedSlots: async () => new Set() },
             });
+            await call('/api/settings/reminder-delivery', 'PUT', { delivery: 'telegram' });
             const slot = Math.ceil(nowMs / 60_000) * 60 + 3600;
             const times = [new Date(slot * 1000).toISOString().slice(11, 16)];
             const ids = {};
@@ -347,12 +354,17 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             }
             nowMs = slot * 1000 + 60_000;
             const occIds = ['A', 'B'].map((name) => `intake-${ids[name]}-${slot}`);
+            if (action === 'undo') await call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' });
+            for (const effect of [cancelMedRefire, rearmMedRefire, scheduleReminderRecompute]) effect.mockClear();
             failNextSave(how, 'intake', nth);
-            await expect(call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' })).rejects.toMatchObject({ saveUnsure: true });
+            await expect(call('/api/doses/act', 'POST', { occ_ids: occIds, action })).rejects.toMatchObject({ saveUnsure: true });
             await new Promise((done) => { setTimeout(done, 300); });
+            // A snooze plans its end at once: a closed app would drop a later plan.
+            expect(scheduleReminderRecompute.mock.calls.map((args) => args[2])).toEqual([action === 'snooze' ? 0 : undefined]);
             expect(cancelMedRefire.mock.calls).toEqual(cancels ? [[slot * 1000]] : []);
-            expect(rearmMedRefire.mock.calls.map(([ms, meds]) => [ms, meds.map(String)]))
-                .toEqual(left && left.length ? [[slot * 1000, left.map((n) => String(ids[n]))]] : []);
+            // `ensure`: the relay starts the repeat again, which the take had ended.
+            expect(rearmMedRefire.mock.calls.map(([ms, meds, { ensure }]) => [ms, meds.map(String), ensure]))
+                .toEqual(left && left.length ? [[slot * 1000, left.map((n) => String(ids[n])), action === 'undo']] : []);
         });
 
         it('a refusal that is not the store\'s keeps its own text', async () => {
