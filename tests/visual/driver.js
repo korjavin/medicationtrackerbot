@@ -1042,7 +1042,7 @@
             window.sessionStorage.removeItem('wg-rebuild-tried'); // an earlier scene's try
             // The seed's import marks its records as put there on purpose: not
             // lost, and the log as older than them.
-            await (await import('/js/sync.js')).deviceValues.set('logKeep', false);
+            await (await import('/js/sync.js')).clearLogKeep();
             window.localStorage.removeItem('wg-log-older-than-restore');
             window.localStorage.removeItem('wg-reminders-gone');
             (await import('/js/local-lost.js')).showHeldScreen('lost');
