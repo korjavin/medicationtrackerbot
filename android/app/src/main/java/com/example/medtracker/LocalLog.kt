@@ -312,7 +312,6 @@ class LogFile(
      */
     private fun spoiled(s: State, its: File): State {
         try {
-            its.createNewFile()
             sync(dir)
         } catch (e: Throwable) {
             trouble = "damage not kept ${e.javaClass.simpleName}"
