@@ -140,8 +140,11 @@ internal object LogCut {
             // The hook is acceptance 11's forced failure.
             var log = guarded { DebugHooks.logCut(c); cutIn(dir, write = !manifestBad) }
             look?.let {
-                val almost = it.almost(manifestBad) ?: try { log = repair(c, it); null } catch (_: Throwable) { "room" }
-                if (almost == null) bad = false else log += " almost $almost"
+                val almost = it.almost(manifestBad)
+                if (almost != null) log += " almost $almost" else try {
+                    log = repair(c, it)
+                    bad = false
+                } catch (_: Throwable) {} // the log is as it was: still bad
             }
             look = null // its bytes
             if (bad) {
@@ -167,22 +170,30 @@ internal object LogCut {
 
     /**
      * Cuts a bad log that [Look.almost] has nothing against. The end goes into a file of its own first, under a new
-     * number each time: evidence, not a way back. Throws while the log is still as it was; the folder is then set aside.
+     * number each time: evidence, not a way back, so on a phone without any room the log is cut all the same. Throws
+     * while the log is still as it was; the folder is then set aside.
      */
     private fun repair(c: Context, l: Look): String {
-        val end = RandomAccessFile(l.file, "r").use { f ->
-            ByteArray(Math.toIntExact(l.size - l.scan.good)).also { f.seek(l.scan.good); f.readFully(it) }
-        }
-        val kept = generateSequence(1) { it + 1 }.map { File(c.noBackupFilesDir, "$ASIDE$it.end") }.first { !it.exists() }
-        try {
-            DebugHooks.keepEnd(c)
-            FileOutputStream(kept).use { it.write(end); it.fd.sync() }
-        } catch (e: Throwable) {
-            kept.delete()
-            throw e
-        }
+        val unkept = if (keepEnd(c, l)) "" else " unkept"
         val unsynced = shorten(l.file, l.size, l.scan.good) ?: throw IllegalStateException("changed")
-        return "repaired bytes=${end.size} cleanups=${l.entries.size} size=${l.size}$unsynced"
+        return "repaired$unkept bytes=${l.size - l.scan.good} cleanups=${l.entries.size} size=${l.size}$unsynced"
+    }
+
+    private fun keepEnd(c: Context, l: Look): Boolean {
+        var kept: File? = null
+        return try {
+            DebugHooks.keepEnd(c)
+            val end = RandomAccessFile(l.file, "r").use { f ->
+                ByteArray(Math.toIntExact(l.size - l.scan.good)).also { f.seek(l.scan.good); f.readFully(it) }
+            }
+            val file = generateSequence(1) { it + 1 }.map { File(c.noBackupFilesDir, "$ASIDE$it.end") }.first { !it.exists() }
+            kept = file
+            FileOutputStream(file).use { it.write(end); it.fd.sync() }
+            true
+        } catch (_: Throwable) {
+            try { kept?.delete() } catch (_: Throwable) {} // a part of it is no evidence; left over, an erase finds it
+            false
+        }
     }
 
     /**

@@ -1786,16 +1786,17 @@ batch with nothing left over).
   short, the first whole entry behind it starts at a multiple of 4,096, and from there clean-ups
   follow one another to the last byte. The bytes from the last complete record on go to
   `no_backup/wg-aside-<n>.end` first, then the log is cut there. The engine then undoes the refused
-  save, which the page was told had failed. If the end can't be kept, nothing is cut and the folder is set aside.
+  save, which the page was told had failed. On a phone without any room the end
+  can't be kept; the log is cut all the same, which needs no room.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
   that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
   without a word. The folder is set aside like a bad one.
 - **Everything else** is as before: a bad log is set aside, an unfinished end cut.
-- **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>`, `behind size=<n> aside …`, and `bad size=<n>
+- **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
   almost <why> aside …` where whole entries stand behind the damage but it isn't that shape:
   `manifest`, `header`, `grid` (not at a multiple of 4,096), `between` (the same, with a chain of clean-ups that
-  starts at a later one), `whole` (the damaged entry isn't cut short), `gap`, `other` (no clean-up) or `room`
-  (the end could not be kept).
+  starts at a later one), `whole` (the damaged entry isn't cut short), `gap` or `other`
+  (no clean-up).
 
 Limits: an entry that is split over two blocks is not seen by the look, so behind a bad end the
 folder is set aside, and behind an unfinished one it is cut off as today. The clean-up of a large restore is

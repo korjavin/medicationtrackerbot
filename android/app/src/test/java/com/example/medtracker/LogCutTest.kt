@@ -215,23 +215,46 @@ class LogCutTest {
         assertEquals(emptySet<String>(), setAside())
     }
 
+    /** A phone without any room: the end can't be kept, and the diagnostics line can't be stored either. */
     @Test
-    fun aRepairThatCanNotKeepTheEndOrHasABadManifestSetsTheWholeFolderAside() {
+    fun aRepairThatCanNotKeepTheEndStillCuts() {
         val bytes = res("real-log-repaired-1.bin")
-        var asked = 0
-        // The first answer is the kept end's folder.
-        for ((why, manifest, context) in listOf(Triple("room", half, withAside { asked++ > 0 }), Triple("manifest", damaged, c))) {
-            fresh()
-            nothingSetAside()
-            put("000007.log", bytes)
-            put("MANIFEST-000002", manifest)
-            put("CURRENT", "MANIFEST-000002\n".toByteArray())
-            val before = tree(dir)
-            start(context)
-            assertEquals(why, setOf("wg-aside-1.leveldb"), setAside())
-            assertEquals(why, before, tree(File(aside, "wg-aside-1.leveldb")))
-            assertTrue(lines().last(), Regex(" shell log cut bad size=4201 almost $why aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
-        }
+        val log = put("000007.log", bytes)
+        start(withAside { false })
+        assertArrayEquals(bytes.copyOf(3729), log.readBytes())
+        assertEquals(emptySet<String>(), setAside())
+        assertTrue(lines().last(), Regex(" shell log cut repaired unkept bytes=472 cleanups=1 size=4201 ms=\\d+$").containsMatchIn(lines().last()))
+        val said = lines().size
+        fresh()
+        put("000007.log", bytes)
+        start(object : ContextWrapper(c) {
+            override fun getNoBackupFilesDir(): File = throw IOException("no space")
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = throw IOException("no space")
+        })
+        assertArrayEquals(bytes.copyOf(3729), File(dir, "000007.log").readBytes())
+        assertEquals(said, lines().size)
+    }
+
+    @Test
+    fun aRepairThatCanNotCutSetsTheFolderAside() {
+        val log = put("000007.log", res("real-log-repaired-1.bin"))
+        val before = tree(dir)
+        withFault("truncate", log)
+        assertEquals(setOf("wg-aside-1.leveldb", "wg-aside-1.end"), setAside())
+        assertEquals(before, tree(File(aside, "wg-aside-1.leveldb")))
+        assertTrue(lines().last(), Regex(" shell log cut bad size=4201 aside bytes=4201 ms=\\d+$").containsMatchIn(lines().last()))
+    }
+
+    @Test
+    fun aRepairWithABadManifestSetsTheWholeFolderAside() {
+        put("000007.log", res("real-log-repaired-1.bin"))
+        put("MANIFEST-000002", damaged)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        val before = tree(dir)
+        start()
+        assertEquals(setOf("wg-aside-1.leveldb"), setAside())
+        assertEquals(before, tree(File(aside, "wg-aside-1.leveldb")))
+        assertTrue(lines().last(), Regex(" shell log cut bad size=4201 almost manifest aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
     }
 
     @Test
