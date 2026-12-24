@@ -1403,9 +1403,6 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
   return flight;
 }
 
-// The server refused the import for good (see getSyncStatus): this store may be its only copy.
-const importRefused = (meta) => meta.importRejected || (!!meta.snapshotError && meta.snapshotErrorSeq == null);
-
 // bd med-y5xo — a pending import marked by an older build: that build moved the
 // cursor onto its bump without looking at what lay in between, so another
 // device's changes may be missing here. Once per marker, before the first pull:
@@ -1752,8 +1749,13 @@ export async function markForceSnapshotPending() {
   // import but leaves syncWedged set, silently blocking every later writeRecord.
   await rewindOldImport({ replaced: true }); // an older build's cursor, before its marker is overwritten
   await withStore('sync_meta', 'readwrite', (store) => {
+    const armed = store.get('forceSnapshotPending');
+    const marked = store.get('integrityErrors');
     const gen = store.get(IMPORT_GEN_KEY);
     gen.onsuccess = () => {
+      // A store marked incomplete is armed by the replace itself (armImport), not
+      // before it: a crash in between would upload this store as the account.
+      if (marked.result > 0 && !armed.result) return;
       for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: gen.result ?? NO_IMPORT_GEN })) store.put(value, key);
     };
   });

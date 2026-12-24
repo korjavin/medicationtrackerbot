@@ -575,7 +575,7 @@ window.MedTrackerCloudReady = (async function boot() {
             // wipe the destination's integrations keys / api tokens.
             const VAULT_MANAGED_TYPES = managedTypesForImport(vault);
             // A store marked incomplete (sync.js bootstrap, bd med-w614) loads the
-            // account again first: `survive` is read from it. Still unreadable: a
+            // account again first: what survives is read from it. Still unreadable: a
             // merge would upload it as the whole account, so it is refused; a
             // replace is the way out, without what sat only in that saved state.
             // After the pull above: its first bootstrap can set the mark itself.

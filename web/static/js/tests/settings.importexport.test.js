@@ -887,7 +887,7 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
     //   GET  /api/sync/ops      → GetOps (sync.go:201), {ops, next}; next is null at the
     //                             end there (sync.go:186), false here — sync.js reads it as falsy
     //   POST /api/sync/ops      → PostOps (sync.go:119), {assigned: [seq…]} (sync.go:171)
-    //   POST /api/sync/snapshot → PostSnapshot (sync.go:264), 204 there (sync.go:299), 200 '{}' here
+    //   POST /api/sync/snapshot → PostSnapshot (sync.go:264), 204 with X-Snapshot-Floor
     const emptyServer = () => {
         let seq = 0;
         return vi.fn(async (url, init = {}) => {
@@ -899,7 +899,7 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
                 const { ops } = JSON.parse(init.body);
                 return new Response(JSON.stringify({ assigned: ops.map(() => ++seq) }), { status: 200 });
             }
-            if (u === '/api/sync/snapshot' && method === 'POST') return new Response('{}', { status: 200 });
+            if (u === '/api/sync/snapshot' && method === 'POST') return new Response(null, { status: 204, headers: { 'X-Snapshot-Floor': String(JSON.parse(init.body).snapshot_seq) } });
             return new Response('{}', { status: 404 });
         });
     };

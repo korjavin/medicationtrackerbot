@@ -2512,7 +2512,7 @@ describe('full-vault import snapshots in a constant 3 requests, not per-record o
       }
       if (u === '/api/sync/snapshot' && init?.method === 'POST') {
         snapshotPosts++;
-        return new Response('{}', { status: 200 });
+        return new Response(null, { status: 204, headers: { 'X-Snapshot-Floor': String(JSON.parse(init.body).snapshot_seq) } });
       }
       throw new Error(`unexpected fetch: ${u} ${init?.method || 'GET'}`);
     }));
@@ -5390,7 +5390,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       vi.stubGlobal('fetch', vi.fn(async (url, init) => {
         const u = String(url);
         if (u === '/api/sync/snapshot') {
-          if (init?.method === 'POST') { await post.hold(); return new Response('{}', { status: 200 }); }
+          if (init?.method === 'POST') { await post.hold(); return new Response(null, { status: 204, headers: { 'X-Snapshot-Floor': String(JSON.parse(init.body).snapshot_seq) } }); }
           return snapshot(7, 'bp-old');
         }
         if (u === '/api/sync/ops' && init?.method === 'POST') { seq += 1; return new Response(JSON.stringify({ assigned: [seq] }), { status: 200 }); }

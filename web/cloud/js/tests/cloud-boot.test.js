@@ -1977,9 +1977,20 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         expect(await texts(c, m.ctx)).toEqual([]);
       });
 
-      it('a replace over an import that still waits keeps the mailbox key', async () => {
+      it.each([
+        ['an older version left', async (idb) => {
+          const db = await new Promise((resolve) => { const r = idb.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
+          const tx = db.transaction('sync_meta', 'readwrite');
+          tx.objectStore('sync_meta').put(true, 'forceSnapshotPending');
+          await new Promise((resolve) => { tx.oncomplete = resolve; });
+          db.close();
+        }],
+        // The page died between marking and replacing: this store is not an import yet.
+        ['never replaced the store', (_idb, sync) => sync.markForceSnapshotPending()],
+      ])('a replace over an import that %s keeps the mailbox key', async (_what, arm) => {
         const m = await markedDevice();
-        await m.a.sync.markForceSnapshotPending(); // as an older version left it
+        m.a.use();
+        await arm(indexedDB, m.a.sync);
         m.server.snapshotGarbled = false;
         expect((await m.importAll()).upload).toBe('synced');
         const c = await device(m.server, m.ctx);
