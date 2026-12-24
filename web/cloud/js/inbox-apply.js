@@ -20,6 +20,7 @@
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
 import { createIntakeDomain, dosesAtInstant } from '../../domain/medintake.js';
+import { scheduleYieldsDoses } from '../../domain/medschedule.js';
 import { loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
@@ -39,7 +40,7 @@ import { materializing } from './materialize-gate.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
 import { CATALOG, createDispatcher } from './mcp-responder.js';
 import { createTGAgent } from './tg-agent.js';
-import { claimInboxEvent, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_CLAIM_TTL_MS, INBOX_HELD } from './inbox.js';
+import { claimInboxEvent, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_CLAIM_TTL_MS, INBOX_HELD, listInboxEvents, readInboxKey } from './inbox.js';
 import { recordsPort, ORIGIN_EXTERNAL, deviceValues } from './sync.js';
 
 export const INTAKE_SLOT_ACTION = 'intake_slot_action';
@@ -665,7 +666,11 @@ function noteTGEvent(event) {
   const idle = outcome === 'unsure' && !stored && !input.dry_run;
   const refused = new Set((result.failures || []).map((f) => String(f.id)));
   const doses = error ? [] : namedDoses(op, input).filter((d) => !refused.has(d.name));
-  run.calls.push({ round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp });
+  run.calls.push({
+    round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
+    takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
+    refused: !!error && error.code === PLANNED_MEDICINE,
+  });
 }
 
 // The doses a call asked to record as taken or skipped, repeats included: `name`
@@ -689,20 +694,33 @@ function namedDoses(op, input) {
 // '' no, 'once' one dose twice, 'more' anything the sentence for that would not
 // fit, also a dose that a later call reverted. A name is resolved like the
 // domain does it: the row with that id, else the row of that medication and time.
+// It keeps that row on the dose, for takenAfter.
+// A refused log_past counts as well: with fewer doses saved for its medicine than
+// calls were refused, a dose that was there already (or one save for two calls)
+// stood in for another, and the person may have meant one more.
 async function repeatedDoses(run, records) {
   const named = run.calls.flatMap((c) => c.doses);
-  if (!run.savedDoses.size || named.length < 2) return '';
+  const refused = run.calls.filter((c) => c.refused);
+  if (!named.length && !refused.length) return '';
   const rows = await records.list('intake');
   const times = new Map();
-  for (const { id, slot } of named) {
+  for (const dose of named) {
+    const { id, slot } = dose;
     const row = rows.find((r) => String(r.recordId) === id)
       || rows.find((r) => doseSlot(r.medication_id, r.scheduled_at) === slot);
+    dose.row = row;
     const key = row ? String(row.recordId) : id;
     if (run.savedDoses.has(key)) times.set(key, { n: (times.get(key)?.n || 0) + 1, row });
   }
   const repeats = [...times.values()].filter((t) => t.n > 1);
-  if (!repeats.length) return '';
-  return repeats.length === 1 && repeats[0].n === 2 && isMarked(repeats[0].row) ? 'once' : 'more';
+  let missing = 0;
+  for (const medId of new Set(refused.map((c) => c.medId))) {
+    const calls = refused.filter((c) => c.medId === medId);
+    const { planned, extra } = takenAfter(run.calls, calls[0]);
+    missing += Math.max(0, calls.length - extra - [...planned].filter((id) => run.savedDoses.has(id)).length);
+  }
+  if (!repeats.length && !missing) return '';
+  return repeats.length + missing === 1 && repeats.every((t) => t.n === 2 && isMarked(t.row)) ? 'once' : 'more';
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
@@ -712,9 +730,41 @@ async function repeatedDoses(run, records) {
 // round, of a call that had saved is fine when it found nothing left to store
 // (the same workout status twice); one that failed may be a second entry, lost.
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
+
+// takenAfter: the doses of its medicine that calls of later rounds took, new or
+// there already: the ids of the planned ones, and how many `extra` ones.
+function takenAfter(calls, c) {
+  const later = calls.filter((o) => inPlace(o) && o.takes && o.round > c.round);
+  return {
+    planned: new Set(later.flatMap((o) => o.doses).map((d) => d.row)
+      .filter((row) => row && row.status === 'TAKEN' && String(row.medication_id) === c.medId).map((row) => String(row.recordId))),
+    extra: later.filter((o) => o.op === LOG_PAST && o.medId === c.medId).length,
+  };
+}
+
+// takenInstead: a log_past refused by refusePlannedDose is made good by other
+// calls: later rounds took, for that medicine, as many doses (planned ones, or
+// extra ones with `extra`) as were refused from this round on. The same time
+// refused again in a later round is one dose; twice in one round it is two.
+// Counted, not matched by time: "took my morning pill", sent in the evening, is
+// refused with the evening's time and then names the morning's dose. Which dose
+// was meant is the model's choice, as in every doses.act.
+function takenInstead(calls, c) {
+  const inRound = new Map();
+  const wanted = new Set();
+  for (const r of calls.filter((o) => o.refused && o.medId === c.medId && o.round >= c.round)) {
+    const key = `${r.round} ${r.takenAt}`;
+    inRound.set(key, (inRound.get(key) || 0) + 1);
+    wanted.add(`${r.takenAt} ${inRound.get(key)}`);
+  }
+  const { planned, extra } = takenAfter(calls, c);
+  return planned.size + extra >= wanted.size;
+}
+
 function unsavedCalls(calls) {
   return calls.filter((c) => {
     if (inPlace(c)) return false;
+    if (c.refused) return !takenInstead(calls, c);
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
@@ -755,6 +805,34 @@ function savedVerdict(run, verbosity, repeated) {
   }
   const unsure = mayBeSaved(run);
   return { fixed: unsure, text: unsure || open.some((c) => OP_RISK.has(c.op)) ? TG_UNSURE_TEXT : '' };
+}
+
+// plannedDoseTaken: was a planned dose taken in another way (a button, the app)
+// since the message was sent? Then "Not saved. Try again" could be about that
+// dose and would log it twice (bd med-r30u). `event.at_unix` is the server's
+// time, a dose marked in the app carries the device's: hence the few minutes.
+// For a medicine whose log_past was refused, a dose from up to an hour before the
+// time the call named (or the message, if that is earlier: nobody reports a dose
+// from the future) counts too: that is "tap Take, then write that I took it".
+// A button counts by its tap, not by the later drain, a dose an earlier message
+// saved by when that was. `taps` reads the mailbox: this page handles its buttons
+// after the text. A mailbox that cannot be read may hold one, so it counts.
+const CLOCK_SLACK_MS = 5 * 60 * 1000;
+const SAME_DOSE_MS = 60 * 60 * 1000;
+// ponytail: the doses the assistant saved since this page loaded. The row does not
+// tell them from a button's, so after a reload they count by the time taken.
+// With acted_at in the key, a button that marks the same dose later is no match.
+const assistantDoses = new Set();
+const actKey = (r) => `${r.recordId} ${r.acted_at}`;
+const markedAt = (r) => (r.via === 'telegram' && !assistantDoses.has(actKey(r)) ? r.taken_at : r.acted_at || r.taken_at);
+async function plannedDoseTaken({ sentMs, calls }, { records, taps }) {
+  const counts = (atMs, medIds) => atMs >= sentMs - CLOCK_SLACK_MS || calls.some((c) => c.refused
+    && medIds.some((id) => String(id) === c.medId) && atMs >= Math.min(sentMs, Date.parse(c.takenAt) || sentMs) - SAME_DOSE_MS);
+  const rows = await records.list('intake');
+  if (rows.some((r) => !r.deleted && r.status === 'TAKEN' && !String(r.recordId).startsWith('intake-manual-')
+    && counts(Date.parse(markedAt(r)), [r.medication_id]))) return true;
+  const queued = await taps().catch((e) => { console.warn('[inbox] could not look for waiting buttons', e); return null; });
+  return !queued || queued.some((e) => e && e.kind === INTAKE_SLOT_ACTION && e.action === 'confirm' && counts(e.at_unix * 1000, e.medication_ids || []));
 }
 
 // Confirmations respect the SAME verbosity the user picked for outbound
@@ -1030,7 +1108,7 @@ async function keepClaim(run, { closed = false } = {}) {
 // reply. A failed run is answered and acked, never re-run; only a run that was
 // INTERRUPTED (no reply on its marker) before any tool write gets one retry —
 // see the marker rule below (bd med-ramv).
-export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent }) {
+export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent, taps = async () => [] }) {
   // ...rest, not (text, opts): a plain confirmation must call editReply with
   // exactly two arguments, the shape every other caller and stub expects.
   const reply = async (text, ...rest) => {
@@ -1066,8 +1144,10 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // on nobody runs the message again, however long this page sleeps before the
   // edit below, so its answer cannot land on another page's "Done". When the
   // claim is lost this throws: no reply, and no ack either.
-  const finalReply = async (text, ...rest) => {
+  // The one place every "Not saved" passes, so also the one that checks it.
+  const finalReply = async (answered, ...rest) => {
     if (!run.closed) await keepClaim(run, { closed: true });
+    const text = answered === TG_NOT_SAVED_TEXT && await plannedDoseTaken(run, { records, taps }) ? TG_UNSURE_TEXT : answered;
     await records.put(TG_AGENT_MARKER_TYPE, {
       recordId: markerId,
       clientTs: now(),
@@ -1104,7 +1184,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // The claim (bd med-w6gx.62): before anything is written or answered, also
   // before the rules below, whose texts are wrong while another page still runs
   // this message. No usable answer counts as "not mine"; the next poll asks again.
-  const run = { eventId, claim, claimedAt: performance.now(), closed: false, lost: false, markerId, attempts, startedAt: 0, wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
+  const run = { eventId, sentMs: event.at_unix ? event.at_unix * 1000 : now(), claim, claimedAt: performance.now(), closed: false, lost: false, markerId, attempts, startedAt: 0, wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
   const state = await claim(eventId).catch((e) => { console.warn('[inbox] could not claim the message', e); return 'held'; });
   if (state === 'gone') return; // acked by the page that answered it
   if (state === 'abandoned') { // rule 2 below, for a run of another page
@@ -1147,7 +1227,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   let answer;
   currentTGRun = run;
   try {
-    answer = await agent.run(event.text, event.at_unix ? event.at_unix * 1000 : now());
+    answer = await agent.run(event.text, run.sentMs);
   } catch (e) {
     // The page that has the message now also has its reply.
     if (e && e.code === INBOX_HELD) throw e;
@@ -1262,16 +1342,39 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
   const put = async (type, record, ...rest) => {
     const run = currentTGRun;
     const res = await records.put(type, record, ...rest);
-    if (run && type === 'intake' && isMarked(record)) run.savedDoses.add(String(record.recordId));
+    if (run && type === 'intake' && isMarked(record)) {
+      run.savedDoses.add(String(record.recordId));
+      assistantDoses.add(actKey(record));
+    }
     return res;
   };
-  return createApiRouter(ctx, {
+  const router = createApiRouter(ctx, {
     records: {
       ...records, put: writing(put), del: writing(records.del),
       ...(records.update ? { update: writing(records.update) } : {}),
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
   });
+  const guarded = async (path, method, body, ...rest) => {
+    if (method === 'POST' && path.split('?')[0] === '/api/medications/log-past') await refusePlannedDose(records, body);
+    return router(path, method, body, ...rest);
+  };
+  return Object.assign(guarded, router); // the router's own methods (floorTimeZone, …)
+}
+
+// refusePlannedDose: log_past always adds a row, so for a medicine with planned
+// doses it could store a dose a second time that is taken already or still will
+// be (bd med-r30u). The assistant has to say that it means an extra one; the
+// app's own Log sheet and other MCP clients don't come through here. The model
+// reads the message, so it names both ways on: no guessing, no repeated call.
+const LOG_PAST = 'medications.log_past';
+const PLANNED_MEDICINE = 'planned_medicine';
+async function refusePlannedDose(records, body) {
+  const { medication_id: id, extra } = body || {};
+  if (String(extra) === 'true') return;
+  const med = (await records.list('medication')).find((m) => !m.deleted && String(m.recordId) === String(id));
+  if (!med || !scheduleYieldsDoses(med.schedule)) return;
+  throw Object.assign(new Error('Nothing was stored: this medicine has planned doses. For a planned dose, find it with medications.doses.list and call medications.doses.act with action "take" and the same taken_at, also when it is listed as taken. Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
 }
 
 // reconcileChains (a phone notification's Take / Snooze, bd med-inf4.5): called
@@ -1396,7 +1499,11 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
       const { verbosity } = await reminders.getDeliveryPref();
       if (performance.now() < claimPausedUntil.get(eventId)) throw inboxHeldError({ paused: true });
       try {
-        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim });
+        const taps = async () => {
+          const key = await readInboxKey(ctx, { records });
+          return key ? (await listInboxEvents(ctx, key)).map((e) => e.event) : [];
+        };
+        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim, taps });
       } catch (e) {
         if (e && e.code === INBOX_HELD) throw e;
         console.error('[inbox] free-text message failed, leaving it to another page', eventId, e);
