@@ -127,8 +127,8 @@ export default async function extraDoseNotTaken(ctx) {
     t.todayBefore = await today(dose.name);
     const x = await extra(dose, base, delta);
     const same = x.tag === plan;
+    await until(slot + save);
     if (save > 0) {
-      await until(slot + save);
       t.plannedBefore = (await shade()).includes(plan);
       check(t, t.plannedBefore, 'the planned dose was not in the shade before the change');
     }
