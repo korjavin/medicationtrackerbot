@@ -1,6 +1,7 @@
 // The last entries of a LevelDB log of Chromium's IndexedDB, in order, with store and key; also what stands behind a bad place.
 // node entries.mjs <log file> [how many before]   |   --demo
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import assert from 'node:assert';
 import { parseLog, crc32c, mask } from './leveldb-log.mjs';
 const BLOCK = 32768;
@@ -38,29 +39,49 @@ export function report(b, before = 12) {
   }
   return out;
 }
-// The saves in a log, found byte by byte without the block grid and without the cut's rule: a save counts when its record and,
-// later, the commit for the same key are both whole. `n` = the number the test put into the record.
-export function saves(b) {
-  const found = new Map(); const open = new Map(); let parts = null; let last = -1; let whole = 0;
+const raw = (b) => { const p = { at: 0 }; const seq = int(b, p, 8); const n = int(b, p, 4); const ops = []; for (let i = 0; i < n; i++) { const t = b[p.at++]; if (t > 1) throw new Error('operation type'); const kl = varint(b, p); const k = b.subarray(p.at, p.at += kl); let v = null; if (t === 1) { const vl = varint(b, p); v = b.subarray(p.at, p.at += vl); } if (p.at > b.length) throw new Error('too short'); ops.push({ seq: seq + i, put: t === 1, k, v }); } return ops; };
+// Snappy, as LevelDB's tables use it.
+const unsnap = (b) => { const p = { at: 0 }; const size = varint(b, p); const out = Buffer.alloc(size); let o = 0;
+  while (p.at < b.length) { const t = b[p.at++]; const kind = t & 3; let len, back;
+    if (!kind) { len = t >> 2; if (len > 59) len = int(b, p, len - 59); len++; b.copy(out, o, p.at, p.at + len); p.at += len; o += len; continue; }
+    if (kind === 1) { len = 4 + ((t >> 2) & 7); back = ((t >> 5) << 8) | b[p.at++]; } else { len = 1 + (t >> 2); back = int(b, p, kind === 2 ? 2 : 4); }
+    if (!back || back > o) throw new Error('snappy: bad copy'); for (let i = 0; i < len; i++) out[o] = out[o++ - back]; }
+  if (o !== size) throw new Error('snappy: size'); return out; };
+const block = (b, off, size) => { const type = b[off + size]; if (mask(crc32c(b, off, off + size + 1)) !== b.readUInt32LE(off + size + 1)) throw new Error(`table block at ${off}: check number`); const d = b.subarray(off, off + size); if (type > 1) throw new Error(`table block type ${type}`); return type ? unsnap(d) : d; };
+const rows = function* (d) { const end = d.length - 4 * (d.readUInt32LE(d.length - 4) + 1); const p = { at: 0 }; let key = Buffer.alloc(0); while (p.at < end) { const same = varint(d, p); const more = varint(d, p); const vl = varint(d, p); key = Buffer.concat([key.subarray(0, same), d.subarray(p.at, p.at += more)]); yield [key, d.subarray(p.at, p.at += vl)]; } };
+export function table(b) { // every entry of a .ldb file; throws when a block isn't whole
+  if (b.length < 48 || b.readBigUInt64LE(b.length - 8) !== 0xdb4775248b80fb57n) throw new Error('no table end'); const out = [];
+  const p = { at: b.length - 48 }; varint(b, p); varint(b, p); const at = varint(b, p); const size = varint(b, p);
+  for (const [, h] of rows(block(b, at, size))) { const q = { at: 0 }; const o = varint(h, q); const s = varint(h, q); for (const [k, v] of rows(block(b, o, s))) { const tag = k.readBigUInt64LE(k.length - 8); out.push({ seq: Number(tag >> 8n), put: (tag & 255n) === 1n, k: Buffer.from(k.subarray(0, -8)), v }); } }
+  return out; }
+// Whole batches of a log, found byte by byte without the block grid and without the cut's rule.
+export function batches(b) {
+  const out = []; let parts = null; let from = 0; let last = -1;
   for (let o = 0; o <= b.length - 7;) {
     const x = pieceAt(b, o); if (!x || (!x.len && x.type !== 2)) { o++; continue; }
-    if (x.type <= 2) parts = []; else if (!parts || o - last > 6) { parts = null; o = x.end; continue; } // a later piece must follow at once (a block's end leaves up to 6 zeros)
-    const from = x.type <= 2 ? o : parts.from; parts.push(b.subarray(o + 7, x.end)); parts.from = from; last = x.end; o = x.end;
-    if (x.type !== 1 && x.type !== 4) continue;
-    let ops; try { ops = batch(Buffer.concat(parts)).ops; } catch { parts = null; continue; } parts = null; whole++;
-    const commit = ops.some((s) => /^put global, type 50 \(0 B\)$/.test(s));
-    for (const s of ops) {
-      const rec = /^put (\S+\/.*) ("[^"]*") \(\d+ B, save (\d+)\)$/.exec(s); if (rec) open.set(`${rec[1]} ${rec[2]}`, { n: Number(rec[3]), at: from });
-      const ex = commit && /^put (\S+\/.*) exists-entry ("[^"]*") /.exec(s); const r = ex && open.get(`${ex[1]} ${ex[2]}`); if (r) { found.set(r.n, { at: r.at, end: x.end }); open.delete(`${ex[1]} ${ex[2]}`); }
-    }
+    if (x.type <= 2) { parts = []; from = o; } else if (!parts || o - last > 6) { parts = null; o = x.end; continue; } // a later piece must follow at once (a block's end leaves up to 6 zeros)
+    parts.push(b.subarray(o + 7, x.end)); last = x.end; o = x.end; if (x.type !== 1 && x.type !== 4) continue;
+    try { out.push({ from, end: last, ops: raw(Buffer.concat(parts)) }); } catch { /* not a batch */ } parts = null;
   }
-  return { found, uncommitted: [...open.values()].map((x) => x.n), whole };
+  return out;
 }
-// Confirmed saves against the files: before the damage, behind it, not there at all. Tables are not read: then the answer is "unknown", never "complete".
-export function compare(b, confirmed, tables = 0) {
-  const r = parseLog(b); const { found, uncommitted } = saves(b); const limit = r.good; const before = [], behind = [], absent = [];
-  for (const n of confirmed) { const x = found.get(n); (!x ? absent : x.end <= limit ? before : behind).push(n); }
-  return { confirmed: confirmed.length, before: before.length, behind, absent, uncommitted, unconfirmed: [...found.keys()].filter((n) => !confirmed.includes(n)), goodUpTo: limit, tail: r.bad ? `bad: ${r.bad.why}` : r.tail, verdict: absent.length ? (tables ? 'unknown: table files not read' : 'INCOMPLETE') : 'complete' };
+// A record's key and its exists-entry's key differ only in the index number (1 and 2). The record is written first, the
+// exists-entry with the commit; so a save is complete when both are there and neither was deleted later.
+const part = (k) => { const h = k[0]; if (h === undefined) return null; const at = (h >> 5) + 1 + ((h >> 2) & 7) + 1 + 1; if ((h & 3) || (k[at] !== 1 && k[at] !== 2)) return null; return { exists: k[at] === 2, id: `${k.subarray(0, at).toString('hex')}/${k.subarray(at + 1).toString('hex')}` }; };
+const marker = (v) => { const m = /dbl-(\d+)-/.exec(v.toString('latin1').replace(/\0/g, '')); return m ? Number(m[1]) : null; };
+// files: { name: bytes } of one database folder. Which confirmed saves are whole in it, and where?
+export function folder(files, confirmed = []) {
+  const rec = new Map(); const ex = new Map(); const unread = []; const damage = {};
+  const take = (op, where) => { const x = part(op.k); if (!x) return; const m = x.exists ? ex : rec; const old = m.get(x.id); if (!old || op.seq >= old.seq) m.set(x.id, { seq: op.seq, put: op.put, where, n: op.put && !x.exists ? marker(op.v) : null }); };
+  for (const [name, b] of Object.entries(files)) {
+    if (/\.ldb$/.test(name)) { try { for (const op of table(b)) take(op, 'table'); } catch (e) { unread.push(`${name}: ${e.message}`); } }
+    if (/\.log$/.test(name)) { const r = parseLog(b); if (r.bad || r.tail === 'unfinished') damage[name] = `${r.bad ? `bad: ${r.bad.why}` : 'unfinished'} at ${r.good} of ${b.length}`; for (const x of batches(b)) for (const op of x.ops) take(op, r.bad && x.end > r.good ? 'behind' : 'log'); }
+  }
+  const found = new Map(); const uncommitted = [];
+  for (const [id, x] of rec) { if (!x.put || x.n === null) continue; const e = ex.get(id); if (e?.put) found.set(x.n, [x.where, e.where].includes('behind') ? 'behind' : x.where); else uncommitted.push(x.n); }
+  const count = {}; for (const w of found.values()) count[w] = (count[w] || 0) + 1;
+  const absent = confirmed.filter((n) => !found.has(n)); const behind = confirmed.filter((n) => found.get(n) === 'behind');
+  return { found, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
 }
 const main = /leveldb-entries\.mjs$/.test(process.argv[1] || '');
 if (main && process.argv[2] === '--demo') {
@@ -72,9 +93,11 @@ if (main && process.argv[2] === '--demo') {
   const key = (ix, n) => Buffer.from([0, 1, 5, ix, 1, 1, 0, 64 + n]); const op = (k, v) => Buffer.concat([Buffer.from([1, k.length]), k, Buffer.from([v.length]), v]); const many = (...o) => { const h = Buffer.alloc(12); h[8] = o.length; return Buffer.concat([h, ...o]); };
   const first = (n) => rec(many(op(key(1, n), Buffer.from(`dbl-${n}-`)))); const commit = (n) => rec(many(op(key(2, n), Buffer.from('1')), op(Buffer.from([0, 0, 0, 0, 50, 1]), Buffer.alloc(0))));
   const b = Buffer.concat([first(1), commit(1), first(2), commit(2).subarray(0, 12), first(3), commit(3)]);
-  const c = compare(b, [1, 2, 3, 4]); assert.deepEqual([c.before, c.behind, c.absent, c.uncommitted, c.verdict], [1, [3], [2, 4], [2], 'INCOMPLETE']); assert.equal(compare(b, [1, 3]).verdict, 'complete'); assert.match(compare(b, [2], 1).verdict, /^unknown/);
+  const c = folder({ '3.log': b }, [1, 2, 3, 4]); assert.deepEqual([c.count, c.behind, c.absent, c.uncommitted], [{ log: 1, behind: 1 }, [3], [2, 4], [2]]); assert.match(c.verdict, /^FAILED/);
+  assert.equal(folder({ '3.log': b }, [1, 3]).verdict, 'set aside: complete'); assert.match(folder({ '3.log': b, '4.ldb': Buffer.alloc(60) }, [2]).verdict, /^unknown/);
+  assert.equal(unsnap(Buffer.from([9, 8, 97, 98, 99, 0x16, 3, 0])).toString(), 'abcabcabc');
   console.log('demo ok');
-} else if (main && process.argv[2] === '--saves') { // --saves <log> [confirmed numbers as a JSON file]
-  const b = readFileSync(process.argv[3]); const s = saves(b); const all = [...s.found.keys()];
-  console.log(process.argv[4] ? compare(b, JSON.parse(readFileSync(process.argv[4], 'utf8'))) : { whole: s.whole, committed: all.length, first: all[0], last: all.at(-1), behindTheDamage: compare(b, all).behind.length, uncommitted: s.uncommitted });
+} else if (main && process.argv[2] === '--saves') { // --saves <database folder> [confirmed numbers as a JSON file]
+  const dir = process.argv[3]; const files = Object.fromEntries(readdirSync(dir).filter((f) => /\.(log|ldb)$/.test(f)).map((f) => [f, readFileSync(join(dir, f))]));
+  const { found, ...c } = folder(files, process.argv[4] ? JSON.parse(readFileSync(process.argv[4], 'utf8')) : []); console.log({ saves: found.size, ...c });
 } else if (main) console.log(report(readFileSync(process.argv[2]), Number(process.argv[3]) || 12).join('\n'));
