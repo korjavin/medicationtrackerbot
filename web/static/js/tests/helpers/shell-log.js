@@ -117,8 +117,9 @@ export async function expectLogEqualsStore(log) {
 }
 
 // Runs a local-mode suite with the log switched on (rule E2): call it once, at
-// the top of the file or of its describe. After each test in which the app started, the next start
-// sends what still waits, and then the log must equal the store.
+// the top of the file or of its describe. After each test in which the app
+// started, the next start sends what still waits, and then the log must equal
+// the store.
 //   modules(MODULES)  the boot's import map: its startLog gets the log
 //   start()           for a suite without a boot, once its store is empty
 //   lost              its tests may end with a lost database beside the log

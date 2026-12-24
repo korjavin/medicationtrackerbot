@@ -3481,6 +3481,8 @@ describe('onLocalWrite reports local writes only (med-8f4s.1)', () => {
     err.mockRestore();
   });
 
+  // Not with the app's log (helpers/shell-log.js): this file is the account's
+  // store, and only this test uses the local port.
   it('localRecordsPort fires it too, and not for its putIfAbsent', async () => {
     const port = localRecordsPort();
     await port.putIfAbsent('weight', { recordId: 'weight-hk-1', clientTs: 0, deleted: false, weight: 80 });
