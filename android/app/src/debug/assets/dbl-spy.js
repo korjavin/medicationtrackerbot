@@ -51,7 +51,8 @@
   // of this process reaches the engine. sessionStorage carries it over the page's own reload.
   const hold = window.__dblHold;
   let shut = false;
-  const isShut = () => shut || (hold && sessionStorage.getItem('dblHold') === hold);
+  // `once`: one opening per page, every later one is held (W15 of med-4kmt.20); the test's own reading passes.
+  const isShut = () => !window.__dblTest && (shut || (hold && sessionStorage.getItem('dblHold') === hold));
   let seq = 0;
   const drop = IDBFactory.prototype.deleteDatabase;
   const scratch = (name, what) => {
@@ -79,6 +80,7 @@
     const say = (ev, more) => console.log(`dbl open ${JSON.stringify({ n, db: args[0], ev, ...more, by })}`);
     if (isShut()) { say('held'); return new EventTarget(); }
     say('asked');
+    if (hold?.startsWith('once')) shut = true;
     const req = open.apply(this, args);
     req.addEventListener('upgradeneeded', (e) => say('upgrade', { old: e.oldVersion, dataLoss: e.dataLoss, dataLossMessage: e.dataLossMessage }));
     if (args[0] === 'wg-scratch') {
