@@ -516,15 +516,46 @@ describe('mcp-responder dispatch', () => {
       const dispatcher = createDispatcher({ router, now: () => Date.parse('2026-12-24T18:00:00Z') });
       const send = (operation_id, params) => dispatcher.handle('mcp_call', { operation_id, mode: 'write', intent: 'x', params });
       const bp = (measured_at) => send('health.bp.create', { measured_at, systolic: 120, diastolic: 80 });
-      for (const time of ['today 1pm', '12:00', '2026/12/24 12:00', '2026-12-24T8:00', '2026-12-24T25:00', '2026-13-45', '2026-02-30T12:00', '2026-02-30T12:00Z', '2026-02-30T12:00+01:00', '2026-02-30', ' 2026-12-24T12:00Z ']) {
+      for (const time of ['today 1pm', '12:00', '2026/12/24 12:00', '2026-12-24T8:00', '2026-12-24T25:00', '2026-13-45', '2026-02-30T12:00', '2026-02-30T12:00Z', '2026-02-30T12:00+01:00', '2026-02-30', ' 2026-12-24T12:00Z ', '2026-12-24 1:00 PM', '2026-12-24T99:00Z']) {
         await expect(bp(time)).rejects.toThrow(`cannot read measured_at="${time}"`);
       }
       await expect(send('medications.intake.update', { updates: [{ id: 'a', status: 'TAKEN', taken_at: 'noon' }] })).rejects.toThrow('cannot read taken_at="noon"');
       expect(router).not.toHaveBeenCalled();
       for (const time of ['2026-12-24', '1970-01-01T00:00Z', '2028-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']) await bp(time);
-      await send('medications.update', { end_date: '' }).catch((e) => expect(e.message).not.toContain('cannot read'));
       expect(router.mock.calls.slice(0, 6).map(([, , body]) => body.measured_at))
         .toEqual(['2026-12-24', '1970-01-01T00:00Z', '2028-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
+    });
+
+    it('an empty time clears the field, it is not refused', async () => {
+      const { records, dispatcher, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:00:00Z' });
+      const med = { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["08:00"]}' };
+      const { id } = (await call('medications.create', { ...med, end_date: '2026-12-31T12:00' })).result;
+      expect((await records.list('medication'))[0].end_date).toBe('2026-12-31T11:00:00.000Z');
+      await dispatcher.handle('mcp_call', {
+        operation_id: 'medications.update', mode: 'write', intent: 'no end', path_params: { id }, params: { ...med, end_date: '' },
+      });
+      expect((await records.list('medication'))[0].end_date || null).toBeNull();
+    });
+
+    it('reads a time with spaces around it', async () => {
+      const { call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:00:00Z' });
+      const stored = async (said) => (await call('health.bp.create', { measured_at: said, systolic: 120, diastolic: 80 })).result.measured_at;
+      expect(await stored(' today 12:00 ')).toBe('2026-12-24T11:00:00.000Z');
+      expect(await stored(' now ')).toBe('2026-12-24T18:00:00.000Z');
+    });
+
+    it('passes a date-only field on as sent, neither converted nor refused', async () => {
+      const router = vi.fn(async () => ({}));
+      const dispatcher = createDispatcher({ router, now: () => Date.parse('2026-12-24T18:00:00Z') });
+      const sent = ['2026-12-24', '2026-12-24T12:00', '24 December'];
+      for (const date of sent) await dispatcher.handle('mcp_call', { operation_id: 'trackers.log', mode: 'write', intent: 'x', path_params: { tracker: 'Water' }, params: { date } });
+      expect(router.mock.calls.map(([, , body]) => body.date)).toEqual(sent);
+    });
+
+    it.each(['now', 'today'])('"%s" is this instant also in the second pass of the repeated autumn hour', async (said) => {
+      const { call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-10-25T01:30:00Z' });
+      const created = await call('health.bp.create', { measured_at: said, systolic: 120, diastolic: 80 });
+      expect(created.result.measured_at).toBe('2026-10-25T01:30:00.000Z');
     });
 
     it('stores nothing when the account\'s zone cannot be read', async () => {
@@ -538,6 +569,13 @@ describe('mcp-responder dispatch', () => {
       });
       expect(response.error.message).toBe('store busy');
       expect(router).not.toHaveBeenCalled();
+    });
+
+    it('says so in every mcp_help answer', async () => {
+      const { dispatcher } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:00:00Z' });
+      for (const params of [{}, { topic: 'medications' }, { operation_id: 'medications.log_past' }]) {
+        expect((await dispatcher.handle('mcp_help', params)).clock_times).toContain('without Z or offset');
+      }
     });
 
     it('says so on every time field, and not on a date', () => {
@@ -556,7 +594,7 @@ describe('mcp-responder dispatch', () => {
   });
 
   // A WRITE op missing a required field is a hard block (call.go:128), not a
-  // warning:forwarding it lets the domain layer silently persist a malformed
+  // warning: forwarding it lets the domain layer silently persist a malformed
   // record invisible to every windowed read (med-d5t.11). It must throw the
   // -32602 write-reject error naming the field, and must NOT dispatch.
   it('rejects a write op missing a required field without dispatching', async () => {
