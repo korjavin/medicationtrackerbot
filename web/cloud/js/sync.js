@@ -1443,7 +1443,7 @@ async function pullTail(ctx) {
       }
       // tailCaughtUpAt: only here, on the last page of a successful pull — the
       // one moment the mirror provably holds the whole account. hasCaughtUp()
-      // reads it (bd med-ejgf); lastSyncedAt is also stamped by any accepted
+      // reads it (bd med-ejgf); lastSyncedAt is also stamped by a contiguous
       // push, so it cannot say that. resetLocalSync clears both with sync_meta.
       // lastSyncedAt too: a pull that stops on a later page did not sync.
       if (!body.next && !(await writeMetaIfEpoch(epoch, { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;

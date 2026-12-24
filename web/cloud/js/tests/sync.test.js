@@ -941,9 +941,9 @@ describe('writeRecord does not await the background oplog push (med-eas.77)', ()
     }
   });
 
-  // bd med-ejgf: hasCaughtUp gates first-run W1. An accepted push stamps
-  // lastSyncedAt even when a peer interleaved and the re-pull failed, so only
-  // the last page of a successful pull may mark the mirror caught up.
+  // bd med-ejgf: hasCaughtUp gates first-run W1. Only the last page of a
+  // successful pull may mark the mirror caught up. Nor is a push that a peer
+  // interleaved "Synced" while its re-pull fails (bd med-w614).
   it('a failed pull plus an accepted mispredicted push is not caught up; a full pull is', async () => {
     await seedMeta({ localLastSeq: 0, lastSnapshotSeq: 0 });
     let pullOk = false;
@@ -963,7 +963,7 @@ describe('writeRecord does not await the background oplog push (med-eas.77)', ()
     await pullOnOpen(ctx);
     await writeRecord(ctx, 'note', { recordId: 'note-1', text: 'hello' });
     await flushConfirmed(ctx);
-    expect((await getSyncStatus(ctx)).lastSyncedAt).not.toBeNull(); // the push was accepted
+    expect((await getSyncStatus(ctx)).lastSyncedAt).toBeNull(); // accepted, but no peer can read it yet
     expect(await hasCaughtUp()).toBe(false);
 
     pullOk = true;
