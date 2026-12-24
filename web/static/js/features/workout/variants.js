@@ -243,15 +243,17 @@ function openWorkoutPlanDayPage(plan, day) {
                 const handle = await window.DataStore.applyOptimistic('workout_plans',
                     (prev) => _planWithNextDay(prev, fresh.plan.id, fresh.day.id), ['workout']);
                 let ok = false;
+                let refusal = ''; // the domain's own words: the workout already has sets or notes
                 try {
                     ok = (await apiCall(`/api/workout/sessions/${sid}/set-variant`, 'POST', { variant_id: fresh.day.id },
                         { suppressWriteAlert: true })) != null;
                 } catch (error) {
                     console.error('Error setting plan day:', error);
+                    if (error && error.code === 'precondition_failed') refusal = error.message;
                 }
                 if (!ok) {
                     await handle.rollback();
-                    safeToast("Couldn't switch the day. Please try again.", 'error');
+                    safeToast(refusal || "Couldn't switch the day. Please try again.", 'error');
                     return;
                 }
                 await handle.commit(null);
