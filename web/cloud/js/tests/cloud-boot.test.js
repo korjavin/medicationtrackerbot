@@ -1617,6 +1617,17 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(sync.calls.dropPendingForTypes).toHaveLength(0);
   });
 
+  // bd med-w614: a store that could not read the account's saved state. A merge
+  // would upload it as the whole account; a replace makes the file the whole.
+  it('a store marked incomplete refuses a merge untouched, and takes a replace', async () => {
+    const sync = syncModule({ isBootstrapped: async () => true, getSyncStatus: async () => ({ authExpired: false, integrityErrors: 1 }) });
+    const window = await bootWithSync(sync);
+    await expect(window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' })).rejects.toThrow(/can't merge/);
+    expect(sync.calls.order).toEqual([]);
+    await window.CloudVault.importAll(VAULT_JSON);
+    expect(sync.calls.forceSnapshot).toBe(1);
+  });
+
   it('wipes and forces a snapshot once bootstrapped', async () => {
     const sync = syncModule({ isBootstrapped: async () => true });
     const window = await bootWithSync(sync);

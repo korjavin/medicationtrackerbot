@@ -1,0 +1,21 @@
+id: sync-on-full-phone
+title: A device with no free space never makes another device's entries disappear
+platforms: [web, android, ios]
+preconditions:
+  - One account on two devices, A and B
+  - Device A has almost no free storage
+steps:
+  - Save several entries on B, then open the app on A so that it cannot store them
+  - Add entries on A as far as it lets you, and pull to refresh
+  - Free up space on A, open the app again and keep using it for some weeks
+  - Look at the entries from B on both devices, and on a newly added third device
+invariants:
+  - While A is full, pull to refresh on A says that the device can't store new changes
+  - An entry added on A is either saved there and sent later, or A says that it was not saved
+  - Once A has space again, it shows B's entries without a reset
+  - B's entries are never lost on B, on A or on the third device
+covered_by:
+  web: web/cloud/js/tests/sync.test.js#ordinary compaction claims only what this device holds
+  android: manual
+  ios: manual
+source: [med-w614]
