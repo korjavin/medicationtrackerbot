@@ -721,14 +721,19 @@ function reportAnswer(about, lines) {
 // dose: without a usable time the press counts as made now, and a clock that
 // runs apart (the phone slept) can only matter this shortly after the pause.
 const TAP_PAUSE_LATE_MS = 1500;
-let _tapDownAt = 0; // module-state: when the last finger went down, 0 = no tap under way
+const _tap = { downAt: 0, clickDownAt: 0 }; // finger-down time of the tap under way, and of the click being handled
 if (typeof document !== 'undefined') {
-    document.addEventListener('pointerdown', (e) => { _tapDownAt = e.timeStamp; }, true);
-    document.addEventListener('pointercancel', () => { _tapDownAt = 0; }, true);
+    // Only the primary pointer makes clicks: a second finger must not change its time.
+    document.addEventListener('pointerdown', (e) => { if (e.isPrimary !== false) _tap.downAt = e.timeStamp; }, true);
+    document.addEventListener('pointercancel', (e) => { if (e.isPrimary !== false) _tap.downAt = 0; }, true);
+    document.addEventListener('click', (e) => {
+        // detail 0: a click no pointer made (keyboard, screen reader, el.click()).
+        _tap.clickDownAt = e.detail > 0 ? _tap.downAt : 0;
+        _tap.downAt = 0;
+    }, true);
 }
 function pressedInPause(e, endedAt) {
-    // detail 0: a click no pointer made (keyboard, screen reader, el.click()).
-    const at = (e.type === 'click' && e.detail > 0 && _tapDownAt) || e.timeStamp;
+    const at = (e.type === 'click' && _tap.clickDownAt) || e.timeStamp;
     return at > 0 && at < endedAt && performance.now() - endedAt < TAP_PAUSE_LATE_MS;
 }
 

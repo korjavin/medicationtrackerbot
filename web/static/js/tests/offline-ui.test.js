@@ -250,8 +250,8 @@ describe('Offline UI indicators', () => {
         const btn = window.SyncManager.showToast('Aspirin taken', 'success', { action: { label: 'Undo', onClick }, tapPause: true })
           .root.querySelector('.wg-toast__undo');
         // timeStamp on performance.now()'s clock, as in a browser (jsdom's is not).
-        const fire = (name, at) => {
-          const e = new window.MouseEvent(name, { bubbles: true, detail: 1 });
+        const fire = (name, at, isPrimary = true) => {
+          const e = Object.assign(new window.MouseEvent(name, { bubbles: true, detail: 1 }), { isPrimary });
           Object.defineProperty(e, 'timeStamp', { value: at });
           btn.dispatchEvent(e);
         };
@@ -260,6 +260,9 @@ describe('Offline UI indicators', () => {
         clock.mockReturnValue(10200);
         fire('click', 9400);
         fire('pointerdown', 9950);
+        // A second finger while the first is down changes nothing.
+        fire('pointerdown', 10050, false);
+        fire('pointercancel', 10060, false);
         fire('click', 10100);
         expect(onClick).not.toHaveBeenCalled();
         fire('pointerdown', 10150);

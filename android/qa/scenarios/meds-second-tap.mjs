@@ -3,13 +3,17 @@
 // only the first may write; one deliberate tap after the pause writes the next dose.
 // A busy try keeps the page's main thread busy across the end of the pause, so that a tap made in the
 // pause is delivered after it. No try stops the run: all are made and counted, a wrong one fails it at the end.
-// results.secondTap.rows: per try the gap the page saw between the taps, how late each click arrived,
-// whether the pause still ran then, and every dose write; `invalid` names a try that did not test the pause.
+// results.secondTap.rows, per try, in ms of the page's own clock from the first finger down: when the second
+// finger went down (`gap`), when its click arrived and when the pause ended; the doses to take there were
+// (`takes`), every dose write, and `valid`: the reason when the try did not test the pause.
 export const retry = false; // a wrong write must not pass on a second try
 const BUSY = 'busy';
 const TRIES = [[120], [300], [900], [900, BUSY]]; // ms wanted between the taps
-const TODAY_VALID = 40; // of the 48 below, at least so many must have tested the pause
-const TODAY_TRIES = Array.from({ length: 48 }, (_, i) => (i % 2 ? [900, BUSY] : [[120, 300, 600, 900][(i / 2) % 4]]));
+// The workflow runs this in three jobs (QA_PART): 1 = the five places, 2 and 3 = Today's Take 24 times each.
+const PART = process.env.QA_PART;
+const TODAY_VALID = 20; // of the 24 below, at least so many must have tested the pause,
+const TODAY_LATE = 8; // and in so many the second click must have come after its end
+const TODAY_TRIES = Array.from({ length: 24 },(_, i) => (i % 2 ? [900, BUSY] : [[120, 300, 600, 900][(i / 2) % 4]]));
 
 export default async function medsSecondTap(ctx) {
   const { shell, sleep, device } = ctx;
@@ -32,11 +36,13 @@ export default async function medsSecondTap(ctx) {
       // How long a busy page kept each click: one made in the pause can come after it.
       window.addEventListener('click', (e) => {
         const paused = !!document.querySelector('[data-section="next-up"] [aria-disabled], #med-timeline-list [aria-disabled]');
-        window.__late.push({ ms: Math.round(performance.now() - e.timeStamp), paused });
+        window.__late.push({ at: performance.now(), end: window.__pausedAt + 1500, paused });
         if (!window.__busy) return;
         window.__busy = false;
-        setTimeout(() => { const t = performance.now(); while (performance.now() - t < 1500); }, 700);
+        setTimeout(() => { while (performance.now() < window.__pausedAt + 1550); }, 700);
       }, true);
+      const startPause = window._startDosePause;
+      window._startDosePause = () => { window.__pausedAt = performance.now(); startPause(); };
       const real = window.offlineAwareApiCall;
       const seen = async (url, method = 'GET', ...rest) => {
         if (url === '/api/doses/act' && method === 'POST') window.__writes.push({ action: rest[0].action, ids: rest[0].occ_ids });
@@ -74,7 +80,11 @@ export default async function medsSecondTap(ctx) {
     return `input tap ${Math.round(bounds.x + c.x * k)} ${Math.round(bounds.y + c.y * k)}`;
   };
   const writes = () => page.evaluate(() => window.__writes.slice());
+  // The QA page's clock back to 09:01: five minutes past its time the 09:00 dose is a missed one, and
+  // Today has no second Take to move up any more (run 51495882369).
+  const setClock = () => page.evaluate(() => { window.Date.wgQAShift -= Date.now() - new Date().setHours(9, 1, 0, 0); });
   const undoAll = async () => {
+    await setClock();
     await page.evaluate(async () => {
       const ids = window.__writes.filter((w) => w.action !== 'undo').flatMap((w) => w.ids);
       if (ids.length) await window._tlAct('undo', [{ occIds: ids }]);
@@ -97,16 +107,17 @@ export default async function medsSecondTap(ctx) {
     ['Today Take', 'today', `${TODAY} [data-action="take"]`, `${TODAY} [data-action="take"]`],
     // The toast comes up under the finger: its Undo must not take the dose back until the deliberate tap.
     ['Today Take under the toast', 'today', `${TODAY} [data-action="take"]`, `${TODAY} [data-action="take"]`, '.wg-toast__undo'],
-    ['Today Take, many tries', 'today', `${TODAY} [data-action="take"]`, `${TODAY} [data-action="take"]`, undefined, TODAY_TRIES, TODAY_VALID],
-  ];
+    ['Today Take, many tries', 'today', `${TODAY} [data-action="take"]`, `${TODAY} [data-action="take"]`, undefined, TODAY_TRIES, TODAY_VALID, TODAY_LATE],
+  ].filter((p) => !PART || (PART === '1') === !p[5]);
   // What one try did, in `row`: `wrong` when the app did something it must not, `invalid` when the
   // taps did not test the pause.
   const attempt = async (row, first, second, third, low) => {
-    await page.evaluate((busy) => {
+    row.takes = await page.evaluate(([busy, sel]) => {
       window.__taps.length = 0;
       window.__late.length = 0;
       window.__busy = busy;
-    }, row.busy);
+      return [...document.querySelectorAll(sel)].filter((x) => x.offsetParent).length;
+    }, [row.busy, second]);
     const a = await point(first, low);
     const b = await point(second, low);
     // The second `input` costs its own start-up on top of the sleep: the page's own clock says the gap.
@@ -114,26 +125,34 @@ export default async function medsSecondTap(ctx) {
     await sleep(row.busy ? 3600 : 2600);
     const quick = await writes();
     const taps = await page.evaluate(() => window.__taps.slice());
-    row.late = await page.evaluate(() => window.__late.slice());
+    const click = (await page.evaluate(() => window.__late.slice()))[1];
     row.taps = taps.length;
     row.gap = taps.length > 1 ? Math.round(taps[1] - taps[0]) : null;
+    row.arrived = click ? Math.round(click.at - taps[0]) : null;
+    row.pauseEnd = click ? Math.round(click.end - taps[0]) : null;
+    // The case itself: the finger went down in the pause, the click came when it was over.
+    row.afterEnd = !!click && !click.paused && click.at >= click.end;
     row.quick = quick.map((w) => w.action);
     const open = await page.evaluate(() => !document.getElementById('med-confirm-modal').classList.contains('hidden'));
     if (taps.length !== 2) row.invalid = `${taps.length} taps reached the page, not two`;
     else if (row.gap >= 1500) row.invalid = 'the second tap came after the pause';
+    else if (row.name.startsWith('Today') && row.takes < 2) row.invalid = 'no second Take on Today';
     // Two writes are wrong whenever the taps came inside the pause, and no write means the first tap was lost.
     if (!row.invalid && quick.length !== 1) row.wrong = `${quick.length} writes from the quick taps`;
     else if (!row.invalid && open) row.wrong = 'the second tap opened the next dose';
     if (row.invalid || row.wrong) return;
-    await shell(await point(third));
+    const next = await point(third).catch(() => null);
+    if (!next) { row.invalid = 'no next dose came up that the second tap could have taken'; return; }
+    await shell(next);
     await sleep(1200);
     row.deliberate = (await writes()).slice(quick.length).map((w) => w.action);
     if (row.deliberate.length !== 1 || (low && row.deliberate[0] !== 'undo')) row.wrong = 'the deliberate tap';
   };
   const failures = [];
-  for (const [name, tab, first, second, third = first, tries = TRIES, needed = 1] of places) {
+  for (const [name, tab, first, second, third = first, tries = TRIES, needed = 1, neededLate = 0] of places) {
     const low = third !== first;
     await ctx.step(`${name}: a quick second tap writes nothing, a tap after the pause writes one dose`, async () => {
+      await setClock();
       await page.evaluate((t) => window.switchTab(t), tab);
       if (tab === 'meds') await page.locator('.med-tab[data-tab="timeline"]').click();
       await sleep(1500);
@@ -143,6 +162,7 @@ export default async function medsSecondTap(ctx) {
         rows.push(row);
         r.rows.push(row);
         await attempt(row, first, second, third, low).catch((e) => { row.wrong = String(e?.message || e).split('\n')[0]; });
+        row.valid = row.invalid ? `no: ${row.invalid}` : 'yes';
         ctx.log('try', JSON.stringify(row));
         await undoAll();
       }
@@ -152,14 +172,14 @@ export default async function medsSecondTap(ctx) {
         tries: rows.length,
         valid: valid.length,
         busy: valid.filter((x) => x.busy).length,
-        // The case itself: made in the pause, delivered when it was over.
-        deliveredAfterPause: valid.filter((x) => x.late?.[1] && !x.late[1].paused).length,
+        afterEnd: valid.filter((x) => x.afterEnd).length,
         invalid: rows.length - valid.length,
         wrong: rows.filter((x) => x.wrong).length,
       };
       (r.counts ||= []).push(count);
       ctx.log('count', JSON.stringify(count));
-      if (count.wrong || count.valid < needed) throw new Error(`wrong or too few valid tries (${needed} needed): ${JSON.stringify(count)}`);
+      if (count.wrong) throw new Error(`wrong tries: ${JSON.stringify(count)}`);
+      if (count.valid < needed || count.afterEnd < neededLate) throw new Error(`too few valid tries (${needed}, ${neededLate} after the end): ${JSON.stringify(count)}`);
     }).catch((e) => failures.push(e.message));
   }
   ctx.log('secondTap', JSON.stringify(r));
