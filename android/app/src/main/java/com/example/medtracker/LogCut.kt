@@ -131,8 +131,7 @@ internal object LogCut {
             val log = guarded { DebugHooks.logCut(c); cutIn(dir, write = !bad) }
             if (bad) {
                 val aside = setAside(c, dir)
-                fun line(kind: String) = if (kind.startsWith(End.BAD.kind)) kind + aside else kind
-                said(c, "log", t0, line(log)) to line(read)
+                said(c, "log", t0, ifBad(log, aside)) to ifBad(read, aside)
             } else {
                 said(c, "log", t0, log) to cutManifest(dir)
             }
@@ -142,6 +141,8 @@ internal object LogCut {
         said(c, "manifest", t1, manifest)
         return null
     }
+
+    private fun ifBad(kind: String, aside: String) = if (kind.startsWith(End.BAD.kind)) kind + aside else kind
 
     /** Whether [cut] found a file [End.BAD]. Only under [once]'s lock. */
     private var bad = false
