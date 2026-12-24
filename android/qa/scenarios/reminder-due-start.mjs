@@ -4,13 +4,18 @@
 // Every try is written as one line of events in the order of the phone's clock (events()), and ORDERS says which order a
 // case needs. A try in another order proves nothing and is made again; a case that never gets its order is red.
 // results.reminderDueStart has every try with its line.
+// The workflow runs this in three jobs (QA_PART): 1 = the app opened, 2 = app.restart, 3 = taken and snoozed.
 
+const PART = process.env.QA_PART || '1';
 const DE_PREFS = `/data/user_de/0/${process.env.QA_PKG || 'com.example.medtracker'}/shared_prefs/reminders.xml`;
-/** Seconds from the opening to the dose, less the usual time to the first list: one per try. */
-const SHIFTS = [1.5, 0, 2, -1, 1, -2, 2.5, 0.5];
-const NEAR = [0, 0.5, -0.5, 1, -1];
-/** The restart cases: seconds from app.restart to the dose, as a share of a start's usual time to its first list plus 1 s. */
-const SHARES = [0.5, 0.8, 0.3, 1, 0.6, 0.1, 1.2, 0.4];
+/**
+ * Seconds from the opening to the dose, less the usual time to the first list: one per try. The list has to come within
+ * about a second after the dose's time, before the alarm that is still set for it.
+ */
+const SHIFTS = [-0.5, -0.7, -0.3, -0.9, -0.5, -0.7, -0.3, -1.1];
+const NEAR = [0, 0.3, -0.3, 0.5, -0.5];
+/** Seconds from app.restart to the dose: the new process sets the alarm again after about 1 s, its first list comes after 4 to 5 s. */
+const LEADS = [2, 2.5, 3, 1.7, 2.2, 3.5, 2, 2.5];
 /**
  * The events of a try: start (the app is opened), take (stored), snooze (asked for), restart (app.restart ends the process),
  * slot (the dose's time), list (the page's list reaches the shell; list+ = it kept a due row that has not rung),
@@ -131,7 +136,10 @@ export default async function reminderDueStart(ctx) {
       if (x.fire === time && x.due > 0) all.push({ t: x.t, e: 'ring' });
     }
     all.sort((a, b) => a.t - b.t);
+    const began = all.find((x) => x.e === 'start')?.t;
+    const first = all.find((x) => x.t > began && x.e.startsWith('list'))?.t;
     return {
+      took: first && +(first - began).toFixed(2), // from the opening to the first list
       line: all.map((x) => `${x.e} `).join(''),
       times: all.map((x) => `${x.e} ${(x.t - time).toFixed(3)}`).join(', '), // seconds from the dose's time
       rings: all.filter((x) => x.e === 'ring').length,
@@ -149,7 +157,8 @@ export default async function reminderDueStart(ctx) {
   });
 
   // How long this device's starts take from the tap to the first list.
-  let usual = 0;
+  const took = [];
+  const usual = () => [...took].sort((a, b) => a - b)[Math.floor(took.length / 2)];
   await ctx.step('how soon a start sends its lists', async () => {
     await newDose(page);
     r.starts = [];
@@ -163,9 +172,8 @@ export default async function reminderDueStart(ctx) {
       expect(go, `no mark in the log: ${JSON.stringify(l)}`);
       r.starts.push(l.filter((x) => x.list !== undefined && x.t > go.t).map((x) => +(x.t - go.t).toFixed(2)));
     }
-    const first = r.starts.map((s) => s[0]).sort((a, b) => a - b)[1];
-    expect(first > 0, `no list after a start: ${JSON.stringify(r.starts)}`);
-    usual = first;
+    took.push(...r.starts.map((s) => s[0]).filter(Boolean));
+    expect(took.length, `no list after a start: ${JSON.stringify(r.starts)}`);
   });
 
   const failures = [];
@@ -191,14 +199,16 @@ export default async function reminderDueStart(ctx) {
     page = await open();
     const { slot, tag } = await newDose(page);
     await close();
-    const lead = Math.max(usual + shift, 0.5);
+    const lead = Math.max(usual() + shift, 0.5);
     const go = slot - lead;
     await at(Math.floor(go), (go % 1) * 1000, start);
     await sleep((lead + 15) * 1000);
     const inShade = await posted(tag);
     await openedAgain();
     last = slot;
-    return { slot, lead: +lead.toFixed(2), ...(await events(slot)), inShade };
+    const e = await events(slot);
+    if (e.took) took.push(e.took); // the next try aims better
+    return { slot, lead: +lead.toFixed(2), ...e, inShade };
   };
   /** Opened again: what has rung stays silent. */
   const openedAgain = async () => {
@@ -211,13 +221,19 @@ export default async function reminderDueStart(ctx) {
     scheduled_at: new Date(s * 1000).toISOString(), medication_ids: [m],
   }).then(() => Date.now() / 1000), [slot, id]);
 
-  await ctx.step('opened just before the dose is due, repeats on', async () => {
+  const repeats = async (med) => {
     page = await open();
-    r.repeatPref = await page.evaluate(() => window.apiCall('/api/reminders/repeat', 'POST', { med: 'default' }));
+    r.repeatPref = await page.evaluate((m) => window.apiCall('/api/reminders/repeat', 'POST', { med: m }), med);
     await sleep(3000);
-    await until('repeats on', opened);
-  });
-  await ctx.shot('after-repeats-on');
+  };
+
+  if (PART === '1') {
+    await ctx.step('opened just before the dose is due, repeats on', async () => {
+      await repeats('default');
+      await until('repeats on', opened);
+    });
+    await ctx.shot('after-repeats-on');
+  }
 
   /**
    * What happens to `tag` at `time`, reached by the phone's clock: it jumps to half a minute before and then runs on,
@@ -233,31 +249,31 @@ export default async function reminderDueStart(ctx) {
     await sleep(60_000);
     return { clock, ...(await events(time)), inShade: await posted(tag) };
   };
-  await ctx.step('the repeat of the last dose, one hour later: rings once', async () => {
-    const tag = `s:${last}`;
-    const rows = (await timesOf(tag)).map((x) => x - last);
-    if (JSON.stringify(rows) !== '[3600,7200,10800,14400]') failures.push(`the dose's later rows: ${rows}`);
-    const name = 'the repeat, one hour later';
-    if (!judge(name, { slot: last, rows, ...(await ringsAt(last + 3600, tag)) })) failures.push(`${name}: not in order`);
-  });
-  await ctx.shot('after-repeat');
+  if (PART === '1') {
+    await ctx.step('the repeat of the last dose, one hour later: rings once', async () => {
+      const tag = `s:${last}`;
+      const rows = (await timesOf(tag)).map((x) => x - last);
+      if (JSON.stringify(rows) !== '[3600,7200,10800,14400]') failures.push(`the dose's later rows: ${rows}`);
+      const name = 'the repeat, one hour later';
+      if (!judge(name, { slot: last, rows, ...(await ringsAt(last + 3600, tag)) })) failures.push(`${name}: not in order`);
+    });
+    await ctx.shot('after-repeat');
 
-  await ctx.step('the same with repeats off', async () => {
-    page = await open();
-    await page.evaluate(() => window.apiCall('/api/reminders/repeat', 'POST', { med: 'off' }));
-    await sleep(3000);
-    await until('repeats off', opened);
-  });
-  await ctx.shot('after-repeats-off');
+    await ctx.step('the same with repeats off', async () => {
+      await repeats('off');
+      await until('repeats off', opened);
+    });
+    await ctx.shot('after-repeats-off');
+  }
 
   /**
-   * app.restart of the open page so long before the dose that its time comes after the old process's end and before
+   * app.restart of the open page so shortly before the dose that its time comes after the old process's end and before
    * the new page's first list. `taken`: the dose is taken right before it; its new list (2 s later) is never sent.
    */
-  const restarted = (taken) => async (share) => {
+  const restarted = (taken) => async (lead) => {
     page = await open();
     const { slot, id, tag } = await newDose(page);
-    const go = slot - (usual + 1) * share;
+    const go = slot - lead;
     await at(Math.floor(go), (go % 1) * 1000, 'true');
     const marks = taken ? { take: await take(slot, id) } : {};
     await page.evaluate(() => window.wgNative.postMessage(JSON.stringify({ op: 'app.restart', args: { fresh: true }, id: 'qa' }))).catch(() => {});
@@ -267,60 +283,66 @@ export default async function reminderDueStart(ctx) {
     const status = await page.evaluate(async (m) => (JSON.parse(await window.CloudVault.exportAll({ includeSecrets: false })).data.medications.intakes)
       .filter((i) => String(i.medication_id) === String(m)).map((i) => i.status), id);
     if (!status.includes('TAKEN')) delete marks.take; // not stored: not the case's order
-    return { slot, share, status, ...(await events(slot, marks)), inShade };
+    return { slot, lead, status, ...(await events(slot, marks)), inShade };
   };
-  await ctx.step('the dose due during app.restart, repeats off: rings', () => until('restart', restarted(false), SHARES));
-  await ctx.shot('after-restart');
-  await ctx.step('taken, then due during app.restart: quiet', () => until('taken, then restart', restarted(true), SHARES));
+  if (PART === '2') {
+    await ctx.step('repeats off', () => repeats('off'));
+    await ctx.step('the dose due during app.restart, repeats off: rings', () => until('restart', restarted(false), LEADS));
+    await ctx.shot('after-restart');
+    await ctx.step('taken, then due during app.restart: quiet', () => until('taken, then restart', restarted(true), LEADS));
+  }
 
-  /**
-   * The app comes back to the front `back` s after the dose's time (negative: before), which sends a list and
-   * sets the alarm again; the dose is taken at `when`, and the page's next list follows 2 s later.
-   */
+  /** The page sends its list now (the repeat setting saved unchanged does that): the alarm is set again and goes off 5 s later at the earliest. */
+  const listAt = async (time) => {
+    await at(Math.floor(time), (time % 1) * 1000, 'true');
+    await page.evaluate(() => window.apiCall('/api/reminders/repeat', 'POST', { med: 'off' }));
+  };
+  /** A list `back` s after the dose's time (negative: before); the dose is taken at `when`, and the page's next list follows 2 s later. */
   const taken = (back, when) => async (shift) => {
     page = await open();
     const { slot, id, tag } = await newDose(page);
-    const go = slot + back + shift - 2;
-    await at(Math.floor(go), (go % 1) * 1000, `input keyevent KEYCODE_HOME; sleep 2; ${start}`);
+    await listAt(slot + back + shift);
     const got = slot + when;
     await at(Math.floor(got), (got % 1) * 1000, 'true');
     const marks = { take: await take(slot, id) };
     await sleep(20_000);
     return { slot, ...(await events(slot, marks, await page.evaluate(() => window.qaLists))), inShade: await posted(tag) };
   };
-  for (const [name, back, when] of [
-    ['taken, new list before the time', -9, -5],
-    ['taken before the time, new list after it', -3, -1],
-    ['taken after the time, before the ring', -1.5, 0.3],
-  ]) {
-    await ctx.step(name, () => until(name, taken(back, when), NEAR));
-  }
-  await ctx.shot('after-taken');
+  if (PART === '3') {
+    await ctx.step('repeats off', () => repeats('off'));
+    for (const [name, back, when] of [
+      ['taken, new list before the time', -9, -5],
+      ['taken before the time, new list after it', -2, -1],
+      ['taken after the time, before the ring', -1, 0.3],
+    ]) {
+      await ctx.step(name, () => until(name, taken(back, when), NEAR));
+    }
+    await ctx.shot('after-taken');
 
-  // The late ring that waits still comes (it may, Miles 2026-12-24); the snoozed one comes after the 10 minutes.
-  await ctx.step('snoozed for 10 minutes after its time, before the ring: rings at the snooze end, once', async () => {
-    let t;
-    await until('snoozed after the time, before the ring', async (shift) => {
-      page = await open();
-      const { slot, id, tag } = await newDose(page);
-      const go = slot - 3.5 + shift;
-      await at(Math.floor(go), (go % 1) * 1000, `input keyevent KEYCODE_HOME; sleep 2; ${start}`);
-      await at(slot, 300, 'true');
-      const res = await page.evaluate(([s, m]) => {
-        const asked = Date.now() / 1000; // stored by the time a list has it: `new`
-        return window.apiCall('/api/doses/act', 'POST', { occ_ids: [`intake-${m}-${s}`], action: 'snooze', minutes: 10 })
-          .then((x) => ({ updated: x.updated, asked }));
-      }, [slot, id]);
-      expect(res.updated === 1, `not snoozed: ${JSON.stringify(res)}`);
-      await sleep(15_000);
-      t = { slot, end: (await timesOf(tag)).at(-1), ...(await events(slot, { snooze: res.asked }, await page.evaluate(() => window.qaLists))), inShade: await posted(tag) };
-      return t;
-    }, NEAR);
-    expect(Math.abs(t.end - t.slot - 600) < 30, `no row at the snooze end: ${t.end - t.slot}`);
-    const name = 'the end of the snooze';
-    if (!judge(name, { slot: t.slot, ...(await ringsAt(t.end, `s:${t.slot}`)) })) failures.push(`${name}: not in order`);
-  });
-  await ctx.shot('after-snooze-end');
+    // The late ring that waits still comes (it may, Miles 2026-12-24); the snoozed one comes after the 10 minutes.
+    await ctx.step('snoozed for 10 minutes after its time, before the ring: rings at the snooze end, once', async () => {
+      let t;
+      await until('snoozed after the time, before the ring', async (shift) => {
+        page = await open();
+        const { slot, id, tag } = await newDose(page);
+        await listAt(slot - 2 + shift);
+        await at(slot, 300, 'true');
+        const res = await page.evaluate(([s, m]) => {
+          const asked = Date.now() / 1000; // stored by the time a list has it: `new`
+          return window.apiCall('/api/doses/act', 'POST', { occ_ids: [`intake-${m}-${s}`], action: 'snooze', minutes: 10 })
+            .then((x) => ({ updated: x.updated, asked }));
+        }, [slot, id]);
+        expect(res.updated === 1, `not snoozed: ${JSON.stringify(res)}`);
+        await sleep(15_000);
+        t = { slot, end: (await timesOf(tag)).at(-1), ...(await events(slot, { snooze: res.asked }, await page.evaluate(() => window.qaLists))), inShade: await posted(tag) };
+        return t;
+      }, NEAR);
+      expect(Math.abs(t.end - t.slot - 600) < 30, `no row at the snooze end: ${t.end - t.slot}`);
+      const name = 'the end of the snooze';
+      if (!judge(name, { slot: t.slot, ...(await ringsAt(t.end, `s:${t.slot}`)) })) failures.push(`${name}: not in order`);
+    });
+    await ctx.shot('after-snooze-end');
+  }
   ctx.log('reminderDueStart', JSON.stringify(r, null, 2));
   await ctx.step('every open dose rang once, a taken one not', async () => expect(!failures.length, failures.join('; ')));
 }

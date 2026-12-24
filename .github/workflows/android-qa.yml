@@ -46,8 +46,8 @@ jobs:
     timeout-minutes: 60 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
     strategy:
       fail-fast: false
-      matrix: # meds-second-tap is split over three emulators; every other scenario is one job
-        part: ${{ fromJSON(inputs.scenario == 'meds-second-tap' && '[1, 2, 3]' || '[1]') }}
+      matrix: # meds-second-tap and reminder-due-start are split over three emulators; every other scenario is one job
+        part: ${{ fromJSON((inputs.scenario == 'meds-second-tap' || inputs.scenario == 'reminder-due-start') && '[1, 2, 3]' || '[1]') }}
     env:
       QA_PART: ${{ matrix.part }}
       CLOUD_BASE_DOMAIN: qa.test # public placeholder, NOT the deployment's base
