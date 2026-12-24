@@ -64,18 +64,6 @@ export async function lostLog({ win }) {
   }
 }
 
-// Whether the app restarted itself just before this start (bd med-4kmt.20): then
-// nothing is rebuilt without a tap (rule B1b). A full phone refuses the rebuild
-// and restarts the app, and the session's mark ends with the process. A shell
-// that does not count says no; one that does not answer counts as yes.
-export async function restarted({ win }) {
-  try {
-    return (await answered(win.LocalNotifications.__native, 'local.state')).restarts > 0;
-  } catch {
-    return true;
-  }
-}
-
 function refused(e, native, win) {
   if (e?.message === 'locked') {
     reloadAfterUnlock(native, win);

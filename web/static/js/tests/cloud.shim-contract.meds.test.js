@@ -4426,6 +4426,74 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(rows.map((r) => r.querySelector('.wg-row__meta').textContent.slice(0, 5))).toEqual(['14:00']);
     });
 
+    // testscenarios/common/med-second-tap.yaml (bd med-4kmt.20): without an
+    // account the next dose may not be cached when the second write starts.
+    it('without an account, two doses taken in a row: no error at any paint; a read that fails afterwards shows it', async () => {
+        clock = at(8, 50);
+        env = boot(undefined, { wrapApiCallDirect: true });
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        const { window, document, tapPause } = env;
+        window.eval(fs.readFileSync(path.resolve(path.dirname(TODAY_JS), '../cached-fetch.js'), 'utf8'));
+        document.documentElement.classList.add('wg-local-vault');
+        for (const [name, time] of [['Metformin', '09:57'], ['Zinc', '09:58']]) {
+            await window.apiCall('/api/medications', 'POST', { name, dosage: '1mg', schedule: JSON.stringify({ type: 'daily', times: [time] }) });
+        }
+        const realApiCall = window.apiCall;
+        const realDirect = window.apiCallDirect;
+        const acts = [];
+        let gate = null;
+        let broken = false;
+        const failing = (p) => broken && /next-intake|\/api\/doses\?/.test(p);
+        window.apiCall = async (p, method, ...rest) => {
+            if (failing(p)) return null;
+            if (p === '/api/doses/act') { acts.push(p); await gate; }
+            return realApiCall(p, method, ...rest);
+        };
+        window.apiCallDirect = async (p, ...rest) => {
+            if (failing(p)) throw new Error('read failed');
+            return realDirect(p, ...rest);
+        };
+        const errors = [];
+        const realRender = window.TodayDashboard.renderToday;
+        window.TodayDashboard.renderToday = (state, root, opts) => {
+            const out = realRender(state, root, opts);
+            errors.push(root.querySelector('.wg-error')?.textContent ?? null);
+            return out;
+        };
+        const takes = () => [...document.querySelectorAll('#today-content [data-section="next-up"] [data-action="take"]')];
+        clock = at(10, 0);
+        await openToday(window);
+        expect(takes()).toHaveLength(2);
+
+        takes()[0].click();
+        await vi.waitFor(() => expect(tapPause.running()).toBe(true));
+        await vi.waitFor(() => expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(false));
+        await window.loadToday();
+        expect(takes()).toHaveLength(1);
+        // Evicted by the first write's own invalidation; the second starts before a reload.
+        await window.DataStore.invalidateKey('next_intake');
+        let release;
+        gate = new Promise((resolve) => { release = resolve; });
+        tapPause.end();
+        takes()[0].click();
+        await vi.waitFor(() => expect(acts).toHaveLength(2));
+        expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(true);
+        expect(await window.DataStore.getCached('next_intake')).toBeNull();
+        await window.loadToday(); // the optimistic change's own refresh
+        release();
+        await vi.waitFor(() => expect(window.DataStore.hasPendingOptimistic('next_intake')).toBe(false));
+        await materializationSettled();
+        await window.loadToday();
+        expect(takes()).toHaveLength(0);
+        expect(errors.length).toBeGreaterThan(5);
+        expect(errors.filter(Boolean)).toEqual([]);
+
+        broken = true;
+        await window.DataStore.invalidateKey('next_intake');
+        await window.loadToday();
+        expect(document.querySelector('#today-content .wg-error').textContent).toBe('Couldn’t load your day.Retry');
+    });
+
     // testscenarios/common/today-missed-fold.yaml + med-dose-taken.yaml (kit
     // TD1–TD4): two missed days fold into one row whose Mark all taken stamps
     // each dose at its planned time and Skip all skips them, each with one

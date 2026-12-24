@@ -26,44 +26,11 @@ struct LocalState {
         }
     }
 
-    /// Returns once the state is stored; throws with the old one still in
-    /// place. Temp file, flag, F_FULLFSYNC, rename(2): after the rename the
-    /// kernel holds the new file, so killing the app at once can't undo it,
-    /// and a cut anywhere before leaves the old file whole. The full sync puts
-    /// the bytes on the disk itself (fsync alone may leave them in its cache).
+    /// Returns once the state is stored; throws with the old one still in place.
     /// None removes the file: a full disk must not refuse an erase.
     func set(_ state: State) throws {
         if (try? get()) == state { return }
-        let dir = file.deletingLastPathComponent()
-        if state == .empty {
-            guard unlink(file.path) == 0 || errno == ENOENT else { throw Move.Failure(message: "write failed") }
-        } else {
-            var temp = dir.appendingPathComponent(file.lastPathComponent + ".new")
-            do {
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try Data().write(to: temp)
-                // Before the rename: the flag is an attribute of the file and moves with it.
-                var values = URLResourceValues()
-                values.isExcludedFromBackup = true
-                try temp.setResourceValues(values)
-                let out = try FileHandle(forWritingTo: temp)
-                defer { try? out.close() }
-                try out.write(contentsOf: Data(state.rawValue.utf8))
-                guard LocalState.sync(out.fileDescriptor), rename(temp.path, file.path) == 0 else {
-                    throw Move.Failure(message: "write failed")
-                }
-            } catch {
-                try? FileManager.default.removeItem(at: temp)
-                throw Move.Failure(message: "write failed")
-            }
-        }
-        // The rename or unlink itself, against a power cut. Not an error when it
-        // fails: the new state is in place, and "write failed" would deny it.
-        let fd = open(dir.path, O_RDONLY)
-        if fd >= 0 {
-            _ = LocalState.sync(fd)
-            close(fd)
-        }
+        try CheckedFile.set(state == .empty ? nil : state.rawValue, file)
     }
 
     /// The op: no `set` → {state}; {set: one of the three} → stored, then {state}.
@@ -75,6 +42,49 @@ struct LocalState {
             return (["state": state.rawValue], nil)
         } catch {
             return (nil, error.localizedDescription)
+        }
+    }
+}
+
+/// A small file whose write is checked (LocalState, and LockStore in
+/// LocalLock.swift), excluded from the phone's backup.
+enum CheckedFile {
+    /// Returns once `text` is stored (nil: once the file is gone); throws with
+    /// the old file still in place. Temp file, flag, F_FULLFSYNC, rename(2):
+    /// after the rename the kernel holds the new file, so killing the app at
+    /// once can't undo it, and a cut anywhere before leaves the old file whole.
+    /// The full sync puts the bytes on the disk itself (fsync alone may leave
+    /// them in its cache).
+    static func set(_ text: String?, _ file: URL) throws {
+        let dir = file.deletingLastPathComponent()
+        if let text {
+            var temp = dir.appendingPathComponent(file.lastPathComponent + ".new")
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try Data().write(to: temp)
+                // Before the rename: the flag is an attribute of the file and moves with it.
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try temp.setResourceValues(values)
+                let out = try FileHandle(forWritingTo: temp)
+                defer { try? out.close() }
+                try out.write(contentsOf: Data(text.utf8))
+                guard sync(out.fileDescriptor), rename(temp.path, file.path) == 0 else {
+                    throw Move.Failure(message: "write failed")
+                }
+            } catch {
+                try? FileManager.default.removeItem(at: temp)
+                throw Move.Failure(message: "write failed")
+            }
+        } else {
+            guard unlink(file.path) == 0 || errno == ENOENT else { throw Move.Failure(message: "write failed") }
+        }
+        // The rename or unlink itself, against a power cut. Not an error when it
+        // fails: the new state is in place, and "write failed" would deny it.
+        let fd = open(dir.path, O_RDONLY)
+        if fd >= 0 {
+            _ = sync(fd)
+            close(fd)
         }
     }
 

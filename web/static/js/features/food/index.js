@@ -99,7 +99,7 @@ function switchFoodTab(tab) {
             }
         });
 
-        bindClick('add-food-inline-btn', () => showAddFoodModal());
+        bindClick('add-food-inline-btn', () => showAddFoodModal(foodPageStart()));
         bindChange('food-photo-input', (e) => uploadFoodPhoto(e.target));
 
         window.TabController.bindTabGroup({

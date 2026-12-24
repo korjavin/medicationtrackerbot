@@ -33,7 +33,7 @@ export const PRIVACY_CATEGORIES = [
   {
     key: 'protected',
     title: 'What is protected',
-    intro: 'Everything you record — medications and doses, blood pressure, weight, food, workouts, sleep, diary notes — is encrypted on your device before it is ever sent. The operator stores only that ciphertext and holds no key to it. Losing your device and your Emergency Kit means even you cannot get back in; that is the cost of the operator never being able to read your vault. Optional features you switch on reach outside the vault — the sections below name every one of them.',
+    intro: 'Everything you record — medications and doses, blood pressure, weight, food, workouts, sleep, diary notes — is encrypted on your device before it is ever sent. The operator stores that ciphertext and holds no key to it. Losing your device and your Emergency Kit means even you cannot get back in; that is the cost of the operator never being able to read your vault. Optional features you switch on reach outside the vault — the sections below name every one of them.',
   },
   {
     key: 'device',
@@ -48,7 +48,7 @@ export const PRIVACY_CATEGORIES = [
   {
     key: 'leaves',
     title: 'What leaves your device to others',
-    intro: 'A few features talk from your browser straight to a third party — never routed through the operator, because you supplied the key. You choose whether to use them.',
+    intro: 'A few features talk from your browser straight to a third party, because you supplied the key. Voice calls are the exception: the text of the conversation passes through the operator\'s server. You choose whether to use them.',
   },
 ];
 

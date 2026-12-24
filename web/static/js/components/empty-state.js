@@ -72,8 +72,10 @@ function createEmptyState({ icon, title, body, actions, inline, tag = 'div' } = 
  * failure as `reason` and it is a network/5xx miss (captive portal, server
  * down — navigator.onLine stays true there; bd med-z075). Never in
  * device-only mode (:root.wg-local-vault — there is no "online" to come back
- * to). Otherwise a load that produced nothing gets a neutral line
- * (bd med-va47).
+ * to): there the read of the device's own records failed, so it says that, with
+ * Retry, and never that nothing is there (bd med-4kmt.20). Otherwise a load that
+ * produced nothing gets a neutral line (bd med-va47). `retry`: for a list that
+ * reloading the tab does not read again.
  */
 function isNetworkMiss(reason) {
     if (!reason) return false;
@@ -84,7 +86,7 @@ function isNetworkMiss(reason) {
     return msg.includes('Failed to fetch') || msg.includes('NetworkError') || msg === 'Network request failed';
 }
 
-function createOfflineEmptyState({ tag = 'div', reason } = {}) {
+function createOfflineEmptyState({ tag = 'div', reason, retry = () => window.reloadCurrentTab() } = {}) {
     // bd med-kk1q.4: the account shim never installed on this page, so
     // reconnecting would not help; the boot banner owns the Reload action.
     // bd med-bdts: checked first — with no shim every empty list is caused by
@@ -93,7 +95,8 @@ function createOfflineEmptyState({ tag = 'div', reason } = {}) {
     // only mode (wg-local-vault) never reaches this branch.
     const degraded = !!window.MedTrackerCloud?.degraded;
     const local = document.documentElement.classList.contains('wg-local-vault');
-    if (!degraded && (local || (navigator.onLine !== false && !isNetworkMiss(reason)))) {
+    if (!degraded && local) return createErrorState('Couldn’t load this.', retry, { tag });
+    if (!degraded && navigator.onLine !== false && !isNetworkMiss(reason)) {
         return createEmptyState({ title: 'Nothing to show yet', inline: true, tag });
     }
     return createEmptyState({

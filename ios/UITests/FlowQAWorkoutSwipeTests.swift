@@ -185,21 +185,17 @@ final class FlowQAWorkoutSwipeTests: XCTestCase {
         note("j. swipe, then scroll down", downs)
         sameSets("j")
 
-        // k. The app's own way back where no scrollend comes: the page left
-        // between two exercises with no snap (driver.js, the first tap on the
-        // title) stays there, and goes to the nearest once a scroll down has
-        // lifted. XCUITest's touches are too far apart to stop a real slide.
+        // k. The app's own way back where no scrollend comes: the page put
+        // between two exercises with no snap and no finger on it (driver.js, the
+        // first tap on the title) goes to the nearest by itself once it stands.
         if timer {
             go(1)
             if let title = QA.target(QA.flow(app), "title") { QA.coordinate(app, title).tap() } else { XCTFail("k. no title on screen") }
             Thread.sleep(forTimeInterval: 1.5)
-            let parked = QA.flow(app)?["session"] as? [String: Any]
-            XCTAssertFalse(parked?["box"] is Int, "k. the page did not stay between two exercises: \(QA.json(parked))")
-            vertical()
-            let s = expect(1, sets, "k. between two exercises, then a scroll down")
+            let s = expect(1, sets, "k. put between two exercises")
             let g = gesture(s)
             note("k. the app brings the page back", g)
-            XCTAssertEqual(path(g).first?.x ?? 0, 1.3, accuracy: 0.03, "k. the scroll did not begin between two exercises: \(QA.json(g))")
+            XCTAssertEqual(path(g).map(\.x).max() ?? 0, 1.3, accuracy: 0.03, "k. the page was not put between two exercises: \(QA.json(g))")
             sameSets("k")
         }
 

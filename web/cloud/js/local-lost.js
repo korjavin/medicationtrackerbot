@@ -10,7 +10,7 @@
 // the layer those two open on (--z-confirm). Back closes them as anywhere
 // (app-back.js); with nothing open it leaves the app. Nothing here writes
 // before the person chose, but DL12, which needs no question.
-import { restoreLost, startNewAfterLoss, lostLog, restarted, rebuildLost, remindersGone, checkStore, deviceName } from './local-policy.js';
+import { restoreLost, startNewAfterLoss, lostLog, wasRestarted, rebuildLost, remindersGone, checkStore, restart, deviceName } from './local-policy.js';
 import { vaultToRecords } from '../../domain/vault.js';
 
 const ACCEPT = '.gz,.age,.json,application/gzip,application/json,application/octet-stream';
@@ -31,6 +31,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   // target into the URL: it would open a form in the app underneath. The next
   // load finds the target there, except after a loss: its record is gone, and
   // the restored app opens on Today (DL3).
+  const openTarget = win.handleDeepLinks;
   const dropTarget = () => { if (kind === 'lost') win.history.replaceState({}, '', '/'); };
   win.handleDeepLinks = dropTarget;
   dropTarget();
@@ -68,36 +69,51 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
   const screen = el('div', 'wg-app wg-held', body, foot);
   screen.setAttribute('role', 'main');
 
-  if (kind === 'lost') lostScreen(); else unreadableScreen();
-
   // The page underneath is the app's empty markup: out of reach, not removed.
+  let under = [];
   function mount() {
     if (screen.isConnected) return;
-    for (const node of doc.body.children) if (!node.matches('mt-modal, script, .wg-importexport-backdrop')) node.inert = true;
+    under = [...doc.body.children].filter((node) => !node.inert && !node.matches('mt-modal, script, .wg-importexport-backdrop'));
+    for (const node of under) node.inert = true;
     doc.body.append(screen);
   }
+
+  if (kind === 'lost') lostScreen(); else unreadableScreen();
+  // Takes the screen away again: the store was only slow (local-boot.js).
+  return () => {
+    screen.remove();
+    for (const node of under) node.inert = false;
+    win.handleDeepLinks = openTarget;
+  };
 
   function unreadableScreen() {
     title.textContent = 'Your records can’t be opened right now';
     lede.textContent = `They may still be on this ${device}. Please don’t uninstall the app or clear its storage, because that would delete them.`;
     facts.append(
+      fact('device', `Your ${device} may be full`, 'Free up some space first, for example by deleting videos.'),
       fact('refresh', '', `Try again. If that doesn’t help, restart the ${device} and open the app once more.`),
       fact('bell', 'Until this works, don’t rely on the app’s reminders.', 'Use another alarm for your medicines.'),
     );
     const again = button('wg-btn--primary wg-btn--lg', 'Try again', async () => {
       again.disabled = true;
       again.textContent = 'Trying…';
+      // Not opened in this process: on a full phone that can delete it. Goes on
+      // only where the shell cannot restart the app.
+      await restart({ fresh: true });
+      const ready = () => {
+        again.disabled = false;
+        again.textContent = 'Try again';
+        again.focus();
+      };
       const [verdict] = await Promise.all([
-        checkStore({ win }),
+        checkStore({ win, onSlow: ready }), // still waits, and reloads below
         new Promise((resolve) => { setTimeout(resolve, TRYING_MS); }),
       ]);
       if (verdict !== 'unreadable') {
         win.location.reload(); // whatever it is now, the next start says it
         return;
       }
-      again.disabled = false;
-      again.textContent = 'Try again';
-      again.focus();
+      ready();
     });
     foot.append(again);
     mount();
@@ -118,7 +134,7 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
         title: `Your records on this ${device} are gone`,
         lede: `The app’s storage on this ${device} is empty. You didn’t do anything wrong.`,
         facts: [
-          ['file', 'If you saved a backup file', 'It brings back the records you had when you saved it.'],
+          ['file', 'If you saved a backup file', `It brings back the records you had when you saved it. If your ${device} is nearly full, free up some space first, but keep that file.`],
           ['info', 'If you have no backup file', `We can’t bring the records back. They were only on this ${device}, and we have no copy.`],
           reminders,
         ],
@@ -240,9 +256,9 @@ export function showHeldScreen(kind, { win = globalThis.window } = {}) {
 
     // Nothing is drawn before the app knows what it can bring back: neither
     // "gone" nor "the app kept your records" may turn out wrong a second later.
-    lostLog({ win }).then(async (kind) => {
+    lostLog({ win }).then((kind) => {
       if (kind === 'ready') {
-        if (await restarted({ win })) show('failed'); // DL13: only by a tap
+        if (wasRestarted()) show('failed'); // DL13: only by a tap
         else bringBack({ auto: true });
       } else if (kind === 'done') win.location.reload();
       else if (kind !== 'locked') show(kind);

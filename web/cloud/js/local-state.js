@@ -33,15 +33,30 @@
 // An unknown state is asked for again at the first content write (noteWrite).
 // One loss no state tells of is found later, by the app's log (foundLostLog).
 import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, onLogWaiting, refuseLocalStore } from './sync.js';
-import { dropCachedDb } from './localdb.js';
+import { allowStores, blockStores, dropCachedDb, oneOpening } from './localdb.js';
+import { diagLine } from './passkey-diag.js';
 import { USER_CONTENT_TYPES, hasUserContent } from '../../domain/vault.js';
 
 const OP = 'local.state';
 const STATES = new Set(['none', 'has-data', 'lost']);
 const LOCKED = 'locked';
+// Ends the app's process and starts the app again (Android, bd med-4kmt.19). On
+// a full phone the engine closes the database after a write it could not store,
+// and opening it again in the same process deletes it; only a new process
+// repairs it first. So where the shell lists the op, nothing here opens a store
+// that was closed (bd med-4kmt.20). Elsewhere the page reloads.
+const RESTART = 'app.restart';
+// No answer for this long: one diag line, and saves fail with their message.
+// Never a reason to go on: the process may be ending at that moment.
+export const RESTART_MS = 2_000;
+// local.state's `restarts`: automatic restarts in a row, 0 when the person
+// opened the app. From here on the store is not opened. The shell counts "Try
+// again" as one below it: one tap, one try.
+const MAX_RESTARTS = 3;
 // How long a start waits for the shell, op probe included. Past it the state is
-// unknown and the app starts as if the op did not exist.
-export const STATE_ANSWER_MS = 3_000;
+// unknown and the app starts as if the op did not exist: a failed first read is
+// then tried again in the same process. An emulator took 2.3 s (Zulip 111777).
+export const STATE_ANSWER_MS = 5_000;
 // How long a start waits for the store, both tries together. Only with a state
 // from the shell; past it the store counts as one that cannot be opened.
 export const STORE_ANSWER_MS = 15_000;
@@ -60,11 +75,20 @@ export const RELOAD_NOTE_KEY = 'wg-store-gone-note';
 // module-state: one page = one origin = one shell; checkLocalStore resets it.
 let page = null; // the window
 let shell = null; // the bridge, once it listed the op
+let bridge = null; // the bridge, whatever it lists
 let known = null; // the last state the shell returned, null = unknown
 let marked = false; // this page session's one has-data call was made (S3)
 let erasing = false; // the page's own erase runs: its wipe is not a loss
 let gone = null; // set when nothing may run on: () => reload into the start check
 let emptyAtStart = false; // the app started without a state, over an empty store
+let restarts = 0; // the shell's count, see MAX_RESTARTS
+let noteOwed = false; // the shell keeps the message after a restart as not shown yet
+let noteFull = false; // that restart was asked for with { full: true }
+let check = null; // the start check under way, or the last one
+let listed = null; // promise: does the shell list app.restart?
+let canRestart = false; // its answer, once it is there
+let restarting = null; // set by restart()
+let savesFail = null; // from when a save the restart met is told to have failed
 
 // A promise's value, or null once `ms` passed or it rejected.
 export function within(promise, ms) {
@@ -82,6 +106,11 @@ const isLocked = (e) => String(e?.message ?? e) === LOCKED;
 async function ask(native, args) {
   try {
     const reply = args ? await native.call(OP, args) : await native.call(OP);
+    if (!args) {
+      restarts = Number(reply?.restarts) || 0;
+      noteOwed = reply?.note === true;
+      noteFull = reply?.full === true;
+    }
     return STATES.has(reply?.state) ? reply.state : null;
   } catch (e) {
     return isLocked(e) ? LOCKED : null;
@@ -95,19 +124,31 @@ async function setState(state) {
   return stored;
 }
 
-// Opening fails once on a half-cut table file and works the second time, so
-// one failure is tried again. null = it cannot be read.
-function readStore({ live = false } = {}) {
+// null = it cannot be read. A read that failed is tried once more. That does not
+// rescue a half-cut table file: the first opening already makes the engine
+// delete the database, and a second one, in this process or a new one, finds it
+// empty (WebView 113 and 124, 30 of 30 each; Zulip 111585, 111599). At the
+// start the second try is a new process where the shell has one (localdb.js
+// oneOpening says why), and none at all if this process is such a try itself.
+// A read that is only slow is no failure: it is never tried again. After 15 s
+// "can't be opened" shows (`onSlow`), and the start goes on by itself when the
+// answer comes, because a new try would begin at zero.
+async function readStore({ live = false, atStart = false, onSlow } = {}) {
   const probe = () => probeLocalRecords(USER_CONTENT_TYPES, { live });
-  const twice = async () => {
-    try {
-      return await probe();
-    } catch {
-      dropCachedDb();
-      return probe();
-    }
-  };
-  return within(twice(), STORE_ANSWER_MS);
+  let failed = false;
+  const first = probe().catch(() => { failed = true; return null; });
+  const store = await within(first, STORE_ANSWER_MS);
+  if (!failed) {
+    if (store || !onSlow) return store;
+    onSlow();
+    return first; // failed after all: the screen stays
+  }
+  if (atStart && canRestart) {
+    if (restarts > 0) return null;
+    await restart({ quiet: true }); // resolves only if the shell refused
+  }
+  dropCachedDb();
+  return within(probe(), STORE_ANSWER_MS);
 }
 
 function recentReloads() {
@@ -132,14 +173,24 @@ function writeReloads(at) {
 //                 after the unlock
 //   'leaving'     the store went away during the check: nothing may run; the
 //                 page reloads itself
-export async function checkLocalStore(native, win) {
+export async function checkLocalStore(native, win, onSlow) {
+  const mine = check = {};
   page = win;
   shell = null;
+  bridge = native;
   known = null;
   marked = false;
   erasing = false;
   gone = null;
   emptyAtStart = false;
+  restarts = 0;
+  noteOwed = false;
+  noteFull = false;
+  listed = null;
+  canRestart = false;
+  restarting = null;
+  savesFail = null;
+  oneOpening(false);
   onLocalCommit(null);
   onLogWaiting(null);
   onLocalStoreGone(null);
@@ -158,13 +209,21 @@ export async function checkLocalStore(native, win) {
   if (state) shell = native;
   else if (reply && await within(native.has(OP), STATE_ANSWER_MS) !== true) return 'start';
   known = state ?? null;
-  const store = await readStore({ live: state === 'none' || state === 'lost' });
-  if (state && !store) return 'unreadable'; // under `lost` too: a finished restore may be in it
+  // Before the first opening: whether a failed one may be tried again.
+  if (reply) await within(askRestart(native), STATE_ANSWER_MS);
+  if (restarts >= MAX_RESTARTS) return 'unreadable'; // before the store is opened
+  const store = await readStore({
+    live: state === 'none' || state === 'lost',
+    atStart: true,
+    onSlow: (state || canRestart) && onSlow ? () => { onSlow(held('unreadable')); } : null,
+  });
+  if (mine !== check) return new Promise(() => {}); // Try again asked anew meanwhile, and answers
+  if ((state || canRestart) && !store) return held('unreadable'); // under `lost` too: a finished restore may be in it
   if (state === 'lost') {
     // S12: the loss screen's restore finished, only the state did not follow (a
     // full phone, a kill in between). The app runs, whether the shell stores it
     // now or not; the mark stays until it did. A replace always leaves rows.
-    if (!store.restored || !store.any) return 'lost';
+    if (!store.restored || !store.any) return held('lost');
     const now = store.content ? 'has-data' : 'none';
     watch(native); // from here on the start waits with a store it has read
     if (await setState(now) === now) clearRestoredMark().catch(() => {});
@@ -180,7 +239,7 @@ export async function checkLocalStore(native, win) {
       // so the next start finds the same and tries again.
       await setState('lost');
       known = 'lost';
-      return 'lost';
+      return held('lost');
     }
     // Also the first start after the update that brought the state. Not awaited:
     // a start does not wait for it, and a failed one is made up for at the next.
@@ -194,7 +253,7 @@ export async function checkLocalStore(native, win) {
   if (gone) return 'leaving';
   if (recentReloads().length >= MAX_RELOADS) {
     writeReloads([]); // its Try again is a real try
-    return 'unreadable';
+    return held('unreadable');
   }
   if (reply) watch(native);
   else {
@@ -204,8 +263,91 @@ export async function checkLocalStore(native, win) {
   return 'start';
 }
 
+// Not while the lock holds: has() keeps a refusal as "not listed" for the page.
+function askRestart(native) {
+  listed ??= native.has(RESTART).then((yes) => {
+    canRestart = yes === true;
+    if (canRestart) oneOpening(true);
+    return canRestart;
+  }, () => false);
+  return listed;
+}
+
+// A held screen writes too (a restore after a loss): a store that closes under
+// it, or refuses the write, ends in a restart as well, and the screen is shown
+// again. "Can't be opened" writes nothing: there a close, often right after the
+// failed read, only makes sure that nothing is opened, and Try again restarts.
+// Without the op the write is tried on a reopened store, as before.
+function held(verdict) {
+  onLocalStoreGone(({ full } = {}) => {
+    if (!canRestart) return false;
+    if (verdict === 'unreadable') blockStores();
+    else leave(() => restart({ full }));
+    return true;
+  });
+  return verdict;
+}
+
+// Asks the shell for a new process. Resolves only when the page has to go on by
+// itself: the shell does not have the op, or answered it with an error, which
+// it does before it stops anything. No answer is a restart under way, however
+// long it takes: the store opened meanwhile would be the one that gets lost. So
+// the page stands still: a tap does nothing at first, and once the restart is
+// late every save fails at once, with its message, so that none looks stored.
+// `fresh`: the person's own Try again. `full`: the phone itself said that it has
+// no room; the message after the restart repeats it. `quiet`: nothing was being
+// saved, so no message, but one still owed stays. Only a tap may ask for
+// `fresh`: it takes the count back, so by itself it could go on forever.
+export function restart({ fresh = false, full = false, quiet = false } = {}) {
+  const args = (fresh && { fresh }) || (full && { full }) || (quiet && { quiet }) || undefined;
+  let late;
+  savesFail = new Promise((resolve) => { late = resolve; });
+  restarting = (async () => {
+    // Once the answer is there, no wait: the guard is up in the very step in
+    // which the store went away.
+    if (!canRestart && await within(listed ?? Promise.resolve(false), STATE_ANSWER_MS) !== true) return;
+    if (erasing) return;
+    const { body } = page.document;
+    body.inert = true;
+    blockStores(); // before the call: page code can still run for a moment after the shell accepted
+    const slow = setTimeout(() => {
+      body.inert = false;
+      late();
+      diagLine(`local-state: ${RESTART} has no answer yet`);
+    }, RESTART_MS);
+    try {
+      await bridge.call(RESTART, args);
+      await new Promise(() => {});
+    } catch {
+      clearTimeout(slow);
+      allowStores();
+      oneOpening(false);
+      body.inert = false;
+      diagLine(`local-state: ${RESTART} refused, the page goes on`); // not its message: the log can be sent to us
+    }
+  })();
+  restarting.then(late);
+  return restarting;
+}
+
+// For whoever would open the store next: pending while a restart is under way.
+export const restartOver = () => restarting;
+
+// The message after a restart (local-policy.js showReloadNoteOnce): owed until
+// it was shown, so the shell keeps it, not this page.
+export const restartNoteOwed = () => noteOwed;
+export const restartNoteFull = () => noteOwed && noteFull;
+// Whether the shell, not the person, opened the app this time.
+export const wasRestarted = () => restarts > 0;
+export function restartNoteShown() {
+  if (!noteOwed) return;
+  noteOwed = false;
+  shell.call(OP, { noted: true }).catch(() => {}); // not stored: said once more at the next start
+}
+
 function watch(native) {
   shell = native;
+  askRestart(native);
   onLocalCommit(noteWrite);
   onLocalStoreGone(storeGone);
 }
@@ -248,9 +390,14 @@ function leave(before) {
 // also closes a connection that lost nothing: only an empty store under
 // has-data is a loss, and it is stored before the reload. Every case reloads
 // into the start check, which also finds what a locked shell did not store.
-function storeGone() {
-  if (erasing) return false;
+// Where the shell can restart the app, it does that instead, and nothing is
+// counted: that would open the store again. `refused`: it is still open, but
+// did not take a write for lack of room, and the engine is about to close it.
+function storeGone({ refused = false, full = false } = {}) {
+  if (erasing || (refused && !canRestart)) return false;
   leave(async () => {
+    await restart({ full });
+    if (erasing) return;
     const store = await readStore();
     if (erasing) return;
     if (!store || store.kept) {
@@ -347,9 +494,10 @@ export function holdReads(call) {
       try {
         answer = await Reflect.apply(target, self, args);
       } catch (e) {
-        // null: a failed read in withTx/withStore, whose tx.error is not set yet.
-        const byStore = !e || e.name === 'UnknownError' || e.name === 'AbortError';
+        // UnknownError also stands for a read without an error object (TxError, localdb.js).
+        const byStore = e?.name === 'UnknownError' || e?.name === 'AbortError';
         if (read && shell && !gone && byStore) await new Promise((done) => { setTimeout(done, CLOSE_AFTER_ERROR_MS); });
+        if (!read) await savesFail; // the message after the restart says it
         if (!read || !gone) throw e;
       }
       return read && gone ? new Promise(() => {}) : answer;
@@ -368,8 +516,10 @@ export function holdReads(call) {
 // local.reset would fail the same way.
 export async function beginErase() {
   erasing = true;
+  oneOpening(false);
   const undo = () => {
     erasing = false;
+    oneOpening(canRestart);
     marked = false;
     if (gone) gone(); // the store went away before the erase: its reload is still due
     else recomputeState(); // not awaited: a delete still waiting for another tab holds the read up

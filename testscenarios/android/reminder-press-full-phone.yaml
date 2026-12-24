@@ -1,0 +1,18 @@
+id: reminder-press-full-phone
+title: A reminder press a full phone cannot store leaves the reminder there to press again
+platforms: [android]
+preconditions:
+  - A dose reminder with Take and Snooze 30 min and a BP reminder with Skip are in the shade
+  - The phone has no free space left
+steps:
+  - Press Take, Snooze 30 min or Skip on the reminder
+  - End the app and open it again, still without space
+  - Free some space and press the same button again, then open the app
+invariants:
+  - The reminder stays after the press that could not be stored, and its later repeats still come
+  - The app records nothing for that press, before or after it is ended, and also once there is room again
+  - Pressed again with room, the reminder goes away and the press counts once; a dose is taken once and its stock drops once
+  - A Snooze pressed again with room brings the reminder back once, 30 minutes after that press
+covered_by:
+  android: manual  # partial: NotificationsTest aPressThatDoesNotReachTheDisk... covers the shell half with a failing write (reminder, queue, rows, alarm, then the second press) for all three buttons; web/cloud/js/tests/inbox-apply.test.js covers one queued Take = one dose and one stock change; android/qa/scenarios/reminder-press-full.mjs presses all three on a completely full emulator, ends the process, makes room and presses again; not covered: the app opened while the phone is still full, a real phone
+source: [med-5zu8]

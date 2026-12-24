@@ -1,0 +1,27 @@
+id: food-add-day-on-screen
+title: Add saves to the day on screen
+platforms: [web]
+preconditions:
+  - Food logged on some earlier days, one earlier day empty
+steps:
+  - In Food go to an earlier day, tap Add, look at the sheet, add a food from Recent
+  - The same, but tap Dinner first, then tap Add again on that day
+  - On the empty day add by Search, by Scan, by Photo and by Describe
+  - On an earlier day tap Photo and pick a photo taken today
+  - On an earlier day tap Photo, cancel, open Today, tap Log, then Photo, and pick a photo taken today
+  - On an earlier day tap Add, then the link to enter it by hand, and save
+  - Between midnight and 05:00 tap Add on Yesterday
+  - Leave Food open past midnight, come back, tap Add
+  - On today tap Add, change the day in the sheet, save
+  - On Today tap Log while Food still shows an earlier day
+invariants:
+  - The sheet names the day it saves to, through search, scan, describe, review and the form you fill in yourself
+  - The entry is saved at the day and time the sheet shows
+  - The page stays on its day, and the message names the day and the meal when it is not today
+  - The next Add on that day starts at the time used last; between midnight and 05:00 the first one starts at 22:00
+  - A photo from another day does not move the entry off the day on screen
+  - A cancelled photo leaves nothing behind for the next one
+  - On today's page, and with Log on Today, Add means now
+source: [med-26wb]
+covered_by:
+  web: 'web/static/js/tests/food.add-sheet.test.js#an earlier day on the Food page'  # photos: food.exif-eaten-at.test.js

@@ -28,7 +28,7 @@
 // in-flight guard (refreshInFlight) that coalesces concurrent loadToday() runs
 // into one rerun after the pass (rerunPending), and the wall-clock repaint
 // interval handle (repaintTick).
-let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle
+let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null, filled: false, unread: false }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle + a refetch has settled + it could not read what is due
 
 function todayFoodKey(nowDate) {
     const d = nowDate || new Date();
@@ -467,6 +467,7 @@ async function _todayRender(foodKey, settled) {
     // page (jsdom teardown removes `document`): bail instead of throwing.
     if (typeof document === 'undefined') return { rendered: false };
     const root = document.getElementById('today-content');
+    const local = document.documentElement.classList.contains('wg-local-vault');
     if (!root || !window.TodayDashboard) return { rendered: false };
     const { bootstrap, swrCaches, latestCacheTimestamp, cardOrder } = await _todayReadCaches(foodKey);
     const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
@@ -480,7 +481,12 @@ async function _todayRender(foodKey, settled) {
         getNextScheduledDate: window.MedicationUtils.getNextScheduledDate,
         parseMedicationSchedule: window.MedicationUtils.parseMedicationSchedule
     });
-    if (latestCacheTimestamp === null) {
+    // Without an account (`local`) the caches start empty with each page (db.js)
+    // and fill one by one: until the first refetch has settled, and when it could
+    // not read what is due, a card with nothing in it would say that there are no
+    // doses (bd med-4kmt.20). Its reads need no network.
+    if (settled) _todayLoaderState.filled = true;
+    if (latestCacheTimestamp === null || (local && (!_todayLoaderState.filled || _todayLoaderState.unread))) {
         // No cached entry of any kind means bootstrap has never loaded on this
         // device — renderToday shows the cold-start skeleton (T6), the offline
         // state, or (once the refetch has settled) an error with Retry, rather
@@ -494,8 +500,8 @@ async function _todayRender(foodKey, settled) {
     state.startHere = await Promise.resolve()
         .then(() => apiCall('/api/today/start-here', 'GET'))
         .catch(() => null);
-    window.TodayDashboard.renderToday(state, root, { now: nowMs, cardOrder, offline: !online, settled: settled === true });
-    return { rendered: true, bootstrap, swrCaches, online };
+    window.TodayDashboard.renderToday(state, root, { now: nowMs, cardOrder, offline: !online && !local, settled: settled === true });
+    return { rendered: true, local, bootstrap, swrCaches, online };
 }
 
 // Today is full of time-derived UI that no data change ever invalidates: the
@@ -685,7 +691,26 @@ async function loadToday() {
             : _todayTrackersFromPastDay(swrCaches)
             ? window.DataStore.fetchFresh('trackers', () => apiCall('/api/trackers', 'GET'), ['trackers']).catch(() => null)
             : loadTrackersCached();
-        await Promise.all([nextIntakePromise, pendingPromise, otherFetches, trackersPromise]);
+        const [intake, pending, others] = await Promise.all([nextIntakePromise, pendingPromise, otherFetches, trackersPromise]);
+        // Nothing due is an answer; no data is a failed read with nothing cached, or
+        // one an invalidation threw away: only a second read tells them apart.
+        let unread = false;
+        if (!ctx.local) {
+            // With an account the caches outlive the page: they are shown.
+        } else if (isFeatureDisabled('medication')) {
+            const spec = specs.workout_next;
+            unread = others[missing.indexOf('workout_next')]?.value === null
+                && await window.DataStore.fetchFresh('workout_next', spec.fetch, spec.tags).catch(() => null) === null;
+        } else {
+            const none = (result) => result == null || result.data == null;
+            // While a dose is being written every read is thrown away: that says
+            // nothing, and the write's end loads Today again.
+            const writing = () => !!window.DataStore.hasPendingOptimistic?.('next_intake');
+            const held = writing();
+            unread = pending === null || (none(intake) && none(await loadNextIntakeCached().catch(() => null)));
+            if (held || writing()) unread = _todayLoaderState.unread;
+        }
+        _todayLoaderState.unread = unread;
     } finally {
         _todayLoaderState.refreshInFlight = false;
     }

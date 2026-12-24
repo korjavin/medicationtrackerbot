@@ -1124,6 +1124,8 @@ describe('Trackers card', () => {
         expect(cached('tracker-w').todayLogs.map((l) => l.id)).toEqual(['trackerlog-b', 'trackerlog-a']);
         expect(toasts[0].message).toBe('Water +1');
         expect(toasts[0].opts.detail).toBe('6 / 8 glasses');
+        // A double tap at the message's height must not undo it (med-rnn7).
+        expect(toasts[0].opts.tapPause).toBe(true);
 
         toasts[0].opts.action.onClick();
         await vi.waitFor(() => expect(cached('tracker-w').progress.total).toBe(5));

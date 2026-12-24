@@ -45,15 +45,16 @@ import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecords
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
+import { bodyKey } from '../../domain/healthsource.js';
 import { recordsToVault, vaultToRecords, managedTypesForImport, hasUserContent, userContentCount, mergeRecords } from '../../domain/vault.js';
 import { startHealthImport, runHealthImport, resetHealthAnchors } from './health-import.js';
 import { clearLocalVault } from './account-delete.js';
 import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
-import { RELOAD_NOTE_KEY, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
+import { RELOAD_NOTE_KEY, restart, restartNoteFull, restartNoteOwed, restartNoteShown, wasRestarted, restartOver, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
 import { logIsOld, markLogOld, clearLogOld, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
-import { lostLog, restarted, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
+import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
 
@@ -227,7 +228,8 @@ export function startLocalHealthImport({ ctx, records, win }) {
 // asked; an older iOS shell rejects the op and gets no row. The row mounts when it
 // answers lock.status { on, available } and the phone has a screen lock (or
 // the lock is already on, so it can be turned off). lock.set { on } shows the
-// phone's own check and resolves true once the choice applied.
+// phone's own check and resolves true once the choice applied, false when
+// cancelled; it rejects with "not stored" when the phone could not keep it.
 export async function mountLocalLockRow({ win }) {
   const native = shellNative(win);
   if (!native) return null;
@@ -270,11 +272,21 @@ export async function mountLocalLockRow({ win }) {
   input.checked = status.on === true;
   input.addEventListener('change', async () => {
     const want = input.checked;
+    let error = null;
     input.disabled = true;
     try {
-      if ((await native.call('lock.set', { on: want }).catch(() => false)) !== true) input.checked = !want;
+      const applied = await native.call('lock.set', { on: want }).catch((e) => { error = String(e?.message ?? e); });
+      if (applied !== true) input.checked = !want;
     } finally {
       input.disabled = false;
+    }
+    // Only a choice the phone could not keep says so (bd med-o7zq.50, Android
+    // med-frxn); a cancel (false) and "locked" just put the switch back.
+    if (error === 'not stored') {
+      win.safeAlert(
+        `The app lock couldn't be turned ${want ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.`,
+        { title: 'App lock' },
+      );
     }
   });
   // The lock can change outside the page (iPhone Settings → Lock, applied on
@@ -695,13 +707,15 @@ export function showLeaveToastOnce({ win }) {
 // its own screen and drops the message, any other held start leaves it to the
 // next one. Never throws: the boot goes on without it.
 export function showReloadNoteOnce(store, { win }) {
+  if (restartNoteOwed()) dropFreshSaveStamp(win);
   if (store !== 'start' && store !== 'lost') return;
   let due = false;
   try {
     due = win.sessionStorage.getItem(RELOAD_NOTE_KEY) === '1';
     if (due) win.sessionStorage.removeItem(RELOAD_NOTE_KEY);
   } catch { /* storage blocked */ }
-  if (!due || store === 'lost') return;
+  if (store === 'lost') restartNoteShown();
+  if (!(due || restartNoteOwed()) || store === 'lost') return;
   try {
     const doc = win.document;
     const icon = (name, className) => {
@@ -716,7 +730,8 @@ export function showReloadNoteOnce(store, { win }) {
     banner.setAttribute('role', 'status');
     const text = doc.createElement('span');
     text.className = 'wg-banner__text';
-    text.textContent = "The app had to reload. If you were saving something, check that it's there before you save it again.";
+    text.textContent = "The app had to reload. If you were saving something, check that it's there before you save it again."
+      + (restartNoteFull() ? ' Your phone may be full. Free some space.' : '');
     const close = doc.createElement('button');
     close.type = 'button';
     close.className = 'wg-btn wg-btn--ghost wg-btn--icon';
@@ -725,13 +740,54 @@ export function showReloadNoteOnce(store, { win }) {
     close.addEventListener('click', () => banner.remove());
     banner.append(icon('info', 'wg-ico wg-ico--sm'), text, close);
     doc.getElementById('app-banners').appendChild(banner);
+    restartNoteShown();
   } catch (e) {
     console.error('[local] reload message failed', e);
   }
 }
 
+// The date of the last backup is stamped at the tap on Save, before the phone
+// saved anything. A restart in between leaves a date for a file that is not
+// there, so a date this new does not outlive one (bd med-4kmt.20, W12).
+function dropFreshSaveStamp(win) {
+  try {
+    if (Date.now() - readStamp(win, LAST_SAVE_KEY) < 3_600_000) win.localStorage.removeItem(LAST_SAVE_KEY);
+  } catch { /* storage blocked */ }
+}
+
+// Whether this is the first start in a process the shell restarted. The shell's
+// number stays for the life of the process, and an account left hours later is
+// no loop; the mark is in sessionStorage, which begins anew with each process.
+const AFTER_RESTART_KEY = 'wg-after-restart-seen';
+function firstAfterRestart(win) {
+  if (!wasRestarted()) return false;
+  try {
+    if (win.sessionStorage.getItem(AFTER_RESTART_KEY)) return false;
+    win.sessionStorage.setItem(AFTER_RESTART_KEY, '1');
+  } catch { /* storage blocked */ }
+  return true;
+}
+
+// Whether the store already holds what a leave stash brings: its import was
+// done and only the clear was lost with the process. A tombstone counts, the
+// conversion after an import leaves some. Compared by content: an import makes
+// up new ids for what the file has none for.
+async function holdsStash(vault) {
+  try {
+    const content = ({ id, episode_id, ...r }) => `${r.recordType} ${bodyKey(r)}`;
+    const here = await readAllLocalRecords();
+    const has = new Set(here.map(content));
+    const gone = new Set(here.filter((r) => r.deleted).map((r) => r.recordId));
+    return vaultToRecords(JSON.parse(vault), { now: Date.now() }).filter((r) => hasUserContent([r]))
+      .every((r) => gone.has(r.recordId) || has.has(content(r)));
+  } catch {
+    return false;
+  }
+}
+
 export async function pickupLeaveStash({ win, justPicked = false }) {
   const native = shellNative(win);
+  const restarted = firstAfterRestart(win);
   // nativeHas: features/settings.js, the one memoised shell.ops probe per page.
   if (!native || typeof win.nativeHas !== 'function') return;
   if ((await withinMs(win.nativeHas('leave.take').catch(() => false), LEAVE_PROBE_MS)) !== true) return;
@@ -745,7 +801,11 @@ export async function pickupLeaveStash({ win, justPicked = false }) {
   const vault = stash && stash.vault;
   const restore = win.SettingsImportExport && win.SettingsImportExport.restoreVault;
   if (typeof vault !== 'string' || !vault || typeof restore !== 'function') return;
-  const r = await restore(vault, {
+  // After a restart by the shell nothing fills the store by itself: an import
+  // the full phone refused would end in the next restart, three times over, and
+  // take the way back to the account along (bd med-4kmt.20, W11).
+  if (restarted && await holdsStash(vault)) { await clear(); return; }
+  const r = !restarted && await restore(vault, {
     source: 'leave',
     beforeReload: async () => {
       try { win.sessionStorage.setItem(LEAVE_NOTICE_KEY, '1'); } catch { /* storage blocked */ }
@@ -1050,10 +1110,10 @@ export const LOCAL_VAULT = {
 // The lost-database check (bd med-4kmt.2, local-state.js), before anything
 // else in local-boot.js: 'start' | 'lost' | 'unreadable' | 'locked' |
 // 'leaving'. Its screen is local-lost.js.
-export const checkStore = ({ win }) => checkLocalStore(shellNative(win), win);
+export const checkStore = ({ win, onSlow }) => checkLocalStore(shellNative(win), win, onSlow);
 // The app's own log of every save (bd med-4kmt.14.3).
 export { startLog } from './local-log.js';
-export { holdReads };
+export { holdReads, restart };
 
 // What follows a replace of the whole store, before the caller's reload.
 async function afterReplace(win) {
@@ -1076,6 +1136,7 @@ async function afterReplace(win) {
   // A read cached while the conversion ran is from the unconverted store:
   // evict again, converted or deferred (bd med-1qds).
   await evictTags(allRecordTags(), win);
+  await restartOver(); // a write since the replace was refused: the caller's reload would open the store before the restart
 }
 
 // The third way out of 'lost', without a file: the app's own log (bd
@@ -1090,8 +1151,9 @@ async function afterReplace(win) {
 // `auto`, without a tap, is once per app session: a store that is lost again
 // right after must not go round forever. The mark is in sessionStorage, set
 // before the run; one that cannot be set counts as set. An app that was stopped
-// starts without it, so the screen asks restarted() first.
-export { lostLog, restarted };
+// starts without it, so the screen asks wasRestarted() first (rule B1b): a full
+// phone refuses the rebuild and restarts the app.
+export { lostLog, wasRestarted };
 const REBUILD_TRIED_KEY = 'wg-rebuild-tried';
 export async function rebuildLost({ win = globalThis.window, auto = false, damagedOk = false } = {}) {
   const kind = await lostLog({ win });
@@ -1116,6 +1178,7 @@ export async function rebuildLost({ win = globalThis.window, auto = false, damag
   } catch (e) {
     console.error('[local] rebuild failed', e?.name);
   }
+  await restartOver(); // the probe opens the store
   // As in restoreLost: once the records are in, by this page or another one,
   // nothing is an error any more.
   return (await probeLocalRecords([]).catch(() => null))?.restored ? 'done' : 'failed';
@@ -1132,6 +1195,7 @@ export async function restoreLost(json, { win = globalThis.window } = {}) {
   try {
     await LOCAL_VAULT.importAll(json, { win, afterLoss: true });
   } catch (e) {
+    await restartOver(); // the probe opens the store
     if (!(await probeLocalRecords([]).catch(() => null))?.restored) throw e;
   }
   win.location.reload();

@@ -57,12 +57,12 @@ async function loadExerciseLibrary() {
                 renderedSomething = true;
             } else if (container) {
                 renderedSomething = true;
-                container.replaceChildren(createOfflineEmptyState({ reason: error }));
+                container.replaceChildren(createOfflineEmptyState({ reason: error, retry: loadExerciseLibrary }));
             }
         }
     });
     if (!renderedSomething && container) {
-        container.replaceChildren(createOfflineEmptyState());
+        container.replaceChildren(createOfflineEmptyState({ retry: loadExerciseLibrary }));
     }
 }
 

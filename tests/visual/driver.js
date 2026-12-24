@@ -728,7 +728,7 @@
             if (!el.id) el.id = step.id;
             el.setAttribute('aria-label', step.id);
         } else if (step.holdUndo) {
-            // A row delete's Undo window (deleteWithUndo, 5 s) outlives a slow
+            // A row delete's Undo window (deleteWithUndo, 6.5 s) outlives a slow
             // native tap: this load's deletes wait 10 min, so the scene can tap
             // Undo and later scenes keep the seeded rows (med-l578).
             const orig = window.deleteWithUndo;
@@ -2179,9 +2179,10 @@
                         el('food-add-datetime').value = `${localDate(at)}T12:30`;
                         el('food-add-datetime').dispatchEvent(new window.Event('change', { bubbles: true }));
                     }
-                    const label = el('food-add-time-label').textContent;
+                    const sheetDay = () => `${el('food-add-title').textContent} ${el('food-add-time-label').textContent.replace(/\d\d:\d\d/, '')}`; // another day is the title (med-26wb)
+                    const label = sheetDay();
                     await sleep(6000); // the test swipes over the open sheet
-                    if (el('food-add-time-label').textContent.replace(/\d\d:\d\d/, '') !== label.replace(/\d\d:\d\d/, '')) bad('the sheet changed its day');
+                    if (sheetDay() !== label) bad('the sheet changed its day');
                     el('food-add-manual-btn').click();
                 }
                 await sleep(1000);
@@ -2206,6 +2207,7 @@
                 e.stored = added[0] && when(added[0]);
                 if (gone.length || added.length !== 1) bad('not exactly one entry added');
                 else if (`${e.stored}` !== `${says}`) bad('not at the day and time the sheet shows');
+                else if (adds % 3 && e.stored[0] !== under) bad('not on the day on screen'); // every third picks another day
             } else {
                 // No row: a slow list was drawn between the finger's down and up; the stored day decides.
                 const rows = stored.filter((l) => down.row && l.includes(` ${down.row[0]} `) && Math.round(+l.split(' ').at(-2)) === down.row[1]);
@@ -2229,6 +2231,9 @@
                 g.busy = op;
                 qa.again?.(); // nothing else on the page may change: the report would stay old
                 await finish(op);
+                // Stored, but the app closes the sheet only later on a slow phone: still
+                // the same one, not another entry (run 51474045746).
+                while (!shut('food-add-sheet') || !shut('food-modal')) await sleep(200);
                 g.busy = null;
                 qa.again?.();
             }
