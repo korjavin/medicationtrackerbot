@@ -1467,10 +1467,10 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     await vi.waitFor(() => expect(restarts()).toEqual([{ fresh: true }]));
                 });
 
-                it.each(failures)('%s, already restarted once: held at once, not opened again, no restart by itself', async (_, fail) => {
+                it.each([1, 2].flatMap((n) => failures.map(([name, fail]) => [name, n, fail])))('%s, already restarted (%i): held at once, not opened again, no restart by itself', async (_, before, fail) => {
                     canRestart();
                     const opens = await firstFails(fail);
-                    shell.restarts = 1;
+                    shell.restarts = before;
                     await boot();
                     await expectHeld('unreadable');
                     expect(opens()).toBe(1);
@@ -1711,6 +1711,19 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(env.window.document.body.inert).toBe(false); // the message can be read and closed
                 expect(await outcome(port('/api/weight', 'POST'))).toBe(GONE); // at once
                 await expectRestart(opens, undefined);
+            });
+
+            it('no answer for a minute: nothing opened, no reload, one line in the log', async () => {
+                const { db, opens } = await running();
+                const lines = diag();
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                forceCloseDatabase(db);
+                await vi.waitFor(() => expect(restarts()).toHaveLength(1));
+                await vi.advanceTimersByTimeAsync(60_000);
+                vi.useRealTimers();
+                expect(lines()).toHaveLength(1);
+                expect(lines()[0]).toContain('no answer yet');
+                await expectRestart(opens, undefined); // no opening, no reload
             });
 
             it.each([['no room', quota, { full: true }], ['no error object', () => null, undefined]])('a refused write, %s: a restart before any close', async (_, error, args) => {

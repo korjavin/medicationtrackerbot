@@ -10,7 +10,7 @@ steps:
   - Free up some space and tap Try again
   - Lose the database, fill the phone again and restore from a backup file on the screen that says the records are gone
 invariants:
-  - Every record from before is there once there is room; the app never says they are gone
+  - Until the step that loses the database, every record from before is there once there is room, and the app never says they are gone; after that step the screen says they are gone and offers the backup file
   - A save the phone refuses ends in a restart of the app, and nothing tapped while it waits looks saved
   - 'After the restart a strip at the top says once, until it is closed: "The app had to reload. If you were saving something, check that it''s there before you save it again." When the phone reported that it has no room, it adds: "Your phone may be full. Free some space."'
   - The third restart within a minute ends at "Your records can't be opened right now", which first says that the phone may be full
