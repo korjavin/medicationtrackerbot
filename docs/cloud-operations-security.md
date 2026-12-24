@@ -59,6 +59,11 @@ tests, not convention:
   log is the exposure — see §1.3.**
 - **Account id** appears in most operational lines (it is not secret; it is
   the subdomain). It is deliberately *not* correlated to any plaintext.
+- **Voice calls** — the size and duration of each turn; without an account also
+  how long the call was, its conversation id at ElevenLabs and whether a photo
+  came with it (`voice_llm_relay.go`, `attest.go`). Never what was said or shown.
+- **Telegram chat id** — when Telegram is linked and when a reply there can't be
+  sent (`telegram.go`, `feedback_telegram.go`).
 
 ### 1.2 Application-log retention
 
