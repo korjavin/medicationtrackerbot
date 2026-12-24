@@ -45,6 +45,73 @@ export async function dosesAtInstant(intake, ms) {
   const rows = await intake.occurrences({ fromMs: ms, toMs: ms + 999 });
   return [...rows].sort((a, b) => (a.source === 'manual') - (b.source === 'manual'));
 }
+// A planned dose taken more than this before its time needs the person's word
+// that it was that dose (bd med-8mv2): "took another one" at noon must not use
+// up tonight's dose and silence its reminder.
+const EARLY_DOSE_MS = 60 * 60 * 1000;
+
+// The open planned doses a "take" names, as [{ slot, medId, plannedMs, early }];
+// `early`: further ahead of atMs than that. `named` as the calls name doses:
+// { id } (a row or slot id) or { slot }. A dose taken or skipped before is not
+// listed: taking it again changes nothing.
+export function openNamedDoses(named, intakes, atMs) {
+  const out = new Map();
+  for (const { id, slot } of named) {
+    const row = intakes.find((i) => String(i.recordId) === id)
+      || intakes.find((i) => !isUndoneManual(i) && slotId(i.medication_id, Date.parse(i.scheduled_at)) === slot);
+    if (row && !OPEN_STATUSES.has(row.status)) continue;
+    if (row && String(row.recordId).startsWith(MANUAL_ID_PREFIX)) continue;
+    const m = /^intake-(.+)-(\d+)$/.exec(String(slot));
+    if (!row && !m) continue;
+    const medId = String(row ? row.medication_id : m[1]);
+    const plannedMs = row ? Date.parse(row.scheduled_at) : Number(m[2]) * 1000;
+    const key = slotId(medId, plannedMs);
+    out.set(key, { slot: key, medId, plannedMs, early: plannedMs - atMs > EARLY_DOSE_MS });
+  }
+  return [...out.values()];
+}
+
+// What the Telegram assistant says about the doses it marked as taken before
+// their time (bd med-8mv2, Iris 118120, 118825). `doses`: [{ name, plannedMs }],
+// `name` empty when the person's reminders hide names; atMs: when the message
+// was sent; nowMs: "today". '' for none.
+export function earlyDoseText(doses, { atMs, nowMs, timeZone }) {
+  const ahead = doses.filter((d) => d.plannedMs > atMs).sort((a, b) => a.plannedMs - b.plannedMs);
+  if (!ahead.length) return '';
+  const day = (ms) => {
+    const p = localDateTimeParts(ms, timeZone);
+    return Date.UTC(p.year, p.month - 1, p.day);
+  };
+  const daysOff = (ms) => Math.round((day(ms) - day(nowMs)) / DAY_MS);
+  const clock = (ms) => {
+    const p = localDateTimeParts(ms, timeZone);
+    return `${pad2(p.hour)}:${pad2(p.minute)}`;
+  };
+  const words = (ms, noun) => {
+    const own = { '-1': 'yesterday\'s', 0: 'today\'s', 1: 'tomorrow\'s' }[daysOff(ms)];
+    if (own) return `${own} ${clock(ms)} ${noun}`;
+    const d = new Date(day(ms));
+    const weekday = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()];
+    return `the ${clock(ms)} ${noun} on ${weekday} ${pad2(d.getUTCDate())}.${pad2(d.getUTCMonth() + 1)}`;
+  };
+  const lines = [];
+  for (const d of ahead.filter((x) => x.name)) lines.push(`✅ ${d.name}: ${words(d.plannedMs, 'dose')} is marked as taken.`);
+  const unnamed = ahead.filter((d) => !d.name);
+  for (const ms of new Set(unnamed.map((d) => d.plannedMs))) {
+    const many = unnamed.filter((d) => d.plannedMs === ms).length > 1;
+    const text = words(ms, many ? 'doses' : 'dose');
+    lines.push(`✅ ${text[0].toUpperCase()}${text.slice(1)} ${many ? 'are' : 'is'} marked as taken.`);
+  }
+  if (!ahead.some((d) => d.plannedMs - atMs > EARLY_DOSE_MS)) return lines.join('\n');
+  const one = ahead.length === 1;
+  const reminded = `You won't be reminded of ${one ? 'it' : 'them'}.`;
+  // A later day is folded on the Timeline, so the text says where to look.
+  const where = ahead.some((d) => daysOff(d.plannedMs) > 0) ? 'open that dose in the app under Meds > Timeline'
+    : `open ${one ? `the ${clock(ahead[0].plannedMs)} dose` : 'that dose'} in the app`;
+  return `${lines.join('\n')}${lines.length === 1 ? ' ' : '\n'}${reminded}\n`
+    + `Was ${one ? 'it' : 'one of them'} an extra dose? Then ${where}, set it to Not taken, and log the extra dose.`;
+}
+
 // The only marker a log-past intake carries — logPast writes source:'schedule'
 // like a scheduled dose, so the id prefix is what distinguishes them.
 const MANUAL_ID_PREFIX = 'intake-manual-';

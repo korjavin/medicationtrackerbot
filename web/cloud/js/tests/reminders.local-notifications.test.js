@@ -1457,6 +1457,26 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
     expect([after.tags, after.openTags, after.dueSlots]).toEqual([before.tags, before.openTags, before.dueSlots]);
   });
 
+  // bd med-8mv2 — an extra dose told to the assistant used up a later planned one.
+  it('planned doses still ahead, taken and set to "Not taken" before their time: every channel asks for them again', async () => {
+    const v = open();
+    const ms = SLOT_MS + 24 * H;
+    const ids = [1, 2].map((medId) => `intake-${medId}-${ms / 1000}`);
+    const row = async (id) => (await v.api(`/api/doses?from=${at(ms)}&to=${at(ms)}`)).find((r) => r.occId === id);
+    const before = await v.sent();
+    for (const id of ids) await v.act(id, 'take');
+    const taken = await v.sent();
+    expect([taken.tags, taken.openTags, taken.dueSlots]).not.toEqual([before.tags, before.openTags, before.dueSlots]);
+
+    v.effects.cancelMedRefire.mockClear();
+    for (const id of ids) await v.act(id, 'undo');
+    const after = await v.sent();
+    expect([after.tags, after.openTags, after.dueSlots]).toEqual([before.tags, before.openTags, before.dueSlots]);
+    expect(v.effects.cancelMedRefire).not.toHaveBeenCalled(); // the relay's chain for that slot lives on
+    for (const id of ids) expect((await row(id)).state).toBe('upcoming');
+    expect(await v.stock(1)).toBe(10);
+  });
+
   it.each([['after the planned dose', 5 * 60_000], ['at the planned second', 0]])('%s it is no missed or skipped dose in the brief or the gamification input', async (_k, offset) => {
     const v = open();
     const read = async () => {

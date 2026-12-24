@@ -555,7 +555,7 @@ function _tlMedLabel(r, ctx) {
     return dosage ? `${name} ${dosage}` : name;
 }
 
-function _tlChip(group, ctx) {
+function _tlChip(group, ctx, withTime = true) {
     const first = group.rows[0];
     switch (group.state) {
     case 'upcoming':
@@ -570,7 +570,7 @@ function _tlChip(group, ctx) {
         return window.WGChip.create({ text: `Snoozed until ${_tlClock(first.snoozedUntil, ctx.tz)}`, state: 'pending', small: true });
     case 'taken': {
         const takenAt = group.rows.map((r) => r.takenAt).filter(Boolean).sort()[0];
-        return window.WGChip.create({ text: takenAt ? `Taken ${_tlClock(takenAt, ctx.tz)}` : 'Taken', state: 'ok', small: true });
+        return window.WGChip.create({ text: takenAt && withTime ? `Taken ${_tlClock(takenAt, ctx.tz)}` : 'Taken', state: 'ok', small: true });
     }
     case 'skipped':
         return window.WGChip.create({ text: 'Skipped', state: 'stale', small: true });
@@ -634,9 +634,11 @@ function _tlOpenEarlySheet(group, ctx) {
 
 // One group = one kit row. Upcoming rows are read-only (Schedule's Take N
 // takes them early); every other row is a button that opens the sheet.
-// readOnly (an unfolded planned day): no sheet, no buttons, whatever the state.
+// planned (an unfolded planned day): only a dose already taken or skipped opens
+// the sheet, with a chip that names no time (bd med-8mv2); the rest is read-only.
 // open: what a tap does instead (the early "Next today" row).
-function _tlRow(group, ctx, { chip = true, readOnly = false, open = null } = {}) {
+function _tlRow(group, ctx, { chip = true, planned = false, open = null } = {}) {
+    const readOnly = planned && !_tlIsDone(group);
     const row = _medsEl('div', 'wg-row wg-timeline__row');
     row.dataset.state = group.state;
     row.dataset.localDate = group.localDate;
@@ -672,7 +674,7 @@ function _tlRow(group, ctx, { chip = true, readOnly = false, open = null } = {})
     if (first.source === 'tz_step' && first.stepNumber) {
         meta.appendChild(_medsEl('span', 'wg-tag', `Step ${first.stepNumber} of ${first.totalSteps || first.stepNumber}`));
     }
-    const chipEl = chip ? _tlChip(group, ctx) : null;
+    const chipEl = chip && !readOnly ? _tlChip(group, ctx, !planned) : null;
     if (chipEl) meta.appendChild(chipEl);
     body.appendChild(meta);
     row.appendChild(body);
@@ -696,7 +698,9 @@ function _tlPatchRows(patches) {
         const id = r && String(r.occId);
         if (!r || !patches.has(id)) return r;
         if (!before.has(id)) before.set(id, r);
-        return { ...r, ...patches.get(id) };
+        const next = { ...r, ...patches.get(id) };
+        // An undone dose is due only once its time has come (bd med-8mv2).
+        return next.state === 'due' && Date.parse(next.plannedAt) > Date.now() ? { ...next, state: 'upcoming' } : next;
     });
     mutate.restore = (ids) => (rows) => rows.map((r) => {
         const id = r && String(r.occId);
@@ -943,8 +947,8 @@ function _tlDaysAgo(date, ctx) {
 
 // TL1 / TL2 · the future: "Show 3 more days ahead" at the very top, then one
 // folded, dashed "Planned" row per day, farthest first ("3 doses · first
-// 08:20"). A tap unfolds that day's doses underneath, still planned: no
-// buttons, no sheet. Fold state lasts the visit.
+// 08:20 · 1 taken"). A tap unfolds that day's doses underneath, still planned:
+// no buttons, a sheet only for a taken or skipped one. Fold state lasts the visit.
 function _tlFutureSection(groups, ctx) {
     const state = _medsTimelineState;
     const section = _medsEl('section', 'wg-section wg-tl-planned wg-timeline__future');
@@ -963,7 +967,7 @@ function _tlFutureSection(groups, ctx) {
 }
 
 // One folded, dashed "Planned" row ("2 doses · first 08:20"; `day` runs
-// latest first) whose tap unfolds those doses underneath, read-only. Keyed by
+// latest first) whose tap unfolds those doses underneath. Keyed by
 // date in the visit's fold state: a future day, or Today's "Later today".
 function _tlFoldedDay(list, date, title, day, ctx) {
     const state = _medsTimelineState;
@@ -982,7 +986,9 @@ function _tlFoldedDay(list, date, title, day, ctx) {
     const doses = day.reduce((n, g) => n + g.rows.length, 0);
     const firstAt = day[day.length - 1].localTime;
     const several = new Set(day.map((g) => g.localTime)).size > 1;
-    body.appendChild(_medsEl('span', 'wg-row__meta', `${doses} ${doses === 1 ? 'dose' : 'doses'} · ${several ? 'first ' : ''}${firstAt}`));
+    const marked = ['taken', 'skipped'].map((s) => [day.reduce((n, g) => n + (g.state === s ? g.rows.length : 0), 0), s])
+        .map(([n, s]) => (n ? ` · ${n} ${s}` : '')).join('');
+    body.appendChild(_medsEl('span', 'wg-row__meta', `${doses} ${doses === 1 ? 'dose' : 'doses'} · ${several ? 'first ' : ''}${firstAt}${marked}`));
     row.append(lead, body, _medsEl('span', 'wg-tag', 'Planned'), _medsIcon(open ? 'chev-u' : 'chev-d', 'wg-row__chev'));
     const toggle = () => {
         if (open) state.open.delete(date);
@@ -998,7 +1004,7 @@ function _tlFoldedDay(list, date, title, day, ctx) {
         toggle();
     });
     list.appendChild(row);
-    if (open) day.forEach((g) => list.appendChild(_tlRow(g, ctx, { chip: false, readOnly: true })));
+    if (open) day.forEach((g) => list.appendChild(_tlRow(g, ctx, { planned: true })));
 }
 
 // The focus card's pending slot: the slot of the latest pending dose — the

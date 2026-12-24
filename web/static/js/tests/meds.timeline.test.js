@@ -615,7 +615,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(meta('2026-10-24')).toBe('1 dose · 09:00');
         });
 
-        it('an unfolded day stays read-only whatever a dose\'s stored state: no sheet, no buttons', async () => {
+        it('in an unfolded day only a taken or skipped dose opens the sheet; one still to come stays read-only (bd med-8mv2)', async () => {
             const { document } = env;
             await load([
                 berlin(1, '2026-10-24', '08:20', 'taken', { takenAt: '2026-10-23T12:00:00.000Z' }),
@@ -623,16 +623,29 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 berlin(3, '2026-10-24', '21:30', 'snoozed', { snoozedUntil: '2026-10-24T20:00:00.000Z' }),
                 berlin(4, '2026-10-24', '22:00', 'upcoming'),
             ]);
-            document.querySelector('.wg-tl-day[data-local-date="2026-10-24"]').click();
+            const day = document.querySelector('.wg-tl-day[data-local-date="2026-10-24"]');
+            expect(text(day.querySelector('.wg-row__meta'))).toBe('4 doses · first 08:20 · 1 taken · 1 skipped');
+            expect(text(day.querySelector('.wg-tag'))).toBe('Planned');
+            day.click();
+            const modal = document.getElementById('med-confirm-modal');
             const planned = Array.from(document.querySelectorAll('.wg-timeline__future .wg-timeline__row'));
             expect(planned.map((r) => r.dataset.state)).toEqual(['upcoming', 'snoozed', 'skipped', 'taken']);
-            planned.forEach((r) => {
+            planned.slice(0, 2).forEach((r) => {
                 expect(r.getAttribute('role')).toBeNull();
                 expect(r.getAttribute('tabindex')).toBeNull();
-                expect(r.querySelector('button')).toBeNull();
+                expect(r.querySelector('button, .wg-chip')).toBeNull();
                 r.click();
             });
-            expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true);
+            expect(modal.classList.contains('hidden')).toBe(true);
+            planned.slice(2).forEach((r, i) => {
+                expect(r.getAttribute('role')).toBe('button');
+                expect(r.querySelector('button')).toBeNull();
+                expect(text(r.querySelector('.wg-chip'))).toBe(['Skipped', 'Taken'][i]);
+                r.click();
+                expect(modal.classList.contains('hidden')).toBe(false);
+                expect(text(document.querySelector('#med-confirm-state [aria-pressed="true"]'))).toBe(['Skipped', 'Taken'][i]);
+                document.getElementById('med-confirm-modal').classList.add('hidden');
+            });
         });
 
         it('today\'s remaining doses never fold into the future block', async () => {
@@ -1392,6 +1405,35 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await done$;
             await settle();
             expect(env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${occId}"]`).dataset.state).toBe('due');
+        });
+
+        it('a dose of tomorrow taken today: the sheet keeps its time, Not taken makes it a planned row again at once (bd med-8mv2)', async () => {
+            const takenAt = '2026-10-23T08:00:00.000Z';
+            const server = await serve([berlin(1, '2026-10-24', '08:20', 'taken', { takenAt }), berlin(2, '2026-10-24', '21:30', 'upcoming')]);
+            const { document, window } = env;
+            document.querySelector('.wg-tl-day[data-local-date="2026-10-24"]').click();
+            const row = () => document.querySelectorAll('.wg-timeline__future .wg-timeline__row')[1];
+            const occId = row().dataset.occIds;
+            const input = document.getElementById('med-confirm-datetime');
+
+            row().click();
+            expect(input.value).toBe(window.formatDateTimeLocalForInput(takenAt));
+            expect(input.checkValidity()).toBe(true);
+            await window.updateIntakeHistory(); // saved as it was: nothing to write
+            expect(modalOpen()).toBe(false);
+            expect(server.posts).toEqual([]);
+
+            row().click();
+            document.querySelector('#med-confirm-state [data-dose-state="pending"]').click();
+            const release = server.hold();
+            const saving = window.updateIntakeHistory();
+            await vi.waitFor(() => expect(server.posts).toEqual([{ action: 'undo', occ_ids: [occId] }]));
+            expect(row().dataset.state).toBe('upcoming');
+            expect(row().getAttribute('role')).toBeNull();
+            expect(row().querySelector('.wg-chip')).toBeNull();
+            expect(text(document.querySelector('.wg-tl-day .wg-row__meta'))).toBe('2 doses · first 08:20');
+            release();
+            await saving;
         });
 
         it('a skipped row edited to Taken is undone, then taken at the picked time', async () => {

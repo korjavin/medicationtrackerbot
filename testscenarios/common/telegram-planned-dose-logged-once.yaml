@@ -10,12 +10,17 @@ steps:
   - On another day, send "took my pill" first and tap Take right after it; open the app
   - Send "took another one" about the same medicine
   - Send "BP 120/80 and took another one" after the planned dose was taken
+  - "With a dose of that medicine planned for this evening, send \"took another one\" at noon"
+  - "Send \"took tonight's pill early\" at noon; then set that dose to \"Not taken\" in the app"
   - Send "took an ibuprofen" about an as-needed medicine
   - Send "took my pill" while the AI cannot be reached, and tap Take before opening the app
 invariants:
   - In either order the planned dose is in the timeline once and the stock went down once
   - "\"Took another one\" is stored as an extra dose next to the planned one, also while the planned one is still due"
   - "After the reading and \"another one\", either the extra dose is stored or the answer says that one dose was recorded once and to log another in the app; never only \"Done\""
+  - "\"Another one\" never uses up a dose planned for more than an hour later: the evening dose stays open and its reminder comes"
+  - "A planned dose taken before its time is named in the answer (\"today's 20:00 dose\"), with the medicine's name only when the reminders show names; after \"Not taken\" its reminder comes again"
+  - "Whatever the assistant says, the answer never claims a dose was saved that is not in the app"
   - Every reported dose of an as-needed medicine is stored
   - "The answer is never \"Not saved. Try again\" when the planned dose was taken since the message was sent; it says to check the app first"
   - "When nothing was taken and the assistant could not store the dose, the answer is \"Not saved. …\""
@@ -23,4 +28,4 @@ covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js
   android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
   ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
-source: [med-r30u]
+source: [med-r30u, med-8mv2]
