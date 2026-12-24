@@ -1265,6 +1265,17 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
 
+**`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
+app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
+from Home by the app's icon and 30 by `am start`; then a few times each: a cancel
+(no second prompt, also after the focus comes back), a focus that comes late (the
+notification shade over the return: nothing is asked until it closes), split
+screen (Unlock works without the focus), Home with the prompt open, screen off and on, rotation, a cold start, a notification tap. No page in the
+window before the PIN. `results.lockPrompt.count` holds the numbers,
+`lock-prompt-events.txt` the resume, focus and prompt times of each return. A
+try in which Android killed the app as not responding (the software GPU can need
+6 s for one page frame) is listed in `killed` and made again, at most 5 in all.
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
@@ -1821,8 +1832,11 @@ account has its passkey, and cloud mode never shows or checks it.
   `startActivityForResult` / `startIntentSender` (file picker, save, share,
   print, the exact-alarm Settings page) — and the phone's screen-lock check.
   Permission screens are not exempt (`requestPermissions` is final): the
-  return from Health Connect's asks to unlock. The next `onResume` prompts
-  **once**; a cancel
+  return from Health Connect's asks to unlock. The next return prompts
+  **once**, when the activity is resumed **and** its window has the focus (bd
+  med-5yht: `onResume` runs while Android still switches from the launcher; a
+  prompt asked for then was refused, "Caller is not foreground", or closed again
+  with the user-cancelled code, so the two can't be told apart afterwards); a cancel
   leaves the lock screen (N3: the mark tile at the splash's spot, *Med Tracker
   is locked* → *Unlock*), no prompt loop; a failed check (any prompt error but
   a cancel) adds the warn note "Not recognised. Try again, or use your screen
