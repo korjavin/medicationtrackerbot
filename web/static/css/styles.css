@@ -6620,6 +6620,73 @@ body:has(.wg-callbar--dock) .wg-toasts {
     margin: 0;
 }
 
+/* Food's day strip (med-v7g8): one box per day, snapped by the engine. It runs
+   to the screen's edges, and the room below the list keeps the last row's open
+   menu inside the scroller; both are taken back by the negative margins. */
+.wg-food-days {
+    position: relative; /* the boxes' offsetLeft counts from here */
+    display: flex;
+    margin: 0 calc(-1 * var(--space-lg)) calc(-1 * var(--wg-tabbar-h));
+    overflow-x: auto;
+    overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+}
+
+/* On today a drag to the left has nowhere to go. Chromium 141 ends it with the
+   direction of a slide that leaving Food cut off, and goes a day back: after such a
+   cut, and only then, it is no scroll at all (a tap right after it can get lost).
+   iOS doesn't know pan-left and skips the line. */
+.wg-food-days--cut:has(> .hidden:last-child) {
+    touch-action: pan-left pan-y pinch-zoom;
+}
+
+/* Down to the tab bar also on a short day: a swipe counts there too. */
+#food-view.active:has(> #food-log-tab.active),
+#food-log-tab.active {
+    display: flex;
+    flex-direction: column;
+}
+
+#food-log-tab.active,
+.wg-food-days {
+    flex: 1 0 auto;
+}
+
+/* The last row's menu hangs further below the list than that room. */
+.wg-food-days:has(.wg-swipe--menu) {
+    margin-bottom: calc(-2 * var(--wg-tabbar-h));
+}
+
+.wg-food-days:has(.wg-swipe--menu) .wg-food-days__box {
+    padding-bottom: calc(2 * var(--wg-tabbar-h));
+}
+
+.wg-food-days::-webkit-scrollbar {
+    display: none;
+}
+
+.wg-food-days__box {
+    flex: 0 0 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 0 var(--space-lg) var(--wg-tabbar-h);
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+}
+
+.wg-food-days__date {
+    padding-top: var(--space-lg);
+    text-align: right; /* at the edge that comes in first */
+    font: 500 var(--wg-fs-md)/1 var(--wg-font-mono);
+    color: var(--wg-fg-2);
+}
+
+.wg-food-days__date:last-child {
+    text-align: left;
+}
+
 /* Meal list (kit F1): .wg-section per meal over a .wg-list of .wg-row. */
 .wg-food-meals {
     display: flex;

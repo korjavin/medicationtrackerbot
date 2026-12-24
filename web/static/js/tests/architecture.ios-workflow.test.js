@@ -121,11 +121,16 @@ describe('iOS visual shard summary (bd med-tu1f)', () => {
 
 describe('iOS flow-QA parts (bd med-5yr8)', () => {
     // A misspelt class in QA_PARTS would make its -only-testing select nothing.
-    it('names only XCTest classes that exist in ios/UITests', () => {
+    it('names only XCTest classes, or one test of a class, that exist in ios/UITests', () => {
         const parts = JSON.parse(workflow.match(/\n  QA_PARTS: >-\n((?:    .+\n)+)/)[1].replace(/\s+/g, ' '));
         const dir = new URL('../../../../ios/UITests/', import.meta.url);
         const declared = readdirSync(dir).filter((f) => f.endsWith('.swift'))
-            .flatMap((f) => [...readFileSync(new URL(f, dir), 'utf8').matchAll(/class (\w+): XCTestCase/g)].map((m) => m[1]));
+            .flatMap((f) => {
+                const source = readFileSync(new URL(f, dir), 'utf8');
+                const tests = [...source.matchAll(/func (test\w+)\(/g)].map((m) => m[1]);
+                const classes = [...source.matchAll(/class (\w+): XCTestCase/g)].map((m) => m[1]);
+                return classes.length === 1 ? [...classes, ...tests.map((t) => `${classes[0]}/${t}`)] : classes;
+            });
         const listed = Object.values(parts).flat();
         expect(Object.keys(parts)).not.toContain('rest');
         expect(listed.length).toBeGreaterThan(0);
