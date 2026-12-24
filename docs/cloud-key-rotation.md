@@ -143,9 +143,9 @@ that row, not re-wrap it.
   **whatever NK was live when they were queued**.
 - `inbox_events` rows are sealed to `accounts.inbox_public_key` at seal time
   (`internal/cloudserver/inbox.go:207-220`). The key is replaceable, last-write-wins
-  (`inbox.go:68-70`, `internal/cloudstore/inbox.go:26-30`). A full wipe already
-  exists: `DELETE /api/inbox` → `Repo.ClearInboxEvents`
-  (`internal/cloudstore/inbox.go:93-100`).
+  (`inbox.go:68-70`, `internal/cloudstore/inbox.go:26-30`). There
+  is no full wipe short of deleting the account: `DELETE /api/inbox` deletes
+  nothing since bd med-rxhu.
 
 ### 1.6 The existing re-auth pattern to reuse
 
@@ -501,8 +501,8 @@ vault record that can open it.
 
 Existing `inbox_events` are sealed to the retired public key and the matching
 private key is not carried into the new vault, so they are permanently unreadable
-— they are deleted (the mechanism already exists as
-`Repo.ClearInboxEvents`, `internal/cloudstore/inbox.go:93-100`). **Honest cost:**
+— they are deleted (one `DELETE FROM inbox_events WHERE account_id = ?` in the
+rotation's own transaction). **Honest cost:**
 any Telegram callback that arrived and had not yet been drained at rotation time is
 lost. Carrying the old inbox private key forward as an extra vault record would
 avoid that, at the price of a second live key with no other purpose; not worth it

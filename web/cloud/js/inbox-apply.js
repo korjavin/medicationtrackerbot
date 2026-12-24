@@ -40,8 +40,8 @@ import { materializing } from './materialize-gate.js';
 import { cancelMedRefire, rearmMedRefire } from './reminders.js';
 import { CATALOG, createDispatcher } from './mcp-responder.js';
 import { createTGAgent } from './tg-agent.js';
-import { claimInboxEvent, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_CLAIM_TTL_MS, INBOX_HELD, listInboxEvents, readInboxKey } from './inbox.js';
-import { recordsPort, ORIGIN_EXTERNAL, deviceValues } from './sync.js';
+import { claimInboxEvent, deadline, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_CLAIM_TTL_MS, INBOX_HELD, listInboxEvents, readInboxKey } from './inbox.js';
+import { recordsPort, ORIGIN_EXTERNAL, deviceValues, flushConfirmed, watchReset } from './sync.js';
 
 export const INTAKE_SLOT_ACTION = 'intake_slot_action';
 export const TG_COMMAND = 'tg_command';
@@ -562,11 +562,12 @@ export async function applyMeasureReminderAction(event, { reminders, timeZone, e
 async function editTelegramReply(messageId, text, { fetchImpl = fetch, trialConsentScope = '' } = {}) {
   if (!messageId || !text) return;
   try {
-    const res = await fetchImpl('/api/telegram/reply-edit', {
+    // The deadline: the drain, and with it the mailbox, waits for this call.
+    const res = await fetchImpl('/api/telegram/reply-edit', deadline({
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message_id: messageId, text, trial_consent_scope: trialConsentScope }),
-    });
+    }));
     if (!res.ok) console.warn('[inbox] could not update the Telegram reply', res.status);
   } catch (e) {
     console.warn('[inbox] could not update the Telegram reply', e);
@@ -1005,7 +1006,7 @@ export async function applyTGCommand(event, eventId, { bp, weight, notes, intake
 // drain-time relay call. Returns a Blob tagged with an image/* type so the
 // aiClient's data-URL path accepts it.
 async function fetchTelegramPhoto(fileId, mime, { fetchImpl = fetch } = {}) {
-  const res = await fetchImpl(`/api/telegram/photo?file_id=${encodeURIComponent(fileId)}`);
+  const res = await fetchImpl(`/api/telegram/photo?file_id=${encodeURIComponent(fileId)}`, deadline()); // as in editTelegramReply; covers the body too
   if (!res.ok) throw new Error(`photo fetch failed: ${res.status}`);
   const blob = await res.blob();
   if (blob && typeof blob.type === 'string' && blob.type.startsWith('image/')) return blob;
@@ -1076,12 +1077,33 @@ const CLAIM_RETRY_MS = 5000;
 const CLAIM_PAUSE_MS = INBOX_CLAIM_TTL_MS + 75000;
 const claimPausedUntil = new Map(); // eventId -> performance.now()
 
+// Answers of runs whose saves could not be uploaded yet: eventId -> sends it.
+const unsent = new Map();
+
+// stopIfReset ends the run once "Reset local sync" wiped the store under it, in
+// any tab (bd med-rxhu): what it saved is gone, so it must not answer "Done", nor
+// save a second reading that the next pass would save again. The message stays
+// queued and the next pass runs it from the start. Asked again after a write with
+// `mayHaveLanded`: a write that crossed the wipe may be in the new store, which
+// lost the run's mark. The mark is put back then, and the next pass answers "may
+// not have been saved" instead of saving twice.
+async function stopIfReset(run, mayHaveLanded) {
+  if (!run || !(await run.wiped())) return;
+  if (mayHaveLanded) await mayHaveLanded();
+  throw inboxHeldError();
+}
+
+const markWrote = (records, run, now) => records.put(TG_AGENT_MARKER_TYPE, {
+  recordId: run.markerId, clientTs: now(), deleted: false, startedAt: run.startedAt, wrote: true, ...(run.attempts ? { attempts: run.attempts } : {}),
+});
+
 // keepClaim renews the running message's claim (bd med-w6gx.62), or throws and
-// ends the run when another page may have it. With `closed` it is the fence in
+// ends the run when another page may have it, or after a reset. With `closed` it is the fence in
 // front of the first tool write, or of the reply when there was none. Without an
 // answer it asks again until the last one is too old to trust. Past the fence
 // nobody can take the run over, so it goes on whatever the answer.
 async function keepClaim(run, { closed = false } = {}) {
+  await stopIfReset(run);
   if (!run || !run.claim) return;
   if (run.closed) {
     await run.claim(run.eventId).catch(() => {});
@@ -1108,7 +1130,13 @@ async function keepClaim(run, { closed = false } = {}) {
 // reply. A failed run is answered and acked, never re-run; only a run that was
 // INTERRUPTED (no reply on its marker) before any tool write gets one retry —
 // see the marker rule below (bd med-ramv).
-export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent, taps = async () => [] }) {
+export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent, taps = async () => [], watch = async () => async () => false, flush = async () => true }) {
+  const sendUnsent = unsent.get(eventId);
+  if (sendUnsent) {
+    unsent.delete(eventId);
+    return sendUnsent(); // throws after a reset; the pass after that starts anew
+  }
+  const wiped = await watch(); // before the marker is read
   // ...rest, not (text, opts): a plain confirmation must call editReply with
   // exactly two arguments, the shape every other caller and stub expects.
   const reply = async (text, ...rest) => {
@@ -1144,10 +1172,26 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // on nobody runs the message again, however long this page sleeps before the
   // edit below, so its answer cannot land on another page's "Done". When the
   // claim is lost this throws: no reply, and no ack either.
-  // The one place every "Not saved" passes, so also the one that checks it.
+  // The same after a reset.
+  // What the run saved is uploaded before the answer is stored or sent: a reset
+  // could still wipe it, and the stored answer can reach the server in an earlier
+  // batch than the saves. Not uploaded: the page keeps the answer for its next
+  // pass (`unsent`); if it goes away, the marker still says `wrote` only.
+  // The one place every "Not saved" passes, so also the one that checks it, last:
+  // the look at the mailbox takes time, so a reset is asked for again after it.
   const finalReply = async (answered, ...rest) => {
+    await stopIfReset(run);
     if (!run.closed) await keepClaim(run, { closed: true });
+    if (run.wroteFlag) {
+      const flushed = await flush();
+      await stopIfReset(run);
+      if (!flushed) {
+        unsent.set(eventId, () => finalReply(answered, ...rest));
+        throw inboxHeldError({ paused: true });
+      }
+    }
     const text = answered === TG_NOT_SAVED_TEXT && await plannedDoseTaken(run, { records, taps }) ? TG_UNSURE_TEXT : answered;
+    await stopIfReset(run);
     await records.put(TG_AGENT_MARKER_TYPE, {
       recordId: markerId,
       clientTs: now(),
@@ -1184,7 +1228,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   // The claim (bd med-w6gx.62): before anything is written or answered, also
   // before the rules below, whose texts are wrong while another page still runs
   // this message. No usable answer counts as "not mine"; the next poll asks again.
-  const run = { eventId, sentMs: event.at_unix ? event.at_unix * 1000 : now(), claim, claimedAt: performance.now(), closed: false, lost: false, markerId, attempts, startedAt: 0, wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
+  const run = { eventId, sentMs: event.at_unix ? event.at_unix * 1000 : now(), claim, wiped, claimedAt: performance.now(), closed: false, lost: false, markerId, attempts, startedAt: 0, wroteFlag: null, writes: 0, seenWrites: 0, savedDoses: new Set(), calls: [], called: false, preference: false, exhausted: false };
   const state = await claim(eventId).catch((e) => { console.warn('[inbox] could not claim the message', e); return 'held'; });
   if (state === 'gone') return; // acked by the page that answered it
   if (state === 'abandoned') { // rule 2 below, for a run of another page
@@ -1329,14 +1373,16 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     const run = currentTGRun;
     if (!run) return undefined;
     run.writes += 1;
-    run.wroteFlag = run.wroteFlag || keepClaim(run, { closed: true }).then(() => records.put(TG_AGENT_MARKER_TYPE, {
-      recordId: run.markerId, clientTs: now(), deleted: false, startedAt: run.startedAt, wrote: true, ...(run.attempts ? { attempts: run.attempts } : {}),
-    }));
+    run.wroteFlag = run.wroteFlag || keepClaim(run, { closed: true }).then(() => markWrote(records, run, now));
     return run.wroteFlag;
   };
   const writing = (fn) => async (...args) => {
+    const run = currentTGRun;
     await flagWrote();
-    return fn(...args);
+    await stopIfReset(run);
+    const res = await fn(...args);
+    await stopIfReset(run, () => markWrote(records, run, now));
+    return res;
   };
   // Which doses the run really recorded (repeatedDoses).
   const put = async (type, record, ...rest) => {
@@ -1382,7 +1428,7 @@ async function refusePlannedDose(records, body) {
 // in place of the Telegram tap's own relay chain calls (pass no-op
 // rearmRefire / cancelRefire with it) — apishim's reconcileMedChains, the
 // in-app action's. A Telegram tap passes none.
-export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, reconcileChains = null, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride, claim = claimInboxEvent } = {}) {
+export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, reconcileChains = null, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride, claim = claimInboxEvent, watch = recordsOverride ? undefined : watchReset, flush = recordsOverride ? undefined : () => flushConfirmed(ctx) } = {}) {
   // A Telegram-drained /bp must repaint an open BP screen (med-d5t.10), so this
   // is explicitly external even though that is already the default. deferFlush:
   // an applied event's writes only queue to 'pending'; drainInbox pushes them
@@ -1503,7 +1549,7 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
           const key = await readInboxKey(ctx, { records });
           return key ? (await listInboxEvents(ctx, key)).map((e) => e.event) : [];
         };
-        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim, taps });
+        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim, taps, watch, flush });
       } catch (e) {
         if (e && e.code === INBOX_HELD) throw e;
         console.error('[inbox] free-text message failed, leaving it to another page', eventId, e);

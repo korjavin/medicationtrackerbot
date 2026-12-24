@@ -287,10 +287,10 @@ func TestInbox_ByteCapsResponse(t *testing.T) {
 	}
 }
 
-// TestInbox_ClearAll is the recovery escape hatch: DELETE /api/inbox drops the
-// whole backlog, returns the count, and is account-scoped so it cannot touch
-// another account's mailbox (med-eas.51).
-func TestInbox_ClearAll(t *testing.T) {
+// TestInbox_OldClearKeepsMessages: an older client's "Reset local sync" calls
+// DELETE /api/inbox. It gets the answer it reads and no message is lost (bd
+// med-rxhu); deleting the account still removes them, that account's only.
+func TestInbox_OldClearKeepsMessages(t *testing.T) {
 	store := setupStore(t)
 	accountA, claimA := setupInvite(t, store)
 	accountB, claimB := setupInvite(t, store)
@@ -322,7 +322,6 @@ func TestInbox_ClearAll(t *testing.T) {
 		t.Fatalf("SealAndQueue B: %v", err)
 	}
 
-	// Clear A's mailbox: returns the count and empties it.
 	r := httptest.NewRequest(http.MethodDelete, "/api/inbox", nil)
 	r.Host = hostA
 	r.AddCookie(sessionA)
@@ -331,20 +330,21 @@ func TestInbox_ClearAll(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/inbox = %d: %s", rec.Code, rec.Body.String())
 	}
-	var res clearInboxResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatalf("unmarshal clear response: %v", err)
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"cleared":0}` {
+		t.Fatalf("answer = %s, want {\"cleared\":0}", got)
 	}
-	if res.Cleared != 3 {
-		t.Fatalf("cleared = %d, want 3", res.Cleared)
-	}
-	if got := listInbox(t, h, hostA, sessionA); len(got.Events) != 0 {
-		t.Fatalf("account A mailbox not empty after clear: %d", len(got.Events))
+	if got := listInbox(t, h, hostA, sessionA); len(got.Events) != 3 {
+		t.Fatalf("%d of A's 3 messages left", len(got.Events))
 	}
 
-	// Account B's event is untouched — clear is scoped.
+	if err := store.DeleteAccountByID(ctx, accountA.ID); err != nil {
+		t.Fatalf("DeleteAccountByID: %v", err)
+	}
+	if left, err := store.ListInboxEvents(ctx, accountA.ID, 10); err != nil || len(left) != 0 {
+		t.Fatalf("after the account delete: %d messages left, err %v", len(left), err)
+	}
 	if got := listInbox(t, h, hostB, sessionB); len(got.Events) != 1 {
-		t.Fatalf("clear on A affected B: %d events", len(got.Events))
+		t.Fatalf("deleting A touched B: %d events", len(got.Events))
 	}
 }
 
