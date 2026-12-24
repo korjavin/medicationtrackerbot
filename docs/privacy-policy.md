@@ -12,15 +12,18 @@ creates a new category of data leaving your device.
 
 - **Your health records are end-to-end encrypted.** They are encrypted on your
   device with keys that exist only on your devices. Our server stores
-  ciphertext. We cannot read your records, and we cannot recover them for you
-  if you lose every device and your recovery material.
+  ciphertext. We cannot read those encrypted records, and we cannot recover them
+  for you if you lose every device and your recovery material. What an optional
+  feature sends leaves this encryption (below and section 3).
 - **No ads, no tracking, no analytics, nothing sold.** There is no advertising
   or analytics code in the app, and we do not sell or share data for
   marketing.
 - **We do see operational metadata** that an encrypted sync service needs: that
   your account exists, when devices sync, how large the encrypted blobs are,
-  the IP address a request came from, when a reminder should fire. Never the
-  contents.
+  the IP address a request came from, when a reminder should fire. Not the
+  contents, with one exception: if you use Telegram reminders, the text of the
+  next ones is stored on our server in a form we can read. It can include
+  medicine names (section 3c).
 - **Optional features send data off your device when you turn them on or use
   them**: AI, voice, Telegram, AI-assistant connectors, food lookups, imports,
   sharing, feedback. One thing is automatic for some accounts: while medicine
