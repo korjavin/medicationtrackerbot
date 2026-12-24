@@ -96,10 +96,11 @@ export function clearLogOld(win) {
   try { win.localStorage.removeItem(OLD_KEY); } catch { /* it took none */ }
 }
 
-// "Saves can be missing from the log": it did not take a row the store has, or
-// the app restarted itself before the loss, as on a full phone, where the log
-// lies too. A rebuild then says so (limit L16: not which save). Goes once the
-// log has every row. In local storage; where that takes nothing, no word of it.
+// "Saves can be missing from the log": it did not take a row the store has, a
+// new one was begun and is not complete yet, or the app restarted itself before
+// the loss, as on a full phone, where the log lies too. A rebuild then says so
+// (limit L16: not which save). Goes once the log has every row. In local
+// storage; where that takes nothing, no word of it.
 const BEHIND_KEY = 'wg-log-behind';
 export const logIsBehind = (win) => {
   try { return win.localStorage.getItem(BEHIND_KEY) !== null; } catch { return false; }
@@ -132,6 +133,9 @@ async function begin(call, info, { win, own, keep, next }) {
   else if (info.damaged) old = ours ? 'aside' : 'keep';
   else if (!mayGo(info) && ours) old = 'aside';
   else if (!mayGo(info) && !logIsOld(win)) old = 'keep'; // another store's, and no restore replaced that one
+  // Before the call: a begin that fails or is never answered leaves the old log,
+  // and what is saved from here on is not in it. Goes once the new one is complete.
+  markLogBehind(win);
   await call('log.begin', { gen: next, old });
   clearLogOld(win);
   if (keep) await clearLogKeep(); // only now that the old log is safe
@@ -226,6 +230,16 @@ export function startLog({ win }) {
     }
   };
 
+  const listed = async () => {
+    try {
+      const ops = await call('shell.ops');
+      return Array.isArray(ops) && ops.includes(OP);
+    } catch (e) {
+      if (/^unsupported/.test(e?.message)) return false; // a shell older than the op list
+      throw e;
+    }
+  };
+
   let first = true;
   // Resolves true when sends may follow.
   const handshake = async () => {
@@ -238,7 +252,9 @@ export function startLog({ win }) {
     // store and its mark (rule B12a), or the begin already went through (below).
     const healed = at.keep && !logIsOld(win);
     if (healed) markLogOld(win);
-    if (await native.has(OP) !== true) {
+    // has() says "no" for a refusal too: the app lock can close at that moment.
+    // Asked anew, that is a failure like any other, and the round comes again.
+    if (await native.has(OP) !== true && !(await listed())) {
       over = true;
       return false;
     }

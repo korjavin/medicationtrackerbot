@@ -237,8 +237,9 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         if (verdict === 'start') {
             await window.MedTrackerCloudReady;
             await egressSettled(shell.call);
-            await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
-            await materializationSettled();
+            // Reminders set, or the app's log told of a loss and the page leaves.
+            await vi.waitFor(() => expect(schedule.mock.calls.length + (shell.state === 'lost' ? reload.mock.calls.length : 0)).toBeGreaterThan(0));
+            if (schedule.mock.calls.length) await materializationSettled();
         }
         return window;
     }
@@ -1222,6 +1223,40 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(await env.window.CloudVault.recordsBack()).toEqual({ partial: true, changed: false });
             });
 
+            // local.reset {keepLog} stores "none" before it touches the log (MainActivity.kt since b9245de95).
+            it('Start new, "none" cannot be stored: nothing has changed, and the records still come back', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                shell.on['local.reset'] = () => { throw new Error('write failed'); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect(shell.state).toBe('lost');
+                expect(appLog.log.kept).toEqual([]);
+                press('Bring back what’s left');
+                await expectBack();
+            });
+
+            it('Start new, the app stops after "none" was stored: the loss screen comes again and offers the records', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                // An error here, not a dead page: its 15 s limit would run out in a later test.
+                shell.on['local.reset'] = () => { shell.state = 'none'; throw new Error('stopped'); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect(shell.state).toBe('none');
+                delete shell.on['local.reset'];
+                await boot();
+                expect(shell.state).toBe('lost');
+                expect(reload).toHaveBeenCalled();
+                await boot();
+                expect(verdict).toBe('lost');
+                await comes(DL15);
+                press('Bring back what’s left');
+                await expectBack();
+            });
+
             it.each([
                 [DL13, () => { failing('log.read'); }],
                 [DL14, (log) => { log.max = 10; }],
@@ -1257,6 +1292,45 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect((await env.window.apiCall('/api/bootstrap')).needs_first_run).toBe(true);
                 expect(await weights()).toEqual([]);
             });
+        });
+
+        it.each([
+                ['the app opens empty', () => {}, 'opens'],
+                ['the file picker is open: it stays', () => { press('Restore from a backup file'); }, 'waits'],
+                ['the question is open again: it stays', () => { press('Start new'); }, 'waits'],
+                ['a restore began meanwhile: that goes on', () => { press('Restore from a backup file'); pick(JSON.stringify(VAULT_FIXTURE)); }, 'restores'],
+                ['a second try began meanwhile: its own answer counts', () => { press('Start new'); press('Start new'); }, 'tries'],
+            ])('Start new, the phone answers after 16 s: %s', async (_, meanwhile, then) => {
+            const opens = then === 'opens';
+            await lost();
+            const answers = [];
+            shell.on['local.reset'] = () => new Promise((resolve) => { answers.push(resolve); });
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            press('Start new');
+            press('Start new');
+            await vi.waitFor(() => expect(answers).toHaveLength(1));
+            await vi.advanceTimersByTimeAsync(16_000);
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+            expect(shell.calls).not.toContain('replace');
+            env.window.localStorage.setItem('wg-probe', '1');
+            meanwhile();
+            if (then === 'restores' || then === 'tries') await vi.waitFor(() => expect(alert()).toBeUndefined());
+            answers[0]();
+            if (opens) await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+            else await new Promise((r) => { setTimeout(r, 50); });
+            expect(shell.calls.includes('replace')).toBe(opens);
+            expect(env.window.localStorage.getItem('wg-probe')).toBe(opens ? null : '1');
+            if (then === 'tries') {
+                await vi.waitFor(() => expect(answers).toHaveLength(2));
+                answers[1]();
+                await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+            }
+            if (then !== 'restores') return;
+            await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+            await boot();
+            expect((await env.window.apiCall('/api/weight?days=0&limit=1000')).length).toBe(VAULT_FIXTURE.data.weight.logs.length);
+            await appLog.sent();
         });
 
         it('DL5: Start new asks once more with the focus on Cancel; Cancel and Back change nothing; then a new install', async () => {
