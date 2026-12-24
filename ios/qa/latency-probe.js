@@ -1,5 +1,5 @@
 // med-lc8d, throwaway: drives notifications.schedule through the bridge for
-// ios/UITests/FlowQALatencyTests.swift. ?qa=lat-seed | lat-bench | lat-fill | lat-due.
+// ios/UITests/FlowQALatencyTests.swift. ?qa=lat-seed | lat-bench | lat-fill | lat-due | lat-ask | lat-repeat.
 // Results and phases go to the shell's timing file (notifications.qaNote).
 (function () {
     const scene = new URLSearchParams(window.location.search).get('qa') || '';
@@ -166,6 +166,108 @@
         await note('due-done');
     }
 
-    const run = { 'lat-seed': seed, 'lat-bench': bench, 'lat-fill': fillOnly, 'lat-due': due }[scene];
+    async function ask() {
+        await started();
+        await note('permission', { permission: await raw('requestPermission') });
+        await sleep(3000);
+        await note('seed-done');
+    }
+
+    // The first ring is lost: does the page's own repeat ring? Both lists (the
+    // one before the dose and the one a return to the front builds after it)
+    // are the page's own, default settings; only its clock is moved to around
+    // a real slot X. Changed in them: the slot's rows ring at due + k * 15 s
+    // instead of X + k * 60 min, every other row far later.
+    const SPACING = 15;
+    async function repeat() {
+        await started();
+        const seen = hold();
+        await sleep(4000);
+        const Real = Date;
+        let ahead = 0;
+        window.Date = class extends Real {
+            constructor(...a) { if (a.length) super(...a); else super(Real.now() + ahead); }
+            static now() { return Real.now() + ahead; }
+        };
+        const now = () => Real.now();
+        const build = async (pageMs) => { // the page's list as of pageMs
+            ahead = pageMs === null ? 0 : pageMs - now();
+            seen.items = null;
+            document.dispatchEvent(new Event('visibilitychange'));
+            for (let i = 0; i < 200 && !seen.items; i += 1) await sleep(50);
+            ahead = 0;
+            if (!seen.items) throw new Error('the page built no list');
+            return { items: seen.items, open: seen.openTags };
+        };
+        const first = (r) => r.tag === `s:${r.fireAtUnix}`;
+        const until = (ms) => sleep(Math.max(0, ms - now()));
+        const mine = async (op, tag) => (await raw(op)).filter((d) => d.tag === tag);
+
+        const phase = async (name, arms, { rounds, budgetMs, lostWanted }) => {
+            const X = (await build(null)).items.find((r) => first(r) && r.fireAtUnix * 1000 > now() + 60000).fireAtUnix;
+            const tag = `s:${X}`;
+            const before = await build(X * 1000 - 5000);
+            const after = await build(X * 1000 + 24 * 60000);
+            const shape = ({ items, open }) => ({
+                rows: items.length, firsts: items.filter(first).length, open: open?.length,
+                mine: items.filter((r) => r.tag === tag).map((r) => (r.fireAtUnix - X) / 60),
+            });
+            await note('lists', { phase: name, tag, before: shape(before), after: shape(after) });
+            const far = before.items.concat(after.items).reduce((m, r) => Math.min(m, r.fireAtUnix), Infinity);
+            const map = ({ items }, due) => items.map((r) => ({
+                ...r, fireAtUnix: r.tag === tag ? due + ((r.fireAtUnix - X) / 3600) * SPACING : r.fireAtUnix - far + due + 7200,
+            })).sort((a, b) => a.fireAtUnix - b.fireAtUnix);
+            const others = map(before, now() / 1000).filter((r) => r.tag !== tag);
+            const end = now() + budgetMs;
+            let lost = 0;
+            for (let i = 0; i < rounds && now() < end && lost < lostWanted; i += 1) {
+                for (const [arm, offset, wait] of arms) {
+                    await schedule('rep-clear', others, []);
+                    const due = now() / 1000 + (4000 + offset) / 1000;
+                    const list = map(before, due);
+                    await schedule('rep-setup', list, before.open);
+                    const slack = due * 1000 - offset - now();
+                    await until(due * 1000 - offset);
+                    await schedule(`rep-${arm}`, list, before.open, wait);
+                    await until(due * 1000 + 4000);
+                    const rang = await mine('qaDelivered', tag);
+                    const row = { phase: name, arm, i, due, slack, tag, first: rang.map((d) => (d.at - due) * 1000) };
+                    if (rang.length) { await note('rep', row); continue; }
+                    lost += 1;
+                    // Every other lost round: the app comes to the front, the page rebuilds.
+                    const rebuilt = lost % 2 === 0;
+                    let scheduled = -1;
+                    if (rebuilt) {
+                        const again = await build(X * 1000 + 24 * 60000);
+                        scheduled = await schedule('rep-rebuild', map(again, due), again.open);
+                    }
+                    const pending = (await mine('qaPending', tag)).length, readAt = now() / 1000 - due;
+                    await until(due * 1000 + (2 * SPACING + 5) * 1000);
+                    const all = (await mine('qaDelivered', tag)).map((d) => (d.at - due) * 1000).sort((a, b) => a - b);
+                    await note('rep', { ...row, lost: true, rebuilt, scheduled, pending, readAt, all, left: (await mine('qaPending', tag)).length });
+                }
+            }
+            await note('phase-done', { phase: name, lost });
+        };
+        const add = async (hours) => {
+            for (const h of hours) {
+                const res = await window.apiCallDirect('/api/medications', 'POST', {
+                    name: `QA Medicine ${h}`, dosage: '5mg', archived: false, supplement: false,
+                    schedule: JSON.stringify({ type: 'daily', times: [h] }),
+                });
+                if (!res?.id) throw new Error('medication not created');
+            }
+            await sleep(4000);
+        };
+        const wait = ['wait', 250, 500], real = [['real-250', 250, 0], ['real-700', 700, 0]];
+        await phase('3-a-day', [wait], { rounds: 4, budgetMs: 200000, lostWanted: 4 });
+        await phase('3-a-day', real, { rounds: 25, budgetMs: 420000, lostWanted: 6 });
+        await add(['12:00', '14:00', '16:00', '18:00']);
+        await phase('7-a-day', [wait], { rounds: 10, budgetMs: 480000, lostWanted: 10 });
+        await phase('7-a-day', real, { rounds: 100, budgetMs: 960000, lostWanted: 14 });
+        await note('repeat-done');
+    }
+
+    const run = { 'lat-seed': seed, 'lat-bench': bench, 'lat-fill': fillOnly, 'lat-due': due, 'lat-ask': ask, 'lat-repeat': repeat }[scene];
     (run ? run() : Promise.reject(new Error('no such probe'))).catch((e) => note('error', { error: String(e?.message ?? e) }));
 }());
