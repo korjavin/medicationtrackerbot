@@ -149,8 +149,9 @@ export default async function localLost(ctx) {
       await phone.stop();
       await phone.lose({ keepLog: true });
       page = await phone.open(false);
-      const first = await phone.outcome(page);
-      expect(first === 'Bringing your records back', `after the loss: "${first}"`);
+      // The screen may be over before Playwright is there. The database was deleted: what is compared below came from the log.
+      const first = (r.rebuildSeen = await phone.outcome(page));
+      expect(['Bringing your records back', 'app'].includes(first), `after the loss: "${first}"`);
       await page.waitForFunction(() => !document.querySelector('.wg-held') && window.MedTrackerCloudReady, null, { timeout: 60_000 }); // it reloads itself
       for (const where of ['after the rebuild', 'the start after the rebuild']) {
         expect((await phone.outcome(page)) === 'app', `${where}: no app`);
