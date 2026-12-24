@@ -1318,6 +1318,23 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         expect(offDevice()).toEqual([]);
     });
 
+    // bd med-4kmt.22: the records are gone, the shell's part is not.
+    it('an erase the shell does not finish leaves Apple Health stopped', async () => {
+        allowConsoleNoise(); // the reminders' recompute meets the refused store
+        const { window, document } = env;
+        await vi.waitFor(() => expect(JSON.parse(window.localStorage.getItem('wg.health.last'))?.total).toBe(1));
+        const real = bridge.getMockImplementation();
+        bridge.mockImplementation(async (op, args) => {
+            if (op === 'local.reset') throw new Error('write failed');
+            return real(op, args);
+        });
+        await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('some of your data may still be on this phone.');
+        const calls = window.Health.query.mock.calls.length;
+        document.dispatchEvent(new window.Event('visibilitychange'));
+        await new Promise((resolve) => { setTimeout(resolve, 50); });
+        expect(window.Health.query.mock.calls.length).toBe(calls);
+    });
+
     // W5 (bd med-ta2n.5): the Settings Move row and the Backup page's Move
     // section are gone — the move runs from P3. Slot ① is the "Sync & backup"
     // card, its chip off GET /api/protection/status.
@@ -4271,6 +4288,27 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(resets()).toEqual([['local.reset', { dropAttest: true }]]);
             expect(replace).toHaveBeenCalledWith('/');
             expect(pageHitBase()).toBe(false);
+        });
+
+        // Both shells drop the key before they answer "write failed" (MainActivity.kt, Shell.swift local.reset; AppRestartTest.kt).
+        it('204, then the shell\'s part fails: the key went with that try, the next one asks our server nothing', async () => {
+            const attest = attestedInstall();
+            await bootSettled(attest);
+            reply.erase = () => new Response(null, { status: 204 });
+            const real = bridge.getMockImplementation();
+            bridge.mockImplementation(async (op, args) => {
+                if (op !== 'local.reset') return real(op, args);
+                attest.status.mockImplementation(async () => ({ supported: true, base: TRIAL_BASE, attested: false }));
+                throw new Error('write failed');
+            });
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow('some of your data may still be on this phone.');
+            expect(replace).not.toHaveBeenCalled();
+            bridge.mockImplementation(real);
+            const win = eraseWin(true);
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'none' });
+            expect(win.safeConfirm).not.toHaveBeenCalled();
+            expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(1);
+            expect(resets()).toEqual([['local.reset', { dropAttest: true }], ['local.reset']]);
         });
 
         it('install_unknown erases silently but keeps the key and pass (local.reset without dropAttest); a stale challenge is re-signed once; never an enroll', async () => {

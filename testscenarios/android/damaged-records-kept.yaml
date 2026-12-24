@@ -13,7 +13,7 @@ invariants:
   - The app shows "Your records on this phone are gone"; with no room at all it may first say that the records can't be opened right now, and shows the other screen once there is room
   - The damaged files are complete in the app's no_backup folder, also after "Start new" and after a restore from a backup file
   - A second damaged database does not replace the first
-  - After the erase none of them is left; if one can't be deleted, the app says that the erase did not finish
+  - After the erase none of them is left; if one can't be deleted, the app says that the erase did not finish, and Settings → Erase works again after the app was closed, also without any records
   - Copy diagnostics has a "shell log cut bad" or "shell manifest cut bad" line that ends in "aside", without any record in it
   - A log that only ends in the middle of an entry still opens with every record
 covered_by:

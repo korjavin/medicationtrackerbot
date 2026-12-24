@@ -1281,7 +1281,8 @@ Damage made by hand behind the app's real log and MANIFEST. The shapes that only
 damaged: nothing is set aside and every record opens. The move forced to fail
 (`files/wgQALogCut` = `stay`): the loss as before. 12 tries on a full phone, with 3.5 MB
 and with no room: a broadcast starts the process without a WebView, every file is in
-`no_backup` byte for byte, then the loss screen. Start new keeps them, an erase deletes them.
+`no_backup` byte for byte, then the loss screen. Start new keeps them. An erase that can't
+delete them says so, and after a restart Settings → Erase in the empty app does.
 
 **`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
 35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
@@ -1790,7 +1791,8 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
   deletes the database, as before this. One line says so. No copy, no second try.
 - **Deleted by an erase only:** `local.reset` (Settings → Erase) and the wipe of "Join and
   erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
-  that the erase did not finish, and a second one tries again. "Start new" and a restore
+  that the erase did not finish. Until the next try or a restart that page saves nothing; the next
+  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
   on the loss screen keep it: the page sends `local.reset {keep: true}` there, and only there.
   Uninstalling removes it.
 - **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).

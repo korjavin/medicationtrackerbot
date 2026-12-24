@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, refuseLocalStore, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -985,10 +985,14 @@ export const LOCAL_VAULT = {
       try {
         await (installRecord === 'deleted' ? native.call('local.reset', { dropAttest: true }) : native.call('local.reset'));
       } catch (e) {
-        // The shell's part is not done, perhaps with a damaged database it had set aside still on the phone (bd
-        // med-4kmt.22): not erased, and the next try ends it. No health import: it would fill the empty app again.
-        keepEverything();
-        throw e;
+        // An old shell without the op: erased as far as it can be. Else (bd med-4kmt.22) the shell's part is not
+        // done, perhaps with a damaged database it had set aside still on the phone: not erased, and the next try, or
+        // one after a restart, ends it. Until then this page writes nothing into the emptied store: still "erasing",
+        // the health import stopped, the store refused.
+        if (!/^unsupported/.test(e?.message ?? e)) {
+          refuseLocalStore();
+          throw new Error(ERASE_NOT_FINISHED_COPY, { cause: e });
+        }
       }
     }
     win.location.replace('/');
@@ -1037,6 +1041,8 @@ export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   win.location.replace('/');
 }
 
+// settings.js puts "The erase did not finish: " before it and " Try again." behind it.
+const ERASE_NOT_FINISHED_COPY = 'some of your data may still be on this phone. If the phone is full, free up some space.';
 export const ERASE_RECORD_FAILED_COPY = 'The anonymous install record on the server could not be deleted (offline, or the app needs an update). Erase this device anyway?';
 
 // eraseDevice's server step (bd med-egb3; server: attest.go eraseInstall):

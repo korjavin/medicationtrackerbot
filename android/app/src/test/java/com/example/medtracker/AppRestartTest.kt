@@ -444,6 +444,25 @@ class AppRestartTest {
         }
     }
 
+    /** The attest key goes with the first try, also when its answer is an error; the trial pass stays (bd med-egb3). */
+    @Test
+    fun aResetThatFailsHasDroppedTheKeyAndTheNextOneEnds() {
+        val f = setAside()
+        val trial = c.getSharedPreferences(Attest.PREFS, Context.MODE_PRIVATE)
+        trial.edit().putString("alias", "k").putString("attested", "k").putString("pass", "p").commit()
+        assertTrue(f.setWritable(false))
+        try {
+            assertEquals("write failed", bridge(activity(), "local.reset", JSONObject().put("dropAttest", true))!!.getString("error"))
+        } finally {
+            f.setWritable(true)
+        }
+        assertTrue(f.exists())
+        assertEquals(setOf("pass"), trial.all.keys)
+        assertEquals("the state was stored", LocalState.NONE, LocalState.get(c))
+        assertTrue(bridge(activity(), "local.reset")!!.getBoolean("result"))
+        assertFalse(f.exists())
+    }
+
     /** "Join and erase", from the joined account (local.leave {erase} only remembers it for that host). */
     @Test
     @Config(shadows = [LocalStateTest.WipeView::class])

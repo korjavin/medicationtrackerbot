@@ -4,11 +4,13 @@
 // 2. The move forced to fail: the start as before it, and its line.
 // 3. A full phone, 12 tries with 3.5 MB and with no room: the damaged folder is complete in no_backup before any WebView,
 //    the loss screen shows (without room perhaps first "can't be opened"), the line is in the diagnostics.
-// 4. Start new keeps what was set aside, an erase deletes it.
+// 4. Start new keeps what was set aside. An erase that can't delete it says so; after a restart, in the empty app, the
+//    next one from Settings deletes it.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { makeDisk } from '../full-disk.mjs';
+import { backup } from './file-backup.mjs';
 import { crc32c, mask, parseLog, repairSize } from '../leveldb-log.mjs';
 import { call, expect, makePhone } from '../local-state-lib.mjs';
 
@@ -176,18 +178,50 @@ export default async function badLog(ctx) {
     }
     await disk.room();
 
-    await ctx.step('Start new keeps it, an erase deletes it', async () => {
+    await ctx.step('Start new keeps it', async () => {
       await page.locator('.wg-held button', { hasText: 'Start new' }).click();
       const again = page.waitForEvent('framenavigated', { timeout: 60_000 });
       await page.locator('.mt-confirm-modal__confirm').click();
       await again;
       await phone.waitDisk('none');
       expect((await aside()).length === 2, `after Start new: ${await aside()}`);
+    });
+
+    /** As the person gets there in the empty app: past the first run, Settings, Backup, Erase. */
+    const eraseFromSettings = async () => {
+      const skip = page.locator('[data-firstrun-action="skip-all"]');
+      await skip.waitFor({ state: 'visible', timeout: 60_000 });
+      await skip.click();
+      await page.waitForFunction(() => !document.getElementById('wg-firstrun-overlay') || !!document.querySelector('[data-firstrun-action="not-now"]'), null, { timeout: 15_000 });
+      const notNow = page.locator('[data-firstrun-action="not-now"]');
+      if (await notNow.isVisible()) await notNow.click();
+      await page.locator('#wg-firstrun-overlay').waitFor({ state: 'hidden' });
+      await backup(page);
+      await page.click('#importexport-local-erase-btn');
+      await page.locator('.mt-confirm-modal__input').fill('ERASE');
+      await page.click('.mt-confirm-modal__confirm');
+    };
+    await ctx.step('an erase that cannot delete it says so', async () => {
       await phone.stop();
+      await as('chmod 500 no_backup/wg-aside-1.leveldb'); // nothing can be deleted from it
       page = await phone.openTo('app', 'after Start new');
-      const done = page.waitForEvent('framenavigated', { timeout: 60_000 });
-      await page.evaluate(() => { window.CloudVault.eraseDevice(); });
-      await done;
+      await eraseFromSettings();
+      const error = page.locator('#importexport-local-erase-error');
+      await error.waitFor({ state: 'visible', timeout: 60_000 });
+      r.eraseError = await error.textContent();
+      await ctx.shot('erase-not-finished');
+      expect(r.eraseError === 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.', r.eraseError);
+      expect((await aside()).includes('wg-aside-1.leveldb'), 'the folder is gone (the test proves nothing)');
+    });
+    await ctx.step('closed and opened again: the empty app, and Settings → Erase deletes it', async () => {
+      await phone.stop();
+      await as('chmod 700 no_backup/wg-aside-1.leveldb');
+      page = await phone.openTo('app', 'after the erase that did not finish');
+      expect((await aside()).includes('wg-aside-1.leveldb'), 'a start deleted it');
+      const again = page.waitForEvent('framenavigated', { timeout: 60_000 });
+      await eraseFromSettings();
+      await again;
+      expect((await phone.outcome(page)) === 'app', 'no app after the erase');
       expect(!(await aside()).length, `after the erase: ${await aside()}`);
     });
   } finally {
