@@ -6,9 +6,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { JSDOM } from 'jsdom';
 
 import { mountTelegram } from '../telegram.js';
+import { limitReturnUploads, recomputeOnReturn } from '../reminders.js';
+import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 import { createApiRouter } from '../apishim.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import { installDialogs, answerDialog } from './helpers/dialogs.js';
+
+const { recomputeAndPush } = vi.hoisted(() => ({ recomputeAndPush: vi.fn(async () => {}) }));
+vi.mock('../reminders.js', async (importOriginal) => ({ ...(await importOriginal()), recomputeAndPush }));
 
 let dom;
 let app;
@@ -392,6 +397,153 @@ describe('telegram.js onboarding module', () => {
     await vi.waitFor(() => {
       if (!fetch.mock.calls.some(([u, o]) => u === '/api/telegram' && o && o.method === 'DELETE')) throw new Error('not unlinked yet');
     });
+  });
+
+  // med-w6gx.58: the server erased the reminder text at the unlink, so linking
+  // the same bot again repaints the page and uploads the schedule once.
+  it('unlink then relink of the same bot uploads the schedule again', async () => {
+    recomputeAndPush.mockClear();
+    const ctx = { accountId: 'a' };
+    dom.window.MedTrackerCloud = { ctx };
+    let state = 'linked';
+    global.fetch = fetchStub({
+      '/api/telegram/status': () => ({ ok: true, json: async () => ({ enabled: true, state, bot_username: 'mt_abc_bot' }) }),
+      'DELETE /api/telegram': { ok: true, json: async () => ({}) },
+      'POST /api/telegram/byo': { ok: true, json: async () => ({ bot_username: 'mt_abc_bot' }) },
+    });
+    await mountTelegram(app, {});
+    app.querySelector('#tg-unlink').dispatchEvent(new dom.window.Event('click'));
+    await answerDialog(dom.window.document, true);
+    await vi.waitFor(() => expect(app.querySelector('#tg-byo-submit')).not.toBeNull());
+    expect(recomputeAndPush).not.toHaveBeenCalled(); // a page opened linked, and the unlink, upload nothing
+
+    vi.useFakeTimers();
+    app.querySelector('#tg-byo-token').value = '1:token';
+    app.querySelector('#tg-byo-submit').dispatchEvent(new dom.window.Event('click'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(app.dataset.tgState).toBe('bot_created');
+    await vi.advanceTimersByTimeAsync(2500); // Start was tapped before the first poll
+    vi.useRealTimers();
+    expect(app.dataset.tgState).toBe('linked');
+    await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalledTimes(1));
+    expect(recomputeAndPush).toHaveBeenCalledWith(ctx);
+  });
+
+  // The unlink blanks the server's rows without a write here, so the return
+  // upload's 10-minute limit must not swallow the repair, also when Start is
+  // pressed with this page closed. Real recomputeOnReturn and pushSchedule.
+  function returnUploads(accountId, state) {
+    const ctx = { accountId };
+    dom.window.MedTrackerCloud = { ctx };
+    const records = createInMemoryRecordsPort({
+      reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery: 'telegram', verbosity: 'detailed' }],
+    });
+    const seen = { puts: 0 };
+    global.fetch = fetchStub({
+      '/api/telegram/status': () => (typeof state() === 'number'
+        ? { ok: false, status: state(), json: async () => ({}) }
+        : { ok: true, json: async () => ({ enabled: true, state: state(), bot_username: 'mt_abc_bot' }) }),
+      'DELETE /api/telegram': { ok: true, json: async () => ({}) },
+      'PUT /api/push/schedule': () => { seen.puts += 1; return { ok: true, status: 204 }; },
+    });
+    return { seen, records, back:() => recomputeOnReturn(ctx, { records, timeZone: 'UTC' }) };
+  }
+
+  it('opening Settings without a bot keeps the 10-minute limit', async () => {
+    limitReturnUploads(true); // module state, as a fresh page has it
+    const { seen, back } = returnUploads('acct-no-bot', () => 'none');
+    await back();
+    for (let visit = 0; visit < 2; visit += 1) {
+      delete app.dataset.tgState; // Settings builds a new container per visit
+      await mountTelegram(app, {});
+      expect(app.dataset.tgState).toBe('none');
+      await new Promise((r) => setTimeout(r, 20)); // a wrong lift comes after an import
+      await back();
+    }
+    expect(seen.puts).toBe(1);
+  });
+
+  it('a link change between two Settings visits lifts the limit, a 5xx does not', async () => {
+    limitReturnUploads(true);
+    recomputeAndPush.mockClear();
+    let state = 'linked';
+    const { seen, back, records } = returnUploads('acct-elsewhere', () => state);
+    const visit = async () => { delete app.dataset.tgState; await mountTelegram(app, {}); };
+    await visit();
+    await back();
+    state = 503;
+    await visit();
+    await new Promise((r) => setTimeout(r, 20));
+    await back();
+    expect(seen.puts).toBe(1);
+
+    state = 'none'; // unlinked on another device
+    await visit();
+    await vi.waitFor(async () => { await back(); expect(seen.puts).toBe(2); });
+    expect(recomputeAndPush).not.toHaveBeenCalled();
+    const real = await vi.importActual('../reminders.js');
+    recomputeAndPush.mockImplementationOnce((ctx) => real.recomputeAndPush(ctx, { records, timeZone: 'UTC' }));
+    state = 'linked';
+    await visit();
+    await vi.waitFor(() => expect(seen.puts).toBe(3));
+    await new Promise((r) => setTimeout(r, 20));
+    await back(); // the upload after the link counts: the limit is back
+    expect(seen.puts).toBe(3);
+  });
+
+  it('upload, unlink, relink: a return within 10 minutes uploads again', async () => {
+    limitReturnUploads(true);
+    const { seen, back } = returnUploads('acct-limit', () => 'linked');
+    await back();
+    await back();
+    expect(seen.puts).toBe(1); // the limit
+
+    await mountTelegram(app, {});
+    app.querySelector('#tg-unlink').dispatchEvent(new dom.window.Event('click'));
+    await answerDialog(dom.window.document, true);
+    await vi.waitFor(() => expect(app.dataset.tgState).toBe('none'));
+    await vi.waitFor(async () => { await back(); expect(seen.puts).toBe(2); }); // unlinked: blank rows
+    app.replaceChildren();
+    app.remove(); // left Settings; the bot is linked again in Telegram, unseen
+    await back();
+    expect(seen.puts).toBe(3);
+  });
+
+  // A page waiting for Start, driven poll by poll: each entry of polls is one
+  // /status answer, the last one repeats.
+  async function waitForStart(polls) {
+    recomputeAndPush.mockClear();
+    dom.window.MedTrackerCloud = { ctx: { accountId: 'a' } };
+    const bot = (state) => ({ ok: true, json: async () => ({ enabled: true, state, bot_username: 'mt_abc_bot' }) });
+    const answers = [bot('bot_created'), ...polls.map((p) => (typeof p === 'number' ? { ok: false, status: p, json: async () => ({}) } : bot(p)))];
+    global.fetch = fetchStub({ '/api/telegram/status': () => (answers.length > 1 ? answers.shift() : answers[0]) });
+    vi.useFakeTimers();
+    await mountTelegram(app, {});
+  }
+
+  it('a 5xx from /status while waiting for Start keeps waiting, then uploads once', async () => {
+    allowConsoleNoise();
+    await waitForStart([503, 'linked']);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(app.dataset.tgState).toBe('bot_created');
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(app.dataset.tgState).toBe('linked');
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+    await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalledTimes(1));
+  });
+
+  it('a rejected upload after linking is tried once more, never in a loop', async () => {
+    allowConsoleNoise();
+    await waitForStart(['linked']);
+    recomputeAndPush.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'));
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(2500);
+    await vi.waitFor(() => expect(recomputeAndPush).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+    expect(recomputeAndPush).toHaveBeenCalledTimes(2);
   });
 
   it('omits the open-bot link when linked without a bot_username (bd med-tgop)', async () => {

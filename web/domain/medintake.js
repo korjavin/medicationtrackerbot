@@ -10,7 +10,8 @@
 // a slot that came from an APPROVED tz transition plan's steps, unioned in
 // via planDosesWithTzPlan, see tzplan.js). Merge fields (bd med-wi09.11, see
 // mergeIntake): rev, acted_at, via (app|mcp|telegram|native — the channel the
-// action came through), tz, snoozed_at; optional note, conflict. UNTAKEN is an
+// action came through), tz, snoozed_at; optional note, undone_at (when a take was
+// last reverted; read by a Merge only, skipCorrects), conflict. UNTAKEN is an
 // explicit undo: it reads as due, and the wire shape reports it as PENDING.
 //
 // Evidence stored, occurrences derived (bd med-wi09.12): nothing writes a
@@ -97,10 +98,29 @@ const VIA_RANK = { app: 3, mcp: 3, telegram: 2, native: 2 };
 const OPEN_STATUSES = new Set(['PENDING', 'UNTAKEN']);
 const NON_STATUS_FIELDS = new Set(['snoozed_until', 'snoozed_at', 'conflict', 'clientTs', 'recordType']);
 
-// An undo keeps the taken_at it reverts in the row's note.
-function untakenNote(intake, fields) {
-  if (fields.status !== 'UNTAKEN' || !intake || !intake.taken_at) return fields;
-  return { ...fields, note: `Undone; was taken at ${intake.taken_at}` };
+// An action that moves a dose off TAKEN stamps when (`undone_at`; a later skip
+// keeps it), and an undo keeps the taken_at it reverts in the row's note.
+const UNDONE_NOTE = 'Undone; was taken at ';
+function untakenNote(intake, fields, nowMs) {
+  if (!intake || intake.status !== 'TAKEN' || !fields.status || fields.status === 'TAKEN') return fields;
+  const out = { ...fields, undone_at: new Date(nowMs).toISOString() };
+  return fields.status === 'UNTAKEN' && intake.taken_at ? { ...out, note: `${UNDONE_NOTE}${intake.taken_at}` } : out;
+}
+
+// Does this skipped row correct that taken one (bd med-yhhj): was a take undone
+// here after it (`takenActionMs`, when the taken row was answered)? The note
+// stands in on a row from before `undone_at`, or one an older app undid again
+// (it copies the old `undone_at`, so the note names a later take): it must name
+// this very take or one after it.
+// ponytail: on such a row a take whose time was edited to an earlier one before
+// the undo reads as unknown, so taken wins.
+export function skipCorrects(skipped, taken, takenActionMs) {
+  const note = String(skipped.note || '');
+  const undoneTake = note.startsWith(UNDONE_NOTE) ? Date.parse(note.slice(UNDONE_NOTE.length)) : NaN;
+  const undoneAt = Date.parse(skipped.undone_at);
+  if (Number.isFinite(undoneAt) && !(undoneTake > undoneAt)) return undoneAt > takenActionMs;
+  return Date.parse(skipped.acted_at) > takenActionMs
+    && (undoneTake === Date.parse(taken.taken_at) || undoneTake >= takenActionMs);
 }
 
 export function intakeRev(row) {
@@ -1122,7 +1142,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
         : null;
       // A revert to PENDING is an undo: stored as UNTAKEN (bd med-wi09.11).
       const status = up.status === 'PENDING' && !OPEN_STATUSES.has(prevStatus) ? 'UNTAKEN' : up.status;
-      await putIntake(acted(intake, untakenNote(intake, { status, taken_at: takenAt }), nowMs), intake, touched);
+      await putIntake(acted(intake, untakenNote(intake, { status, taken_at: takenAt }, nowMs), nowMs), intake, touched);
       updated++;
     }
     await stock.mirrorMany(touched);
@@ -1137,8 +1157,25 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // forecast) is confirm-or-create at its exact id (getIntake).
   // takenAt (optional, the take sheet's "Time taken") back-dates taken_at;
   // clientTs stays now so the write still wins LWW.
+  // `failed` (only when > 0) counts the named doses that are not TAKEN
+  // afterwards, with a `failures` row each as in act(): not_found, or
+  // not_pending for one marked skipped — so a caller never reads 'confirmed' as
+  // "all logged" (bd med-w6gx.55). `unchanged` (only when > 0) counts the doses
+  // that were TAKEN before (bd med-w6gx.60).
   async function confirmSchedule({ scheduledAt, medicationIds = [], intakeIds = [], takenAt } = {}) {
     const nowMs = now();
+    let unchanged = 0;
+    const failures = [];
+    const take = async (id, intake) => {
+      if (intake && intake.status === 'TAKEN') { unchanged++; return; }
+      if (intake && !OPEN_STATUSES.has(intake.status)) { failures.push({ id, reason: 'not_pending' }); return; }
+      if (!intake || !(await putIntake(acted(intake, { status: 'TAKEN', taken_at: takenIso }, nowMs), intake, touched))) failures.push({ id, reason: 'not_found' });
+    };
+    const confirmed = () => ({
+      status: 'confirmed',
+      ...(unchanged ? { unchanged } : {}),
+      ...(failures.length ? { failed: failures.length, failures } : {}),
+    });
     const takenMs = takenAt ? Date.parse(takenAt) : NaN;
     const takenIso = new Date(Number.isFinite(takenMs) ? takenMs : nowMs).toISOString();
     const touched = new Set();
@@ -1146,13 +1183,9 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     if (intakeIds.length > 0) {
       const ids = uniqueIds(intakeIds);
       const resolve = await resolver(ids);
-      for (const id of ids) {
-        const intake = resolve.get(id);
-        if (!intake || !OPEN_STATUSES.has(intake.status)) continue;
-        await putIntake(acted(intake, { status: 'TAKEN', taken_at: takenIso }, nowMs), intake, touched);
-      }
+      for (const id of ids) await take(id, resolve.get(id));
       await stock.mirrorMany(touched);
-      return { status: 'confirmed' };
+      return confirmed();
     }
 
     const scheduledAtMs = Date.parse(scheduledAt);
@@ -1162,13 +1195,11 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       const intake = intakes.find((i) => String(i.medication_id) === String(medId)
         && Date.parse(i.scheduled_at) === scheduledAtMs)
         || (Number.isFinite(scheduledAtMs) ? await getIntake(slotId(medId, scheduledAtMs)) : null);
-      if (intake && OPEN_STATUSES.has(intake.status)) {
-        await putIntake(acted(intake, { status: 'TAKEN', taken_at: takenIso }, nowMs), intake, touched);
-      }
+      await take(medId, intake);
     }
     await stock.mirrorMany(touched);
 
-    return { status: 'confirmed' };
+    return confirmed();
   }
 
   // POST /api/doses/act (bd med-wi09.2) — one explicit action on explicit
@@ -1281,7 +1312,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
         next = { taken_at: takenIso };
       }
 
-      const record = acted(intake, untakenNote(intake, next), nowMs);
+      const record = acted(intake, untakenNote(intake, next, nowMs), nowMs);
       if (!(await putIntake(record, intake, touched))) { fail(occId, 'not_found'); continue; }
       result.updated++;
       result.doses.push(toResponse(record));
@@ -1301,7 +1332,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     for (const id of ids) {
       const intake = resolve.get(id);
       if (!intake || intake.status !== 'TAKEN') continue;
-      await putIntake(acted(intake, untakenNote(intake, { status: 'UNTAKEN', taken_at: null }), nowMs), intake, touched);
+      await putIntake(acted(intake, untakenNote(intake, { status: 'UNTAKEN', taken_at: null }, nowMs), nowMs), intake, touched);
       cancelledCount++;
     }
     await stock.mirrorMany(touched);

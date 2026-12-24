@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../../../../..');
+const UTILS_JS = path.join(REPO_ROOT, 'web/static/js/core/utils.js');
 const SYNC_JS = path.join(REPO_ROOT, 'web/static/js/sync.js');
 
 function evalWithSourceURL(window, source, scriptPath) {
@@ -21,8 +22,8 @@ export function loadSyncEnv() {
 
   const { window } = dom;
 
-  const source = fs.readFileSync(SYNC_JS, 'utf8');
-  evalWithSourceURL(window, source, SYNC_JS);
+  // utils.js first, as index.html loads them.
+  for (const file of [UTILS_JS, SYNC_JS]) evalWithSourceURL(window, fs.readFileSync(file, 'utf8'), file);
 
   return {
     window,

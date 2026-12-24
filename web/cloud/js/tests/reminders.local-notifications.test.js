@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
 import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
-import { recomputeAndPush, recomputeOnArrival, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
+import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
@@ -20,12 +20,15 @@ vi.mock('../push.js', () => ({ pushSchedule: vi.fn(async () => {}), sendTestPush
 // localRecordsPort(origin): local mode's port (sync.js localRecordsPort, the
 // same IndexedDB store whatever the origin; only the origin decides whether a
 // write repaints); a test that sets localStore.port gets that in-memory store.
-const localStore = vi.hoisted(() => ({ port: null }));
+// So the app's log is not checked here (helpers/shell-log.js): no store.
+// localStore.token stands in for the write journal's position (changesSince).
+const localStore = vi.hoisted(() => ({ port: null, token: null }));
 vi.mock('../sync.js', async (importOriginal) => {
   const real = await importOriginal();
   return {
     ...real,
     requestFreshDrain: vi.fn(async () => true),
+    changesSince: (...a) => (localStore.token ? { token: localStore.token, ids: null } : real.changesSince(...a)),
     recordsPort: (c) => (c && c.testPort) || real.recordsPort(c),
     localRecordsPort: vi.fn((origin) => localStore.port || real.localRecordsPort(origin)),
   };
@@ -67,6 +70,53 @@ describe('recomputeAndPush hands the horizon to LocalNotifications in the iOS ap
     vi.useRealTimers();
     delete globalThis.LocalNotifications;
     vi.restoreAllMocks();
+  });
+
+  // The return upload refills Telegram text an unlink erased: a push-only
+  // account has none, so its web page uploads nothing extra.
+  it('recomputeOnReturn uploads for telegram and both, never for webpush', async () => {
+    for (const [delivery, puts] of [['webpush', 0], ['telegram', 1], ['both', 1]]) {
+      pushSchedule.mockClear();
+      await recomputeOnReturn({ accountId: `acct-return-${delivery}` }, { records: fakeRecords(seed(delivery)), timeZone: 'UTC' });
+      expect(pushSchedule, delivery).toHaveBeenCalledTimes(puts);
+    }
+  });
+
+  it('recomputeOnReturn: returns during one slow upload share it', async () => {
+    const web = { accountId: 'acct-return-burst' };
+    const back = () => recomputeOnReturn(web, { records: fakeRecords(seed('telegram')), timeZone: 'UTC' });
+    let done;
+    pushSchedule.mockReturnValueOnce(new Promise((resolve) => { done = resolve; }));
+    const burst = [back(), back(), back()];
+    await vi.waitFor(() => expect(pushSchedule).toHaveBeenCalledTimes(1));
+    burst.push(back());
+    done();
+    await Promise.all(burst);
+    await back();
+    expect(pushSchedule).toHaveBeenCalledTimes(1);
+  });
+
+  // med-w6gx.58: a web page back in front uploads, except within 10 minutes of
+  // its last accepted upload with nothing written since.
+  it('recomputeOnReturn: once per 10 minutes, a write or a failed upload lifts the limit', async () => {
+    const web = { accountId: 'acct-return' };
+    const back = () => recomputeOnReturn(web, { records: fakeRecords(seed('telegram')), timeZone: 'UTC' });
+    pushSchedule.mockRejectedValueOnce(new Error('offline'));
+    await expect(back()).rejects.toThrow('offline');
+    await back();
+    await back();
+    expect(pushSchedule).toHaveBeenCalledTimes(2);
+
+    localStore.token = 'written';
+    await back();
+    await back();
+    expect(pushSchedule).toHaveBeenCalledTimes(3);
+
+    vi.setSystemTime(NOW_MS + 10 * 60_000);
+    await back();
+    await back();
+    expect(pushSchedule).toHaveBeenCalledTimes(4);
+    localStore.token = null;
   });
 
   it('web (no LocalNotifications, or unsupported): relay upload only', async () => {
@@ -1086,9 +1136,9 @@ describe('a pull that brought records reschedules the device (med-inf4.11)', () 
     expect(pushSchedule.mock.calls.length).toBe(puts);
   });
 
-  // The writing device PUTs its horizon; every accepted PUT drops the relay's
-  // unsent due rows (internal/cloudstore/push.go ReplaceScheduleFenced), so an
-  // arrival must never PUT — and so never reaches rebuildAfterPull's drain.
+  // The writing device PUTs its horizon; every accepted PUT replaces the
+  // account's whole one (internal/cloudstore/push.go ReplaceScheduleFenced), so
+  // an arrival must never PUT — and so never reaches rebuildAfterPull's drain.
   it('an arrival sends no PUT /api/push/schedule', async () => {
     const records = createInMemoryRecordsPort(repeatVault());
     const shell = shellFake(true);

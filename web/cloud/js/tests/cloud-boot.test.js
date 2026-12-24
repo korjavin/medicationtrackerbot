@@ -345,9 +345,42 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     expect(seen).toEqual([['a', true]]);
   });
 
+  // bd med-zhrx: a sync that found another clock offset uploads the reminders
+  // once more, debounced (sync.js noteServerDate decides when).
+  it('schedules one full reminder recompute when a sync finds another clock offset', async () => {
+    let drainOpts;
+    const scheduled = [];
+    await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => async () => null },
+        'sync.js': {
+          pullOnOpen: async () => {},
+          pulledThisSession: () => false,
+          hasCaughtUp: async () => true,
+          startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+          getSyncStatus: async () => ({ authExpired: false }),
+        },
+        'reminders.js': { scheduleReminderRecompute: (...args) => scheduled.push(args), recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    await flush();
+    const base = scheduled.length;
+    drainOpts.onSkewChange();
+    await flush();
+    expect(scheduled.slice(base)).toEqual([[expect.objectContaining({ accountId: 'a' })]]);
+  });
+
   // bd med-3p2h.4: a phone Take drained while the page is hidden keeps its
   // "not logged" report for the drain this recompute starts.
-  it('in a shell with local notifications, the page becoming visible recomputes; becoming hidden does not', async () => {
+  // med-w6gx.58: a web page returns through recomputeOnReturn, the same upload
+  // with a 10-minute limit. Both upload at the cold open (the waitFor below).
+  it.each([
+    ['in a shell with local notifications', true, 1, 0],
+    ['on the web', false, 0, 1],
+  ])('%s, the page becoming visible recomputes; becoming hidden does not', async (_where, shell, full, onReturn) => {
     const dom = new JSDOM('<!doctype html><html><head></head><body></body></html>');
     const doc = dom.window.document;
     let state = 'visible';
@@ -355,9 +388,10 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     vi.stubGlobal('document', doc);
     try {
       const recomputeAndPush = vi.fn(async () => {});
+      const recomputeOnReturn = vi.fn(async () => {});
       await runBoot({
         // Mirrors native/local-notifications.js isSupported() / onAction(fn) (:24, :80).
-        setupWindow(win) { win.LocalNotifications = { isSupported: () => true, onAction() {} }; },
+        setupWindow(win) { win.LocalNotifications = { isSupported: () => shell, onAction() {} }; },
         modules: {
           'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
           'apishim.js': { installApiShim: () => async () => null },
@@ -368,7 +402,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
             startReconnectAutoDrain: () => () => {},
             getSyncStatus: async () => ({}),
           },
-          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush },
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush, recomputeOnReturn },
           'mcp-responder.js': { refreshResponder: () => {} },
         },
       });
@@ -381,8 +415,10 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       recomputeAndPush.mockClear();
       await turn('hidden');
       expect(recomputeAndPush).not.toHaveBeenCalled();
+      expect(recomputeOnReturn).not.toHaveBeenCalled();
       await turn('visible');
-      expect(recomputeAndPush).toHaveBeenCalledTimes(1);
+      expect(recomputeAndPush).toHaveBeenCalledTimes(full);
+      expect(recomputeOnReturn).toHaveBeenCalledTimes(onReturn);
     } finally {
       vi.unstubAllGlobals();
       dom.window.close();
@@ -1843,6 +1879,30 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     const planned = (id) => expect.objectContaining({ medication_id: id, merged: true, regen_floor: new Date(`${today}T00:00:00`).toISOString() });
     expect(rows).toEqual([planned(7), planned(8)]);
     expect(rows.filter((r) => r.boundary).map((r) => r.medication_id)).toEqual([7]);
+  });
+
+  // bd med-yhhj: one dose on both sides. The account's row that stands keeps its
+  // queued write; the one the file's later answer replaces loses it.
+  it('merge drops the pending write of a dose the file answered later, and of no other', async () => {
+    const dose = (id, status, at) => ({
+      recordType: 'intake', recordId: `intake-7-${id}`, clientTs: 5, deleted: false, medication_id: 7, status, rev: 1, via: 'app', acted_at: `2026-07-08T${at}:00Z`,
+    });
+    const mine = [dose(1, 'UNTAKEN', '08:00'), dose(2, 'UNTAKEN', '12:00')];
+    const theirs = [dose(1, 'TAKEN', '10:00'), dose(2, 'TAKEN', '10:00')];
+    const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => mine });
+    const { window } = await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+        'sync.js': sync.mod,
+        '/domain/vault.js': { ...VAULT_MOD, vaultToRecords: () => theirs },
+        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
+    expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['intake-7-1']));
+    expect(sync.calls.replaced.map((r) => [r.recordId, r.status, r.rev]).sort()).toEqual([['intake-7-1', 'TAKEN', 2], ['intake-7-2', 'UNTAKEN', 1]]);
   });
 
   it('merge also refuses to touch anything before the account cursor exists', async () => {

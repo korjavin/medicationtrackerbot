@@ -81,7 +81,7 @@ const errorLinePath = (path) => path.split('/')
 const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim cloud-boot connectors crypto devices '
     + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
-    + 'local-boot localdb local-policy local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
+    + 'local-boot localdb local-log local-lost local-policy local-state local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
     + 'mcp-pairing mcp-remote mcp-responder notification-actions operator-name passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
     + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
@@ -541,8 +541,9 @@ window.MedTrackerCloudReady = (async function boot() {
             return hasUserContent(await readAllLiveRecords(ctx));
         },
         // mode 'merge' (bd med-o7zq.38): keep every record here and add the
-        // file's absent ones (vault.js mergeRecords, receiver wins). Pending
-        // writes stay queued: they are rows of the receiver, so they win too.
+        // file's absent ones (vault.js mergeRecords: the receiver's row stands,
+        // except a dose the file answered later). Pending writes of the rows
+        // that stand stay queued.
         // source 'move' (bd med-w6gx.37): the local → cloud pickup. The phone-only
         // app sends no name anywhere, so records that replace an account's from
         // there carry on without RxNav: with no register in the file the stored
@@ -596,7 +597,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 // receiver row, so it won the merge and its op flushes after
                 // the snapshot unchanged (a floored placeholder that yielded
                 // is dropped by the overlay). Except a receiver row the merge
-                // rewrote (weight trends rewalked, a vitals day gaining the
+                // rewrote (a dose the file answered later, weight trends rewalked, a vitals day gaining the
                 // file's samples, the general settings gaining the fields they lack): the overlay would lay its old copy back, so
                 // its pending op goes (under the same lock); the snapshot
                 // carries the row.
@@ -1062,7 +1063,14 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then((m) => m.recomputeOnArrival(ctx, info))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // A sync found this device's clock off by another amount than the last
+        // schedule upload was cut at (bd med-zhrx): upload once more, debounced.
+        const onSkewChange = () => {
+            import('/js/reminders.js')
+                .then((m) => m.scheduleReminderRecompute(ctx))
+                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        };
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
@@ -1120,20 +1128,19 @@ window.MedTrackerCloudReady = (async function boot() {
         // The iOS app shell keeps this page alive across app switches, so an
         // unlock happens once while "open the app" happens many times — and the
         // phone holds only 64 reminders (bd med-w6gx.5). Re-schedule each time
-        // the app comes back to the front. Never on the web.
+        // the app comes back to the front. A web page does too, at most every
+        // 10 minutes unless something was written (recomputeOnReturn).
         let localNotifications = false;
         try { localNotifications = window.LocalNotifications?.isSupported?.() === true; } catch { /* native/ stub */ }
-        if (localNotifications) {
-            const reschedule = () => import('/js/reminders.js')
-                .then(({ recomputeAndPush }) => recomputeAndPush(ctx))
-                .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
-            document.addEventListener('visibilitychange', () => {
-                if (document.visibilityState === 'visible') reschedule();
-            });
-            // A Take / Snooze pressed on a notification while this page is
-            // live (bd med-inf4.5): the recompute replays it first.
-            window.LocalNotifications.onAction?.(reschedule);
-        }
+        const reschedule = () => import('/js/reminders.js')
+            .then((m) => (localNotifications ? m.recomputeAndPush(ctx) : m.recomputeOnReturn(ctx)))
+            .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+        globalThis.document?.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') reschedule();
+        });
+        // A Take / Snooze pressed on a notification while this page is
+        // live (bd med-inf4.5): the recompute replays it first.
+        if (localNotifications) window.LocalNotifications.onAction?.(reschedule);
         // Safari evicts the push subscription of a PWA left unopened for a few
         // days, and nothing used to notice — reminders stopped forever, with no
         // signal, on a medication tracker (med-d5t.3). If permission is still

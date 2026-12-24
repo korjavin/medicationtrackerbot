@@ -7,7 +7,7 @@
 // docs/cloud-mode.md Onboarding ("install first, then enable push").
 import { encryptPushPayload, toBase64 } from './crypto.js';
 import { getOrCreateNK, hasRichNotifications, disableRichNotifications, WRITE_HEADERS, markUpdateRequired } from './sync.js';
-import { openDb } from './localdb.js';
+import { openDb, TxError } from './localdb.js';
 import { reminderDeeplink } from './reminder-deeplink.js';
 import { doseRefireText } from '../../domain/reminders.js';
 import { isIOS, isMobile } from './platform.js';
@@ -79,7 +79,7 @@ async function writeReminders(list) {
       const tx = db.transaction('device', 'readwrite');
       tx.objectStore('device').put(list, REMINDERS_KEY);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
     });
   } finally {
     db.close();
@@ -449,7 +449,9 @@ async function pushScheduleInner(ctx, reminders, pref = {}, fence = null, dueSlo
     if (needsText) {
       entry.tg_text = verbosity === 'generic' ? (r.genericText || r.text) : r.text;
       // Medication entries carry an "s:<slotUnix>" stem; the relay turns it into
-      // Confirm/Snooze buttons. BP/weight reminders have no stem and no buttons.
+      // Confirm/Snooze buttons. BP/weight ("bp:"/"wt:"), tracker ("tr:") and
+      // recurring workout ("w:") reminders carry their own stem and buttons; low
+      // stock, digest and ad-hoc workouts have none. Under 'webpush' no row has one.
       // Safe at either verbosity: the slot instant is already fire_at_unix.
       if (r.callback) entry.tg_callback = r.callback;
       // The med identity the message names, carried ON THE ROW so a Confirm tap

@@ -18,6 +18,7 @@ func TestReplaceScheduleChains_InsertCutoff(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	linkTestBot(t, r, acc.ID)
 	slot := now.Add(-10 * time.Minute)
 	stem := fmt.Sprintf("s:%d", slot.Unix())
 	fence := &ScheduleFence{BasedOnSeq: 0, Generation: 2}

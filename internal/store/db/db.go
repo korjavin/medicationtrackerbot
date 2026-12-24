@@ -24,7 +24,7 @@ type DB struct {
 }
 
 // Open opens a SQLite database at the given path with the project's standard
-// pragmas (WAL journal, 5s busy_timeout) and connection-pool limit
+// pragmas (WAL journal, 5s busy_timeout, secure_delete) and connection-pool limit
 // (MaxOpenConns=1, to avoid WAL-writer contention).
 //
 // Migrations are NOT run here — see (*DB).Migrate. Callers that need a
@@ -36,11 +36,13 @@ func Open(path string) (*DB, error) {
 	// when another process (litestream) holds the WAL write lock. With
 	// MaxOpenConns=1 read-only txs lose no concurrency. busy_timeout goes in
 	// the DSN so it holds for every pooled connection, not just the first.
+	// secure_delete too (bd med-w6gx.59): deleted and overwritten content is
+	// zeroed in its page. Full ON: FAST leaves the pages of the freelist as they are.
 	sep := "?"
 	if strings.Contains(path, "?") {
 		sep = "&"
 	}
-	sdb, err := sql.Open("sqlite", path+sep+"_txlock=immediate&_pragma=busy_timeout(5000)")
+	sdb, err := sql.Open("sqlite", path+sep+"_txlock=immediate&_pragma=busy_timeout(5000)&_pragma=secure_delete(1)")
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}

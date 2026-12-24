@@ -214,7 +214,12 @@ The server is a **blind alarm clock**. It cannot compute "when is the next
 dose" — the client does:
 
 1. The client computes every reminder for the next horizon and uploads
-   `(fire_at, app_ciphertext)` rows, replace-all per sync.
+   `(fire_at, app_ciphertext)` rows, replace-all per sync. A row already due
+   but not sent yet survives the replace (bd med-4tkg): the relay sends it at
+   its next tick, unless the upload names the same instant again. What the
+   upload leaves out as already past is decided on the server's time, the
+   device clock minus the measured skew when that is 10 s or more (bd med-zhrx); the phone's own
+   schedule keeps the device clock.
 2. At `fire_at` the relay wraps that ciphertext in RFC 8291 Web Push
    encryption per subscription and sends. Two independent layers: the push
    service cannot read RFC 8291 payloads, and the server cannot read the app
@@ -271,9 +276,14 @@ user never answered (med-9bmb).
 The sent row keeps the callback stem and the ids (only `ct`/`tg_text` are
 scrubbed on send), so a tap resolves for 48h after the last send —
 `ScrubSentPushIdentity`, run by the relay's hourly sweep, expires them at the
-same window the retired `slotmeds` records used. A tap with no ids (a reminder
-pushed before this shipped, or one older than that window) applies nothing and
-says so, rather than guessing from a time band.
+same window the retired `slotmeds` records used. An unlink of the bot clears
+the ids at once, on sent rows too (med-w6gx.58). A tap with no ids (a reminder
+pushed before this shipped, one older than that window, or one from before an
+unlink of the same bot) saves nothing, rather than guessing from a time band:
+the relay answers it with an alert ("This reminder is out of date, so nothing
+was saved. Open the app to check this dose."), seals no event, and leaves the
+message and the slot's repeats as they are (med-w6gx.61). A failed lookup is
+not "no ids": it asks for another tap.
 
 **Subscription eviction** is reconciled on every boot: `ensurePushSubscription()`
 demands a live `pushManager.getSubscription()` and re-subscribes if it is gone,

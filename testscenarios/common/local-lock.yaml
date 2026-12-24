@@ -9,8 +9,11 @@ steps:
   - Unlock with Face ID, fingerprint or the device PIN
 invariants:
   - Coming back from the background shows the lock screen, not the data
+  - The system's prompt opens by itself once on every return and stays until it is answered or cancelled
   - The device credential unlocks it
   - A failed or cancelled unlock stays locked, with no prompt loop; Unlock tries again
+  - "On iPhone: going Home while switching the lock on or off never leaves the lock on and the data open; a yes that arrives after Home does not open the app, and the App lock row shows the real state"
 covered_by:
-  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded
-  ios: ios/UITests/FlowQALockTests.swift#testLocalLock
+  android: android/qa/scenarios/local-lock.mjs#localLock  # real system PIN/background/cancel/wrong/retry/unlock; authenticated disable and verified secure=false/lock=false cleanup; secure credential captures are black, system package/native state asserted and field resource recorded; android/qa/scenarios/lock-prompt.mjs: the prompt on 60 returns, a late focus, split screen, screen off, rotation, a notification tap, Home over the prompt
+  ios: ios/UITests/FlowQALockTests.swift#testLocalLock  # and #testLocalLockHome: Home while switching on and off, prompt open and with the yes held until the background; forced order in ios/Tests/main.swift
+source: [med-5yht, med-o7zq.48]

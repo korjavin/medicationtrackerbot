@@ -6,7 +6,7 @@
 // clientTs; recordsPort() below exposes the generic list/put/del trio that
 // web/domain/'s domain modules are built on.
 import { encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, toBase64, fromBase64, gzip, gunzip, isGzip } from './crypto.js';
-import { cachedDb, dropCachedDb, onCachedDbDropped } from './localdb.js';
+import { cachedDb, dropCachedDb, onCachedDbDropped, TxError } from './localdb.js';
 import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
@@ -233,29 +233,38 @@ async function getKData(ctx) {
 
 // Run fn against the shared cached connection. If the handle was closed out from
 // under us (versionchange, external close), db.transaction() throws
-// InvalidStateError — drop the cache, reopen once, and retry.
-async function withDb(fn) {
+// InvalidStateError — drop the cache, reopen once, and retry. Local mode refuses
+// the retry too (localStoreDropped, at the end): the reopened store may be empty.
+async function withDb(fn, { probe = false } = {}) {
+  const use = (db) => {
+    if (localStoreGone && !probe) throw new LocalStoreGoneError();
+    return fn(db);
+  };
   let db = await cachedDb();
   try {
-    return await fn(db);
+    return await use(db);
   } catch (err) {
     if (err && err.name === 'InvalidStateError') {
+      if (!probe) localStoreDropped();
       dropCachedDb();
       db = await cachedDb();
-      return await fn(db);
+      return await use(db);
     }
-    throw err;
+    // A bare failed request (reqToPromise): from here on it can't be mistaken
+    // for a cancelled network call, which has the same name, AbortError.
+    throw err instanceof DOMException ? new TxError({ error: err }) : err;
   }
 }
 
 // One readwrite transaction over `names`; resolves fn(tx)'s result on commit.
-function withTx(names, fn) {
+function withTx(names, fn, options) {
   return withDb((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction(names, 'readwrite');
+    const tx = db.transaction(names, 'readwrite', options);
     const result = fn(tx);
+    // Handled by the caller only if the transaction completes.
+    Promise.resolve(result).catch(() => {});
     tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
 }
 
@@ -264,9 +273,9 @@ async function withStore(storeName, mode, fn) {
     const tx = db.transaction(storeName, mode);
     const store = tx.objectStore(storeName);
     const result = fn(store);
+    Promise.resolve(result).catch(() => {}); // as in withTx
     tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
 }
 
@@ -512,7 +521,12 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // moved on since the caller captured it (bd med-7jgk).
 // `armImport` (cloud import only, bd med-yrq1): set forceSnapshotPending in the
 // replace's own tx, whatever cleared it since markForceSnapshotPending.
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false } = {}) {
+// `afterLoss` (local mode's loss screen only): leave the mark that this restore
+// is complete, in the replace's own tx (RESTORED_KEY, probeLocalRecords).
+// `newLog` (local mode only; undefined = never look): to the app's own log these
+// rows are a new store, so the generation changes in the replace's own tx:
+// whenever the store had one, and with true also when it had none.
+export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -626,7 +640,9 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         tx.abort();
       }
     };
-    const held = await withTx(['records', 'pending', 'sync_meta'], (tx) => inGen(tx.objectStore('sync_meta'), epoch, () => {
+    const stores = ['records', 'pending', 'sync_meta'];
+    if (newLog !== undefined) stores.push('device');
+    const held = await withTx(stores, (tx) => inGen(tx.objectStore('sync_meta'), epoch, () => {
       const store = tx.objectStore('records');
       const queue = tx.objectStore('pending');
       const dropIfStill = (id, token) => {
@@ -654,6 +670,20 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
         if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
         if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
+        if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
+        if (newLog === undefined) return;
+        const device = tx.objectStore('device');
+        const had = device.get(LOG_GEN_KEY);
+        had.onsuccess = guard(tx, () => {
+          // A store without a generation may be one that lost its data and
+          // started empty, so what log there is may be the lost records'. The
+          // mark is written whether a generation is or not, and never taken
+          // back here: that log may still be the active one.
+          if (afterLoss || had.result === undefined) device.put(true, LOG_KEEP_KEY);
+          if (!newLog && had.result === undefined) return;
+          device.delete(logWaitRange());
+          device.put(crypto.randomUUID(), LOG_GEN_KEY);
+        });
       });
     })).catch((err) => { throw thrown || err; });
     return held.ok;
@@ -756,15 +786,16 @@ async function readPending() {
 // med-wi09.14): the pulled cursor and the pending-queue size, read in one
 // transaction so a flush cannot slip between them. seq is null before
 // bootstrap. The horizon is fenced only when pending is 0: then every local
-// write has a server seq at or below the cursor.
+// write has a server seq at or below the cursor. skewMs is how far this device's
+// clock is ahead of the server's, 0 when never measured (noteServerDate).
 async function readHorizonBasis() {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(['sync_meta', 'pending'], 'readonly');
     const seqReq = tx.objectStore('sync_meta').get('localLastSeq');
+    const skewReq = tx.objectStore('sync_meta').get('clockSkewMs');
     const countReq = tx.objectStore('pending').count();
-    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result });
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0 });
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
 }
 
@@ -1032,7 +1063,13 @@ function nextClientTs(existing, proposed, skewMs) {
 // Learn the server's clock from any sync response, at no cost: net/http sets a
 // `Date` header on every one, and it is readable same-origin. The RTT is folded
 // into the estimate, which is irrelevant against a minutes-scale threshold.
-async function noteServerDate(res) {
+// A request that took longer than the fetch timeout, or less than no time, by
+// the device's clock was slept through or had the clock set meanwhile: the jump
+// would read as skew, so it measures nothing (bd med-zhrx). Date.now(), not
+// performance.now(), which may stand still during sleep.
+async function noteServerDate(res, startedAt) {
+  const tookMs = Date.now() - startedAt;
+  if (tookMs < 0 || tookMs >= SYNC_FETCH_TIMEOUT_MS) return;
   const header = res && res.headers && typeof res.headers.get === 'function' ? res.headers.get('Date') : null;
   if (!header) return;
   const serverMs = Date.parse(header);
@@ -1044,8 +1081,20 @@ async function noteServerDate(res) {
   // on every sync for no gain.
   if (Math.abs(skewMs - (meta.clockSkewMs || 0)) > 1000) {
     await writeMeta({ clockSkewMs: skewMs });
+    // The last schedule upload was cut at the replaced value (bd med-zhrx).
+    if (onSkewChange && Math.abs(uploadSkewMs(skewMs) - uploadSkewMs(meta.clockSkewMs)) > MIN_UPLOAD_SKEW_MS) onSkewChange();
   }
 }
+
+// The skew as the reminder schedule upload reads it (reminders.js, bd
+// med-zhrx): a small one is network delay, not a wrong clock. Write stamps and
+// the clock warning keep the raw value.
+const MIN_UPLOAD_SKEW_MS = 10_000;
+export function uploadSkewMs(skewMs) {
+  return Math.abs(skewMs) >= MIN_UPLOAD_SKEW_MS ? skewMs : 0;
+}
+// Installed by startReconnectAutoDrain: the measured skew moved by more than that.
+let onSkewChange = null;
 
 // --- remote sync ---------------------------------------------------------
 
@@ -1260,6 +1309,7 @@ async function pullTail(ctx) {
     // floor is meaningless. Bail; the next open retries bootstrap first.
     if (meta.localLastSeq === null) return;
     let res;
+    const startedAt = Date.now();
     try {
       res = await timedFetch(`/api/sync/ops?since=${meta.localLastSeq}&limit=${OPS_PAGE_LIMIT}`);
     } catch {
@@ -1267,7 +1317,7 @@ async function pullTail(ctx) {
       return;
     }
     // Cheapest possible clock reference: the response's own `Date` header.
-    await noteServerDate(res);
+    await noteServerDate(res, startedAt);
     if (!res.ok) {
       if (isAuthExpiredStatus(res.status)) {
         authExpired = true;
@@ -1361,8 +1411,7 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
     const all = tx.objectStore('records').getAll();
     const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
     tx.oncomplete = () => resolve({ records: all.result, importGen: gen.result });
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }));
   // gzip the JSON before encryption so the ciphertext (POST body) shrinks ~10x;
   // bootstrap sniffs the gzip magic bytes on decrypt. AAD/nonce unchanged.
@@ -1809,6 +1858,7 @@ async function flushPendingUnlocked(ctx) {
       return true;
     }
     let res;
+    const startedAt = Date.now();
     try {
       res = await timedFetch('/api/sync/ops', {
         method: 'POST',
@@ -1865,7 +1915,7 @@ async function flushPendingUnlocked(ctx) {
     }
     offline = false;
     authExpired = false;
-    await noteServerDate(res);
+    await noteServerDate(res, startedAt);
     const { assigned } = await res.json();
     // Cleared on the first batch the server accepts: the quota was raised, or
     // the user freed space. Reset the permanent-error streak too — the server is
@@ -2044,7 +2094,7 @@ export async function requestFreshDrain(ctx) {
 // Installed by startReconnectAutoDrain: runs after every requestDrain settles.
 let onDrainSettled = null;
 
-export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled } = {}) {
+export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled, onSkewChange: onSkew } = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
   let debounce = null;
   const surface = onAuthExpired ? () => onAuthExpired() : null;
@@ -2054,6 +2104,8 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
   // Fired once, the first time any push (drain or a write's inline flush) hits 426.
   const surfaceUpdate = onUpdate ? () => onUpdate() : null;
   onUpdateRequired = surfaceUpdate;
+  const skewMoved = onSkew ? () => onSkew() : null;
+  onSkewChange = skewMoved;
   // A return coalesced with an 'online' inside the debounce still marks the drain.
   let resume = false;
   const trigger = (fromVisible = false) => {
@@ -2077,6 +2129,7 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
     if (onDrainAuthExpired === surface) onDrainAuthExpired = null;
     if (onDrainSettled === settled) onDrainSettled = null;
     if (onUpdateRequired === surfaceUpdate) onUpdateRequired = null;
+    if (onSkewChange === skewMoved) onSkewChange = null;
     clearTimeout(debounce);
     window.removeEventListener('online', trigger);
     document.removeEventListener('visibilitychange', onVisible);
@@ -2234,6 +2287,47 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
   return stamped;
 }
 
+// What the person is told when the store itself failed a save, in whatever form
+// (bd med-9h3o): a failed transaction ("Connection is closing.", a full disk, no
+// error at all), a connection that is gone, a database that does not open. Any
+// other error is returned as it is: a refusal by the domain layer or the server.
+// Never "not saved, try again": a disk that fills up during the commit can leave
+// the row in the browser's log, and one tap can be several saves, the first of
+// them stored. `saveUnsure`: shown without "Error: " (core/api.js).
+const STORE_ERRORS = ['InvalidStateError', 'QuotaExceededError', 'UnknownError'];
+export function saveFailure(err) {
+  const byStore = err instanceof TxError || err instanceof LocalStoreGoneError
+    || (err instanceof DOMException && STORE_ERRORS.includes(err.name));
+  if (!byStore) return err;
+  const full = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
+  const text = `This may not have been saved. Check that it's there before you save it again.${full ? ' Your phone may be full.' : ''}`;
+  return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true });
+}
+
+// So that "check that it's there" shows the store and not the memo from before
+// the save. Only over `db`, the connection the save ran on: opening the database
+// again on a full phone can lose it (bd med-4kmt.20), and another connection,
+// opened after the browser closed this one, may show a new, empty store, which
+// the memos would hand to the reminders. So on a closed one, once the store is
+// gone, or without an answer in a second, nothing is read and nothing is
+// dropped. The rows go into the memos, so the screen's own read needs no
+// connection either.
+async function rereadOpenStore(db, recordType, recordId) {
+  if (localStoreGone) return;
+  const gen = recordsChangeCount;
+  try {
+    const rows = await Promise.race([
+      reqToPromise(db.transaction('records', 'readonly').objectStore('records').index('recordType').getAll(recordType)),
+      new Promise((done) => { setTimeout(done, 1_000); }),
+    ]);
+    if (!rows || localStoreGone || recordsChangeCount !== gen) return;
+    afterPut({ recordType, recordId });
+    rows.sort((a, b) => b.clientTs - a.clientTs);
+    rawMemo.set(recordType, rows);
+    recordsMemo.set(recordType, rows.filter((r) => !r.deleted));
+  } catch { /* closed */ }
+}
+
 // The storage half of writeRecord, shared with localRecordsPort. Atomic w.r.t.
 // replaceAllRecords' clear (see withRecordsLock): the record and its 'pending'
 // row must both be visible, or neither, when a concurrent bootstrap snapshots
@@ -2287,6 +2381,8 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
   // followed by two re-points is a derived row at clientTs 2 (bd med-qsq3).
   const derived = ifAbsent || ifMatchTs !== undefined;
   await withRecordsLock(async () => {
+    // The other store: without an account it is the app's own log, below.
+    const stores = ['records', pending ? 'pending' : 'device'];
     // Compare, put and pending row in ONE readwrite transaction (bd med-q6l3,
     // med-ynmd, med-hw4s): the module lock serializes this tab only, and
     // IndexedDB's readwrite transactions are what serialize tabs, so another
@@ -2294,8 +2390,13 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     // crash or other tab's replace can see the record without its pending row.
     // A put throwing in the callback aborts the tx; `thrown` keeps its error.
     let thrown;
-    const next = await withTx(pending ? ['records', 'pending'] : ['records'], (tx) => new Promise((resolve, reject) => {
+    let db;
+    const next = await withTx(stores, (tx) => new Promise((resolve, reject) => {
+      db = tx.db;
       const store = tx.objectStore('records');
+      // Read here, never remembered: another page may have begun the log since.
+      // Asked for first, so it is answered when the row is.
+      const logGen = pending ? null : tx.objectStore('device').get(LOG_GEN_KEY);
       const req = store.get(record.recordId);
       req.onsuccess = () => {
         let row;
@@ -2309,6 +2410,7 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
           try {
             store.put(row);
             if (pending) queuePending(tx.objectStore('pending'), record.recordId, recordType, derived);
+            if (logGen?.result !== undefined) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
           } catch (err) {
             thrown = err;
             tx.abort();
@@ -2318,7 +2420,10 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
         resolve(row);
       };
       req.onerror = () => reject(req.error);
-    })).catch((err) => { throw thrown || err; });
+    })).catch(async (err) => {
+      if (!thrown && err instanceof TxError) await rereadOpenStore(db, recordType, record.recordId);
+      throw thrown || err;
+    });
     wrote = Boolean(next);
     if (wrote) afterPut(next);
   });
@@ -2363,7 +2468,8 @@ export function recordsPort(ctx, origin = ORIGIN_EXTERNAL, { deferFlush = false 
     // stamped committed row, or null when fn refused.
     update: (recordType, recordId, fn) => writeRecord(ctx, recordType, { recordId }, origin, { flush, update: fn }),
     del: (recordType, recordId) => writeRecord(ctx, recordType, { recordId, clientTs: Date.now(), deleted: true }, origin, { flush }),
-    // { seq, pending } for the relay fence (bd med-wi09.14, reminders.js).
+    // { seq, pending, skewMs } for the relay PUT (bd med-wi09.14, med-zhrx,
+    // reminders.js).
     horizonBasis: async () => {
       await bootstrapIfNeeded(ctx);
       return readHorizonBasis();
@@ -2380,7 +2486,11 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
   // Named modes, so `ifMatchTs` and `update` can never be passed in each other's slot.
   const write = async (recordType, record, { ifAbsent = false, ifMatchTs, update = null } = {}) => {
     const { stamped, wrote } = await stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, skewMs: 0, pending: false });
-    if (wrote) notifyRecordsChanged([recordType], origin);
+    if (wrote) {
+      notifyRecordsChanged([recordType], origin);
+      if (localCommitHook) localCommitHook(stamped);
+      if (logWaiting) logWaiting();
+    }
     return stamped;
   };
   return {
@@ -2402,6 +2512,232 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
 export function readAllLocalRecords() {
   return readAllRecords();
 }
+
+// Local mode's start check (local-state.js, bd med-4kmt.2). One callback per
+// page, called with every row a localRecordsPort write put, AFTER its commit
+// (onLocalWrite above fires before it, and not for derived writes). It must be
+// synchronous and must not throw.
+let localCommitHook = null;
+export function onLocalCommit(fn) {
+  localCommitHook = fn;
+}
+
+// --- The app's own log, the store's half (bd med-4kmt.14.3; local-log.js) ---
+// Keys in the 'device' store, local mode only:
+//   'logGen'         which log belongs to this store. A new one before every
+//                    begin and by every replace of the whole store, never
+//                    removed. It does not say that the shell has that log.
+//   'logKeep'        a restore from the loss screen, or over a store without a
+//                    generation: the log there is may be the lost records' and
+//                    is to be kept. Removed once the shell confirmed the new
+//                    log. A store with it never counts as one that lost its
+//                    data, also without a generation.
+//   'logFilled'      a generation: its log holds every row that does not wait,
+//                    but is not complete, as some row is refused. Removed
+//                    before every begin and once the log is complete.
+//   ['logWait', id]  row `id` is not known to be in the log. Written in the
+//                    row's own transaction (stampAndPut) whenever the store
+//                    has a generation, also in a page that sends nothing; its value is the
+//                    row's stamp. An array: some ids are numbers (a medicine
+//                    from a backup file), and 1 and '1' are two rows.
+const LOG_GEN_KEY = 'logGen';
+const LOG_KEEP_KEY = 'logKeep';
+const LOG_FILLED_KEY = 'logFilled';
+const logWaitKey = (id) => ['logWait', id];
+const logWaitRange = () => IDBKeyRange.bound(['logWait'], ['logWait', []]); // an array sorts after every number and string
+
+// `fn` is called after each local commit, to send what waits. It must be
+// synchronous and must not throw. Whether a save waits does not depend on it.
+let logWaiting = null;
+export function onLogWaiting(fn) {
+  logWaiting = fn;
+}
+
+export async function readLogGen() {
+  const [gen, keep, filled] = await withStore('device', 'readonly', (store) => Promise.all([
+    reqToPromise(store.get(LOG_GEN_KEY)), reqToPromise(store.get(LOG_KEEP_KEY)), reqToPromise(store.get(LOG_FILLED_KEY)),
+  ]));
+  return { gen: gen ?? null, keep: keep === true, filled: gen !== undefined && filled === gen };
+}
+
+export function clearLogKeep() {
+  return deleteDeviceValue(LOG_KEEP_KEY);
+}
+
+export function clearLogFilled() {
+  return deleteDeviceValue(LOG_FILLED_KEY);
+}
+
+// The store's new generation, for the begin that follows. New at every begin:
+// a second page that still fills the log before this one must not be able to
+// go on in the new one and call it complete. Strict: a power cut that took it
+// out of the store again would leave a log that belongs to no store.
+export async function mintLogGen() {
+  const gen = crypto.randomUUID();
+  await withTx(['device'], (tx) => {
+    const store = tx.objectStore('device');
+    store.delete(LOG_FILLED_KEY);
+    store.put(gen, LOG_GEN_KEY);
+  }, { durability: 'strict' });
+  return gen;
+}
+
+// Up to `limit` stored rows, tombstones included: those that wait (but for the
+// ones in `except`, id → stamp, unless saved again since), or with `after` in the options every row past that id
+// (undefined: from the first). null: the store carries another generation.
+export function readRowsForLog(gen, { limit, except, ...walk }) {
+  return withDb((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(['records', 'device'], 'readonly');
+    const records = tx.objectStore('records');
+    const device = tx.objectStore('device');
+    let rows = null;
+    const own = device.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      rows = [];
+      if ('after' in walk) {
+        const all = records.getAll(walk.after === undefined ? undefined : IDBKeyRange.lowerBound(walk.after, true), limit);
+        all.onsuccess = () => { rows = all.result; };
+        return;
+      }
+      // Never the whole list: it can be as long as the store.
+      const most = limit + except.size;
+      const keys = device.getAllKeys(logWaitRange(), most);
+      const stamps = device.getAll(logWaitRange(), most);
+      stamps.onsuccess = () => {
+        const ids = keys.result.map(([, id]) => id).filter((id, i) => except.get(id) !== stamps.result[i]);
+        for (const id of ids.slice(0, limit)) {
+          const row = records.get(id);
+          row.onsuccess = () => { if (row.result) rows.push(row.result); };
+        }
+      };
+    };
+    tx.oncomplete = () => resolve(rows);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+  }));
+}
+
+// The fill is through but for these ids. They wait from here on, so the next
+// start sends them and not the whole store again.
+export function markLogFilled(gen, ids) {
+  return withTx(['records', 'device'], (tx) => {
+    const device = tx.objectStore('device');
+    const own = device.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      device.put(gen, LOG_FILLED_KEY);
+      for (const id of ids) {
+        const row = tx.objectStore('records').get(id);
+        row.onsuccess = () => { if (row.result) device.put(row.result.clientTs, logWaitKey(id)); };
+      }
+    };
+  });
+}
+
+export function countLogWaiting() {
+  return withStore('device', 'readonly', (store) => reqToPromise(store.count(logWaitRange())));
+}
+
+// These rows are in the log of `gen` now. Each stops waiting, unless it was
+// saved again since: that left a newer stamp under the key. Nothing does when
+// the store has moved on to another log.
+export function confirmLogged(gen, rows) {
+  return withTx(['device'], (tx) => {
+    const store = tx.objectStore('device');
+    const own = store.get(LOG_GEN_KEY);
+    own.onsuccess = () => {
+      if (own.result !== gen) return;
+      for (const { recordId, clientTs } of rows) {
+        const key = logWaitKey(recordId);
+        const req = store.get(key);
+        req.onsuccess = () => { if (req.result === clientTs) store.delete(key); };
+      }
+    };
+  });
+}
+
+// Set by the loss screen's restore, in the transaction that wrote its records
+// (rule S12): a store that carries it holds that whole file, whatever the
+// shell's state still says. Not a record, so never exported. A lost database
+// takes it along.
+const RESTORED_KEY = 'restoredAfterLoss';
+export function clearRestoredMark() {
+  return withStore('sync_meta', 'readwrite', (store) => { store.delete(RESTORED_KEY); });
+}
+
+// What the store holds, read-only, each stopping at the first hit: it runs at
+// every start. It alone still reads once the store is gone (below).
+//   any       a row at all
+//   kept      the data this store once had was not wiped: a row of `types`,
+//             tombstones included (an entry is never removed, only marked), or
+//             rows next to a replace's importGen (its file may hold no entry).
+//             Every start writes rows of its own, the ledger cut, so `any`
+//             alone is also true over a store that lost everything.
+//   content   a live row of `types`; not looked for when `live` is false
+//   restored  the mark above
+// pageOpen: the app runs, so a closed connection is reported like any other
+// read's, and the store is not reopened behind its back.
+export function probeLocalRecords(types, { live = true, pageOpen = false } = {}) {
+  return withDb((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(['records', 'sync_meta'], 'readonly');
+    const store = tx.objectStore('records');
+    const found = { any: false, kept: false, content: false, restored: false };
+    const mark = tx.objectStore('sync_meta').get(RESTORED_KEY);
+    mark.onsuccess = () => { found.restored = mark.result === true; };
+    const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
+    const left = [...types];
+    const nextType = () => {
+      if (!left.length) return;
+      const req = store.index('recordType').openCursor(left.shift());
+      req.onsuccess = () => {
+        const row = req.result;
+        if (!row) { nextType(); return; }
+        found.kept = true;
+        if (!live) return;
+        if (row.value.deleted) row.continue();
+        else found.content = true;
+      };
+    };
+    const first = store.openKeyCursor();
+    first.onsuccess = () => {
+      found.any = !!first.result;
+      if (found.any) nextType();
+    };
+    tx.oncomplete = () => {
+      if (found.any && gen.result !== undefined) found.kept = true;
+      resolve(found);
+    };
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
+  }), { probe: !pageOpen });
+}
+
+// The database went away under an open local-mode page (local-state.js, rule
+// S10): deleted, or its connection closed by the browser. `fn` is asked
+// synchronously, once; when it answers true, every read and write through this
+// module is refused from that moment, for the rest of the page: a write would
+// land in the new, empty store and hide the loss, a read would hand the phone
+// an empty reminder list. Never set on an account page.
+// A write can meet the closed handle (InvalidStateError in withDb) before the
+// browser's close event arrives, and reopening would make that event an
+// orphan's (localdb.js dropCache), so both report here.
+let localGoneHook = null;
+let localStoreGone = false;
+export class LocalStoreGoneError extends Error {
+  constructor() {
+    super('The app lost its connection to your records and is reloading. This was not saved.');
+    this.name = 'LocalStoreGoneError';
+  }
+}
+export function onLocalStoreGone(fn) {
+  localGoneHook = fn;
+  localStoreGone = false;
+}
+// The same refusal, asked for by local-state.js itself.
+export function refuseLocalStore() { localStoreGone = true; }
+function localStoreDropped() {
+  if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook() === true;
+}
+onCachedDbDropped(({ wiped } = {}) => { if (wiped) localStoreDropped(); });
 
 // --- NK (push notification key) provisioning (Task 6, docs/cloud-crypto.md
 // "The push key (NK)") -------------------------------------------------

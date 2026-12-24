@@ -3,17 +3,21 @@ name: iOS
 # macOS minutes cost ~10x Linux and mobile CI was removed once for spend
 # (med-2ue): this runs ONLY on ios/, this file, or the web app the build
 # bundles for local mode (bd med-o7zq.4), or by hand. See docs/ios.md.
+# On a PR the Mac `build` runs only when the PR changes ios/, this file or
+# tests/visual/ (the `gate` job, bd med-bxwp); web-only PRs start no Mac.
+# Pushes to master and dispatches never ask the gate.
 # deploy.yml ignores ios/** and this file, so iOS-only merges never redeploy.
 # The `visual` job (Simulator screenshots, bd med-y5xx.3) is opt-in on top:
 # PR label `ios-visual`, or a dispatch with visual=true. So is the `qa` job
 # (flow QA on the Simulator, bd med-w6gx.23): PR label `ios-qa`, or qa=true.
-# qa runs as fourteen restartable qa-part jobs (bd med-5yr8): account (offline
+# qa runs as restartable qa-part jobs (bd med-5yr8): account (offline
 # account, account gone, ceremony exit), core (core local, FlowQATests,
 # Health write-back), data (backup, stash) and rest (every other class,
 # today Lock + Navigation), update (A/B banner), degraded (boot recovery),
 # eu (EU register), move (local-to-cloud account half), health and health-denied (separate Health permission states),
-# held (open-session refresh), reminders and reminders-denied, and pull-delete
-# (account pull and deletion), joined by the `qa` gate. Lists: env QA_PARTS.
+# held (open-session refresh), reminders and reminders-denied, pull-delete
+# (account pull and deletion), swipe (session exercises) and local-state (the
+# lost database, bd med-4kmt.6), joined by the `qa` gate. Lists: env QA_PARTS.
 on:
   push:
     branches: [master]
@@ -27,6 +31,8 @@ on:
     branches: [master]
     # labeled: adding `ios-visual` / `ios-qa` starts the visual / qa job (build skips that event).
     types: [opened, synchronize, reopened, labeled]
+    # Keep web/** here: this filter also applies to labeled events, so without
+    # it the labels would do nothing on a web-only PR. `gate` skips the build.
     paths:
       - 'ios/**'
       - '.github/workflows/ios.yml'
@@ -58,13 +64,14 @@ on:
         type: boolean
         default: false
       qa_parts:
-        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,rest; implies qa, never the qa gate); empty with qa = all + the gate
+        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,local-state,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
         type: string
         default: ''
 
 # The flow-QA parts' XCTest classes: the one list both the named parts'
 # -only-testing and rest's -skip-testing come from (bd med-5yr8). A class in
 # no list runs in rest; move it into a part when rest passes ~8 min of flows.
+# Class/test names one test: the two of food-entries take 15 min each.
 env:
   QA_PARTS: >-
     {"account": ["FlowQAOfflineAccountTests", "FlowQAAccountGoneTests", "FlowQACeremonyExitTests"],
@@ -80,7 +87,12 @@ env:
      "reminders": ["FlowQARemindersTests"],
      "reminders-denied": ["FlowQARemindersDeniedTests"],
      "ios-settings": ["FlowQAIOSSettingsTests"],
-     "pull-delete": ["FlowQAPullDeleteTests"]}
+     "pull-delete": ["FlowQAPullDeleteTests"],
+     "swipe": ["FlowQAWorkoutSwipeTests"],
+     "local-state": ["FlowQALocalStateTests"],
+     "food-swipe": ["FlowQAFoodSwipeTests"],
+     "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
+     "food-entries-timer": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipeWithoutScrollend"]}
   # Fixed green references in seconds: core/data/update from 42923864088
   # (restore from attempt 2), degraded from 42921440898, and backup chain,
   # account/rest from 42915152895 attempt 1, testMedsFocusWholeSlot from
@@ -157,10 +169,32 @@ jobs:
           path: evidence/
           retention-days: 3
 
+  # Does this PR need the Mac build (bd med-bxwp)? Only an explicit "no iOS
+  # change" answers false; a git error answers true.
+  gate:
+    if: github.event_name == 'pull_request' && github.event.action != 'labeled'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.check.outputs.build }}
+    steps:
+      # The PR's merge commit and its parents: HEAD^1 is the base it merges into.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: check
+        run: |
+          build=true
+          if git diff --quiet HEAD^1 HEAD -- ios tests/visual .github/workflows/ios.yml; then build=false; fi
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: gate
     # Simulator flags AND modifier-only dispatches must never reach TestFlight.
     # A default dispatch still intentionally runs the distribution build.
-    if: github.event.action != 'labeled' && !inputs.visual && !inputs.qa && !inputs.health_diagnostic && !inputs.health_sign && !inputs.visual_scenes && !inputs.qa_parts
+    # !cancelled() lets it run after a skipped gate (push, dispatch) or a failed
+    # one; both leave the output empty, which is not 'false', so it builds.
+    if: github.event.action != 'labeled' && !inputs.visual && !inputs.qa && !inputs.health_diagnostic && !inputs.health_sign && !inputs.visual_scenes && !inputs.qa_parts && !cancelled() && needs.gate.outputs.build != 'false'
     # Job-level, so a visual run never cancels a build or a TestFlight dispatch.
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
@@ -198,7 +232,7 @@ jobs:
       - name: Check first-run links, local document responses, the local lock, reminder paths, diagnostics, base.post and push wake
         working-directory: ios
         run: |
-          swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o "$RUNNER_TEMP/accounturl-check"
+          swiftc -D DEBUG App/AccountURL.swift App/LocalOrigin.swift App/LocalApp.swift App/LocalLock.swift App/ReminderPath.swift App/Move.swift App/LocalState.swift App/Diag.swift App/BasePost.swift App/Push.swift Tests/main.swift -o "$RUNNER_TEMP/accounturl-check"
           "$RUNNER_TEMP/accounturl-check"
 
       # build-for-testing: the app plus the MedTrackerUITests bundle (bd
@@ -382,8 +416,10 @@ jobs:
 
   # Visual QA on the Simulator (bd med-y5xx.3, docs/design/ios-visual-testing.md):
   # every scene of tests/visual/scenes.json on a 390pt and a 440pt iPhone, as
-  # the `ios-visual` artifact. Full runs report scene/probe failures as warnings;
-  # explicit visual_scenes runs instead fail on any XCTest error.
+  # the `ios-visual` artifact. Full runs report scene/probe failures as warnings
+  # and fail only on a device with no screenshots, none of its web scenes, or
+  # none from some scene to the end of its list (stopped early, bd med-tu1f);
+  # explicit visual_scenes runs also fail on any XCTest error.
   # One device per job (bd med-y5xx.12): booting both in one job is serial,
   # and overlapping boots starved the scenes; `visual-merge` joins them.
   visual:
@@ -485,7 +521,7 @@ jobs:
             xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
               -only-testing:MedTrackerUITests/VisualQATests -destination "platform=iOS Simulator,id=$udid" \
               -derivedDataPath build/sim -resultBundlePath "build/$dev.xcresult" < /dev/null \
-              | grep -E ' error: |Added attachment|Test Case|Executed|\*\* TEST'
+              | tee "$RUNNER_TEMP/$dev-xcodebuild.log" | grep -E ' error: |Added attachment|Test Case|Executed|\*\* TEST'
             test_status=${PIPESTATUS[0]}
             [ "$test_status" -eq 0 ] || echo "::warning::$dev: some scenes failed (see the errors above)"
             out="$GITHUB_WORKSPACE/shots/$dev"
@@ -502,6 +538,12 @@ jobs:
                   case "$name" in *.png|*.json) cp "$raw/$file" "$out/$name" ;; esac
                 done
             fi
+            # A failed scene's how and when (bd med-z3vh): XCTest's own recording
+            # of the run (kept only when a scene failed) and every step's time.
+            if [ "$test_status" -ne 0 ]; then
+              mkdir -p "$RUNNER_TEMP/failure"
+              cp "$RUNNER_TEMP/$dev-xcodebuild.log" "$raw"/*.mp4 "$RUNNER_TEMP/failure/" || true
+            fi
             ls -l "$out"
             echo "::endgroup::"
             if [ -n "$VISUAL_SCENES" ] && [ "$test_status" -ne 0 ]; then exit "$test_status"; fi
@@ -512,18 +554,42 @@ jobs:
         env:
           SCENES: ${{ inputs.visual_scenes || steps.scenes.outputs.list }}
         run: |
-          scenes="$(tr ',' ' ' <<< "$SCENES")"
-          broken=""
+          # In catalog order, as VisualQATests runs them: visual_scenes can come in any.
+          scenes="$(jq -r --arg s "$SCENES" '($s | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $want | .scenes[].name | select(IN($want[]))' tests/visual/scenes.json)"
+          broken="" no_web="" early=""
           {
             echo "## iOS visual QA (${{ matrix.width }}pt, part ${{ matrix.shard }}/${{ matrix.shards }})"
             echo
-            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence-only; explicit \`visual_scenes\` runs fail on XCTest errors."
+            echo "Artifact \`ios-visual\`: \`<device>/<scene>.png\` plus the probe report \`<scene>.json\`, and \`compare/\` (diffs against master, in the visual-merge job). Full runs are evidence: they fail only on a device with no screenshots, none of its web scenes, or none from some scene to the end of its list (stopped early); explicit \`visual_scenes\` runs also fail on XCTest errors."
             while IFS='=' read -r dev udid; do
               d="shots/$dev"
               n="$(find "$d" -name '*.png' 2>/dev/null | wc -l | tr -d ' ')"
-              [ "$n" -gt 0 ] || broken="$broken $dev"
+              # The native scenes need no web page: their PNGs alone don't show
+              # that the app came up (bd med-zuef, run 51120139416).
+              # Every scene that ran left a picture, in this order: the ones after
+              # the last picture (`cut`) never ran (bd med-tu1f).
+              web=0 web_shot=0 missing="" cut="" not_ok=""
+              for s in $scenes; do
+                if [ -f "$d/$s.png" ]; then cut=""; else missing="$missing $s" cut="$cut $s"; fi
+                if [ -f "$d/$s.png" ] && [[ "$s" != native-* ]] && ! jq -e '.ok' "$d/$s.json" >/dev/null 2>&1; then not_ok="$not_ok $s"; fi
+                if [[ "$s" != native-* ]]; then
+                  web=$((web + 1))
+                  if [ -f "$d/$s.png" ]; then web_shot=$((web_shot + 1)); fi
+                fi
+              done
+              if [ "$n" -eq 0 ]; then broken="$broken $dev"
+              elif [ "$web" -gt 0 ] && [ "$web_shot" -eq 0 ]; then no_web="$no_web $dev"
+              fi
+              if [ -n "$cut" ]; then
+                early=1
+                echo "::error title=ios-visual $dev::stopped before its planned scenes were done, never shot:$cut" >&2
+              fi
               echo
               echo "### $dev ($n PNGs)"
+              echo
+              echo "- Stopped early, never shot:${cut:- none}"
+              echo "- Without a picture:${missing:- none}"
+              echo "- Picture with a probe report missing or not ok:${not_ok:- none}"
               echo
               echo "| scene | png | probes |"
               echo "|---|---|---|"
@@ -540,9 +606,11 @@ jobs:
               done
             done < "$RUNNER_TEMP/devices"
           } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$no_web" ]; then echo "::error::no web scene screenshots from:$no_web"; fi
           if [ ! -s "$RUNNER_TEMP/devices" ] || [ -n "$broken" ]; then
             echo "::error::no screenshots from:${broken:- any device}"; exit 1
           fi
+          [ -z "$no_web$early" ]
 
       - uses: actions/upload-artifact@v4
         if: always() && steps.scenes.outputs.run == 'true'
@@ -551,6 +619,15 @@ jobs:
           path: shots/
           retention-days: 1
           if-no-files-found: warn
+
+      # Not named ios-visual-*: visual-merge would keep the recording for 90 days.
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scenes.outputs.run == 'true'
+        with:
+          name: visual-failure-${{ matrix.width }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/failure/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Flow QA on the Simulator (bd med-w6gx.23, docs/ios.md "Flow QA
   # (Simulator)"): the MedTrackerUITests flows, local mode, one 390pt device

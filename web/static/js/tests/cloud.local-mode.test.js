@@ -22,6 +22,7 @@ import { createApiRouter, installApiShim, materializationSettled } from '../../.
 import { LOCAL_EFFECTS, shellPost, BASE_POST_PATHS, registerLocalEgress, egressIdle } from '../../../cloud/js/local-policy.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
@@ -37,11 +38,13 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
     'utf8',
 ));
 
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test.
+const appLog = useShellLog();
+const MODULES = appLog.modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
-};
+});
 
 // The last test's install-time ledger-cut write may still be running; let it
 // settle so it never lands in the fresh store (bd med-o7zq.40).
@@ -190,6 +193,135 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         const direct = await env.window.apiCallDirect('/api/bp?days=60');
         expect(direct).toHaveLength(1);
         expect(fetched.filter((u) => u.includes('/api/'))).toEqual([]);
+    });
+
+    // bd med-9h3o. Seen on Android WebView 124 with a full disk (Actions run
+    // 51526427864, android-qa-db-loss-fpilot, logcat 06:35:37.563-582): one save
+    // refused with "QuotaExceededError: Encountered disk full while committing
+    // transaction.", the browser closed the connection, and the next save's
+    // request failed with AbortError while tx.error was still null, so apiCall
+    // failed on null.message and the person got no message.
+    describe.each(['local', 'account'])('a save the store itself fails (%s mode)', (mode) => {
+        const TEXT = "This may not have been saved. Check that it's there before you save it again.";
+        const FULL = `${TEXT} Your phone may be full.`;
+        const alerts = () => [...env.window.document.querySelectorAll('.mt-confirm-modal')];
+        const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=1000')).map((w) => w.weight);
+        const { put } = globalThis.IDBObjectStore.prototype;
+        afterEach(async () => {
+            globalThis.IDBObjectStore.prototype.put = put;
+            vi.restoreAllMocks();
+            if (mode === 'local') return;
+            // The app's log is local mode's only: these rows never go there.
+            await deleteDb();
+            appLog.lost();
+        });
+
+        // The next weight fails. 'refused': the browser aborts the save, so the
+        // pending put fails with AbortError before tx.error is set. 'disk full':
+        // the error comes at the commit, and the row is stored all the same.
+        // 'closed': the same without an error object, on a connection that is gone.
+        function failNextSave(how) {
+            globalThis.IDBObjectStore.prototype.put = function (...args) {
+                const req = put.apply(this, args);
+                if (args[0]?.recordType !== 'weight') return req;
+                globalThis.IDBObjectStore.prototype.put = put;
+                const tx = this.transaction;
+                if (how === 'refused') queueMicrotask(() => tx.abort());
+                else tx.oncomplete = () => {
+                    if (how === 'closed') tx.db.close();
+                    else if (how === 'closing') tx.error = new DOMException('Connection is closing.', 'UnknownError');
+                    else tx.error = new DOMException('Encountered disk full while committing transaction.', 'QuotaExceededError');
+                    tx.onabort({ target: tx });
+                };
+                return req;
+            };
+        }
+
+        beforeEach(async () => {
+            allowConsoleNoise();
+            if (mode === 'local') return;
+            const db = await openDb();
+            await new Promise((resolve) => {
+                const tx = db.transaction('sync_meta', 'readwrite');
+                tx.objectStore('sync_meta').put(0, 'localLastSeq'); // bootstrapped
+                tx.oncomplete = resolve;
+            });
+            db.close();
+            // No reminder recompute: it would outlive the test and fail in the next one (this ctx has no keys).
+            env.window.offlineAwareApiCall = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
+                timeZone: 'UTC', origin: 'ui', effects: { scheduleReminderRecompute: () => {} },
+            });
+        });
+
+        it('a weight: one message, the form stays with what was typed, and Save works again', async () => {
+            const { window, document } = env;
+            window.loadWeightLogs = async () => {}; // the list's own reads would outlive the test
+            window.showWeightModal();
+            document.getElementById('weight-value').value = '77.7';
+            failNextSave('refused');
+            await window.handleWeightSubmit(new window.Event('submit')).catch(() => {});
+            await vi.waitFor(() => expect(alerts()).toHaveLength(1));
+            expect(alerts()[0].textContent).toContain(TEXT);
+            expect(alerts()[0].textContent).not.toMatch(/Error:|full/);
+            expect(document.getElementById('weight-modal').classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('weight-value').value).toBe('77.7');
+            expect(await weights()).toEqual([]);
+            alerts()[0].querySelector('button').click();
+            await window.handleWeightSubmit(new window.Event('submit'));
+            expect(await weights()).toEqual([77.7]);
+        });
+
+        it('stored after all on a full disk: the message says so, and the app shows the store, not the state before', async () => {
+            const { window } = env;
+            expect(await weights()).toEqual([]);
+            failNextSave('disk full');
+            expect(await window.apiCall('/api/weight', 'POST', { weight: 80 })).toBeNull();
+            expect(alerts()).toHaveLength(1);
+            expect(alerts()[0].textContent).toContain(FULL);
+            expect(await weights()).toEqual([80]);
+        });
+
+        it.each([
+            ['the save ends with "Connection is closing."', () => failNextSave('closing')],
+            ['the read before the save fails', () => {
+                const { getAll } = globalThis.IDBIndex.prototype;
+                vi.spyOn(globalThis.IDBIndex.prototype, 'getAll').mockImplementation(function (...args) {
+                    const req = getAll.apply(this, args);
+                    const tx = this.objectStore.transaction;
+                    queueMicrotask(() => { try { tx.abort(); } catch { /* the second one of it */ } });
+                    return req;
+                });
+            }],
+            ['no transaction can be started', () => {
+                const { transaction } = globalThis.IDBDatabase.prototype;
+                vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode, ...rest) {
+                    if ([].concat(names).includes('records')) throw new DOMException('The database connection is closing.', 'InvalidStateError');
+                    return transaction.call(this, names, mode, ...rest);
+                });
+            }],
+        ])('none of the browser\'s own words: %s', async (_name, fail) => {
+            fail();
+            expect(await env.window.apiCall('/api/weight', 'POST', { weight: 80 })).toBeNull();
+            expect(alerts()).toHaveLength(1);
+            expect(alerts()[0].querySelector('.mt-confirm-modal__message').textContent).toBe(TEXT);
+        });
+
+        it('the connection is closed: the message comes, and the database is not opened for it (med-4kmt.20)', async () => {
+            const { window } = env;
+            await weights();
+            const open = vi.spyOn(globalThis.indexedDB, 'open');
+            failNextSave('closed');
+            expect(await window.apiCall('/api/weight', 'POST', { weight: 80 })).toBeNull();
+            expect(alerts()[0].textContent).toContain(TEXT);
+            expect(open.mock.calls.filter(([name]) => name === 'medtracker-cloud')).toEqual([]);
+        });
+
+        it('a refusal that is not the store\'s keeps its own text', async () => {
+            expect(await env.window.apiCall('/api/doses/act', 'POST', { occ_ids: [], action: 'nothing' })).toBeNull();
+            expect(alerts()).toHaveLength(1);
+            expect(alerts()[0].textContent).toContain('Error: action must be');
+            expect(alerts()[0].textContent).not.toContain(TEXT);
+        });
     });
 
     // bd med-ta2n.4: the W4 protect-your-data nudge replaces the weekly
@@ -638,6 +770,7 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             '/js/sync.js': { localRecordsPort: () => ({}) },
             '/js/local-policy.js': {
                 LOCAL_EFFECTS: {}, LOCAL_PROTECTION: {}, LOCAL_FOOD_DB: null, LOCAL_VAULT: {},
+                checkStore: async () => 'start', showReloadNoteOnce() {}, startLog: async () => {}, holdReads: (call) => call,
                 registerLocalEgress: async () => ({ changed: false, hosts: [] }),
                 showLeaveToastOnce() {}, pickupLeaveStash: async () => {}, keepLocalRemindersFresh() {}, startLocalHealthImport() {},
                 mountLocalLockRow: async () => {}, mountLocalFeedback: async () => {}, startLifecycleDiag() {},
@@ -664,9 +797,13 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
             },
         };
         const run = new Function('window', '__imp', LOCAL_BOOT_SRC); // eslint-disable-line no-new-func
-        run(win, (spec) => MODULES[spec]());
-        // The imports resolve while the parser is still in the body scripts...
-        await vi.waitFor(() => expect(win.offlineAwareApiCall).toBeTypeOf('function'));
+        const imports = [];
+        run(win, (spec) => { imports.push(MODULES[spec]()); return imports.at(-1); });
+        // The imports resolve while the parser is still in the body scripts;
+        // the shell bridge is one of those, so the shim waits for it (bd med-4kmt.2)...
+        await Promise.all(imports);
+        await new Promise((r) => { setTimeout(r, 0); });
+        expect(win.offlineAwareApiCall).toBeUndefined();
         // ...then core/api.js runs and assigns its own apiCallDirect.
         const network = vi.fn(async () => 'network');
         win.apiCallDirect = network;
@@ -679,7 +816,10 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
 });
 
 describe('localRecordsPort contract (med-o7zq.2)', () => {
-    beforeEach(deleteDb);
+    beforeEach(async () => {
+        await deleteDb();
+        appLog.start();
+    });
 
     it('putIfAbsent is atomic under concurrency: one winner, returned to every caller', async () => {
         const port = localRecordsPort();
@@ -1152,6 +1292,24 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         expect(window.localStorage.getItem('wg.health.anchors')).toBe(anchors);
 
         // Coming back to the front still imports.
+        const calls = window.Health.query.mock.calls.length;
+        await vi.waitFor(() => {
+            document.dispatchEvent(new window.Event('visibilitychange'));
+            expect(window.Health.query.mock.calls.length).toBeGreaterThan(calls);
+        });
+        expect(offDevice()).toEqual([]);
+    });
+
+    it('an erase that fails leaves Apple Health importing', async () => {
+        const { window, document } = env;
+        await vi.waitFor(() => expect(JSON.parse(window.localStorage.getItem('wg.health.last'))?.total).toBe(1));
+        const real = indexedDB.deleteDatabase;
+        indexedDB.deleteDatabase = () => { const req = {}; queueMicrotask(() => req.onblocked()); return req; };
+        try {
+            await expect(window.CloudVault.eraseDevice({ win: window })).rejects.toThrow('Close other open tabs');
+        } finally {
+            indexedDB.deleteDatabase = real;
+        }
         const calls = window.Health.query.mock.calls.length;
         await vi.waitFor(() => {
             document.dispatchEvent(new window.Event('visibilitychange'));
@@ -3577,6 +3735,7 @@ describe('Kit nudge status (cloud router, real store, fake clock)', () => {
 
     beforeEach(async () => {
         await deleteDb();
+        appLog.start();
         seq = 0;
         listed = [];
         vi.useFakeTimers({ toFake: ['Date'], now: T0 });

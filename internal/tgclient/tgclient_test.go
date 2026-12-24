@@ -514,14 +514,21 @@ func TestAnswerCallbackQueryPayloadShape(t *testing.T) {
 	defer srv.Close()
 
 	c := New("123:ABC", srv.URL)
-	if err := c.AnswerCallbackQuery(context.Background(), "cbq-1", "Saved"); err != nil {
+	if err := c.AnswerCallbackQuery(context.Background(), "cbq-1", "Saved", false); err != nil {
 		t.Fatalf("AnswerCallbackQuery: %v", err)
 	}
 	if f.lastMethod != "answerCallbackQuery" {
 		t.Fatalf("called %q", f.lastMethod)
 	}
-	if f.lastBody["callback_query_id"] != "cbq-1" || f.lastBody["text"] != "Saved" {
+	if _, alert := f.lastBody["show_alert"]; alert || f.lastBody["callback_query_id"] != "cbq-1" || f.lastBody["text"] != "Saved" {
 		t.Errorf("body = %#v", f.lastBody)
+	}
+
+	if err := c.AnswerCallbackQuery(context.Background(), "cbq-2", "Read this", true); err != nil {
+		t.Fatalf("AnswerCallbackQuery alert: %v", err)
+	}
+	if f.lastBody["show_alert"] != true || f.lastBody["text"] != "Read this" {
+		t.Errorf("alert body = %#v", f.lastBody)
 	}
 }
 

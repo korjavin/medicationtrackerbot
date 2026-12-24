@@ -93,7 +93,7 @@ export default async function localVisual(ctx, store) {
     } else if (step.clear) {
       await shell(`input keyevent KEYCODE_MOVE_END ${'KEYCODE_DEL '.repeat(32)}`);
     } else if (step.tapButton) {
-      await ctx.waitFor({ text: step.tapButton }, 10_000);
+      await ctx.waitFor({ text: step.tapButton, enabled: true }, 10_000); // an Undo is dead for its first 1.5 s (tapPause)
       await device.tap({ text: step.tapButton });
     } else if (step.waitFor) {
       await ctx.waitFor({ text: step.waitFor }, 10_000);

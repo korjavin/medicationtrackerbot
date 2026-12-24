@@ -74,7 +74,8 @@ Replace-only is what the backup-file Restore does (Settings → Restore offers n
 The mode-switch pickups (local ↔ account) ask Merge / Replace. `importAll` also takes
 `{mode:'merge'}` (bd med-o7zq.38, `mergeRecords` in `web/domain/vault.js`):
 the union by recordId where the receiver wins every collision, except that a
-live floored placeholder (`clientTs` 0) yields to the file's row; a receiver
+live floored placeholder (`clientTs` 0) yields to the file's row, and a dose both
+sides hold keeps the later answer (below); a receiver
 tombstone holds its slot, a file tombstone lands only in an empty one, and an
 Apple Health row also holds its canonical `-hk-` id. So the file's copy is
 dropped for every deterministic id the receiver already has: singletons
@@ -113,10 +114,69 @@ med-9j4d) may be a corrected hand log, so it settles only a slot at or before th
 merge instant, never one still ahead: a dose taken early on the merge day can
 show as upcoming again. `vaultToRecords` reports those doses to the caller
 (`guessed`), which hands them to `mergeRecords`; nothing about it is stored.
-Both unions keep the receiver's `clientTs`. Re-minted leaf
+Both unions keep the receiver's `clientTs`.
+
+A dose of a time zone plan (`source: tz_step`) sits under its slot id where the app stored it,
+and under that id + `-tz_step` where an import did. In a Merge the file's row takes the slot id
+when the receiver holds that dose live there (bd med-i81p, `alignPlanDoses`), so the rules below
+apply to it. This needs one row on each side. When a side holds the dose twice (an older app's
+Merge left that), the file also has a schedule row at that instant, which is another dose, or the
+receiver has deleted its `-tz_step` row, every row keeps its id. No stored row is renamed.
+
+Two live `intake` rows with one id (bd med-yhhj, `fileDoseWins`), planned doses and
+hand logs alike:
+
+- a row somebody acted on (`rev` above 0, or an `acted_at`; without `rev`, any status but
+  `PENDING`) beats one nobody did, so taken beats planned or snoozed;
+- `TAKEN` beats `SKIPPED`, whatever the times (Skip is offered on an open dose only, so
+  that side did not know of the take), unless the skip corrects that take: its `undone_at`
+  is later than the take. Without `undone_at`, or when the `note` names a take after it (an
+  older app copied it along), the `note` decides: it must name that take or a later one.
+  With neither, `TAKEN` wins (`skipCorrects` in `medintake.js`);
+- of two other such rows the later action wins, by `acted_at`; a `TAKEN` row whose `via` is
+  not `app` or `mcp` counts from its `taken_at` when that is earlier (the tap, not the
+  moment the app applied it). A `TAKEN` row without `acted_at` counts from its `taken_at`,
+  any other row without one is earlier than any with one;
+- if that decides nothing, `TAKEN` beats any other status, else the receiver's row stays.
+
+A receiver's row that stays is not touched, and a snooze in the file is not taken over.
+A file's row that wins keeps its own fields except `rev`, which becomes the receiver's
+count plus one (1 for a planned dose with no row yet, when the receiver has the
+medicine): `rev` counts the actions of one store, and the file's count could beat a
+newer action from another device of the account. An undone dose gets 0 when nobody acted
+on it in the receiver: it was open there and stays open, so it must not beat a Take on
+another device.
+
+Re-minted leaf
 ids never collide, so a leaf row on both sides lands twice, except a hand-logged
-dose that carries its `record_id`: a second Merge finds it, and the receiver's
-copy, a deleted one included, stays. Merge is meant for
+dose that carries its `record_id` and a restock: a second Merge finds it, and a copy the
+receiver deleted stays deleted. The other leaf kinds (hand-entered bp and weight, weight
+goals, food logs, exercise logs, diary notes, count tracker logs) still land again at every
+Merge of the same data (bd med-zpkl).
+
+Restocks (bd med-zpkl), one after the other:
+
+- by id: the file's `record_id` lands as `restock-<number>`, and a receiver's row under the
+  bare number holds that id too. The receiver's row stands, a tombstone included;
+- else by the whole body (`heldRestocks`): a live receiver restock with equal fields,
+  `restocked_at` exactly as stored included, that no row of the file names by id stands for
+  one row of the file. It covers a file without `record_id` and a copy an older app merged
+  under a new id. Two equal rows on one side stay two, and so do two rows that both have the
+  id they were entered with (its first digits are `restocked_at` in ms, an import's are not);
+- anything else is added. A refill entered by hand on both sides has two times and stays two.
+
+Limits: a restock deleted in the receiver comes back from a file without `record_id`; two
+devices of one account that merge such a file before they sync both add it; rows an older app
+already doubled stay; two refills entered on two devices, equal in every field, the recorded
+time included, count as one when a side no longer has the id its row was entered with (an older
+app gave it a new one, or the file has no `record_id`). An app records the time to the
+millisecond. A refill from the old bot has whole seconds and a medicine id of 1..n, and always
+an import's id: there a loss needs two separate bot databases with the same medicine number,
+amount, note and second. And when an older app doubled a refill before the stock ledger's
+first count (the seed), that count hides the double: one Merge with the side that was not
+doubled can raise the stock once, and later Merges leave it there.
+
+Merge is meant for
 two vaults with separate histories, not for a backup of the same one. Ids the
 import numbers 1..n per file — `foodproduct-<n>` (a native product exports as a
 synthetic 1..n), `tzhistory-<n>`, `tzplanhistory-<n>` — are not identity: when
@@ -135,12 +195,14 @@ are the exception and are not remapped.
   `exercise_log.session_id`/`exercise_id`, `rotation.group_id`, …) use these numbers.
 - **Leaf records omit `id`** — bp readings, weight logs, food logs, diary notes,
   restocks, intakes, exercise logs, miband workouts, sleep/day-stat/sample rows.
-  Nothing references them; import mints fresh ids. A file may carry an `id` on a leaf
+  Nothing references them; import mints fresh ids, except where it reads `record_id` (next
+  item) or derives the id from the row (below). A file may carry an `id` on a leaf
   record but import ignores it and it is not part of the round-trip equality contract.
 - **`record_id`** (optional, bd med-9j4d) — the store's own recordId, unchanged: a string, or
-  a number where the store's id is one (a restock or a note, for example). It is written on
+  a number where the store's id is one (a restock still under the bare number an older app gave
+  it; once imported its id is the string `restock-<number>`). It is written on
   every intake, restock, bp reading, weight log, weight goal, food log, exercise log,
-  diary note and tracker log. Import reads it on **intakes only** (see
+  diary note and tracker log. Import reads it on **intakes and restocks only** (see
   [`medications`](#medications)); on the other kinds it is ignored and the id is minted or
   derived as before. It is never stored as a body field. The version stays 1: an older app
   ignores the field, keeps it as an unknown body field and exports it again, so a newer app
@@ -196,7 +258,9 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   without `rev` is legacy): `rev` (number), `acted_at` (RFC3339), `via`
   (`app`|`mcp`|`telegram`|`native`), `tz` (IANA zone of the action), `merged_tz`
   (the same, on a dose a merge brought in from another zone; `tz` is then absent and
-  names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str) and `conflict` (object); `status` may also be
+  names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str), `undone_at`
+  (RFC3339, when a take of this dose was last undone or set to skipped; never cleared, read by
+  a merge only, bd med-yhhj) and `conflict` (object); `status` may also be
   `UNTAKEN` (an explicit undo, read as pending). See
   [cloud-mode.md → Sync protocol](cloud-mode.md#sync-protocol). `record_id` tells a planned
   dose from a hand log on import:
@@ -206,10 +270,13 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
     row's own fields, never copied (a non-`schedule` source is appended,
     `intake-<medId>-<slot>-tz_step`, since both legitimately share one slot). So a dose
     marked with "Mark all taken", whose `taken_at` equals `scheduled_at`, stays planned;
-  - absent (an older file): guessed. `taken_at` equal to `scheduled_at` is a hand log with
+  - absent (an older file) or not a string: guessed. `taken_at` equal to `scheduled_at` is a hand log with
     a new `intake-manual-<ms>-<n>` id, anything else a planned dose.
 - **restock** — `medication_id` (number), `quantity` (num), `note` (str), `restocked_at` (RFC3339).
-  Written only by clients older than the stock ledger; still counted as a refill.
+  Written only by clients older than the stock ledger; still counted as a refill. Import
+  stores it as `restock-<number>` from a `record_id` that is a positive whole number or
+  already has that form (bd med-zpkl): the bare number has the form of a medication's id, and
+  the store is keyed by id alone. Any other value, or none, gets a new `restock-<number>`.
 - **stock** (bd med-wi09.13) — the stock ledger, one immutable row per movement: `id`
   (the recordId, `stock-<medId>-<ms>-<rand>`), `medication_id` (number → medication.id),
   `kind` (`refill`|`audit`), `n` (refill: pills added) or `count` (audit: pills counted),
@@ -461,7 +528,8 @@ Flat per-sample arrays — the format hides the cloud day-batching (see
   med-wi09.10).
 - **boundary** (bd med-wi09.10, on `transitions` and edit `schedules` rows) — the
   dose lineage decided once at the change by `web/domain/lineage.js`: an array,
-  one entry per medication that had a slot cancelled, `{medId, kept: [occId],
+  one entry per medication that had a slot cancelled or a cancelled one planned anew
+  (bd med-sogi, med-mvvg: then `kept` alone may be filled), `{medId, kept: [occId],
   cancelled: [occId], replacement: {cancelledOccId: occId | null}}`. occIds are
   scheduled-intake ids (`intake-<medId>-<slotUnixSeconds>`), so they survive
   export/import (re-minted identically). Carried verbatim; older clients ignore it.
@@ -806,8 +874,9 @@ Export → import → export (and each single hop) must be
   same keys the `.nxk` migration path mints — so a full-vault import followed by a Mi Band
   `.nxk` migration of the same night/session converges to one record instead of double-
   counting.
-- **`record_id`** — kept on intakes; on the other kinds that carry it, each import mints a
-  new one (a check day's derived tracker log id excepted), so it is not compared there. An
+- **`record_id`** — kept on intakes and restocks (a bare number becomes `restock-<number>`);
+  on the other kinds that carry it, each import mints a new one, so it is not compared there
+  (derived ids excepted: a check day's tracker log, an Apple Health bp reading or weight log). An
   intake from a file without the field exports with one. Legacy bot files omit it.
 - **Cloud-only equipment** — `workouts.equipment`, `workouts.locations`,
   `workouts.active_location_id`, the per-row

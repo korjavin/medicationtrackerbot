@@ -253,6 +253,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         window.isNavigationBarContrastEnforced = false // the band shows the page colour, not a scrim
+        LogCut.beforeWebView(this) // this next call already starts the engine
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         setContentView(buildUi())
         Push.live = java.lang.ref.WeakReference(this)
@@ -416,8 +417,22 @@ class MainActivity : Activity() {
         val allowed = Push.allowed(this)
         if (allowed && !pushAllowed) pushEvent("token")
         pushAllowed = allowed
-        // Once per launch or return from the background; the prompt's own pause/resume asks nothing.
-        lock.activate(local)?.let { authenticate(it) }
+        promptIfDue()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        promptIfDue()
+    }
+
+    /**
+     * The lock's prompt, once per launch or return from the background; its own pause/resume and focus
+     * change ask nothing. Only with the window focus (bd med-5yht): onResume runs while Android still
+     * switches from the launcher, and a prompt asked for then is refused ("Caller is not foreground")
+     * or closed again as if the user cancelled it. The focus comes before or after onResume.
+     */
+    private fun promptIfDue() {
+        lock.activate(local, resumed && hasWindowFocus())?.let { authenticate(it) }
     }
 
     /** Chromium writes cookies only every ~30 s: a kill soon after sign-in would lose the session (bd med-nt9p.45). */
@@ -735,6 +750,7 @@ class MainActivity : Activity() {
     // MARK: web view
 
     private fun makeWebView(): WebView {
+        LogCut.beforeWebView(this)
         val w = WebView(this)
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
@@ -1020,6 +1036,8 @@ class MainActivity : Activity() {
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
+                // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
+                val reset = LocalState.set(this, LocalState.NONE)
                 prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
                 move.clear()
                 leave.clear()
@@ -1027,8 +1045,10 @@ class MainActivity : Activity() {
                 Notifications.clear(this)
                 // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
                 if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                answer(true)
+                if (reset) answer(true) else answer(null, "write failed")
             }
+            // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
+            "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }
             // "Join and erase", account side (bd med-r1j2.8, cloud-boot.js finishJoinErase): the joined
             // account booted unlocked. Only for the host local.leave {erase} remembered, within the code's
             // 10 minutes: wipe the local origin's website data plus local.reset's native share. Reminders

@@ -1,0 +1,204 @@
+// The one fake of the app's own log in the Android shell (bd med-4kmt.14), and
+// the check that the log equals the store (bd med-4kmt.14.4).
+//
+// createShellLog(): the CONTRACT of bd med-4kmt.14.1 with the answers of
+// LocalLog.kt, in its order of checks, and of med-4kmt.14.2 what the page uses
+// of it (log.begin's `old`, the number of kept logs). It outlives a page, as
+// the shell's file does.
+//
+//   const log = createShellLog();
+//   if (log.ops.includes(op)) return log.answer(op, args);   // in a fake shell
+//   if (op === 'local.reset') log.reset(args);
+//
+// A disk that fails is the test's to throw ("write failed", "erase failed").
+// The app lock is the shell's: while it holds, only log.append is answered.
+import { afterEach, beforeEach, expect, vi } from 'vitest';
+import {
+    countLogWaiting, getRecordsChangeCount, onLocalCommit,onLocalStoreGone, onLogWaiting, readAllLocalRecords, readLogGen,
+} from '../../../../cloud/js/sync.js';
+import { checkLocalStore } from '../../../../cloud/js/local-state.js';
+import { startLog } from '../../../../cloud/js/local-log.js';
+import { materializationSettled } from '../../../../cloud/js/apishim.js';
+
+const GEN = /^[A-Za-z0-9_-]{8,64}$/;
+const isEntry = (e) => !!e && typeof e.id === 'string' && typeof e.type === 'string' && typeof e.ts === 'number'
+    && typeof e.del === 'boolean' && typeof e.body === 'string';
+// UTF-8 has no half a surrogate pair.
+const isText = (e) => [e.id, e.type, e.body].every((s) => !/[\ud800-\udfff]/u.test(s));
+// Both ways over the bridge everything is JSON.
+const overBridge = (value) => JSON.parse(JSON.stringify(value));
+// An entry's key: its type and its id, both as text.
+const keyOf = (e) => JSON.stringify([e.type, e.id]);
+
+export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
+    const refuse = (error) => { throw new Error(error); };
+    const log = {
+        ops: ['log.info', 'log.begin', 'log.append', 'log.complete', 'log.read', 'log.erase'],
+        max,
+        maxAppend, // of a call with several rows; one row alone may be `max`
+        keeps: true, // false: a shell before bd med-4kmt.14.2
+        damaged: false, // only what log.info answers (med-4kmt.14.2)
+        broken: false, // damage in the middle of the file
+        active: null, // { gen, complete, file: [entry, ...] }, as appended
+        kept: [], // logs set aside with old: "keep", never replaced
+        // One entry per type and id, the highest stamp; the same stamp: the later one.
+        entries(of = log.active) {
+            const newest = new Map();
+            for (const e of of?.file ?? []) if (!(newest.get(keyOf(e))?.ts > e.ts)) newest.set(keyOf(e), e);
+            return [...newest.values()];
+        },
+        // The log's part of local.reset, before anything else is reset.
+        reset(args) {
+            if (![undefined, false].includes(args?.keepLog)) refuse('unsupported: keepLog'); // until bd med-4kmt.14.2
+            log.answer('log.erase');
+        },
+        answer(op, sent) {
+            const args = overBridge(sent ?? {});
+            // Damage in the middle: the file stays as it is, whatever is asked.
+            const whole = (error) => { if (log.broken) refuse(error); };
+            const own = () => {
+                whole('write failed');
+                if (!log.active || args.gen !== log.active.gen) refuse('wrong generation');
+            };
+            const chars = () => log.entries().reduce((sum, e) => sum + e.body.length, 0);
+            switch (op) {
+            case 'log.info':
+                whole('read failed');
+                return overBridge({
+                    gen: log.active?.gen ?? null, complete: log.active?.complete ?? false, entries: log.entries().length, chars: chars(),
+                    max: log.max, maxAppend: log.maxAppend, damaged: log.damaged, kept: log.keeps ? log.kept.length : false,
+                });
+            case 'log.begin':
+                if (![undefined, 'drop', ...(log.keeps ? ['keep'] : [])].includes(args.old)) refuse('unsupported: old');
+                if (typeof args.gen !== 'string' || !GEN.test(args.gen)) refuse('invalid gen');
+                whole('write failed');
+                if (args.old === 'keep' && log.active) log.kept.push(log.active);
+                log.active = { gen: args.gen, complete: false, file: [] };
+                return {};
+            case 'log.append':
+                own();
+                if (!Array.isArray(args.rows) || !args.rows.every(isEntry)) refuse('invalid rows');
+                if (args.rows.reduce((sum, e) => sum + e.body.length, 0) > (args.rows.length === 1 ? log.max : log.maxAppend)) refuse('too large');
+                if (!args.rows.every(isText)) refuse('invalid rows');
+                log.active.file.push(...args.rows);
+                return { done: args.rows.length };
+            case 'log.complete':
+                own();
+                log.active.complete = true;
+                return {};
+            case 'log.read':
+                if (![undefined, false].includes(args.damaged)) refuse('unsupported: damaged'); // until bd med-4kmt.14.2
+                whole('read failed');
+                if (!log.active) refuse('no log');
+                if (!log.active.complete) refuse('not complete');
+                if (chars() > log.max) refuse('too large');
+                return { gen: log.active.gen, rows: log.entries().map((e) => e.body) };
+            case 'log.erase': // a damaged log goes the same way
+                log.active = null;
+                log.kept = [];
+                log.broken = false;
+                return {};
+            default:
+                return refuse(`unsupported: ${op}`);
+            }
+        },
+    };
+    return log;
+}
+
+// Rule E1: every stored row, tombstones included and read raw, is in the log
+// with its stamp and body, and the log has nothing else.
+export async function expectLogEqualsStore(log) {
+    const stored = (await readAllLocalRecords()).map(overBridge);
+    const byKey = (list) => Object.fromEntries(list.map((e) => [keyOf(e), e]));
+    expect(byKey(log.entries().map(({ body, ...e }) => ({ ...e, body: JSON.parse(body) }))), 'the log equals the store').toEqual(
+        byKey(stored.map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, body: r }))),
+    );
+}
+
+// Runs a local-mode suite with the log switched on (rule E2): call it once, at
+// the top of the file or of its describe. After each test in which the app
+// started, the next start sends what still waits, and then the log must equal
+// the store.
+//   modules(MODULES)  the boot's import map: its startLog gets the log
+//   start()           for tests without a boot, once their store is empty
+//   lost()            the test deleted the database under the log
+export function useShellLog() {
+    let log;
+    let started;
+    let lost;
+    let changes;
+    beforeEach(() => {
+        log = createShellLog();
+        started = false;
+        lost = false;
+        changes = getRecordsChangeCount();
+    });
+    afterEach(async ({ task }) => {
+        if (task.result?.state === 'fail') return;
+        if (started) await checkAfterNextStart(log, { lost });
+        // No test gets past the check by leaving the log off.
+        else if (getRecordsChangeCount() !== changes) expect(await readAllLocalRecords(), 'rows saved without the log').toEqual([]);
+    });
+    const run = (win, start) => {
+        started = true;
+        const notifications = win.LocalNotifications ??= {};
+        attach(log, notifications.__native ??= {});
+        return start({ win });
+    };
+    return {
+        start: () => run({}, startLog),
+        lost: () => { lost = true; },
+        sent: () => sent(log), // this page has nothing left to write about it
+        attach: (native) => attach(log, native), // before the boot does, for a page the start check may hold
+        modules: (map) => ({
+            ...map,
+            '/js/local-policy.js': async () => {
+                const policy = await map['/js/local-policy.js']();
+                return { ...policy, startLog: ({ win }) => run(win, policy.startLog) };
+            },
+        }),
+    };
+}
+
+// The log's ops go to the log, every other one where it went before.
+const attached = new WeakSet();
+function attach(log, native) {
+    if (attached.has(native)) return;
+    attached.add(native);
+    const { call, has } = native;
+    native.has = async (op) => (log.ops.includes(op) ? true : (await has?.call(native, op)) ?? false);
+    native.call = async (op, ...args) => {
+        if (log.ops.includes(op)) return log.answer(op, ...args);
+        if (op === 'local.reset') log.reset(...args);
+        return call?.call(native, op, ...args);
+    };
+}
+
+const sent = (log) => vi.waitFor(async () => {
+    // The store's own log: after a replace the old one is complete too.
+    const { gen } = await readLogGen();
+    expect(gen, 'the store has a generation').toBeTruthy();
+    expect(log.active, 'the log is complete').toMatchObject({ gen, complete: true });
+    expect(await countLogWaiting(), 'rows that wait').toBe(0);
+}, { timeout: 5000 });
+
+async function checkAfterNextStart(log, { lost }) {
+    await materializationSettled();
+    const native = { platform: 'android' };
+    attach(log, native);
+    const win = { LocalNotifications: { __native: native }, location: { reload() {} } };
+    try {
+        await checkLocalStore(native, win);
+        const { gen, keep } = await readLogGen();
+        // Only after a loss: the page leaves such a log alone; bd med-4kmt.14.5 rebuilds from it.
+        if (lost && !gen && !keep && log.active?.complete) return;
+        startLog({ win });
+        await sent(log);
+        await expectLogEqualsStore(log);
+    } finally {
+        onLocalCommit(null);
+        onLogWaiting(null);
+        onLocalStoreGone(null);
+    }
+}

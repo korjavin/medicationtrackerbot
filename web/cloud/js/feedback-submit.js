@@ -12,7 +12,7 @@
 // ciphertext into a durable IndexedDB outbox, and drain via retry/backoff
 // POST /api/feedback.
 import { toBase64, utf8 } from './crypto.js';
-import { openDb } from './localdb.js';
+import { openDb, TxError } from './localdb.js';
 import { getFeedbackRecipient } from './feedback-config.js';
 
 // Overridable module loader for the vendored typage (age-encryption) ESM.
@@ -84,8 +84,7 @@ function outboxTx(mode, fn) {
     const store = tx.objectStore('feedback_outbox');
     const req = fn(store);
     tx.oncomplete = () => resolve(req && req.result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(new TxError(tx, e));
   }).finally(() => db.close()));
 }
 

@@ -105,7 +105,7 @@ export const CATALOG = [
         },
         "name": {
           "type": "string",
-          "description": "REQUIRED unless you pass a product_id: the food's identity. Canonical English food name in generic form, intended to be reused across many log entries. Prefer a name already present in the user's catalog (food.products.search / food.products.frequent) or the food database. Use the singular, lowercase, ingredient-style form with no situational notes — good: \"boiled egg\", \"oatmeal\", \"chicken breast\". Bad: \"вареное яйцо\" (not English), \"boiled eggs breakfast\" (meal-time note), \"boiled eggs airline\" (context note), \"2 boiled eggs\" (quantity belongs in weight)."
+          "description": "REQUIRED unless you pass a product_id: the food's identity. Canonical English food name in generic form, intended to be reused across many log entries. Prefer a name already present in the user's catalog (food.products.search / food.products.frequent). Use the singular, lowercase, ingredient-style form with no situational notes — good: \"boiled egg\", \"oatmeal\", \"chicken breast\". Bad: \"вареное яйцо\" (not English), \"boiled eggs breakfast\" (meal-time note), \"boiled eggs airline\" (context note), \"2 boiled eggs\" (quantity belongs in weight)."
         },
         "product_id": {
           "type": [
@@ -408,7 +408,7 @@ export const CATALOG = [
     "method": "GET",
     "path": "/api/food/products/search",
     "risk": "read",
-    "description": "Search the user's saved food products and the food database by name, match key (case, plurals and quantity/meal-time notes folded) and stored aliases. Use it before food.log.create to find an existing product_id: food.log.create without a product_id reconciles the name against the catalog (exact key, stored alias, or one unambiguous typo), but a name in another language or a synonym still creates a separate product, breaking history rollup and statistics. Search with the canonical English term (e.g. \"boiled egg\", not \"вареное яйцо\" or \"boiled eggs breakfast\") so you find existing rows even when the user described the meal in another language or with situational notes.",
+    "description": "Search the user's saved food products by name, match key (case, plurals and quantity/meal-time notes folded) and stored aliases. Use it before food.log.create to find an existing product_id: food.log.create without a product_id reconciles the name against the catalog (exact key, stored alias, or one unambiguous typo), but a name in another language or a synonym still creates a separate product, breaking history rollup and statistics. Search with the canonical English term (e.g. \"boiled egg\", not \"вареное яйцо\" or \"boiled eggs breakfast\") so you find existing rows even when the user described the meal in another language or with situational notes.",
     "response_summary": "JSON array of matching products with id, name, barcode, per-100g macros, and warnings when the macros look wrong. `warnings` (present only when non-empty) flags per-100 g macros that look wrong: impossible (\u003e 900 kcal, macros summing above 100 g, or a negative value), inconsistent (kcal more than 30% off 4*carbs + 4*protein + 9*fat), suspicious-low (\u003c 5 kcal with a macro of 1 g or more). Nothing is rejected: if the user's numbers are likely mistyped, ask them to check the values.",
     "params_schema": {
       "type": "object",
@@ -2624,7 +2624,7 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/workout/sessions/logs/update",
     "risk": "write",
-    "description": "Update an exercise log row with completed sets/reps/weight. SIDE EFFECT: non-zero values propagate to the schedule's defaults so the NEXT session inherits them (e.g. consistently doing 12 reps bumps the planned target up). Zero/null values are treated as 'no data' and do NOT overwrite existing defaults. For scheduled ad-hoc workouts (placeholder logs with empty status), supplying sets_completed \u003e= 1 also flips the row's status to \"completed\" so it counts in stats and history; pass status=\"skipped\" to mark a planned exercise as deliberately skipped instead.",
+    "description": "Update an exercise log row with completed sets/reps/weight. SIDE EFFECT: non-zero values propagate to the schedule's defaults so the NEXT session inherits them (e.g. consistently doing 12 reps bumps the planned target up). The planned number of sets only goes up this way; to plan fewer sets, edit the plan with workouts.exercises.update. Zero/null values are treated as 'no data' and do NOT overwrite existing defaults. For scheduled ad-hoc workouts (placeholder logs with empty status), supplying sets_completed \u003e= 1 also flips the row's status to \"completed\" so it counts in stats and history; pass status=\"skipped\" to mark a planned exercise as deliberately skipped instead.",
     "response_summary": "Empty body on success (HTTP 200).",
     "required": [
       "id"
@@ -2644,7 +2644,7 @@ export const CATALOG = [
             "integer",
             "null"
           ],
-          "description": "Actual sets done; non-zero values may propagate to the schedule defaults"
+          "description": "Actual sets done; more sets than planned may raise the plan's set count, fewer never lower it"
         },
         "reps_completed": {
           "type": [

@@ -23,7 +23,8 @@ struct LocalLock {
     /// prompts once. Never re-armed by the prompt's own inactive → active
     /// round trip, so a cancel leaves the app locked with no prompt loop.
     private(set) var promptDue: Bool
-    /// Bumped by every prompt and every background: a stale prompt's result is dropped.
+    /// Bumped by every prompt and every background, also with the lock off (a
+    /// check to turn it on may be open): a result from before it is stale.
     private(set) var attempt = 0
     /// The last prompt failed (not cancelled): the lock screen's warn note (N3).
     private(set) var failed = false
@@ -38,11 +39,11 @@ struct LocalLock {
     func holds(local: Bool) -> Bool { local && on && state != .unlocked }
 
     mutating func background() {
+        attempt += 1
         guard on else { return }
         state = .locked
         failed = false
         promptDue = true
-        attempt += 1
     }
 
     /// The app became active: applies the setting, returns the attempt to
@@ -77,12 +78,20 @@ struct LocalLock {
         }
     }
 
-    /// Onboarding's choice, after a successful check — which also unlocks a
-    /// lock still on from an earlier stay in local mode, so it may turn it off.
-    mutating func confirmed(on: Bool) {
-        self.on = on
-        state = .unlocked
-        attempt += 1
+    /// Settings → App lock, after a successful check begun at `attempt`. A yes
+    /// that comes after a background never opens the app (bd med-o7zq.48):
+    /// turning on leaves the lock on and closed, turning off does nothing.
+    /// Returns whether the choice is in force.
+    mutating func confirmed(on: Bool, since attempt: Int) -> Bool {
+        if attempt == self.attempt {
+            self.on = on
+            state = .unlocked
+            self.attempt += 1
+        } else if on, !self.on {
+            self.on = true
+            background()
+        }
+        return self.on == on
     }
 
     /// Turning on is immediate; turning off only once unlocked.

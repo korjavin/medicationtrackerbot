@@ -274,7 +274,7 @@ func (t *TelegramAPI) handleInviteCallback(ctx context.Context, cq *tgclient.Cal
 		if cq.ID == "" {
 			return
 		}
-		if err := t.managerClient().AnswerCallbackQuery(ctx, cq.ID, text); err != nil {
+		if err := t.managerClient().AnswerCallbackQuery(ctx, cq.ID, text, false); err != nil {
 			slog.Warn("invite request: answer callback", "error", err)
 		}
 	}

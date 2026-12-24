@@ -1,6 +1,7 @@
 package cloudserver
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"strings"
@@ -246,6 +247,55 @@ func TestKeepDueRow_ConfirmTapKeepsOtherDosesSnoozeEnd(t *testing.T) {
 	k.relay.Tick(t.Context())
 	if s := k.sends(); len(s) != 1 || !strings.Contains(s[0], "Time to take: A") {
 		t.Fatalf("sends after the tap = %v, want A's snooze-end reminder", s)
+	}
+}
+
+// med-4tkg: under "Push only" no row carries a stem. A PUT through the real
+// handler, between the reminder's time and the next tick, must neither lose it
+// nor send it twice.
+func TestKeepDueRow_PushOnlySurvivesPut(t *testing.T) {
+	c := newChainFixture(t)
+	if err := c.store.UpsertPushSubscription(t.Context(), c.accountID, "https://push.example.invalid/a", "p256dh", "auth", time.Now().UTC()); err != nil {
+		t.Fatalf("UpsertPushSubscription: %v", err)
+	}
+	entry := func(at time.Time, ct string) string {
+		return fmt.Sprintf(`{"fire_at_unix":%d,"delivery":"webpush","ct":%q}`, at.Unix(), base64.StdEncoding.EncodeToString([]byte(ct)))
+	}
+	due := cloudstore.ScheduledPushInput{FireAt: c.slot, CT: []byte("due")}
+	tomorrow := entry(time.Now().Add(24*time.Hour), "tomorrow")
+
+	for _, tc := range []struct {
+		name string
+		put  string
+		want string
+	}{
+		{"not listed", putBody(0, tomorrow, "[]"), "due"},
+		{"empty PUT, reminders off", putBody(0, "", "[]"), "due"},
+		{"older client, no fence", `{"entries":[` + tomorrow + `]}`, "due"},
+		{"client clock behind plans it again", putBody(0, entry(c.slot, "again")+","+tomorrow, "[]"), "again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c.seed(t, due, cloudstore.ScheduledPushInput{FireAt: time.Now().Add(time.Hour), CT: []byte("dropped")})
+			c.put204(t, tc.put)
+
+			sender := &fakeSender{goneFor: map[string]bool{}}
+			relay := NewRelay(c.store, sender, c.api, 0)
+			relay.Tick(t.Context())
+			relay.Tick(t.Context())
+			if len(sender.sent) != 1 || string(sender.sent[0].ct) != tc.want {
+				t.Fatalf("sends = %+v, want %q once over two ticks", sender.sent, tc.want)
+			}
+			// Once means once: no repeat is armed, and the unlisted future row went.
+			left, err := c.store.DueScheduledPushes(t.Context(), time.Now().Add(48*time.Hour))
+			if err != nil {
+				t.Fatalf("DueScheduledPushes: %v", err)
+			}
+			for _, p := range left {
+				if p.Origin == cloudstore.PushOriginRelayRefire || string(p.CT) != "tomorrow" {
+					t.Errorf("row left = %+v, want only tomorrow's", p)
+				}
+			}
+		})
 	}
 }
 

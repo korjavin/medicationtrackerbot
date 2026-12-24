@@ -20,6 +20,8 @@
 //     with a numeric medication recordId in the shared `records` store; export
 //     recovers the numeric id the vault format needs and foodlog.product_id
 //     references the namespaced recordId.
+//   - restock: the bare number older apps minted (a medication's id has the same
+//     form) lands as `restock-<number>`, see restockIdFromFile.
 //   - workout group/variant/exercise/library/session/miband/exerciselog: a
 //     separate numeric body `id` (workout.js mintNumericId); recordId is a
 //     distinct string. Scheduled sessions re-mint `session-<groupId>-<date>`
@@ -82,6 +84,7 @@ import {
 } from './settings.js';
 import { historyRecordId, localDateParts, localWallToUtcMs, sortByEffective } from './medschedule.js';
 import { mergedBoundary } from './lineage.js';
+import { intakeRev, skipCorrects } from './medintake.js';
 import {
   DELIVERYPREF_RECORD_TYPE, DELIVERY_CHANNELS, VERBOSITIES, REPEATPREF_RECORD_TYPE, REPEAT_KINDS,
 } from './reminders.js';
@@ -142,12 +145,15 @@ const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
 
 // mergeRecords (bd med-o7zq.38): the record set a merge import lands — the
 // union by recordId, receiver (`existing`) wins, i.e. putIfAbsent semantics.
-// One exception: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
-// yields to an incoming row, as it loses every LWW merge anyway. A receiver
+// Two exceptions: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
+// yields to an incoming row, as it loses every LWW merge anyway, and a dose both
+// sides hold keeps the later answer (fileDoseWins, bd med-yhhj). A receiver
 // tombstone holds its slot; an incoming tombstone lands only in an empty one.
-// Apple Health rows also hold their canonical hk id (an older client restored
+// A dose of a time zone plan meets the receiver's under its other id
+// (alignPlanDoses). Apple Health rows also hold their canonical hk id (an older client restored
 // them under a fresh id), as healthimport.js importSamples does. Rows with
-// different ids are all kept, so the same item created on both sides doubles.
+// different ids are all kept, so the same item created on both sides doubles;
+// a restock is also compared by its body (heldRestocks, bd med-zpkl).
 // When it adds a weight row, every manual weight trend is rewalked; a vitals
 // day batch both sides hold gets the file's samples unioned in, and the general
 // settings record gets the fields it lacks (unionGeneralSettings).
@@ -164,7 +170,8 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   // zone is a pin, which beats the account's tzfloor and would move its dose
   // times with no plan and no approval.
   const refused = new Set(keepRegister ? ['med_register'] : []);
-  const holdsMedication = existing.some((r) => r.recordType === 'medication' && !r.deleted);
+  const heldMeds = new Set(existing.filter((r) => r.recordType === 'medication' && !r.deleted).map((r) => String(r.recordId)));
+  const holdsMedication = heldMeds.size > 0;
   if (holdsMedication) {
     for (const k of ['timezone', 'dismissed_tz_suggestion', 'dismissed_tz_suggestions']) refused.add(k);
   }
@@ -179,7 +186,8 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   const theirs = settingsRow(rawIncoming);
   const takesZone = !holdsMedication && !(mine && (mine.deleted || mine.timezone !== undefined))
     && !!theirs && !theirs.deleted && readableZone(theirs.timezone);
-  const incoming = renumberCollisions(existing, rawIncoming)
+  const { rows: aligned, guessed: unsure } = alignPlanDoses(existing, renumberCollisions(existing, rawIncoming), guessed);
+  const incoming = aligned
     .filter((r) => takesZone || !ZONE_RECORD_TYPES.has(r.recordType))
     .map((r) => (r.recordType === 'settings'
       ? Object.fromEntries(Object.entries(r).filter(([k]) => !refused.has(k))) : r));
@@ -188,10 +196,16 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
     taken.set(r.recordId, r);
     const hk = healthImportRecordId(r.recordType, r);
     if (hk && !taken.has(hk)) taken.set(hk, r);
+    // A restock under an older app's bare number holds its file id too.
+    const rs = r.recordType === 'restock' && restockIdFromFile(r.recordId);
+    if (rs && !taken.has(rs)) taken.set(rs, r);
   }
-  const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && r.clientTs === 0 && !inc.deleted;
-  const absent = incoming.filter((r) => !taken.has(r.recordId) || yields(taken.get(r.recordId), r));
-  const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone, guessed });
+  const held = heldRestocks(existing, incoming, taken);
+  const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && !inc.deleted
+    && (r.clientTs === 0 || (r.recordType === 'intake' && inc.recordType === 'intake' && fileDoseWins(r, inc)));
+  const absent = incoming.filter((r) => !held.has(r) && (!taken.has(r.recordId) || yields(taken.get(r.recordId), r)))
+    .map((r) => (taken.has(r.recordId) || heldMeds.has(String(r.medication_id)) ? countedHere(r, taken.get(r.recordId)) : r));
+  const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone, guessed: unsure });
   const replaced = new Set(added.map((r) => r.recordId));
   const unions = unionDayBatches(existing, incoming, taken);
   const general = unionGeneralSettings(existing, incoming);
@@ -204,6 +218,119 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   const chain = out.filter((r) => r.recordType === 'weight' && !r.deleted).sort(compareChain);
   const trends = new Map(weightTrendChain(chain).map((t, i) => [chain[i], t]));
   return out.map((r) => (trends.has(r) && !isHealthWeight(r) ? { ...r, weight_trend: trends.get(r) } : r));
+}
+
+// A restock's id in the store, from the file's `record_id` or from a store's own
+// id: `restock-<number>`, so it can never be a medication's bare number. null =
+// not an id any app writes. The optional tail is push()'s, for an id twice in
+// one file.
+function restockIdFromFile(id) {
+  if (Number.isSafeInteger(id) && id > 0) return `restock-${id}`;
+  return typeof id === 'string' && /^restock-\d+(-\d+)?$/.test(id) ? id : null;
+}
+
+// Its id is the one it was entered with: the app made it from the same clock
+// reading as restocked_at. An import made its ids from the import's clock.
+function hasOwnRestockId(r) {
+  const n = Number(/^(?:restock-)?(\d+)$/.exec(String(r.recordId))?.[1]);
+  return Math.floor(n / 1000) === Date.parse(r.restocked_at);
+}
+
+// The file's restocks the receiver holds under another id (bd med-zpkl): an
+// older app's file names no id, and an older app's Merge gave the row a new one.
+// The whole body must be equal, restocked_at included (the clock at entry: to the
+// millisecond in the app, whole seconds in the old bot), and one receiver row
+// stands for one of the file's. Two rows that
+// both have the id they were entered with are two entries, however equal.
+function heldRestocks(existing, incoming, taken) {
+  const body = (r) => JSON.stringify(Object.entries(stripMeta(r, ['record_id'])).sort(([a], [b]) => (a < b ? -1 : 1)));
+  const restocks = incoming.filter((r) => r.recordType === 'restock');
+  const matched = new Set(restocks.map((r) => taken.get(r.recordId)));
+  const free = existing.filter((r) => r.recordType === 'restock' && !r.deleted && !matched.has(r))
+    .map((r) => ({ body: body(r), own: hasOwnRestockId(r) }));
+  const held = new Set();
+  // Own ids first: they match a copy only, so a copy must not use it up.
+  for (const r of sortBy(restocks.filter((x) => !taken.has(x.recordId)), (x) => (hasOwnRestockId(x) ? 0 : 1))) {
+    const b = body(r);
+    const fits = (own) => free.findIndex((f) => f.body === b && f.own === own);
+    const at = hasOwnRestockId(r) || fits(true) < 0 ? fits(false) : fits(true);
+    if (at < 0) continue;
+    free.splice(at, 1);
+    held.add(r);
+  }
+  return held;
+}
+
+// The app stores a dose of a time zone plan under its slot id, an import under
+// that id + `-tz_step` (bd med-i81p). Where the receiver holds it live under the
+// slot id, the file's row takes that id, so the two meet below. Only with one row
+// on each side: when a side holds the dose twice (an older app's Merge left that),
+// the file has a schedule row at the instant (another dose) or the receiver has
+// deleted the suffixed row, every row keeps its id. `guessed` follows the new id.
+function alignPlanDoses(existing, incoming, guessed) {
+  const isPlan = (r) => r.recordType === 'intake' && !r.deleted && r.source === 'tz_step';
+  const mine = new Set(existing.filter(isPlan).map((r) => r.recordId));
+  if (!mine.size) return { rows: incoming, guessed };
+  const inFile = new Set(incoming.filter((r) => !r.deleted).map((r) => r.recordId));
+  const unsure = new Set(guessed);
+  const rows = incoming.map((r) => {
+    if (!isPlan(r)) return r;
+    const slot = `intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`;
+    const suffixed = `${slot}-tz_step`;
+    if (r.recordId !== suffixed || !mine.has(slot) || inFile.has(slot) || inFile.has(`${suffixed}-2`)
+      || existing.some((e) => String(e.recordId).startsWith(suffixed))) return r;
+    if (unsure.has(suffixed)) unsure.add(slot);
+    return { ...r, recordId: slot };
+  });
+  return { rows, guessed: unsure };
+}
+
+// Two live rows of one dose (bd med-yhhj): true when the file's replaces the
+// receiver's. A dose somebody answered beats one nobody did (planned, snoozed);
+// taken beats skipped (Skip is offered on an open dose only, so that side did not
+// know of the take) unless the skip corrects that take; of two other answers the
+// later one; if the order can't be told, a taken one. Not medintake.js
+// mergeIntake: it compares rev first, and two stores that went their own ways
+// counted their actions separately.
+function fileDoseWins(mine, theirs) {
+  if (!answered(theirs)) return false;
+  if (!answered(mine)) return true;
+  const [here, there] = [answeredAtMs(mine), answeredAtMs(theirs)];
+  if (mine.status === 'TAKEN' && theirs.status === 'SKIPPED') return skipCorrects(theirs, mine, here);
+  if (mine.status === 'SKIPPED' && theirs.status === 'TAKEN') return !skipCorrects(mine, theirs, there);
+  if (here !== there) return there > here;
+  return theirs.status === 'TAKEN' && mine.status !== 'TAKEN';
+}
+
+// Somebody took, skipped or undid it. An undo that a Merge brought in has rev 0
+// (countedHere) and still its action time.
+function answered(row) {
+  return intakeRev(row) > 0 || !!row.acted_at;
+}
+
+// When a dose got its answer. A reminder's Take is stamped with the time the app
+// applied it, so its taken_at, the tap, counts if earlier. A row from before
+// October 2026 or of the old bot has no action time: a take counts from its
+// taken_at, anything else as earlier than any other.
+function answeredAtMs(row) {
+  const acted = Date.parse(row.acted_at);
+  const tap = row.status === 'TAKEN' && (!row.acted_at || (row.via !== 'app' && row.via !== 'mcp')) ? Date.parse(row.taken_at) : NaN;
+  if (!Number.isFinite(acted)) return Number.isFinite(tap) ? tap : -Infinity;
+  return tap < acted ? tap : acted;
+}
+
+// An answered dose from the file, of a medicine the receiver has, counts as one
+// action on top of the receiver's own row (`mine`; none for a planned dose nobody
+// touched): rev counts actions inside one store. With the file's rev, an old
+// action in it would beat a newer one of the account's other device. An undone
+// dose counts as none where nobody here acted: it was open and stays open, so it
+// must not beat a Take on the other device.
+function countedHere(row, mine) {
+  if (row.recordType !== 'intake' || row.deleted || !answered(row)) return row;
+  const seen = mine ? intakeRev(mine) : 0;
+  const open = row.status === 'UNTAKEN' || row.status === 'PENDING';
+  const rev = seen === 0 && open ? 0 : seen + 1;
+  return intakeRev(row) === rev ? row : { ...row, rev };
 }
 
 // The rows a Merge adds to a vault that keeps its own zone, when they hold doses
@@ -240,12 +367,14 @@ function mergeAcrossZones(existing, incoming, { now, deviceTimeZone, guessed }) 
     const { tz, ...rest } = r;
     return { ...rest, merged_tz: tz };
   });
+  const landing = new Set(added.map((r) => r.recordId));
   const cut = only('ledgercut', 'ledgercut');
   const cutMs = cut ? Date.parse(cut.at) : NaN;
   const vault = {
     scheds: [...existing, ...added].filter((r) => r.recordType === 'medsched'),
     transitions: existing.filter((r) => r.recordType === 'tztransition'),
-    intakes: [...existing, ...out].filter((r) => r.recordType === 'intake'),
+    // Without the receiver's rows an incoming one replaces.
+    intakes: [...existing.filter((r) => !landing.has(r.recordId)), ...out].filter((r) => r.recordType === 'intake'),
     tzPlan: only('tzplan', 'tzplan-current'),
     timeZone,
     cutMs: Number.isFinite(cutMs) ? cutMs : null,
@@ -486,7 +615,7 @@ function stripMeta(rec, drop = []) {
 // A row whose recordId the import cannot rebuild from its body carries it as
 // `record_id` (bd med-9j4d). Written last: an older app that imported such a
 // file stores the field in the body, and the store's own id must win. The
-// import reads it on intakes only; the other kinds carry it for med-zpkl.
+// import reads it on intakes and restocks; the other kinds carry it for med-zpkl.
 function withRecordId(rec, drop) {
   return { ...stripMeta(rec, drop), record_id: rec.recordId };
 }
@@ -956,7 +1085,8 @@ export function vaultToRecords(vault, { now, guessed } = {}) {
     // Hand log or planned dose (bd med-9j4d): the id in the file says which, by
     // its prefix alone. An older file has none: equal times mean a hand log,
     // which misreads a dose stamped with its planned time ("Mark all taken").
-    const fileId = it.record_id == null ? null : String(it.record_id);
+    // Not a string: no app writes that, it reads as none (bd med-yhhj).
+    const fileId = typeof it.record_id === 'string' ? it.record_id : null;
     const manual = fileId !== null
       ? fileId.startsWith('intake-manual-')
       : it.taken_at != null && it.taken_at === it.scheduled_at;
@@ -979,7 +1109,7 @@ export function vaultToRecords(vault, { now, guessed } = {}) {
     const landed = push('intake', recordId, { ...it });
     if (guessed && fileId === null) guessed.add(landed);
   }
-  for (const r of meds.restocks || []) push('restock', mintNum(), { ...r });
+  for (const r of meds.restocks || []) push('restock', restockIdFromFile(r.record_id) || `restock-${mintNum()}`, { ...r });
   for (const s of meds.schedules || []) historyFromVault('medsched', s, push);
   for (const s of meds.stock || []) historyFromVault('stock', s, push);
 

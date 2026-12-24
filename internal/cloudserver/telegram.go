@@ -1060,7 +1060,7 @@ func (t *TelegramAPI) declineUpdate(ctx context.Context, ref string, bot *clouds
 	switch {
 	case upd.CallbackQuery != nil:
 		slog.Warn("telegram callback: not from the linked chat, ignoring", "ref", ref)
-		t.answerCallback(ctx, ref, bot, upd.CallbackQuery, callbackAckUnknown)
+		t.answerCallback(ctx, ref, bot, upd.CallbackQuery, callbackAckUnknown, false)
 	case upd.Message != nil && bot.ChatID != nil:
 		t.replyLinkedElsewhere(ctx, ref, bot, upd.Message.Chat.ID)
 	}
@@ -1981,9 +1981,8 @@ type intakeSlotEvent struct {
 	// MedicationIDs is the identity of the meds the tapped message named, copied
 	// off the scheduled_pushes row the client uploaded it with (med-kbpf). The
 	// drain confirms exactly these — no vault side-table, no time-band guessing.
-	// Empty when the relay has no row left for the stem (a tap past the re-fire
-	// window, or a reminder pushed by a pre-med-kbpf client): the drain then
-	// applies nothing and says so, rather than guessing.
+	// Never empty: a tap the relay has no ids for seals no event (med-w6gx.61).
+	// An older event still queued without them applies nothing in the drain.
 	MedicationIDs []int64 `json:"medication_ids,omitempty"`
 }
 
@@ -2047,11 +2046,14 @@ const (
 	callbackAckDropped = "Open the app once to finish setting up, then try again."
 	callbackAckUnknown = "Sorry — this button is no longer valid."
 	callbackAckRetry   = "Couldn't save that just now — please tap again."
+	// Shown as an alert the user closes (at most 200 characters), for a med tap
+	// with no medication ids on file.
+	callbackAckOutOfDate = "This reminder is out of date, so nothing was saved. Open the app to check this dose."
 )
 
-// answerCallback acknowledges a tap. Best-effort: a failure to answer only
-// leaves a spinner.
-func (t *TelegramAPI) answerCallback(ctx context.Context, ref string, bot *cloudstore.TGBot, cq *tgclient.CallbackQuery, text string) {
+// answerCallback acknowledges a tap: a toast, or with alert a window the user
+// closes. Best-effort: a failure to answer only leaves a spinner.
+func (t *TelegramAPI) answerCallback(ctx context.Context, ref string, bot *cloudstore.TGBot, cq *tgclient.CallbackQuery, text string, alert bool) {
 	if cq.ID == "" {
 		return
 	}
@@ -2060,7 +2062,7 @@ func (t *TelegramAPI) answerCallback(ctx context.Context, ref string, bot *cloud
 		slog.Error("telegram callback: open token", "error", err, "ref", ref)
 		return
 	}
-	if err := client.AnswerCallbackQuery(ctx, cq.ID, text); err != nil {
+	if err := client.AnswerCallbackQuery(ctx, cq.ID, text, alert); err != nil {
 		slog.Warn("telegram callback: answer failed", "error", err, "ref", ref)
 	}
 }
@@ -2076,7 +2078,7 @@ func (t *TelegramAPI) answerCallback(ctx context.Context, ref string, bot *cloud
 // store the tap in the clear when no inbox key exists: that plaintext is exactly
 // what this design withholds.
 func (t *TelegramAPI) handleCallbackQuery(w http.ResponseWriter, r *http.Request, ref string, bot *cloudstore.TGBot, cq *tgclient.CallbackQuery) {
-	answer := func(text string) { t.answerCallback(r.Context(), ref, bot, cq, text) }
+	answer := func(text string) { t.answerCallback(r.Context(), ref, bot, cq, text, false) }
 
 	// cq.Message is optional — Telegram omits it for old messages, leaving the id
 	// 0. A 0 message_id makes the drain-time edit a safe no-op (the confirm still
@@ -2133,6 +2135,16 @@ func (t *TelegramAPI) handleCallbackQuery(w http.ResponseWriter, r *http.Request
 		// another tap instead (codex review, 2026-08-29).
 		slog.Error("telegram callback: load med ids", "error", err, "ref", ref)
 		answer(callbackAckRetry)
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if medIDs == "" {
+		// The lookup worked and no row names a dose (swept after 48 h, or cleared
+		// by an unlink): nothing can be recorded, so the repeats and the message
+		// stay as they are. No event either: the drain would apply nothing and
+		// only rewrite the message (med-w6gx.61).
+		slog.Info("telegram callback: no medication ids on file, nothing saved", "ref", ref)
+		t.answerCallback(r.Context(), ref, bot, cq, callbackAckOutOfDate, true)
 		w.WriteHeader(http.StatusOK)
 		return
 	}

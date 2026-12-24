@@ -6,9 +6,9 @@ import LocalAuthentication
 /// simulated Face ID — no app hook. The Simulator has no passcode, so without
 /// enrolled biometry DeviceAuth lets anyone in; the flow enrolls Face ID first.
 ///
-/// One method, four flows as activities: they share the app's state (the lock
-/// the first one turns on, the last one turns off), and the last leaves the
-/// lock off for any flow that runs after it.
+/// testLocalLock is four flows as activities: they share the app's state (the
+/// lock the first one turns on, the last one turns off), and the last leaves
+/// the lock off for any flow that runs after it.
 @MainActor
 final class FlowQALockTests: XCTestCase {
     nonisolated override func setUp() {
@@ -127,6 +127,114 @@ final class FlowQALockTests: XCTestCase {
         }
     }
 
+    /// bd med-o7zq.48: Home while Settings → App lock waits for the owner.
+    /// Twice each way: with the system prompt still open, and with the yes
+    /// held until the app is in the background (Debug-only `-wgQALockLate`).
+    /// Whatever the order, the lock on never means the page open unasked, and
+    /// the row shows the real state. Starts with the lock off (testLocalLock
+    /// leaves it so) and leaves it off.
+    func testLocalLockHome() {
+        continueAfterFailure = false
+        Biometry.enroll()
+        let app = XCUIApplication()
+        let locked = app.staticTexts["Med Tracker is locked"]
+        let unlock = app.buttons["Unlock"]
+        let row = app.webViews.switches["App lock"]
+        /// "0" / "1", or nil while there is no row or a check still runs.
+        func value() -> String? { row.exists && row.isEnabled ? "\(row.value ?? "")" : nil }
+        func wait(_ done: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(60)
+            while Date() < end {
+                if done() { return true }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+            return done()
+        }
+        func launch(_ flow: String, late: Bool, on: Bool) {
+            app.terminate()
+            app.launchArguments = ["-wgAccountHost", "", "-wgQAScene", "settings-home"] + (late ? ["-wgQALockLate", "YES"] : [])
+            app.launch()
+            if on {
+                require(flow, locked.waitForExistence(timeout: 60), "relaunch with the lock on showed no lock screen")
+                require(flow, matchUntil(app, timeout: 60) { !locked.exists }, "the launch prompt's match did not unlock")
+            }
+            require(flow, QA.readyNode(app).waitForExistence(timeout: 90), "settings-home never published #wg-qa-ready")
+            require(flow, wait { value() == (on ? "1" : "0") }, "the App lock row does not start \(on ? "on" : "off")")
+        }
+        /// Taps the row, answers the check when `yes`, then Home and back.
+        func homeDuringCheck(_ flow: String, yes: Bool) {
+            row.tap()
+            Thread.sleep(forTimeInterval: 2) // the prompt is up
+            shot(flow, "face-id-sheet")
+            if yes {
+                _ = matchUntil(app, timeout: 5) { false }
+                shot(flow, "answered")
+            }
+            XCUIDevice.shared.press(.home)
+            Thread.sleep(forTimeInterval: 3)
+            app.activate()
+        }
+        /// The return shows the lock screen and no page; the prompt opens the app.
+        func closedThenUnlock(_ flow: String, button: Bool = false) {
+            require(flow, locked.waitForExistence(timeout: 60), "back from the background showed no lock screen")
+            XCTAssertEqual(app.webViews.count, 0, "the web view is in the hierarchy behind the lock")
+            shot(flow, "lock-screen")
+            if button {
+                failPrompt(app, flow: flow, until: { unlock.exists && unlock.isEnabled })
+                require(flow, locked.exists && unlock.isEnabled, "a failed check did not leave the lock screen with Unlock")
+                unlock.tap()
+            }
+            require(flow, matchUntil(app, timeout: 60) { !locked.exists }, "the match did not unlock")
+            require(flow, wait { value() == "1" }, "the App lock row does not show the lock still on")
+            shot(flow, "row-on")
+        }
+
+        XCTContext.runActivity(named: "on, Home with the prompt open") { _ in
+            let flow = "lock-home-on"
+            launch(flow, late: false, on: false)
+            _ = Biometry.waitEnrolled(timeout: 60)
+            homeDuringCheck(flow, yes: false)
+            if !wait({ locked.exists || value() != nil }) { cancelPrompt(app) } // the prompt outlived Home
+            require(flow, wait { value() == "0" }, "an unconfirmed switch-on did not leave the row off")
+            XCTAssertFalse(locked.exists, "the lock is on without a confirmed check")
+            shot(flow, "row-off")
+        }
+
+        XCTContext.runActivity(named: "on, the yes comes in the background") { _ in
+            let flow = "lock-late-on"
+            launch(flow, late: true, on: false)
+            // As in opt-in: a check the Simulator did not match is tried again.
+            // Row on with the page open is the bug, never a retry.
+            for _ in 0..<3 {
+                homeDuringCheck(flow, yes: true)
+                if !wait({ locked.exists || value() != nil }) { cancelPrompt(app) }
+                require(flow, wait { locked.exists || value() != nil }, "neither the lock screen nor the row after the return")
+                if locked.exists { break }
+                require(flow, value() == "0", "the lock is on and the page is open without being asked")
+            }
+            closedThenUnlock(flow, button: true)
+        }
+
+        XCTContext.runActivity(named: "off, the yes comes in the background") { _ in
+            let flow = "lock-late-off"
+            homeDuringCheck(flow, yes: true)
+            closedThenUnlock(flow)
+        }
+
+        XCTContext.runActivity(named: "off, Home with the prompt open") { _ in
+            let flow = "lock-home-off"
+            launch(flow, late: false, on: true)
+            homeDuringCheck(flow, yes: false)
+            closedThenUnlock(flow)
+            // Uninterrupted, it goes off (and stays off for the next flow).
+            row.tap()
+            Thread.sleep(forTimeInterval: 1)
+            require(flow, matchUntil(app, timeout: 60) { value() == "0" }, "the App lock row did not turn off")
+            shot(flow, "row-off")
+            app.terminate()
+        }
+    }
+
     /// Posts a Face ID match every 2 s until `done` (a match with no sheet up
     /// is dropped), accepting the one-time "use Face ID?" permission alert.
     private func matchUntil(_ app: XCUIApplication, timeout: TimeInterval, _ done: () -> Bool) -> Bool {
@@ -142,13 +250,13 @@ final class FlowQALockTests: XCTestCase {
 
     /// A non-match, then the sheet's Cancel (the policy allows a retry or
     /// passcode, so a non-match alone may leave the sheet up).
-    private func failPrompt(_ app: XCUIApplication, until done: () -> Bool) {
+    private func failPrompt(_ app: XCUIApplication, flow: String = "lock-cancel", until done: () -> Bool) {
         let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
         let end = Date().addingTimeInterval(20)
         while Date() < end, !done() {
             Biometry.post("com.apple.BiometricKit_Sim.pearl.nomatch")
             Thread.sleep(forTimeInterval: 1.5)
-            shot("lock-cancel", "face-id-nomatch")
+            shot(flow, "face-id-nomatch")
             // "Face Not Recognized" → Try Face ID Again / Cancel (the sheet
             // exposes Cancel more than once).
             for owner in [app, springboard] where owner.buttons["Cancel"].firstMatch.exists {
