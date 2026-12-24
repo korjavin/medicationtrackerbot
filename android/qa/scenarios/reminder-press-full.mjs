@@ -19,7 +19,8 @@ export default async function reminderPressFull(ctx) {
   await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
   await shell(`appops set ${pkg} SCHEDULE_EXACT_ALARM allow`);
   const now = async () => Number(await shell('date +%s'));
-  const prefs = () => shell(`cat ${FILE}`);
+  // As Android reads it: a failed write leaves the old list in the .bak and no file beside it.
+  const prefs = () => shell(`cat ${FILE}.bak 2>/dev/null || cat ${FILE}`);
   const pressesOnDisk = async (action) => (await prefs()).split(`&quot;action&quot;:&quot;${action}&quot;`).length - 1;
   const posted = async (tag) => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|')).some((k) => k[1] === pkg && k[3] === tag);
   const alarms = async () => (await shell(`dumpsys alarm | grep "Alarm{.* origWhen .* ${pkg}}"; true`))
