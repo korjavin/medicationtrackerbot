@@ -198,6 +198,13 @@ class NotificationsTest {
         assertEquals("an old page cancels nothing", 5, active().size)
         Notifications.schedule(c, "qa.test", rows, JSONArray().put("s:3"))
         assertEquals(setOf("s:2" to 0, "s:3" to 0, "dry-queue" to 0, null to 5), active())
+        // Built before s:3 was due, arriving after its ring (bd med-yrpo): the past item keeps it in the shade, and stores nothing.
+        val past = JSONObject().put("fireAtUnix", future - 3605).put("body", "b").put("tag", "s:3")
+        Notifications.schedule(c, "qa.test", JSONArray().put(past), JSONArray())
+        assertEquals("s:2 is named nowhere", setOf("s:3" to 0, "dry-queue" to 0, null to 5), active())
+        assertEquals(0, JSONArray(c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", "[]")).length())
+        Notifications.schedule(c, "qa.test", JSONArray(), JSONArray())
+        assertEquals("the next list doesn't name it any more", setOf("dry-queue" to 0, null to 5), active())
     }
 
     @Test

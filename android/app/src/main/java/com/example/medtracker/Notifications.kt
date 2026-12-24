@@ -379,7 +379,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val rows = queued(s, host).fold(keep) { list, a -> edit(list, a, open) }
             s.edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
             if (openTags != null) {
-                val live = tags(openTags) + rowTags(rows)
+                // A list built before a dose's time that arrives after its ring names it only as a past item (bd med-yrpo).
+                val past = objects(items).filter { it.optLong("fireAtUnix") <= now }.mapNotNull { tag(it.opt("tag")) }
+                val live = tags(openTags) + rowTags(rows) + past
                 val nm = manager(c)
                 stale(nm.activeNotifications.map { it.tag }, live).forEach { nm.cancel(it, 0) }
             }
