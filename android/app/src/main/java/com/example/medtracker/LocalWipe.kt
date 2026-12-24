@@ -60,11 +60,12 @@ object LocalWipe {
 })();
 </script>"""
 
-    fun run(context: Context, done: (Boolean) -> Unit) {
+    fun run(context: Context, diag: (String) -> Unit = {}, done: (Boolean) -> Unit) {
         // Before anything is deleted (bd med-4kmt.5): a kill mid-wipe must not leave has-data over an
         // emptied origin (the loss screen after a deliberate erase). If the wipe then fails, the next
         // local page finds its records and sets has-data again.
         if (gate.busy || !LocalState.set(context, LocalState.NONE)) return done(false)
+        if (!LocalState.shown(context)) diag("shell restart message not cleared")
         gate.start()
         LogCut.beforeWebView(context)
         val web = WebView(context)

@@ -24,6 +24,10 @@ import java.time.Instant
  * Once per process and finished before its first WebView: an ordering, never a timer. Nothing else in
  * that folder is ever written, renamed or deleted. The engine's LOCK file is opened in one place only,
  * [cutBoth], while this process has no engine yet: closing it later would drop the engine's own lock.
+ *
+ * After app.restart (bd med-4kmt.19) the old process may still hold that lock, and an engine opened over the
+ * uncut log is the very loss the restart is there to prevent. So such a start tries again for about a second,
+ * still before its first WebView.
  */
 internal object LogCut {
     /** Whatever takes memory to set up: loaded by its first use, inside the try, not with [LogCut] at the call site. */
@@ -45,12 +49,15 @@ internal object LogCut {
     const val DIR = "app_webview/Default/IndexedDB/https_${LocalOrigin.HOST}_0.indexeddb.leveldb"
 
     private var done = false
+    /** [atStart] found the lock held. Whether a restart brought this process is known only later, from the activity's intent. */
+    private var retry = false
+    private const val IN_USE = "in-use"
 
     /** App.onCreate. Before the first unlock the folder can't be read and no WebView can open: left to [beforeWebView]. */
     fun atStart(app: Application) {
         // Can't tell counts as locked: a try on an unreadable folder would use up the one cut.
         val unlocked = try { app.getSystemService(UserManager::class.java).isUserUnlocked } catch (_: Throwable) { false }
-        if (unlocked) beforeWebView(app)
+        if (unlocked) retry = once(app) == IN_USE
     }
 
     /**
@@ -60,24 +67,45 @@ internal object LogCut {
      */
     @Synchronized
     fun beforeWebView(c: Context) {
-        if (done) return
+        // [atStart] cut nothing and no WebView came since: every one passes here first, and only the first finds retry set.
+        if (retry && AppRestart.count > 0) done = false
+        retry = false
+        once(c)
+    }
+
+    /** What stood in the way of both files, or null. */
+    @Synchronized
+    private fun once(c: Context): String? {
+        if (done) return null
         done = true
         // Every start runs this, so nothing in it may stop one: Throwable, out-of-memory included.
         try {
             val t0 = SystemClock.elapsedRealtime()
             val neither = try {
-                if (!needed(webViewVersion())) "not-needed" else cutBoth(c, t0)
+                if (!needed(webViewVersion())) "not-needed" else {
+                    var answer = cutBoth(c, t0)
+                    var tries = if (AppRestart.count > 0) 20 else 0
+                    while (answer == IN_USE && tries-- > 0) {
+                        Thread.sleep(50)
+                        answer = cutBoth(c, t0)
+                    }
+                    // Uncut, the page must not open the database: it reads the last number and stops there.
+                    if (answer == IN_USE && AppRestart.count > 0) AppRestart.carried = AppRestart.LIMIT
+                    answer
+                }
             } catch (e: Throwable) {
                 "error ${e.javaClass.simpleName}"
             }
             if (neither != null) diag(c, "shell log cut $neither ms=${SystemClock.elapsedRealtime() - t0}")
+            return neither
         } catch (_: Throwable) {
+            return null
         }
     }
 
     /**
      * Both files under the engine's own lock, or neither and why: an old process of the app that still writes
-     * would finish its record behind our cut, and that damages a healthy database. Only [beforeWebView] may call
+     * would finish its record behind our cut, and that damages a healthy database. Only [once] may call
      * this: once an engine of ours is open, closing LOCK here would take its lock away.
      * The two lines' ms add up to all the time since [t0], the lock's release included.
      */
@@ -90,7 +118,7 @@ internal object LogCut {
         val ch = FileChannel.open(lock.toPath(), StandardOpenOption.WRITE)
         val (t1, manifest) = try {
             val held = try { ch.tryLock() } catch (_: OverlappingFileLockException) { null }
-            if (held == null) return "in-use"
+            if (held == null) return IN_USE
             // The hook is acceptance 11's forced failure.
             said(c, "log", t0, guarded { DebugHooks.logCut(c); cutIn(dir) }) to cutManifest(dir)
         } finally {

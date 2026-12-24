@@ -1,0 +1,22 @@
+id: restart-on-full-phone
+title: On a full phone the app restarts itself instead of losing the records
+platforms: [android]
+preconditions:
+  - The app without an account, with records in it
+  - The phone's storage completely full
+steps:
+  - Add entries until the app restarts itself
+  - Let it restart until it says the records can't be opened right now
+  - Free up space and tap Try again
+  - Do the same with the app lock on, and with a file picker open over the app
+invariants:
+  - Every entry the app had shown as saved is there afterwards; never "Your records on this phone are gone" (one known way is left until med-4kmt.22 and med-4kmt.24 are in: the engine's own clean-up written behind the refused save)
+  - At most three restarts in a row within a minute, then the screen, without a loop
+  - With the app in the background nothing opens by itself
+  - With the app lock on, the restarted app is locked
+  - A reminder that rang before the restart doesn't ring again because of it, one due while the app restarts still comes; except in the limits named in docs/android.md, "The restart on a full phone" (Reminders)
+  - Take on a reminder that is shown a second time records no second dose, and the stock goes down once
+  - Reminders stay set, and a Take, Snooze or Skip pressed before the restart counts once
+covered_by:
+  android: manual  # partial: android/qa/scenarios/app-restart.mjs (emulator, WebView 113 and 124) calls the restart itself, without a full disk; android/app/src/test/java/com/example/medtracker/AppRestartTest.kt; the second Take: web/cloud/js/tests/reminders.local-notifications.test.js; the full phone with the page's half: the device rows of med-4kmt.19
+source: [med-4kmt.19, med-4kmt.20, med-9chj]

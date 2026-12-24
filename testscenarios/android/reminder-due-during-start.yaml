@@ -11,6 +11,7 @@ steps:
   - Do the same with the app open and take the dose just before it is due
 invariants:
   - A dose that is still open rings once, late by some seconds at most, with repeats on or off
+  - With repeats on, the repeat comes at its planned time, once, also after a late first ring
   - A dose taken or skipped before its reminder rang stays quiet
   - A reminder that has rung does not ring again when the app is opened
 covered_by:

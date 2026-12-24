@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
@@ -262,6 +263,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * refused the mark, and the row then rings again at each start within this time. Slow starts fit in.
          */
         private const val CARRY = 300L
+        /** [armAfterRestart]'s look back. */
+        private const val LOST = 60L
+        /** Until then after a boot nothing may have armed the rows that came due meanwhile. */
+        private const val BOOT = 120L
 
         private const val PREFS = "reminders"
         /**
@@ -535,6 +540,41 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val e = s.edit().remove(HOST).remove(ROWS).remove(POSTED)
             s.all.keys.filter { it.startsWith(QUEUE) }.forEach { e.remove(it) }
             e.commit()
+            arm(c)
+        }
+
+        /** The last row this process knows as posted; a full phone may have refused to store it. */
+        internal fun posted(c: Context) = store(c).getLong(POSTED, 0)
+
+        /**
+         * Before [AppRestart] ends the process: an empty commit() writes the list and mark a full phone refused
+         * earlier. [last]: nothing starts again, so an alarm lost to a busy main thread is set here.
+         */
+        internal fun beforeEnd(c: Context, last: Boolean) {
+            store(c).edit().commit()
+            if (last) arm(c)
+        }
+
+        /**
+         * [arm] in a process that follows a restart (bd med-4kmt.19), [rang] being the old one's [posted], null
+         * if no restart started this one. On a
+         * full phone neither that nor the page's newer rows may have reached the disk, so a past row there may
+         * have rung and been taken already: it must not ring again. Two kinds still have to ring: a row of the
+         * last [LOST] seconds, whose alarm may have gone off while the old process ended, and one that was due
+         * while the phone was off, which the boot receiver may not have reached yet ([BOOT]). The rest leaves
+         * the list, in memory too, for every later arm and [Fire]. Without exact alarms a past row may still be
+         * waiting for its late alarm: then [rang] alone tells. Never beyond now: another app can forge it.
+         */
+        internal fun armAfterRestart(c: Context, rang: Long?) {
+            val s = store(c)
+            val now = System.currentTimeMillis() / 1000
+            val boot = now - SystemClock.elapsedRealtime() / 1000
+            val all = objects(rows(c))
+            val kept = if (rang != null && !alarms(c).canScheduleExactAlarms()) all else all.filterNot { it.optLong("fireAtUnix") in boot + BOOT..now - LOST }
+            val e = s.edit()
+            if (kept.size < all.size) e.putString(ROWS, JSONArray(kept).toString())
+            if (rang != null && rang > posted(c)) e.putLong(POSTED, minOf(rang, now))
+            e.apply()
             arm(c)
         }
 

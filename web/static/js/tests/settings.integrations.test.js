@@ -2327,7 +2327,7 @@ describe('Settings → Integrations section', () => {
         trialCard(document).querySelector('[data-action="trial-stop"]').click();
         await new Promise(r => setTimeout(r, 0));
         await new Promise(r => setTimeout(r, 0));
-        expect(window.apiCall).toHaveBeenCalledWith('/api/settings/trial-consent', 'PATCH', { ai: false });
+        expect(window.apiCall).toHaveBeenCalledWith('/api/settings/trial-consent', 'PATCH', { ai: false }, { throwUnsure: true });
         expect(trialCard(document).getAttribute('data-trial-state')).toBe('offer');
     });
 
@@ -2405,7 +2405,7 @@ describe('Settings → Integrations section', () => {
         expect(document.querySelector('.wg-trial-consent-modal')).toBeNull();
         expect(applySpy).toHaveBeenCalled();
         expect(applySpy.mock.calls[0][0]).toBe('settings_trial_consent');
-        expect(window.apiCall).toHaveBeenCalledWith('/api/settings/trial-consent', 'PATCH', { ai: false });
+        expect(window.apiCall).toHaveBeenCalledWith('/api/settings/trial-consent', 'PATCH', { ai: false }, { throwUnsure: true });
         expect(consentRow(document, 'ai').querySelector('[data-trial-consent-state]').textContent).toBe('Not allowed');
         expect(consentRow(document, 'ai').querySelector('[data-trial-consent-action]').textContent).toBe('Allow');
     });

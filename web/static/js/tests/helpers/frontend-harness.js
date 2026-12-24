@@ -301,6 +301,17 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   evalFileCached(window, WG_MACRO_BAR_JS);
   evalFileCached(window, MODAL_MANAGER_JS);
   evalFileCached(window, CORE_API_JS);
+  // A closed page's code never goes on: an answer that comes after cleanup()
+  // must not wake code that draws on the page that is gone (bd med-k6sm).
+  let closed = false;
+  const { apiCall } = window;
+  window.apiCall = async (...args) => {
+    try {
+      return await apiCall(...args);
+    } finally {
+      if (closed) await new Promise(() => {});
+    }
+  };
   // Real gzip/sniff helpers for the vault import/export screen; the age crypto
   // inside is lazily imported and never touched unless a passphrase is used.
   evalFileCached(window, BACKUP_CRYPTO_JS);
@@ -519,6 +530,9 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   return {
     window,
     document: window.document,
-    cleanup: () => dom.window.close()
+    cleanup: () => {
+      closed = true;
+      dom.window.close();
+    }
   };
 }

@@ -1831,8 +1831,14 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // a deterministic recordId (tg-<eventId>) makes a re-drain overwrite the same
   // session instead of logging a second workout — the same idempotency the /bp
   // command path relies on — and notes carries the optional workout label.
-  async function createAdHocSession({ recordId, notes } = {}) {
+  // `replace`: a session stored under that recordId goes first, with its logs
+  // (a scanned sheet logged again after a failed save, bd med-e20g).
+  async function createAdHocSession({ recordId, notes, replace = false } = {}) {
     const nowMs = now();
+    if (replace) {
+      const prior = (await activeRecords(WORKOUT_RECORD_TYPES.SESSION)).find((s) => s.recordId === recordId);
+      if (prior) await deleteSession(prior.id);
+    }
     // At most one IN-FLIGHT session at a time: a second Start tap resumes the
     // session already running today instead of minting a duplicate (bd med-9tx).
     // Only `in_progress` counts — a `pre_skipped` session was explicitly

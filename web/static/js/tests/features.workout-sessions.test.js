@@ -658,7 +658,7 @@ describe('features/workout/sessions.js — split-file integration', () => {
 
       await vi.waitFor(() => expect(createCall(window)).toBeTruthy());
       expect(window.apiCall).toHaveBeenCalledWith('/api/workout/exercise-library/create', 'POST',
-        expect.objectContaining({ name: 'Barbell bench press', default_reps_min: 0, default_weight_kg: null }));
+        expect.objectContaining({ name: 'Barbell bench press', default_reps_min: 0, default_weight_kg: null }), { throwUnsure: true });
       expect(createCall(window)[2]).toEqual(expect.objectContaining({ exercise_id: 555, target_reps_min: 0, target_weight_kg: null }));
       const cells = document.querySelectorAll('#workout-session-logs .wg-set [data-field]');
       expect(Array.from(cells).map((c) => c.textContent)).toEqual(['—', '—']);
@@ -1436,7 +1436,7 @@ describe('features/workout/sessions.js — split-file integration', () => {
 
     await window.startWorkoutSession(42);
 
-    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/42/start', 'POST');
+    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/42/start', 'POST', null, { throwUnsure: true });
     expect(window.showWorkoutSessionModal).toHaveBeenCalledWith(42);
     expect(window.safeAlert).not.toHaveBeenCalled();
     expect(window.loadNextWorkout).toHaveBeenCalled();
@@ -1456,7 +1456,7 @@ describe('features/workout/sessions.js — split-file integration', () => {
 
     await window.startWorkoutSession(42);
 
-    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/42/start', 'POST');
+    expect(window.apiCall).toHaveBeenCalledWith('/api/workout/sessions/42/start', 'POST', null, { throwUnsure: true });
     expect(window.showWorkoutSessionModal).toHaveBeenCalledWith(77);
   });
 
