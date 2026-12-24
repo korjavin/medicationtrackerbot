@@ -6,6 +6,7 @@
 // network — same pattern as cloud.shim-contract.meds.test.js. Divergences
 // here are contract bugs in the JS domain layer, not test bugs; the original
 // (network-mocked) food.*.test.js files keep running unshimmed.
+import 'fake-indexeddb/auto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -782,6 +783,50 @@ describe('testscenarios: a meal logged now is in today\'s kcal total on Food and
         await vi.waitFor(() => expect(header()).toBe('750'));
         expect(await fuel()).toBe('750');
         expect((await window.apiCall(`/api/food/log?date=${day}`)).flatMap((g) => g.logs).map((l) => l.name).sort()).toEqual(['Lunch', 'Oats']);
+    });
+
+    // bd med-4g8q: the app comes to the front (window focus) right before Save, so
+    // sync.js drops its memos and the list load the save starts reads the store
+    // slowly. On the real device store: that load must not finish over the new meal.
+    it('the app came to the front right before Save: the meal stays in the list and in the total', async () => {
+        vi.spyOn(console, 'log').mockImplementation(() => {}); // app.js "refresh held", while the sheet is open
+        const shell = new EventTarget(); // sync.js puts its focus listener on the window it is loaded in
+        vi.stubGlobal('window', shell);
+        try {
+            vi.resetModules();
+            const port = (await import('../../../cloud/js/sync.js')).localRecordsPort();
+            env = loadCloudShimFrontendEnv({ records: port });
+            const { window, document } = env;
+            vi.stubGlobal('window', window); // where it announces its writes
+            const cache = installApiCache(window);
+            window.MedTrackerDB.FoodProductsStore = { getCache: async () => null, saveCache: async () => {} };
+            document.getElementById('food-scanner-video').pause = vi.fn();
+            window.AppStore.set('currentTab', 'food');
+            await window.loadFoodLogs();
+            const header = document.getElementById('food-macros-card-kcal');
+            const names = () => [...document.querySelectorAll('#food-list .wg-row__title')].map((e) => e.textContent.trim()).sort();
+            const totals = [];
+            const watch = new window.MutationObserver(() => { if (totals.at(-1) !== header.textContent) totals.push(header.textContent); });
+            watch.observe(document.body, { childList: true, subtree: true, characterData: true });
+            const meals = ['Lentil soup', 'Omelette', 'Pancakes'];
+            for (const name of meals) {
+                window.showAddFoodModal();
+                document.getElementById('food-add-manual-btn').click();
+                document.getElementById('food-name').value = name;
+                document.querySelector('#food-per-100g-seg [data-per100g="false"]').click();
+                document.getElementById('food-calories').value = '300';
+                shell.dispatchEvent(new Event('focus'));
+                document.getElementById('food-modal-save-btn').click();
+                await vi.waitFor(async () => expect(await port.list('foodlog')).toHaveLength(meals.indexOf(name) + 1));
+                await new Promise((r) => { setTimeout(r, 300); });
+            }
+            watch.disconnect();
+            expect.soft(names()).toEqual(meals);
+            expect.soft(totals.filter((t) => t !== '0')).toEqual(['300', '600', '900']); // never back to an older one
+            expect.soft(cache.get(`food_${localDateStr()}_v2`).groups.flatMap((g) => g.logs)).toHaveLength(3);
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     // bd med-mc9l: a Today read right after the save, before the food fetch
