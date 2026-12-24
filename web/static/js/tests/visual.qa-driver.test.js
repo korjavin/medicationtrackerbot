@@ -655,6 +655,76 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(report.probes.readyLost).toContain('#today-view.active');
     });
 
+    // Each load restores the previous scene's tab, so boot's own read of the
+    // same key can still be running when the scene stubs it (med-7hr6).
+    it('the empty scenes show no data while boot\'s own read of the restored tab is still running (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        const slow = (name, path) => {
+            const real = window[name];
+            window[name] = async (endpoint, ...rest) => {
+                const answer = await real(endpoint, ...rest);
+                if (String(endpoint).startsWith(path)) await new Promise((r) => setTimeout(r, 1000));
+                return answer;
+            };
+        };
+        slow('apiCall', '/api/health/overview');
+        slow('apiCallDirect', '/api/workout/records');
+
+        await window.DataStore.clearCached(window.healthOverviewCacheKey());
+        window.switchTab('health');
+        await new Promise((r) => setTimeout(r, 50));
+        expect(await load('health-vitals-empty')).toMatchObject({ ok: true, failed: [] });
+
+        window.switchTab('workouts');
+        window.document.querySelector('.workout-tab[data-tab="stats"]').click();
+        await new Promise((r) => setTimeout(r, 50));
+        expect(await load('workouts-records-empty')).toMatchObject({ ok: true, failed: [] });
+    }, 40000);
+
+    // The app shell answers invite.pending late: boot's first-run mount runs
+    // only then, and its needs_first_run: false takes down an open overlay.
+    it('a first-run scene keeps its overlay when the shell answers the pending invite late (med-7hr6)', async () => {
+        const { window } = env;
+        for (const file of ['state', 'screens/features', 'screens/trial', 'index']) window.eval(read(`../features/firstrun/${file}.js`));
+        expect(await load('today')).toBeNull();
+        const answered =new Promise((r) => setTimeout(r, 2000));
+        window.InviteSheet.boot = () => answered;
+        window.AuthBootstrap.mountFirstRun(false); // boot's, on the seeded vault
+        expect(await load('firstrun-w1')).toMatchObject({ ok: true, failed: [] });
+        await answered;
+        await new Promise((r) => setTimeout(r, 50));
+        expect(window.document.getElementById('wg-firstrun-overlay')).not.toBeNull();
+    }, 20000);
+
+    // The join dialog shows over a later scene only when the link is under 10
+    // minutes old at the pinned 23:00, so the driver judges the slot, not the age.
+    it('fails a scene that starts with another scene\'s invite link in the shell slot, whatever its age (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        let slot = { url: 'https://demo.qa.test/claim#a.b', receivedAt: 0 };
+        window.webkit = { messageHandlers: { wgNative: { postMessage: vi.fn(async ({ op }) => {
+            if (op === 'invite.pending') return slot;
+            throw new Error(`unsupported: ${op}`);
+        }) } } };
+        expect(await load('today')).toMatchObject({ ok: false, error: expect.stringContaining('invite link') });
+        expect(await load('add-device-from-link')).toMatchObject({ ok: true }); // its own link
+        slot = null;
+        expect(await load('today')).toMatchObject({ ok: true, failed: [] });
+    });
+
+    it('a scene\'s click never confirms a destructive dialog that is not its own (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        const answer = vi.fn();
+        window.safeConfirm('Everything will be erased.', null, { title: 'Join demo.qa.test?', destructive: true, confirmLabel: 'Join and erase' }).then(answer);
+        // Its press runs through import(), which this harness has no loader for.
+        const scene = QA_FILES['/qa/scenes.json'].scenes.find((s) => s.name === 'today-take-not-logged-open-meds');
+        window.__wgQAFiles = { ...QA_FILES, '/qa/scenes.json': { scenes: [{ ...scene, steps: scene.steps.filter((s) => !s.notificationMissed) }] } };
+        expect(await load(scene.name)).toMatchObject({ ok: false, error: expect.stringContaining('Join and erase') });
+        expect(answer).not.toHaveBeenCalled();
+    }, 20000);
+
     it.each(['sleep', 'steps', 'hr', 'spo2', 'missing'])('rejects incorrect rendered Health values (%s) while the API remains correct', async (defect) => {
         const { window } = env;
         expect(await load('today')).toBeNull();
