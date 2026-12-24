@@ -420,7 +420,9 @@ Workout entities carry a numeric body `id` (FK glue; `-1` is the ad-hoc sentinel
   active-gym singleton, present only when the account has one; a file without
   it clears the active gym on the replace import.
 - **rotation** — `group_id`, `current_variant_id`, `last_session_date` (RFC3339|null),
-  `updated_at`. No stored `id`; re-mints deterministically as `rotation-<groupId>`
+  `updated_at`, `moved_by_session_ids` (num[], optional: the last 10 sessions whose skip or
+  completion moved the plan on, newest first; med-909d; absent in older files).
+  No stored `id`; re-mints deterministically as `rotation-<groupId>`
   (one row per group) on cloud import.
 - **session** — `id`, `user_id`, `group_id` (`-1` = ad-hoc), `variant_id` (`-1` ad-hoc),
   `scheduled_date` (RFC3339 carrying the **local** offset, e.g.

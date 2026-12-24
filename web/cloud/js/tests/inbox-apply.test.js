@@ -3,12 +3,13 @@
 // properties that matter — a re-drain converging instead of double-decrementing
 // inventory, and a 09:00 tap recording 09:00 — are properties of that domain's
 // behavior, not of this module's bookkeeping.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIntakeDomain, dosesAtInstant } from '../../../domain/medintake.js';
 import { boundary } from '../../../domain/lineage.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createTzPlanDomain } from '../../../domain/tzplan.js';
-import { applyIntakeSlotAction, OUT_OF_DATE_TEXT, applyWorkoutSessionAction, applyMeasureReminderAction, applyTGCommand, applyTGPhoto, applyTGText, createInboxApplier, createInboxRouter, makeTGPrefsPort, makeTGHistoryPort, INTAKE_SLOT_ACTION, TG_COMMAND, TG_PHOTO, TG_TEXT, VITALS_IMPORT, WORKOUT_SESSION_ACTION, MEASURE_REMINDER_ACTION } from '../inbox-apply.js';
+import { applyIntakeSlotAction, OUT_OF_DATE_TEXT, applyWorkoutSessionAction, applyMeasureReminderAction, applyTGCommand, applyTGPhoto, applyTGText as applyClaimedTGText, createInboxApplier, createInboxRouter, makeTGPrefsPort, makeTGHistoryPort, INTAKE_SLOT_ACTION, TG_COMMAND, TG_PHOTO, TG_TEXT, VITALS_IMPORT, WORKOUT_SESSION_ACTION, MEASURE_REMINDER_ACTION } from '../inbox-apply.js';
 import { createRemindersDomain, DONT_BUG_MS } from '../../../domain/reminders.js';
 import { createTGAgent } from '../tg-agent.js';
 import { createBPDomain } from '../../../domain/bp.js';
@@ -24,6 +25,10 @@ import { vaultToRecords } from '../../../domain/vault.js';
 import { withMaterializationStopped, MaterializationPausedError } from '../materialize-gate.js';
 import { commandToken, parseCommand } from '../../../domain/tgcommand.js';
 import { drainNotificationActions, heldForPull, notLoggedCopy } from '../notification-actions.js';
+
+// The free-text tests below run on one page; the claim has its own suite, "one
+// free-text message is processed once" (bd med-w6gx.62).
+const applyTGText = (event, id, opts) => applyClaimedTGText(event, id, { claim: async () => 'mine', ...opts });
 
 const SLOT_UNIX = 1767225600; // 2026-01-01T00:00:00Z
 const SLOT_ISO = new Date(SLOT_UNIX * 1000).toISOString();
@@ -1207,7 +1212,7 @@ describe('inbox-apply.js — createInboxApplier routing', () => {
         vi.stubGlobal('document', { querySelector: (q) => (q === 'meta[name="medtracker-trial-ai"]' ? { content: '1' } : null) });
         try {
             for (const scope of Object.keys(shipped)) TRIALCONSENT_VERSIONS[scope] += 1;
-            const apply = createInboxApplier({ accountId: 'a' }, { records, now, editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
+            const apply = createInboxApplier({ accountId: 'a' }, { records, now, editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn(), claim: async () => 'mine' });
             await apply(medsNamed(confirmEvent, ['med-a']), 1);
             await apply(medsNamed(snoozeEvent, ['med-b']), 2);
             await apply({ kind: MEASURE_REMINDER_ACTION, measure: 'bp', action: 'skip', at_unix: TAP_UNIX, message_id: 3 }, 3);
@@ -2654,7 +2659,8 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         const sent = { chat: 0, parse: 0 };
         const answer = (message) => ({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message }] }) });
         vi.stubGlobal('fetch', vi.fn(async (url, init) => {
-            if (!String(url).startsWith('/api/trial/openai/')) return { ok: true, status: 200, text: async () => '{}', json: async () => ({}) };
+            // The only other request is the claim (bd med-w6gx.62): no other page here.
+            if (!String(url).startsWith('/api/trial/openai/')) return { ok: true, status: 200, json: async () => ({ state: 'mine' }) };
             const body = JSON.parse(init.body);
             if (body.messages[0].content.includes('nutrition expert')) {
                 sent.parse += 1;
@@ -3079,7 +3085,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     });
 
     it.each(both.flatMap((v) => [
-        [v, 'the rounds run out', [turn(take(DOSE_A)), ...reads(4), say('Try again!')], UNSURE_TEXT],
+        [v, 'the rounds run out', [turn(take(DOSE_A)), ...reads(7),say('Try again!')], UNSURE_TEXT],
         [v, 'another dose is refused', [turn(take(DOSE_A), take('intake-med-a-1')), say()], UNSURE_TEXT],
         [v, 'the same call names an unknown dose', [turn(take(DOSE_A, 'intake-med-a-1')), say('Try again!')], UNSURE_TEXT],
         [v, 'the same confirm names an unknown dose', [turn(write('medications.confirm_schedule', { intake_ids: [DOSE_A, 'intake-med-a-1'] })), say('Try again!')], UNSURE_TEXT],
@@ -3119,9 +3125,22 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     });
 
     it.each(both)('a run that used up its rounds cannot promise it saved everything (%s)', async (verbosity) => {
-        const t = setup([turn(take(DOSE_A)), ...reads(4), say()], { verbosity });
+        const t = setup([turn(take(DOSE_A)), ...reads(7), say()], { verbosity });
         await t.send();
         expectReply(t.editReply, UNSURE_TEXT);
+    });
+
+    // Eight steps (bd med-w6gx.62): looking up the operation takes three.
+    it('help, schema, list, act and two more looks are Done', async () => {
+        const help = (args) => ({ content: null, tool_calls: [{ id: 'h', function: { name: 'mcp_help', arguments: JSON.stringify(args) } }] });
+        const t = setup([
+            help({ query: 'take dose' }), help({ operation_id: 'medications.doses.act' }),
+            turn({ operation_id: 'medications.doses.list' }), turn(take(DOSE_A)), ...reads(2), say(),
+        ]);
+        await t.send();
+        expectReply(t.editReply, DONE_TEXT);
+        expect(await t.dose(DOSE_A)).toBe('TAKEN');
+        expect(t.sent.chat).toBe(7);
     });
 
     it.each(both)('the AI failing before a write is "not saved", after one uncertain (%s)', async (verbosity) => {
@@ -3139,6 +3158,642 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         await t.send();
         expectReply(t.editReply, CONSENT_TEXT, 'tg');
         expect(t.sent).toEqual({ chat: 0, parse: 0 });
+    });
+});
+
+// bd med-w6gx.62 — two open pages, one mailbox. Each page is its own copy of the
+// modules (own holder, own running message) with the real drain, applier, agent
+// loop and domains; only the server, the model and the opening of the seal are
+// stubs. The stub server answers a claim like ClaimInboxEvent in
+// internal/cloudstore/inbox.go, on the same (fake) clock as the pages.
+describe('inbox-apply.js — one free-text message is processed once (med-w6gx.62)', () => {
+    const TTL = 150;
+    const MSG_UNIX = SLOT_UNIX + 3600;
+    const SECOND = 1000;
+    const pageFetch = new AsyncLocalStorage();
+    const nowSec = () => performance.now() / 1000;
+    const wait = (sec) => vi.advanceTimersByTimeAsync(sec * SECOND);
+
+    const call = (operation_id, body, mode = 'write') => ({
+        content: null,
+        tool_calls: [{ id: 'c', function: { name: 'mcp_call', arguments: JSON.stringify({ operation_id, body, mode, ...(mode === 'write' ? { intent: 'log it' } : {}) }) } }],
+    });
+    const look = () => call('medications.list', {}, 'read_only');
+    const ibuprofen = () => call('medications.log_past', { medication_id: 'med-prn', taken_at: new Date(MSG_UNIX * 1000).toISOString() });
+    const done = () => ({ content: 'Noted' });
+    const never = () => new Promise(() => {});
+    // The model takes `sec` per step and answers `script` in order.
+    const slowModel = (sec, ...script) => async () => {
+        await new Promise((r) => { setTimeout(r, sec * SECOND); });
+        const next = script.shift();
+        if (next instanceof Error) throw next;
+        return next;
+    };
+
+    beforeEach(() => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date', 'performance'], now: DRAIN_MS });
+        vi.stubGlobal('document', { querySelector: (q) => (q === 'meta[name="medtracker-trial-ai"]' ? { content: '1' } : null) });
+        // The debounced reminder upload after a save runs outside any page: ignored.
+        vi.stubGlobal('fetch', (...args) => (pageFetch.getStore() || (async () => ({ ok: true, status: 200, json: async () => ({}) })))(...args));
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.doMock('../crypto.js', async (original) => ({ ...(await original()), openInboxEvent: async (_key, _account, ct) => ct }));
+    });
+    afterEach(() => {
+        vi.doUnmock('../crypto.js');
+        vi.resetModules();
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        vi.restoreAllMocks();
+    });
+
+    const free = (text, i = 0) => ({ kind: TG_TEXT, text, at_unix: MSG_UNIX + i, reply_message_id: 500 + i });
+    function mailbox(...events) {
+        const box = { hasClaims: true, rows: events.map((event, i) => ({ id: i + 1, event, holder: null, until: 0, closed: false })) };
+        const claim = (id, { holder, closed = false }) => {
+            const row = box.rows.find((r) => r.id === id);
+            if (!row) return 'gone';
+            const expired = row.until <= nowSec();
+            if (row.holder === holder || (!closed && (row.holder === null || (expired && !row.closed)))) {
+                Object.assign(row, { closed: closed || (row.holder === holder && row.closed), holder, until: nowSec() + TTL });
+                return 'mine';
+            }
+            return expired && row.closed && !closed ? 'abandoned' : 'held';
+        };
+        const json = (status, body) => ({ ok: status < 300, status, json: async () => body });
+        box.serve = (url, { method = 'GET', body } = {}) => {
+            if (url === '/api/version') return json(200, { build_id: 'x' });
+            const [, id, isClaim] = String(url).match(/^\/api\/inbox(?:\/(\d+)(\/claim)?)?$/);
+            if (isClaim) {
+                if (!box.hasClaims) return { ok: false, status: 404, json: async () => JSON.parse('404 page not found') };
+                const state = claim(Number(id), JSON.parse(body));
+                return json({ mine: 200, held: 409, abandoned: 410, gone: 404 }[state], { state });
+            }
+            if (method === 'DELETE') {
+                box.rows = box.rows.filter((r) => r.id !== Number(id));
+                return { ok: true, status: 204 };
+            }
+            return json(200, { events: box.rows.map((r) => ({ id: r.id, created_at_unix: 1, ct: Buffer.from(JSON.stringify(r.event)).toString('base64') })) });
+        };
+        return box;
+    }
+
+    const vault = () => fakeRecords({
+        medication: [...seed().medication, { recordId: 'med-prn', deleted: false, name: 'Ibuprofen', dosage: '200mg', schedule: '{"type":"as_needed"}', inventory_count: 10 }],
+        intake: [],
+        inboxkey: [{ recordId: 'inboxkey', deleted: false, privateKey: 'AA==' }],
+        trialconsent: [{ recordId: 'trialconsent', clientTs: 1, deleted: false, ai: true, voice: null, tg: true, anon: null, updated_at: 1, agreed: { ...TRIALCONSENT_VERSIONS } }],
+        reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery: 'telegram', verbosity: 'generic' }],
+    });
+
+    async function page(box, model, { records = vault() } = {}) {
+        vi.resetModules();
+        const { createInboxApplier: applier } = await import('../inbox-apply.js');
+        const { drainInbox, startInboxPolling } = await import('../inbox.js');
+        const p = { records, model, online: true, asked: 0, requests: [], editReply: vi.fn(async () => {}) };
+        const request = async (url, init = {}) => {
+            p.requests.push(`${init.method || 'GET'} ${url}`);
+            if (/^\/api\/(inbox|version)/.test(url)) {
+                if (!p.online) throw new TypeError('Failed to fetch');
+                return box.serve(url, init);
+            }
+            const answer = (message) => ({ ok: true, status: 200, text: async () => JSON.stringify({ choices: [{ message }] }) });
+            if (JSON.parse(init.body).messages[0].content.includes('nutrition expert')) {
+                if (p.parseSec) await new Promise((r) => { setTimeout(r, p.parseSec * SECOND); });
+                return answer({ content: JSON.stringify({ items: [{ name: 'eggs', weight_grams: 100, carbs_100g: 1, protein_100g: 13, fat_100g: 11, uncertain: false }] }) });
+            }
+            p.asked += 1;
+            return answer({ role: 'assistant', ...(await p.model()) });
+        };
+        const apply = applier({ accountId: 'a' }, { records, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
+        const ports = { apply, records, fetchImpl: request, flush: async () => true, wedged: async () => false };
+        p.drain = () => pageFetch.run(request, () => drainInbox({ accountId: 'a' }, ports));
+        p.poll = () => startInboxPolling({ accountId: 'a' }, { ...ports, doc: null, drain: p.drain });
+        p.count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;
+        p.replies = () => p.editReply.mock.calls.map(([, text]) => text);
+        return p;
+    }
+    // Did nothing but look: no model, no record of any kind, no reply.
+    async function expectUntouched(p) {
+        expect(p.asked).toBe(0);
+        expect(await p.count('tgagentrun')).toBe(0);
+        expect(p.editReply).not.toHaveBeenCalled();
+    }
+    const HELD = { applied: 0, failed: 0, held: true };
+    const PAUSED = { applied: 0, failed: 0, stalled: true }; // backs off, unlike HELD
+
+    it.each([
+        ['another ibuprofen (as needed)', ibuprofen, 'intake'],
+        ['a meal', () => call('food.log.from_description', { description: '2 eggs' }), 'foodlog'],
+        ['a weight', () => call('health.weight.create', { weight: 81, measured_at: SLOT_ISO }), 'weight'],
+        ['a note', () => call('health.notes.create', { content: 'felt dizzy' }), 'note'],
+    ])('two devices get the message at the same time: %s is stored once, with one reply', async (_name, act, type) => {
+        const box = mailbox(free('message'));
+        const pages = [await page(box, slowModel(1, act(), done())), await page(box, slowModel(1, act(), done()))];
+        const drains = Promise.all(pages.map((p) => p.drain()));
+        await wait(10);
+        const reports = await drains;
+        const loser = pages[reports.findIndex((r) => r.held)];
+        const winner = pages.find((p) => p !== loser);
+
+        expect(reports).toContainEqual(HELD);
+        expect(reports).toContainEqual({ applied: 1, failed: 0 });
+        expect(await winner.count(type)).toBe(1);
+        expect(winner.replies()).toEqual([DONE_TEXT]);
+        expect(await loser.count(type)).toBe(0);
+        await expectUntouched(loser);
+        expect(await loser.drain()).toEqual({ applied: 0, failed: 0 }); // acked: nothing left
+    });
+
+    it('two tabs of one device: one row, one reply', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const records = vault();
+        const pages = [await page(box, slowModel(1, ibuprofen(), done()), { records }), await page(box, slowModel(1, ibuprofen(), done()), { records })];
+        const drains = Promise.all(pages.map((p) => p.drain()));
+        await wait(10);
+        await drains;
+        expect(await pages[0].count('intake')).toBe(1);
+        expect(pages.flatMap((p) => p.replies())).toEqual([DONE_TEXT]);
+    });
+
+    it('a second device leaves the follow-up alone while the first message is still running', async () => {
+        const box = mailbox(free('took an ibuprofen'), free('make that two', 1));
+        const a = await page(box, slowModel(30, ibuprofen(), done(), ibuprofen(), done()));
+        const b = await page(box, never);
+        const running = a.drain();
+        await wait(5);
+        expect(await b.drain()).toEqual(HELD);
+        await expectUntouched(b);
+        await wait(200);
+        expect(await running).toEqual({ applied: 2, failed: 0 });
+        expect(await a.count('intake')).toBe(2);
+        expect(a.editReply.mock.calls.map(([id]) => id)).toEqual([500, 501]);
+    });
+
+    it('a page that goes away before it saved: another one takes over after the TTL; waking up, the first saves and answers nothing', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(TTL + 20, ibuprofen(), done()));
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        const asleep = a.drain();
+        await wait(TTL - 1);
+        expect(await b.drain()).toEqual(HELD);
+        await wait(2);
+        const second = b.drain();
+        await wait(5);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        expect(await b.count('intake')).toBe(1);
+        expect(b.replies()).toEqual([DONE_TEXT]);
+
+        await wait(30); // A's model answers now, with the save
+        expect(await asleep).toEqual(HELD);
+        expect(await a.count('intake')).toBe(0);
+        expect(await a.count('tgchat')).toBe(0);
+        expect(a.editReply).not.toHaveBeenCalled();
+    });
+
+    it('the fence: a run that lost the message to a page still working on it stores nothing', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const both = { content: null, tool_calls: [...ibuprofen().tool_calls, { id: 'p', function: { name: 'remember_preference', arguments: '{"note":"x"}' } }, ...call('health.notes.create', { content: 'x' }).tool_calls] };
+        const a = await page(box, slowModel(TTL + 5, both, done()));
+        const b = await page(box, slowModel(60, look(), ibuprofen(), done()));
+        const first = a.drain();
+        await wait(TTL + 1);
+        const second = b.drain();
+        await wait(10);
+        expect(await first).toEqual(HELD);
+        for (const type of ['intake', 'note', 'tgprefs', 'tgchat']) expect(await a.count(type)).toBe(0);
+        expect(a.asked).toBe(1);
+        expect(a.editReply).not.toHaveBeenCalled();
+        await wait(200);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        expect(await b.count('intake')).toBe(1);
+    });
+
+    it('a page that slept through its last step does not put "Not saved" over the other page\'s answer', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(TTL + 20, new Error('network connection was lost')));
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        const asleep = a.drain();
+        await wait(TTL + 1);
+        const second = b.drain();
+        await wait(30);
+        await second;
+        expect(await asleep).toEqual(HELD);
+        expect(a.editReply).not.toHaveBeenCalled();
+        expect(b.replies()).toEqual([DONE_TEXT]);
+    });
+
+    it('a page that goes away after it began to save: the next one says so, acks, and never asks the model', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const script = [ibuprofen()];
+        const a = await page(box, async () => script.shift() || never());
+        const b = await page(box, never);
+        a.drain();
+        await wait(TTL - 1);
+        expect(await b.drain()).toEqual(HELD);
+        await wait(2);
+        expect(await b.drain()).toEqual({ applied: 1, failed: 0 });
+        expect(b.asked).toBe(0);
+        expect(b.replies()).toEqual([UNSURE_TEXT]);
+        expect(await b.count('intake')).toBe(0);
+        expect(await a.count('intake')).toBe(1);
+        expect(box.rows).toEqual([]);
+    });
+
+    it('a page that slept after its save corrects the other page\'s "may not have been saved"', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const steps = [1, TTL + 30];
+        const script = [ibuprofen(), done()];
+        const a = await page(box, () => slowModel(steps.shift(), script.shift())());
+        const b = await page(box, never);
+        const chat = []; // the one Telegram message, as edited over time
+        for (const p of [a, b]) p.editReply.mockImplementation(async (id, text) => { chat.push([id, text]); });
+        const asleep = a.drain();
+        await wait(TTL + 5);
+        expect(await b.drain()).toEqual({ applied: 1, failed: 0 });
+        expect(box.rows).toEqual([]);
+        await wait(40);
+        expect(await asleep).toEqual({ applied: 1, failed: 0 }); // its ack of the gone event is a no-op
+        expect(chat).toEqual([[500, UNSURE_TEXT], [500, DONE_TEXT]]);
+        expect(await a.count('intake') + await b.count('intake')).toBe(1);
+        expect(b.asked).toBe(0);
+    });
+
+    // A run that saved nothing, asleep at one point of its last steps for longer
+    // than its claim lasts. Its "nothing was saved" must never land on a "Done".
+    it.each([
+        ['storing the conversation', 'tgchat', true],
+        ['the marker with its reply', 'tgagentrun', false],
+    ])('a page without a save sleeps in %s', async (_name, type, takenOver) => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, done()));
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        const chat = [];
+        for (const p of [a, b]) p.editReply.mockImplementation(async (id, text) => { chat.push(text); });
+        const put = a.records.put;
+        a.records.put = async (t, record) => {
+            if (t === type && (t !== 'tgagentrun' || record.reply)) await new Promise((r) => { setTimeout(r, (TTL + 20) * SECOND); });
+            return put(t, record);
+        };
+        const asleep = a.drain();
+        await wait(TTL + 5);
+        const second = b.drain();
+        await wait(5);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        await wait(30);
+        await asleep;
+        expect(chat).toEqual(takenOver ? [DONE_TEXT] : [UNSURE_TEXT, NOTHING_SAVED_TEXT]);
+        expect(b.asked).toBe(takenOver ? 2 : 0);
+        expect(await b.count('intake')).toBe(takenOver ? 1 : 0);
+    });
+
+    it('a page without a save that wakes up while another one works leaves the message to it', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, done()));
+        const b = await page(box, slowModel(20, ibuprofen(), done()));
+        const put = a.records.put; // past its last renewal, before its reply
+        a.records.put = async (t, record) => {
+            if (t === 'tgchat') await new Promise((r) => { setTimeout(r, (TTL + 5) * SECOND); });
+            return put(t, record);
+        };
+        const asleep = a.drain();
+        await wait(TTL + 1);
+        const second = b.drain();
+        await wait(10);
+        expect(await asleep).toEqual(HELD);
+        expect(box.rows).toHaveLength(1);
+        await wait(60);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        expect(await b.count('intake')).toBe(1);
+        expect([...a.replies(), ...b.replies()]).toEqual([DONE_TEXT]);
+    });
+
+    it('a preference stored before the takeover is in the note once', async () => {
+        const box = mailbox(free('by my usual I mean 2 eggs, and I just took another ibuprofen'));
+        const records = vault();
+        const remember = () => ({ content: null, tool_calls: [{ id: 'p', function: { name: 'remember_preference', arguments: '{"note":"my usual = 2 eggs"}' } }] });
+        const script = [remember()];
+        const a = await page(box, async () => script.shift() || never(), { records });
+        const b = await page(box, slowModel(1, remember(), ibuprofen(), done()), { records });
+        a.drain();
+        await wait(TTL + 1);
+        const second = b.drain();
+        await wait(10);
+        expect(await second).toEqual({ applied: 1, failed: 0 });
+        expect((await records.list('tgprefs'))[0].note).toBe('my usual = 2 eggs');
+        expect(await b.count('intake')).toBe(1); // the preference did not count as a save
+    });
+
+    it('a run of four minutes that only looked so far is not taken over by another tab', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const records = vault();
+        const a = await page(box, slowModel(60, look(), look(), look(), ibuprofen(), done()), { records });
+        const b = await page(box, never, { records });
+        const running = a.drain();
+        for (let i = 0; i < 47; i++) {
+            await wait(5);
+            expect(await b.drain()).toEqual(HELD);
+        }
+        await wait(120);
+        expect(await running).toEqual({ applied: 1, failed: 0 });
+        expect(b.asked).toBe(0);
+        expect(b.editReply).not.toHaveBeenCalled();
+        expect(a.replies()).toEqual([DONE_TEXT]);
+        expect(await a.count('intake')).toBe(1);
+    });
+
+    it.each([
+        ['renew', [look(), ibuprofen(), done()]],
+        ['save', [ibuprofen(), done()]],
+    ])('offline before anything was saved (%s): the run stops before its claim runs out, silently, and the message runs once later', async (_name, script) => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(10, ...script));
+        let report = null;
+        a.drain().then((r) => { report = r; });
+        await wait(5);
+        a.online = false;
+        await wait(125);
+        expect(report).toBeNull(); // still trying
+        await wait(19);
+        expect(report).toEqual(HELD);
+        expect(a.asked).toBe(1);
+        expect(await a.count('intake')).toBe(0);
+        expect(a.editReply).not.toHaveBeenCalled();
+
+        a.online = true;
+        a.model = slowModel(1, ibuprofen(), done());
+        const again = a.drain();
+        await wait(5);
+        expect(await again).toEqual({ applied: 1, failed: 0 });
+        expect(await a.count('intake')).toBe(1);
+        expect(a.replies()).toEqual([DONE_TEXT]);
+    });
+
+    it('a short network failure does not end the run', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(10, look(), ibuprofen(), done()));
+        const running = a.drain();
+        await wait(5);
+        a.online = false;
+        await wait(60);
+        a.online = true;
+        await wait(60);
+        expect(await running).toEqual({ applied: 1, failed: 0 });
+        expect(a.replies()).toEqual([DONE_TEXT]);
+    });
+
+    it('offline after a save: the run finishes and answers', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(10, ibuprofen(), look(), done()));
+        vi.spyOn(console, 'error').mockImplementation(() => {}); // the ack fails
+        const running = a.drain();
+        await wait(15);
+        a.online = false;
+        await wait(60);
+        await running;
+        expect(a.replies()).toEqual([DONE_TEXT]);
+        expect(await a.count('intake')).toBe(1);
+    });
+
+    it.each([
+        ['timeout', () => { throw new DOMException('timed out', 'TimeoutError'); }],
+        ['502 from the proxy during a deploy', () => ({ ok: false, status: 502, json: async () => JSON.parse('Bad Gateway') })],
+    ])('a first claim without a usable answer is not a claim, the message stays queued: %s', async (_name, answer) => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, never);
+        const { serve } = box;
+        box.serve = (url, init) => (url.endsWith('/claim') ? answer() : serve(url, init));
+        expect(await a.drain()).toEqual(HELD);
+        await expectUntouched(a);
+        expect(box.rows).toHaveLength(1);
+    });
+
+    it('a message acked by another page: nothing runs, and a run under way stops', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const { serve } = box;
+        const late = await page(box, never);
+        box.serve = (url, init) => { if (url.endsWith('/claim')) box.rows = []; return serve(url, init); };
+        expect((await late.drain()).failed).toBe(0);
+        await expectUntouched(late);
+
+        const again = mailbox(free('took another ibuprofen'));
+        const a = await page(again, slowModel(10, ibuprofen(), done()));
+        const running = a.drain();
+        await wait(5);
+        again.rows = [];
+        await wait(10);
+        expect(await running).toEqual(HELD);
+        expect(await a.count('intake')).toBe(0);
+        expect(a.editReply).not.toHaveBeenCalled();
+    });
+
+    it('a server without claims: the message still runs and is answered', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        box.hasClaims = false;
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const running = a.drain();
+        await wait(5);
+        expect(await running).toEqual({ applied: 1, failed: 0 });
+        expect(await a.count('intake')).toBe(1);
+        expect(a.replies()).toEqual([DONE_TEXT]);
+        expect(a.requests.filter((r) => r.endsWith('/claim'))).toHaveLength(2); // asked again once our server is known to be up
+    });
+
+    it.each([
+        ['still restarting', 404],
+        ['back up for the second look', 200],
+    ])('the proxy answers 404 during a redeploy, the server is %s: never two runs', async (_name, version) => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        const { serve } = box;
+        const proxy404 = () => ({ ok: false, status: 404, json: async () => JSON.parse('404 page not found') });
+        let gap = true;
+        box.serve = (url, init) => {
+            if (gap && url.endsWith('/claim')) { gap = false; return proxy404(); }
+            return url === '/api/version' && version === 404 ? proxy404() : serve(url, init);
+        };
+        const drains = Promise.all([a.drain(), b.drain()]);
+        await wait(10);
+        const reports = await drains;
+        expect(reports).toContainEqual(HELD);
+        expect(reports).toContainEqual({ applied: 1, failed: 0 });
+        if (version === 404) expect(reports[0]).toEqual(HELD);
+        expect(await a.count('intake') + await b.count('intake')).toBe(1);
+        expect([...a.replies(), ...b.replies()]).toEqual([DONE_TEXT]);
+    });
+
+    it('a page that cannot store leaves the message to another device', async () => {
+        const box = mailbox(free('took another ibuprofen'), { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX + 1, reply_message_id: 9 });
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const works = a.records.put;
+        const full = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+        a.records.put = full;
+        const b = await page(box, slowModel(1, ibuprofen(), done()));
+        expect(await a.drain()).toEqual(PAUSED);
+        a.records.put = works; // even when it could store the next one: order first
+        let second;
+        for (let t = 0; t < TTL + 60; t += 5) { // both poll, B as rarely as a hidden page
+            expect((await a.drain()).applied).toBe(0);
+            if (t % 60 === 55) { second = b.drain(); second.then((r) => { if (r.applied) t = Infinity; }); }
+            await wait(5);
+        }
+        expect(await second).toEqual({ applied: 2, failed: 0 });
+        expect(await b.count('intake')).toBe(1);
+        expect(b.replies()).toHaveLength(2);
+
+        // With no other device the page itself tries again later.
+        const alone = mailbox(free('took another ibuprofen'));
+        const c = await page(alone, slowModel(1, ibuprofen(), done()));
+        const { put } = c.records;
+        c.records.put = full;
+        expect(await c.drain()).toEqual(PAUSED);
+        c.records.put = put;
+        expect(await c.drain()).toEqual(PAUSED);
+        await wait(TTL + 76);
+        const later = c.drain();
+        await wait(5);
+        expect(await later).toEqual({ applied: 1, failed: 0 });
+        expect(await c.count('intake')).toBe(1);
+    });
+
+    it('a passing storage error ends the pass at that message: the follow-up is not handled first', async () => {
+        const box = mailbox(free('took an ibuprofen'), free('make that two', 1));
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const { put } = a.records;
+        a.records.put = async () => { a.records.put = put; throw new DOMException('full', 'QuotaExceededError'); };
+        const report = a.drain();
+        await wait(5);
+        expect(await report).toEqual(PAUSED);
+        await expectUntouched(a);
+        expect(box.rows).toHaveLength(2);
+    });
+
+    it('polling backs off while the page cannot store, and stays at 5 s for a message another page holds', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const fetches = (p) => p.requests.filter((r) => r === 'GET /api/inbox').length;
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(1, ibuprofen(), done()));
+        const { put } = a.records;
+        a.records.put = async () => { throw new DOMException('full', 'QuotaExceededError'); };
+        const stop = a.poll();
+        await wait(20 * 60);
+        expect(fetches(a)).toBe(21); // 240 without the backoff
+        a.records.put = put;
+        await wait(300); // the pause and one backed-off poll
+        expect(a.replies()).toEqual([DONE_TEXT]);
+        stop();
+
+        const held = mailbox(free('took another ibuprofen'));
+        const d = await page(held, never);
+        const e = await page(held, never);
+        d.drain();
+        await wait(1);
+        const stopE = e.poll();
+        await wait(120);
+        expect(fetches(e)).toBe(24);
+        stopE();
+    });
+
+    it('a slow step and a slow meal reading (80 s each) keep the message: the meal is saved once', async () => {
+        const box = mailbox(free('2 eggs'));
+        const script = () => [call('food.log.from_description', { description: '2 eggs' }), done()];
+        const pages = [await page(box, slowModel(80, ...script())), await page(box, slowModel(80, ...script()))];
+        for (const p of pages) p.parseSec = 80;
+        for (let t = 0; t < 300; t += 5) {
+            for (const p of pages) p.drain();
+            await wait(5);
+        }
+        expect(await pages[0].count('foodlog') + await pages[1].count('foodlog')).toBe(1);
+        expect(pages.flatMap((p) => p.replies())).toEqual([DONE_TEXT]);
+        expect(box.rows).toEqual([]);
+    });
+
+    it('the server is rolled back in the middle of a run: it stops, and the message runs once later', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const a = await page(box, slowModel(10, look(), ibuprofen(), done()));
+        const running = a.drain();
+        await wait(5);
+        box.hasClaims = false;
+        await wait(150);
+        expect(await running).toEqual(HELD);
+        a.model = slowModel(1, ibuprofen(), done());
+        const again = a.drain();
+        await wait(5);
+        expect(await again).toEqual({ applied: 1, failed: 0 });
+        expect(await a.count('intake')).toBe(1);
+        expect(a.replies()).toEqual([DONE_TEXT]);
+    });
+
+    // Taps and imports name their own slot or time and refer to no text, so they
+    // don't wait behind a held one; everything that may refer to it does.
+    const tap = { ...confirmEvent, medication_ids: ['med-a'], at_unix: MSG_UNIX + 1 };
+    const doseA = async (p) => (await p.records.list('intake')).filter((r) => r.medication_id === 'med-a');
+    it.each([
+        ['a Take tap', tap, async (p) => expect(await doseA(p)).toMatchObject([{ status: 'TAKEN', taken_at: new Date(tap.at_unix * 1000).toISOString() }])],
+        ['a tap on a measurement reminder', { kind: MEASURE_REMINDER_ACTION, measure: 'bp', action: 'skip', at_unix: MSG_UNIX + 1, message_id: 3 }],
+        ['an import', { kind: VITALS_IMPORT, at_unix: MSG_UNIX + 1, hr: [{ date_time: SLOT_ISO, tz_offset: 0, value: 70, type: 0 }] }, async (p) => expect(await p.count('hrsample')).toBe(1)],
+    ])('%s does not wait behind a held or paused message, the texts, commands, photos and workout taps do', async (_name, event, stored = async () => {}) => {
+        const behind = [
+            { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX, reply_message_id: 9 },
+            { kind: TG_PHOTO, file_id: 'f', mime: 'image/jpeg', at_unix: MSG_UNIX, reply_message_id: 10 },
+            // A Skip before the text's own completion would move the rotation on twice.
+            { kind: WORKOUT_SESSION_ACTION, action: 'skip', group_id: 'g', date: SLOT_ISO.slice(0, 10), at_unix: MSG_UNIX, message_id: 11 },
+        ];
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        for (const paused of [false, true]) {
+            const box = mailbox(free('took another ibuprofen'), ...behind, event, free('make that two', 2));
+            const b = await page(box, never);
+            await b.records.put('intake', seed().intake[0]);
+            if (paused) {
+                const { put } = b.records; // the text's marker fails, later writes work
+                b.records.put = async () => { b.records.put = put; throw new DOMException('full', 'QuotaExceededError'); };
+            } else {
+                (await page(box, never)).drain();
+                await wait(1);
+            }
+            expect(await b.drain()).toEqual({ ...(paused ? PAUSED : HELD), applied: 1 });
+            await stored(b);
+            expect(box.rows.map((row) => row.id)).toEqual([1, 2, 3, 4, 6]);
+            expect(b.asked).toBe(0);
+            expect(await b.count('bp')).toBe(0);
+            expect(await b.drain()).toEqual(paused ? PAUSED : HELD); // nothing twice
+        }
+    });
+
+    it.each([['Take', 'confirm'], ['Snooze', 'snooze']])('%s overtakes "took my pill" for the same dose: one row, the stock goes down once', async (_name, action) => {
+        const box = mailbox(free('took my pill'), { ...tap, action });
+        const records = vault();
+        await records.put('intake', seed().intake[0]);
+        const act = () => call('medications.doses.act', { action: 'take', occ_ids: [`intake-med-a-${SLOT_UNIX}`] });
+        const a = await page(box, never, { records });
+        const b = await page(box, slowModel(1, act(), done()), { records });
+        a.drain();
+        await wait(1);
+        expect(await b.drain()).toEqual({ ...HELD, applied: 1 });
+        expect((await doseA(b))[0].status).toBe(action === 'confirm' ? 'TAKEN' : 'PENDING');
+        await wait(TTL + 1);
+        const later = b.drain();
+        await wait(5);
+        expect(await later).toEqual({ applied: 1, failed: 0 });
+        expect(await doseA(b)).toMatchObject([{ status: 'TAKEN' }]);
+        expect((await records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count).toBe(29);
+        expect(b.replies().at(-1)).toBe(action === 'confirm' ? ALREADY_TEXT : DONE_TEXT);
+        expect(box.rows).toEqual([]);
+    });
+
+    it('commands, photos and reminder buttons are never claimed', async () => {
+        const box = mailbox(
+            { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX, reply_message_id: 1 },
+            { kind: TG_PHOTO, file_id: 'f', mime: 'image/jpeg', at_unix: MSG_UNIX + 1, reply_message_id: 2 },
+            confirmEvent,
+            { kind: MEASURE_REMINDER_ACTION, measure: 'bp', action: 'skip', at_unix: MSG_UNIX + 2, message_id: 3 },
+        );
+        const a = await page(box, never);
+        expect(await a.drain()).toEqual({ applied: 4, failed: 0 });
+        expect(a.requests.filter((r) => r.startsWith('POST /api/inbox'))).toEqual([]);
+        expect(a.requests.filter((r) => r.startsWith('DELETE'))).toHaveLength(4);
     });
 });
 
