@@ -90,6 +90,7 @@ env:
      "pull-delete": ["FlowQAPullDeleteTests"],
      "swipe": ["FlowQAWorkoutSwipeTests"],
      "local-state": ["FlowQALocalStateTests"],
+     "upgrade": ["FlowQAUpgradeTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],
      "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
      "food-entries-timer": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipeWithoutScrollend"]}
@@ -678,7 +679,7 @@ jobs:
     runs-on: xcode-27
     # Green parts have run up to 29m39 on a slow runner (bd med-5yr8, Archie
     # 19273): a 30 min cap would cancel a part that was going to pass.
-    timeout-minutes: 40
+    timeout-minutes: ${{ matrix.part == 'upgrade' && 75 || 40 }}
     env:
       # The Settings page as shipped (bd med-w6gx.40); the other parts need the Debug-only QA hooks.
       QA_CONFIGURATION: ${{ matrix.part == 'ios-settings' && 'Release' || 'Debug' }}
@@ -696,6 +697,85 @@ jobs:
           QA_REMINDER_PROBE: ${{ (matrix.part == 'reminders' || matrix.part == 'reminders-denied') && '1' || '0' }}
         run: QA=1 ios/bundle-web.sh "${{ github.run_number }}"
 
+      # Throwaway (med-25pa): the current build beside the candidate.
+      - uses: actions/checkout@v4
+        if: matrix.part == 'upgrade'
+        with:
+          ref: 15428f2c16d9dfbabcd0b887fda5505293b554ca
+          path: old
+
+      - name: Bundle both builds with the read-only record probe, build the old one
+        if: matrix.part == 'upgrade'
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          cat > "$RUNNER_TEMP/upgrade-probe.js" <<'JS'
+
+          // Throwaway install-over probe (med-25pa): reads the records, writes nothing.
+          (function () {
+              // Seed on the phone's own clock, not the driver's 23:00: later writes must not be older.
+              if (window.Date.wgQAPinned) window.Date.wgQAShift = Math.round(performance.timeOrigin + performance.now() - Date.now());
+              const canon = (v) => (Array.isArray(v) ? v.map(canon) : v && typeof v === 'object'
+                  ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v);
+              const hash = async (s) => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s))),
+                  (b) => b.toString(16).padStart(2, '0')).join('');
+              const nodes = [];
+              function put(i, value) {
+                  if (!nodes[i]) {
+                      nodes[i] = document.createElement('div');
+                      nodes[i].className = 'wg-qa-hidden';
+                      nodes[i].setAttribute('role', 'status');
+                  }
+                  const host = [...document.querySelectorAll('[aria-modal="true"]')].filter((el) => el.getClientRects().length).at(-1) || document.body;
+                  if (nodes[i].parentNode !== host) host.append(nodes[i]);
+                  const label = JSON.stringify(value);
+                  if (nodes[i].getAttribute('aria-label') !== label) nodes[i].setAttribute('aria-label', label);
+              }
+              (async () => {
+                  while (document.readyState === 'loading' || !window.MedTrackerCloudReady) await new Promise((r) => { setTimeout(r, 50); });
+                  const build = document.querySelector('meta[name="medtracker-build-id"]')?.content;
+                  let ready = false;
+                  window.MedTrackerCloudReady.then(() => { ready = true; });
+                  const { readAllLocalRecords } = await import('/js/sync.js');
+                  for (let tick = 1; ; tick += 1) {
+                      try {
+                          const rows = await Promise.all((await readAllLocalRecords()).map(async (r) => {
+                              const row = [r.recordType, String(r.recordId), r.deleted ? 'deleted' : 'live', String(r.clientTs), (await hash(JSON.stringify(canon(r)))).slice(0, 12)];
+                              return r.recordType === 'intake' ? [...row, String(r.status), String(r.taken_at || '')] : row;
+                          }));
+                          rows.sort((a, b) => (a.join() < b.join() ? -1 : 1));
+                          const parts = Math.max(1, Math.ceil(rows.length / 12));
+                          const digest = await hash(JSON.stringify(rows));
+                          for (let i = 0; i < parts; i += 1) {
+                              put(i, { upg: i, parts, n: rows.length, digest, build, ready, held: !!document.querySelector('.wg-held'),
+                                  rows: rows.slice(i * 12, i * 12 + 12) });
+                          }
+                      } catch (e) { put(0, { upg: 0, parts: 0, error: String(e?.message ?? e), build, ready }); }
+                      await new Promise((r) => { setTimeout(r, 1000); });
+                  }
+              })();
+          }());
+          JS
+          command -v xcodegen >/dev/null || brew install xcodegen
+          cp ios/UITests/FlowQAUpgradeTests.swift old/ios/UITests/
+          # The candidate is this branch minus the workflow and the test file.
+          git fetch -q --depth=1 origin 403a662a663b8d041a233f79f570f347a33d90e9
+          git diff --exit-code --stat 403a662a663b8d041a233f79f570f347a33d90e9 HEAD -- . ':!.github/workflows/ios.yml' ':!ios/UITests/FlowQAUpgradeTests.swift'
+          [ "$(git -C old rev-parse HEAD)" = 15428f2c16d9dfbabcd0b887fda5505293b554ca ]
+          echo "QA_BUILD_NUMBER=${RUN}2" >> "$GITHUB_ENV"
+          QA=1 old/ios/bundle-web.sh "${RUN}1"
+          QA=1 ios/bundle-web.sh "${RUN}2"
+          for r in old .; do cat "$RUNNER_TEMP/upgrade-probe.js" >> "$r/ios/LocalApp/cloud/qa/driver.js"; done
+          echo 15428f2c16d9dfbabcd0b887fda5505293b554ca > old/ios/LocalApp/cloud/qa/sha.txt
+          echo 403a662a663b8d041a233f79f570f347a33d90e9 > ios/LocalApp/cloud/qa/sha.txt
+          cd old/ios
+          xcodegen generate
+          xcodebuild build-for-testing -project MedTracker.xcodeproj -scheme MedTracker \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -configuration Debug \
+            -derivedDataPath build/sim CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            CURRENT_PROJECT_VERSION="${RUN}1" WG_BASE_DOMAIN=qa.test > "$RUNNER_TEMP/old-build.log" 2>&1 \
+            || { grep -n -C 3 'error:' "$RUNNER_TEMP/old-build.log"; tail -n 30 "$RUNNER_TEMP/old-build.log"; exit 1; }
+
       - name: Generate Xcode project and build for testing
         working-directory: ios
         run: |
@@ -708,6 +788,7 @@ jobs:
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             -configuration "$QA_CONFIGURATION" \
             -derivedDataPath build/sim CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+            CURRENT_PROJECT_VERSION="${QA_BUILD_NUMBER:-1}" \
             WG_BASE_DOMAIN=qa.test > "$RUNNER_TEMP/qa-build.log" 2>&1; then
             tail -n 30 "$RUNNER_TEMP/qa-build.log"
             ls -d build/sim/Build/Products/*/MedTracker.app  # names the configuration
@@ -746,7 +827,68 @@ jobs:
           QA_MOVE_FAULT: ${{ matrix.part == 'move' && '1' || '0' }}
         run: ios/qa/fake-server.sh
 
+      # A: the old build seeds. Then the new build is installed OVER it: B.
+      # Then the control: uninstall, install the new build, C must find the loss.
+      - name: Run the update
+        if: matrix.part == 'upgrade'
+        env:
+          RUN: ${{ github.run_number }}
+        run: |
+          set -o pipefail
+          IFS='=' read -r dev udid < "$RUNNER_TEMP/devices"
+          id=com.example.medtracker
+          shots="$GITHUB_WORKSPACE/shots"
+          mkdir -p "$shots"
+          new=ios/build/sim/Build/Products/Debug-iphonesimulator/MedTracker.app
+          version() { /usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$(xcrun simctl get_app_container "$udid" $id app)/Info.plist"; }
+          info() {
+            local app data
+            app="$(xcrun simctl get_app_container "$udid" $id app)"
+            data="$(xcrun simctl get_app_container "$udid" $id data)"
+            echo "== $1 ($(date -u +%H:%M:%SZ))"
+            echo "CFBundleVersion $(version)"
+            echo "web build $(grep -o 'medtracker-build-id" content="[^"]*' "$app/LocalApp/index.html" | sed 's/.*="//')"
+            echo "git $(cat "$app/LocalApp/cloud/qa/sha.txt")"
+            echo "medintake.js $(shasum -a 256 "$app/LocalApp/domain/medintake.js" | cut -c1-16)"
+            echo "app  $app"
+            echo "data $data"
+            echo "marker $(cat "$data/Library/upgrade-marker" 2>/dev/null || echo none)"
+            echo "local-state $(cat "$data/Library/Application Support/local-state" 2>/dev/null || echo none)"
+            find "$data/Library/WebKit" -name 'IndexedDB.sqlite3' -exec stat -f 'db inode %i, %z bytes, %N' {} + 2>/dev/null || true
+          }
+          phase() { # <project dir> <test> <result>
+            TEST_RUNNER_WG_UPGRADE_DIR="$shots" TEST_RUNNER_WG_UPGRADE_OLD="ios-${RUN}1" TEST_RUNNER_WG_UPGRADE_NEW="ios-${RUN}2" \
+              xcodebuild test-without-building -project "$1/MedTracker.xcodeproj" -scheme MedTracker \
+              "-only-testing:MedTrackerUITests/FlowQAUpgradeTests/$2" -destination "platform=iOS Simulator,id=$udid" -configuration Debug \
+              -derivedDataPath "$1/build/sim" -resultBundlePath "$RUNNER_TEMP/$3.xcresult" < /dev/null 2>&1 \
+              | tee "$RUNNER_TEMP/$3.log" | grep --line-buffered -E ' error: |UPGRADE|Test Case|Executed|\*\* TEST'
+          }
+          keep() {
+            for r in a b c; do
+              [ -d "$RUNNER_TEMP/$r.xcresult" ] || continue
+              xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$r.xcresult" --output-path "$shots/xcresult-$r" || true
+              tail -n 400 "$RUNNER_TEMP/$r.log" > "$shots/xcodebuild-$r.log" || true
+            done
+          }
+          trap keep EXIT
+          phase old/ios testAOldBuildSeeds a
+          info 'old build, after phase A' | tee -a "$shots/install-log.txt"
+          [ "$(version)" = "${RUN}1" ] || { echo "::error::phase A did not run the old build"; exit 1; }
+          xcrun simctl install "$udid" "$new"
+          info 'new build installed over it, not started yet' | tee -a "$shots/install-log.txt"
+          [ "$(version)" = "${RUN}2" ] || { echo "::error::the new build is not installed"; exit 1; }
+          status=0
+          phase ios testBNewBuildKeepsRecords b || status=1
+          info 'new build, after phase B' | tee -a "$shots/install-log.txt"
+          xcrun simctl uninstall "$udid" $id
+          if xcrun simctl get_app_container "$udid" $id data; then echo "::error::still installed"; exit 1; fi
+          xcrun simctl install "$udid" "$new"
+          info 'control: uninstalled, new build installed, not started yet' | tee -a "$shots/install-log.txt"
+          phase ios testCControlFindsTheLoss c || status=1
+          exit "$status"
+
       - name: Run the flows
+        if: matrix.part != 'upgrade'
         working-directory: ios
         env:
           PART: ${{ matrix.part }}
