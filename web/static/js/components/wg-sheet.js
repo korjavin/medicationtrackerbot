@@ -125,9 +125,8 @@
     // A height that never got shorter after an ask is right, and is not asked
     // about again in this focus; a bad one is, each time it comes back. One
     // that got shorter and came back within the wait can be either (the bad
-    // frame again, or a blink over a right height): ask again, but wait twice
-    // as long each time. So it cannot loop fast: every other ask settles a
-    // height or lands on a shorter one.
+    // frame again, or a blink over a right height): ask again, at most once per
+    // wait. Every other ask settles a height or lands on a shorter one.
     // Already right: iOS repeats the same frame; on a password field its
     // suggestions row can blink and move the sheet with it.
     const SETTLE_MS = 300;
@@ -136,7 +135,6 @@
     const ANSWER_MS = 2000;
     let timer = 0;
     let waiting = false;
-    let wait = ANSWER_MS;
     let shortest = 0;
     let field = null;
     const right = new Set();
@@ -146,7 +144,6 @@
         if (!kb || el !== field) {
             right.clear();
             waiting = false;
-            wait = ANSWER_MS;
         }
         field = kb ? el : null;
         const height = kb ? Math.round(window.visualViewport.height) : 0;
@@ -171,9 +168,8 @@
                 if (!waiting) return;
                 waiting = false;
                 if (shortest >= height) right.add(height);
-                else wait = Math.round(window.visualViewport.height) >= height ? wait * 2 : ANSWER_MS;
                 dock();
-            }, wait);
+            }, ANSWER_MS);
         }, SETTLE_MS);
     }
 
@@ -190,7 +186,7 @@
     // only: Android Chrome would honour it for pinch too.
     function noFocusZoom() {
         const meta = document.querySelector('meta[name="viewport"]');
-        if (meta && isIOS() &&!/maximum-scale/.test(meta.content)) meta.content += ', maximum-scale=1';
+        if (meta && isIOS() && !/maximum-scale/.test(meta.content)) meta.content += ', maximum-scale=1';
     }
     noFocusZoom();
 

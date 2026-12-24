@@ -404,16 +404,19 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
             keyboard(469);
             expect(asks()).toBe(2);
             expect(window.visualViewport.height).toBe(401);
-            // One that always comes back: each wait is twice the last.
+            // One that always comes back is asked about at a steady, slow rate
+            // (every 2.3 s), and is corrected soon after it stops.
             relapses = Infinity;
             keyboard(469);
             asks();
             asks();
-            asks();
-            expect(asks()).toBeLessThanOrEqual(1);
+            const steady = asks();
+            expect(steady).toBeGreaterThanOrEqual(4);
+            expect(steady).toBeLessThanOrEqual(5);
             relapses = 0;
-            for (let i = 0; i < 10; i += 1) asks();
+            vi.advanceTimersByTime(4000);
             expect(window.visualViewport.height).toBe(401);
+            asks();
             // A height iOS insists on is right: one ask, no loop.
             keyboard(763);
             answer = null;
