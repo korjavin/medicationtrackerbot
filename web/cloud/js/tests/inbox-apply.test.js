@@ -3940,10 +3940,10 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             const early = (id = at(EVENING), extra = { early: true }) => call('medications.doses.act', { action: 'take', occ_ids: [].concat(id), ...extra });
             const SAID = 'Today\'s 20:00 dose is marked as taken. You won\'t be reminded of it.\nWas it an extra dose? Then open the 20:00 dose in the app, set it to Not taken, and log the extra dose.';
             const only20 = '{"type":"daily","times":["20:00"]}'; // nothing due before the message
-            async function vaultAt({ times = both20, from = SLOT_UNIX, ...opts } = {}) {
+            async function vaultAt({ timezone = 'UTC', times = both20, from = SLOT_UNIX, ...opts } = {}) {
                 const records = await planned({ times, ...opts });
                 await records.put('ledgercut', { recordId: 'ledgercut', clientTs: 0, deleted: false, at: iso(from) });
-                await records.put('settings', { recordId: 'settings', timezone: 'UTC', clientTs: 1, deleted: false });
+                await records.put('settings', { recordId: 'settings', timezone, clientTs: 1, deleted: false });
                 return records;
             }
             const ids = async (p) => (await p.taken()).map((r) => r.recordId);
@@ -3954,18 +3954,19 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
 
             // The scripted model reads dose, time and kind out of the sentence alone;
             // no real model was asked.
-            it.each(['generic', 'detailed'].flatMap((v) => [120, 2 * 3600].flatMap((later) => [[v, 0, 'the planned dose', later], [v, 1, 'an extra dose', later]])))(
-                'the sentence the question gives is enough to store the dose at its time (%s, sentence %i: %s, %i s later)', async (verbosity, which, _name, later) => {
+            it.each([['UTC', 0], ['Europe/Berlin', 1]].flatMap((zone) => ['generic', 'detailed'].flatMap((v) => [120, 2 * 3600].flatMap((later) => [[v, 0, 'the planned dose', later, ...zone], [v, 1, 'an extra dose', later, ...zone]]))))(
+                'the sentence the question gives is enough to store the dose at its time (%s, sentence %i: %s, %i s later, account in %s)', async (verbosity, which, _name, later, timezone, ahead) => {
+                    // The sentences are in the account's time, `ahead` hours before UTC; the device is on UTC.
                     const DOSE = SLOT_UNIX + 21 * 3600;
                     const TAKEN = SLOT_UNIX + 18 * 3600 + 600;
-                    const records = await vaultAt({ verbosity, times: '{"type":"daily","times":["21:00"]}' });
+                    const records = await vaultAt({ verbosity, timezone, times: `{"type":"daily","times":["${21 + ahead}:00"]}` });
                     vi.setSystemTime((TAKEN + 5) * 1000);
                     const asked = await run([early(at(DOSE), {})], { records, text: free('took my pill', TAKEN - MSG_UNIX) });
-                    expect(asked.replies()).toEqual([question(verbosity, '21:00', '18:10')]);
+                    expect(asked.replies()).toEqual([question(verbosity, `${21 + ahead}:00`, `${18 + ahead}:10`)]);
                     expect(await asked.taken()).toEqual([]);
 
                     const sentence = [...asked.replies()[0].matchAll(/Write "(.+?)"/g)][which][1];
-                    const clock = (text, re) => { const [, h, m] = text.match(re); return SLOT_UNIX + h * 3600 + m * 60; };
+                    const clock = (text, re) => { const [, h, m] = text.match(re); return SLOT_UNIX + (h - ahead) * 3600 + m * 60; };
                     const read = (messages) => {
                         const said = messages.at(-1).content;
                         expect(said).toBe(sentence);
