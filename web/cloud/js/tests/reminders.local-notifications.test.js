@@ -1346,6 +1346,29 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
     expect(await v.due()).not.toContain(planned(1));
   });
 
+  it.each([['today', 0], ['yesterday', 24 * H]])('a planned dose of %s logged by hand at its time, set to "Not taken", then taken: it asks once, then every channel is quiet', async (_k, ago) => {
+    const v = open([], SLOT_MS - 48 * H);
+    const ms = SLOT_MS - ago;
+    const id = `intake-1-${ms / 1000}`;
+    const due = async () => (await v.api(`/api/doses?status=due,snoozed&from=${at(ms)}&to=${at(ms)}`)).map((r) => r.occId);
+    await v.act(`intake-2-${ms / 1000}`, 'take'); // the dose is alone in its slot
+    const extra = await v.logExtra(1, ms);
+    await v.act(extra, 'undo');
+    expect(await v.stock(1)).toBe(10);
+    expect(await due()).toEqual([id]);
+    expect((await v.sent()).openTags).toContain(`s:${ms / 1000}`);
+    expect(v.effects.rearmMedRefire).toHaveBeenLastCalledWith(ms, [1], expect.anything());
+
+    v.effects.rearmMedRefire.mockClear();
+    v.effects.cancelMedRefire.mockClear();
+    await v.act(id, 'take');
+    await expectGone(v, id, ms);
+    expect(await due()).toEqual([]);
+    expect(v.effects.cancelMedRefire).toHaveBeenCalledWith(ms);
+    expect(v.effects.rearmMedRefire).not.toHaveBeenCalled();
+    expect(await v.stock(1)).toBe(9);
+  });
+
   it('a planned dose set to "Not taken" is due and rings exactly as if never taken', async () => {
     const v = open();
     const before = await v.sent();
