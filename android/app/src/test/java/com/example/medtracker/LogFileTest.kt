@@ -224,6 +224,17 @@ class LogFileTest {
         assertEquals(GEN to listOf("kept"), log().read())
     }
 
+    /** A begin replaces the active file only (med-4kmt.14.2 keeps old logs beside it); an erase takes them all. */
+    @Test
+    fun aBeginLeavesTheOtherFilesAlone() {
+        val l = started(entry("a", 1, "x"))
+        val beside = File(dir, "beside").apply { writeText("kept") }
+        l.begin("generation-2")
+        assertEquals("kept", beside.readText())
+        assertTrue(l.erase())
+        assertFalse(dir.exists())
+    }
+
     @Test
     fun eraseLeavesNothingOrSaysSo() {
         assertTrue("no log", log().erase())
