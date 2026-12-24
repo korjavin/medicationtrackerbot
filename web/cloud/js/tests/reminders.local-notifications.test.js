@@ -2013,6 +2013,13 @@ describe('the widget list follows each device schedule (med-3p2h.1)', () => {
     await run({ records });
     await settle();
     expect(lists).toHaveLength(1);
+
+    // The pull that fills it again sends the list held back at the last moment.
+    records.listRaw = listRaw;
+    caughtUp = true;
+    recomputeOnArrival(ctx, { arrived: false, tail: true }, { records, timeZone: 'UTC' });
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(lists).toHaveLength(2);
   });
 
   it('the list: contract v1, the vault\'s zone over the caller\'s, the reminder\'s own take-sheet link', async () => {

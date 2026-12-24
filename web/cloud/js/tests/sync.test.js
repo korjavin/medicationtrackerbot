@@ -5757,6 +5757,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
     expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ storeFailed: null, integrityErrors: 0 });
     expect(await a.sync.describeSyncStatus(ctx)).toMatch(/^Synced [^·]*$/); // junk is not worth a warning
+    expect((await a.sync.recordsPort(ctx).horizonBasis()).caughtUp).toBe(true); // nor worth holding the widget's list
   });
 
   it.each([
@@ -5857,6 +5858,54 @@ describe('ordinary compaction claims only what this device holds', () => {
     expect(await c.ids(/^bp-/)).toEqual(['bp-1', 'bp-3']);
     expect(await c.ids(/^w-/)).toHaveLength(510);
   }, 60000);
+
+  // bd med-3p2h.1: the widget's list waits for caughtUp.
+  it('a new phone that cannot read the saved state is not caught up for the widget until it can; one that was whole before stays so', async () => {
+    const { server, ctx, a, saveOnB } = await markedDevice();
+    const caughtUp = async (d) => (await d.sync.recordsPort(ctx).horizonBasis()).caughtUp;
+    const errors = async (d) => (await d.sync.getSyncStatus(ctx)).integrityErrors;
+    expect([await a.sync.hasCaughtUp(), await caughtUp(a)]).toEqual([true, false]);
+    const retried = await reopen(server, ctx); // the next start cannot read it either
+    await retried.sync.pullOnOpen(ctx);
+    expect([await errors(retried), await caughtUp(retried)]).toEqual([1, false]);
+    server.snapshotGarbled = false;
+    const healed = await reopen(server, ctx);
+    await healed.sync.pullOnOpen(ctx);
+    expect([await errors(healed), await caughtUp(healed)]).toEqual([0, true]);
+
+    // B compacts again, and this phone, behind that, cannot read the new saved state.
+    const idb = indexedDB;
+    await saveOnB('bp-3');
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    vi.stubGlobal('indexedDB', idb);
+    server.snapshotGarbled = true;
+    await healed.sync.pullOnOpen(ctx);
+    const again = await reopen(server, ctx); // the one more try fails too
+    await again.sync.pullOnOpen(ctx);
+    expect([await errors(again), await caughtUp(again)]).toEqual([1, true]);
+    expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+  }, 30000);
+
+  it('two tabs of a new phone that cannot read the saved state: the slower one does not take it for whole', async () => {
+    const { server, ctx } = await setup();
+    server.snapshotGarbled = true;
+    const slow = await device(server, ctx);
+    const quick = await reopen(server, ctx);
+    let first = true;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (first && String(url).endsWith('/snapshot')) {
+        first = false;
+        await quick.sync.pullOnOpen(ctx);
+        expect(await quick.sync.hasCaughtUp()).toBe(true);
+      }
+      return server.fetch(url, init);
+    });
+    await slow.sync.pullOnOpen(ctx);
+    expect(first).toBe(false);
+    expect((await slow.sync.recordsPort(ctx).horizonBasis()).caughtUp).toBe(false);
+  });
 
   it('the reload of a marked store fails half way: nothing moved, the next start does it', async () => {
     const { server, ctx } = await markedDevice();
