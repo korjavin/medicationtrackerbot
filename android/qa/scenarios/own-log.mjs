@@ -203,6 +203,47 @@ async function shellAlone(ctx) {
       expect(!(await has('QA-SECRET')), 'the content of a deleted entry is still there');
       expect(await has(`tombstone-${i}`), 'the delete entry is gone');
     }
+    // What the person notices meanwhile. The app's page asks for the log at every start, so the rewrite would be
+    // over before this page is here; only on the loss screen it does not ask, so the database goes first.
+    await must(page, 'log.append', one(7, false, 'QA-SECRET-3'));
+    await must(page, 'log.append', one(8, true, 'tombstone-3'));
+    await phone.state(page, { set: 'has-data' });
+    await phone.stop();
+    await phone.lose();
+    await shell('sync; echo 3 > /proc/sys/vm/drop_caches');
+    page = await phone.open();
+    expect(await has('QA-SECRET-3'), 'the rewrite was over before it could be watched');
+    await page.evaluate(() => new Promise((ok, no) => {
+      const q = indexedDB.open('qa-save');
+      q.onupgradeneeded = () => q.result.createObjectStore('s');
+      q.onsuccess = () => { window.__qaSave = q.result; ok(); };
+      q.onerror = () => no(q.error);
+    }));
+    /** One committed write to a database of the page, as every save in the app is one; ms. */
+    const save = () => page.evaluate(() => new Promise((ok, no) => {
+      const from = performance.now();
+      const tx = window.__qaSave.transaction('s', 'readwrite');
+      tx.objectStore('s').put('x'.repeat(500), 'k');
+      tx.oncomplete = () => ok(Math.round((performance.now() - from) * 10) / 10);
+      tx.onabort = () => no(tx.error);
+    }));
+    let over = false;
+    const asked = call(page, 'log.info').finally(() => { over = true; });
+    const queued = call(page, 'log.append', { gen: GEN, make: ['f0', 1, 100] });
+    const pings = [], saves = [];
+    while (!over) {
+      pings.push((await call(page, 'ping')).ms);
+      saves.push(await save());
+    }
+    const info = await asked;
+    expect(info.ok && info.result.complete && !(await has('QA-SECRET-3')), `not rewritten: ${JSON.stringify(info)}`);
+    expect((await queued).result?.done === 1, `the append meanwhile: ${JSON.stringify(await queued)}`);
+    r.rewrite.watched = { checkAndRewriteMs: info.ms, appendMeanwhileMs: (await queued).ms, rounds: pings.length, pingMaxMs: Math.max(...pings), saveMaxMs: Math.max(...saves) };
+    log('rewrite watched', JSON.stringify(r.rewrite.watched));
+    expect(pings.length > 2 && r.rewrite.watched.pingMaxMs < 500 && r.rewrite.watched.saveMaxMs < 1000, 'the app stood still during the rewrite');
+    await page.evaluate(() => { window.__qaSave.close(); indexedDB.deleteDatabase('qa-save'); });
+    await phone.state(page, { set: 'none' });
+
     const inode = () => shell(`stat -c %i ${file}`);
     const before = await inode();
     page = await restart();
