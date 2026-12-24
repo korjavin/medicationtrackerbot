@@ -353,13 +353,11 @@ class AppRestartTest {
         assertEquals("one that fell into the restart", listOf("s:new"), afterRestart(sent, 0, "old" to now - 300, "new" to now - 10))
         assertEquals("the old process knew that it rang", emptyList<String>(),
             afterRestart(Intent(sent).putExtra("wgRestartRang", now - 5), 0, "new" to now - 10))
-        assertEquals("a forged mark silences nothing to come", now + 600, run {
-            var next = 0L
-            afterRestart(Intent(sent).putExtra("wgRestartRang", Long.MAX_VALUE), 0) {
-                next = shadowOf(c.getSystemService(AlarmManager::class.java)).peekNextScheduledAlarm()!!.triggerAtTime / 1000
-            }
-            next
-        })
+        var next = 0L
+        afterRestart(Intent(sent).putExtra("wgRestartRang", Long.MAX_VALUE), 0) {
+            next = shadowOf(c.getSystemService(AlarmManager::class.java)).peekNextScheduledAlarm()!!.triggerAtTime / 1000
+        }
+        assertTrue("a forged mark silences nothing to come: ${next - now} s", next - now in 600..660) // the clock runs on
     }
 
     /** The phone was off when it was due, switched on 5 minutes ago; the app restarts before or after the boot receiver ran. */
