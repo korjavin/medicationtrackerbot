@@ -8,9 +8,11 @@ export const retry = false;
 const LOOKS = 10;
 const TRIES = 50;
 
-export default async function dbLossInBackup(ctx) {
+export default (ctx) => run(ctx);
+/** `looksOnly`: the direct look alone, on the caller's lab, whose store "whole" is already kept. */
+export async function run(ctx, looksOnly = null) {
   const { shell, sleep, log, pkg } = ctx;
-  const lab = await makeLab(ctx);
+  const lab = looksOnly || await makeLab(ctx);
   const { app } = lab.subjects;
   const sum = { looks: 0, released: 0, tries: 0, backupRunningAtStart: 0, lockFreeAtStop: 0, oldAliveAtCut: 0, inUse: 0, cut: 0, clean: 0, lost: 0, savesMissing: 0, errors: 0 };
   const halt = async () => { await lab.stop(); await lab.gone(); };
@@ -28,12 +30,15 @@ export default async function dbLossInBackup(ctx) {
   await shell('bmgr enable true');
   await shell('bmgr transport com.android.localtransport/.LocalTransport');
   await shell("settings put secure backup_local_transport_parameters 'is_encrypted=true'");
-  if (!(await lab.hasCut())) throw new Error('this build has no cut');
-  // A store big enough that reading it takes a moment, still under the backup's 25 MB.
-  await lab.seedApp();
-  await lab.fullStart(app, { act: (p) => lab.fillApp(p, 250) });
-  await lab.keepAll(app, 'whole');
-  const base = (await lab.fullStart(app)).ids;
+  let base = [];
+  if (!looksOnly) {
+    if (!(await lab.hasCut())) throw new Error('this build has no cut');
+    // A store big enough that reading it takes a moment, still under the backup's 25 MB.
+    await lab.seedApp();
+    await lab.fullStart(app, { act: (p) => lab.fillApp(p, 250) });
+    await lab.keepAll(app, 'whole');
+    base = (await lab.fullStart(app)).ids;
+  }
 
   const watch = (ms) => shell(`setsid am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.DblLock --ei watch ${ms} < /dev/null > /dev/null 2>&1 & sleep 0.3`);
   const backup = `setsid sh -c 'bmgr backupnow ${pkg} > /data/local/tmp/dbl-bmgr 2>&1; echo $EPOCHREALTIME > /data/local/tmp/dbl-bmgr-end' < /dev/null > /dev/null 2>&1 &`;
@@ -61,6 +66,7 @@ export default async function dbLossInBackup(ctx) {
     log('LOOK', JSON.stringify(row));
     await halt();
   });
+  if (looksOnly) { log('LOOK TOTAL', JSON.stringify(sum)); return; }
   const longest = Math.max(1500, ...spans);
 
   let n = 2_000_000; let bad = null;

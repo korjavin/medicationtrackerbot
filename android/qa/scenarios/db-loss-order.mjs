@@ -4,6 +4,7 @@
 //   overlap    a stop and an immediate new start: is the old process still alive when the new one begins?
 //   backup     the app is opened while Android backs it up: which Application class is behind the WebView?
 import { makeLab } from '../db-loss-lib.mjs';
+import { run as looks } from './db-loss-inbackup.mjs';
 export const retry = false;
 const OVERLAP = 25; // per way to stop
 const BACKUP = 30;
@@ -56,11 +57,14 @@ export default async function dbLossOrder(ctx) {
   await guard('backup setup', async () => {
     await halt(); await lab.putBack(app, 'whole');
     const page = await lab.start(app, '--ez dblNoWrite true');
-    await lab.fillApp(page, 160); await sleep(3000); await halt();
+    await lab.fillApp(page, 160); await sleep(3000); await halt(); await lab.keepAll(app, 'whole');
     await shell('bmgr enable true');
     await shell('bmgr transport com.android.localtransport/.LocalTransport');
     await shell("settings put secure backup_local_transport_parameters 'is_encrypted=true'");
   });
+  // The direct look for limit C6: does a backup, reading LOCK inside the app's process, free the engine's lock?
+  await guard('looks', () => looks(ctx, lab));
+  await halt();
   for (let i = 0; i < BACKUP; i++) await guard(`backup ${i}`, async () => {
     // In the background as a person leaves it, then ended by the system: never a force-stop, that blocks backups.
     await lab.start(app, '--ez dblNoWrite true'); await sleep(1500);

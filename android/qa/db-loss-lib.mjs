@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseLog, repairSize, whereIs } from './leveldb-log.mjs';
 
-const adb = (...args) => execFileSync('adb', args, { maxBuffer: 1 << 28 });
+const adb = (...args) => execFileSync('adb', args, { maxBuffer: 1 << 28, timeout: 300_000 });
 const LOSS = /corrupted \(and deleted\)|Got corruption|Failed to open LevelDB/;
 
 export async function makeLab(ctx) {

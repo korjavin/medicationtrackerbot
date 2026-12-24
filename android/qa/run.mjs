@@ -37,7 +37,12 @@ const [device] = await android.devices();
 if (!device) throw new Error('no adb device');
 log('device', device.model(), device.serial());
 
-const shell = async (cmd) => (await device.shell(cmd)).toString().trim();
+/** One hanging command (am crash) once cost a run three hours and its last row: nothing waits without an end. */
+const limited = (p, ms, what) => {
+  let timer;
+  return Promise.race([p, new Promise((_, no) => { timer = setTimeout(() => no(new Error(`TIME LIMIT ${ms / 1000} s: ${what}`)), ms); })]).finally(() => clearTimeout(timer));
+};
+const shell = async (cmd) => (await limited(device.shell(cmd), 300_000, cmd.slice(0, 200))).toString().trim();
 
 // The dispatch inputs; scenarios that need another value set and restore it themselves.
 async function applyInputs() {
@@ -343,7 +348,7 @@ try {
       log('scenario', name, 'attempt', attempt);
       const from = steps.length;
       try {
-        await run(ctx);
+        await limited(run(ctx), 195 * 60_000, name); // the job itself ends after 210 minutes, without artefacts
         break;
       } catch (e) {
         log(`scenario ${name} failed:`, e?.stack || e);
