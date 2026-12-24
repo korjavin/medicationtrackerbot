@@ -900,15 +900,23 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
       expect(slotTagged(whole).every((i) => i.actions.includes('take'))).toBe(true);
     });
 
-    it('a dose that comes due while the read hangs is named open', async () => {
+    // Rule K7 (bd med-9chj): the items are cut by a clock read before the wait, openTags by one after it.
+    it.each([['webpush', 'off'], ['webpush', 'default'], ['both', 'default']])('a dose that comes due while the read hangs is an item and named open, also for the run waiting behind it (%s, repeats %s)', async (delivery, med) => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
+      const vault = { ...vaultWithPref(med), reminderdeliverypref: repeatVault(delivery).reminderdeliverypref };
+      await start(fakeRecords(vault)); // the page has read the pref
       vi.setSystemTime(SLOT_0800 * 1000 - 5000);
       const shell = shellFake(true);
       globalThis.LocalNotifications = shell;
-      const run = start(slowOnce('reminderrepeatpref', new Promise(() => {})));
-      await vi.advanceTimersByTimeAsync(10100);
-      await run;
-      expect(shell.schedule.mock.calls[0][1]).toContain(`s:${SLOT_0800}`);
+      const stuck = start(slowOnce('reminderrepeatpref', new Promise(() => {}), vault));
+      await vi.advanceTimersByTimeAsync(100);
+      const next = start(fakeRecords(vault)); // planned before the dose, sent after it
+      await vi.advanceTimersByTimeAsync(10_000);
+      await Promise.all([stuck, next]);
+      const [first, second] = shell.schedule.mock.calls;
+      expect(slotTagged(first[0])[0].fireAtUnix).toBe(SLOT_0800);
+      expect(first[1]).toContain(`s:${SLOT_0800}`);
+      expect(second[1]).toContain(`s:${SLOT_0800}`);
     });
 
     it('repeats turned off, and the next read hangs: they stay off, the open tag stays', async () => {
