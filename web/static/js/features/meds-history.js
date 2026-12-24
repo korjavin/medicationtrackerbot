@@ -949,12 +949,13 @@ function _medConfirmOccIds(indices) {
 // Set of refused occIds (String), empty when every id applied; a falsy res
 // (apiCall already surfaced the error) refuses them all. Per-id failures are
 // toasted here, by medication name.
-async function _actOnDoses(action, occIds, takenAt, extra = {}) {
+async function _actOnDoses(action, occIds, takenAt, extra = {}, onResult = null) {
     const body = { ...extra, action, occ_ids: occIds };
     if (takenAt) body.taken_at = takenAt;
     const res = await apiCall('/api/doses/act', 'POST', body);
     const all = new Set(occIds.map(String));
     if (!res || typeof res !== 'object') return all;
+    if (onResult) onResult(res);
     if (Number(res.failed) > 0) {
         safeToast(_describeIntakeUpdateFailures(res.failures), 'error');
         const refused = (Array.isArray(res.failures) ? res.failures : []).map((f) => String(f && f.id)).filter((id) => all.has(id));
@@ -1179,13 +1180,66 @@ async function confirmLogPast() {
 
     // In log_past mode, we only support one med at a time for simplicity in this UI
     const medId = window.PushModalState.getMedConfirmIds()[0];
+    // Every opening builds its rows anew, so this row tells this opening from a later one.
+    const row = document.getElementById('med-confirm-list').firstElementChild;
+    const sheetOpen = () => !!row && row.isConnected && !document.getElementById('med-confirm-modal').classList.contains('hidden');
 
     const btn = document.getElementById('med-confirm-action-btn');
     await withSubmit(btn, async () => {
+        // A planned dose of this medicine still open near that time: only the
+        // person knows whether this was it (bd med-qwkt, kit LD1-LD2). The
+        // domain decides "open" and "near"; none, or a failed read: no question.
+        const dose = await Promise.resolve()
+            .then(() => apiCall(`/api/doses/open-near?med=${encodeURIComponent(medId)}&at=${encodeURIComponent(takenAt)}`))
+            .catch(() => null);
+        if (!sheetOpen()) return; // closed during a slow look-up: nothing asked or saved
+        if (dose && dose.occId) {
+            const words = _plannedDoseWords(dose);
+            const answer = await _askPlannedDose(dose, words, takenAt);
+            if (!answer) return; // nothing saved, the sheet stays
+            if (answer === 'planned') {
+                let already = false; // taken elsewhere meanwhile: that time stays, not this one
+                const onResult = (res) => { already = Number(res.unchanged) > 0; };
+                const taken = await _tlAct('take', [{ occIds: [dose.occId], takenAt, onResult }], [dose]);
+                if (!taken.length) return; // refused: said by then, the sheet stays
+                safeToast(already ? `Already taken: ${dose.name}.` : `${words.toast} marked taken`, 'info');
+                _startDosePause();
+                closeMedicationConfirmModal();
+                return;
+            }
+        }
         await logPastIntake(medId, takenAt, () => safeToast("Intake logged!", 'info'));
         _startDosePause();
         closeMedicationConfirmModal();
     });
+}
+
+// How the question names a planned dose, in the dose's own zone as on the
+// timeline: "your 08:00 dose" today, "yesterday’s 20:00 dose", else "the 20:00
+// dose on Mon 21.12". The clock is the phone's 12 or 24-hour one.
+function _plannedDoseWords(dose) {
+    const at = new Date(dose.plannedAt);
+    const day = _tlDatePart(at.getTime(), dose.tz);
+    const days = Math.round((_tlDayMs(day) - _tlDayMs(_tlDatePart(Date.now(), dose.tz))) / 86400000);
+    const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', timeZone: dose.tz });
+    const cap = (s) => s[0].toUpperCase() + s.slice(1);
+    if (days === 0) return { ask: `your ${time} dose`, name: `the ${time} dose`, start: `The ${time} dose`, toast: `${time} dose` };
+    const name = days === -1 ? `yesterday’s ${time} dose`
+        : days === 1 ? `tomorrow’s ${time} dose`
+            : `the ${time} dose on ${_tlDayName(day)}`;
+    return { ask: name, name, start: cap(name), toast: cap(name) };
+}
+
+// Resolves 'planned', 'extra' or null (Cancel, Back, a tap beside it).
+function _askPlannedDose(dose, words, takenAt) {
+    const at = new Date(takenAt);
+    const time = at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const day = _tlDatePart(at.getTime());
+    const taken = day === _tlDatePart(Date.now()) ? `taken at ${time}` : `taken ${_tlDayName(day)} at ${time}`;
+    return safeChoose(`${[dose.name, dose.dosage].filter(Boolean).join(' · ')}, ${taken}`, [
+        { value: 'planned', label: `Yes, ${words.name}`, sub: 'Marks it as taken' },
+        { value: 'extra', label: 'No, an extra dose', sub: `${words.start} stays open` },
+    ], { title: `Was this ${words.ask}?`, focusCancel: true, tapPause: true });
 }
 
 // The one log_past write (the log_past sheet above, and Today's Log → Med →
