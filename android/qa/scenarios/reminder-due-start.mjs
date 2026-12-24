@@ -5,9 +5,10 @@
 //    main thread. The reminder rings, once, and opening the app again does not ring it a second time.
 // 3. the same dose's repeat, one hour later by the phone's clock set forward: it rings too, once.
 // 4. the open app ends and starts itself (app.restart) some seconds before the dose is due: it rings, once.
-// 5. the page open, the dose taken: before its time with the new list before it too; before its time with the new
+// 5. the dose taken and app.restart right after it, before its new list: it stays quiet.
+// 6. the page open, the dose taken: before its time with the new list before it too; before its time with the new
 //    list after it; after its time and before the ring. It stays quiet.
-// The order is read from the shell's own log lines (Notifications: arm / fire); a try in which it did not come
+// The order is read from the shell's own log lines (Notifications: schedule = a page's list, arm, fire); a try in which it did not come
 // about proves nothing and is made again. results.reminderDueStart has every try.
 
 const DE_PREFS = `/data/user_de/0/${process.env.QA_PKG || 'com.example.medtracker'}/shared_prefs/reminders.xml`;
@@ -27,12 +28,15 @@ export default async function reminderDueStart(ctx) {
   const deviceNow = async () => Number(await shell('date +%s'));
   const posted = async (tag) => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|'))
     .some((k) => k[1] === pkg && k[3] === tag);
-  /** The shell's lines since `from` (epoch s): { t, arm: next } or { t, fire: through, due }; { t, go } is this script's own mark. */
-  const lines = async (from) => (await shell('logcat -d -v epoch -s Notifications:I QADUE:I')).split('\n').map((l) => {
+  /** The shell's lines since `from` (epoch s): { t, arm: next } or { t, fire: through, due }; { t, list, carried } is a list the page sent, { t, restart } the end by app.restart, { t, go } this script's own mark. */
+  const lines = async (from) => (await shell('logcat -d -v epoch -s Notifications:I AppRestart:I QADUE:I')).split('\n').map((l) => {
     const t = Number((l.match(/^\s*(\d+\.\d+)/) || [])[1]);
     const arm = l.match(/: arm \w+ next=(\d+)/);
     const fire = l.match(/: fire posted \d+ of (\d+) due through=(\d+)/);
+    const list = l.match(/: schedule items=(\d+) carried=(\d+)/);
     if (l.includes('QADUE')) return { t, go: true };
+    if (l.includes('AppRestart')) return l.includes('reminders ms=') ? { t, restart: true } : null;
+    if (list) return { t, list: +list[1], carried: +list[2] };
     return arm ? { t, arm: +arm[1] } : fire ? { t, fire: +fire[2], due: +fire[1] } : null;
   }).filter((l) => l && l.t >= from);
   /** On the device itself: at `sec` (its clock) plus `ms`, run `cmd`. */
@@ -67,14 +71,12 @@ export default async function reminderDueStart(ctx) {
     }
     return { slot, id, tag: `s:${slot}` };
   };
-  /** What the log says of the dose: `forced` = a list came after its time and before the reminder had rung. */
+  /** What the log says of the dose: `forced` = a page's list came after its time and before the reminder had rung. */
   const verdict = async (slot, from) => {
-    const l = await lines(from);
-    const rings = l.filter((x) => x.fire === slot && x.due > 0);
-    const after = l.find((x) => x.arm && x.t >= slot);
-    const forced = !!after && !(rings[0]?.t < after.t);
-    return { forced, rings: rings.length, ringAt: rings[0] && +(rings[0].t - slot).toFixed(2),
-      log: l.map((x) => ({ ...x, t: +(x.t - slot).toFixed(2) })).filter((x) => x.t > -15 && x.t < 60) };
+    const log = (await lines(from)).map((x) => ({ ...x, t: +(x.t - slot).toFixed(2) })).filter((x) => x.t > -15 && x.t < 60);
+    const rings = log.filter((x) => x.fire === slot && x.due > 0);
+    const list = log.find((x) => x.list !== undefined && x.t >= 0);
+    return { forced: !!list && !(rings[0]?.t < list.t), rings: rings.length, ringAt: rings[0]?.t, listAt: list?.t, carried: list?.carried, log };
   };
 
   await shell(`pm clear ${pkg}`);
@@ -100,7 +102,7 @@ export default async function reminderDueStart(ctx) {
       const l = await lines(from);
       const go = l.find((x) => x.go);
       expect(go, `no mark in the log: ${JSON.stringify(l)}`);
-      r.starts.push(l.filter((x) => x.arm && x.t > go.t).map((x) => +(x.t - go.t).toFixed(2)));
+      r.starts.push(l.filter((x) => x.list !== undefined && x.t > go.t).map((x) => +(x.t - go.t).toFixed(2)));
     }
     const first = r.starts.map((s) => s[0]).sort((a, b) => a - b)[1];
     expect(first > 0, `no list after a start: ${JSON.stringify(r.starts)}`);
@@ -187,6 +189,27 @@ export default async function reminderDueStart(ctx) {
   }, true), { always: true }));
   await ctx.shot('after-restart');
 
+  // The take is stored, the page's new list (2 s later) is not sent any more: the started page's first list has to
+  // take the reminder out, and it comes after the dose's time.
+  await ctx.step('taken, then app.restart before the new list: quiet', () => until('taken and restarted', quiet, async (shift) => {
+    page = await open();
+    const { slot, id, tag } = await newDose(page);
+    const go = slot - Math.max(usual + shift, 0.2);
+    await at(Math.floor(go), (go % 1) * 1000, 'true');
+    await page.evaluate(([s, m]) => window.apiCall('/api/medications/confirm-schedule', 'POST', {
+      scheduled_at: new Date(s * 1000).toISOString(), medication_ids: [m],
+    }).then(() => window.wgNative.postMessage(JSON.stringify({ op: 'app.restart', args: { fresh: true }, id: 'qa' }))), [slot, id]).catch(() => {});
+    await sleep(20_000);
+    const inShade = await posted(tag);
+    const v = await verdict(slot, slot - 15);
+    const end = v.log.find((x) => x.restart)?.t;
+    const list = v.log.find((x) => x.list !== undefined && x.t > end)?.t;
+    page = await open();
+    const status = await page.evaluate(async (m) => (JSON.parse(await window.CloudVault.exportAll({ includeSecrets: false })).data.medications.intakes)
+      .filter((i) => String(i.medication_id) === String(m)).map((i) => i.status), id);
+    return { ...v, slot, restartAt: end, list, status, forced: end !== undefined && status.includes('TAKEN') && list > 0 && !(v.ringAt < list), inShade };
+  }, { want: 1, shifts: [0, 0.4, -0.4, 0.8, -1, 1.2, -1.5, 0.2] }));
+
   /**
    * The app comes back to the front `back` s after the dose's time (negative: before), which sends a list and
    * sets the alarm again; the dose is taken at `take`, and the page's next list follows 2 s later.
@@ -204,7 +227,7 @@ export default async function reminderDueStart(ctx) {
     await sleep(20_000);
     const v = await verdict(slot, slot - 15);
     const rel = +(t - slot).toFixed(2);
-    const list = v.log.find((x) => x.arm && x.t > rel + 1.5)?.t;
+    const list = v.log.find((x) => x.list !== undefined && x.t > rel + 1.5)?.t;
     return { ...v, slot, takenAt: rel, list, forced: list !== undefined && right(rel, list) && !(v.ringAt < list), inShade: await posted(tag) };
   };
   for (const [name, back, take, right] of [

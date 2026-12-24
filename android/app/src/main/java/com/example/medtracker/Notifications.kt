@@ -363,11 +363,15 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // Android fires an alarm set again some 5 s later at the earliest: a list that comes in between must
             // not drop a dose that is due, has not rung and is still open (bd med-9chj). The page may have built
             // it before the dose was due: its tag is then among the items, not in openTags.
-            if (openTags != null && s.getString(HOST, null) == host) {
+            // Beyond [CAP] these are at most the rows of the last [CARRY] seconds: storage only, there is one alarm.
+            val carried = if (openTags == null || s.getString(HOST, null) != host) emptyList() else {
                 val live = tags(openTags) + objects(items).mapNotNull { tag(it.opt("tag")) }
                 val from = maxOf(s.getLong(POSTED, 0) + 1, now - CARRY)
-                objects(rows(c)).filter { it.optLong("fireAtUnix") in from..now && it.optString("tag") in live }.forEach { keep.put(it) }
+                objects(rows(c)).filter { it.optLong("fireAtUnix") in from..now && it.optString("tag") in live }
             }
+            carried.forEach { keep.put(it) }
+            // Counts only: tells a page's list from the other callers of [arm].
+            Log.i("Notifications", "schedule items=${items.length()} carried=${carried.size}")
             // Every press the page has not acked yet edits the new list too, or a schedule built before
             // the press would bring the taken / snoozed rows back. A snooze adds its row only for a
             // tag the page still has (read before the edits): a dose logged since must not ring again.

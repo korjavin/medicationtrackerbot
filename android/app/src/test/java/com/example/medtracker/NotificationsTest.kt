@@ -478,11 +478,24 @@ class NotificationsTest {
         assertEquals("another vault's row", none, after(med(due), host = "b.test"))
         assertEquals("a row without a tag", none, after(med(due).apply { remove("tag") }))
         assertEquals("the page built its list before the time", listOf(due), after(med(due), openTags = JSONArray(), items = listOf(med(due), next)))
-        val take = JSONArray(listOf(press("take", now))).toString()
         assertEquals("open", listOf(due), after(med(due)))
-        prefs.edit().putString("actions@a.test", take).commit()
-        Notifications.schedule(c, "a.test", JSONArray(listOf(next)), open)
-        assertEquals("a Take not yet replayed removes it", emptyList<Long>(), times(JSONArray(prefs.getString("rows", "[]"))))
+        /** The rows of the pressed tag once a list came while the press waits in the queue. */
+        fun pressed(row: JSONObject, a: JSONObject): List<Long> {
+            val tag = row.getString("tag")
+            assertEquals("open before the press", listOf(due), after(row, openTags = JSONArray(listOf(tag))))
+            prefs.edit().putString("actions@a.test", JSONArray(listOf(a)).toString()).commit()
+            Notifications.schedule(c, "a.test", JSONArray(listOf(next)), JSONArray(listOf(tag)))
+            return times(JSONArray(prefs.getString("rows", "[]")), tag)
+        }
+        assertEquals("a Take not yet replayed removes it", none, pressed(med(due), press("take", now)))
+        assertEquals("so does a Skip", none, pressed(measure(due), measurePress("skip", now)))
+        assertEquals("a Snooze brings it back in 30 minutes, not now", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now)))
+
+        Notifications.clear(c)
+        prefs.edit().putString("host", "a.test").putString("rows", JSONArray(listOf(med(due), med(due, tag = "s:200"), med(due, tag = "s:300"))).toString()).commit()
+        Notifications.schedule(c, "a.test", JSONArray(listOf(next)), JSONArray(listOf("s:100", "s:200")))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        assertEquals("doses due together: each open one rings", setOf("s:100", "s:200"), nm.activeNotifications.map { it.tag }.toSet())
 
         val repeat = med(due + 3600)
         assertEquals("open again", listOf(due), after(med(due)))
