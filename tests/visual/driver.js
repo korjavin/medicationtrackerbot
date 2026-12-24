@@ -1019,9 +1019,14 @@
                 },
             });
             window.sessionStorage.removeItem('wg-rebuild-tried'); // an earlier scene's try
-            // The seed's import marks its records as put there on purpose: not lost.
+            // The seed's import marks its records as put there on purpose: not
+            // lost, and the log as older than them.
             await (await import('/js/sync.js')).deviceValues.set('logKeep', false);
+            window.localStorage.removeItem('wg-log-older-than-restore');
+            window.localStorage.removeItem('wg-reminders-gone');
             (await import('/js/local-lost.js')).showHeldScreen('lost');
+            const title = { working: 'Bringing your records back', failed: 'aren’t back yet', tooLarge: 'are still on this phone', damaged: 'can be brought back' }[kind];
+            await until(() => window.document.querySelector('.wg-held')?.textContent.includes(title), STEP_MS, `the screen "${title}"`);
         } else if (step.recordsBack) {
             // Kit DL17: the note as the start after a rebuild shows it. The
             // app reads its mark once per load: write it, reload, and once the

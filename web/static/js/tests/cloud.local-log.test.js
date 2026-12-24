@@ -1429,6 +1429,19 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 await expectNeverRebuilt(gen);
             });
 
+            it('shell.ops failed in the page that restored, then every begin is refused: no rebuild either', async () => {
+                await withLog();
+                const { gen } = shell.log.active;
+                shell.on['shell.ops'] = () => { throw new Error('bridge'); };
+                await boot();
+                await restore();
+                shell.on = { 'log.begin': () => { throw new Error('write failed'); } };
+                await boot();
+                await wait();
+                await loseAndStart();
+                await expectNeverRebuilt(gen);
+            });
+
             it('the page begins the new log itself; once it is filled a loss brings the restored records back', async () => {
                 await withLog();
                 const { gen } = shell.log.active;

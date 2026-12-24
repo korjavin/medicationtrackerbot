@@ -807,15 +807,15 @@ export const LOCAL_VAULT = {
     // nobody ever sends. The replace leaves its keep mark either way, and with
     // it the next start that has the op begins a log.
     const native = shellNative(win);
-    const listed = typeof native?.has === 'function' ? await within(native.has('log.append'), STATE_ANSWER_MS) : false;
-    const newLog = listed === true;
+    const newLog = typeof native?.has === 'function' && await within(native.has('log.append'), STATE_ANSWER_MS) === true;
     try {
       // The mark (rule B12) goes before the replace: a stop in between is a loss
       // screen too many, never old records. But over a store without a
       // generation the log can hold the lost records: it only gets old by a
       // replace that went through.
       // Limit L13: killed between that replace and the mark, and lost again before the next start (which sets it) = the old records come back.
-      const own = listed !== false && (await readLogGen()).gen !== null;
+      // Whatever the shell lists: a failed shell.ops reads as a shell without a log.
+      const own = (await readLogGen()).gen !== null;
       if (own) markLogOld(win);
       // Computed inside replaceAllRecords' records lock: a write (the
       // background Health import) cannot land between the read and the clear.
@@ -825,7 +825,7 @@ export const LOCAL_VAULT = {
           ? mergeRecords(here, records, { now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed })
           : [...records, ...here.filter((r) => !r.deleted && !managed.has(r.recordType))],
       }), { afterLoss, newLog }));
-      if (listed !== false && !own) markLogOld(win);
+      if (!own) markLogOld(win);
     } catch (e) {
       resumeHealthImport();
       throw e;
