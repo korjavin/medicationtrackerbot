@@ -471,16 +471,28 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         }
     }
 
-    /// Local onboarding's choice, or Settings → App lock (bridge op lock.set):
-    /// turning the lock on, or off while it is
-    /// still on, applies only after the phone confirmed its owner.
-    func setLock(_ on: Bool) async -> Bool {
+    /// Settings → App lock (bridge op lock.set): turning the lock on, or off
+    /// while it is still on, applies only after the phone confirmed its owner.
+    /// `attempt`: the lock's when the page asked, so a background since then
+    /// makes the answer late (LocalLock.confirmed). Returns whether the choice
+    /// is in force, so the page's row shows the real state.
+    func setLock(_ on: Bool, since attempt: Int) async -> Bool {
         guard on || lock.on else { return true }
         let reason = on ? "Turn on the lock for Med Tracker" : "Turn off the lock for Med Tracker"
-        guard await DeviceAuth.check(reason: reason) == .ok else { return false }
-        UserDefaults.standard.set(on, forKey: LocalLock.settingKey)
-        lock.confirmed(on: on)
-        return true
+        let result = await DeviceAuth.check(reason: reason)
+        #if DEBUG
+        // Flow QA (Debug only): `-wgQALockLate YES` holds the answer until the
+        // app is in the background, the order a real phone rarely gives.
+        if UserDefaults.standard.bool(forKey: "wgQALockLate") {
+            while attempt == lock.attempt { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        #endif
+        if result == .ok, lock.confirmed(on: on, since: attempt) {
+            UserDefaults.standard.set(on, forKey: LocalLock.settingKey)
+            // A late yes that came after the return: no activation follows, so ask now.
+            if concealed, UIApplication.shared.applicationState == .active { didBecomeActive() }
+        }
+        return lock.on == on
     }
 
     /// Mode or account changed: open the new home (or `url` on it), or stop the old page.
@@ -796,14 +808,15 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         // Settings → App lock (bd med-o7zq.39, local-policy.js mountLocalLockRow;
         // twin of Android med-nt9p.32.9). Same key as iPhone Settings → Lock, so
         // both stay in sync. available: the phone can check its owner. lock.set
-        // is the intro's Start path: true once applied, false when cancelled.
+        // answers whether the choice is in force: false when cancelled.
         case "lock.status" where local:
             replyHandler(["on": lock.on, "available": DeviceAuth.available], nil)
         case "lock.set" where local:
             let on = (body["args"] as? [String: Any])?["on"] as? Bool == true
             // No passcode: DeviceAuth.check lets anyone in, so there is nothing to turn on.
             guard !on || DeviceAuth.available else { return replyHandler(false, nil) }
-            Task { replyHandler(await setLock(on), nil) }
+            let attempt = lock.attempt // before the Task: a background may run first
+            Task { replyHandler(await setLock(on, since: attempt), nil) }
         // The pending-invite slot (bd med-ta2n.11, InviteSlot): the page reads it once per boot.
         case "invite.pending":
             replyHandler(InviteSlot.pending() ?? NSNull(), nil)
