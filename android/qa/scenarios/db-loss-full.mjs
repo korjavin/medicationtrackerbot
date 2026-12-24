@@ -139,7 +139,11 @@ export async function run(ctx, part, product = false) {
       const open = async (hold = c.hold) => {
         if (c.cut && !product) row.cuts.push(await lab.cut(app));
         if (product) await lab.clearLines();
+        // The file itself, read with the app stopped: the line can be missing on a full disk (31 starts in 51531798456).
+        const b = (await lab.inspect(app)).log;
+        const file = b && { size: b.size, good: b.good, end: b.bad ? 'bad' : b.tail };
         const o = await go(hold);
+        o.fileBefore = file;
         // On a full disk the lines themselves may not be kept.
         if (product) { const l = (await lab.cutLines()).at(-1); o.line = l?.line; o.manifestLine = l?.manifest?.line; }
         return o;
@@ -195,6 +199,15 @@ export async function run(ctx, part, product = false) {
       const end = await read(await open(false), base); await halt();
       row.starts.push(end);
       if (end.shown !== 'lost' && !end.ns) throw new Error(`not counted: with room again the store was not read: ${JSON.stringify(end)}`);
+      // A start that began with half an entry: was that end taken off? Whole entries now stand where it was, or the file
+      // ends right there. `not cut`: the file is as before. `damaged`: written on behind it.
+      row.byFile = row.starts.slice(1, -1).map((x, k) => {
+        const a = x.fileBefore; const b = row.starts[k + 2].fileBefore;
+        if (a?.end !== 'unfinished' || !b) return `began ${a?.end}`;
+        const said = b.end === 'bad' ? 'damaged' : b.good > a.good || b.size === a.good ? 'cut' : b.size === a.size && b.good === a.good ? 'not cut' : 'unclear';
+        return `${said}${x.line ? '' : ', no line'}`;
+      });
+      for (const x of row.byFile) { s.byFile ||= {}; s.byFile[x] = (s.byFile[x] || 0) + 1; }
       row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0;
       // Lost inside one running app, with no app start (so no cut) between the refused write and the loss: limit C5.
       row.damageFoundAtStart = row.starts.findIndex((x) => x.damageFound) + 1 || null;
