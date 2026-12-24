@@ -13,7 +13,7 @@ steps:
 invariants:
   - The row's text and each of its buttons are separate stops, each with its own name; the text comes first
   - Double-tap on the text opens the sheet or workout as a tap on the row does; double-tap on a button does only what the button says
-  - A tap anywhere on the row outside its buttons still opens it; rows and buttons look the same as before
+  - A tap on the row beside its text and buttons still opens it (in the Workouts timeline not right around More and Finish, as before); rows and buttons look the same as before
   - After a Take or Skip the row's text and its buttons are both paused for 1.5 s
 covered_by:
   web: web/static/js/tests/helpers/frontend-harness.js#nestedControls

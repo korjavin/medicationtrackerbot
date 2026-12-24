@@ -648,7 +648,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             const planned = Array.from(document.querySelectorAll('.wg-timeline__future .wg-timeline__row'));
             expect(planned.map((r) => r.dataset.state)).toEqual(['upcoming', 'snoozed', 'skipped', 'taken']);
             planned.forEach((r) => {
-                expect(r.querySelector('[role], [tabindex]')).toBeNull();
+                [r, ...r.querySelectorAll('*')].forEach((el) => expect(el.hasAttribute('role') || el.hasAttribute('tabindex')).toBe(false));
                 expect(r.querySelector('button')).toBeNull();
                 r.click();
             });
@@ -1072,7 +1072,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 await env.window.loadTimeline(); // as a sync or the dose clock does
                 expect(pausedButtons().length).toBeGreaterThan(4);
                 expect(pausedButtons().every((v) => v === 'true')).toBe(true);
-                env.document.querySelectorAll('#med-timeline-list .wg-timeline__row, #med-timeline-list .wg-timeline__row [role="button"], #med-timeline-list .wg-timeline__row .wg-btn, #med-timeline-list .wg-timeline__bulk .wg-btn').forEach((el) => {
+                env.document.querySelectorAll('#med-timeline-list .wg-timeline__row, #med-timeline-list .wg-timeline__row [role="button"], #med-timeline-list .wg-timeline__row .wg-row__title, #med-timeline-list .wg-timeline__row .wg-btn, #med-timeline-list .wg-timeline__bulk .wg-btn').forEach((el) => {
                     el.click();
                     ['Enter', ' '].forEach((key) => el.dispatchEvent(new env.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
                 });
