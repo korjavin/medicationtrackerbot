@@ -208,7 +208,7 @@ class TodayWidget : AppWidgetProvider() {
             fun of(o: JSONObject, atMs: Long, state: WidgetList.TakeState) = WidgetList.Take(o.getLong("slotUnix"), strings(o, "medIds"), strings(o, "names"), atMs, state)
             return saved(c).filter { it.getString("host") == host }.map {
                 of(it, it.getLong("atMs"), if (undoable(it, now)) WidgetList.TakeState.UNDO else WidgetList.TakeState.WAITING)
-            } + (Notifications.queued(c, host).filter { it.optString("action") == "take" && names(it) } + acked(c)).map { of(it, 0, WidgetList.TakeState.STORED) }
+            } + (Notifications.queued(c, host).filter { it.optString("action") == "take" } + acked(c)).map { of(it, 0, WidgetList.TakeState.STORED) }
         }
 
         /**
@@ -286,7 +286,7 @@ class TodayWidget : AppWidgetProvider() {
          * and after a restart the stored list would offer them again; they must stay in the queue.
          */
         internal fun acked(c: Context, host: String, replayed: List<JSONObject>): Boolean {
-            val takes = replayed.filter(::names)
+            val takes = replayed
             if (takes.isEmpty()) return true
             var safe = false
             guarded {
