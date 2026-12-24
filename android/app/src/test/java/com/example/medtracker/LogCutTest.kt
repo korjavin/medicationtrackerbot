@@ -66,6 +66,7 @@ class LogCutTest {
         LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
         dir.deleteRecursively()
         dir.mkdirs()
+        put("LOCK", ByteArray(0))
         webView("113.0.5672.136")
     }
 
@@ -164,12 +165,15 @@ class LogCutTest {
         val before = state()
         assertEquals("no-log", LogCut.cutIn(dir))
         assertEquals(before, state())
-        assertEquals("no-folder", LogCut.cutIn(File(dir, "gone")))
-        assertFalse("nothing is made", File(dir, "gone").exists())
         File(dir, "000009.log").mkdir() // can't be read
         val unreadable = state()
         assertTrue(LogCut.cutIn(dir).startsWith("error "))
         assertEquals(unreadable, state())
+        dir.deleteRecursively()
+        LogCut.beforeWebView(c)
+        assertTrue(lines().single(), Regex("^\\S+Z shell log cut no-folder ms=\\d+$").matches(lines().single()))
+        assertEquals("one line for both files", emptyList<String>(), lines("manifest"))
+        assertFalse("nothing is made", dir.exists())
     }
 
     /** Two real MANIFESTs, cut at every byte: the file in the folder, by the script's answer. */
@@ -419,8 +423,9 @@ class LogCutTest {
         /** Another process writes on between the read and the cut. */
         @JvmStatic
         fun size(ch: FileChannel): Long { log.appendBytes(byteArrayOf(1, 2, 3)); return ch.size() }
+        var atSync: () -> Unit = {}
         @JvmStatic
-        fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { throw IOException("no space") }
+        fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { atSync(); throw IOException("no space") }
         @JvmStatic
         fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
         /** [log] can be read, but not opened for writing; any other file can. */
@@ -472,7 +477,7 @@ class LogCutTest {
         withFault("truncate", log) // returns, so the start goes on
         assertEquals(before, state())
         assertTrue(lines().single(), Regex("shell log cut error IOException ms=\\d+$").containsMatchIn(lines().single()))
-        withFault("open", log, calls = 2) // to read, to write
+        withFault("open", log, calls = 3) // LOCK, to read, to write
         assertEquals(before, state())
         assertTrue(lines().last(), Regex("shell log cut error AccessDeniedException ms=\\d+$").containsMatchIn(lines().last()))
     }
@@ -487,7 +492,7 @@ class LogCutTest {
         assertEquals(before, state())
         for (file in listOf("log", "manifest"))
             assertTrue("${lines(file)}", Regex("shell $file cut error IOException ms=\\d+$").containsMatchIn(lines(file).single()))
-        withFault("open", manifest, calls = 2)
+        withFault("open", manifest, calls = 3)
         assertEquals(before - "000007.log", state() - "000007.log")
         assertArrayEquals(half.copyOf(164), log.readBytes())
         assertTrue(lines().last(), "shell log cut cut bytes=60 size=224 " in lines().last())
@@ -514,6 +519,123 @@ class LogCutTest {
         LogCut.beforeWebView(c) // the next process
         assertTrue(lines().last(), "shell log cut clean size=164 " in lines().last())
         assertEquals(164L, log.length())
+    }
+
+    /** Another process that takes LOCK as the engine does, a record lock of the whole file. [use] runs while it lives. */
+    private fun <T> otherProcess(use: (answer: String) -> T): T {
+        val source = File(c.cacheDir, "Hold.java").apply {
+            writeText("""
+                class Hold { public static void main(String[] a) throws Exception {
+                  try (var ch = java.nio.channels.FileChannel.open(java.nio.file.Path.of(a[0]), java.nio.file.StandardOpenOption.WRITE)) {
+                    System.out.println(ch.tryLock() == null ? "busy" : "got it"); System.in.read(); } } }
+            """)
+        }
+        val p = ProcessBuilder(System.getProperty("java.home") + "/bin/java", source.path, File(dir, "LOCK").path).redirectErrorStream(true).start()
+        try {
+            return use(p.inputStream.bufferedReader().readLine() ?: "nothing")
+        } finally {
+            p.outputStream.close()
+            p.waitFor()
+        }
+    }
+
+    private fun bothHalf() {
+        for (n in listOf("000007.log", "MANIFEST-000002")) put(n, half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+    }
+
+    /** K8: an old process of the app that is still alive holds the engine's lock. */
+    @Test
+    fun nothingIsCutWhileAnotherProcessHasTheDatabaseOpen() {
+        bothHalf()
+        val before = state()
+        otherProcess { answer ->
+            assertEquals("got it", answer)
+            LogCut.beforeWebView(c)
+        }
+        assertEquals(before, state())
+        assertTrue("${lines()}", Regex("^\\S+Z shell log cut in-use ms=\\d+$").matches(lines().single()))
+        assertEquals("one line for both files", emptyList<String>(), lines("manifest"))
+        LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
+        LogCut.beforeWebView(c) // the next process, the old one gone
+        for (n in listOf("000007.log", "MANIFEST-000002")) assertEquals(164L, File(dir, n).length())
+        assertEquals("LOCK as it was, its time too", before["LOCK"], state()["LOCK"])
+    }
+
+    @Test
+    fun theLockIsHeldOverBothCutsAndFreeAfterThem() {
+        bothHalf()
+        val during = mutableListOf<String>()
+        Faults.atSync = { during += otherProcess { it } }
+        try {
+            withFault("force", File(dir, "000007.log"))
+        } finally {
+            Faults.atSync = {}
+        }
+        assertEquals("at each file's sync", listOf("busy", "busy"), during)
+        assertEquals("got it", otherProcess { it })
+    }
+
+    /** Closing LOCK while our own engine has it would drop the engine's lock: no later call comes near the file. */
+    @Test
+    fun theEnginesOwnLockSurvivesEveryLaterCall() {
+        bothHalf()
+        LogCut.beforeWebView(c)
+        val lock = File(dir, "LOCK").toPath()
+        FileChannel.open(lock, StandardOpenOption.WRITE).use { engine ->
+            engine.tryLock()!!
+            LogCut.beforeWebView(c)
+            LogCut.atStart(c)
+            assertEquals("busy", otherProcess { it })
+            FileChannel.open(lock, StandardOpenOption.WRITE).close()
+            assertEquals("the danger is real, and this test sees it", "got it", otherProcess { it })
+        }
+    }
+
+    @Test
+    fun withoutTheLockNothingIsCut() {
+        fun leftAlone(kind: String) {
+            c.getSharedPreferences("diag", Context.MODE_PRIVATE).edit().clear().commit()
+            LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
+            val before = state()
+            LogCut.beforeWebView(c)
+            assertEquals(kind, before, state())
+            assertTrue("$kind: ${lines()}", Regex("^\\S+Z shell log cut $kind ms=\\d+$").matches(lines().single()))
+            assertEquals(kind, emptyList<String>(), lines("manifest"))
+        }
+        bothHalf()
+        // Held in this process by another handle: an exception, not an answer.
+        FileChannel.open(File(dir, "LOCK").toPath(), StandardOpenOption.WRITE).use { it.tryLock()!!; leftAlone("in-use") }
+        File(dir, "LOCK").delete()
+        leftAlone("no-lock") // and not made
+        File(dir, "LOCK").mkdir()
+        leftAlone("error \\w+") // can't be opened for writing
+    }
+
+    /** K8, read from the compiled classes: one method names LOCK or takes a file lock, and only the once-per-process check calls it. */
+    @Test
+    fun onlyTheCheckBeforeTheFirstWebViewOpensTheLock() {
+        val touches = mutableSetOf<String>()
+        val callers = mutableSetOf<String>()
+        val folder = mutableSetOf<String>()
+        for (f in classes.walk().filter { it.extension == "class" && !it.name.startsWith("LocalSpikeActivity") }) {
+            val name = f.name.removeSuffix(".class")
+            ClassReader(f.readBytes()).accept(object : ClassVisitor(Opcodes.ASM9) {
+                override fun visitMethod(access: Int, method: String?, d: String?, sig: String?, ex: Array<out String>?) = object : MethodVisitor(Opcodes.ASM9) {
+                    override fun visitLdcInsn(value: Any?) {
+                        if (value is String && Regex("(^|/)LOCK$").containsMatchIn(value)) touches += "$name.$method"
+                        if (value is String && "indexeddb.leveldb" in value) folder += name
+                    }
+                    override fun visitMethodInsn(op: Int, owner: String, called: String, desc: String?, itf: Boolean) {
+                        if (owner.startsWith("java/nio/channels/") && called in setOf("lock", "tryLock")) touches += "$name.$method"
+                        if (owner == "com/example/medtracker/LogCut" && called.startsWith("cutBoth")) callers += "$name.$method"
+                    }
+                }
+            }, 0)
+        }
+        assertEquals(setOf("LogCut.cutBoth"), touches)
+        assertEquals(setOf("LogCut.beforeWebView"), callers)
+        assertEquals("who knows the folder", setOf("LogCut"), folder)
     }
 
     /** The folder is the one the backup rules name: a changed path must not turn the cut off. */

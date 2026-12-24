@@ -9,6 +9,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 
@@ -21,8 +22,8 @@ import java.time.Instant
  * and the same fault, so the one that CURRENT names gets the same cut.
  *
  * Once per process and finished before its first WebView: an ordering, never a timer. Nothing else in
- * that folder is ever written, renamed or deleted, and the engine's LOCK file is never opened, not
- * even to look: closing it from our process drops the engine's own lock.
+ * that folder is ever written, renamed or deleted. The engine's LOCK file is opened in one place only,
+ * [cutBoth], while this process has no engine yet: closing it later would drop the engine's own lock.
  */
 internal object LogCut {
     /** Whatever takes memory to set up: loaded by its first use, inside the try, not with [LogCut] at the call site. */
@@ -63,21 +64,42 @@ internal object LogCut {
         done = true
         // Every start runs this, so nothing in it may stop one: Throwable, out-of-memory included.
         try {
-            val log = said(c, "log") {
-                if (!needed(webViewVersion())) "not-needed" else cutIn(File(c.dataDir, DIR)) { DebugHooks.logCut(c) }
+            val t0 = SystemClock.elapsedRealtime()
+            val neither = try {
+                if (!needed(webViewVersion())) "not-needed" else cutBoth(c)
+            } catch (e: Throwable) {
+                "error ${e.javaClass.simpleName}"
             }
-            // These two speak for the whole folder. An error at the log is no reason to leave the MANIFEST out.
-            if (log != "not-needed" && log != "no-folder") said(c, "manifest") { cutManifest(File(c.dataDir, DIR)) }
+            if (neither != null) diag(c, "shell log cut $neither ms=${SystemClock.elapsedRealtime() - t0}")
         } catch (_: Throwable) {
         }
     }
 
+    /**
+     * Both files under the engine's own lock, or neither and why: an old process of the app that still writes
+     * would finish its record behind our cut, and that damages a healthy database. Only [beforeWebView] may call
+     * this: once an engine of ours is open, closing LOCK here would take its lock away.
+     */
+    private fun cutBoth(c: Context): String? {
+        val dir = File(c.dataDir, DIR)
+        if (!dir.isDirectory) return "no-folder"
+        val lock = File(dir, "LOCK")
+        if (!lock.exists()) return "no-lock" // no engine has opened this database
+        // WRITE alone neither creates nor empties the file. Closing it lets the lock go.
+        FileChannel.open(lock.toPath(), StandardOpenOption.WRITE).use { ch ->
+            val held = try { ch.tryLock() } catch (_: OverlappingFileLockException) { null }
+            if (held == null) return "in-use"
+            said(c, "log") { DebugHooks.logCut(c); cutIn(dir) } // the hook is acceptance 11's forced failure
+            said(c, "manifest") { cutManifest(dir) }
+        }
+        return null
+    }
+
     /** One file's part and its own line. An error, also one while the line is stored, does not reach the other file. */
-    private fun said(c: Context, file: String, part: () -> String): String {
+    private fun said(c: Context, file: String, part: () -> String) {
         val t0 = SystemClock.elapsedRealtime()
         val kind = guarded(part)
         try { diag(c, "shell $file cut $kind ms=${SystemClock.elapsedRealtime() - t0}") } catch (_: Throwable) {}
-        return kind
     }
 
     /** From the package, which does not start the engine. */
@@ -93,10 +115,8 @@ internal object LogCut {
         return false
     }
 
-    /** The log. Answers the kind (never a path or content) for the diagnostics line. [hook] is acceptance 11's forced failure. */
-    fun cutIn(dir: File, hook: () -> Unit = {}): String {
-        hook()
-        if (!dir.isDirectory) return "no-folder"
+    /** The log. Answers the kind (never a path or content) for the diagnostics line. */
+    fun cutIn(dir: File): String {
         val names = dir.list() ?: return "error list"
         // By number, never by time: a restored backup has any times. Only this one is written on.
         val newest = names.filter { Tables.LOG.matches(it) }

@@ -1644,9 +1644,17 @@ WebView 113.
 - **Never touched:** a file with a clean end, with zeros at its end or with
   anything bad in it; every other file in the folder, a MANIFEST that `CURRENT`
   doesn't name included; an account's folder; Local
-  Storage. Nothing is written, renamed or copied. The engine's `LOCK` file is
-  never opened, not even to look: closing it from our process drops the engine's
-  own lock.
+  Storage. Nothing is written, renamed or copied.
+- **Only under the engine's own lock:** an old process of the app that is still
+  alive could go on writing behind the cut, and that would damage a healthy
+  database. So the shell first takes the engine's lock on the existing `LOCK`
+  file, without waiting, holds it over both cuts and lets it go before the first
+  WebView. Held by another process, or any error while taking it: nothing is cut
+  in this start. No `LOCK` file means that no engine has opened this database:
+  nothing is cut either, and the file is not made. Its size and time don't change.
+  It is in the backup, so a restored phone gets the cut in its first start (scenario
+  `local-backup` checks). **No other code may ever open `LOCK`:** closing it
+  while our own engine runs drops the engine's lock (`LogCutTest` checks).
 - **The rule** is [`android/qa/leveldb-log.mjs`](../android/qa/leveldb-log.mjs);
   the Kotlin copy must answer the same for every file in
   `android/app/src/test/resources/leveldb-log/` (written by
@@ -1657,9 +1665,10 @@ WebView 113.
   and `shell manifest cut <kind> …ms=<n>`: `cut
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`;
-  for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder` and
-  `not-needed` stand for both files, in the log's line.
-  No path, no content. `clean` and `not-needed` say that nothing was
+  for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
+  `not-needed`, `no-lock`, `in-use` (another process has the database open) and an
+  error while taking the lock stand for both files, in the log's line.
+  No path, no content. `clean`, `not-needed` and `no-folder` say that nothing was
   wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
   because every reminder's start writes one and they would push out the line
   about a cut. Every other kind stays, each time.
@@ -1673,7 +1682,8 @@ Limits:
   save is **short**: the log still reads as unfinished, and the cut removes that
   save together with the half record. The older records stay, but an entry the
   person had seen as saved is gone without a message. The engine drops that save
-  too, and without the cut everything is gone one start later.
+  too, and without the cut everything is gone one start later. The same holds for
+  the MANIFEST: a short entry behind a half one goes with it, as in the engine.
 - **Damage elsewhere** in the files is not covered; it can end on the loss screen
   or with part of the records.
 - **A full disk** when the app goes on saving in the same process is not covered:
