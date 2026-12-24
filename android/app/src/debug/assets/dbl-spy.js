@@ -50,7 +50,7 @@
     window.wgNative?.addEventListener('message', (e) => {
       let id; let result; try { ({ id, result } = JSON.parse(e.data)); } catch { return; }
       // This process's own cut line, from its memory: on a full phone the disk may refuse it.
-      if (id === 'dbl-cut') { for (const f of ['log', 'manifest']) console.log(`dbl cutline ${String(result).split('\n').findLast((l) => l.includes(`shell ${f} cut `)) || `none ${f}`}`); return; }
+      if (id === 'dbl-cut') { for (const l of String(result).split('\n').filter((x) => /shell (log|manifest) cut /.test(x)).slice(-6)) console.log(`dbl cutline ${l}`); return; }
       if (!asks.has(id)) return;
       console.log(`dbl shell answered ${asks.get(id)} ${id}`);
       if (asks.get(id) === 'shell.ops') window.wgNative.postMessage('{"op":"diag.read","args":{},"id":"dbl-cut"}');

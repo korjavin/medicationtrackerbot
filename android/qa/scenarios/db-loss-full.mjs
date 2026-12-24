@@ -399,7 +399,7 @@ export async function run(ctx, part, product = false) {
       if (part === 'done') { // L10 on the full phone: the shell's answer to a page's first questions; the page waits 3 s
         // "in-use" in a process the app itself started again: the old one still held the lock, so nothing was cut.
         row.cutsByProcess = await lab.processCuts(tTry); s.cutAfterRestart ||= {}; s.cutOtherStart ||= {};
-        for (const x of row.cutsByProcess) { const o = x.restarted ? s.cutAfterRestart : s.cutOtherStart; const k = x.log?.split(' ')[0] || 'no line'; o[k] = (o[k] || 0) + 1; }
+        for (const x of row.cutsByProcess) { const o = x.restarted ? s.cutAfterRestart : s.cutOtherStart; const k = x.log || 'no line'; o[k] = (o[k] || 0) + 1; if (x.waitedMs !== null) (s.cutWaitedMs ||= []).push(`${x.waitedMs} ${k}`); }
         row.answers = (await lab.answers(tTry)).map((x) => ({ op: x.op, ms: x.ms })); s.answers ||= { asked: 0, none: 0, over3s: 0, longestMs: 0 };
         for (const x of row.answers) { s.answers.asked++; if (x.ms === null) s.answers.none++; else { if (x.ms > 3000) s.answers.over3s++; s.answers.longestMs = Math.max(s.answers.longestMs, x.ms); } }
       }

@@ -68,19 +68,24 @@ export async function makeLab(ctx) {
     },
     /**
      * What the cut said in each process since `t`, from that process's memory (dbl-spy.js), so a full disk hides nothing.
-     * `restarted`: the process before it asked for app.restart. `stale`: the line is older than 20 s, so not this process's.
+     * `restarted`: the process before it asked for app.restart. Only lines written after that process's end count, and
+     * after `t`; the first process of a try has no end before it. `lines`: "in-use" first, then another one = the cut
+     * waited for the old process (K8d); its ms is the wait. "in-use" last = nothing was cut.
      */
     async processCuts(t) {
-      const by = new Map();
+      const by = new Map(); let ended = Number(t);
       for (const l of (await lab.raw(t)).split('\n')) {
         const m = /^\s*([\d.]+)\s+(\d+) .*"dbl (restart asked|open|shell asked|cutline) ?(.*)", source/.exec(l); if (!m) continue;
-        if (!by.has(m[2])) by.set(m[2], { pid: m[2], restarted: [...by.values()].at(-1)?.asked || false, asked: false, log: null, manifest: null });
-        const p = by.get(m[2]);
+        if (!by.has(m[2])) { const old = [...by.values()].at(-1); if (old) ended = old.last; by.set(m[2], { pid: m[2], restarted: old?.asked || false, asked: false, since: ended, lines: [] }); }
+        const p = by.get(m[2]); p.last = Number(m[1]);
         if (m[3] === 'restart asked') p.asked = true;
-        const c = m[3] === 'cutline' && /^(\S+Z) shell (log|manifest) cut (.*)$/.exec(m[4]);
-        if (c && !p[c[2]]) p[c[2]] = Number(m[1]) - Date.parse(c[1]) / 1000 > 20 ? 'stale' : c[3];
+        const c = m[3] === 'cutline' && /^(\S+Z) shell ((?:log|manifest) cut .*)$/.exec(m[4]);
+        if (c && Date.parse(c[1]) / 1000 >= p.since && !p.lines.includes(`${c[1]} ${c[2]}`)) p.lines.push(`${c[1]} ${c[2]}`);
       }
-      return [...by.values()];
+      return [...by.values()].map((p) => {
+        const log = p.lines.flatMap((l) => { const c = / log cut (\S+).*?ms=(\d+)/.exec(l); return c ? [{ kind: c[1], ms: Number(c[2]) }] : []; });
+        return { ...p, log: log.at(-1)?.kind || null, waitedMs: log.length > 1 && log[0].kind === 'in-use' ? log.at(-1).ms : null };
+      });
     },
     async alive() { return shell(`pidof ${pkg}`).catch(() => ''); },
     async stop() { await shell(`am force-stop ${pkg}`); },
