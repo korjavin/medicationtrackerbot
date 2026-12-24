@@ -2460,8 +2460,9 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
 // posts exactly one throwaway bump op to advance last_seq, then one gzip'd snapshot
 // — a CONSTANT 2 requests regardless of vault size. A regression to per-op writes
 // (thousands of POSTs) is exactly what would re-introduce the med-0ol import storm.
-describe('full-vault import snapshots in a constant 2 requests, not per-record ops (med-0ol.8)', () => {
+describe('full-vault import snapshots in a constant 3 requests, not per-record ops (med-0ol.8)', () => {
   let ctx;
+  const emptyTail = () => new Response(JSON.stringify({ ops: [], next: null, snapshot_seq: 0 }), { status: 200 });
 
   const seedMeta = async (meta) => {
     const db = await openDb();
@@ -2498,10 +2499,12 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     // forceSnapshot must clear the wedge, or later writeRecords stay blocked (med-0ol.7).
     await seedMeta({ localLastSeq: 10, syncWedged: true, writeErrorStreak: 3 }); // bootstrapped device (import runs post-unlock)
 
+    let opsGets = 0;
     let opsPosts = 0;
     let snapshotPosts = 0;
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       const u = String(url);
+      if (u.startsWith('/api/sync/ops?since=10')) { opsGets++; return emptyTail(); }
       if (u === '/api/sync/ops' && init?.method === 'POST') {
         opsPosts++;
         const { ops } = JSON.parse(init.body);
@@ -2517,6 +2520,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     expect(await forceSnapshot(ctx)).toBe('synced');
 
     // Constant, NOT proportional to the 1500 records — proves no per-op fallback.
+    expect(opsGets).toBe(1); // the pull before the upload (bd med-y5xo)
     expect(opsPosts).toBe(1);
     expect(snapshotPosts).toBe(1);
     // Import recovered the device: the wedge is cleared so writes sync again.
@@ -2536,6 +2540,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     expect(await forceSnapshot(ctx)).toBe('auth');
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       const u = String(url);
+      if (u.startsWith('/api/sync/ops?')) return emptyTail();
       if (u === '/api/sync/ops' && init?.method === 'POST') {
         return new Response(JSON.stringify({ assigned: [11] }), { status: 200 });
       }
@@ -2634,6 +2639,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     let bumps = 0;
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       const u = String(url);
+      if (u.startsWith('/api/sync/ops?')) return emptyTail();
       if (u === '/api/sync/ops' && init?.method === 'POST') {
         bumps++;
         return new Response(JSON.stringify({ assigned: [10 + bumps] }), { status: 200 });
@@ -2643,7 +2649,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     }));
 
     await requestDrain(ctx, { wake: true });
-    expect(bumps).toBe(0); // the wake neither retried nor pulled over the stranded import
+    expect(bumps).toBe(0); // the wake pulls (bd med-y5xo) but never uploads
 
     await requestDrain(ctx);
     expect(bumps).toBe(1); // the ordinary drain retried once (snapshot 503 → still stranded)
@@ -5380,13 +5386,14 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
     let tabB;
     beforeEach(async () => {
       post = gate();
+      let seq = 7;
       vi.stubGlobal('fetch', vi.fn(async (url, init) => {
         const u = String(url);
         if (u === '/api/sync/snapshot') {
           if (init?.method === 'POST') { await post.hold(); return new Response('{}', { status: 200 }); }
           return snapshot(7, 'bp-old');
         }
-        if (u === '/api/sync/ops' && init?.method === 'POST') return new Response(JSON.stringify({ assigned: [8] }), { status: 200 });
+        if (u === '/api/sync/ops' && init?.method === 'POST') { seq += 1; return new Response(JSON.stringify({ assigned: [seq] }), { status: 200 }); }
         if (u.startsWith('/api/sync/ops')) return new Response(JSON.stringify({ ops: [], next: false }), { status: 200 });
         return new Response('{}', { status: 200 });
       }));

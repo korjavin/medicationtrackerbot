@@ -49,6 +49,7 @@ const ERROR_LINE_MESSAGES = new Set([
     '[cloud-boot] join erase failed',
     '[cloud-boot] auth-expired surface failed',
     '[cloud-boot] update-required surface failed',
+    '[cloud-boot] overtaken import notice failed',
     '[cloud-boot] tag eviction failed',
     '[cloud-boot] reminder recompute failed',
     '[cloud-boot] push subscription check failed',

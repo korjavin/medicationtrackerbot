@@ -3,8 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { fileURLToPath } from 'node:url';
-import { IDBFactory, IDBKeyRange } from 'fake-indexeddb';
-import { deriveDataKeys, generateDEK } from '../crypto.js';
+import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
 import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
@@ -1556,91 +1555,36 @@ describe('CloudVault.getInboxUnopenableCount (med-0tp)', () => {
 
 // bd med-y5xo: a restore uploads the whole local store as the account's
 // snapshot. Real cloud-boot, sync.js, IndexedDB and vault module, two devices.
+// The upload itself, retries and overtaken imports: sync.import.test.js.
 describe('CloudVault.importAll on a store that lacks another device\'s changes', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
 
-  // GET/POST /api/sync/{ops,snapshot} as internal/cloudstore/sync.go answers
-  // them: PutSnapshot refuses only a seq ahead of last_seq, ignores one at or
-  // below the floor, and deletes every op up to its seq.
-  function syncServer() {
-    let lastSeq = 0;
-    let ops = [];
-    let snapshot = null;
-    const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
-    const s = {
-      opsDown: false, // GET /api/sync/ops answers 503
-      tags: () => ops.map((o) => o.record_type_tag),
-      fetch: async (url, init) => {
-        const u = new URL(String(url), 'https://account.example');
-        const post = init?.method === 'POST' ? JSON.parse(init.body) : null;
-        if (u.pathname === '/api/sync/ops' && post) {
-          const assigned = post.ops.map((op) => { lastSeq += 1; ops.push({ ...op, seq: lastSeq }); return lastSeq; });
-          return json({ assigned });
-        }
-        if (u.pathname === '/api/sync/ops') {
-          if (s.opsDown) return new Response('', { status: 503 });
-          const limit = Number(u.searchParams.get('limit'));
-          const page = ops.filter((o) => o.seq > Number(u.searchParams.get('since'))).slice(0, limit);
-          return json({ ops: page, next: page.length === limit ? page.at(-1).seq : null, snapshot_seq: snapshot?.snapshot_seq ?? 0, ledger_cut_seq: null, ledger_cut_at: null });
-        }
-        if (u.pathname === '/api/sync/snapshot' && post) {
-          if (post.snapshot_seq > lastSeq) return new Response('', { status: 400 });
-          if (!snapshot || post.snapshot_seq > snapshot.snapshot_seq) {
-            snapshot = post;
-            ops = ops.filter((o) => o.seq > post.snapshot_seq);
-          }
-          return new Response(null, { status: 204 });
-        }
-        if (u.pathname === '/api/sync/snapshot') return snapshot ? json(snapshot) : new Response(null, { status: 204 });
-        throw new Error(`unexpected fetch ${url}`);
-      },
-    };
-    return s;
-  }
-
-  // One device: its own IndexedDB and its own sync.js instance. Used in turn,
-  // so `use` puts its database in place first.
-  async function device(server, ctx) {
-    vi.resetModules();
-    const idb = new IDBFactory();
-    vi.stubGlobal('indexedDB', idb);
-    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
-    vi.stubGlobal('BroadcastChannel', undefined); // tabs of one device only
-    vi.stubGlobal('fetch', server.fetch);
-    const sync = await import('../sync.js');
-    return {
-      sync,
-      use: () => vi.stubGlobal('indexedDB', idb),
-      boot: async () => (await runBoot({
-        modules: {
-          'unlock.js': { warmUnlock: async () => ctx },
-          'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
-          'sync.js': sync,
-          '/domain/vault.js': realVault,
-        },
-      })).window,
-      ids: async () => (await sync.readAllLiveRecords(ctx)).map((r) => r.recordId).filter((id) => /^(bp-|inboxkey)/.test(id)).sort(),
-    };
-  }
+  const IDS = /^(bp-|inboxkey)/;
+  const boot = async (d, ctx, safeAlert) => (await runBoot({
+    setupWindow: safeAlert && ((win) => { win.safeAlert = safeAlert; vi.stubGlobal('document', { readyState: 'complete' }); }),
+    modules: {
+      'unlock.js': { warmUnlock: async () => ctx },
+      'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+      'sync.js': d.sync,
+      '/domain/vault.js': realVault,
+    },
+  })).window;
 
   const bp = (id, day, systolic) => ({
     recordId: id, clientTs: Date.parse(day), deleted: false, systolic, diastolic: 80, measured_at: `${day}T08:00:00Z`,
   });
+  const backup = (...rows) => JSON.stringify(realVault.recordsToVault(rows.map((r) => ({ ...r, recordType: 'bp' })), { now: Date.now() }));
+  const FILE = backup(bp('bp-0', '2026-06-01', 120));
 
-  // When B's changes reach the server, and what A knows of them. A restore
-  // pulls once before its dialog (importexport.js runRestore → hasUserContent).
-  //   control          that pull works
-  //   pull-fails       A has the snapshot, the changes never load
-  //   during-dialog    that pull works, B saves while A's dialog is open
-  async function restoreOnA(scenario, mode) {
+  // The account's saved state holds bp-1, saved by B.
+  async function setup() {
     const server = syncServer();
-    const ctx = { accountId: 'fixture-account', ...(await deriveDataKeys(generateDEK())) };
+    const ctx = await fixtureAccount();
     const b = await device(server, ctx);
     await b.sync.pullOnOpen(ctx);
     await b.sync.writeRecord(ctx, 'bp', bp('bp-1', '2026-07-01', 121));
     expect(await b.sync.flushConfirmed(ctx)).toBe(true);
     expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
-
     const saveOnB = async () => {
       b.use();
       await b.sync.writeRecord(ctx, 'bp', bp('bp-2', '2026-07-02', 122));
@@ -1648,41 +1592,137 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
       expect(await b.sync.flushConfirmed(ctx)).toBe(true);
       expect(server.tags()).toHaveLength(2); // on the server, acknowledged
     };
+    // What a new device sees: what the server holds.
+    const fresh = async () => {
+      const c = await device(server, ctx);
+      await c.sync.pullOnOpen(ctx);
+      return c;
+    };
+    return { server, ctx, b, saveOnB, fresh };
+  }
+
+  // When B's changes reach the server, and what A knows of them. A restore
+  // pulls once before its dialog (importexport.js runRestore → hasUserContent).
+  //   control          that pull works
+  //   pull-fails       A has the snapshot, the changes never load
+  //   during-dialog    that pull works, B saves while A's dialog is open
+  async function restoreOnA(scenario, mode) {
+    const all = await setup();
+    const { server, ctx, b, saveOnB, fresh } = all;
     if (scenario !== 'during-dialog') await saveOnB();
 
     const a = await device(server, ctx);
     server.opsDown = scenario === 'pull-fails';
-    const window = await a.boot();
+    const window = await boot(a, ctx);
     const probe = await window.CloudVault.hasUserContent();
     expect(probe).toBe(scenario === 'pull-fails' ? undefined : true);
     if (scenario === 'during-dialog') await saveOnB();
     a.use();
-    expect(await a.ids()).toEqual(scenario === 'control' ? ['bp-1', 'bp-2', 'inboxkey'] : ['bp-1']);
-    const backup = JSON.stringify(realVault.recordsToVault([{ ...bp('bp-0', '2026-06-01', 120), recordType: 'bp' }], { now: Date.now() }));
-    const outcome = await window.CloudVault.importAll(backup, { mode }).catch((e) => e);
+    expect(await a.ids(IDS)).toEqual(scenario === 'control' ? ['bp-1', 'bp-2', 'inboxkey'] : ['bp-1']);
+    const outcome = await window.CloudVault.importAll(FILE, { mode }).catch((e) => e);
     server.opsDown = false;
 
     b.use();
     await b.sync.pullOnOpen(ctx);
-    const onB = await b.ids();
-    const c = await device(server, ctx); // a new device sees what the server holds
-    await c.sync.pullOnOpen(ctx);
-    return { outcome, onB, onServer: await c.ids() };
+    const onB = await b.ids(IDS);
+    return { ...all, a, outcome, onB, onServer: await (await fresh()).ids(IDS) };
   }
 
-  // A refused restore passes too: then nothing changed anywhere.
   const missing = (ids, wanted) => wanted.filter((id) => !ids.includes(id));
   it.each(['control', 'pull-fails', 'during-dialog'])('merge loses no reading and no mailbox key of another device (%s)', async (scenario) => {
-    const { onB, onServer } = await restoreOnA(scenario, 'merge');
+    const { server, ctx, a, outcome, onB, onServer } = await restoreOnA(scenario, 'merge');
     const wanted = ['bp-1', 'bp-2', 'inboxkey'];
     expect({ missingOnB: missing(onB, wanted), missingOnServer: missing(onServer, wanted) }).toEqual({ missingOnB: [], missingOnServer: [] });
+    if (scenario !== 'pull-fails') {
+      expect(outcome).toEqual({ upload: 'synced' });
+      expect(onServer).toHaveLength(4);
+      return;
+    }
+    // Without that pull a merge does not start: nothing changed, here either.
+    expect(outcome.message).toBe('Could not load the latest records from your account. Check your connection.');
+    a.use();
+    expect((await a.sync.getSyncStatus(ctx)).importPending).toBe(false);
+    expect(await a.ids(IDS)).toEqual(['bp-1']);
+    expect(server.bumps).toBe(1); // B's, in setup
   });
 
   // A replace drops the readings on purpose, as its dialog says. The mailbox
   // key is not in a backup and has to stay.
   it.each(['control', 'pull-fails', 'during-dialog'])('replace keeps the mailbox key (%s)', async (scenario) => {
-    const { onB, onServer } = await restoreOnA(scenario, undefined);
+    const { ctx, a, outcome, onB, onServer, fresh } = await restoreOnA(scenario, undefined);
     expect({ missingOnB: missing(onB, ['inboxkey']), missingOnServer: missing(onServer, ['inboxkey']) }).toEqual({ missingOnB: [], missingOnServer: [] });
+    expect(outcome).toEqual({ upload: scenario === 'pull-fails' ? 'retrying' : 'synced' });
+    if (scenario !== 'pull-fails') return;
+    // It may start offline, and lands at the next open.
+    a.use();
+    await a.sync.pullOnOpen(ctx);
+    expect((await a.sync.getSyncStatus(ctx)).importPending).toBe(false);
+    expect(await (await fresh()).ids(IDS)).toContain('inboxkey');
+  });
+
+  // The import's rows are stamped before its pull: a change another device
+  // saves from there on is newer than the file's row of the same record.
+  it.each([undefined, 'merge'])('an edit on another device while the restore uploads wins over the file (%s)', async (mode) => {
+    const { server, ctx, b, fresh } = await setup();
+    const a = await device(server, ctx);
+    const window = await boot(a, ctx);
+    server.beforeAppend = async () => {
+      server.beforeAppend = null;
+      b.use();
+      const [mine] = (await b.sync.readAllLiveRecords(ctx)).filter((r) => r.recordId === 'bp-1');
+      await b.sync.writeRecord(ctx, 'bp', { ...mine, systolic: 199, clientTs: Date.now() });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      a.use();
+    };
+    expect(await window.CloudVault.importAll(backup(bp('bp-1', '2026-07-01', 121)), { mode })).toEqual({ upload: 'synced' });
+    const rows = await (await fresh()).sync.readAllLiveRecords(ctx);
+    expect(rows.filter((r) => r.recordId === 'bp-1').map((r) => r.systolic)).toEqual([199]);
+  });
+
+  // Another device's restore landed first: the next open loads the account and
+  // says so, until OK is tapped.
+  it('says that the restored records were not uploaded, again at every open until OK', async () => {
+    const { server, ctx, b } = await setup();
+    const a = await device(server, ctx);
+    const window = await boot(a, ctx);
+    server.snapshotStatus = 503;
+    expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'retrying' });
+    server.snapshotStatus = 0;
+    b.use();
+    await b.sync.pullOnOpen(ctx);
+    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+
+    // The account can't load: no notice yet.
+    let safeAlert = vi.fn(() => new Promise(() => {})); // open, never tapped
+    server.opsDown = true;
+    let next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await next.sync.pullOnOpen(ctx);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(safeAlert).not.toHaveBeenCalled();
+    server.opsDown = false;
+
+    next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await vi.waitFor(() => expect(safeAlert).toHaveBeenCalledTimes(1));
+    expect(await next.ids(IDS)).toEqual(['bp-1']);
+    expect(safeAlert).toHaveBeenCalledWith(
+      'Your account changed on another device before the records you restored or moved here were uploaded. This device now shows your account without them.\n\n'
+      + 'Check your records first. If something is missing, the backup file or copy they came from was not changed.',
+      { title: 'Records not uploaded', tone: 'info' },
+    );
+
+    safeAlert = vi.fn(async () => {}); // OK
+    next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await vi.waitFor(async () => expect(await next.sync.importWasOvertaken()).toBe(false));
+    expect(safeAlert).toHaveBeenCalledTimes(1);
+
+    next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await next.sync.pullOnOpen(ctx);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(safeAlert).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1700,9 +1740,10 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         getSyncStatus: async () => ({ authExpired: false }),
         readAllLiveRecords: async () => [],
         readAllRawRecords: async () => [],
-        bootstrapIfNeeded: async () => {},
         healMarkedStore: async () => true,
-        // A merge passes a function of the current rows (read inside the
+        requestFreshDrain: async () => true, // the pull reached the end
+        importWasOvertaken: async () => false,
+        // importAll passes a function of the current rows (read inside the
         // records lock); readAllRawRecords stands in for those rows here.
         replaceAllRecords: async (input, opts) => {
           calls.replaceAllRecords += 1;

@@ -1705,8 +1705,8 @@ const IMPORT_BUMP_RECORD_ID = '__vault_import_bump__';
 // stranded on this device until the threshold-gated maybeSnapshot eventually
 // fired (peers stuck on stale data for up to SNAPSHOT_THRESHOLD ops). So set a
 // durable forceSnapshotPending marker first and drive the actual work through
-// tryForceSnapshot, which pullOnOpen also re-runs (before any pull) every open
-// until the snapshot lands. tryForceSnapshot swallows every failure, so the
+// tryForceSnapshot, which pullOnOpen also re-runs every open until the
+// snapshot lands. tryForceSnapshot swallows every failure, so the
 // outcome is read back from the sync state (bd med-o7zq.6):
 //   'synced'    the snapshot is on the server;
 //   'rejected'  a permanent 4xx (too large, over quota): it never lands on

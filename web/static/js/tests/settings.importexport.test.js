@@ -344,12 +344,12 @@ describe('Settings → Import/Export section', () => {
     // the file Restore above.
     describe('move/leave pickup: Merge / Replace / Cancel', () => {
         const JSON_STR = JSON.stringify(SAMPLE_VAULT);
-        async function pickup(source, choice, { content = true, confirm = true } = {}) {
+        async function pickup(source, choice, { content = true, confirm = true, upload } = {}) {
             const { window } = env;
             window.safeChoose = vi.fn(async () => choice);
             window.safeConfirm = vi.fn(async () => confirm);
             window.safeAlert = vi.fn(async () => {});
-            window.CloudVault = { exportAll: vi.fn(), importAll: vi.fn(async () => {}), hasUserContent: vi.fn(async () => content) };
+            window.CloudVault = { exportAll: vi.fn(), importAll: vi.fn(async () => upload && { upload }), hasUserContent: vi.fn(async () => content) };
             const beforeReload = vi.fn(async () => {});
             const result = await window.SettingsImportExport.restoreVault(JSON_STR, { source, beforeReload });
             return { window, result, beforeReload };
@@ -410,6 +410,14 @@ describe('Settings → Import/Export section', () => {
             expect(window.CloudVault.importAll).toHaveBeenCalledTimes(1);
             expect(beforeReload).toHaveBeenCalledTimes(1);
             expect(result).toEqual({ imported: true });
+        });
+
+        // bd med-y5xo: the page after the reload says it (cloud-boot.js), once
+        // the account has loaded; the hook learns it, so the move claims nothing.
+        it('move: overtaken by another device\'s restore shows no dialog here and tells beforeReload', async () => {
+            const { window, beforeReload } = await pickup('move', 'merge', { upload: 'overtaken' });
+            expect(window.safeAlert).not.toHaveBeenCalled();
+            expect(beforeReload).toHaveBeenCalledExactlyOnceWith('overtaken');
         });
     });
 
