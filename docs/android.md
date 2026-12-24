@@ -1805,8 +1805,8 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   shows "can't be opened". The first `in-use` line stays in the log also when a later try
   worked: the last line of a start counts.
 - **A save picker answered after the process ended:** the file to save is gone. The
-  empty document the picker has just made is deleted, and the app says that the file
-  could not be saved. A file with content, or an older one, is never deleted.
+  app says that the file could not be saved. Limit: the document the picker made stays,
+  empty. It is not deleted, because nothing proves that it isn't the person's own file.
 
 Limits: another app can start the activity with a forged number, which shows one
 "can't be opened" screen and touches no record. A running rest timer, an opening

@@ -3,14 +3,8 @@ package com.example.medtracker
 import android.content.Intent
 import android.app.Activity
 import android.content.ClipData
-import android.content.ContentProvider
-import android.content.ContentValues
-import android.database.Cursor
-import android.database.MatrixCursor
 import android.net.Uri
-import android.os.Bundle
 import android.os.Looper
-import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -118,51 +112,16 @@ class FilesTest {
         assertNull(received)
     }
 
-    /** The system's own documents: one row, and what was deleted. */
-    class Documents : ContentProvider() {
-        override fun onCreate() = true
-        override fun query(u: Uri, p: Array<String>?, s: String?, a: Array<String>?, o: String?): Cursor =
-            MatrixCursor(p!!).apply { addRow(p.map { if (it == DocumentsContract.Document.COLUMN_SIZE) size else modified }) }
-        override fun call(method: String, arg: String?, extras: Bundle?): Bundle { called += method; return Bundle() }
-        override fun getType(u: Uri): String? = null
-        override fun insert(u: Uri, v: ContentValues?): Uri? = null
-        override fun delete(u: Uri, s: String?, a: Array<String>?) = 0
-        override fun update(u: Uri, v: ContentValues?, s: String?, a: Array<String>?) = 0
-        companion object {
-            var size: Long? = 0
-            var modified: Long? = 0
-            val called = mutableListOf<String>()
-        }
-    }
-
-    /** bd med-4kmt.19: the process ended behind the save picker. Its empty document must not pass for a backup. */
+    /** bd med-4kmt.19: the process ended behind the save picker. The person must not take the document for a backup. */
     @Test
-    fun aSaveWhoseProcessEndedLeavesNoEmptyFileAndTouchesNoOther() {
+    fun aSaveWhoseProcessEndedSaysThatNothingWasSaved() {
         val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
-        Robolectric.buildContentProvider(Documents::class.java).create("qa.documents")
-        val uri = DocumentsContract.buildDocumentUri("qa.documents", "backup")
-        val now = System.currentTimeMillis()
-        data class Case(val name: String, val size: Long?, val modified: Long?, val bytes: ByteArray, val gone: Boolean)
-        for (case in listOf(
-            Case("made just now", 0, now, ByteArray(0), true),
-            Case("a file with content, to overwrite", 3, now, byteArrayOf(1, 2, 3), false),
-            Case("says 0 but holds something", 0, now, byteArrayOf(1), false),
-            Case("an old empty file, to overwrite", 0, now - 3_600_000, ByteArray(0), false),
-            Case("does not say its size", null, now, ByteArray(0), false),
-            Case("does not say its age", 0, null, ByteArray(0), false),
-        )) {
-            Documents.size = case.size
-            Documents.modified = case.modified
-            Documents.called.clear()
-            ShadowToast.reset()
-            shadowOf(activity.contentResolver).registerInputStream(uri, ByteArrayInputStream(case.bytes))
-            assertTrue(Files(activity) { null }.onActivityResult(Files.REQ_SAVE, Activity.RESULT_OK, Intent().setData(uri)))
-            assertEquals(case.name, if (case.gone) listOf("android:deleteDocument") else emptyList<String>(), Documents.called)
-            assertEquals(case.name, "The file could not be saved.", ShadowToast.getTextOfLatestToast())
-        }
+        val picked = Intent().setData(Uri.parse("content://qa.documents/document/backup"))
         ShadowToast.reset()
         assertTrue(Files(activity) { null }.onActivityResult(Files.REQ_SAVE, Activity.RESULT_CANCELED, null))
         assertNull("cancelled: nothing to say", ShadowToast.getTextOfLatestToast())
+        assertTrue(Files(activity) { null }.onActivityResult(Files.REQ_SAVE, Activity.RESULT_OK, picked))
+        assertEquals("The file could not be saved.", ShadowToast.getTextOfLatestToast())
     }
 
     @Test
