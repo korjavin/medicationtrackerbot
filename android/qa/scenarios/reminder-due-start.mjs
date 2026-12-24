@@ -98,8 +98,9 @@ export default async function reminderDueStart(ctx) {
       const send = (ln.qaSend ||= ln.schedule);
       window.qaLists = [];
       ln.schedule = (items, openTags) => {
-        window.qaLists.push({ at: Date.now() / 1000, open: !!openTags?.includes(t), rows: items.filter((x) => x.tag === t).map((x) => x.fireAtUnix) });
-        return send.call(ln, items, openTags);
+        const note = { at: Date.now() / 1000, items: items.length, open: !!openTags?.includes(t), rows: items.filter((x) => x.tag === t).map((x) => x.fireAtUnix) };
+        window.qaLists.push(note);
+        return send.call(ln, items, openTags).then((x) => { note.answered = Date.now() / 1000; return x; });
       };
     }, tag);
     return { slot, id, tag };
@@ -111,25 +112,28 @@ export default async function reminderDueStart(ctx) {
   const timesOf = async (tag) => (await stored()).filter((x) => x.tag === tag).map((x) => x.fireAtUnix).sort((x, y) => x - y);
   /**
    * The line of events around `time`, with this script's own `marks` ({ take: epoch s }), and how often it rang.
-   * `sent`: the open page's notes. It sends one list after the other, so the note of a list is the last one before it.
+   * `sent`: the open page's notes. A log line is the receipt of a note when it lies between its sending and its
+   * answer with the same number of items, and neither fits another one; any other line stays "list".
    */
   const events = async (time, marks = {}, sent = []) => {
-    const isNew = (t) => {
-      const note = sent.filter((n) => n.at <= t + 0.02).at(-1);
-      return !!note && (marks.snooze ? note.rows.some((x) => x > time + 300) : !!marks.take && !note.open && !note.rows.length);
-    };
     const log = (await lines(time - 15)).filter((x) => x.t < time + 60);
+    const fits = (n, x) => x.list === n.items && x.t >= n.at - 0.002 && x.t <= n.answered + 0.002; // both clocks in ms
+    const isNew = (x) => {
+      const [note, more] = sent.filter((n) => fits(n, x));
+      if (!note || more || log.filter((y) => fits(note, y)).length > 1) return false;
+      return marks.snooze ? note.rows.some((at) => at > time + 300) : !!marks.take && !note.open && !note.rows.length;
+    };
     const all = [{ t: time, e: 'slot' }, ...Object.entries(marks).map(([e, t]) => ({ t, e }))];
     for (const x of log) {
       if (x.go) all.push({ t: x.t, e: 'start' });
       if (x.restart) all.push({ t: x.t, e: 'restart' });
-      if (x.list !== undefined) all.push({ t: x.t, e: `${isNew(x.t) ? 'new' : 'list'}${x.carried ? '+' : ''}` });
+      if (x.list !== undefined) all.push({ t: x.t, e: `${isNew(x) ? 'new' : 'list'}${x.carried ? '+' : ''}` });
       if (x.fire === time && x.due > 0) all.push({ t: x.t, e: 'ring' });
     }
     all.sort((a, b) => a.t - b.t);
     return {
       line: all.map((x) => `${x.e} `).join(''),
-      at: all.map((x) => +(x.t - time).toFixed(2)),
+      times: all.map((x) => `${x.e} ${(x.t - time).toFixed(3)}`).join(', '), // seconds from the dose's time
       rings: all.filter((x) => x.e === 'ring').length,
     };
   };
