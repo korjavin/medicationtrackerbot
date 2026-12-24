@@ -3,11 +3,11 @@
 // damaged deletes it and opens an empty one: to the page that looks like a new
 // install. The one witness outside the database is the shell, which keeps one
 // of none / has-data / lost for this origin (bridge op local.state, bd
-// med-4kmt.5: no args → { state }, { set } → { state }, stored before it
-// answers). The page decides every change; the shell also resets it to none on
+// med-4kmt.5, iOS med-4kmt.6: no args → { state }, { set } → { state }, stored
+// before it answers). The page decides every change; the shell also resets it to none on
 // its own wipes (local.reset, local.erase).
 //
-// Where the shell has no such op (the web, iOS, an older shell), or does not
+// Where the shell has no such op (the web, an older shell), or does not
 // answer it at the start, nothing here blocks the app. "locked" is neither:
 // while the app lock holds, both shells refuse every op with it, before they
 // look at the op (MainActivity.kt onBridge, Shell.swift), and a page that
