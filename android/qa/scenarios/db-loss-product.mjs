@@ -14,7 +14,7 @@ export const retry = false;
 const PLAN = { untouched: 25, exact: 10, forced: 10, errors: 10, race: 40 };
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const MB = 1 << 20;
-const REAL = 0; // the largest newest log the app itself produced (db-loss-restore); 0 = not measured yet
+const REAL = 3_997_132; // the largest newest log the app itself produced (db-loss-restore, run 51481883095, WebView 124)
 const median = (x) => [...x].sort((a, b) => a - b)[x.length >> 1];
 
 export default (ctx) => run(ctx, PLAN);
@@ -70,6 +70,8 @@ export async function run(ctx, TRIES) {
     await change('second manifest', 'whole', async (m) => { const b = lab.readFile(app, m); await lab.putFile(app, 'MANIFEST-999999', Buffer.concat([b, b.subarray(0, 9)])); });
     for (const [slot, text] of [['current empty', ''], ['current without line end', manifestName()], ['current with a path', `../${manifestName()}\n`]]) await change(slot, 'whole', () => lab.putFile(app, 'CURRENT', Buffer.from(text)));
     await place('whole'); await shell(`rm ${at('CURRENT')}`); await lab.keep(app, 'current missing');
+    // LOCK (K8), each with half a record behind the log: there would be something to cut, and it must stay.
+    for (const [slot, cmd] of [['lock missing', `rm ${at('LOCK')}`], ['lock a folder', `rm ${at('LOCK')}; mkdir ${at('LOCK')}`]]) { await place('half'); await lab.as(cmd); await lab.keep(app, slot); }
     await place('whole'); await lab.fullStart(app, { act: (p) => lab.fillApp(p, 160) }); await lab.keep(app, 'tables');
     if (repairSize(lab.readFile(app, await topLog())) !== null) throw new Error('the store with tables is not healthy');
   });
@@ -82,13 +84,16 @@ export async function run(ctx, TRIES) {
     whole: ['clean', 'clean'], tables: ['clean', 'clean'], '4 MB': ['clean', 'clean'], zeros: ['clean', 'clean'], 'empty log': ['clean', 'clean'], 'too late': ['bad', 'clean'], 'no log': ['no-log', 'clean'],
     'manifest bad': ['clean', 'bad'], 'manifest zeros': ['clean', 'clean'], 'manifest missing': ['clean', 'no-file'], 'second manifest': ['clean', 'clean'],
     'current missing': ['clean', 'no-current'], 'current empty': ['clean', 'no-name'], 'current without line end': ['clean', 'no-name'], 'current with a path': ['clean', 'no-name'],
+    'lock missing': ['no-lock', undefined], 'lock a folder': ['error', undefined], half: ['error', undefined], // half: LOCK without the right to open it
   };
   for (let i = 0; i < TRIES.untouched; i++) for (const [slot, want] of Object.entries(alone)) await attempt(`untouched | ${slot}`, i, async () => {
-    await place(slot, 'cut', slot === 'current missing'); await lab.blob(app); const before = await lab.whole(app);
-    const lines = await lab.wake(); const after = await lab.whole(app); await halt();
+    await place(slot, 'cut', slot === 'current missing'); await lab.blob(app);
+    if (slot === 'half') await lab.as(`chmod 000 ${at('LOCK')}`);
+    const before = await lab.whole(app);
+    const lines = await lab.wake(20_000, lab.wakeCommand, want[1] === undefined); const after = await lab.whole(app); await halt();
     // CURRENT and the MANIFEST are in the comparison, by name.
-    const seen = (slot === 'current missing' || /\/CURRENT /.test(before)) && (slot === 'manifest missing' || /\/MANIFEST-\d+ /.test(before));
-    const ok = before === after && /\.blob\/1\/00\/1 /.test(before) && seen && lines[0].kind === want[0] && lines[0].manifest.kind === want[1];
+    const seen = (slot === 'current missing' || /\/CURRENT /.test(before)) && (slot === 'manifest missing' || /\/MANIFEST-\d+ /.test(before)) && (slot === 'lock missing' || /\/LOCK /.test(before));
+    const ok = before === after && /\.blob\/1\/00\/1 /.test(before) && seen && lines[0].kind === want[0] && lines[0].manifest?.kind === want[1];
     count(`untouched | ${slot}`, ok ? 'ok' : 'WRONG');
     if (!ok || i === 0) log('UNTOUCHED', slot, ok, JSON.stringify(lines), ok ? '' : `${before}\n---\n${after}`);
   });

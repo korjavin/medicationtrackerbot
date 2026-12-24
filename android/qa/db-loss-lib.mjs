@@ -301,8 +301,8 @@ export async function makeLab(ctx) {
       const logs = of('log'); const manifest = of('manifest').at(-1) || null;
       return logs.map((l, i) => (i < logs.length - 1 ? l : { ...l, manifest, allMs: l.ms + (manifest?.ms || 0) }));
     },
-    /** One start, and it spoke of both files; no-folder and not-needed stand for both. */
-    both: (l) => l.length === 1 && (['no-folder', 'not-needed'].includes(l[0].kind) || Boolean(l[0].manifest)),
+    /** One start, and it spoke of both files; no-folder, not-needed and the LOCK file's kinds stand for both. */
+    both: (l) => l.length === 1 && (['no-folder', 'not-needed', 'no-lock', 'in-use'].includes(l[0].kind) || Boolean(l[0].manifest)),
     async linesSoon(ms = 10_000) {
       let l = [];
       for (const end = Date.now() + ms; Date.now() < end && !lab.both(l); await sleep(200)) l = await lab.cutLines();
@@ -331,10 +331,12 @@ export async function makeLab(ctx) {
     wakeCommand: `am broadcast --include-stopped-packages -a android.intent.action.MY_PACKAGE_REPLACED -n ${pkg}/com.example.medtracker.Notifications\\$Rearm > /dev/null`,
     /** The same through the alarm's receiver, as a due reminder does. */
     reminderCommand: `am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.Notifications\\$Fire > /dev/null`,
-    async wake(ms = 20_000, command = lab.wakeCommand) {
+    // `lone`: an error at LOCK itself is one line without the MANIFEST's.
+    async wake(ms = 20_000, command = lab.wakeCommand, lone = false) {
       if (await lab.alive()) throw new Error('wake: the last process is still there');
       await shell(command);
-      const l = await lab.linesSoon(ms);
+      const l = await lab.linesSoon(lone ? 6000 : ms);
+      if (lone && l.length === 1 && !l[0].manifest) return l;
       if (!l.length) throw new Error('the cut wrote no line');
       if (!lab.both(l)) throw new Error(`not one line for each file: ${JSON.stringify(l)}`);
       return l;

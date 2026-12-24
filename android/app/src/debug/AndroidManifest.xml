@@ -17,6 +17,14 @@
             android:name=".BareDbActivity"
             android:taskAffinity="${applicationId}.baredb"
             android:exported="true" />
+        <receiver
+            android:name=".DblLock"
+            android:process=":qalock"
+            android:exported="true" />
+        <provider
+            android:name=".DblLockAtStart"
+            android:authorities="${applicationId}.dbllock"
+            android:exported="false" />
         <activity
             android:name=".QaHealthWrite"
             android:exported="true" />
