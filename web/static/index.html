@@ -1148,13 +1148,14 @@
                      compacted snapshot; the escape hatch when sync wedges after a
                      failed import. -->
                 <section id="importexport-reset-sync-group" class="wg-section wg-cloud-only">
+                    <!-- Only when this device can't open some waiting messages (kit RS1–RS3). -->
+                    <div id="importexport-unopenable-note" class="wg-note wg-note--warn" role="status" hidden><i class="wg-ico" data-icon="alert"></i><div class="wg-note__body"><span><b id="importexport-unopenable-title"></b> <span id="importexport-unopenable-text"></span></span><span id="importexport-unopenable-error" class="wg-error" role="alert" hidden><i class="wg-ico wg-ico--sm" data-icon="alert"></i><span></span></span><button type="button" id="importexport-unopenable-delete" class="wg-btn wg-btn--sm"></button></div></div>
                     <div class="wg-list">
                         <button id="importexport-reset-sync-btn" type="button" class="wg-setting wg-setting--danger">
                             <span class="wg-row__lead wg-row__lead--danger"><i class="wg-ico" data-icon="refresh"></i></span>
                             <span class="wg-setting__body"><span class="wg-setting__title">Reset local sync</span><span class="wg-setting__desc">Re-downloads everything from your vault. Use it if sync is stuck after a failed import.</span></span>
                         </button>
                     </div>
-                    <p id="importexport-inbox-unopenable-note" class="wg-hint" role="status" hidden></p>
                 </section>
 
                 <!-- Local-only mode (bd med-o7zq.9): settings.js bindLocalErase. -->

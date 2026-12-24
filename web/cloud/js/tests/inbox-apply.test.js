@@ -3249,7 +3249,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         vi.resetModules();
         const { createInboxApplier: applier } = await import('../inbox-apply.js');
         const { drainInbox, startInboxPolling } = await import('../inbox.js');
-        const p = { records, model, online: true, asked: 0, requests: [], editReply: vi.fn(async () => {}) };
+        const p = { records, model, online: true, uploads: true, wiped: false, asked: 0, requests: [], editReply: vi.fn(async () => {}) };
         const request = async (url, init = {}) => {
             p.requests.push(`${init.method || 'GET'} ${url}`);
             if (/^\/api\/(inbox|version)/.test(url)) {
@@ -3264,8 +3264,9 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             p.asked += 1;
             return answer({ role: 'assistant', ...(await p.model()) });
         };
-        const apply = applier({ accountId: 'a' }, { records, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
-        const ports = { apply, records, fetchImpl: request, flush: async () => true, wedged: async () => false };
+        const store = { records, flush: async () => p.uploads, watch: async () => async () => p.wiped };
+        const apply = applier({ accountId: 'a' }, { ...store, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
+        const ports = { ...store, apply, fetchImpl: request, wedged: async () => false };
         p.drain = () => pageFetch.run(request, () => drainInbox({ accountId: 'a' }, ports));
         p.poll = () => startInboxPolling({ accountId: 'a' }, { ...ports, doc: null, drain: p.drain });
         p.count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;
@@ -3992,6 +3993,83 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             const two = await run([both(logPast(), logPast()), act(id), act()], { records: await stepped() });
             expect((await two.taken()).map((r) => r.recordId)).toEqual([id]);
             expect(two.replies()).toEqual([UNSURE_TEXT]);
+        });
+
+        // With bd med-rxhu: the answer waits until what the run saved is uploaded.
+        describe('while nothing can be uploaded', () => {
+            const note = () => call('health.notes.create', { content: 'dizzy' });
+            async function offline(script, { events = [] } = {}) {
+                const box = mailbox(free('took my pill'), ...events);
+                const p = await page(box, slowModel(1, ...script, done()), { records: await planned() });
+                p.pass = async () => {
+                    const draining = p.drain();
+                    await wait(10);
+                    return draining;
+                };
+                p.replies = () => p.editReply.mock.calls.filter(([id]) => id === 500).map(([, said]) => said);
+                p.taken = async () => (await doseA(p)).filter((r) => r.status === 'TAKEN').map((r) => r.recordId);
+                p.uploads = false;
+                p.box = box;
+                return p;
+            }
+
+            it.each([
+                ['the planned dose', [act()], [PLANNED], DONE_TEXT],
+                ['refused, then the planned dose', [logPast(), act()], [PLANNED], DONE_TEXT],
+                ['refused, then an extra dose', [logPast(), logPast({ extra: true })], [expect.stringMatching(/^intake-manual-/)], DONE_TEXT],
+                ['a note, and a dose that stays refused', [note(), logPast()], [], UNSURE_TEXT],
+            ])('something was saved: no answer before the upload, then one (%s)', async (_name, script, doses, text) => {
+                const p = await offline(script);
+                for (let i = 0; i < 2; i += 1) {
+                    expect(await p.pass()).toEqual(PAUSED);
+                    expect(p.replies()).toEqual([]);
+                }
+                expect((await p.records.list('tgagentrun'))[0].reply).toBeUndefined();
+                const { asked } = p;
+                p.uploads = true;
+                expect(await p.pass()).toEqual({ applied: 1, failed: 0 });
+                expect(p.replies()).toEqual([text]);
+                expect(await p.taken()).toEqual(doses);
+                expect(p.asked).toBe(asked);
+                expect(p.box.rows).toEqual([]);
+            });
+
+            it.each([
+                ['nothing else', [], NOT_SAVED_TEXT, 0],
+                ['the button for that dose waits behind it', [button()], UNSURE_TEXT, 1],
+            ])('a refused extra dose saved nothing, so its answer does not wait: %s', async (_name, events, text, doses) => {
+                const p = await offline([logPast()], { events });
+                await p.pass();
+                expect(p.replies()).toEqual([text]);
+                expect(p.box.rows).toHaveLength(1 + events.length); // nothing is acked without an upload
+                p.uploads = true;
+                await p.pass();
+                expect(new Set(p.replies())).toEqual(new Set([text]));
+                expect(await p.taken()).toHaveLength(doses);
+                expect(p.asked).toBe(2);
+                expect(p.box.rows).toEqual([]);
+            });
+
+            it('a reset while "Not saved" looks for waiting buttons: no answer, and the next pass runs the message', async () => {
+                const p = await offline([logPast(), done(), act()]);
+                p.uploads = true;
+                const { serve } = p.box;
+                let lists = 0;
+                p.box.serve = (url, init = {}) => {
+                    if (url === '/api/inbox' && !init.method && (lists += 1) === 2) p.wiped = true;
+                    return serve(url, init);
+                };
+                expect(await p.pass()).toEqual(HELD);
+                expect(lists).toBe(2);
+                expect(p.replies()).toEqual([]);
+                expect((await p.records.list('tgagentrun'))[0].reply).toBeUndefined();
+
+                p.wiped = false;
+                (await p.records.list('tgagentrun')).forEach((r) => p.records.del('tgagentrun', r.recordId)); // the reset took it
+                expect(await p.pass()).toEqual({ applied: 1, failed: 0 });
+                expect(p.replies()).toEqual([DONE_TEXT]);
+                expect(await p.taken()).toEqual([PLANNED]);
+            });
         });
 
         it('a mailbox that cannot be read may hold a button: check the app', async () => {
