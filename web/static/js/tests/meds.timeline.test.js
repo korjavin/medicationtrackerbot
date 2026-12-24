@@ -1105,10 +1105,10 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 clock.mockReturnValue(10000);
                 pause.end();
                 clock.mockReturnValue(10200);
-                const fire = async (Type, name, at, init = {}, isPrimary = true) => {
-                    const e = Object.assign(new env.window[Type](name, { bubbles: true, cancelable: true, ...init }), { isPrimary });
+                const fire = async (Type, name, at, init = {}, pointer = {}, target = press('Take')) => {
+                    const e = Object.assign(new env.window[Type](name, { bubbles: true, cancelable: true, ...init }), { isPrimary: true, pointerType: 'touch', ...pointer });
                     Object.defineProperty(e, 'timeStamp', { value: at });
-                    press('Take').dispatchEvent(e);
+                    target.dispatchEvent(e);
                     await settle();
                 };
                 return { server, clock, fire };
@@ -1121,9 +1121,20 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 await fire('MouseEvent', 'click', 10100, { detail: 1 });
                 // A second finger while the first is down changes nothing.
                 await fire('MouseEvent', 'pointerdown', 9960);
-                await fire('MouseEvent', 'pointerdown', 10050, {}, false);
-                await fire('MouseEvent', 'pointercancel', 10060, {}, false);
+                await fire('MouseEvent', 'pointerdown', 10050, {}, { isPrimary: false });
+                await fire('MouseEvent', 'pointercancel', 10060, {}, { isPrimary: false });
                 await fire('MouseEvent', 'click', 10110, { detail: 1 });
+                // Nor does a mouse click elsewhere; an older WebView's click does not name its pointer.
+                for (const named of [true, false]) {
+                    const click = (pointerType) => (named ? { pointerType } : { pointerType: undefined });
+                    const mouse = { pointerType: 'mouse' };
+                    await fire('MouseEvent', 'pointerdown', 9970);
+                    await fire('MouseEvent', 'pointerdown', 10050, {}, mouse, env.document.body);
+                    await fire('MouseEvent', 'pointerup', 10060, {}, mouse, env.document.body);
+                    await fire('MouseEvent', 'click', 10060, { detail: 1 }, click('mouse'), env.document.body);
+                    await fire('MouseEvent', 'pointerup', 10110);
+                    await fire('MouseEvent', 'click', 10110, { detail: 1 }, click('touch'));
+                }
                 const key = new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
                 Object.defineProperty(key, 'timeStamp', { value: 9400 });
                 press('Take').dispatchEvent(key);
@@ -1150,6 +1161,31 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 clock.mockReturnValue(now);
                 await fire('MouseEvent', 'click', at, { detail });
                 await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+            });
+
+            it.each([
+                ['Enter', { detail: 0 }, { pointerType: '' }],
+                ['a click that does not name its pointer', { detail: 1 }, { pointerType: undefined }],
+                ['a click of a type that never went down', { detail: 1 }, { pointerType: 'pen' }],
+            ])('a finger down in the pause that scrolls away does not hold up what follows: %s', async (name, init, pointer) => {
+                const { server, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'pointercancel', 9990);
+                if (name === 'Enter') await fire('KeyboardEvent', 'keydown', 10190, { key: 'Enter' });
+                await fire('MouseEvent', 'click', 10190, init, pointer);
+                expect(server.posts).toHaveLength(2);
+            });
+
+            // A lift without a click (the finger slid off the button) leaves no time behind for these either.
+            it.each([
+                ['Enter', { detail: 0 }, { pointerType: '' }],
+                ['a click without a pointer', { detail: 1 }, { pointerType: '' }],
+            ])('a finger lifted without a click does not hold up what follows: %s', async (_name, init, pointer) => {
+                const { server, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'pointerup', 9990);
+                await fire('MouseEvent', 'click', 10190, init, pointer);
+                expect(server.posts).toHaveLength(2);
             });
 
             it.each([

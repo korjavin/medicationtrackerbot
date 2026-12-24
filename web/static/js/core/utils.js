@@ -721,15 +721,21 @@ function reportAnswer(about, lines) {
 // dose: without a usable time the press counts as made now, and a clock that
 // runs apart (the phone slept) can only matter this shortly after the pause.
 const TAP_PAUSE_LATE_MS = 1500;
-const _tap = { downAt: 0, clickDownAt: 0 }; // finger-down time of the tap under way, and of the click being handled
+// down: when each pointer type (touch, mouse, pen) went down; clickDownAt: that time for the click being handled.
+const _tap = { down: {}, lifted: '', clickDownAt: 0 };
 if (typeof document !== 'undefined') {
-    // Only the primary pointer makes clicks: a second finger must not change its time.
-    document.addEventListener('pointerdown', (e) => { if (e.isPrimary !== false) _tap.downAt = e.timeStamp; }, true);
-    document.addEventListener('pointercancel', (e) => { if (e.isPrimary !== false) _tap.downAt = 0; }, true);
+    // Only a type's primary pointer makes clicks: a second finger must not change its time.
+    const onPrimary = (type, fn) => document.addEventListener(type, (e) => { if (e.isPrimary !== false) fn(e); }, true);
+    onPrimary('pointerdown', (e) => { _tap.down[e.pointerType] = e.timeStamp; });
+    onPrimary('pointerup', (e) => { _tap.lifted = e.pointerType; });
+    onPrimary('pointercancel', (e) => { delete _tap.down[e.pointerType]; });
     document.addEventListener('click', (e) => {
         // detail 0: a click no pointer made (keyboard, screen reader, el.click()).
-        _tap.clickDownAt = e.detail > 0 ? _tap.downAt : 0;
-        _tap.downAt = 0;
+        // An older WebView's click has no pointerType: it follows its pointer's lift.
+        const type = e.pointerType ?? _tap.lifted;
+        _tap.clickDownAt = e.detail > 0 ? _tap.down[type] : 0;
+        if (e.detail > 0) delete _tap.down[type];
+        _tap.lifted = '';
     }, true);
 }
 function pressedInPause(e, endedAt) {

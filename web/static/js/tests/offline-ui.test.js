@@ -240,6 +240,85 @@ describe('Offline UI indicators', () => {
       }
     });
 
+    // A fake clock for setTimeout and performance.now together: run(ms) lets time pass.
+    const fakeTime = (window) => {
+      let now = 10000;
+      let ids = 0;
+      const due = new Map();
+      window.setTimeout = (fn, ms) => { due.set(++ids, { fn, at: now + ms }); return ids; };
+      window.clearTimeout = (id) => { due.delete(id); };
+      vi.spyOn(window.performance, 'now').mockImplementation(() => now);
+      return (ms) => {
+        const end = now + ms;
+        for (;;) {
+          const next = [...due].filter(([, t]) => t.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
+          if (!next) break;
+          due.delete(next[0]);
+          now = next[1].at;
+          next[1].fn();
+        }
+        now = end;
+      };
+    };
+
+    it('tapPause: a new toast pushes the older dose toast up, whose Undo pauses again and stays usable as long as before', () => {
+      const { window, cleanup } = loadSyncEnv();
+      const run = fakeTime(window);
+      try {
+        const undoA = vi.fn();
+        const undoB = vi.fn();
+        const show = (text, onClick, tapPause = true) => window.SyncManager.showToast(text, 'success', { action: { label: 'Undo', onClick }, tapPause }).root;
+        const a = show('A taken', undoA);
+        const btnA = a.querySelector('.wg-toast__undo');
+        const dead = () => btnA.hasAttribute('aria-disabled');
+        run(2000); // A's pause is over, 4500 ms left
+        expect(dead()).toBe(false);
+        show('B taken', undoB);
+        btnA.click(); // the second tap on Take B
+        run(1000);
+        btnA.click();
+        expect(undoA).not.toHaveBeenCalled();
+        expect(dead()).toBe(true);
+        // A third toast in the pause: one pause from now, not two on top of each other.
+        const food = show('Entry deleted', vi.fn(), false);
+        expect(food.querySelector('.wg-toast__undo').hasAttribute('aria-disabled')).toBe(false);
+        run(600); // B's pause would have ended here
+        expect(dead()).toBe(true);
+        run(900);
+        expect(dead()).toBe(false);
+        run(4499); // the 4500 ms it had left, all of them with a live Undo
+        expect(a.isConnected).toBe(true);
+        btnA.click();
+        expect(undoA).toHaveBeenCalledOnce();
+        expect(undoB).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+      }
+    });
+
+    it('tapPause: Undo on the newest dose toast drops the older one under the finger: a double tap undoes one dose', () => {
+      const { window, cleanup } = loadSyncEnv();
+      const run = fakeTime(window);
+      try {
+        const undoA = vi.fn();
+        const undoB = vi.fn();
+        const [btnA, btnB] = [undoA, undoB].map((onClick) => window.SyncManager
+          .showToast('taken', 'success', { action: { label: 'Undo', onClick }, tapPause: true }).root.querySelector('.wg-toast__undo'));
+        run(2000);
+        btnB.click();
+        btnA.click();
+        expect(undoB).toHaveBeenCalledOnce();
+        expect(undoA).not.toHaveBeenCalled();
+        run(3100); // past the look-back too: a jsdom click's timeStamp is not on the fake clock
+        btnA.click();
+        expect(undoA).toHaveBeenCalledOnce();
+        run(60000); // nothing left to fire on toasts that are gone
+        expect(window.document.querySelector('.wg-toast')).toBeNull();
+      } finally {
+        cleanup();
+      }
+    });
+
     it('tapPause: Undo goes by the tap\'s own time: one made in the pause does nothing even when it arrives after it', () => {
       const { window, cleanup } = loadSyncEnv();
       const timers = [];
@@ -250,19 +329,20 @@ describe('Offline UI indicators', () => {
         const btn = window.SyncManager.showToast('Aspirin taken', 'success', { action: { label: 'Undo', onClick }, tapPause: true })
           .root.querySelector('.wg-toast__undo');
         // timeStamp on performance.now()'s clock, as in a browser (jsdom's is not).
-        const fire = (name, at, isPrimary = true) => {
-          const e = Object.assign(new window.MouseEvent(name, { bubbles: true, detail: 1 }), { isPrimary });
+        const fire = (name, at, pointer = {}, target = btn) => {
+          const e = Object.assign(new window.MouseEvent(name, { bubbles: true, detail: 1 }), { isPrimary: true, pointerType: 'touch', ...pointer });
           Object.defineProperty(e, 'timeStamp', { value: at });
-          btn.dispatchEvent(e);
+          target.dispatchEvent(e);
         };
         clock.mockReturnValue(10000);
         timers[0]();
         clock.mockReturnValue(10200);
         fire('click', 9400);
         fire('pointerdown', 9950);
-        // A second finger while the first is down changes nothing.
-        fire('pointerdown', 10050, false);
-        fire('pointercancel', 10060, false);
+        // A second finger or a mouse click elsewhere while the first is down changes nothing.
+        fire('pointerdown', 10050, { isPrimary: false });
+        fire('pointercancel', 10060, { isPrimary: false });
+        for (const name of ['pointerdown', 'pointerup', 'click']) fire(name, 10070, { pointerType: 'mouse' }, window.document.body);
         fire('click', 10100);
         expect(onClick).not.toHaveBeenCalled();
         fire('pointerdown', 10150);
