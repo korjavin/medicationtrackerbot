@@ -196,7 +196,7 @@ export function makePair(ctx) {
       return now;
     };
 
-    /** With the large row in the store: every other row is in the new log, and it stays not complete. */
+    /** With the large row in the store: the new log has as many entries as the store has other rows, and stays not complete. What is in them: `settled`, later. */
     const allButLarge = async (where) => {
       let got, info;
       for (const end = Date.now() + 180_000; Date.now() < end; await sleep(500)) {
@@ -215,10 +215,12 @@ export function makePair(ctx) {
         expect(aside && !more.length && (await sha(aside)) === before, `${where}: the damaged log is not set aside byte for byte: ${await shell(`ls ${dir}`)}`);
       };
       await sleep(2000);
-      // Killed as soon as it is set aside, in the new log's fill.
-      const killed = shell(`for i in $(seq 1200); do if ls ${dir} | grep -q '^aside-'; then kill -9 $(pidof ${pkg}); echo killed; exit; fi; sleep 0.05; done; echo timeout`);
+      // Killed in the new log's fill: a live process, some of the rows there, not all.
+      const killed = shell(`for i in $(seq 1200); do n=$(stat -c %s ${file} 2>/dev/null); if ls ${dir} | grep -q '^aside-' && [ "\${n:-0}" -gt 300000 ]; then p=$(pidof ${pkg}) && kill -9 $p && echo killed; exit; fi; sleep 0.05; done; echo timeout`);
       await Promise.all([killed, phone.start().catch(() => {})]);
-      expect((await killed) === 'killed', 'nothing was set aside');
+      expect((await killed) === 'killed', `not killed in the fill: ${await killed}`);
+      const [filled, old] = (await shell(`stat -c %s ${file} ${dir}/aside-*`)).split(/\s+/).map(Number);
+      expect(filled > 300_000 && filled < old / 2, `the fill was not under way at the kill: ${filled} of ${old}`);
       await whole('after the kill');
       page = await start('after the kill');
       // Meanwhile a save must reach the store and the new log.
