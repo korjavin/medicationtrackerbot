@@ -27,11 +27,12 @@
 //   - no key → the operator-proxied trial path (POST /api/trial/openai), gated
 //     on the `tg` consent scope (aiclient.js ensureTrialConsent('tg')), shared
 //     with the Telegram assistant (bd med-eas.80; carve-outs in
-//     docs/cloud-mode.md → Privacy boundary). THE CONSENT TEXT DOES NOT NAME
-//     THE NARRATOR (bd med-w6gx.43): its only caller, the Journey screen, is
-//     hidden (bd med-8xw5). Before that screen comes back, the `tg` text
-//     (features/trial-consent.js) must say what this sends, with its version
-//     raised, and the Settings row (settings/integrations.js) must name it.
+//     docs/cloud-mode.md → Privacy boundary).
+//     THE CONSENT TEXT DOES NOT NAME THE NARRATOR (bd med-w6gx.43): its only
+//     caller, the Journey screen, is hidden (bd med-8xw5).
+//     Before that screen comes back, the `tg` text (features/trial-consent.js)
+//     must say what this sends, with its version raised, and the Settings row
+//     (settings/integrations.js) must name it.
 // This module is cloud-only (apishim.js is its sole wiring); bot mode 404s the
 // /narrate probe and journey.js keeps its deterministic card.
 
