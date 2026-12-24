@@ -621,7 +621,7 @@ async function deleteFoodProduct(id, displayName) {
         if (!ok) return;
 
         try {
-            await apiCall(`/api/food/products/${id}`, 'DELETE');
+            await apiCall(`/api/food/products/${id}`, 'DELETE', null, { deleting: true });
             window.FoodProducts.cache = [];
             if (window.MedTrackerDB) {
                 await window.MedTrackerDB.FoodProductsStore.clearCache();

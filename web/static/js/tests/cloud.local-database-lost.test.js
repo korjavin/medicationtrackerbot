@@ -10,7 +10,9 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, onLocalStoreGone, readAllLocalRecords } from '../../../cloud/js/sync.js';
+import {
+    localRecordsPort, onLocalStoreGone, readAllLocalRecords, saveFailure
+} from '../../../cloud/js/sync.js';
 import { allowStores, cachedDb, dropCachedDb, openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
@@ -665,6 +667,11 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             env.window.safeToast.mockClear();
             await addWeight();
             expect([...env.window.safeAlert.mock.calls, ...env.window.safeToast.mock.calls].map(([text]) => text)).toEqual([NOT_FINISHED]);
+            // A save or delete the full disk refused while the erase failed: this text, nothing added.
+            const full = new DOMException('Quota exceeded', 'QuotaExceededError');
+            for (const opts of [{}, { deleting: true }]) {
+                expect(saveFailure(full, opts)).toMatchObject({ message: NOT_FINISHED, saveUnsure: true, phoneFull: true });
+            }
             env.document.dispatchEvent(new env.window.Event('visibilitychange')); // reminders and the dose writers behind them
             env.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
             await new Promise((r) => { setTimeout(r, 50); });
@@ -1836,6 +1843,41 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 await bootRestarted();
                 const text = env.window.document.querySelector('#store-reload-banner .wg-banner__text').textContent;
                 expect(text.endsWith(' Your phone may be full. Free some space.')).toBe(Boolean(args));
+            });
+
+            // bd med-e20g: after the message the open tab reads again. The close comes
+            // at the first read after the refused save, before the browser's event.
+            it.each([
+                ['the shell can restart', true, 0],
+                ['no app.restart: only the guard opens it, once, to count the rows', false, 1],
+            ])('a refused save, and the connection closes as the store is read back; %s', async (_, restartable, opened) => {
+                if (restartable) canRestart();
+                await withRecords();
+                const db = await handle();
+                const opens = countOpens();
+                const real = db.transaction.bind(db);
+                let wrote = false;
+                let closed = 0;
+                db.transaction = (names, mode, ...rest) => {
+                    if (mode === 'readwrite') wrote = true;
+                    else if (wrote) { closed += 1; db.close(); }
+                    return real(names, mode, ...rest);
+                };
+                const { window } = env;
+                const refresh = vi.spyOn(window.DataStore, 'requestTabRefresh');
+                failPut(quota());
+                const err = await window.apiCall('/api/weight', 'POST', { weight: 81 }, { throwUnsure: true }).catch((e) => e);
+                expect(err.saveUnsure).toBe(true);
+                expect(closed).toBe(restartable ? 0 : 1); // the guard is there before the store is read back
+                window.tellWriteFailed(err, () => { throw new Error('the own text'); });
+                expect(refresh).toHaveBeenCalled();
+                for (const type of ['weight', 'bp', 'intake']) await outcome(localRecordsPort().list(type));
+                expect(await outcome(localRecordsPort().list('sleep'))).toBe(GONE); // no memo
+                expect(await outcome(put(82))).toBe(GONE);
+                if (restartable) await expectRestart(opens, { full: true });
+                else await reloaded();
+                await pause(100);
+                expect(opens()).toBe(opened);
             });
 
             it.each([
