@@ -54,4 +54,14 @@ struct Move {
     func clear() {
         try? FileManager.default.removeItem(at: dir) // the stash and any leftover temp file
     }
+
+    /// When the stash was written; nil when there is none.
+    var written: Date? {
+        (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date
+    }
+
+    /// Clears the stash seen earlier (its `written`), never one written since.
+    func clear(seen: Date?) {
+        if written == seen { clear() }
+    }
 }

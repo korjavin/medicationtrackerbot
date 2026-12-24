@@ -870,6 +870,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 guard let self else { return false }
                 return !self.local && self.host == from && JoinErase.due(from, stamp: at)
             }
+            let stash = leaveStash.written
             erasing = true
             Task {
                 // One retry: a delete blocked by the shell page's old connection
@@ -878,12 +879,13 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 if let l = left, l != 0 { left = await Shell.eraseLocalOrigin(proceed: due) }
                 let end = JoinErase.settle(left, from, stamp: at, here: !local && host == from)
                 if end.cleanUp {
-                    // The erased vault's native share. Not leaveStash: enter()
-                    // cleared it at the join, so one here is the account's copy
-                    // on its way to new local records (leave.stash, then account.leave).
+                    // The erased vault's native share. A leave stash written
+                    // during the wipe stays: the account's copy on its way to
+                    // new local records (leave.stash, then account.leave).
                     UserDefaults.standard.removeObject(forKey: LocalOrigin.hostsKey)
                     UserDefaults.standard.removeObject(forKey: Shell.leaveHostKey)
                     move.clear()
+                    leaveStash.clear(seen: stash)
                     await Notifications.shared.remove(vault: LocalOrigin.host)
                 }
                 // No host, no data in the log.
