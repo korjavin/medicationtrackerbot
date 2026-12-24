@@ -516,6 +516,20 @@ class LocalLogTest {
         }
     }
 
+    /** As the page sends them: Start new keeps the log and what is set aside, an erase leaves neither. */
+    @Test
+    fun startNewKeepsBothAndAnEraseDeletesBoth() {
+        val aside = File(c.noBackupFilesDir, "wg-aside-1.leveldb").apply { mkdirs() }
+        start()
+        LocalState.set(c, LocalState.LOST)
+        assertEquals(true, ask("local.reset", JSONObject().put("keep", true).put("keepLog", true)).get("result"))
+        assertEquals(1, dir.list()!!.count { it.startsWith("keep-") })
+        assertTrue(aside.exists())
+        assertEquals(LocalState.NONE, LocalState.get(c))
+        assertEquals(true, ask("local.reset").get("result"))
+        assertFalse(dir.exists() || aside.exists())
+    }
+
     /** Start new on the loss screen always sends keepLog (Archie 110144): over no log, one never complete, a damaged one. */
     @Test
     fun aResetThatKeepsTakesAnyLog() {
