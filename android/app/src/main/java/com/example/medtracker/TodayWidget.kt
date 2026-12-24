@@ -115,7 +115,7 @@ class TodayWidget : AppWidgetProvider() {
             settle(c, plan)
             // Same second: whole seconds do not tell whether the list is from before the replay, so the Take still
             // counts. An ack far ahead is void like a list.
-            val acked = acked(c).filter { it.getLong("ackUnix").let { t -> t >= plan.generatedAt && t <= now() + CLOCK_AHEAD } }
+            val acked = acked(c).filter { it.getLong("ackUnix").let { t -> t > plan.generatedAt && t <= now() + CLOCK_AHEAD } }
             if (!store(c).edit().putString(LIST, plan.json().toString()).putString(HOST, host).putLong(ARRIVED, now())
                     .putString(ACKED, JSONArray(acked).toString()).commit()) {
                 // Full phone: the new list is in memory only, the old one is on the disk and would be back with the
