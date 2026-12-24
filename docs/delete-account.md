@@ -37,7 +37,12 @@ once, in one transaction, and wipes this device's copy.
   in the database itself; we cannot say for how long.
 - **Logs.** The server keeps about 30 MB of recent log lines and drops older
   ones; a redeploy wipes them. They hold account address, timestamps, request
-  outcomes, fingerprints.
+  outcomes, fingerprints. For voice calls, our server log also keeps the size
+  and duration of each turn. If you use the app without an account, it also
+  keeps how long the call was, its conversation id at ElevenLabs, and whether a
+  photo came with it. It never keeps what was said or shown. If you use
+  Telegram, it also keeps your Telegram user id, the chat's id, your bot's name
+  and id, and the size of messages you send the bot. It never keeps their text.
 - **An invite request** (the email address and note you sent us, or your
   Telegram name and id, and our decision). Deleted within an hour after 90 days;
   the copy shown to the developer in their Telegram chat stays there.

@@ -728,6 +728,10 @@ func TestVoiceLLMRelay_StreamsDeviceChunks(t *testing.T) {
 	if !strings.Contains(line, "ttfc_ms=") || strings.Contains(line, "ttfc_ms=-1") {
 		t.Fatalf("turn log missing a real ttfc_ms: %q", line)
 	}
+	// The privacy policy: the log never keeps what was said.
+	if strings.Contains(line, "content") {
+		t.Fatalf("a turn's text was logged: %q", line)
+	}
 }
 
 // bd med-k80h: the hop secret guards anonymous calls only — an own-key call's
