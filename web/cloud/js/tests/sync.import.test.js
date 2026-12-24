@@ -303,6 +303,27 @@ describe('an import left waiting by the build before this one', () => {
     expect(await a.sync.importWasOvertaken()).toBe(true);
     expect(await fresh()).toEqual(['bp-1', 'bp-2']);
   });
+
+  it('refused by the server on a store marked incomplete, is left alone', async () => {
+    const { server, ctx, a, jumped, fresh } = await oldMarker({
+      integrityErrors: 1, importRejected: true, snapshotError: { status: 413, at: 1 },
+    });
+    // Nothing of the account comes in, nothing goes out, and it is still named
+    // as held on this device only: at every open.
+    for (let i = 0; i < 2; i += 1) {
+      expect(await open(a, ctx)).toEqual(['bp-1', 'bp-file']);
+      expect(server.bumps).toBe(0);
+      expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ importPending: true, importRejected: true });
+      expect((await meta(a)).localLastSeq).toBe(jumped);
+      expect(await a.sync.importWasOvertaken()).toBe(false);
+    }
+    // An entry made meanwhile goes out as itself; the import doesn't, and no
+    // snapshot claims what this store lacks.
+    await a.sync.writeRecord(ctx, 'bp', bp('bp-mine'));
+    await open(a, ctx);
+    expect(server.bumps).toBe(0);
+    expect(await fresh()).toEqual(['bp-1', 'bp-2', 'bp-mine']);
+  });
 });
 
 // How a refusal for an outdated page looks from the page: it waits, whole, for

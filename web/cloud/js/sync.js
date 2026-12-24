@@ -1403,6 +1403,9 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
   return flight;
 }
 
+// The server refused the import for good (see getSyncStatus): this store may be its only copy.
+const importRefused = (meta) => meta.importRejected || (!!meta.snapshotError && meta.snapshotErrorSeq == null);
+
 // bd med-y5xo — a pending import marked by an older build: that build moved the
 // cursor onto its bump without looking at what lay in between, so another
 // device's changes may be missing here. Once per marker, before the first pull:
@@ -1410,7 +1413,9 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
 // Changes a Replace had taken away and that are newer than that snapshot come
 // back with it. No bump row in the store = the old build never got past its
 // bump (a replace drops an earlier one), so its cursor is right.
-async function rewindOldImport() {
+// `replaced`: a new import takes this one's place, so there is nothing to load
+// the account over: only the changes above the snapshot are pulled again.
+async function rewindOldImport({ replaced = false } = {}) {
   await withTx(['records', 'sync_meta'], (tx) => {
     const meta = tx.objectStore('sync_meta');
     const pending = meta.get('forceSnapshotPending');
@@ -1428,7 +1433,7 @@ async function rewindOldImport() {
       // That build also uploaded a "Keep both" from a store marked incomplete
       // (see bootstrap): cursor 0 is below the saved state it could not read, so
       // the pull loads that state in place of the import.
-      meta.put(marked.result > 0 ? 0 : Math.min(cursor.result, floor.result ?? 0), 'localLastSeq');
+      meta.put(marked.result > 0 && !replaced ? 0 : Math.min(cursor.result, floor.result ?? 0), 'localLastSeq');
       meta.put(crypto.randomUUID(), SYNC_GEN_KEY); // as in bootstrap: nothing in flight puts the old cursor back
       if (bump.result) meta.put({ seq: cursor.result, clientTs: bump.result.clientTs, id: bump.result.id }, 'importSent');
     };
@@ -1438,7 +1443,14 @@ async function rewindOldImport() {
 // Resolves true when the pull reached the end of the server's tail, false when
 // anything stopped it earlier.
 async function pullTail(ctx) {
-  if ((await readMeta()).importIsOld) await rewindOldImport(); // before the epoch: it starts a new one
+  const before = await readMeta();
+  if (before.importIsOld) {
+    // The server refused this import, so this store may be its only copy, and it
+    // is marked incomplete: neither load the account over it nor upload it. It
+    // stays "only on this device" until the person restores again or resets.
+    if (before.integrityErrors > 0 && importRefused(before)) return false;
+    await rewindOldImport(); // before the epoch: it starts a new one
+  }
   let epoch = await captureEpoch();
   const kData = await getKData(ctx);
   for (;;) {
@@ -1738,7 +1750,7 @@ export async function markForceSnapshotPending() {
   // that a permanent write-error wedged on, and its snapshot bump bypasses the
   // wedge-guarded flushPending — so without clearing here the device lands the
   // import but leaves syncWedged set, silently blocking every later writeRecord.
-  await rewindOldImport(); // an older build's cursor, before its marker is overwritten
+  await rewindOldImport({ replaced: true }); // an older build's cursor, before its marker is overwritten
   await withStore('sync_meta', 'readwrite', (store) => {
     const gen = store.get(IMPORT_GEN_KEY);
     gen.onsuccess = () => {
