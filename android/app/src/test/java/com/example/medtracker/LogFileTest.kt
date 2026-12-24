@@ -342,9 +342,10 @@ class LogFileTest {
         val write = LogFile::class.java.getDeclaredField("write").apply { isAccessible = true }.get(log()) as (RandomAccessFile, ByteArray) -> Unit
         RandomAccessFile(nowhere, "rw").use { f -> assertThrows(SyncFailedException::class.java) { write(f, ByteArray(10)) } }
 
-        started(entry("a", 1, "kept"))
+        // A rewrite writes its file with the same function.
+        val l = started(entry("a", 1, "kept")) // has looked for a leftover active.tmp already
         Files.createSymbolicLink(File(dir, "active.tmp").toPath(), nowhere.toPath())
-        assertThrows(SyncFailedException::class.java) { log().begin("generation-2") }
+        assertThrows(SyncFailedException::class.java) { l.begin("generation-2") }
         assertEquals(GEN to listOf("kept"), log().read())
     }
 
