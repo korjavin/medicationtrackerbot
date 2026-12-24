@@ -216,7 +216,7 @@
 
             <input type="file" id="food-photo-input" accept="image/*" class="hidden" aria-hidden="true">
 
-            <div id="food-log-tab" class="food-tab-content wg-pan-y active">
+            <div id="food-log-tab" class="food-tab-content active">
             <!-- Day navigator (kit F1, med-xso6.16): arrows in fixed 44px
                  cells, the relative day as a chip beside the date. The
                  hidden <input type="date"> is the picker the label opens
@@ -236,6 +236,11 @@
                     <button id="food-incomplete-nudge-btn" type="button" class="wg-gloss wg-food-incomplete-nudge__chip"></button>
                     <button id="food-incomplete-nudge-dismiss" type="button" class="wg-btn wg-btn--ghost wg-btn--icon wg-food-incomplete-nudge__dismiss" aria-label="Dismiss" title="Dismiss"><i class="wg-ico" data-icon="x"></i></button>
                 </div>
+                <!-- Day strip (med-v7g8): previous day, the day shown, next day; the
+                     outer boxes hold a date only. log.js bindFoodDayStrip. -->
+                <div id="food-days" class="wg-food-days">
+                <div class="wg-food-days__box wg-food-days__date" inert></div>
+                <div class="wg-food-days__box">
                 <!-- Stale-data chip (Task 5 of local-first read resilience).
                      Populated by _renderFoodData() from the lastFoodLogsMeta
                      captured on every cachedFetch read; hidden by default so
@@ -279,6 +284,9 @@
                 </div>
 
                 <div id="food-list" class="wg-food-meals"></div>
+                </div>
+                <div class="wg-food-days__box wg-food-days__date hidden" inert></div>
+                </div>
             </div>
 
             <div id="food-fooddb-tab" class="food-tab-content">

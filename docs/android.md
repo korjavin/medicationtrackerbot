@@ -1081,6 +1081,16 @@ the same way.
   right edge a left swipe still becomes Back. Known limit: that edge. Stops
   itself after 25 minutes and logs who hung. Run it on WebView 113 and 124
   (`api_level=35`). Twin of the iOS `swipe` part.
+- **`food-swipe`** (on its own; bd med-v7g8): the Food log's day strip under the
+  same kinds of swipes, DevTools' and adb's; `results.foodSwipe.table` has the day
+  in the data, the day of the rows and where the strip stands after each. When
+  WebView 113 stops answering DevTools touches (med-gu60) it is named in `hangs`,
+  the app restarted and the check repeated.
+- **`food-swipe-entries`** (on its own; bd med-v7g8): entries edited, deleted and
+  added right after a swipe, while the page slides, on a slow list, offline, at
+  today's edge and in the weekly range. All stored logs are compared before and
+  after each; the first entry on a wrong day ends the run (`mismatch`). Run both on
+  WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
   be done, 10-20 rounds each; then coming straight back without a kill.
