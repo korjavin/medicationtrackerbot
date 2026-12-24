@@ -317,7 +317,8 @@ export default async function reminderDueStart(ctx) {
       left: s(gone),
       lists: sent.filter((n) => n.answered > marks.take && n.at < (gone || Infinity)).length, // received from the take until it left
       firstAfter: after[0] && { built: s(after[0].built), at: s(after[0].at), answered: s(after[0].answered), open: after[0].open, rows: after[0].rows.length },
-      outlived: !!e.rang && e.rang < marks.take && (!gone || (!!after[0] && seen > after[0].answered + 0.2)),
+      // Red also when a second list came before it was seen gone: which of the two removed it is then not known.
+      outlived: !!e.rang && e.rang < marks.take && (!gone || !after[0] || seen > after[0].answered + 0.2 || after[1]?.at < gone),
     };
   };
 
