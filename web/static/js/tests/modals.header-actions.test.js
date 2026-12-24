@@ -7,7 +7,7 @@
 // Every content modal dismisses through the same icon-only X (med-q7k2): the
 // `*-cancel-btn` ids are kept so handlers keep binding.
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
 
 const cases = [
@@ -320,6 +320,73 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
         expect(queued).toBe(2);
         flush();
         expect(writes.length).toBe(2);
+    });
+
+    // med-ip52: iOS can leave the keyboard's accessory bar out of the visual
+    // viewport, and the foot then sits behind the bar. An inputmode change on
+    // the focused field makes WebKit measure again. jsdom has no keyboard; this
+    // pins when the dock asks and that the field keeps its own mode.
+    it('iOS WebKit only: asks for a fresh keyboard measure once per settled height, inputmode restored', () => {
+        const { window, document } = env;
+        vi.useFakeTimers();
+        const realSet = window.setTimeout;
+        const realClear = window.clearTimeout;
+        window.setTimeout = setTimeout;
+        window.clearTimeout = clearTimeout;
+        try {
+            Object.defineProperty(document.documentElement, 'clientHeight', { value: 763, configurable: true });
+            const keyboard = (height) => {
+                Object.defineProperty(window, 'visualViewport', {
+                    value: { height, offsetTop: 0, scale: 1 }, configurable: true, writable: true,
+                });
+                window.WGSheet.dock();
+            };
+            window.ModalManager.open('food-add-sheet');
+            const input = document.getElementById('food-add-search');
+            const before = input.getAttribute('inputmode');
+            input.focus();
+            expect(document.activeElement).toBe(input);
+            const modes = [];
+            const set = input.setAttribute.bind(input);
+            input.setAttribute = (n, v) => { if (n === 'inputmode') modes.push(v); set(n, v); };
+            const asks = () => { vi.advanceTimersByTime(1000); return modes.splice(0).length; };
+
+            // Android, desktop: never.
+            keyboard(401);
+            expect(asks()).toBe(0);
+
+            Object.defineProperty(window, 'CSS', {
+                value: { supports: (prop, value) => prop === '-webkit-touch-callout' && value === 'none' },
+                configurable: true, writable: true,
+            });
+            // Heights that follow each other quickly are one ask, for the last.
+            keyboard(428);
+            keyboard(469);
+            expect(asks()).toBeGreaterThan(0);
+            expect(input.getAttribute('inputmode')).toBe(before);
+            // The corrected height is asked about once, then it stays quiet —
+            // also if the two heights keep alternating.
+            keyboard(401);
+            expect(asks()).toBeGreaterThan(0);
+            keyboard(401);
+            keyboard(469);
+            expect(asks()).toBe(0);
+
+            // The next keyboard starts over; a closed one is left alone.
+            keyboard(763);
+            expect(asks()).toBe(0);
+            keyboard(469);
+            input.blur();
+            expect(asks()).toBe(0);
+            input.focus();
+            keyboard(469);
+            expect(asks()).toBeGreaterThan(0);
+            expect(input.getAttribute('inputmode')).toBe(before);
+        } finally {
+            window.setTimeout = realSet;
+            window.clearTimeout = realClear;
+            vi.useRealTimers();
+        }
     });
 
     // med-pe9g, TestFlight 178: focusing the 14px food search zoomed the page

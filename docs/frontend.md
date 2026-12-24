@@ -278,7 +278,9 @@ builds the header for dynamically created sheets and owns the one keyboard dock:
 plus `.wg-scrim--kb` on open sheets while a keyboard is up. iOS WebKit never
 shrinks the layout viewport (fixed / `100dvh`) for the keyboard and pans the
 visual viewport instead, so anything docked to the layout viewport ends up
-under the keyboard or panned off-screen (med-pe9g). The dock assumes page
+under the keyboard or panned off-screen (med-pe9g). iOS can also leave the
+keyboard's accessory bar out of that viewport; the dock then asks WebKit to
+measure again (med-ip52, docs/ios.md → Keyboard). The dock assumes page
 scale 1, and iOS zooms in on focus of any field under 16px (most fields here
 are 13–15px) and keeps the zoom; so on iOS WebKit only (`-webkit-touch-callout`)
 `WGSheet.noFocusZoom()` appends `maximum-scale=1` to the viewport meta at load.

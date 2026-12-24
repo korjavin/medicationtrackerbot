@@ -106,6 +106,44 @@
         for (const sheet of document.querySelectorAll('mt-modal.wg-sheet')) {
             sheet.classList.toggle('wg-scrim--kb', kb && !sheet.classList.contains('hidden'));
         }
+        remeasure(kb);
+    }
+
+    // -webkit-touch-callout exists only in iOS WebKit.
+    function isIOS() {
+        return Boolean(window.CSS && window.CSS.supports && window.CSS.supports('-webkit-touch-callout', 'none'));
+    }
+
+    // iOS sometimes ends a keyboard's opening by announcing a frame without its
+    // accessory bar (up / down / ✓). WebKit keeps that frame, so vv.height runs
+    // on under the bar and the sheet's foot sits behind it, where taps hit the
+    // bar (med-ip52). Nothing the page can read tells the two states apart, but
+    // an inputmode change on the focused field makes WebKit reload the input
+    // views, and iOS then announces the real frame. So once the height settles
+    // the mode is flipped and put straight back — once per height and field,
+    // which also bounds it. Already right: iOS repeats the same frame and
+    // nothing moves.
+    const SETTLE_MS = 300;
+    let settle = 0;
+    let field = null;
+    const asked = new Set();
+
+    function remeasure(kb) {
+        clearTimeout(settle);
+        const el = document.activeElement;
+        if (!kb || el !== field) asked.clear();
+        field = kb ? el : null;
+        if (!kb || !isIOS() || !el.matches('input, textarea') || !el.closest('.wg-sheet, .wg-page, .mt-confirm-modal')) return;
+        const height = Math.round(window.visualViewport.height);
+        if (asked.has(height)) return;
+        settle = setTimeout(() => {
+            if (document.activeElement !== el) return;
+            asked.add(height);
+            const mode = el.getAttribute('inputmode');
+            el.setAttribute('inputmode', mode === 'text' ? 'search' : 'text');
+            if (mode === null) el.removeAttribute('inputmode');
+            else el.setAttribute('inputmode', mode);
+        }, SETTLE_MS);
     }
 
     // iOS WebKit (Safari and the app's WKWebView) zooms the page in when a
@@ -119,11 +157,9 @@
     // double-tap and pinch zoom (the shell honours the cap, med-r6sh); Mobile
     // Safari ignores the cap for gestures, so pinch-zoom stays there. iOS
     // only: Android Chrome would honour it for pinch too.
-    // -webkit-touch-callout exists only in iOS WebKit.
     function noFocusZoom() {
         const meta = document.querySelector('meta[name="viewport"]');
-        const ios = Boolean(window.CSS && window.CSS.supports && window.CSS.supports('-webkit-touch-callout', 'none'));
-        if (meta && ios && !/maximum-scale/.test(meta.content)) meta.content += ', maximum-scale=1';
+        if (meta && isIOS() &&!/maximum-scale/.test(meta.content)) meta.content += ', maximum-scale=1';
     }
     noFocusZoom();
 

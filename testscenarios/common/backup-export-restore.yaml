@@ -9,6 +9,7 @@ steps:
   - Restore from the file
 invariants:
   - 'Every record is back: medications and doses, BP, weight, food, workouts, sleep, settings'
+  - With the passphrase field focused, the export button is fully above the keyboard and its bar, and one tap exports
   - A wrong or corrupt file is refused and nothing is replaced
   - Restore from a file replaces this device’s records after the typed REPLACE confirm; it offers no Merge
 covered_by:
