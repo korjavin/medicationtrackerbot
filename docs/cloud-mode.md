@@ -632,7 +632,7 @@ Three symptoms, one cause: the workout disappeared from history (the list render
 
 ### Local mode — the lost-database check (bd med-4kmt.2)
 
-Without an account the phone holds the only copy, and a WebView that finds its IndexedDB damaged deletes it and opens an empty one, which looks like a new install. So the shell keeps one of `none` / `has-data` / `lost` for the local origin (bridge op `local.state`, bd med-4kmt.5) and `web/cloud/js/local-state.js` decides every change:
+Without an account the phone holds the only copy, and a WebView that finds its IndexedDB damaged deletes it and opens an empty one, which looks like a new install. So the shell keeps one of `none` / `has-data` / `lost` for the local origin (bridge op `local.state`, bd med-4kmt.5 Android, med-4kmt.6 iOS) and `web/cloud/js/local-state.js` decides every change:
 
 - **Start check**, first thing in `local-boot.js`, before `installApiShim` (installing it already writes the ledger cut). `lost` → held. `has-data` over an *empty* store → `lost`, held. Empty = no row of a user-content type (`USER_CONTENT_TYPES`), tombstones included, and no rows next to a replace's `importGen`: a start writes rows of its own (the ledger cut), entries deleted by hand leave tombstones, and a restored file may hold no entry. Taking a type off that list would make a store that holds only it look empty. `none` and live user content → `has-data`. The store fails to open or read twice, or not within 15 s → held as *unreadable*, under `lost` too: no state change, nothing deleted.
 - **Held** means `MedTrackerCloudReady` never resolves and none of the boot runs: no shim, no reminder list, no import, no first run. Reads materialize rows, so the page must not read either.

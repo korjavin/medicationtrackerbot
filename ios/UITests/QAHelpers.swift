@@ -244,7 +244,8 @@ enum QA {
             XCTAssertTrue(app.wait(for: .notRunning, timeout: 30), "QA.reset: the app did not exit")
         }
         guard let dir = appContainer() else { return } // never launched: nothing to clear
-        let paths = ["Library/WebKit", "Library/Application Support/move", "Library/Application Support/leave", "tmp/wg-downloads"]
+        // local-state (bd med-4kmt.6) goes with the store: has-data over an empty one is the loss screen.
+        let paths = ["Library/WebKit", "Library/Application Support/local-state", "Library/Application Support/move", "Library/Application Support/leave", "tmp/wg-downloads"]
             .map { dir.appendingPathComponent($0) }
         let fm = FileManager.default
         Thread.sleep(forTimeInterval: 2)

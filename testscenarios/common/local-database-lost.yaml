@@ -1,6 +1,6 @@
 id: local-database-lost
 title: The phone lost the app's records without an account; the app says so and starts nothing over them
-platforms: [web, android]
+platforms: [web, ios, android]
 preconditions:
   - The app without an account, with records in it and a backup file saved outside the app
   - The app is closed and its database on the phone was deleted (WebView does that to a damaged one)
@@ -32,5 +32,6 @@ invariants:
   - The app does not reload itself over a person who unlocks an app with nothing wrong
 covered_by:
   web: 'web/static/js/tests/cloud.local-database-lost.test.js#local-only mode lost database (med-4kmt.2)'  # the shell's local.state op is a fake (contract med-4kmt.5)
+  ios: manual  # partial: ios/UITests/FlowQALocalStateTests.swift (Simulator: loss while closed, Restore through Files, Start new, a damaged file, the database process killed during saves, a reminder that still rings, the shell's own wipe), ios/Tests/main.swift (the stored state, a full phone as a write that fails); by hand: wrong passphrase or file, behind the app lock, Erase killed halfway, large text, links behind the screen, a real phone
   android: manual  # partial: android/qa/scenarios/local-lost.mjs (loss while closed, the reminder that still rings, Restore record by record, Start new, no screen on a new install / only settings changed / entries deleted by hand), local-lost-restore.mjs (killed right after Restore), local-lost-live.mjs (loss while open and behind the app lock, a late "locked"); by hand: wrong passphrase or file, a full phone, a database that cannot be opened, large text, Back and links behind the screen, Erase, a real phone
-source: [med-4kmt.2, med-4kmt.5]
+source: [med-4kmt.2, med-4kmt.5, med-4kmt.6]
