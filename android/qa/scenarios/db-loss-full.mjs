@@ -141,6 +141,7 @@ export async function run(ctx, part, product = false) {
         await sleep(1500);
         return ok ? 'done' : 'refused';
       };
+      const told = (m) => { const k = m === 'none' ? 'refusedWithoutMessage' : m.startsWith('not read') ? 'refusedMessageNotRead' : 'refusedWithMessage'; s[k] = (s[k] || 0) + 1; };
       // What the person sees on the full disk, once per level and case (med-4kmt.16, med-4kmt.14.12).
       const picture = async (when) => { if (i < 2) await ctx.shot(`${level}KB-${name.replace(/\W+/g, '-')}-${when}-${i}`); };
       row.starts.push(await open());
@@ -154,8 +155,15 @@ export async function run(ctx, part, product = false) {
           n += 50_000;
           row.burst = { end: end.slice(0, 260) || 'none refused in 60 s', saves: 0, free: await free(), disk: await look() };
           const ok = (await lab.logs(t)).saved; row.burst.saves = ok.length; done.push(...ok);
-          if (end) s.refused++;
-        } else { row.save = await saveOne(); if (row.save === 'refused') s.refused++; }
+          if (end) {
+            s.refused++; await sleep(1500);
+            row.burst.message = /dbl message (.*?)\."/.exec(await shell(`logcat -d -v epoch -T ${t} | grep "dbl message"; true`))?.[1] || 'not read: no line';
+            told(row.burst.message);
+          }
+        } else { 
+          row.save = await saveOne();
+          if (row.save === 'refused') { s.refused++; row.message = await (await page()).evaluate(() => document.querySelector('.mt-confirm-modal')?.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) || 'none').catch((e) => `not read: ${String(e).slice(0, 80)}`); told(row.message); }
+        }
         await picture('saved');
       }
       await halt();

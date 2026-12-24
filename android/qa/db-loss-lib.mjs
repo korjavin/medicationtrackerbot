@@ -137,10 +137,12 @@ export async function makeLab(ctx) {
               systolic: 120, diastolic: 80, pulse: 60, site: 'right_arm', position: 'seated', notes: `dbl-${n}-`,
             });
             // A refused save comes back as null, with the app's own error message (run 51526427864).
-            if (!res) { console.log(`dbl error refused ${n}`); return; }
+            if (!res) { console.log(`dbl error refused ${n}`); break; }
             console.log(`dbl saved ${n}`);
           }
-        })().catch((e) => console.log(`dbl error ${e}`));
+        })().catch((e) => console.log(`dbl error ${e}`)).then(() => setTimeout(() => { // did the person get a message (med-9h3o)?
+          console.log(`dbl message ${document.querySelector('.mt-confirm-modal')?.textContent.replace(/\s+/g, ' ').trim().slice(0, 160) || 'none'}.`);
+        }, 800));
         return true;
       }, from);
     },
