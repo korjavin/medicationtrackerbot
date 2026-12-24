@@ -3,7 +3,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import assert from 'node:assert';
-import { parseLog, crc32c, mask } from './leveldb-log.mjs';
+import { decide, parseLog, crc32c, mask } from './leveldb-log.mjs';
 const BLOCK = 32768;
 const varint = (b, p) => { let v = 0, s = 0, x; do { x = b[p.at++]; v += (x & 127) * 2 ** s; s += 7; } while (x & 128); return v; };
 const int = (b, p, n) => { let v = 0; for (let i = 0; i < n; i++) v += b[p.at++] * 2 ** (8 * i); return v; };
@@ -82,6 +82,35 @@ export function folder(files, confirmed = []) {
   const count = {}; for (const w of found.values()) count[w] = (count[w] || 0) + 1;
   const absent = confirmed.filter((n) => !found.has(n)); const behind = confirmed.filter((n) => found.get(n) === 'behind');
   return { found, ids, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
+}
+/** What a try counts as when the app is empty: the names of the set-aside folders, what is in none of them, what could not be read. */
+export const gate = (names, absent, seedAbsent, unread) => (!names.length ? 'FAILED: nothing set aside' : !absent.length && !seedAbsent.length ? 'set aside' : unread.length ? 'unknown' : 'FAILED: a confirmed save is nowhere');
+/** This log with a refused write behind it, as a full phone leaves one: half an entry up to a multiple of 4,096, then the engine's clean-up. */
+export function refusedShape(b) {
+  const of = (x) => b.subarray(x.from + 7, x.end); const one = batches(b).filter((x) => b[x.from + 6] === 1);
+  const clean = one.findLast((x) => x.ops.length && x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(Buffer.from([0, 0, 0, 0, 50])))); const save = one.findLast((x) => x.end - x.from > 300 && x.ops.some((o) => o.put));
+  if (!clean || !save || parseLog(b).tail !== 'clean' || parseLog(b).bad) throw new Error('not counted: no clean log with a save and a clean-up');
+  const last = batches(b).at(-1); let seq = last.ops.at(-1) ? BigInt(last.ops.at(-1).seq) + 1n : 0n; let out = b;
+  const piece = (type, p) => { const x = Buffer.alloc(7 + p.length); p.copy(x, 7); x.writeUInt16LE(p.length, 4); x[6] = type; x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0); return x; };
+  const fresh = () => { const p = Buffer.from(of(clean)); p.writeBigUInt64LE(seq); seq += BigInt(clean.ops.length); return p; };
+  const append = (p) => { // as LevelDB's writer splits an entry
+    for (let at = 0, done = false; !done;) {
+      const left = BLOCK - (out.length % BLOCK); if (left < 7) { out = Buffer.concat([out, Buffer.alloc(left)]); continue; }
+      const n = Math.min(left - 7, p.length - at); done = at + n === p.length;
+      out = Buffer.concat([out, piece(at || (!n && !done) ? (done ? 4 : 3) : done ? 1 : 2, p.subarray(at, at + n))]); at += n;
+    }
+  };
+  // Whole clean-ups until half of a save ends at such a multiple, inside one block.
+  const room = () => { const to = (Math.floor(out.length / 4096) + 1) * 4096 - out.length; const end = BLOCK - (out.length % BLOCK); return to > 100 && to < 7 + of(save).length - 20 && to < end && 7 + of(save).length <= end ? to : 0; };
+  for (let k = 0; k < 5000; k++, append(fresh())) {
+    if (!room()) continue;
+    // Clean-ups past the length the half entry claims: before that the engine's reader only sees an unfinished end.
+    const good = out; const wants = out.length + 7 + of(save).length; const was = seq;
+    out = Buffer.concat([out, piece(1, of(save)).subarray(0, room())]); do append(fresh()); while (out.length < wants);
+    const d = decide(out); if (d.kind === 'repaired' && d.keep === good.length) return out;
+    out = good; seq = was; // not that shape after all
+  }
+  throw new Error('not counted: no place for the half entry');
 }
 const main = /leveldb-entries\.mjs$/.test(process.argv[1] || '');
 if (main && process.argv[2] === '--demo') {

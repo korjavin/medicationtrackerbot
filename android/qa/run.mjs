@@ -34,8 +34,16 @@ const results = {}; // scenario verdicts that are findings, not failures (authn-
 const shots = [];
 const log = (...a) => console.log('[qa]', ...a);
 
-const [device] = await android.devices();
-if (!device) throw new Error('no adb device');
+let device; // attached anew when adb lost its connection for a moment (run 51606815702): Playwright's object stays closed then
+const attach = async () => {
+  for (let go = 0; ; go++) {
+    [device] = await android.devices().catch(() => []);
+    if (device) return;
+    if (go > 60) throw new Error('no adb device');
+    await new Promise((ok) => setTimeout(ok, 2000));
+  }
+};
+await attach();
 log('device', device.model(), device.serial());
 
 /** One hanging command (am crash) once cost a run three hours and its last row: nothing waits without an end. */
@@ -56,7 +64,14 @@ const logRead = async (cmd) => {
   if (r.status > 1) throw new Error(`filter failed: ${filter} ${r.stderr}`);
   return r.stdout.toString().trim();
 };
-const shell = async (cmd) => (/^logcat -d [^;]*(;\s*true\s*)?$/s.test(cmd) ? logRead(cmd) : (await limited(device.shell(cmd), 300_000, cmd.slice(0, 200))).toString().trim());
+const shell = async (cmd) => {
+  if (/^logcat -d [^;]*(;\s*true\s*)?$/s.test(cmd)) return logRead(cmd);
+  try { return (await limited(device.shell(cmd), 300_000, cmd.slice(0, 200))).toString().trim(); } catch (e) {
+    if (!/closed/i.test(e?.message)) throw e;
+    await attach(); results.attachedAgain = (results.attachedAgain || 0) + 1; log('adb lost its connection, attached again');
+    throw new Error(`adb lost its connection, this try does not count: ${cmd.slice(0, 80)}`); // what ran in between is unknown
+  }
+};
 
 // The dispatch inputs; scenarios that need another value set and restore it themselves.
 async function applyInputs() {
@@ -67,7 +82,7 @@ async function applyInputs() {
 }
 
 const ctx = {
-  device,
+  get device() { return device; },
   page: undefined,
   shell,
   log,

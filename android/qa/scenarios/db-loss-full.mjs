@@ -7,9 +7,9 @@
 import { makeLab } from '../db-loss-lib.mjs';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { batches, folder } from '../leveldb-entries.mjs';
+import { batches, folder, gate, refusedShape } from '../leveldb-entries.mjs';
 import { join } from 'node:path';
-import { parseLog } from '../leveldb-log.mjs';
+import { decide, parseLog } from '../leveldb-log.mjs';
 export const retry = false;
 const LEVELS = [0, 200, 3584, 5120]; // KB the app can still write; 0 came out of run 51523564674
 const ROOM = 100 * 1024; // KB, "there is room again"
@@ -29,7 +29,8 @@ const WATCHED = 4;
 // `nocache`: `hold` with Webb's trial (no MedTrackerDB without an account), 113 at 0.2 MB. `near`: the same level, today's way.
 // `aside`: the short trial of `done` before the long rows; the first try of each level gets a log damaged by hand.
 // `short`: the row on the 1.0 commit (Miles 112127): 12 tries, on 113 six of them at 0.2 MB.
-const PLAN = { short: { tries: 6, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, aside: { tries: 2, spare: 1, levels: [3584, 200], fullStarts: 3, cases: names.slice(6, 7) }, catch: { tries: 80, levels: [3584], fullStarts: 0, cases: names.slice(6, 7) }, nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+// `repair`: like `aside`, but the first try of each level gets the shape the shell repairs, and one try loses adb on purpose.
+const PLAN = { repair: { tries: 2, spare: 2, levels: [3584, 200], fullStarts: 3, cases: names.slice(6, 7) }, short: { tries: 6, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, aside: { tries: 2, spare: 1, levels: [3584, 200], fullStarts: 3, cases: names.slice(6, 7) }, catch: { tries: 80, levels: [3584], fullStarts: 0, cases: names.slice(6, 7) }, nocache: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(7) }, near: { tries: 15, spare: 5, levels: [200], fullStarts: 3, cases: names.slice(4, 6) }, hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: LEVELS, fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -81,7 +82,7 @@ export async function run(ctx, part, product = false) {
     const absent = done.filter((n) => !read.some((x) => x.found.has(n))); const seedAbsent = base.filter((id) => !read.some((x) => x.ids.has(id)));
     const unread = read.flatMap((x) => x.unread);
     return {
-      gate: !names.length ? 'FAILED: nothing set aside' : !absent.length && !seedAbsent.length ? 'set aside' : unread.length ? 'unknown' : 'FAILED: a confirmed save is nowhere',
+      gate: gate(names, absent, seedAbsent, unread),
       confirmed: done.length, behind: read.reduce((a, x) => a + x.behind.length, 0), absent, seedAbsent, unread,
       folders: read.map(({ name, sizes, count, uncommitted, damage }) => ({ name, sizes, count, uncommitted, damage })),
     };
@@ -362,10 +363,12 @@ export async function run(ctx, part, product = false) {
 
   let n = 100;
   const has = product && (await lab.hasCut());
-  const gated = ['done', 'aside', 'short'].includes(part);
+  const gated = ['done', 'aside', 'short', 'repair'].includes(part);
   const on113 = (await shell('getprop ro.build.version.sdk')).trim() === '34';
   const wanted = (level) => (part !== 'short' ? tries : !on113 ? 3 : level === 200 ? 6 : 2);
-  const { tries, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
+  const { tries: all, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
+  // A branch named …-n4 runs four tries: only what an earlier run is still missing.
+  const tries = Number(/-n(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1] ?? all);
   // A branch named …-kb3584 runs that level alone, so that levels and copies of a row run side by side.
   const only = /-kb(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1];
   const levels = only ? [Number(only)] : part === 'hold' && (await shell('getprop ro.build.version.sdk')).trim() === '35' ? [200] : planned;
@@ -435,6 +438,7 @@ export async function run(ctx, part, product = false) {
       };
       row.starts.push(await open());
       await picture('start');
+      if (part === 'repair' && i === 1 && !r.cutOff) { r.cutOff = row.cutOff = true; log('ADB CUT OFF BY THE TEST'); execFileSync('adb', ['reconnect'], { timeout: 60_000 }); await sleep(3000); }
       if (part === 'nocache' && i === 0) { // the change must leave Today whole, else the row says nothing about the app
         const doses = await (await page()).waitForFunction(() => /Lisinopril/.test(document.getElementById('today-content')?.textContent), null, { timeout: 30_000 }).then(() => true, () => false);
         if (!doses) { r.void = 'Today does not show its doses'; await picture('no-doses'); await empty(); await halt(); throw Object.assign(new Error(r.void), { stopAll: true }); }
@@ -499,6 +503,13 @@ export async function run(ctx, part, product = false) {
         const { log: l } = await lab.inspect(app); await lab.flip(`${lab.subjects.app.dir}/${l.name}`, x.end - 10);
         row.forced = { log: l.name, at: x.end - 10, reads: (await look()).log };
         if (row.forced.reads !== 'damaged') throw new Error(`not counted: the hand damage does not read as damaged: ${JSON.stringify(row.forced)}`);
+      }
+      if (part === 'repair' && !s.forced) {
+        const { log: l } = await lab.inspect(app); const old = await lab.topLog(app); const now = refusedShape(old); const d = decide(now);
+        if (d.kind !== 'repaired' || d.keep < old.length) throw new Error(`not counted: the shape is not the one that is repaired: ${JSON.stringify(d)}`);
+        await lab.putFile(app, l.name, now);
+        if (!(await lab.topLog(app)).equals(now)) throw new Error('not counted: the shape did not reach the phone whole');
+        row.forced = { log: l.name, repair: true, cutOff: now.length - d.keep, cleanUps: d.cleanUps };
       }
       row.disk = await look();
       const before = await lab.topLog(app);
@@ -582,13 +593,15 @@ export async function run(ctx, part, product = false) {
         // By the folder and the count, not by the screen: after a set-aside the app is empty and could look new.
         row.aside = await aside(join(ctx.out, 'aside', `${level}-${i}`), done, base);
         const there = !row.lost && end.missing === 0 && end.records >= base.length && row.doneMissing === 0; const moved = row.aside.folders.length > 0;
-        if (there) row.aside.gate = moved ? 'FAILED: records there and yet a folder set aside' : row.forced ? 'FAILED: damaged by hand and nothing set aside' : 'passed';
+        if (there) row.aside.gate = moved ? 'FAILED: records there and yet a folder set aside' : row.forced && !row.forced.repair ? 'FAILED: damaged by hand and nothing set aside' : 'passed';
         row.repair = await repairs(join(ctx.out, 'repaired', `${level}-${i}`), [...row.starts.flatMap((x) => [x.line, x.manifestLine]), ...row.cutsByProcess.flatMap((x) => x.lines)]);
         if (row.repair.repaired) {
           s.repaired = (s.repaired || 0) + 1; log('REPAIRED', level, i, JSON.stringify(row.repair), 'unconfirmed there', JSON.stringify(row.unconfirmed));
           if (!row.repair.agree) s.repairLineAndFileDisagree = (s.repairLineAndFileDisagree || 0) + 1;
           if (row.unconfirmed?.length) row.aside.gate = 'FAILED: the refused save is there after a repair';
-        } else if (row.unconfirmed?.length) s.unconfirmedThere = (s.unconfirmedThere || 0) + 1;
+          if (row.forced && !row.repair.said.some((l) => l.includes(` bytes=${row.forced.cutOff} cleanups=${row.forced.cleanUps} `))) row.aside.gate = 'FAILED: the repair says other numbers than the test made';
+        } else if (row.forced?.repair) row.aside.gate = 'FAILED: the shape made by hand was not repaired';
+        else if (row.unconfirmed?.length) s.unconfirmedThere = (s.unconfirmedThere || 0) + 1;
         if (there && !row.repair.repaired && (row.burst?.disk?.log === 'damaged' || row.starts.some((x) => x.fileBefore?.end === 'bad'))) s.damagedThenAllThereWithoutLine = (s.damagedThenAllThereWithoutLine || 0) + 1;
         row.words = words(row.cutsByProcess.flatMap((x) => x.lines)); s.words ||= {}; for (const w of row.words) s.words[w] = (s.words[w] || 0) + 1;
         if (asideAfterRepair(row.words)) { s.asideAfterRepair = (s.asideAfterRepair || 0) + 1; log('SET ASIDE AFTER A REPAIR, FOR MILES', level, i, JSON.stringify(row.words)); }
@@ -617,12 +630,26 @@ export async function run(ctx, part, product = false) {
       if (e?.stopAll) throw e;
       r.errors++; s.errors++;
       log('TRY ERROR', key, i, e?.stack || e, JSON.stringify(row));
-      for (let j = 0; ; j++) { try { await empty(); await halt(); break; } catch (x) { if (j > 20) throw x; await sleep(5000); } }
+      for (let j = 0; ; j++) { try { await empty(); await halt(); break; } catch (x) { if (j > 20) { lab.record({ ...row, broken: String(e?.message).split('\n')[0] }); throw x; } await sleep(5000); } }
+      // Never left out in silence: a broken try is counted by itself, with its reason and with what had shown by then.
+      row.broken = String(e?.message).split('\n')[0];
+      row.lossShown = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y))));
+      if (gated) row.asideThen = await aside(join(ctx.out, 'aside', `${level}-${i}-broken`), done, base).then(({ gate: g, confirmed, folders }) => ({ gate: folders.length ? g : row.lossShown ? g : 'no folder', confirmed, folders: folders.length }), (x) => ({ gate: `not read: ${x.message}` }));
+      (s.broken ||= []).push({ i, why: row.broken, lossShown: row.lossShown, aside: row.asideThen?.gate, byTheTest: Boolean(row.cutOff) });
+      lab.record(row); log('BROKEN TRY', level, i, JSON.stringify(s.broken.at(-1)));
     }
   }
   await empty();
   log('FULL TOTAL', JSON.stringify(r));
+  if (part === 'repair' && !(Object.values(r.sum).every((s) => s.forced === 'passed' && s.repaired) && ctx.results.attachedAgain)) throw new Error('NOT COMPLETE: no forced repair at some level, or adb was not lost and found');
   if (part === 'aside' && !Object.values(r.sum).every((s) => s.forced === 'set aside')) throw new Error('NOT COMPLETE: no forced set-aside case at some level');
   if (part === 'short') for (const l of levels) for (const c of cases) if ((r.sum[`${l} KB | ${c}`]?.tries || 0) < wanted(l)) throw new Error(`NOT COMPLETE: ${l} KB has ${r.sum[`${l} KB | ${c}`]?.tries || 0} of ${wanted(l)} tries`);
+  const worse = Object.values(r.sum).flatMap((s) => (s.broken || []).filter((x) => /^FAILED|^unknown|^not read/.test(x.aside || '')));
+  if (worse.length) throw new Error(`FOR MILES: a broken try with a loss or with saves not found: ${JSON.stringify(worse)}`);
+  if (gated) { // a failed try is in `errors` and in the log, and a spare one stood in for it: only the count decides
+    const short = levels.flatMap((l) => cases.map((c) => [l, r.sum[`${l} KB | ${c}`]?.tries || 0]).filter(([, x]) => x < wanted(l)));
+    if (short.length) throw new Error(`NOT COMPLETE: ${short.map(([l, x]) => `${l} KB has ${x} of ${wanted(l)} tries`).join(', ')}; ${r.errors} failed`);
+    return;
+  }
   if (r.errors || r.outOfTime) throw new Error(`NOT COMPLETE: ${r.errors} failed tries, ${r.outOfTime} not run`);
 }
