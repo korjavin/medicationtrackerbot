@@ -12,7 +12,7 @@ import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const PLAN = { // [kind, store, how the early stops fall, how many of them, tries per arm]
-  pilot: [['real', 'whole', null, 0, 1], ['half', 'real', null, 0, 1], ['healthy', 'whole', 'aimed', 5, 1], ['bad', 'hand', 'aimed', 2, 2]],
+  pilot: [['real', 'whole', null, 0, 5], ['half', 'real', null, 0, 1], ['healthy', 'whole', 'aimed', 5, 1], ['bad', 'hand', 'aimed', 2, 2]],
   real: [['real', 'whole', null, 0, 150], ['half', 'hand', null, 0, 20], ['half', 'real', null, 0, 20]],
   early: [['healthy', 'whole', 'spread', 2, 60], ['healthy', 'whole', 'aimed', 2, 100], ['healthy', 'whole', 'aimed', 5, 40]],
   bad: [['bad', 'hand', 'spread', 2, 35], ['bad', 'real', 'spread', 2, 35], ['bad', 'hand', 'aimed', 2, 35], ['bad', 'real', 'aimed', 2, 35], ['bad', 'hand', 'aimed', 5, 20]],
