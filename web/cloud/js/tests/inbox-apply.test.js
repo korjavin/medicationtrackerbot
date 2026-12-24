@@ -3914,6 +3914,15 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             expect(p.replies()).toEqual([UNSURE_TEXT]);
         });
 
+        it('one dose saved and named twice, another one there already: check the app', async () => {
+            const evening = SLOT_UNIX + 3 * 3600;
+            const records = await planned({ times: '{"type":"daily","times":["00:00","03:00"]}' });
+            await createIntakeDomain({ records, now: () => evening * 1000, timeZone: 'UTC', via: 'app' }).act({ occIds: [`intake-med-a-${evening}`], action: 'take' });
+            const p = await run([logPast(), act(), act(), logPast({}, evening), act(`intake-med-a-${evening}`)], { records, now: 10 });
+            expect(await p.taken()).toHaveLength(2);
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
+        });
+
         it('the refusal tells the model to keep the time the person named', async () => {
             const router = createInboxRouter({ accountId: 'a' }, { records: await planned(), now: () => DRAIN_MS, timeZone: 'UTC' });
             await expect(router('/api/medications/log-past', 'POST', { medication_id: 'med-a', taken_at: SLOT_ISO })).rejects.toThrow('and the same taken_at');

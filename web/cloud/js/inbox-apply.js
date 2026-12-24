@@ -713,17 +713,14 @@ async function repeatedDoses(run, records) {
     if (run.savedDoses.has(key)) times.set(key, { n: (times.get(key)?.n || 0) + 1, row });
   }
   const repeats = [...times.values()].filter((t) => t.n > 1);
-  const missing = new Map();
+  let missing = 0;
   for (const medId of new Set(refused.map((c) => c.medId))) {
     const calls = refused.filter((c) => c.medId === medId);
     const { planned, extra } = takenAfter(run.calls, calls[0]);
-    const n = calls.length - extra - [...planned].filter((id) => run.savedDoses.has(id)).length;
-    if (n > 0) missing.set(medId, n);
+    missing += Math.max(0, calls.length - extra - [...planned].filter((id) => run.savedDoses.has(id)).length);
   }
-  const meds = new Set([...missing.keys(), ...repeats.map((t) => String(t.row && t.row.medication_id))]);
-  if (!meds.size) return '';
-  return meds.size === 1 && repeats.length < 2 && repeats.every((t) => t.n === 2 && isMarked(t.row))
-    && [...missing.values()].every((n) => n === 1) ? 'once' : 'more';
+  if (!repeats.length && !missing) return '';
+  return repeats.length + missing === 1 && repeats.every((t) => t.n === 2 && isMarked(t.row)) ? 'once' : 'more';
 }
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure
