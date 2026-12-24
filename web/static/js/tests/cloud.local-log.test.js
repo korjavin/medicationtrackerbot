@@ -322,7 +322,18 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await vi.waitFor(async () => expect(await waitingIds()).toEqual(['huge']));
             expect(sentIds()).not.toContain('huge');
             expect(bodyOf('w-81').weight).toBe(81);
-            expect(lines).toEqual(['app log: too large, 1 waiting']);
+            const row = (await readAllLocalRecords()).find((r) => r.recordId === 'huge');
+            expect(lines).toEqual([`app log: one record too large (weight, ${JSON.stringify(row).length} characters), 1 waiting`]);
+        });
+
+        it('a row over max of a type the app does not know: the line does not repeat the type', async () => {
+            await logged();
+            shell.log.max = 3000;
+            shell.log.maxAppend = 2000;
+            await logged();
+            await port().put('text from a file', { recordId: 'huge', clientTs: Date.now(), deleted: false, notes: 'x'.repeat(4000) });
+            await vi.waitFor(() => expect(lines).toHaveLength(1));
+            expect(lines[0]).toMatch(/^app log: one record too large \(unlisted type, \d+ characters\), 1 waiting$/);
         });
 
         // Refused by the page's own measure, and by the shell.

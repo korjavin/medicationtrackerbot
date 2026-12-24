@@ -30,6 +30,7 @@ import {
 } from './sync.js';
 import { mayLog } from './local-state.js';
 import { diagLine } from './passkey-diag.js';
+import { VAULT_MANAGED_TYPES } from '../../domain/vault.js';
 
 const OP = 'log.append';
 // Past it a call counts as failed; sent again it is harmless (the log keeps the
@@ -147,7 +148,15 @@ export async function startLog({ win }) {
   const append = async (rows, entries, waiting) => {
     let reply;
     try {
-      if (rows.length === 1 && entries[0].body.length > max) throw new Error('too large'); // spares the message
+      if (rows.length === 1 && entries[0].body.length > max) { // not even sent
+        refused.add(rows[0].recordId);
+        // The one line that names a record type (rule P13a): no record should
+        // get this large, so it is a bug to find. The type is one of the app's
+        // fixed list, never text from the store; never an id or content.
+        const { type, body } = entries[0];
+        say(`one record too large (${VAULT_MANAGED_TYPES.has(type) ? type : 'unlisted type'}, ${body.length} characters)`);
+        return;
+      }
       reply = await call(OP, { gen, rows: entries });
     } catch (e) {
       if (!REFUSED.has(e?.message)) throw e;
