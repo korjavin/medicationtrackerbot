@@ -1166,12 +1166,12 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 expect(server.posts).toHaveLength(1);
             });
 
-            it('a held press whose click a busy page gets 3 s after the lift does nothing', async () => {
+            it('a held press whose click a busy page gets almost 3 s after the lift does nothing', async () => {
                 const { server, clock, fire } = await justAfterPause();
                 await fire('MouseEvent', 'pointerdown', 9950);
                 clock.mockReturnValue(12000);
                 await fire('MouseEvent', 'pointerup', 12000);
-                clock.mockReturnValue(15005);
+                clock.mockReturnValue(15000);
                 await fire('MouseEvent', 'click', 12005, { detail: 1 });
                 expect(server.posts).toHaveLength(1);
             });
@@ -1209,6 +1209,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 ['a click without its own pointerdown, after a tap in the pause', 10190, 1, 'clicked'],
                 ['a click no pointer made, a finger having gone down in the pause', 10190, 0, true],
                 ['a click without its own pointerdown, 15 s after a finger down in the pause whose lift never came', 24950, 1, true, 24950],
+                ['the same after the phone slept, the click\'s clock 10 s behind', 15000, 1, true, 25000],
                 ['a clock left behind by a sleeping phone', 5, 1, false, 11600],
             ])('a press after the pause always works: %s', async (_name, at, detail, downInPause = false, now = 10200) => {
                 const { server, clock, fire } = await justAfterPause();
