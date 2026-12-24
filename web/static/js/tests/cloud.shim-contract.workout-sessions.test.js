@@ -3346,6 +3346,51 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
             expect(await stored(session)).toMatchObject({ notes: 'left knee', sets_completed: 2 });
         });
 
+        it('the logs are read again under the field, then Back: stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            type('left knee');
+            const st = env.window.WorkoutSessionsState;
+            st.logs = st.logs.map((l) => ({ ...l })); // as showWorkoutSessionModal, before it draws
+            await LEAVE.Back();
+            expect((await stored(session)).notes).toBe('left knee');
+        });
+
+        it('typed on an exercise just added, while its save and the re-read run, then Back: stored', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            const real = records.put.bind(records);
+            vi.spyOn(records, 'put').mockImplementation(async (recordType, row) => {
+                if (recordType === 'exerciselog') await new Promise((r) => { setTimeout(r, 200); });
+                return real(recordType, row);
+            });
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            const input = await vi.waitFor(() => {
+                const el = env.document.querySelector('#exercise-log-2 .wg-workouts-session-exercise__field--notes input');
+                expect(el).not.toBeNull();
+                return el;
+            });
+            input.focus();
+            input.value = 'left knee';
+            await adding;
+            expect(input.isConnected).toBe(false); // drawn anew from the re-read
+            expect(env.document.querySelector('#exercise-log-2 .wg-workouts-session-exercise__field--notes input').value).toBe('left knee');
+            await LEAVE.Back();
+            const { logs } = await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`);
+            expect(logs.filter((l) => l.exercise_name === 'Dip').map((l) => l.notes)).toEqual(['left knee']);
+        });
+
+        it('a note changed elsewhere, the field focused but not typed in: the re-read one stays', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await tap(0, 0);
+            field().focus();
+            const st = env.window.WorkoutSessionsState;
+            st.logs = st.logs.map((l, i) => (i ? l : { ...l, notes: 'from the tablet' }));
+            await LEAVE.Back();
+            expect(st.logs[0].notes).toBe('from the tablet');
+        });
+
         it('the overview opens and closes: the note is still in the field and stored', async () => {
             const { session } = await startWorkout();
             await open(session);

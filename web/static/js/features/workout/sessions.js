@@ -1385,10 +1385,16 @@ function _buildSessionExerciseCard(log, index) {
     notesInput.value = log.notes || '';
     notesInput.placeholder = 'Add notes...';
     notesInput.maxLength = 200;
+    const drawn = notesInput.value;
+    let typed = false;
     notesInput._takeNote = () => {
-        // By the log itself: an exercise deleted above moves the index.
-        const at = window.WorkoutSessionsState.logs.indexOf(log);
-        if (at >= 0 && notesInput.value !== (log.notes || '')) updateLocalLog(at, 'notes', notesInput.value);
+        // Not by index: an exercise deleted above moves it. A re-read of the session
+        // (exercise added) brings new log objects while this field is still up.
+        const logs = window.WorkoutSessionsState.logs;
+        const at = logs.includes(log) ? logs.indexOf(log)
+            : logs.findIndex((l) => _suggestKey(l) === _suggestKey(log));
+        typed = typed || notesInput.value !== drawn;
+        if (typed && at >= 0 && notesInput.value !== (logs[at].notes || '')) updateLocalLog(at, 'notes', notesInput.value);
     };
     notesInput.addEventListener('change', notesInput._takeNote);
 
@@ -2784,6 +2790,7 @@ async function showWorkoutSessionModal(sessionId) {
         }
 
         const oldLogs = sameSession ? st.logs : [];
+        const onScreen = sameSession && !!st.data; // closing sets data to null
         window.WorkoutSessionsState.logs = data.logs || [];
         window.WorkoutSessionsState.data = data.session;
         // The plan names ride on the details envelope, not the session row:
@@ -2914,6 +2921,7 @@ async function showWorkoutSessionModal(sessionId) {
         }
 
         renderWorkoutSessionHeader({ ...data.session, group_name: data.group_name });
+        if (onScreen) _takeTypedNote(); // typed while the session was read again
         renderWorkoutSessionLogs(logsContainer);
         _renderRest();
 
