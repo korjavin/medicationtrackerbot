@@ -175,8 +175,8 @@ passes through our server to Telegram in the clear (a chat bot cannot be
 end-to-end encrypted). This includes the assistant's answers, with any health
 data in them. The text of a coming Telegram reminder is stored on our server in
 a form we can read until it is sent or you unlink Telegram; with detailed
-reminders it includes medication names. This can be later than its time, for
-example if our server is down or can't update its database. A copy can remain in our backups until
+reminders it includes medication names. It can stay longer, for example if
+our server is down or can't update its database. A copy can remain in our backups until
 they expire, within 30 days. If the reminder repeats, the text for
 the repeat is kept the same way until it is sent or the dose is
 recorded. We keep only opaque ids for 48 hours so a tap on "Taken" still works. A
