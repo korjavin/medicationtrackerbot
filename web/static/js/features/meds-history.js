@@ -1168,6 +1168,7 @@ async function updateIntakeHistory() {
             await _rollbackOptimistic(handles);
         }
         refreshMedsAfterMutation();
+        _startDosePause();
         closeMedicationConfirmModal();
     });
 }
@@ -1365,6 +1366,7 @@ async function snoozeMedicationConfirm() {
         if (!failed.size) safeToast(`Snoozed for ${MED_SNOOZE_MINUTES} minutes`, 'info');
 
         refreshMedsAfterMutation();
+        _startDosePause();
         closeMedicationConfirmModal();
     });
 }

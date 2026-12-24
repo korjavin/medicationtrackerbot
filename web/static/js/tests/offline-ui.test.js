@@ -240,6 +240,36 @@ describe('Offline UI indicators', () => {
       }
     });
 
+    it('tapPause: Undo goes by the tap\'s own time: one made in the pause does nothing even when it arrives after it', () => {
+      const { window, cleanup } = loadSyncEnv();
+      const timers = [];
+      window.setTimeout = (fn) => { timers.push(fn); return timers.length; };
+      const clock = vi.spyOn(window.performance, 'now');
+      try {
+        const onClick = vi.fn();
+        const btn = window.SyncManager.showToast('Aspirin taken', 'success', { action: { label: 'Undo', onClick }, tapPause: true })
+          .root.querySelector('.wg-toast__undo');
+        // timeStamp on performance.now()'s clock, as in a browser (jsdom's is not).
+        const fire = (name, at) => {
+          const e = new window.MouseEvent(name, { bubbles: true, detail: 1 });
+          Object.defineProperty(e, 'timeStamp', { value: at });
+          btn.dispatchEvent(e);
+        };
+        clock.mockReturnValue(10000);
+        timers[0]();
+        clock.mockReturnValue(10200);
+        fire('click', 9400);
+        fire('pointerdown', 9950);
+        fire('click', 10100);
+        expect(onClick).not.toHaveBeenCalled();
+        fire('pointerdown', 10150);
+        fire('click', 10180);
+        expect(onClick).toHaveBeenCalledOnce();
+      } finally {
+        cleanup();
+      }
+    });
+
     it('auto-dismisses after duration and caps the stack at three', async () => {
       const { window, document, cleanup } = loadSyncEnv();
       try {

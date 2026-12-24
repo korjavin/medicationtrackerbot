@@ -713,6 +713,25 @@ function reportAnswer(about, lines) {
     if (row) row.dispatchEvent(new CustomEvent('feedback:report-answer', { detail: { about, answer: lines.join('\n') } }));
 }
 
+// The 1.5 s pauses after a dose action (features/meds.js, showToast's
+// tapPause; bd med-jr5c): did this click or key press belong to a pause that
+// ended at `endedAt`? A busy page delivers a tap made in the pause only after
+// it, and a finger can go down in it and up after it, so the finger-down time
+// decides (event.timeStamp, on performance.now()'s clock). It must never lock a
+// dose: without a usable time the press counts as made now, and a clock that
+// runs apart (the phone slept) can only matter this shortly after the pause.
+const TAP_PAUSE_LATE_MS = 1500;
+let _tapDownAt = 0; // module-state: when the last finger went down, 0 = no tap under way
+if (typeof document !== 'undefined') {
+    document.addEventListener('pointerdown', (e) => { _tapDownAt = e.timeStamp; }, true);
+    document.addEventListener('pointercancel', () => { _tapDownAt = 0; }, true);
+}
+function pressedInPause(e, endedAt) {
+    // detail 0: a click no pointer made (keyboard, screen reader, el.click()).
+    const at = (e.type === 'click' && e.detail > 0 && _tapDownAt) || e.timeStamp;
+    return at > 0 && at < endedAt && performance.now() - endedAt < TAP_PAUSE_LATE_MS;
+}
+
 if (typeof window !== 'undefined') {
     window.escapeHtml = escapeHtml;
 }

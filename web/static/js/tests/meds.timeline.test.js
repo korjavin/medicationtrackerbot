@@ -1005,7 +1005,8 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             ];
             const dueRow = () => card(env.document).querySelector('.wg-timeline__row[data-state="due"]');
             const press = (label) => button(dueRow(), label);
-            const pausedButtons = () => [...env.document.querySelectorAll('#med-timeline-list .wg-btn')]
+            // The buttons and, for a screen reader, the tappable rows.
+            const pausedButtons = () => [...env.document.querySelectorAll('#med-timeline-list .wg-btn, #med-timeline-list .wg-timeline__row[role="button"]')]
                 .filter((b) => b.closest('.wg-timeline__row, .wg-timeline__bulk'))
                 .map((b) => b.getAttribute('aria-disabled'));
 
@@ -1089,13 +1090,73 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 expect(server.posts[1].occ_ids).toEqual([noon]);
             });
 
+            // WebView 124 on a slow emulator: the page was busy across the end
+            // of the pause and got a tap made 0.9 s after the first only then.
+            // The pause ended a moment ago; `at` is on performance.now()'s clock,
+            // as a browser's timeStamp is (jsdom's is not).
+            const justAfterPause = async () => {
+                const server = await serve(threeSlots());
+                const pause = holdTapPause(env.window);
+                press('Take').click();
+                await vi.waitFor(() => expect(server.posts).toHaveLength(1));
+                await settle();
+                await settle();
+                const clock = vi.spyOn(env.window.performance, 'now');
+                clock.mockReturnValue(10000);
+                pause.end();
+                clock.mockReturnValue(10200);
+                const fire = async (Type, name, at, init = {}) => {
+                    const e = new env.window[Type](name, { bubbles: true, cancelable: true, ...init });
+                    Object.defineProperty(e, 'timeStamp', { value: at });
+                    press('Take').dispatchEvent(e);
+                    await settle();
+                };
+                return { server, clock, fire };
+            };
+
+            it('a press made in the pause but delivered after it does nothing: a late click, a finger down in it and up after it, a late key', async () => {
+                const { server, fire } = await justAfterPause();
+                await fire('MouseEvent', 'click', 9400, { detail: 1 });
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'click', 10100, { detail: 1 });
+                const key = new env.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+                Object.defineProperty(key, 'timeStamp', { value: 9400 });
+                press('Take').dispatchEvent(key);
+                expect(key.defaultPrevented).toBe(true);
+                expect(server.posts).toHaveLength(1);
+                // The next finger goes down after the pause.
+                await fire('MouseEvent', 'pointerdown', 10150);
+                await fire('MouseEvent', 'click', 10180, { detail: 1 });
+                expect(server.posts).toHaveLength(2);
+            });
+
+            it.each([
+                ['no timeStamp', undefined, 0],
+                ['timeStamp 0', 0, 0],
+                ['timeStamp NaN', NaN, 0],
+                ['a Date timeStamp', NOW, 1],
+                ['a click no pointer made, a finger having gone down in the pause', 10190, 0, true],
+                ['a clock left behind by a sleeping phone', 5, 1, false, 11600],
+            ])('a press after the pause always works: %s', async (_name, at, detail, downInPause = false, now = 10200) => {
+                const { server, clock, fire } = await justAfterPause();
+                if (downInPause) await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(now);
+                await fire('MouseEvent', 'click', at, { detail });
+                await vi.waitFor(() => expect(server.posts).toHaveLength(2));
+            });
+
             it.each([
                 ['Take', () => env.window.confirmSelectedMedications()],
                 ['Skip', () => env.window.skipSelectedMedications()],
-            ])('%s in the dose sheet: the page behind is paused when a slow save closes it', async (_name, act) => {
-                const server = await serve(threeSlots());
+                ['Snooze', () => env.window.snoozeMedicationConfirm()],
+                ['An edit', () => {
+                    env.document.querySelector('#med-confirm-state [data-dose-state="pending"]').click();
+                    return env.window.updateIntakeHistory();
+                }, 'taken'],
+            ])('%s in the dose sheet: the page behind is paused when a slow save closes it', async (_name, act, state = 'due') => {
+                const server = await serve([...threeSlots(), berlin(4, '2026-10-22', '13:00', 'taken', { takenAt: '2026-10-22T11:02:00.000Z' })]);
                 const pause = holdTapPause(env.window);
-                dueRow().click();
+                env.document.querySelector(`#med-timeline-list .wg-timeline__row[data-state="${state}"]`).click();
                 expect(modalOpen()).toBe(true);
                 const release = server.hold();
                 const done = act();
@@ -1104,8 +1165,9 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 release();
                 await done;
                 expect(modalOpen()).toBe(false);
-                press('Take').click();
-                dueRow().click();
+                const take = button(card(env.document), 'Take');
+                take.click();
+                take.closest('.wg-timeline__row').click();
                 await settle();
                 expect(server.posts).toHaveLength(1);
                 expect(modalOpen()).toBe(false);

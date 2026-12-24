@@ -11,7 +11,7 @@ steps:
 invariants:
   - Each quick pair logs or skips only the dose of the first tap; the dose that moves up is neither taken nor skipped, its sheet does not open and no workout starts
   - For 1.5 s after the next dose appears, the buttons of the Timeline's doses and of Today's whole Next up are grey and ignore taps, Enter and Space, and so do the rows; names and times stay readable
-  - Taps in that time do nothing later either and do not make it longer; neither does a sync
+  - Taps in that time do nothing later either, also when a busy phone delivers them after it, and do not make it longer; neither does a sync
   - The Undo of the message after a dose action is grey and ignores taps for its first 1.5 s; the dose stays logged, and a tap there does not reach what lies behind; the message stays its usual time after that
   - One tap after the pause acts on the dose shown
   - A Take that could not be saved comes back and can be taken again after the pause

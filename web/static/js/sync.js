@@ -277,8 +277,12 @@ const SyncManager = {
 
         const actions = o.actions || (o.action ? [o.action] : []);
         const pause = o.tapPause && actions.length ? 1500 : 0;
+        let pauseEnded = 0;
         if (pause) {
-            setTimeout(() => toast.querySelectorAll('[aria-disabled]').forEach((b) => b.removeAttribute('aria-disabled')), pause);
+            setTimeout(() => {
+                pauseEnded = performance.now();
+                toast.querySelectorAll('[aria-disabled]').forEach((b) => b.removeAttribute('aria-disabled'));
+            }, pause);
         }
         for (const a of actions) {
             const btn = document.createElement('button');
@@ -286,8 +290,8 @@ const SyncManager = {
             btn.className = 'wg-toast__undo';
             btn.textContent = a.label;
             if (pause) btn.setAttribute('aria-disabled', 'true');
-            btn.addEventListener('click', () => {
-                if (btn.hasAttribute('aria-disabled')) return;
+            btn.addEventListener('click', (e) => {
+                if (btn.hasAttribute('aria-disabled') || (pauseEnded && pressedInPause(e, pauseEnded))) return;
                 if (gone) return; // one action per toast, even on a double tap
                 dismiss();
                 if (typeof a.onClick === 'function') a.onClick();

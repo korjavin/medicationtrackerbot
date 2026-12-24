@@ -735,11 +735,13 @@ function _tlManualRow(medId, takenAt) {
 const MEDS_TAP_PAUSE_MS = 1500;
 const MEDS_TAP_PAUSE_AREAS = ['#med-timeline-list .wg-timeline__row', '#med-timeline-list .wg-timeline__bulk', '[data-section="next-up"]'];
 let _dosePauseTimer = null; // module-state: the running tap pause, null = none
+let _dosePauseEnded = 0; // module-state: when the last one ended (performance.now), for pressedInPause
 
 function _startDosePause() {
     clearTimeout(_dosePauseTimer);
     _dosePauseTimer = setTimeout(() => {
         _dosePauseTimer = null;
+        _dosePauseEnded = performance.now();
         _paintDosePause(document);
     }, MEDS_TAP_PAUSE_MS);
     _paintDosePause(document);
@@ -747,16 +749,17 @@ function _startDosePause() {
 
 // aria-disabled, not disabled: the look is the same and the focus stays.
 function _paintDosePause(root) {
-    root.querySelectorAll(MEDS_TAP_PAUSE_AREAS.map((s) => `${s} .wg-btn`).join(',')).forEach((btn) => {
-        if (_dosePauseTimer) btn.setAttribute('aria-disabled', 'true');
-        else btn.removeAttribute('aria-disabled');
+    root.querySelectorAll(MEDS_TAP_PAUSE_AREAS.map((s) => `${s} .wg-btn,${s} [role="button"],${s}[role="button"]`).join(',')).forEach((el) => {
+        if (_dosePauseTimer) el.setAttribute('aria-disabled', 'true');
+        else el.removeAttribute('aria-disabled');
     });
 }
 
 // Capture: a tap on a paused button falls through to the row behind it
 // (pointer-events: none), which would open that dose's sheet.
 ['click', 'keydown'].forEach((type) => document.addEventListener(type, (e) => {
-    if (!_dosePauseTimer || (type === 'keydown' && e.key !== 'Enter' && e.key !== ' ')) return;
+    if (type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return;
+    if (!_dosePauseTimer && !pressedInPause(e, _dosePauseEnded)) return;
     if (!e.target.closest || !e.target.closest(MEDS_TAP_PAUSE_AREAS.join(','))) return;
     e.preventDefault();
     e.stopPropagation();

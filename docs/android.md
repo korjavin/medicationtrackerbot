@@ -1094,7 +1094,10 @@ the same way.
 - **`meds-second-tap`** (on its own; bd med-jr5c): two `adb input tap`s 120, 300 and
   900 ms apart on Take and Skip, on the Timeline and on Today, also where the toast
   comes up: only the first may write, and one tap after the pause writes once.
-  `results.secondTap.rows` has the gap the page saw and the writes of each try.
+  Then 48 more tries on Today's Take. In part of the tries the page is kept busy
+  across the end of the pause, so that it gets the second tap only after it. All
+  tries are made and counted; `results.secondTap.rows` has for each the gap the
+  page saw, how late the clicks came and the writes, `counts` the sums per place.
   WebView 113 and 124.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
