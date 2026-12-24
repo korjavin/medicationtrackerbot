@@ -77,7 +77,7 @@ see?*) restates **this** promise and never a broader one.
 
 > **The promise.** Your vault — every health record you store and sync — is
 > end-to-end encrypted. The keys never leave your devices, and the server holds
-> only ciphertext it cannot open. Optional integrations you turn on reach
+> it as ciphertext it cannot open. Optional integrations you turn on reach
 > outside that vault and have separately disclosed boundaries.
 
 The first sentence is unconditional and true: `web/cloud/js/crypto.js` generates

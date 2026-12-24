@@ -1001,9 +1001,9 @@
                 <strong>The promise, and its edges.</strong> Your vault — every health record you
                 store and sync — is end-to-end encrypted. The keys never leave your devices, and the
                 server holds your vault as ciphertext it cannot open. Optional integrations you turn on reach
-                outside that vault, and here they are, in full: <strong>Telegram</strong> (message
-                text crosses the relay in the clear both ways, and the bot token is sealed under a
-                server-held key, not your vault key); <strong>trial AI</strong> and
+                outside that vault, and here are the main ones: <strong>Telegram</strong> (message
+                text crosses the relay in the clear both ways, a Mi Band backup you send the bot is opened
+                on our server, and the bot token is sealed under a server-held key, not your vault key); <strong>trial AI</strong> and
                 <strong>trial voice</strong>, where your prompt, meal photo, or audio travels to
                 <em>our</em> AI provider or ElevenLabs account; text and photos go through our server; the <strong>hosted Claude
                 connector</strong>, where we run the bridge and therefore see query and response
@@ -1017,7 +1017,8 @@
                 <em>What our server can see</em>. None of them gets the key to the vault, but Telegram's
                 assistant, a voice call and a connected AI app can receive any record they look up. Your own
                 provider key takes us out of the AI and food paths specifically — it does not affect
-                Telegram, the hosted connector, RxNav, or the operational metadata any hosted service
+                Telegram, voice calls (the text of the conversation still passes through our server),
+                the hosted connector, RxNav, or the operational metadata any hosted service
                 sees. Beyond that: we don't govern any
                 third party's retention, and web-delivered crypto trusts the origin — we mitigate and
                 disclose it. Self-hosting means the trust is yours to hold.

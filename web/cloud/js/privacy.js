@@ -48,7 +48,7 @@ export const PRIVACY_CATEGORIES = [
   {
     key: 'leaves',
     title: 'What leaves your device to others',
-    intro: 'A few features talk from your browser straight to a third party, because you supplied the key. The answers in a voice call are the exception: they pass through the operator\'s server. You choose whether to use them.',
+    intro: 'A few features talk from your browser straight to a third party, because you supplied the key. Voice calls are the exception: the text of the conversation passes through the operator\'s server. You choose whether to use them.',
   },
 ];
 
