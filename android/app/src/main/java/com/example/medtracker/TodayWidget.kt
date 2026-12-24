@@ -8,6 +8,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.UserManager
 import android.util.Log
 import android.util.SizeF
@@ -90,6 +92,8 @@ class TodayWidget : AppWidgetProvider() {
         /** Tests move it. */
         internal var clock: () -> Long = System::currentTimeMillis
         private fun now() = clock() / 1000
+        /** The live page replays the queue and then sends a new list. Tests move it. */
+        internal var tellPage: (String) -> Unit = { Push.live?.get()?.notificationAction(it) }
 
         /**
          * widget.set from [host]'s page (MainActivity checked the caller): true = stored, false = nothing
@@ -109,9 +113,9 @@ class TodayWidget : AppWidgetProvider() {
             // refuse every list until real time catches up (contract note on med-3p2h.2).
             if (stored != null && plan.generatedAt < stored && stored <= now() + CLOCK_AHEAD) return null.also { Log.w("TodayWidget", "older list refused") }
             settle(c, plan)
-            // Same second: made after the ack, the page builds the list once its replay is done. A dose it still
-            // calls open is open. An ack far ahead is void like a list.
-            val acked = acked(c).filter { it.getLong("ackUnix").let { t -> t > plan.generatedAt && t <= now() + CLOCK_AHEAD } }
+            // Same second: whole seconds do not tell whether the list is from before the replay, so the Take still
+            // counts. An ack far ahead is void like a list.
+            val acked = acked(c).filter { it.getLong("ackUnix").let { t -> t >= plan.generatedAt && t <= now() + CLOCK_AHEAD } }
             if (!store(c).edit().putString(LIST, plan.json().toString()).putString(HOST, host).putLong(ARRIVED, now())
                     .putString(ACKED, JSONArray(acked).toString()).commit()) {
                 // Full phone: the new list is in memory only, the old one is on the disk and would be back with the
@@ -120,6 +124,12 @@ class TodayWidget : AppWidgetProvider() {
                 return false
             }
             refresh(c)
+            // Such a list with the dose open may also be the page's answer that it did not log the Take: its next
+            // list, a second later, decides. That one is newer than the ack, so this asks once.
+            val open = plan.days.flatMap { it.items }.flatMap { i -> i.open.map { i.slotUnix to it.medId } }.toSet()
+            if (acked.any { a -> a.getLong("ackUnix") == plan.generatedAt && strings(a, "medIds").any { (a.getLong("slotUnix") to it) in open } }) {
+                Handler(Looper.getMainLooper()).postDelayed({ tellPage(host) }, 1000)
+            }
             return true
         }
 
@@ -262,7 +272,7 @@ class TodayWidget : AppWidgetProvider() {
             if (left.size == presses.size) return
             save(c, left, undoable = false)
             Log.i("TodayWidget", "handed over ${presses.size - left.size}, left ${left.size}")
-            if (queued && host != null) Push.live?.get()?.notificationAction(host)
+            if (queued && host != null) tellPage(host)
         }
 
         /** The queue takes one more without dropping its oldest. Everything that queues runs on the main thread. */

@@ -4,6 +4,7 @@
 // 3. the app opens (offline): one TAKEN record at the time of the tap, the stock down by one;
 // 4. a dose taken in the app, tapped again on the widget (an older list): still one record, the stock unchanged;
 //    then 50 presses of other buttons fill the queue in a Take's minute: it waits, and is stored with its own time;
+//    and the same dose taken on the widget and on the reminder, in both orders: one record;
 // 5. four hours late: Log opens the app and records nothing;
 // 6. erase, 7. switch to an account: a list accepted right before the clearing and a Take still in its minute.
 //    No name in the file or on the home screen, and the Take never reaches the queue or the next vault.
@@ -254,12 +255,70 @@ export default async function widgetTake(ctx) {
         `pressed ${pressedAt}, stored ${JSON.stringify(r.lisinopril)}`);
     });
 
+    await ctx.step('4c. the same dose on the widget and on the reminder, in both orders: one dose', async () => {
+      const takes = async () => (await queue()).split(TAKE).length - 1;
+      const posted = async (tag) => (await shell('dumpsys notification --noredact')).split('NotificationRecord(')
+        .some((n) => n.includes(`pkg=${pkg}`) && new RegExp(`tag=${tag}[\\s)]`).test(n));
+      const takeOnTheReminder = async (tag) => {
+        await shell('am start -W -a android.settings.SETTINGS'); // no widget behind the shade
+        await shell('cmd statusbar expand-notifications');
+        await sleep(1500);
+        if (!(await shows('Take', 3000))) await device.tap({ desc: /Expand.*/ });
+        await ctx.shot(`reminder-${tag.replace(':', '-')}`);
+        await device.tap({ text: 'Take' });
+        await until('the reminder gone', async () => !(await posted(tag)), 20_000);
+        await shell('cmd statusbar collapse');
+      };
+      const once = async (name, pressedAt) => {
+        page = await open();
+        await until(`${name} stored`, async () => (await state(page, name)).taken.length);
+        await until('an empty queue', async () => !(await takes()));
+        const got = await state(page, name);
+        expect(got.taken.length === 1 && Math.abs(got.taken[0] - pressedAt) <= 10 && got.stock === START_STOCK - 1, `${name}: pressed ${pressedAt}, stored ${JSON.stringify(got)}`);
+        return got;
+      };
+
+      // The widget first: its press is still in its minute when the reminder's button queues one.
+      await addMed(page, 'Bisoprolol', '12:30');
+      await listHas('Bisoprolol');
+      await closeApp();
+      await setClock(t1200 + 1800 + 5);
+      await home();
+      await ctx.waitFor({ text: 'Take' }, 30_000);
+      await until('the reminder', () => posted(`s:${t1200 + 1800}`), 90_000); // a saved Take would hold it back
+      const widgetAt = await deviceNow();
+      await device.tap({ text: 'Take' });
+      await ctx.waitFor({ text: 'Undo' }, 15_000);
+      await takeOnTheReminder(`s:${t1200 + 1800}`);
+      expect((await takes()) === 1 && (await presses()).includes('atMs'), 'not both presses there');
+      await home();
+      await until('the end of the minute', async () => !(await presses()).includes('atMs'), 240_000);
+      expect((await takes()) === 1, `${await takes()} Takes queued for one dose`);
+      r.widgetThenReminder = await once('Bisoprolol', widgetAt);
+
+      // The reminder first: the widget no longer offers the dose.
+      await addMed(page, 'Ramipril', '12:45');
+      await listHas('Ramipril');
+      await closeApp();
+      await setClock(t1200 + 2700 + 5);
+      await home();
+      await ctx.waitFor({ text: 'Take' }, 30_000);
+      await until('the reminder', () => posted(`s:${t1200 + 2700}`), 90_000);
+      const reminderAt = await deviceNow();
+      await takeOnTheReminder(`s:${t1200 + 2700}`);
+      expect((await takes()) === 1 && !(await presses()).includes('atMs'), 'the reminder\'s Take is not the one in the queue');
+      await home();
+      expect(await shows('All done today', 15_000), 'the widget does not count the reminder\'s Take');
+      expect(!(await shows('Take', 1000)), 'the widget still offers the dose');
+      r.reminderThenWidget = await once('Ramipril', reminderAt);
+    });
+
     await ctx.step('5. four hours late: Log opens the app and records nothing', async () => {
       await shell('svc wifi enable'); // the account of step 7 needs it
       await shell('svc data enable');
-      await addMed(page, 'Metformin', '12:30');
+      await addMed(page, 'Metformin', '13:00');
       await listHas('Metformin');
-      await setClock(t1200 + 1800 + 4 * 3600 + 60);
+      await setClock(t1200 + 3600 + 4 * 3600 + 60);
       await closeApp();
       await ctx.waitFor({ text: 'Log' }, 30_000);
       expect(!(await shows('Take', 500)), 'Take after four hours');

@@ -80,6 +80,7 @@ class TodayWidgetTest {
     @After
     fun cleared() {
         TodayWidget.clock = System::currentTimeMillis
+        TodayWidget.tellPage = {}
         Notifications.clear(c)
     }
 
@@ -402,8 +403,37 @@ class TodayWidgetTest {
         assertEquals("All done today", TodayWidget.frame(c).title)
         put(65, "m" to "open")
         assertEquals("a list from before the replay", "All done today", TodayWidget.frame(c).title)
-        put(70, "m" to "open")
+        put(71, "m" to "open")
         assertEquals("the page did not take it", Button.TAKE, row().button)
+    }
+
+    /** Whole seconds: a list from just before the replay may arrive after it. The page's next one decides. */
+    @Test
+    fun aListOfTheAcksOwnSecondDoesNotOfferTheTakeAgainAndThePageIsAskedOnceMore() {
+        var asked = 0
+        TodayWidget.tellPage = { asked++ }
+        fun wait() = shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2))
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(60)
+        TodayWidget.refresh(c)
+        at(70)
+        Notifications.ack(c, "a.test", JSONArray().put(queue().single().getString("id")))
+        asked = 0
+        put(70, "m" to "open")
+        assertEquals("All done today", TodayWidget.frame(c).title)
+        wait()
+        assertEquals("a refused Take must not stay taken", 1, asked)
+        put(70, "m" to "taken")
+        wait()
+        assertEquals("logged: nothing to ask", 1, asked)
+        // Undone in the app: the mark does not stick.
+        at(72)
+        put(72, "m" to "open")
+        assertEquals(Button.TAKE, row().button)
+        wait()
+        assertEquals(1, asked)
     }
 
     @Test

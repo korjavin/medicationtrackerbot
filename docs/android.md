@@ -564,7 +564,8 @@ tap beside the button opens the app on Today.
   notification buttons' path, with the time of the tap: never the vault, the page, the network or a second
   queue. It goes earlier when the app is in front and asks for the presses, after a boot, when the last widget is
   removed, or when the clock was set back. The row leaves once the press is on the queue's disk; until a
-  newer list arrives the widget counts the dose as taken. A reminder of exactly those doses does not ring in the minute.
+  newer list arrives the widget counts the dose as taken. A list of the same second as the page's acknowledgement does not end
+  that; if it still has the dose open, the shell asks the live page for one more list a second later. A reminder of exactly those doses does not ring in the minute.
 - **Phone full at the end of the minute:** the press stays with its time, the row says "phone full, not
   saved yet" (past midnight too, and never "All done today" with it), and every later hand-over tries
   again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "open the
