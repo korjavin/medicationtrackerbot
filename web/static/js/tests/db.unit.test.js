@@ -11,10 +11,47 @@ describe('db.js store behavior', () => {
     vi.useRealTimers();
   });
 
-  // bd med-4kmt.20: opened next to the records' database, it can lose them on a full phone.
-  it('without an account the page has no cache database to open', () => {
-    const { window, cleanup } = loadDbEnv({ local: true });
-    expect(window.MedTrackerDB).toBeUndefined();
+  // bd med-4kmt.20: opened next to the records' database, it can lose them on a
+  // full phone. Today and every optimistic save still go through these caches.
+  it('without an account every cache works from memory and the database is never touched', async () => {
+    const { window, cleanup, touched } = loadDbEnv({ local: true });
+    const { ApiCache, MedicationStore, IntakeHistoryStore, WorkoutStore, FoodProductsStore } = window.MedTrackerDB;
+    const data = { list: [1] };
+    await ApiCache.set('history_a', data);
+    data.list.push(2); // the caller's object is not the cache's
+    expect(await ApiCache.get('history_a')).toEqual({ list: [1] });
+    (await ApiCache.get('history_a')).list.push(3);
+    expect(await ApiCache.get('history_a')).toEqual({ list: [1] });
+    await ApiCache.setWithMeta('history_b', 'b', 5);
+    await ApiCache.set('bp', 'c');
+    expect(await ApiCache.getWithMeta('history_b')).toEqual({ data: 'b', timestamp: 5 });
+    expect(await ApiCache.get('nothing')).toBeNull();
+    expect(await ApiCache.keys('history_')).toEqual(['history_a', 'history_b']);
+    expect(await ApiCache.keys()).toEqual(['history_a', 'history_b', 'bp']);
+    expect((await ApiCache.findMostRecentByPrefix('history_')).key).toBe('history_a');
+    await ApiCache.clear('bp');
+    expect(await ApiCache.keys()).toEqual(['history_a', 'history_b']);
+    await ApiCache.clear();
+    expect(await ApiCache.keys()).toEqual([]);
+    await MedicationStore.saveCache([1]);
+    expect(await MedicationStore.getCache()).toEqual([1]);
+    await IntakeHistoryStore.saveCache('k', [2]);
+    expect(await IntakeHistoryStore.getCache('k')).toEqual([2]);
+    await WorkoutStore.saveCache('k', [3]);
+    expect(await WorkoutStore.getCache('k')).toEqual([3]);
+    await FoodProductsStore.saveCache([4]);
+    expect(await FoodProductsStore.getCache()).toEqual([4]);
+    await FoodProductsStore.clearCache();
+    expect(await FoodProductsStore.getCache()).toBeNull();
+    expect(touched()).toBe(0);
+    cleanup();
+  });
+
+  it('with an account the caches stay in the database', async () => {
+    const { window, cleanup, touched } = loadDbEnv();
+    await window.MedTrackerDB.ApiCache.set('bp', 1);
+    expect(await window.MedTrackerDB.ApiCache.get('bp')).toBe(1);
+    expect(touched()).toBeGreaterThan(0);
     cleanup();
   });
 

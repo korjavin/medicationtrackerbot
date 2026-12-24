@@ -981,8 +981,9 @@ class MainActivity : Activity() {
         if (msg.optString("op") == "app.restart") {
             if (!LocalOrigin.opAllowed("app.restart", local)) return answer(null, "unsupported: app.restart")
             val args = msg.optJSONObject("args")
+            val on = { key: String -> args?.opt(key) == true }
             // outbound: a picker or print screen is on its way up, before onPause.
-            return AppRestart.run(this, args?.opt("fresh") == true, args?.opt("full") == true, resumed && !outbound, prefs, diagPrefs, ::diag) {
+            return AppRestart.run(this, on("fresh"), on("quiet"), on("full"), resumed && !outbound, prefs, diagPrefs, ::diag) {
                 // destroy() only posts the work to this thread, which ends first; terminate() ends the page's process.
                 web.webViewRenderProcess?.terminate()
                 web.destroy()

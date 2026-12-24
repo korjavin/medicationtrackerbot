@@ -99,8 +99,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             }
             if (op === 'app.restart') {
                 if (!s.ops.includes(op)) throw new Error('unsupported: app.restart');
-                if (!args?.fresh) s.note = true;
-                s.nextFull = args?.full === true;
+                if (!args?.fresh && !args?.quiet) { s.note = true; s.nextFull = args?.full === true; } // quiet keeps what is owed
                 s.next = args?.fresh ? 2 : Math.min(s.restarts + 1, 3);
                 return new Promise(() => {});
             }
@@ -1409,6 +1408,139 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(opened.mock.calls.map(([name]) => name)).toEqual(['medtracker-cloud']);
                 for (const other of others) expect(other).not.toHaveBeenCalled();
                 feedback.__resetDrainForTest();
+            });
+
+            // The engine's close can come right after a failed read, and carries out
+            // an opening asked for before it (W15).
+            describe('the first read of a start fails', () => {
+                const failures = [
+                    ['the opening', () => vi.spyOn(Object.getPrototypeOf(indexedDB), 'open').mockImplementationOnce(() => { throw new DOMException('Internal error', 'UnknownError'); })],
+                    ['the transaction, on a closed connection', () => {
+                        const real = globalThis.IDBDatabase.prototype.transaction;
+                        vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementationOnce(function closing() { this.close(); return real.call(this, 'records'); });
+                    }],
+                ];
+                async function firstFails(fail) {
+                    await withRecords();
+                    closePage();
+                    dropCachedDb();
+                    fail();
+                    const opened = vi.spyOn(Object.getPrototypeOf(indexedDB), 'open');
+                    return () => opened.mock.calls.length;
+                }
+
+                it.each(failures)('%s: one opening, one quiet restart, and the start after it says nothing', async (_, fail) => {
+                    canRestart();
+                    const opens = await firstFails(fail);
+                    boot(); // never has a verdict
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ quiet: true }]));
+                    await pause(2_300);
+                    expect(opens()).toBe(1);
+                    expect(restarts()).toHaveLength(1);
+                    expect(env.window.document.querySelector('.wg-held')).toBeNull();
+                    dropCachedDb(); // the connection ended with the process
+                    await bootRestarted();
+                    expect(verdict).toBe('start');
+                    expect(notes()).toBe(0);
+                    expect((await rows()).length).toBeGreaterThan(0);
+                });
+
+                it.each(failures)('%s, already restarted once: held at once, not opened again, no restart by itself', async (_, fail) => {
+                    canRestart();
+                    const opens = await firstFails(fail);
+                    shell.restarts = 1;
+                    await boot();
+                    await expectHeld('unreadable');
+                    expect(opens()).toBe(1);
+                    expect(restarts()).toEqual([]);
+                    [...env.window.document.querySelectorAll('.wg-held button')].find((b) => b.textContent === 'Try again').click();
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ fresh: true }]));
+                    expect(opens()).toBe(1);
+                });
+
+                it('behind the app lock nothing is opened; after the unlock a failed first read restarts as ever', async () => {
+                    canRestart();
+                    const opens = await firstFails(failures[0][1]);
+                    shell.locked = true;
+                    await boot();
+                    expect(verdict).toBe('locked');
+                    expect(opens()).toBe(0);
+                    expect(restarts()).toEqual([]);
+                    shell.locked = false;
+                    env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+                    boot(); // the reload
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ quiet: true }]));
+                    expect(opens()).toBe(1);
+                });
+
+                it('a slow read is waited for: no restart, no second opening', async () => {
+                    canRestart();
+                    const real = Object.getPrototypeOf(indexedDB).open;
+                    const opens = await firstFails(() => {});
+                    Object.getPrototypeOf(indexedDB).open.mockImplementationOnce(function slow(...args) {
+                        const req = real.apply(this, args);
+                        const wrap = {};
+                        req.onupgradeneeded = () => {};
+                        req.onsuccess = () => setTimeout(() => { wrap.result = req.result; wrap.onsuccess(); }, 1_500);
+                        return wrap;
+                    });
+                    await boot();
+                    expect(verdict).toBe('start');
+                    expect(opens()).toBe(1);
+                    expect(restarts()).toEqual([]);
+                });
+
+                it.each(failures)('%s, the restart refused: the second try, as before', async (_, fail) => {
+                    canRestart();
+                    shell.on['app.restart'] = () => { throw new Error('forbidden'); };
+                    const opens = await firstFails(fail);
+                    await boot();
+                    expect(verdict).toBe('start');
+                    expect(opens()).toBe(2);
+                });
+
+                it.each(failures)('%s, no app.restart: the second try, as before', async (_, fail) => {
+                    const opens = await firstFails(fail);
+                    await boot();
+                    expect(verdict).toBe('start');
+                    expect(opens()).toBe(2);
+                });
+            });
+
+            // The real Today over the real caches (db.js, today.js): what the frames say.
+            async function today() {
+                const { window } = env;
+                window.Dexie = class { version() { return { stores() {} }; } }; // db.js has no tables but its own
+                for (const file of ['db.js', 'components/wg-sparkline.js', 'features/today.js']) {
+                    window.eval(readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), 'utf8').replace('let db =', 'var db ='));
+                }
+                const root = window.document.getElementById('today-content');
+                window.AppStore.set('currentTab', 'today');
+                const said = [];
+                new window.MutationObserver(() => said.push(root.textContent)).observe(root, { childList: true, subtree: true });
+                return { root, said, loading: window.loadToday() };
+            }
+
+            it('Today loads its doses through caches in memory', async () => {
+                await withRecords();
+                const { root, said, loading } = await today();
+                await loading;
+                expect(root.querySelector('.wg-skel')).toBeNull();
+                expect(root.querySelector('.wg-error')).toBeNull();
+                expect(root.querySelector('[data-section="next-up"]')).not.toBeNull();
+                expect(said.length).toBeGreaterThan(1);
+            });
+
+            it('the store closes while Today is still loading: it goes on loading, and never says that nothing is there', async () => {
+                const { db, opens } = await running();
+                const { root, said } = await today();
+                forceCloseDatabase(db);
+                await expectRestart(opens, undefined);
+                await pause(2_300); // the shell never answers: the page can be used again
+                expect(root.querySelector('.wg-error')).toBeNull();
+                for (const text of [...said, root.textContent]) expect(text).not.toMatch(/Nothing scheduled|Couldn/);
+                await expect(put(81)).rejects.toThrow();
             });
 
             it('after the call nothing in the page opens a database of the origin, whoever asks; after a refusal it can again', async () => {

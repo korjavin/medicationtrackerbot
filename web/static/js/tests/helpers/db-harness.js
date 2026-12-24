@@ -249,7 +249,14 @@ export function loadDbEnv({ local = false } = {}) {
   });
 
   const { window } = dom;
-  window.Dexie = FakeDexie;
+  // A table of the database read at all: what makes the real Dexie open it.
+  let touches = 0;
+  window.Dexie = class extends FakeDexie {
+    constructor(name) {
+      super(name);
+      return new Proxy(this, { get: (db, key) => { if (Object.hasOwn(db.tables, key)) touches += 1; return Reflect.get(db, key); } });
+    }
+  };
   window.SyncDebug = { info() {} };
 
   const source = fs.readFileSync(DB_JS, 'utf8');
@@ -257,6 +264,7 @@ export function loadDbEnv({ local = false } = {}) {
 
   return {
     window,
+    touched: () => touches,
     cleanup: () => dom.window.close()
   };
 }

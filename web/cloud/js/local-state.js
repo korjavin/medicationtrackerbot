@@ -32,7 +32,7 @@
 // With any of the three states, a store that cannot be opened is held as that.
 // An unknown state is asked for again at the first content write (noteWrite).
 import { probeLocalRecords, clearRestoredMark, onLocalCommit, onLocalStoreGone, onLogWaiting, refuseLocalStore } from './sync.js';
-import { allowStores, blockStores, dropCachedDb } from './localdb.js';
+import { allowStores, blockStores, dropCachedDb, oneOpening } from './localdb.js';
 import { diagLine } from './passkey-diag.js';
 import { USER_CONTENT_TYPES, hasUserContent } from '../../domain/vault.js';
 
@@ -73,6 +73,7 @@ export const RELOAD_NOTE_KEY = 'wg-store-gone-note';
 // module-state: one page = one origin = one shell; checkLocalStore resets it.
 let page = null; // the window
 let shell = null; // the bridge, once it listed the op
+let bridge = null; // the bridge, whatever it lists
 let known = null; // the last state the shell returned, null = unknown
 let marked = false; // this page session's one has-data call was made (S3)
 let erasing = false; // the page's own erase runs: its wipe is not a loss
@@ -120,19 +121,23 @@ async function setState(state) {
   return stored;
 }
 
-// Opening fails once on a half-cut table file and works the second time, so
-// one failure is tried again. null = it cannot be read.
-function readStore({ live = false } = {}) {
+// null = it cannot be read. A read that failed is tried once more. That does not
+// rescue a half-cut table file: the engine deletes the database and opens an
+// empty one (Andy, Zulip 111439). At the start the second try is a new process
+// where the shell has one (localdb.js oneOpening says why), and none at all if
+// this process is such a try itself. A read that is only slow is no failure: it
+// is waited for, and never tried again.
+async function readStore({ live = false, atStart = false } = {}) {
   const probe = () => probeLocalRecords(USER_CONTENT_TYPES, { live });
-  const twice = async () => {
-    try {
-      return await probe();
-    } catch {
-      dropCachedDb();
-      return probe();
-    }
-  };
-  return within(twice(), STORE_ANSWER_MS);
+  let failed = false;
+  const store = await within(probe().catch(() => { failed = true; return null; }), STORE_ANSWER_MS);
+  if (!failed) return store;
+  if (atStart && canRestart) {
+    if (restarts > 0) return null;
+    await restart({ quiet: true }); // resolves only if the shell refused
+  }
+  dropCachedDb();
+  return within(probe(), STORE_ANSWER_MS);
 }
 
 function recentReloads() {
@@ -160,6 +165,7 @@ function writeReloads(at) {
 export async function checkLocalStore(native, win) {
   page = win;
   shell = null;
+  bridge = native;
   known = null;
   marked = false;
   erasing = false;
@@ -172,6 +178,7 @@ export async function checkLocalStore(native, win) {
   canRestart = false;
   restarting = null;
   savesFail = null;
+  oneOpening(false);
   onLocalCommit(null);
   onLogWaiting(null);
   onLocalStoreGone(null);
@@ -190,10 +197,11 @@ export async function checkLocalStore(native, win) {
   if (state) shell = native;
   else if (reply && await within(native.has(OP), STATE_ANSWER_MS) !== true) return 'start';
   known = state ?? null;
-  if (state) askRestart(native);
+  // Before the first opening: whether a failed one may be tried again.
+  if (reply) await within(askRestart(native), STATE_ANSWER_MS);
   if (restarts >= MAX_RESTARTS) return 'unreadable'; // before the store is opened
-  const store = await readStore({ live: state === 'none' || state === 'lost' });
-  if (state && !store) return held('unreadable'); // under `lost` too: a finished restore may be in it
+  const store = await readStore({ live: state === 'none' || state === 'lost', atStart: true });
+  if ((state || canRestart) && !store) return held('unreadable'); // under `lost` too: a finished restore may be in it
   if (state === 'lost') {
     // S12: the loss screen's restore finished, only the state did not follow (a
     // full phone, a kill in between). The app runs, whether the shell stores it
@@ -240,7 +248,12 @@ export async function checkLocalStore(native, win) {
 
 // Not while the lock holds: has() keeps a refusal as "not listed" for the page.
 function askRestart(native) {
-  listed ??= native.has(RESTART).then((yes) => { canRestart = yes === true; return canRestart; }, () => false);
+  listed ??= native.has(RESTART).then((yes) => {
+    canRestart = yes === true;
+    if (canRestart) oneOpening(true);
+    return canRestart;
+  }, () => false);
+  return listed;
 }
 
 // A held screen writes too (a restore after a loss): a store that closes under
@@ -262,9 +275,11 @@ function held(verdict) {
 // the page stands still: a tap does nothing at first, and once the restart is
 // late every save fails at once, with its message, so that none looks stored.
 // `fresh`: the person's own Try again. `full`: the phone itself said that it has
-// no room; the message after the restart repeats it.
-export function restart({ fresh = false, full = false } = {}) {
-  const args = fresh ? { fresh } : (full ? { full } : undefined);
+// no room; the message after the restart repeats it. `quiet`: nothing was being
+// saved, so no message, but one still owed stays. Only a tap may ask for
+// `fresh`: it takes the count back, so by itself it could go on forever.
+export function restart({ fresh = false, full = false, quiet = false } = {}) {
+  const args = (fresh && { fresh }) || (full && { full }) || (quiet && { quiet }) || undefined;
   let late;
   savesFail = new Promise((resolve) => { late = resolve; });
   restarting = (async () => {
@@ -281,11 +296,12 @@ export function restart({ fresh = false, full = false } = {}) {
       diagLine(`local-state: ${RESTART} has no answer yet`);
     }, RESTART_MS);
     try {
-      await shell.call(RESTART, args);
+      await bridge.call(RESTART, args);
       await new Promise(() => {});
     } catch {
       clearTimeout(slow);
       allowStores();
+      oneOpening(false);
       body.inert = false;
       diagLine(`local-state: ${RESTART} refused, the page goes on`); // not its message: the log can be sent to us
     }
@@ -461,8 +477,10 @@ export function holdReads(call) {
 // local.reset would fail the same way.
 export async function beginErase() {
   erasing = true;
+  oneOpening(false);
   const undo = () => {
     erasing = false;
+    oneOpening(canRestart);
     marked = false;
     if (gone) gone(); // the store went away before the erase: its reload is still due
     else recomputeState(); // not awaited: a delete still waiting for another tab holds the read up

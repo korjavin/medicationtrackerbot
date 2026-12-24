@@ -183,7 +183,7 @@ class AppRestartTest {
             override fun edit(): SharedPreferences.Editor = throw OutOfMemoryError("x")
         }
         ShadowProcess.clearKilledProcesses()
-        AppRestart.run(noStart, false, false, true, broken, broken, { throw IllegalStateException("x") }) { throw IllegalStateException("x") }
+        AppRestart.run(noStart, false, false, false, true, broken, broken, { throw IllegalStateException("x") }) { throw IllegalStateException("x") }
         assertTrue(ShadowProcess.wasKilled(Process.myPid()))
     }
 
@@ -240,6 +240,24 @@ class AppRestartTest {
         restart()
         assertTrue(File(dir, "shell.xml").readText().contains(LocalLock.KEY))
         assertTrue(File(dir, "diag.xml").readText().contains("shell restart n=1"))
+    }
+
+    @Test
+    fun quietCountsButOwesNothingNew() {
+        val quiet = JSONObject().put("quiet", true)
+        nextProcess(restart(args = quiet)!!)
+        assertEquals(1, AppRestart.count)
+        assertFalse(LocalState.owed(c))
+        restart(activity(resumed = false), quiet)
+        nextProcess(Intent())
+        assertFalse("ended only", LocalState.owed(c))
+        nextProcess(restart()!!)
+        nextProcess(restart(args = quiet)!!)
+        assertEquals(2, AppRestart.count)
+        assertTrue("an owed one stays", LocalState.owed(c))
+        nextProcess(restart(args = quiet)!!)
+        assertEquals(3, AppRestart.count)
+        assertNull("no way round the limit", restart(args = quiet))
     }
 
     @Test
