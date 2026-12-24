@@ -42,8 +42,8 @@ export function endedByAndroid(text, pkg, any = false) {
   const lines = text.split('\n'); const starts = lines.flatMap((l, k) => (l.includes(`:${pkg}/`) && / Start proc \d+:/.test(l) ? [k] : []));
   for (let n = starts.length - 1; n >= 0; n--) {
     const life = lines.slice(starts[n], starts[n + 1]); const pid = / Start proc (\d+):/.exec(life[0])[1]; const at = life.findIndex((l) => l.includes(`Killing ${pid}:${pkg}/`));
-    const own = life.some((l, k) => l.includes(`ANR in ${pkg}`) || (k < at && l.includes(`Process ${pkg} (pid ${pid}) has died`)) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
-    if (at >= 0 && !own && /: depends on provider \S+ in dying proc /.test(life[at])) return { pid, ended: life[at].trim() };
+    const own = life.some((l, k) => l.includes(`ANR in ${pkg}`) || ((at < 0 || k < at) && l.includes(`Process ${pkg} (pid ${pid}) has died`)) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
+    if (at >= 0 && !own && /: depends on provider \S+ in dying proc /.test(life[at])) return { pid, ended: life[at].trim(), before: lines.slice(0, starts[n] + at).join('\n') };
     if (!any || own) break; // a later process that crashed by itself is not covered by an earlier kill
   }
   return {};
@@ -736,10 +736,10 @@ export async function run(ctx, part, product = false) {
         }
         // No process any more: only when Android says that it ended this one because another app it used had died (51639754988:
         // Play Services crashed on the full phone). The app gone by itself stays "unknown".
-        const { pid = alive, ended } = endedByAndroid(text, pkg, !noPageTry); if (ended) row.endedByAndroid = ended;
+        const { pid = alive, ended, before = text } = endedByAndroid(text, pkg, !noPageTry); if (ended) row.endedByAndroid = ended;
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
-        const refused = refusedIn(text); let g = row.fromFiles.gate;
+        const refused = refusedIn(ended ? before : text); let g = row.fromFiles.gate;
         if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' && !ended ? `unknown: the app is not shown to have opened: ${shown}` : g;
         const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted && (alive || !ended)) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
         log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, ended, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
