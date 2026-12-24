@@ -254,13 +254,16 @@ describe('post-create PRF probe', () => {
   const notReadable = () => Object.assign(new Error('credential manager'), { name: 'NotReadableError' });
   // Android shell: the probe waits PROBE_SETTLE_MS after create and retries
   // back off 1/2/4 s, so the shell cases run on a fake setTimeout. settle()
-  // steps the clock and yields a real macrotask (WebCrypto) until it passes.
+  // steps the clock and yields a real macrotask until it passes. Bounded by
+  // real time, not by rounds: WebCrypto runs on other threads (bd med-zb9b).
   const bridge = (post = () => {}) => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     globalThis.wgNative = { postMessage: post, addEventListener() {} };
   };
+  const waitFor = (assertion) => vi.waitFor(assertion, { timeout: 5000 }); // the web cases, on the real clock
   async function settle(assertion) {
-    for (let i = 0; i < 200; i++) {
+    const end = performance.now() + 5000;
+    while (performance.now() < end) {
       try { assertion(); return; } catch { /* not yet */ }
       await vi.advanceTimersByTimeAsync(100);
       await new Promise((r) => setImmediate(r));
@@ -291,7 +294,7 @@ describe('post-create PRF probe', () => {
   it('web: one get restricted to the created credential', async () => {
     install(() => noPrf(RAW_ID));
     const app = await clickCreate();
-    await vi.waitFor(() => expect(app.textContent).toContain("can't be used yet"));
+    await waitFor(() => expect(app.textContent).toContain("can't be used yet"));
     expect(getCalls).toHaveLength(1);
     expect(getCalls[0].allowCredentials).toEqual([{ type: 'public-key', id: RAW_ID }]);
     expect(getCalls[0].userVerification).toBe('required');
@@ -301,7 +304,7 @@ describe('post-create PRF probe', () => {
   it('web: a NotReadableError is surfaced, not retried', async () => {
     install(() => { throw notReadable(); });
     const app = await clickCreate();
-    await vi.waitFor(() => expect(app.querySelector('.wizard-error')).not.toBeNull());
+    await waitFor(() => expect(app.querySelector('.wizard-error')).not.toBeNull());
     expect(getCalls).toHaveLength(1);
     // The browser's own message, and no shell busy step on the way.
     expect(app.querySelector('.wizard-error').textContent).toBe('credential manager');
@@ -318,13 +321,13 @@ describe('post-create PRF probe', () => {
       return { ok: true, status: 200, json: async () => ({ publicKey: {} }) };
     });
     const app = await clickCreate({ kit: true });
-    await vi.waitFor(() => expect(app.querySelector('#kit-retry')).not.toBeNull());
+    await waitFor(() => expect(app.querySelector('#kit-retry')).not.toBeNull());
     expect(app.textContent).toContain("Couldn't create your Emergency Kit");
 
     const retry = app.querySelector('#kit-retry');
     retry.click();
     retry.click();
-    await vi.waitFor(() => expect(app.textContent).toContain('One more thing: a way back in'));
+    await waitFor(() => expect(app.textContent).toContain('One more thing: a way back in'));
     expect(calls('/api/recovery-material')).toBe(2); // the failed one + exactly one retry
   });
 
@@ -335,13 +338,13 @@ describe('post-create PRF probe', () => {
     install(() => withPrf(RAW_ID));
     globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ publicKey: {} }) }));
     const app = await clickCreate({ kit: true });
-    await vi.waitFor(() => expect(app.querySelector('#kit-done')).not.toBeNull());
+    await waitFor(() => expect(app.querySelector('#kit-done')).not.toBeNull());
     expect(app.textContent).toContain('Sync is on');
     expect(app.querySelector('#kit-saved')).toBeNull(); // an offer, not a gate
     expect(app.querySelector('#kit-done').disabled).toBe(false);
 
     app.querySelector('#kit-done').click();
-    await vi.waitFor(() => expect(globalThis.location.href).toBe('/'));
+    await waitFor(() => expect(globalThis.location.href).toBe('/'));
     expect(calls('/api/loss-ack')).toBe(1);
   });
 
@@ -352,7 +355,7 @@ describe('post-create PRF probe', () => {
       install(() => withPrf(RAW_ID));
       globalThis.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ publicKey: {} }) }));
       const app = await clickCreate();
-      await vi.waitFor(() => expect(globalThis.location.href).toBe('/'));
+      await waitFor(() => expect(globalThis.location.href).toBe('/'));
       expect(calls('/api/webauthn/register/finish')).toBe(1);
       expect(calls('/api/recovery-material')).toBe(0);
       expect(app.querySelector('#kit-done, #kit-continue')).toBeNull();
@@ -509,9 +512,9 @@ describe('post-create PRF probe', () => {
     globalThis.wgNative = { postMessage: post, addEventListener() {} };
     try {
       const app = await clickCreate();
-      await vi.waitFor(() => expect(app.textContent).toContain("can't be used yet"));
+      await waitFor(() => expect(app.textContent).toContain("can't be used yet"));
       expect(post).not.toHaveBeenCalled();
-      await vi.waitFor(() => expect(iosPost.mock.calls.length).toBeGreaterThanOrEqual(3));
+      await waitFor(() => expect(iosPost.mock.calls.length).toBeGreaterThanOrEqual(3));
       const ops = iosPost.mock.calls.map(([m]) => m.op === 'diag.append' && JSON.parse(m.args.entry).op);
       expect(ops).toEqual(expect.arrayContaining(['http', 'create', 'probe']));
       expect(navigator.credentials.create).toHaveBeenCalledTimes(1);

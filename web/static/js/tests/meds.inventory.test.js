@@ -149,7 +149,7 @@ describe('Update stock sheet (ST1–ST3)', () => {
         const mutated = applySpy.mock.calls[1][1]([{ id: 1, inventory_count: 17 }, { id: 2, inventory_count: 5 }]);
         expect(mutated[0]).toMatchObject({ id: 1, inventory_count: 47, stock: { refills: [{ n: 30 }] } });
         expect(mutated[1]).toEqual({ id: 2, inventory_count: 5 });
-        expect(window.apiCall).toHaveBeenLastCalledWith('/api/medications/1/restock', 'POST', { quantity: 30 });
+        expect(window.apiCall).toHaveBeenLastCalledWith('/api/medications/1/restock', 'POST', { quantity: 30 }, { throwUnsure: true });
         expect(handle.commit).toHaveBeenCalled();
         expect(sheet(document)).toBeNull();
         expect(metaOf(document, 1)).toContain('47 left · lasts 47 days');

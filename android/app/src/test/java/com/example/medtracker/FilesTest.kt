@@ -19,6 +19,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowToast
 import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -109,6 +110,18 @@ class FilesTest {
         pickerField.setBoolean(files, true)
         files.onActivityResult(Files.REQ_CHOOSER, Activity.RESULT_CANCELED, null)
         assertNull(received)
+    }
+
+    /** bd med-4kmt.19: the process ended behind the save picker. The person must not take the document for a backup. */
+    @Test
+    fun aSaveWhoseProcessEndedSaysThatNothingWasSaved() {
+        val activity = Robolectric.buildActivity(Activity::class.java).setup().get()
+        val picked = Intent().setData(Uri.parse("content://qa.documents/document/backup"))
+        ShadowToast.reset()
+        assertTrue(Files(activity) { null }.onActivityResult(Files.REQ_SAVE, Activity.RESULT_CANCELED, null))
+        assertNull("cancelled: nothing to say", ShadowToast.getTextOfLatestToast())
+        assertTrue(Files(activity) { null }.onActivityResult(Files.REQ_SAVE, Activity.RESULT_OK, picked))
+        assertEquals("The file could not be saved.", ShadowToast.getTextOfLatestToast())
     }
 
     @Test

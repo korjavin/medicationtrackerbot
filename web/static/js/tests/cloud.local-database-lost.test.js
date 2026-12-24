@@ -2007,6 +2007,41 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(text.endsWith(' Your phone may be full. Free some space.')).toBe(Boolean(args));
             });
 
+            // bd med-e20g: after the message the open tab reads again. The close comes
+            // at the first read after the refused save, before the browser's event.
+            it.each([
+                ['the shell can restart', true, 0],
+                ['no app.restart: only the guard opens it, once, to count the rows', false, 1],
+            ])('a refused save, and the connection closes as the store is read back; %s', async (_, restartable, opened) => {
+                if (restartable) canRestart();
+                await withRecords();
+                const db = await handle();
+                const opens = countOpens();
+                const real = db.transaction.bind(db);
+                let wrote = false;
+                let closed = 0;
+                db.transaction = (names, mode, ...rest) => {
+                    if (mode === 'readwrite') wrote = true;
+                    else if (wrote) { closed += 1; db.close(); }
+                    return real(names, mode, ...rest);
+                };
+                const { window } = env;
+                const refresh = vi.spyOn(window.DataStore, 'requestTabRefresh');
+                failPut(quota());
+                const err = await window.apiCall('/api/weight', 'POST', { weight: 81 }, { throwUnsure: true }).catch((e) => e);
+                expect(err.saveUnsure).toBe(true);
+                expect(closed).toBe(restartable ? 0 : 1); // the guard is there before the store is read back
+                window.tellWriteFailed(err, () => { throw new Error('the own text'); });
+                expect(refresh).toHaveBeenCalled();
+                for (const type of ['weight', 'bp', 'intake']) await outcome(localRecordsPort().list(type));
+                expect(await outcome(localRecordsPort().list('sleep'))).toBe(GONE); // no memo
+                expect(await outcome(put(82))).toBe(GONE);
+                if (restartable) await expectRestart(opens, { full: true });
+                else await reloaded();
+                await pause(100);
+                expect(opens()).toBe(opened);
+            });
+
             it.each([
                 ['a setting', async () => (await import('../../../cloud/js/sync.js')).deviceValues.set('k', 1)],
                 ['the feedback outbox', async () => (await import('../../../cloud/js/feedback-submit.js')).putFeedbackItem({ client_id: 'a' })],

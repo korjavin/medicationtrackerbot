@@ -1014,6 +1014,58 @@ describe('notification actions: rows and the replay before the schedule (med-inf
     const taken = (await records.list('intake')).filter((i) => i.scheduled_at === new Date(SLOT_0800 * 1000).toISOString());
     expect(taken.map((i) => [i.status, Date.parse(i.taken_at)])).toEqual([['TAKEN', (SLOT_0800 + 300) * 1000], ['TAKEN', (SLOT_0800 + 300) * 1000]]);
   });
+
+  // bd med-4kmt.19: after a restart on a full phone the shell may show a reminder again whose doses are already
+  // recorded (the phone was off when it was due). A Take on it is a new press with a new id and a later time.
+  describe('Take on a reminder shown a second time: one dose each, the stock down once', () => {
+    const ids = ['1', '2'].map((m) => `intake-${m}-${SLOT_0800}`);
+    const T = (min) => SLOT_0800 + min * 60;
+    const iso = (unix) => new Date(unix * 1000).toISOString();
+    const inApp = (body) => ({ route }) => route('/api/doses/act', 'POST', body);
+    const fromReminder = async ({ press, collect }) => { press('p1'); await collect(); };
+    it.each([
+      ['taken from the reminder', fromReminder, [T(10), T(10)]],
+      ['taken from the reminder, not collected before the second press', async ({ press }) => press('p1'), [T(10), T(10)]],
+      ['taken from the reminder, the time corrected in the app', async (o) => {
+        await fromReminder(o);
+        await inApp({ occ_ids: ids, action: 'edit_time', taken_at: iso(T(-25)) })(o);
+      }, [T(-25), T(-25)]],
+      ['taken in the app', inApp({ occ_ids: ids, action: 'take' }), [T(10), T(10)]],
+      ['taken in the app at another time than planned', inApp({ occ_ids: ids, action: 'take', taken_at: iso(T(-25)) }), [T(-25), T(-25)]],
+      ['only one of the two taken in the app: the press takes the other', inApp({ occ_ids: [ids[0]], action: 'take', taken_at: iso(T(-25)) }), [T(-25), T(30)]],
+    ])('%s', async (_, first, takenAt) => {
+      const vault = repeatVault();
+      vault.settings = [{ ...vault.settings[0], timezone: 'UTC' }];
+      vault.medication = vault.medication.map((m) => ({ ...m, inventory_count: 30 }));
+      const records = createInMemoryRecordsPort(vault);
+      localStore.port = records;
+      const shell = withQueue(true);
+      globalThis.LocalNotifications = shell;
+      const collect = () => recomputeAndPush(ctx, { records, timeZone: 'UTC', relay: false });
+      const route = createApiRouter(ctx, {
+        records, timeZone: 'UTC', effects: { cancelMedRefire: vi.fn(), cancelReminderRefire: vi.fn(), rearmMedRefire: vi.fn(), scheduleReminderRecompute: vi.fn() },
+      });
+      await collect();
+      // The row the phone shows, and shows again: the press carries its slot and medications.
+      const [{ slotUnix, medIds }] = slotTagged(shell.schedule.mock.calls[0][0]);
+      expect(medIds).toEqual(['1', '2']);
+      const queue = [];
+      shell.actions.mockImplementation(async () => [...queue]);
+      shell.ackActions.mockImplementation(async (acked) => { for (const id of acked) queue.splice(queue.findIndex((a) => a.id === id), 1); });
+      const press = (id) => queue.push({ id, action: 'take', slotUnix, medIds, atUnix: Math.floor(Date.now() / 1000) });
+
+      await first({ press, collect, route });
+      vi.setSystemTime(T(30) * 1000);
+      press('p2');
+      await collect();
+
+      expect(queue).toEqual([]);
+      const doses = (await records.list('intake')).filter((i) => i.status === 'TAKEN').sort((a, b) => a.medication_id - b.medication_id);
+      expect(doses.map((i) => [i.recordId, Date.parse(i.taken_at) / 1000])).toEqual(ids.map((id, n) => [id, takenAt[n]]));
+      const meds = await route('/api/medications', 'GET');
+      expect(meds.map((m) => m.inventory_count)).toEqual([29, 29]);
+    });
+  });
 });
 
 // bd med-inf4.18 — a BP Snooze 30 min / Skip pressed on the phone, replayed by
