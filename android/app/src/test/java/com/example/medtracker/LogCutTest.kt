@@ -709,15 +709,17 @@ class LogCutTest {
     /** The same with a WebView new enough to keep the unfinished end, after an update from one that was not. */
     @Test
     fun threeHundredUnfinishedStartsKeepTheLineAboutTheCut() {
-        put("000007.log", half)
+        bothHalf()
         for (start in 0..301) {
-            if (start == 2) { webView("160.0.8195.60"); put("000007.log", half) }
+            if (start == 2) { webView("160.0.8195.60"); bothHalf() }
             LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
             LogCut.atStart(c)
         }
-        assertEquals("${lines()}", 3, lines().size)
-        for ((line, kind) in lines().zip(listOf("cut bytes=60 size=224", "clean size=164", "unfinished size=224")))
-            assertTrue(line, Regex("^\\S+Z shell log cut $kind ms=\\d+$").matches(line))
+        for (file in listOf("log", "manifest")) {
+            assertEquals("${lines(file)}", 3, lines(file).size)
+            for ((line, kind) in lines(file).zip(listOf("cut bytes=60 size=224", "clean size=164", "unfinished size=224")))
+                assertTrue(line, Regex("^\\S+Z shell $file cut $kind ms=\\d+$").matches(line))
+        }
     }
 
     /** What the changed copy of LogCut calls in place of FileChannel's own (see [withFault]). */
@@ -902,6 +904,7 @@ class LogCutTest {
         }
         fresh()
         bothHalf()
+        webView("160.0.8195.60") // the same on every version: unchecked is unchecked
         otherProcess { _ ->
             LogCut.atStart(c)
             AppRestart.carried = 1
