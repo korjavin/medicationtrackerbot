@@ -754,8 +754,8 @@ function takenAfter(calls, medId, round) {
 const refusedMeds = (c) => (c.early ? c.early.map((d) => d.medId) : [c.medId]);
 
 // refusedDoses: how many doses of a medicine the calls refused from `from` on
-// meant. The same time refused again in a later round is one dose; twice in one
-// round it is two. An early take refused in another round than a log_past, for
+// meant. The same time (and planned dose) refused again in a later round is one
+// dose; twice in one round it is two. An early take refused in another round than a log_past, for
 // about the same time (none: when the message was sent), is that dose again, now
 // by its planned time: one log for one planned dose.
 function refusedDoses(calls, medId, from) {
@@ -771,9 +771,9 @@ function refusedDoses(calls, medId, from) {
   for (const l of logs) add(logged, l.round, l.takenAt, Date.parse(l.takenAt));
   const planned = new Map();
   for (const c of refused.filter((r) => r.early)) {
-    // NaN, next to a log in one round, or with a time per dose: no log is the same.
-    const atMs = c.op === 'medications.intake.update' || logs.some((l) => l.round === c.round) ? NaN : Date.parse(c.takenAt || new Date(c.sentMs).toISOString());
-    for (const d of c.early) if (d.medId === medId) add(planned, c.round, d.slot, atMs);
+    // NaN, next to a log in one round: no log is the same dose.
+    const atMs = logs.some((l) => l.round === c.round) ? NaN : Date.parse(c.takenAt || new Date(c.sentMs).toISOString());
+    for (const d of c.early) if (d.medId === medId) add(planned, c.round, `${d.slot} ${atMs}`, atMs);
   }
   const free = [...logged.values()];
   const others = [...planned.values()].filter((atMs) => {
@@ -790,8 +790,10 @@ function refusedDoses(calls, medId, from) {
 // Counted, not matched by time: "took my morning pill", sent in the evening, is
 // refused with the evening's time and then names the morning's dose. Which dose
 // was meant is the model's choice, as in every doses.act.
+// Never for a refused intake.update: it may also have held a skip, or a time per
+// dose, and nothing here knows whether those were stored later.
 function takenInstead(calls, c) {
-  return refusedMeds(c).every((medId) => {
+  return c.op !== 'medications.intake.update' && refusedMeds(c).every((medId) => {
     const { planned, extra } = takenAfter(calls, medId, c.round);
     return planned.size + extra >= refusedDoses(calls, medId, c.round);
   });

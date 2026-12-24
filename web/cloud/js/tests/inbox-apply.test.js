@@ -3950,11 +3950,12 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 ['doses.act', early(at(EVENING), {})],
                 ['confirm_schedule', call('medications.confirm_schedule', { scheduled_at: iso(EVENING), medication_ids: ['med-a'] })],
                 ['confirm_schedule by id', call('medications.confirm_schedule', { intake_ids: [at(EVENING)] })],
-                ['intake.update', call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN' }] })],
-            ])('"took another one" never uses it up: refused (%s), then stored as an extra dose', async (_name, take) => {
+                // It could have held more than that dose: the person is sent to look.
+                ['intake.update', call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN' }] }), UNSURE_TEXT],
+            ])('"took another one" never uses it up: refused (%s), then stored as an extra dose', async (_name, take, text = DONE_TEXT) => {
                 const p = await run([take, logPast({ extra: true })], { records: await vaultAt() });
                 expect(await ids(p)).toEqual([expect.stringMatching(/^intake-manual-/)]);
-                expect(p.replies()).toEqual([DONE_TEXT]);
+                expect(p.replies()).toEqual([text]);
             });
 
             it('"take the next dose" names none: refused, also when it says early, until the call names it', async () => {
@@ -3975,7 +3976,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 const update = call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN' }] });
                 const p = await run([update, logPast({ extra: true })], { records });
                 expect(await ids(p)).toEqual([expect.stringMatching(/^intake-manual-/)]);
-                expect(p.replies()).toEqual([DONE_TEXT]);
+                expect(p.replies()).toEqual([UNSURE_TEXT]);
             });
 
             // The answer says what is stored, whatever the model does or says after a refusal.
@@ -3990,6 +3991,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     ['two in one step, one extra dose', [both(early(at(EVENING), {}), logPast()), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['two doses of different times refused, one of them stored', [early(at(EVENING), {}), logPast({}, MSG_UNIX - 1800), logPast({ extra: true }, MSG_UNIX - 1800), claim], UNSURE_TEXT, 1],
                     ['the same with the time inside an update', [logPast(), call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN', taken_at: iso(MSG_UNIX - 1800) }] }), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
+                    ['the same planned dose refused for two times, one of them stored', [logPast(), early(at(EVENING), {}), early(at(EVENING), { taken_at: iso(MSG_UNIX - 1800) }), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['three doses refused, two of them stored', [both(logPast({}, MSG_UNIX - 1800), logPast()), early([at(EVENING), at(EVENING + 86400)], {}), both(logPast({ extra: true }, MSG_UNIX - 1800), logPast({ extra: true })), claim], UNSURE_TEXT, 2],
                     ['the same dose twice in one call, one extra dose', [early([at(EVENING), at(EVENING)], {}), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['the same dose twice in one step, one extra dose', [both(early(at(EVENING), {}), early(at(EVENING), {})), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
