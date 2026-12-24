@@ -66,7 +66,7 @@ export default async function dbLossRestore(ctx) {
     }
     await halt();
     row.during = await end(); row.atStop = await top();
-    if (has) { await lab.clearLines(); row.line = (await lab.wake())[0].line; await halt(); }
+    if (has) { await lab.clearLines(); const l = await lab.wake(); row.line = l[0].line; row.manifestLine = l[0].manifest?.line; await halt(); }
     if (row.atStop.ends.slice(0, -1).some((x) => !x.endsWith('clean'))) { row.olderLogNotClean = true; await lab.keep(app, 'older'); lab.pull(app, 'older', `older-${n}-${how}-${i}`); }
     row.starts = [];
     for (let k = 0; k < 2; k++) { const st = await lab.fullStart(app); row.starts.push({ loss: st.loss, records: st.ids.length + st.ns.length, logs: (await top()).ends }); }

@@ -149,10 +149,10 @@ export async function makeLab(ctx) {
     },
     /** Keep the directory as it is now, inside the app's data (its user, its label). */
     async keep(s, name) { const slot = name.replace(/ /g, '_'); await as(`rm -rf ${root}/dbl/${s.name}-${slot}; mkdir -p ${root}/dbl; cp -r ${s.dir} ${root}/dbl/${s.name}-${slot}`); },
-    async putBack(s, name) {
+    async putBack(s, name, noCurrent = false) {
       const slot = name.replace(/ /g, '_');
       await as(`rm -rf ${s.dir}; cp -r ${root}/dbl/${s.name}-${slot} ${s.dir}`);
-      if (!(await lab.files(s)).some((f) => f.name === 'CURRENT')) throw new Error(`the store "${name}" was not put back`);
+      if (!(await lab.files(s)).some((f) => (noCurrent ? /^MANIFEST/.test(f.name) : f.name === 'CURRENT'))) throw new Error(`the store "${name}" was not put back`);
     },
     pull(s, name, to) {
       const slot = name.replace(/ /g, '_');
@@ -290,12 +290,23 @@ export async function makeLab(ctx) {
     /** 'cut' = as shipped. 'throw' / 'oom' = the debug hook makes it fail at once, which is also the arm without a cut. */
     useCut: (how) => as(how === 'cut' ? 'rm -f files/wgQALogCut' : `mkdir -p files; echo ${how} > files/wgQALogCut`),
     /** What the cut says about itself (K6): the only proof that it ran. `at` in seconds, the device's clock. */
+    // Two files, a line each. The log's lines are answered, the last one with the MANIFEST's as `manifest` and both
+    // times added up as `allMs`. A clean line replaces the last clean one, so every caller clears them before a start.
     async cutLines() {
       const xml = await shell(`cat ${root}/shared_prefs/diag.xml 2>/dev/null; true`);
-      return [...xml.matchAll(/(\d{4}-\S+?Z) shell log cut (.*?)(?=&#10;|\n|<)/g)].map(([, at, line]) => ({
+      const of = (file) => [...xml.matchAll(new RegExp(`(\\d{4}-\\S+?Z) shell ${file} cut (.*?)(?=&#10;|\\n|<)`, 'g'))].map(([, at, line]) => ({
         at: Date.parse(at) / 1000, line, kind: line.split(' ')[0],
         bytes: Number(/bytes=(\d+)/.exec(line)?.[1] || 0), ms: Number(/ms=(\d+)/.exec(line)?.[1] ?? NaN),
       }));
+      const logs = of('log'); const manifest = of('manifest').at(-1) || null;
+      return logs.map((l, i) => (i < logs.length - 1 ? l : { ...l, manifest, allMs: l.ms + (manifest?.ms || 0) }));
+    },
+    /** One start, and it spoke of both files; no-folder and not-needed stand for both. */
+    both: (l) => l.length === 1 && (['no-folder', 'not-needed'].includes(l[0].kind) || Boolean(l[0].manifest)),
+    async linesSoon(ms = 10_000) {
+      let l = [];
+      for (const end = Date.now() + ms; Date.now() < end && !lab.both(l); await sleep(200)) l = await lab.cutLines();
+      return l;
     },
     /** The build with the cut, or its base on master (the control)? Asked of the app itself. */
     async hasCut() {
@@ -323,8 +334,10 @@ export async function makeLab(ctx) {
     async wake(ms = 20_000, command = lab.wakeCommand) {
       if (await lab.alive()) throw new Error('wake: the last process is still there');
       await shell(command);
-      for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) { const l = await lab.cutLines(); if (l.length) return l; }
-      throw new Error('the cut wrote no line');
+      const l = await lab.linesSoon(ms);
+      if (!l.length) throw new Error('the cut wrote no line');
+      if (!lab.both(l)) throw new Error(`not one line for each file: ${JSON.stringify(l)}`);
+      return l;
     },
     /** One file of the store replaced by these bytes, its owner and label kept. */
     async putFile(s, name, bytes) {
@@ -347,7 +360,7 @@ export async function makeLab(ctx) {
     blob: (s) => { const d = `${s.dir.replace('.leveldb', '.blob')}/1/00`; return as(`mkdir -p ${d}; echo a blob of the test > ${d}/1`); },
     /** Store and the shell's memory (has data / lost, med-4kmt.5) together: every try starts from the same place. */
     async keepAll(s, slot) { await lab.keep(s, slot); await as(`rm -rf ${root}/dbl/prefs-${slot}; cp -r ${root}/shared_prefs ${root}/dbl/prefs-${slot}`); },
-    async place(s, slot, prefs = slot) { await lab.stop(); await lab.gone(); await lab.putBack(s, slot); await as(`rm -rf ${root}/shared_prefs; cp -r ${root}/dbl/prefs-${prefs} ${root}/shared_prefs`); },
+    async place(s, slot, prefs = slot, noCurrent = false) { await lab.stop(); await lab.gone(); await lab.putBack(s, slot, noCurrent); await as(`rm -rf ${root}/shared_prefs; cp -r ${root}/dbl/prefs-${prefs} ${root}/shared_prefs`); },
     /** One full start, read, stopped again. After a loss the app shows its loss screen and no tab bar: no error. */
     async fullStart(s, { extras = '', wait = 3000, act = null } = {}) {
       const t = await lab.now();

@@ -47,7 +47,8 @@ export async function run(ctx, part) {
   }
   const look = async () => { const d = await lab.inspect(app); const of = (x) => (!x ? 'none' : x.bad ? 'damaged' : x.tail === 'unfinished' ? 'half' : 'clean'); return `${of(d.log)}${d.manifest && of(d.manifest) !== 'clean' ? `, MANIFEST ${of(d.manifest)}` : ''}`; };
   /** The lines since the last call: which starts the cut really ran in. */
-  const lines = async () => { const l = await lab.cutLines(); await lab.clearLines(); return l.map((x) => x.line); };
+  const lines = async () => { const l = await lab.cutLines(); await lab.clearLines(); return spoken(l); };
+  const spoken = (l) => l.flatMap((x) => [x.line, ...(x.manifest ? [`manifest ${x.manifest.line}`] : [])]);
   const early = async (at) => {
     const before = await look(); const t = await lab.now(); await sleep(800);
     await shell(`am start -n ${pkg}/${app.activity} > /dev/null; sleep ${at.toFixed(3)}; cmd activity force-stop ${pkg}`);
@@ -59,7 +60,7 @@ export async function run(ctx, part) {
     const since = (re) => { const x = when(re); return x && from ? Math.round((x - from) * 1000) : null; };
     const bornMs = since(new RegExp(`Start proc \\d+:${pkg}/`)); const webviewMs = since(/webview in/);
     // The line is written after the cut and may die with the process: no line = the cut may still have run.
-    return { at: Math.round(at * 1000), bornMs, webviewMs, killedMs: killed && from && Math.round((killed - from) * 1000), cutFromMs: l[0] && from && Math.round((l[0].at - from) * 1000 - l[0].ms), cutToMs: l[0] && from && Math.round((l[0].at - from) * 1000), line: l.map((x) => x.line), before, after: await look() };
+    return { at: Math.round(at * 1000), bornMs, webviewMs, killedMs: killed && from && Math.round((killed - from) * 1000), cutFromMs: l[0] && from && Math.round((l[0].at - from) * 1000 - l[0].ms), cutToMs: l[0] && from && Math.round(((l[0].manifest || l[0]).at - from) * 1000), line: spoken(l), before, after: await look() };
   };
 
   const span = { spread: [0, SPAN] };
@@ -81,7 +82,7 @@ export async function run(ctx, part) {
   for (let i = plan.length - 1; i > 0; i--) { const j = Math.floor(draw() * (i + 1)); [plan[i], plan[j]] = [plan[j], plan[i]]; }
   let n = 1_000_000; let failed = null;
   for (const [k, one] of plan.entries()) {
-    if (!lab.mine(k)) continue;
+    if (!one.again && !lab.mine(k)) continue;
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     {
       const key = `${one.kind}${one.stops ? `, ${one.stops} early stops ${one.how}` : ''} | ${one.store} | ${one.arm} the cut`;
@@ -112,10 +113,10 @@ export async function run(ctx, part) {
           const f = await lab.fullStart(app); const l = await lines(); seen.push(...l);
           (row.goneIds ||= []).push(...must.filter((x) => !f.ns.includes(x)));
           row.full.push({ loss: f.loss, missing: base[slot].ids.filter((x) => !f.ids.includes(x)).length, saveMissing: must.filter((x) => !f.ns.includes(x)).length, lines: l, disk: await look() });
-          if (l.length !== (arm === 'with' ? 1 : 0) || l.some((x) => x.startsWith('error'))) throw new Error(`not counted: the cut's lines at a full start were ${JSON.stringify(l)}`);
+          if (l.length !== (arm === 'with' ? 2 : 0) || l.some((x) => /^(manifest )?error/.test(x))) throw new Error(`not counted: the cut's lines at a full start were ${JSON.stringify(l)}`);
         }
         s.tries++;
-        if ([...seen, ...row.early.flatMap((x) => x.line)].some((l) => /^cut /.test(l))) s.cutRan++;
+        if ([...seen, ...row.early.flatMap((x) => x.line)].some((l) => /^(manifest )?cut /.test(l))) s.cutRan++;
         row.lost = row.full.some((x) => x.loss); if (row.lost) s.lost++;
         if (!row.lost && row.full.some((x) => x.missing)) s.short++;
         const gone = row.lost ? [] : [...new Set(row.goneIds)];
@@ -129,8 +130,10 @@ export async function run(ctx, part) {
         // Condition 6: with the cut, an entry shown as saved into a log that was whole may never be missing.
         if (arm === 'with' && gone.length && Object.keys(row.causes).some((x) => x !== 'older damage')) { failed = `CONDITION 6: ${JSON.stringify(row.causes)}`; break; }
       } catch (e) {
-        r.errors++; s.errors++;
-        log('TRY ERROR', k, key, e?.stack || e, JSON.stringify(row));
+        // The harness could not attach to the page: that try once more at the end, and both are in the log.
+        const again = !one.again && /no page/.test(e?.message);
+        if (again) { plan.push({ ...one, again: true }); r.again = (r.again || 0) + 1; } else { r.errors++; s.errors++; }
+        log(again ? 'TRY AGAIN' : 'TRY ERROR', k, key, e?.stack || e, JSON.stringify(row));
         for (let j = 0; ; j++) { try { await halt(); break; } catch (x) { if (j > 20) throw x; await sleep(5000); } }
       }
     }

@@ -11,7 +11,7 @@ import { makeLab } from '../db-loss-lib.mjs';
 import { growLog, parseLog, repairSize } from '../leveldb-log.mjs';
 export const retry = false;
 // This file: 2, 11 and the race. db-loss-pkills: 8. db-loss-ptime: 5, which also runs on the base build (the control).
-const PLAN = { untouched: 25, exact: 10, forced: 10, race: 40 };
+const PLAN = { untouched: 25, exact: 10, forced: 10, errors: 10, race: 40 };
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const MB = 1 << 20;
 const REAL = 0; // the largest newest log the app itself produced (db-loss-restore); 0 = not measured yet
@@ -26,15 +26,23 @@ export async function run(ctx, TRIES) {
   log('PART', 'product', await shell('dumpsys webviewupdate | grep -i "current webview package"'));
   const halt = async () => { await lab.stop(); await lab.gone(); };
   const count = (key, what) => { const s = (r.rows[key] ||= { tries: 0 }); s[what] = (s[what] || 0) + 1; if (what !== 'tries') log('TRY', key, what); };
-  const attempt = async (key, i, fn) => {
+  const attempt = async (key, i, fn, second = false) => {
+    let again = false;
     try { await fn(); count(key, 'tries'); } catch (e) {
-      r.errors++; count(key, 'errors'); log('TRY ERROR', key, i, e?.stack || e);
+      again = !second && /no page/.test(e?.message); // the harness could not attach: once more, both are in the log
+      count(key, again ? 'again' : 'errors'); if (!again) r.errors++;
+      log(again ? 'TRY AGAIN' : 'TRY ERROR', key, i, e?.stack || e);
       for (let j = 0; ; j++) { try { await halt(); break; } catch (x) { if (j > 20) throw x; await sleep(5000); } }
     }
+    if (again) await attempt(key, i, fn, true);
   };
-  const place = async (slot, how = 'cut') => { await lab.place(app, slot, 'whole'); await lab.clearLines(); await lab.useCut(how); };
+  const place = async (slot, how = 'cut', noCurrent = false) => { await lab.place(app, slot, 'whole', noCurrent); await lab.clearLines(); await lab.useCut(how); };
   const topLog = async () => (await lab.files(app)).map((f) => f.name).filter((x) => /^\d+\.log$/.test(x)).sort((a, b) => parseInt(a, 10) - parseInt(b, 10)).at(-1);
-  const others = (x, name) => x.split('\n').filter((l) => !l.includes(`/${name} `)).join('\n');
+  const others = (x, names) => x.split('\n').filter((l) => !names.some((n) => l.includes(`/${n} `))).join('\n');
+  const manifestName = () => lab.readFile(app, 'CURRENT').toString().trim();
+  const at = (name) => `${app.dir}/${name}`;
+  /** Half of the file's own last record behind it, as a stop in the middle of a write leaves it. */
+  const halfBehind = async (name) => { const b = lab.readFile(app, name); const p = parseLog(b); await lab.putFile(app, name, Buffer.concat([b, b.subarray(p.last.off, p.last.off + 7 + Math.floor(p.last.len / 2))])); };
 
   const reals = readdirSync(FIXTURES);
   await ctx.step('stores', async () => {
@@ -51,19 +59,36 @@ export async function run(ctx, TRIES) {
     for (const [slot, size] of [['4 MB', 4 * MB], ['real', REAL || 5 * MB], ['32 MB', 32 * MB]]) { const b = growLog(clean, size); await make(slot, b); await make(`${slot} half`, Buffer.concat([b, half])); }
     await shell(`rm ${app.dir}/${name}`); await lab.keep(app, 'no log');
     for (const d of reals) { await lab.load(app, FIXTURES + d); await lab.keep(app, d); }
+    // The MANIFEST and CURRENT. "both": half a record behind the log and behind the MANIFEST.
+    const change = async (slot, from, fn) => { await place(from); await fn(manifestName()); await lab.keep(app, slot); };
+    for (const from of ['whole', '4 MB', 'real', '32 MB']) await change(`${from} both half`, from === 'whole' ? 'half' : `${from} half`, halfBehind);
+    await change('manifest half', 'whole', halfBehind);
+    await change('manifest bad', 'whole', async (m) => lab.flip(at(m), parseLog(lab.readFile(app, m)).last.off + 9));
+    await change('manifest zeros', 'whole', async (m) => lab.putFile(app, m, Buffer.concat([lab.readFile(app, m), Buffer.alloc(500)])));
+    await change('manifest missing', 'whole', (m) => shell(`rm ${at(m)}`));
+    // One that CURRENT does not name, with an unfinished end and a higher number: must stay as it is.
+    await change('second manifest', 'whole', async (m) => { const b = lab.readFile(app, m); await lab.putFile(app, 'MANIFEST-999999', Buffer.concat([b, b.subarray(0, 9)])); });
+    for (const [slot, text] of [['current empty', ''], ['current without line end', manifestName()], ['current with a path', `../${manifestName()}\n`]]) await change(slot, 'whole', () => lab.putFile(app, 'CURRENT', Buffer.from(text)));
+    await place('whole'); await shell(`rm ${at('CURRENT')}`); await lab.keep(app, 'current missing');
     await place('whole'); await lab.fullStart(app, { act: (p) => lab.fillApp(p, 160) }); await lab.keep(app, 'tables');
     if (repairSize(lab.readFile(app, await topLog())) !== null) throw new Error('the store with tables is not healthy');
   });
   const has = await lab.hasCut();
   if (TRIES.time > 1 && !REAL) throw new Error('the real size is not set');
-  if (!has && !TRIES.time) throw new Error('this build has no cut');
+  if (!has && !TRIES.time && !TRIES.errors) throw new Error('this build has no cut');
 
   // 2: left alone, every byte. A copy keeps no times, so the folder is read after it is placed.
-  const alone = { whole: 'clean', tables: 'clean', '4 MB': 'clean', zeros: 'clean', 'empty log': 'clean', 'too late': 'bad', 'no log': 'no-log' };
+  const alone = { // [the log's kind, the MANIFEST's]
+    whole: ['clean', 'clean'], tables: ['clean', 'clean'], '4 MB': ['clean', 'clean'], zeros: ['clean', 'clean'], 'empty log': ['clean', 'clean'], 'too late': ['bad', 'clean'], 'no log': ['no-log', 'clean'],
+    'manifest bad': ['clean', 'bad'], 'manifest zeros': ['clean', 'clean'], 'manifest missing': ['clean', 'no-file'], 'second manifest': ['clean', 'clean'],
+    'current missing': ['clean', 'no-current'], 'current empty': ['clean', 'no-name'], 'current without line end': ['clean', 'no-name'], 'current with a path': ['clean', 'no-name'],
+  };
   for (let i = 0; i < TRIES.untouched; i++) for (const [slot, want] of Object.entries(alone)) await attempt(`untouched | ${slot}`, i, async () => {
-    await place(slot); await lab.blob(app); const before = await lab.whole(app);
+    await place(slot, 'cut', slot === 'current missing'); await lab.blob(app); const before = await lab.whole(app);
     const lines = await lab.wake(); const after = await lab.whole(app); await halt();
-    const ok = before === after && /\.blob\/1\/00\/1 /.test(before) && /CURRENT /.test(before) && lines.length === 1 && lines[0].kind === want;
+    // CURRENT and the MANIFEST are in the comparison, by name.
+    const seen = (slot === 'current missing' || /\/CURRENT /.test(before)) && (slot === 'manifest missing' || /\/MANIFEST-\d+ /.test(before));
+    const ok = before === after && /\.blob\/1\/00\/1 /.test(before) && seen && lines[0].kind === want[0] && lines[0].manifest.kind === want[1];
     count(`untouched | ${slot}`, ok ? 'ok' : 'WRONG');
     if (!ok || i === 0) log('UNTOUCHED', slot, ok, JSON.stringify(lines), ok ? '' : `${before}\n---\n${after}`);
   });
@@ -77,12 +102,18 @@ export async function run(ctx, TRIES) {
     if (Object.values(r.rows).some((x) => x.WRONG)) throw new Error('ACCEPTANCE 2 FAILED: a healthy folder was changed');
   }
 
-  for (let i = 0; i < TRIES.exact; i++) for (const slot of ['half', '4 MB half', '32 MB half', ...reals]) await attempt(`exact | ${slot}`, i, async () => {
-    await place(slot); const name = await topLog(); const old = lab.readFile(app, name); const to = repairSize(old); const before = await lab.whole(app);
-    const lines = await lab.wake(); const now = lab.readFile(app, name); const after = await lab.whole(app); await halt();
-    const ok = to !== null && lines.length === 1 && lines[0].kind === 'cut' && lines[0].bytes === old.length - to && now.equals(old.subarray(0, to)) && others(before, name) === others(after, name);
+  // [is the log cut, is the MANIFEST]; the script's rule says to which length, and a file it leaves alone keeps its bytes.
+  const cuts = { half: [1, 0], '4 MB half': [1, 0], '32 MB half': [1, 0], 'manifest half': [0, 1], 'whole both half': [1, 1], '4 MB both half': [1, 1], ...Object.fromEntries(reals.map((x) => [x, [1, 0]])) };
+  for (let i = 0; i < TRIES.exact; i++) for (const [slot, want] of Object.entries(cuts)) await attempt(`exact | ${slot}`, i, async () => {
+    await place(slot); const names = [await topLog(), manifestName()]; const old = names.map((x) => lab.readFile(app, x)); const to = old.map(repairSize); const before = await lab.whole(app);
+    const lines = await lab.wake(); const now = names.map((x) => lab.readFile(app, x)); const after = await lab.whole(app); await halt();
+    const right = [lines[0], lines[0].manifest].every((l, k) => (want[k]
+      ? to[k] !== null && l.kind === 'cut' && l.bytes === old[k].length - to[k] && now[k].equals(old[k].subarray(0, to[k]))
+      : to[k] === null && l.kind === 'clean' && now[k].equals(old[k])));
+    const cut = names.filter((_, k) => want[k]);
+    const ok = right && others(before, cut) === others(after, cut);
     count(`exact | ${slot}`, ok ? 'ok' : 'WRONG');
-    if (!ok || i === 0) log('EXACT', slot, ok, JSON.stringify(lines), old.length, to, now.length);
+    if (!ok || i === 0) log('EXACT', slot, ok, JSON.stringify(lines), old.map((x) => x.length), to, now.map((x) => x.length));
   });
 
   // 11: the app must open and show every record; the store is healthy, so this row is about the start alone.
@@ -90,9 +121,33 @@ export async function run(ctx, TRIES) {
   for (let i = 0; i < TRIES.forced; i++) for (const how of ['throw', 'oom', 'cut']) await attempt(`forced | ${how}`, i, async () => {
     await place('whole', how);
     const f = await lab.fullStart(app); const lines = await lab.cutLines();
-    const ok = !f.loss && base.every((x) => f.ids.includes(x)) && lines.length === 1 && lines[0].kind === (how === 'cut' ? 'clean' : 'error');
+    // The hook fails at the log; the MANIFEST must be checked all the same.
+    const ok = !f.loss && base.every((x) => f.ids.includes(x)) && lab.both(lines) && lines[0].kind === (how === 'cut' ? 'clean' : 'error') && lines[0].manifest.kind === 'clean';
     count(`forced | ${how}`, ok ? 'ok' : 'WRONG');
     if (!ok || i === 0) log('FORCED', how, ok, JSON.stringify(lines));
+  });
+
+  // 11 at the MANIFEST and at CURRENT: a folder in the file's place, or no right to read it. What the engine then does
+  // is its own affair, so the same runs on the base build, and what the person sees is compared between the two.
+  const breaks = {
+    'a folder for the MANIFEST': async () => { const m = at(manifestName()); await lab.as(`rm ${m}; mkdir ${m}`); },
+    'no right to the MANIFEST': () => lab.as(`chmod 000 ${at(manifestName())}`),
+    'a folder for CURRENT': () => lab.as(`rm ${at('CURRENT')}; mkdir ${at('CURRENT')}`),
+    'no right to CURRENT': () => lab.as(`chmod 000 ${at('CURRENT')}`),
+  };
+  for (let i = 0; i < (TRIES.errors || 0); i++) for (const [name, fn] of Object.entries(breaks)) await attempt(`error | ${name}`, i, async () => {
+    await place('whole'); await fn();
+    const t = await lab.now(); await sleep(1200);
+    await shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard');
+    await shell(`am start -W -n ${pkg}/${app.activity}`);
+    let shown = '';
+    for (const end = Date.now() + 45_000; Date.now() < end && !shown; await sleep(700)) shown = /dbl shown (\w+)/.exec(await shell(`logcat -d -v epoch -T ${t} | grep "dbl shown" | tail -1; true`))?.[1] || '';
+    await sleep(3000);
+    const alive = Boolean(await lab.alive()); const crash = await shell(`logcat -d -b crash -v epoch -T ${t} | grep -c "${pkg}"; true`);
+    const l = await lab.logs(t); const lines = await lab.cutLines(); await halt();
+    const ok = alive && Number(crash) === 0 && (has ? lab.both(lines) && lines[0].kind === 'clean' && lines[0].manifest.kind === 'error' : !lines.length);
+    count(`error | ${name}`, ok ? `started, shown ${shown || 'nothing'}` : 'WRONG');
+    log('ERROR ROW', name, i, JSON.stringify({ alive, crash, shown, lines, engine: l.chromium.slice(0, 3).map((x) => x.slice(0, 200)) }));
   });
 
   // The branch no unit test covers: the file grows between the cut's reading and its cutting. The unfinished piece
@@ -107,7 +162,7 @@ export async function run(ctx, TRIES) {
     for (let i = 0; i < 6; i++) {
       await place('race');
       const at = Number(/BORN ([\d.]+)/.exec(await shell(`${born}; echo BORN $EPOCHREALTIME; wait`))[1]);
-      let l = []; for (let j = 0; j < 50 && !l.length; j++) { await sleep(200); l = await lab.cutLines(); }
+      const l = await lab.linesSoon();
       if (l.length) ends.push(l[0].at - at);
       await halt();
     }
@@ -117,7 +172,7 @@ export async function run(ctx, TRIES) {
       // One byte at a time around the measured end of the cut; never more than the piece has room for.
       const wait = Math.max(0, median(ends) - 0.12 + Math.random() * 0.1);
       await shell(`${born}; sleep ${wait.toFixed(3)}; i=0; while [ $i -lt 7000 ]; do echo -n x; i=$((i+1)); done >> ${app.dir}/${name}; wait`);
-      let l = []; for (let j = 0; j < 50 && !l.length; j++) { await sleep(200); l = await lab.cutLines(); }
+      const l = await lab.linesSoon();
       const now = lab.readFile(app, name); await halt();
       const kind = l[0]?.kind || 'no line';
       // "changed" must have left the file alone; after a cut the writer's later bytes stand behind the clean end.
@@ -130,15 +185,16 @@ export async function run(ctx, TRIES) {
 
   // 8: where the cut falls after the process is born, measured first; the kills are drawn from that span.
   if (TRIES.kills) await ctx.step('kills', async () => {
-    const name = await (async () => { await place('4 MB half'); return topLog(); })();
-    const old = lab.readFile(app, name); const to = repairSize(old);
+    await place('4 MB both half');
+    const names = [await topLog(), manifestName()]; const old = names.map((x) => lab.readFile(app, x)); const to = old.map(repairSize);
+    if (to.includes(null)) throw new Error('the store for the kills has no two unfinished ends');
     const born = `${lab.wakeCommand} & while ! p=$(pidof ${pkg}); do :; done; b=$EPOCHREALTIME`;
     const spans = [];
     for (let i = 0; i < 12; i++) {
-      await place('4 MB half');
-      const at = Number(/BORN ([\d.]+)/.exec(await shell(`${born}; echo BORN $b; wait`))[1]);
-      let l = []; for (let j = 0; j < 50 && !l.length; j++) { await sleep(200); l = await lab.cutLines(); }
-      if (l.length) spans.push({ from: l[0].at - l[0].ms / 1000 - at, to: l[0].at - at });
+      await place('4 MB both half');
+      const b = Number(/BORN ([\d.]+)/.exec(await shell(`${born}; echo BORN $b; wait`))[1]);
+      const l = await lab.linesSoon();
+      if (lab.both(l)) spans.push({ from: l[0].at - l[0].ms / 1000 - b, log: l[0].at - b, to: l[0].manifest.at - b });
     }
     const use = spans.slice(2); // the first ones are slower
     if (use.length < 6) throw new Error(`the cut's moment cannot be measured: ${JSON.stringify(spans)}`);
@@ -146,16 +202,16 @@ export async function run(ctx, TRIES) {
     r.killSpan = { from, until, spans };
     log('KILL SPAN', JSON.stringify(r.killSpan));
     for (let i = 0; i < TRIES.kills; i++) await attempt('kills', i, async () => {
-      await place('4 MB half');
+      await place('4 MB both half');
       const wait = from + Math.random() * (until - from);
-      // The size is read in the same breath: Android may start the process again by itself.
-      const out = await shell(`${born}; sleep ${wait.toFixed(4)}; kill -9 $p; s=$(stat -c %s ${app.dir}/${name}); cmd activity force-stop ${pkg}; echo SIZE $s; wait`);
+      // The sizes are read in the same breath: Android may start the process again by itself.
+      const out = await shell(`${born}; sleep ${wait.toFixed(4)}; kill -9 $p; s=$(stat -c %s ${names.map(at).join(' ')}); cmd activity force-stop ${pkg}; echo SIZE $s; wait`);
       await lab.gone();
-      const size = Number(/SIZE (\d+)/.exec(out)?.[1]); const now = lab.readFile(app, name);
-      const kind = size === old.length ? 'old length' : size === to ? 'new length' : 'ELSE';
+      const size = (/SIZE (\d+) (\d+)/.exec(out) || []).slice(1).map(Number); const now = names.map((x) => lab.readFile(app, x));
+      const kind = ['log', 'MANIFEST'].map((x, k) => `${x} ${size[k] === old[k].length ? 'old' : size[k] === to[k] ? 'new' : 'ELSE'}`).join(', ');
       count('kills', kind);
-      if (!now.equals(old.subarray(0, now.length)) || ![old.length, to].includes(now.length)) count('kills', 'OTHER BYTES');
-      if (kind === 'ELSE') log('KILL ELSE', i, wait, size, now.length, old.length, to);
+      if (now.some((b, k) => !b.equals(old[k].subarray(0, b.length)) || ![old[k].length, to[k]].includes(b.length))) count('kills', 'OTHER BYTES');
+      log('KILL', i, wait.toFixed(4), size, now.map((x) => x.length), 'old', old.map((x) => x.length), 'new', to);
     });
     log('KILLS', JSON.stringify(r.rows.kills));
   });
@@ -180,28 +236,30 @@ export async function run(ctx, TRIES) {
     log('STORAGE', storage, `${mbs} MB/s`, said);
     if (storage !== 'ordinary' && mbs > 40) { r.slowed = `not possible here: ${mbs} MB/s ${said}`; return; }
     const rows = {};
-    for (let i = 0; i < TRIES.time; i++) if (lab.mine(i)) for (const slot of ['half', 'real half', '32 MB half', 'whole', 'real', '32 MB'].filter((x) => i < TRIES.extreme || !x.startsWith('32'))) for (const how of !has ? ['base'] : i % 2 ? ['cut', 'throw'] : ['throw', 'cut']) await attempt(`time | ${storage}`, i, async () => {
-      await place(slot, how); await drop();
-      const key = `${slot} | ${how}`; const o = (rows[key] ||= { cutMs: [], startMs: [], webviewMs: [], load: [], peakKB: [] });
+    for (let i = 0; i < TRIES.time; i++) if (lab.mine(i)) for (const slot of ['whole both half', 'real both half', '32 MB both half', 'whole', 'real', '32 MB'].filter((x) => i < TRIES.extreme || !x.startsWith('32'))) await attempt(`time | ${storage}`, i, async () => {
+      await place(slot); await drop();
+      const key = `${slot} | ${has ? 'cut' : 'base'}`; const o = (rows[key] ||= { cutMs: [], logMs: [], manifestMs: [], startMs: [], webviewMs: [], load: [], peakKB: [] });
       const t = await lab.now(); await sleep(800); const load = Number((await shell('cat /proc/loadavg')).split(' ')[0]);
       const total = Number(/TotalTime: (\d+)/.exec(await shell(`am start -W -n ${pkg}/${app.activity}`))?.[1]);
       await sleep(4000);
       const lines = (await shell(`logcat -d -v epoch -T ${t} | grep -E "START u0 .*${pkg}/|webview in"; true`)).split('\n');
       const when = (re) => Number(lines.find((l) => re.test(l))?.trim().split(/\s+/)[0]);
-      const said2 = await lab.cutLines(); const busy = said2.some((x) => x.ms > 500) ? await shell(`logcat -d -v epoch -T ${t} | grep -E "Slow|GC freed|dex2oat|ActivityManager: Start proc|Choreographer" | cut -c1-160 | head -25; dumpsys cpuinfo | head -12`) : ''; await halt();
-      if (has ? said2.length !== 1 || said2[0].kind !== (how !== 'cut' ? 'error' : / half$|^half$/.test(slot) ? 'cut' : 'clean') : said2.length) throw new Error(`the arm is not what it says: ${JSON.stringify(said2)}`);
-      o.startMs.push(total); o.webviewMs.push(Math.round((when(/webview in/) - when(/START u0/)) * 1000)); if (has) o.cutMs.push(said2[0].ms); o.load.push(load);
-      log('TIME TRY', storage, key, i, JSON.stringify({ ms: said2[0]?.ms, start: total, webview: o.webviewMs.at(-1), load, line: said2[0]?.line }), busy);
+      const said2 = await lab.cutLines(); const busy = said2.some((x) => x.allMs > 500) ? await shell(`logcat -d -v epoch -T ${t} | grep -E "Slow|GC freed|dex2oat|ActivityManager: Start proc|Choreographer" | cut -c1-160 | head -25; dumpsys cpuinfo | head -12`) : ''; await halt();
+      const want = / half$/.test(slot) ? 'cut' : 'clean';
+      if (has ? !lab.both(said2) || said2[0].kind !== want || said2[0].manifest.kind !== want : said2.length) throw new Error(`the arm is not what it says: ${JSON.stringify(said2)}`);
+      o.startMs.push(total); o.webviewMs.push(Math.round((when(/webview in/) - when(/START u0/)) * 1000)); o.load.push(load);
+      if (has) { o.cutMs.push(said2[0].allMs); o.logMs.push(said2[0].ms); o.manifestMs.push(said2[0].manifest.ms); } // cutMs: both files
+      log('TIME TRY', storage, key, i, JSON.stringify({ ms: said2[0]?.allMs, start: total, webview: o.webviewMs.at(-1), load, line: said2[0]?.line, manifest: said2[0]?.manifest.line }), busy);
       // Peak memory of a process that has done nothing but the cut.
-      if (i < 5) { await place(slot, how); if (has) await lab.wake(); else { await shell(lab.wakeCommand); await sleep(2000); } o.peakKB.push(Number(/VmHWM:\s+(\d+)/.exec(await shell(`cat /proc/$(pidof ${pkg})/status`))[1])); await halt(); }
+      if (i < 5) { await place(slot); if (has) await lab.wake(); else { await shell(lab.wakeCommand); await sleep(2000); } o.peakKB.push(Number(/VmHWM:\s+(\d+)/.exec(await shell(`cat /proc/$(pidof ${pkg})/status`))[1])); await halt(); }
     });
-    for (const [key, o] of Object.entries(rows)) log('TIME', storage, key, JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, { n: v.length, median: median(v), p95: p95(v), max: Math.max(...v), ...(k === 'cutMs' ? { over500: v.filter((x) => x > 500).length, over1000: v.filter((x) => x > 1000).length } : {}) }]))));
+    for (const [key, o] of Object.entries(rows)) log('TIME', storage, key, JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, !v.length ? { n: 0 } : { n: v.length, median: median(v), p95: p95(v), max: Math.max(...v), ...(k === 'cutMs' ? { over500: v.filter((x) => x > 500).length, over1000: v.filter((x) => x > 1000).length } : {}) }]))));
     // A reminder that starts the app: the alarm's own receiver, no page. Its time and "isn't responding" for the largest logs.
     const fired = {};
-    if (has) for (let i = 0; i < TRIES.extreme; i++) if (lab.mine(i)) for (const slot of ['real half', '32 MB half', 'real', '32 MB']) await attempt(`reminder | ${storage}`, i, async () => {
+    if (has) for (let i = 0; i < TRIES.extreme; i++) if (lab.mine(i)) for (const slot of ['real both half', '32 MB both half', 'real', '32 MB']) await attempt(`reminder | ${storage}`, i, async () => {
       await place(slot); await drop();
       const l = await lab.wake(20_000, lab.reminderCommand); await sleep(1500); await halt();
-      (fired[slot] ||= []).push(l[0].ms); log('REMINDER TRY', storage, slot, i, l[0].line);
+      (fired[slot] ||= []).push(l[0].allMs); log('REMINDER TRY', storage, slot, i, l[0].allMs, l[0].line, l[0].manifest?.line);
     });
     for (const [slot, v] of Object.entries(fired)) log('REMINDER', storage, slot, JSON.stringify({ n: v.length, median: median(v), max: Math.max(...v) }));
     const anr = await notResponding(); log('NOT RESPONDING', storage, anr || 'never');

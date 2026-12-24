@@ -119,7 +119,8 @@ export async function run(ctx, part, product = false) {
         if (c.cut && !product) row.cuts.push(await lab.cut(app));
         if (product) await lab.clearLines();
         const o = await go();
-        if (product) o.line = (await lab.cutLines()).at(-1)?.line; // on a full disk the line itself may not be kept
+        // On a full disk the lines themselves may not be kept.
+        if (product) { const l = (await lab.cutLines()).at(-1); o.line = l?.line; o.manifestLine = l?.manifest?.line; }
         return o;
       };
       const saveOne = async () => {
@@ -159,14 +160,15 @@ export async function run(ctx, part, product = false) {
         for (const [why, ids] of Object.entries(row.causes)) s[`gone, ${why}`] = (s[`gone, ${why}`] || 0) + ids.length;
       }
       for (const x of row.starts) if (x.ns) x.ns = x.ns.length;
-      if (has) { const without = row.starts.filter((x) => !x.line).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
+      if (has) { const without = row.starts.filter((x) => !x.line || !x.manifestLine).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
       s.tries++;
       if (row.lost) s.lost++;
       if (row.starts.slice(0, 3).some((x) => x.shown !== 'today' && !x.loss && x.shown !== 'lost')) s.notOpened++;
       if (row.disk.log === 'half') s.halfAfterSaves++;
       if (row.disk.log === 'damaged') s.damagedAfterSaves++;
       if (!row.lost && row.doneMissing) s.doneMissing++;
-      if (row.cuts.some((x) => x.log?.cut) || row.starts.some((x) => /^cut /.test(x.line || ''))) s.cut++;      if (row.cuts.some((x) => !x.log?.ok)) s.cutWrong++;
+      if (row.cuts.some((x) => x.log?.cut) || row.starts.some((x) => /^cut /.test(x.line || '') || /^cut /.test(x.manifestLine || ''))) s.cut++;
+      if (row.cuts.some((x) => !x.log?.ok)) s.cutWrong++;
       lab.record(row);
       log('FULL', JSON.stringify(row));
     } catch (e) {
