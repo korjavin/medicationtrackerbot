@@ -1638,11 +1638,26 @@ opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracke
 - **Diagnostics:** one line per process, `shell log cut <kind> …ms=<n>`: `cut
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`.
-  No path, no content.
+  No path, no content. Of the `clean` lines only the latest is kept
+  (`Diag.append`), because every reminder's start writes one and they would push
+  out the line about a cut; every other kind stays, each time.
 
-Not covered: a log that already has saves behind the half record, damage
-elsewhere in the files, and a full disk when the app goes on in the same process
-(those end on the loss screen, or with part of the records). QA scenario
+Limits:
+
+- **A log that already has saves behind the half record** when the cut first runs
+  (damage from before the update, or saving on after a full disk). Two outcomes.
+  The save behind it is long enough to end the half record wrongly: the log reads
+  as bad, is left alone, and the database is lost as before (loss screen). Or the
+  save is **short**: the log still reads as unfinished, and the cut removes that
+  save together with the half record. The older records stay, but an entry the
+  person had seen as saved is gone without a message. The engine drops that save
+  too, and without the cut everything is gone one start later.
+- **Damage elsewhere** in the files is not covered; it can end on the loss screen
+  or with part of the records.
+- **A full disk** when the app goes on saving in the same process is not covered:
+  the next save lands behind the half record, as above.
+
+QA scenario
 [`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
 
 ## Local mode: the bundled app (bd med-nt9p.32.2)

@@ -35,6 +35,24 @@ class DiagTest {
         assertTrue(Diag.append("", "x".repeat(10_000), base, "T").length <= 2000)
     }
 
+    /** bd med-4kmt.13: only the latest clean line of the log cut is kept, every other kind each time. */
+    @Test
+    fun onlyTheCleanLineOfTheLogCutReplacesItsPredecessor() {
+        val others = listOf(
+            "shell log cut cut bytes=60 size=224 ms=3", "shell log cut cut bytes=60 size=224 unsynced IOException ms=3",
+            "shell log cut bad size=9 ms=3", "shell log cut changed size=9 ms=3", "shell log cut error IOException ms=3",
+            "shell log cut no-folder ms=3", "shell log cut no-log ms=3", "shell log cut not-needed ms=3",
+            "shell log cut clean size=9 manifest cut bytes=1 size=2 ms=3", "page hello: shell log cut clean size=9 ms=3",
+        )
+        var log = ""
+        for (round in 1..2) for (o in others) {
+            log = Diag.append(log, "shell log cut clean size=$round ms=1", base, "T")
+            log = Diag.append(log, o, base, "T")
+        }
+        log = Diag.append(log, "shell log cut clean size=7 ms=2", base, "T9")
+        assertEquals((others + others).map { "T $it" } + "T9 shell log cut clean size=7 ms=2", log.lines())
+    }
+
     // Lines stored by older shells carried the SDK message (it can echo a record value).
     @Test
     fun scrubCutsLegacyHealthErrorMessages() {

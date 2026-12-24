@@ -19,21 +19,23 @@ export default async function logCut(ctx) {
   const { shell, pkg, sleep } = ctx;
   const phone = makePhone(ctx);
   const r = (ctx.results.logCut = { api: await shell('getprop ro.build.version.sdk'), lines: [], ms: {} });
-  const lines = async () => (await shell(`cat /data/data/${pkg}/shared_prefs/diag.xml 2>/dev/null; true`)).split(/\n|&#10;/).filter((l) => l.includes('shell log cut')).map((l) => l.replace(/^.*(shell log cut [^<]*).*$/, '$1').trim());
+  /** With their times: a clean line replaces the one before it, so a new line is one with a new time. */
+  const lines = async () => (await shell(`cat /data/data/${pkg}/shared_prefs/diag.xml 2>/dev/null; true`)).split(/\n|&#10;/).map((l) => l.match(/[\dT:.-]+Z shell log cut [^<]*/)?.[0].trim()).filter(Boolean);
   const folder = () => shell(`cd ${phone.leveldb} && md5sum * && stat -c '%n %s %Y' *`);
   /** `fn` starts the process: exactly one new line, and that line. */
   const oneLine = async (fn) => {
     await phone.stop();
     await sleep(1000);
-    // ponytail: counted in the last 200 lines; one scenario never writes that many.
-    const before = (await lines()).length;
+    const before = await lines();
+    const added = async () => (await lines()).filter((l) => !before.includes(l));
     await fn();
-    for (let i = 0; i < 40 && (await lines()).length === before; i++) await sleep(500);
-    const now = await lines();
-    expect(now.length === before + 1, `${now.length - before} lines from one start: ${JSON.stringify(now.slice(before))}`);
-    r.lines.push(now.at(-1));
-    ctx.log(now.at(-1));
-    return now.at(-1);
+    for (let i = 0; i < 40 && !(await added()).length; i++) await sleep(500);
+    const now = await added();
+    expect(now.length === 1, `${now.length} lines from one start: ${JSON.stringify(now)}`);
+    const line = now[0].replace(/^\S+ /, '');
+    r.lines.push(line);
+    ctx.log(line);
+    return line;
   };
   const cutOnly = () => oneLine(() => shell(`am broadcast --include-stopped-packages -n '${pkg}/com.example.medtracker.Notifications$Rearm'`));
   const newest = async () => (await shell(`ls ${phone.leveldb}`)).split(/\s+/).filter((n) => /^\d+\.log$/.test(n)).sort((a, b) => a - b).at(-1);

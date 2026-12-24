@@ -12,10 +12,18 @@ object Diag {
     const val CAP = 200
     private const val MAX_LINE = 2000
 
+    /**
+     * The log cut found a clean end (LogCut.kt). It comes with every process start, reminders included, so
+     * only the latest one is kept: it must not push out the line about a real cut. Every other kind stays.
+     */
+    private val CLEAN_CUT = Regex("^\\S+ shell log cut clean size=\\d+ ms=\\d+$")
+
     /** [log] plus one redacted line, keeping the last [CAP] lines. */
     fun append(log: String, line: String, base: String, time: String): String {
         val entry = "$time ${redact(line, base)}".replace(Regex("[\\r\\n]+"), " ").take(MAX_LINE)
-        return (log.lines().filter { it.isNotEmpty() } + entry).takeLast(CAP).joinToString("\n")
+        val old = log.lines().filter { it.isNotEmpty() }
+        val kept = if (CLEAN_CUT.matches(entry)) old.filterNot { CLEAN_CUT.matches(it) } else old
+        return (kept + entry).takeLast(CAP).joinToString("\n")
     }
 
     /**

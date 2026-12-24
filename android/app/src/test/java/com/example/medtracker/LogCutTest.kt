@@ -13,19 +13,28 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.objectweb.asm.ClassReader
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.ClassWriter
+import org.objectweb.asm.Label
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowWebView
 import java.io.File
+import java.io.IOException
 import java.nio.ByteBuffer
+import java.nio.channels.FileChannel
 import java.util.concurrent.CountDownLatch
 import kotlin.concurrent.thread
+
+private const val CHANNEL = "java/nio/channels/FileChannel"
 
 /**
  * bd med-4kmt.13. The files and answers in resources/leveldb-log come from android/qa/leveldb-log-cases.mjs;
@@ -257,20 +266,97 @@ class LogCutTest {
         })
     }
 
-    /**
-     * A size that differs between the read and the cut: left alone. This kernel file does so every time: it
-     * reads as two bytes ("0\n", an unfinished header) and says its size is 0. Not covered here: a failing sync.
-     */
+    /** A full disk or a crash of the settings file, as far as it reaches the caller. */
     @Test
-    fun aLogWhoseSizeChangedSinceTheReadIsLeftAlone() {
-        val odd = File("/proc/self/oom_score_adj")
-        assumeTrue(odd.canWrite())
-        val was = odd.readText()
-        java.nio.file.Files.createSymbolicLink(File(dir, "000007.log").toPath(), odd.toPath())
-        LogCut.beforeWebView(c)
-        val line = lines().single()
-        assertTrue(line, Regex("shell log cut changed size=${was.length} ms=\\d+$").containsMatchIn(line))
-        assertEquals(was, odd.readText())
+    fun aLineThatCanNotBeStoredDoesNotStopTheStart() {
+        put("000007.log", half)
+        val p = c.getSharedPreferences("diag", Context.MODE_PRIVATE)
+        LogCut.beforeWebView(object : ContextWrapper(c) {
+            override fun getSharedPreferences(name: String?, mode: Int) = object : SharedPreferences by p {
+                override fun edit(): SharedPreferences.Editor = throw IllegalStateException("disk full")
+            }
+        })
+        assertEquals(164L, File(dir, "000007.log").length())
+        assertEquals(emptyList<String>(), lines())
+    }
+
+    /** Reminders start the process many times a day: they must not push out the line about a cut. */
+    @Test
+    fun threeHundredCleanStartsKeepTheLineAboutTheCut() {
+        put("000007.log", half)
+        for (start in 0..300) {
+            LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
+            LogCut.atStart(c)
+        }
+        assertEquals("${lines()}", 2, lines().size)
+        assertTrue(lines()[0], Regex("shell log cut cut bytes=60 size=224 ms=\\d+$").containsMatchIn(lines()[0]))
+        assertTrue(lines()[1], Regex("^\\S+Z shell log cut clean size=164 ms=\\d+$").matches(lines()[1]))
+    }
+
+    /** What the changed copy of LogCut calls in place of FileChannel's own (see [withFault]). */
+    object Faults {
+        lateinit var log: File
+        /** Another process writes on between the read and the cut. */
+        @JvmStatic
+        fun size(ch: FileChannel): Long { log.appendBytes(byteArrayOf(1, 2, 3)); return ch.size() }
+        @JvmStatic
+        fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { throw IOException("no space") }
+    }
+
+    private val classes = File("build/tmp/kotlin-classes/debug/com/example/medtracker")
+
+    /**
+     * A new process with the app's own compiled LogCut, in which only the call to FileChannel.[method] goes to
+     * [Faults]. So the cut needs no opening for tests.
+     */
+    private fun withFault(method: String, log: File) {
+        Faults.log = log
+        var changed = 0
+        val loader = object : ClassLoader(LogCut::class.java.classLoader) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                val own = name.substringAfterLast('.')
+                if (own != "LogCut" && !own.startsWith("LogCut$")) return super.loadClass(name, resolve)
+                findLoadedClass(name)?.let { return it }
+                val w = ClassWriter(0)
+                ClassReader(File(classes, "$own.class").readBytes()).accept(object : ClassVisitor(Opcodes.ASM9, w) {
+                    override fun visitMethod(access: Int, n: String?, d: String?, sig: String?, ex: Array<out String>?): MethodVisitor =
+                        object : MethodVisitor(Opcodes.ASM9, super.visitMethod(access, n, d, sig, ex)) {
+                            override fun visitMethodInsn(op: Int, owner: String, called: String, desc: String, itf: Boolean) {
+                                if (owner != CHANNEL || called != method) return super.visitMethodInsn(op, owner, called, desc, itf)
+                                changed++
+                                super.visitMethodInsn(Opcodes.INVOKESTATIC, "com/example/medtracker/LogCutTest\$Faults", called, "(L$CHANNEL;" + desc.drop(1), false)
+                            }
+                        }
+                }, 0)
+                val b = w.toByteArray()
+                return defineClass(name, b, 0, b.size)
+            }
+        }
+        val cut = loader.loadClass("com.example.medtracker.LogCut")
+        cut.getMethod("beforeWebView", Context::class.java).invoke(cut.getField("INSTANCE").get(null), c)
+        assertEquals("calls of $method replaced", 1, changed)
+    }
+
+    @Test
+    fun aLogThatGrewSinceTheReadIsLeftAlone() {
+        val log = put("000007.log", half)
+        put("000006.log", half)
+        val before = state()
+        withFault("size", log)
+        assertArrayEquals(half + byteArrayOf(1, 2, 3), log.readBytes())
+        assertEquals(before - "000007.log", state() - "000007.log")
+        assertTrue(lines().single(), Regex("shell log cut changed size=224 ms=\\d+$").containsMatchIn(lines().single()))
+    }
+
+    @Test
+    fun aFailingSyncLeavesTheShorterLogAndSaysSo() {
+        val log = put("000007.log", half)
+        withFault("force", log)
+        assertArrayEquals(half.copyOf(164), log.readBytes())
+        assertTrue(lines().single(), Regex("shell log cut cut bytes=60 size=224 unsynced IOException ms=\\d+$").containsMatchIn(lines().single()))
+        LogCut.beforeWebView(c) // the next process
+        assertTrue(lines().last(), "shell log cut clean size=164 " in lines().last())
+        assertEquals(164L, log.length())
     }
 
     /** The folder is the one the backup rules name: a changed path must not turn the cut off. */
@@ -280,19 +366,53 @@ class LogCutTest {
         assertTrue(rules.contains("path=\"${LogCut.DIR}\""))
     }
 
-    /** K1 as an ordering: the call stands on the line before every WebView the app makes, and in App.onCreate. */
+    /**
+     * Calls that need no cut before them. The first three don't start the engine; the rest is used only on a
+     * WebView that exists, or in MainActivity after onCreate has made the cut. LocalSpikeActivity is a debug
+     * page of its own, covered by App.onCreate.
+     */
+    private val reviewed = setOf(
+        "MimeTypeMap", "URLUtil", "WebView.getCurrentWebViewPackage",
+        "MainActivity CookieManager", "MainActivity WebViewFeature", "MainActivity WebViewCompat", "MainActivity WebSettingsCompat",
+        "Files WebViewFeature", "Files WebViewCompat", "DebugHooks WebViewFeature", "DebugHooks WebViewCompat",
+    )
+
+    /**
+     * K1 as an ordering, read from the compiled classes, so no spelling hides a call: every WebView made (also by a
+     * subclass, which calls WebView's constructor itself) and every static call into the WebView libraries has
+     * LogCut.beforeWebView before it in the same method, with no way in between past it. Else it is in [reviewed].
+     */
     @Test
-    fun everyWebViewComesRightAfterTheCut() {
-        val made = File("src/main/java").walk().filter { it.extension == "kt" }.flatMap { f ->
-            val l = f.readLines()
-            l.indices.filter { Regex("(?<![A-Za-z.])WebView\\([a-z]").containsMatchIn(l[it]) && "fun " !in l[it] && !l[it].trim().startsWith("*") }
-                .map { Triple(f.name, l[it].trim(), l[it - 1].trim()) }
-        }.toList()
-        assertEquals("$made", 3, made.size)
-        for ((file, line, above) in made) assertTrue("$file: $line", above.startsWith("LogCut.beforeWebView("))
-        // This static call starts the engine too.
-        val main = File("src/main/java/com/example/medtracker/MainActivity.kt").readText()
-        assertTrue(Regex("LogCut\\.beforeWebView\\(this\\)[^\\n]*\\n\\s+WebView\\.setWebContentsDebuggingEnabled").containsMatchIn(main))
+    fun everyStartOfTheEngineComesAfterTheCut() {
+        val guarded = mutableListOf<String>()
+        val bare = mutableListOf<String>()
+        val files = classes.walk().filter { it.extension == "class" && !it.name.startsWith("LocalSpikeActivity") }.toList()
+        for (f in files) ClassReader(f.readBytes()).accept(object : ClassVisitor(Opcodes.ASM9) {
+            override fun visitMethod(access: Int, method: String?, d: String?, sig: String?, ex: Array<out String>?) = object : MethodVisitor(Opcodes.ASM9) {
+                var cut = false
+                val jumpedTo = mutableSetOf<Label>()
+                override fun visitJumpInsn(op: Int, l: Label) { jumpedTo += l }
+                override fun visitTableSwitchInsn(min: Int, max: Int, dflt: Label, vararg labels: Label) { jumpedTo += dflt; jumpedTo += labels }
+                override fun visitLookupSwitchInsn(dflt: Label, keys: IntArray?, labels: Array<out Label>) { jumpedTo += dflt; jumpedTo += labels }
+                override fun visitTryCatchBlock(start: Label?, end: Label?, handler: Label, type: String?) { jumpedTo += handler }
+                override fun visitLabel(l: Label) { if (l in jumpedTo) cut = false }
+                override fun visitMethodInsn(op: Int, owner: String, called: String, desc: String?, itf: Boolean) {
+                    if (owner == "com/example/medtracker/LogCut" && called == "beforeWebView") cut = true
+                    val made = op == Opcodes.INVOKESPECIAL && owner == "android/webkit/WebView" && called == "<init>"
+                    val static = op == Opcodes.INVOKESTATIC && (owner.startsWith("android/webkit/") || owner.startsWith("androidx/webkit/"))
+                    if (!made && !static) return
+                    val lib = owner.substringAfterLast('/')
+                    val file = f.name.substringBefore('.').substringBefore('$')
+                    if (lib in reviewed || "$lib.$called" in reviewed || "$file $lib" in reviewed) return
+                    (if (cut) guarded else bare) += "${f.name.removeSuffix(".class")}.$method $lib.$called"
+                }
+            }
+        }, 0)
+        assertEquals("without the cut before it", emptyList<String>(), bare)
+        // The three WebViews and setWebContentsDebuggingEnabled: the check above did see them.
+        assertTrue("$guarded", guarded.size >= 4 && guarded.any { "setWebContentsDebuggingEnabled" in it })
+        val layouts = File("src").walk().filter { it.extension == "xml" && Regex("<[\\w.]*WebView\\b").containsMatchIn(it.readText()) }
+        assertEquals("a WebView from a layout", emptyList<String>(), layouts.map { it.path }.toList())
         val app = File("src/main/java/com/example/medtracker/Push.kt").readText()
         assertTrue(Regex("super\\.onCreate\\(\\)\\s+LogCut\\.atStart\\(this\\)").containsMatchIn(app))
     }
