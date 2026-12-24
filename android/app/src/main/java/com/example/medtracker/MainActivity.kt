@@ -1025,11 +1025,11 @@ class MainActivity : Activity() {
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
-                // Never a page that believes its log was kept: that comes with shell half 2 (med-4kmt.14.2).
-                LocalLog.unbuilt(msg.optJSONObject("args"), "keepLog", false)?.let { return answer(null, it) }
+                // Start new on the loss screen keeps the log (bd med-4kmt.14.2). Never a page that wrongly believes so.
+                val keep = LocalLog.keepLog(msg.optJSONObject("args")) ?: return answer(null, "unsupported: keepLog")
                 // The log before anything else (bd med-4kmt.14.1, S9): left over an emptied store it would
                 // count as a loss and bring the erased records back. Not deleted: nothing is reset.
-                LocalLog.erase(this, LocalOrigin.HOST) { gone ->
+                LocalLog.erase(this, LocalOrigin.HOST, keep) { gone ->
                     if (!gone) {
                         diag("shell local reset log erase failed")
                         runCatching { answer(null, "erase failed") }

@@ -85,7 +85,7 @@ class LocalLogTest {
 
     @Test
     fun theSixOps() {
-        assertEquals("""{"gen":null,"complete":false,"entries":0,"chars":0,"max":5000000,"maxAppend":${LogFile.MAX_APPEND},"damaged":false,"kept":false}""", ok("log.info").toString())
+        assertEquals("""{"gen":null,"complete":false,"entries":0,"chars":0,"max":5000000,"maxAppend":${LogFile.MAX_APPEND},"damaged":false,"kept":0}""", ok("log.info").toString())
         assertEquals("no log", error("log.read"))
         assertEquals("wrong generation", error("log.append", rows(row("a"))))
         assertEquals("wrong generation", error("log.complete", gen))
@@ -240,7 +240,7 @@ class LocalLogTest {
             File(dir, "active.tmp").writeText("left by a stop")
             make()
             LocalLog.worker.submit(Runnable { LocalLog.forget() }).get() // as after a start
-            if (looked) assertEquals(what, if (fault == "only a temp file") "no log" else "read failed", error("log.read"))
+            if (looked) assertEquals(what, when (fault) { "only a temp file" -> "no log"; "unreadable" -> "read failed"; else -> "damaged" }, error("log.read"))
             LocalState.set(c, LocalState.HAS_DATA)
             val stuck = File(dir, "stuck/x").apply { mkdirs() }
             val length = file.length()
@@ -394,15 +394,94 @@ class LocalLogTest {
         assertEquals(emptyList<String>(), bodies())
     }
 
-    /** What med-4kmt.14.2 adds is refused, never ignored: the log stays byte for byte, nothing is reset. */
+    /** bd med-4kmt.14.2: the arguments through the bridge, info's count, and the resets that keep and that don't. */
     @Test
-    fun theArgumentsOfTheNextHalfAreRefused() {
+    fun keepAndAside() {
+        fun begin(old: String, g: String) = ok("log.begin", JSONObject().put("gen", g).put("old", old))
+        fun info() = ok("log.info").let { listOf(it.opt("gen"), it.getBoolean("complete"), it.getBoolean("damaged"), it.get("kept")) }
+        start()
+        begin("keep", "generation-2")
+        assertEquals(listOf("generation-2", false, false, 1), info())
+        ok("log.append", rows(row("b"), g = "generation-2"))
+        begin("aside", "generation-3")
+        assertEquals(1, dir.list()!!.count { it.startsWith("aside-") })
+        ok("log.complete", JSONObject().put("gen", "generation-3"))
+        assertEquals(0, dir.list()!!.count { it.startsWith("aside-") })
+
+        val keep = JSONObject().put("keepLog", true)
+        LocalState.set(c, LocalState.LOST)
+        assertEquals(true, ask("local.reset", keep).get("result"))
+        assertEquals("the reset went on", LocalState.NONE, LocalState.get(c))
+        assertEquals(listOf(JSONObject.NULL, false, false, 2), info())
+        assertEquals("no log: nothing more is kept", true, ask("local.reset", keep).get("result"))
+        assertEquals(2, info().last())
+
+        // Not kept: nothing is reset, and the log is still the active one.
+        start()
+        LocalState.set(c, LocalState.LOST)
+        LocalLog.sync = { throw IOException("EIO") }
+        assertEquals("erase failed", error("local.reset", keep))
+        LocalLog.sync = LogFile.SYNC
+        assertEquals(LocalState.LOST, LocalState.get(c))
+        assertEquals(listOf(GEN, true, false, 2), info())
+
+        // An append that waited behind it finds no log.
+        val go = CountDownLatch(1)
+        LocalLog.worker.execute { go.await() }
+        val out = mutableListOf<JSONObject>()
+        val a = activity()
+        send(a, "local.reset", keep, out)
+        send(a, "log.append", rows(row("late")), out)
+        go.countDown()
+        drain()
+        assertEquals("wrong generation", out.single { it.has("error") }.getString("error"))
+        assertEquals(3, info().last())
+
+        // Without a log in this build nobody is told that one was kept.
+        LocalLog.on = false
+        assertEquals("unsupported: keepLog", error("local.reset", keep))
+        LocalLog.on = true
+        for ((name, erase) in erasers) {
+            start()
+            begin("keep", "generation-2")
+            begin("aside", "generation-3")
+            assertTrue(name, erase(::drain))
+            assertFalse(name, dir.exists())
+        }
+    }
+
+    /** The content of a deleted record is gone at the next start; a rewrite that fails has its one line and no op fails. */
+    @Test
+    fun theLogRewritesItselfAtTheNextStart() {
+        start()
+        ok("log.append", rows(row("a", 2, "tombstone").put("del", true)))
+        val restart = { LocalLog.worker.submit(Runnable { LocalLog.forget() }).get() }
+        fun secret() = String(File(dir, "active").readBytes(), Charsets.ISO_8859_1).contains("body of a")
+        File(dir, "active.tmp/x").mkdirs()
+        restart()
+        val lines = mutableListOf<String>()
+        val answers = mutableListOf<Any?>()
+        repeat(2) { LocalLog.handle(c, LocalOrigin.HOST, "log.append", { rows(row("b")) }, { lines += it }) { _, e -> answers += e } }
+        drain()
+        assertEquals(listOf(null, null), answers)
+        assertEquals(1, lines.size)
+        assertTrue(lines[0], lines[0].startsWith("shell log rewrite failed "))
+        assertTrue(secret())
+        File(dir, "active.tmp").deleteRecursively()
+        restart()
+        assertEquals(setOf("tombstone", "body of b"), bodies().toSet())
+        assertFalse(secret())
+    }
+
+    /** What this shell does not know is refused, never ignored: the log stays byte for byte, nothing is reset. */
+    @Test
+    fun otherArgumentsAreRefused() {
         start()
         LocalState.set(c, LocalState.HAS_DATA)
         val before = File(dir, "active").readBytes().toList()
         fun begin(old: Any) = JSONObject().put("gen", "generation-2").put("old", old)
-        for (old in listOf("keep", "aside", "other", "", "Drop", true, JSONObject.NULL)) assertEquals("$old", "unsupported: old", error("log.begin", begin(old)))
-        for (v in listOf(true, "true", 1)) {
+        for (old in listOf("other", "", "Drop", true, JSONObject.NULL)) assertEquals("$old", "unsupported: old", error("log.begin", begin(old)))
+        for (v in listOf("true", 1, JSONObject.NULL)) {
             assertEquals("$v", "unsupported: damaged", error("log.read", JSONObject().put("damaged", v)))
             assertEquals("$v", "unsupported: keepLog", error("local.reset", JSONObject().put("keepLog", v)))
         }
@@ -479,19 +558,18 @@ class LocalLogTest {
             LocalLog.handle(c, LocalOrigin.HOST, "log.append", { rows(row("secret-d"), row("secret-e")) }, { lines += it }) { r, e -> answers += r to e }
         }
         drain()
-        assertEquals(List(3) { null to "write failed" }, answers)
-        assertEquals(listOf("shell log.append write failed Damaged rows 2"), lines)
-        // Never "not complete" or "no log" (the page would begin a new one), and a begin leaves it.
-        for ((op, args) in ops - "log.erase") {
-            assertEquals(op, if (op == "log.info" || op == "log.read") "read failed" else "write failed", error(op, args))
-        }
+        assertEquals(List(3) { null to "damaged" }, answers)
+        assertEquals(listOf("shell log.append damaged Damaged rows 2"), lines)
+        // Never "not complete" or "no log" (the page would begin a new one), and a begin that drops leaves it.
+        for ((op, args) in ops - "log.erase" - "log.info") assertEquals(op, "damaged", error(op, args))
+        for (g in listOf(GEN, "generation-2")) assertEquals("damaged", error("log.begin", JSONObject().put("gen", g).put("old", "drop")))
+        assertEquals("""{"gen":"$GEN","complete":true,"entries":2,"chars":${9 + 16},"max":5000000,"maxAppend":500000,"damaged":true,"kept":0}""", ok("log.info").toString())
+        assertEquals("""{"gen":"$GEN","rows":["body of a","body of secret-c"]}""", ok("log.read", JSONObject().put("damaged", true)).toString())
         assertEquals(broken.toList(), file.readBytes().toList())
-        for (old in listOf(null, "drop", "keep", "aside", "other")) for (g in listOf(GEN, "generation-2")) {
-            val want = if (old == null || old == "drop") "write failed" else "unsupported: old"
-            assertEquals("$old", want, error("log.begin", JSONObject().put("gen", g).put("old", old)))
-            assertEquals("$old", broken.toList(), file.readBytes().toList())
-        }
-        // The way to start over on purpose.
+        // The ways to start over on purpose.
+        ok("log.begin", JSONObject().put("gen", "generation-2").put("old", "keep"))
+        assertEquals(1, ok("log.info").getInt("kept"))
+        assertEquals(broken.toList(), dir.listFiles()!!.single { it.name.startsWith("keep-") }.readBytes().toList())
         ok("log.erase")
         start()
         assertEquals(listOf("body of a"), bodies())

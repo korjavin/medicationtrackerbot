@@ -234,7 +234,7 @@ class LogFileTest {
         val names = names()
         val l = log()
         repeat(2) {
-            damaged { l.info() }
+            assertTrue(what, l.info().damaged)
             damaged { l.read() }
             for (gen in listOf(GEN, "generation-2")) {
                 damaged { l.append(gen, listOf(entry("n", 1, "next"))) }
@@ -464,12 +464,240 @@ class LogFileTest {
         assertEquals(null, log().info().gen)
     }
 
+    // MARK: shell half 2 (bd med-4kmt.14.2)
+
+    private fun onDisk(text: String) = dir.walk().filter { it.isFile && String(it.readBytes(), Charsets.ISO_8859_1).contains(text) }.map { it.name }.toList()
+
+    /** Acceptance 1 and 2: the content of a deleted entry is gone at the next start, its delete entry stays, once. */
+    @Test
+    fun aDeletedEntrysContentIsGoneAtTheNextStart() {
+        for (complete in listOf(true, false)) {
+            log().run { begin(GEN); if (complete) complete(GEN) }
+            log().append(GEN, listOf(entry("a", 1, "SECRET-1"), entry("b", 1, "stays")) + List(20) { entry("n$it", 1, "other") })
+            log().append(GEN, listOf(entry("a", 2, "tombstone", del = true)))
+            assertEquals(listOf("active"), onDisk("SECRET-1"))
+            File(dir, "active.tmp").writeText("SECRET-1, left by a stop")
+            val l = log()
+            val info = l.info()
+            assertEquals(emptyList<String>(), onDisk("SECRET-1"))
+            assertEquals(LogFile.State(GEN, complete, false, file.length(), 22, "tombstonestays".length + 100L), info)
+            val clean = file.readBytes()
+            assertEquals("no second rewrite", info, log().info())
+            assertArrayEquals(clean, file.readBytes())
+            for (at in listOf(l, log())) at.append(GEN, listOf(entry("c", 1, "next")))
+            log().complete(GEN)
+            assertEquals(setOf("tombstone", "stays", "other", "next"), log().read().second.toSet())
+            assertTrue(log().erase())
+        }
+    }
+
+    /** An older delete entry under a newer content entry is no reason; nor is what comes in with an older stamp, unless it's deleted. */
+    @Test
+    fun onlyADeletedEntryOrMoreThanHalfIsAReason() {
+        fun rewritten(vararg rows: LogFile.Entry): Boolean {
+            started(*Array(6) { entry("n$it", 1, "x".repeat(100)) })
+            log().append(GEN, rows.toList())
+            val before = file.length()
+            val read = log().read()
+            assertEquals(read.second.sorted(), log().read().second.sorted())
+            return file.length() < before
+        }
+        assertFalse("a lone delete entry", rewritten(entry("a", 1, "", del = true)))
+        assertFalse("written again after a delete", rewritten(entry("a", 1, "", del = true), entry("a", 2, "x")))
+        assertTrue("the older one came later", rewritten(entry("a", 2, "", del = true), entry("a", 1, "x")))
+        fun again(n: Int) = Array(n) { entry("n0", 2 + it, "y".repeat(100)) }
+        assertFalse("less than half", rewritten(*again(5)))
+        assertTrue("more than half", rewritten(*again(9)))
+    }
+
+    /** No room, or a rename that fails: the old file stays, byte for byte, every op works, the next start does it. */
+    @Test
+    fun aRewriteThatFailsLeavesTheOldFile() {
+        started(entry("a", 1, "SECRET-1"), entry("a", 2, "", del = true), entry("b", 1, "b"))
+        val before = file.readBytes()
+        File(dir, "active.tmp/x").mkdirs()
+        val l = log()
+        assertEquals(GEN to listOf("", "b"), l.read())
+        assertTrue(l.trouble is IOException)
+        assertArrayEquals(before, file.readBytes())
+        l.append(GEN, listOf(entry("c", 1, "c")))
+        File(dir, "active.tmp").deleteRecursively()
+        assertEquals(GEN to listOf("", "b", "c"), l.read())
+        assertEquals("once per start", listOf("active"), onDisk("SECRET-1"))
+        assertEquals(setOf("", "b", "c"), log().read().second.toSet())
+        assertEquals(emptyList<String>(), onDisk("SECRET-1"))
+    }
+
+    /** A power loss may undo the rename: "done" waits until the disk has confirmed it. */
+    @Test
+    fun anAppendAfterARewriteWaitsForItsName() {
+        started(entry("a", 1, "x"), entry("a", 2, "", del = true))
+        var fail = true
+        val l = LogFile(dir, sync = { if (fail) throw IOException("EIO") })
+        assertEquals(1, l.info().entries)
+        assertThrows(IOException::class.java) { l.append(GEN, listOf(entry("b", 1, "b"))) }
+        fail = false
+        assertEquals(1, l.append(GEN, listOf(entry("b", 1, "b"))))
+        assertEquals(setOf("", "b"), log().read().second.toSet())
+    }
+
+    /** Acceptance 5. */
+    @Test
+    fun whatCanBeReadOfADamagedLog() {
+        started(entry("a", 1, "a1"), entry("b", 1, "b1"))
+        log().append(GEN, listOf(entry("BROKEN", 1, "c1")))
+        log().append(GEN, listOf(entry("a", 2, "a2"), entry("d", 1, "d1")))
+        assertEquals("of a whole log: all of it", 4, log().read(damagedToo = true).second.size)
+        val whole = file.readBytes()
+        fun breakAt(text: String) = file.writeBytes(whole.copyOf().also { it[String(whole, Charsets.ISO_8859_1).indexOf(text)] = 0 })
+        breakAt("BROKEN")
+        val l = log()
+        val info = l.info()
+        assertEquals(LogFile.State(GEN, true, true, info.end, 3, 6), info)
+        damaged { l.read() }
+        damaged { l.append(GEN, listOf(entry("e", 1, "x"))) }
+        damaged { l.complete(GEN) }
+        repeat(2) { assertEquals(GEN to listOf("a2", "b1", "d1"), l.read(damagedToo = true)) }
+        // The "complete" line itself: its file still tells. Without that one it never was complete.
+        val tag = String(whole, Charsets.ISO_8859_1).let { it.substring(it.lastIndexOf("$GEN.")).take(GEN.length + 37) }
+        file.writeBytes(whole.copyOf().also { it[String(whole, Charsets.ISO_8859_1).lastIndexOf(tag)] = 0 })
+        assertTrue(log().info().run { complete && damaged })
+        assertEquals(4, log().read(damagedToo = true).second.size)
+        assertTrue(marker().delete())
+        assertTrue(log().info().run { !complete && damaged })
+        refused("not complete") { log().read(damagedToo = true) }
+        file.writeBytes(ByteArray(0))
+        assertEquals(LogFile.State(null, false, true, 0, 0, 0), log().info())
+        refused("not complete") { log().read(damagedToo = true) }
+    }
+
+    /** Acceptance 6: the old log, whole or damaged, stays until the new one is complete; a stop before changes nothing. */
+    @Test
+    fun aLogSetAsideGoesWhenTheNewOneIsComplete() {
+        for (broken in listOf(false, true)) for (stopped in listOf(false, true)) {
+            started(entry("a", 1, "OLD-LOG"))
+            if (broken) file.writeBytes(file.readBytes().also { it[20] = 0 })
+            log().begin("generation-2", LogFile.ASIDE)
+            log().append("generation-2", listOf(entry("b", 1, "b")))
+            assertEquals(1, onDisk("OLD-LOG").size)
+            log().begin("generation-3") // the fill was stopped
+            log().append("generation-3", listOf(entry("b", 1, "b")))
+            assertEquals(1, onDisk("OLD-LOG").size)
+            assertEquals("not a kept one", 0, log().kept())
+            if (stopped) {
+                val aside = dir.listFiles()!!.single { it.name.startsWith("aside-") }
+                val bytes = aside.readBytes()
+                log().complete("generation-3")
+                aside.writeBytes(bytes) // stopped right before it was deleted
+                log().info()
+            } else log().complete("generation-3")
+            assertEquals(emptyList<String>(), onDisk("OLD-LOG"))
+            assertEquals("generation-3" to listOf("b"), log().read())
+            assertEquals(listOf("active", "complete-generation-3"), names())
+            assertTrue(log().erase())
+        }
+    }
+
+    /** Acceptance 6: kept logs are never replaced, whatever comes after, byte for byte and with what told that they were complete. */
+    @Test
+    fun keptLogsStayUntilAnErase() {
+        started(entry("a", 1, "first"))
+        val first = file.readBytes()
+        log().begin("generation-2", LogFile.KEEP)
+        assertEquals(1, log().kept())
+        log().begin("generation-3") // stopped during the fill
+        log().append("generation-3", listOf(entry("b", 1, "second")))
+        log().complete("generation-3")
+        file.writeBytes(file.readBytes().also { it[20] = 0 }) // damaged
+        val second = file.readBytes()
+        log().begin("generation-4", LogFile.KEEP)
+        log().append("generation-4", listOf(entry("c", 1, "third")))
+        val third = file.readBytes()
+        val l = log()
+        l.keep()
+        assertEquals(LogFile.State(null, false, false, 0, 0, 0), l.info())
+        refused("wrong generation") { l.append("generation-4", listOf(entry("d", 1, "x"))) }
+        l.keep() // no log: nothing to keep
+        l.begin(GEN, LogFile.KEEP)
+        assertEquals(3, l.kept())
+        log().append(GEN, listOf(entry("d", 1, "x")))
+        log().begin(GEN, LogFile.ASIDE)
+        log().complete(GEN)
+        val kept = dir.listFiles()!!.filter { it.name.startsWith("keep-") }.map { it.readBytes().toList() }.toSet()
+        assertEquals(setOf(first, second, third).map { it.toList() }.toSet(), kept)
+        assertEquals(3, names().count { it.startsWith("complete-") })
+        assertTrue(log().erase())
+        assertFalse(dir.exists())
+    }
+
+    /** A begin that keeps, or a keep, that fails: the old log is the active one, and nothing counts as kept. */
+    @Test
+    fun aKeepThatFailsKeepsTheOldLogActive() {
+        started(entry("a", 1, "old"))
+        val bytes = file.readBytes()
+        for (how in listOf(LogFile.KEEP, LogFile.ASIDE)) for (failing in 1..3) {
+            var calls = 0
+            val l = LogFile(dir, sync = { if (++calls == failing) throw IOException("EIO") })
+            assertThrows(IOException::class.java) { l.begin("generation-2", how) }
+            assertArrayEquals(bytes, file.readBytes())
+        }
+        for (failing in 1..2) {
+            var calls = 0
+            val l = LogFile(dir, sync = { if (++calls == failing) throw IOException("EIO") })
+            assertThrows(IOException::class.java) { l.keep() }
+            assertArrayEquals(bytes, file.readBytes())
+            assertEquals(GEN to listOf("old"), l.read())
+        }
+        assertEquals(listOf("active", "complete-$GEN"), names())
+        // Nobody can read it: kept all the same.
+        assertTrue(file.setReadable(false))
+        log().keep()
+        assertEquals(1, log().kept())
+        assertTrue(log().erase())
+    }
+
+    /** Acceptance 4: a real process, killed 200 times while it appends and rewrites. */
+    @Test
+    fun killedTwoHundredTimesDuringARewrite() {
+        log().begin(GEN)
+        log().complete(GEN)
+        log().append(GEN, LogRewriter.batch(0))
+        val random = Random(2)
+        var next = 1
+        var during = 0
+        repeat(200) { round ->
+            val child = process(LogRewriter::class.java, "$next")
+            val out = child.inputStream.bufferedReader()
+            val pid = out.readLine()
+            var done = out.readLine().toInt()
+            Thread.sleep(random.nextLong(30))
+            assertEquals(0, ProcessBuilder("kill", "-9", pid).start().waitFor())
+            out.forEachLine { done = it.toInt() }
+            assertEquals("round $round: ended by the kill", 128 + 9, child.waitFor())
+            if (File(dir, "active.tmp").exists()) during++
+            val l = log()
+            val (gen, bodies) = l.read()
+            assertTrue(l.info().run { complete && !damaged })
+            assertEquals(GEN, gen)
+            assertEquals("round $round", LogRewriter.ROWS, bodies.size)
+            val last = bodies.map { it.substringBefore(':').toInt() }.distinct().single()
+            assertTrue("round $round: done $done, on disk $last", last in done..done + 1)
+            next = last + 1
+        }
+        println("LogFileTest: 200 kills, $during while the new file was written")
+        assertTrue("no kill met a rewrite", during > 0)
+    }
+
+    private fun process(main: Class<*>, arg: String): Process {
+        val classes = listOf(LogFile::class.java, main, Unit::class.java)
+            .map { File(it.protectionDomain!!.codeSource.location.toURI()).path }.distinct().joinToString(File.pathSeparator)
+        val java = File(System.getProperty("java.home"), "bin/java").path
+        return ProcessBuilder(java, "-cp", classes, main.name, dir.path, arg).redirectError(ProcessBuilder.Redirect.INHERIT).start()
+    }
+
     /** Acceptance 2: a real process, killed 200 times while it appends. */
     @Test
     fun killedTwoHundredTimes() {
-        val classes = listOf(LogFile::class.java, LogWriter::class.java, Unit::class.java)
-            .map { File(it.protectionDomain!!.codeSource.location.toURI()).path }.distinct().joinToString(File.pathSeparator)
-        val java = File(System.getProperty("java.home"), "bin/java").path
         val random = Random(1)
         var next = 0
         var stopped = 0
@@ -479,8 +707,7 @@ class LogFileTest {
                 log().complete(GEN)
                 next = 0
             }
-            val child = ProcessBuilder(java, "-cp", classes, LogWriter::class.java.name, dir.path, "$next")
-                .redirectError(ProcessBuilder.Redirect.INHERIT).start()
+            val child = process(LogWriter::class.java, "$next")
             val out = child.inputStream.bufferedReader()
             val pid = out.readLine()
             var done = next - 1
@@ -505,6 +732,25 @@ class LogFileTest {
 
     private companion object {
         const val GEN = LogWriter.GEN
+    }
+}
+
+/** As [LogWriter], but every append replaces all rows, and every second one is followed by a start that rewrites. */
+internal object LogRewriter {
+    const val ROWS = 100
+    fun batch(n: Int) = List(ROWS) { LogFile.Entry("$it", "t", n.toDouble(), false, "$n:" + "x".repeat(4000)) }
+
+    @JvmStatic
+    fun main(args: Array<String>) {
+        println(File("/proc/self").canonicalFile.name)
+        var n = args[1].toInt()
+        while (true) {
+            val log = LogFile(File(args[0]))
+            repeat(2) {
+                log.append(LogWriter.GEN, batch(n))
+                println(n++)
+            }
+        }
     }
 }
 

@@ -6,6 +6,7 @@ import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.File
 import java.io.FileInputStream
@@ -73,7 +74,15 @@ object LocalLog {
         worker.execute {
             var args: JSONObject? = null
             // Throwable: a log too big for the heap is an OutOfMemoryError, which must not end the app.
-            runCatching { args = read(); answer(log(c, address), op, args) }.fold({ reply(it, null) }) { e ->
+            runCatching {
+                args = read()
+                val log = log(c, address)
+                answer(log, op, args).also {
+                    // No op fails for it: the old file is whole, and the next start tries again.
+                    log.trouble?.let { diag("shell log rewrite failed ${it.javaClass.simpleName}") }
+                    log.trouble = null
+                }
+            }.fold({ reply(it, null) }) { e ->
                 val error = (e as? LogFile.Refused)?.message ?: when (op) {
                     "log.info", "log.read" -> "read failed"
                     "log.erase" -> "erase failed"
@@ -87,18 +96,19 @@ object LocalLog {
     }
 
     /**
-     * An argument of shell half 2 (med-4kmt.14.2), refused until it is built: ignoring it would drop a log
-     * the page asked to keep, or pass one answer off as another. Null: absent or [plain], what this shell does.
+     * The argument [name], its first [values] when absent. Any other value is refused, never ignored: that
+     * would drop a log the page asked to keep, or pass one answer off as another.
      */
-    fun unbuilt(args: JSONObject?, name: String, plain: Any): String? =
-        args?.opt(name)?.takeIf { it != plain }?.let { "unsupported: $name" }
+    private fun <T : Any> choice(args: JSONObject?, name: String, vararg values: T): T {
+        val v = args?.opt(name) ?: return values[0]
+        return values.find { it == v } ?: throw LogFile.Refused("unsupported: $name")
+    }
+
+    /** local.reset's {keepLog}. Null: refused, also with the gate off, where no log is kept. */
+    fun keepLog(args: JSONObject?): Boolean? =
+        runCatching { choice(args, "keepLog", false, true) }.getOrNull()?.takeIf { on || !it }
 
     private fun answer(log: LogFile, op: String, args: JSONObject?): JSONObject {
-        when (op) {
-            "log.begin" -> unbuilt(args, "old", "drop")
-            "log.read" -> unbuilt(args, "damaged", false)
-            else -> null
-        }?.let { throw LogFile.Refused(it) }
         val gen = args?.opt("gen")
         val out = JSONObject()
         when (op) {
@@ -106,12 +116,12 @@ object LocalLog {
                 out.put("gen", it.gen ?: JSONObject.NULL).put("complete", it.complete)
                     .put("entries", it.entries).put("chars", it.chars)
                     .put("max", LogFile.MAX).put("maxAppend", LogFile.MAX_APPEND)
-                    .put("damaged", false).put("kept", false) // shell half 2 (med-4kmt.14.2)
+                    .put("damaged", it.damaged).put("kept", log.kept())
             }
-            "log.begin" -> log.begin(gen)
+            "log.begin" -> log.begin(gen, choice(args, "old", LogFile.DROP, LogFile.ASIDE, LogFile.KEEP))
             APPEND -> out.put("done", log.append(gen, entries(args?.opt("rows"))))
             "log.complete" -> log.complete(gen)
-            "log.read" -> log.read().let { (g, bodies) -> out.put("gen", g).put("rows", JSONArray(bodies)) }
+            "log.read" -> log.read(choice(args, "damaged", false, true)).let { (g, bodies) -> out.put("gen", g).put("rows", JSONArray(bodies)) }
             "log.erase" -> if (!log.erase()) throw IOException()
             else -> throw LogFile.Refused("unsupported: $op")
         }
@@ -135,13 +145,14 @@ object LocalLog {
 
     /**
      * For local.reset and LocalWipe, from the main thread: [done] runs there, true only when no file of
-     * this address's log is left. Without a log to delete and with the gate off it runs at once.
+     * this address's log is left; with [keep], when the active one is set aside as a kept log. Without a log
+     * to delete and with the gate off it runs at once.
      */
-    fun erase(c: Context, address: String, done: (Boolean) -> Unit) {
+    fun erase(c: Context, address: String, keep: Boolean = false, done: (Boolean) -> Unit) {
         // Not the address's own folder: after an erase the disk did not confirm it is gone, and still to be confirmed (S9b).
         if (!on && !dir(c, address).parentFile!!.exists()) return done(true)
         worker.execute {
-            val gone = runCatching { log(c, address).erase() }.getOrDefault(false)
+            val gone = runCatching { log(c, address).run { if (keep) keep().let { true } else erase() } }.getOrDefault(false)
             Handler(Looper.getMainLooper()).post { done(gone) }
         }
     }
@@ -155,6 +166,9 @@ object LocalLog {
  * a stop in the middle leaves all of its rows or none. The magic starts with a byte UTF-8 never has: the
  * next record can be found behind a broken one. No Android types: LogFileTest runs it on the JVM.
  * Not thread-safe.
+ *
+ * Beside it (bd med-4kmt.14.2): `keep-*`, logs the page asked to keep, which only [erase] deletes, and
+ * `aside-*`, which go once the log that took their place is complete. Nothing reads either.
  */
 class LogFile(
     private val dir: File,
@@ -164,18 +178,27 @@ class LogFile(
     private val write: (RandomAccessFile, ByteArray) -> Unit = { f, bytes -> f.write(bytes); f.fd.sync() },
 ) {
     /** The answer is [message]. */
-    class Refused(message: String) : Exception(message)
-    /** Broken elsewhere than at an end a stop cut short (S2): nothing is cut, appended, answered or replaced. */
-    class Damaged : IOException()
+    open class Refused(message: String) : Exception(message)
+    /** Broken elsewhere than at an end a stop cut short (S2): nothing is cut, appended or thrown away. */
+    class Damaged : Refused("damaged")
 
     class Entry(val id: String, val type: String, val ts: Double, val del: Boolean, val body: String)
 
     /** [entries] and [chars]: one per type and id, the highest stamp. [end]: behind the last whole append. */
     data class State(val gen: String?, val complete: Boolean, val damaged: Boolean, val end: Long, val entries: Int, val chars: Long)
 
-    private class Row(val ts: Double, val chars: Int, val body: String?)
+    /** [at]: where its record starts. [again]: the file holds an older entry of it too. */
+    private class Row(val ts: Double, val del: Boolean, val chars: Int, val body: String?, val at: Long, val size: Int, var again: Boolean)
+    /** [stale]: the bytes of the entries another one of the same key replaces. */
+    private class Seen(val state: State, val rows: Collection<Row>, val stale: Long)
 
     private val file = File(dir, "active")
+    /** The next `active` while it is written. */
+    private val tmp = File(dir, "active.tmp")
+    /** Whether this process has looked for something to rewrite. */
+    private var swept = false
+    /** Why the rewrite of this start failed, until [LocalLog] has told it. */
+    internal var trouble: Throwable? = null
     /** The log a [begin] replaces, until the new one is on the disk: as long as it is there, it is the log. */
     private val replaced = File(dir, "active.replaced")
     /** The generation, a dot and what tells this one log from every other, also of the same generation; [scan] reads it. */
@@ -200,36 +223,112 @@ class LogFile(
         takeBack()
         if (!file.isFile) return NONE.also { known = null }
         known?.let { if (file.length() >= it.end) return it }
-        val s = scan(Long.MAX_VALUE).first
+        val seen = scan(Long.MAX_VALUE)
+        var s = seen.state
         // A stop between the "complete" line and its file. Reading must work without room for it, so it is only tried.
         if (s.complete && !s.damaged) runCatching { if (completed.createNewFile()) sync(dir) }
+        if (!swept) {
+            tmp.delete() // a stopped rewrite's: it would outlive a deletion
+            if (!s.damaged) {
+                if (s.complete) dropAside() // stopped before it
+                if (seen.stale * 2 > s.end || seen.rows.any { it.del && it.again }) s = rewrite(seen)
+            }
+            swept = true
+        }
         known = s
         return s
+    }
+
+    /**
+     * One entry per type and id, the highest stamp, delete entries too, in a new file that replaces the old
+     * one: what a deleted or changed record held before is gone. A stop leaves the old or the new file. A
+     * failure (a full phone) leaves the old one, and the next start tries again.
+     */
+    private fun rewrite(seen: Seen): State {
+        val s = seen.state
+        try {
+            val stay = seen.rows.mapTo(HashSet()) { it.at }
+            FileOutputStream(tmp).use { out ->
+                val to = BufferedOutputStream(out, 1 shl 16)
+                to.write(records(listOf(GEN to mark(tag))))
+                DataInputStream(BufferedInputStream(FileInputStream(file), 1 shl 16)).use { input ->
+                    var at = 0L
+                    while (at < s.end) {
+                        val (_, payload) = next(input, s.end - at) ?: throw IOException()
+                        if (at in stay) to.write(records(listOf(LAST to payload)))
+                        at += HEAD + payload.size
+                    }
+                }
+                if (s.complete) to.write(records(listOf(COMPLETE to mark(tag))))
+                to.flush()
+                out.fd.sync()
+            }
+            named = false // a power loss may still bring the old file back: [add] syncs the name before a "done"
+            if (!tmp.renameTo(file)) throw IOException()
+        } catch (e: Throwable) {
+            tmp.delete()
+            trouble = e
+            return s
+        }
+        runCatching { sync(dir) }
+        return s.copy(end = file.length())
     }
 
     /** [state] of a log that is whole up to its end; [Damaged] otherwise, so nobody takes it for one to throw away. */
     private fun whole(): State = state().also { if (it.damaged) throw Damaged() }
 
+    /** Of a damaged log: what can be read of it; no generation when that can't. */
     fun info(): State {
-        val s = whole()
-        return if (s.entries >= 0) s else again(s).first.also { known = it }
+        val s = state()
+        return if (s.entries >= 0) s else again(s).state.also { known = it }
     }
 
     /** What was whole when it was last looked at. */
-    private fun again(s: State, bodies: Boolean = false) =
-        scan(s.end, bodies).also { (now, _) -> if (now.damaged || now.end != s.end) throw Damaged() }
+    private fun again(s: State, bodies: Boolean = false) = scan(s.end, bodies).also {
+        if (it.state.damaged || it.state.end != s.end) {
+            known = null
+            throw Damaged()
+        }
+    }
+
+    private fun beside(kind: String) = dir.listFiles().orEmpty().filter { it.name.startsWith("$kind-") }
+
+    /** How many logs are kept. */
+    fun kept(): Int = beside(KEEP).size
+
+    private fun dropAside() = beside(ASIDE).forEach { it.delete() } // not deleted: the next start tries again
 
     /**
-     * Replaces a whole log or none; one that is damaged or can't be read stays, and only [erase] drops it.
-     * A stop leaves the old one or the new one, a failure the old one.
+     * The active log becomes a kept one; every log kept before stays. Throws, and it is the active one still,
+     * unless the disk has confirmed it. Never reads it: what nobody can read is kept too.
      */
-    fun begin(gen: Any?) {
+    fun keep() {
+        takeBack()
+        known = null
+        named = false
+        val to = File(dir, "$KEEP-${UUID.randomUUID()}")
+        try {
+            if (file.exists() && !file.renameTo(to)) throw IOException()
+            // Also without a file: an erase the disk did not confirm.
+            listOf(dir, dir.parentFile!!).forEach { if (it.exists()) sync(it) }
+        } catch (e: Throwable) {
+            to.renameTo(file)
+            throw e
+        }
+    }
+
+    /**
+     * Starts a new log. [how]: the old one goes ([DROP], never a damaged one), stays as a kept log ([KEEP]), or
+     * stays until the new one is complete ([ASIDE]); logs kept or set aside before are not touched. One that
+     * can't be read stays as it is. A stop leaves the old one or the new one, a failure the old one.
+     */
+    fun begin(gen: Any?, how: String = DROP) {
         if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
-        val old = whole().gen != null
+        if (how == DROP) whole() else state()
+        val old = file.isFile
         dir.mkdirs()
         known = null
         named = false
-        val tmp = File(dir, "active.tmp")
         try {
             FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark("$gen.${UUID.randomUUID()}")))); it.fd.sync() }
             if (old && !file.renameTo(replaced)) throw IOException()
@@ -237,7 +336,7 @@ class LogFile(
             // The names are on the disk too: active, <address>, log.
             generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
             // From here on the new one is the log. A power loss may still undo this; [add] syncs it first.
-            if (old && !replaced.delete()) throw IOException()
+            if (old && !(if (how == DROP) replaced.delete() else replaced.renameTo(File(dir, "$how-${UUID.randomUUID()}")))) throw IOException()
         } catch (e: Throwable) {
             tmp.delete()
             if (!old) file.delete()
@@ -267,15 +366,18 @@ class LogFile(
         if (!s.complete) add(s, records(listOf(COMPLETE to mark(tag)))) { it.copy(complete = true) }
         completed.createNewFile()
         sync(dir)
+        dropAside()
     }
 
-    /** The generation and one body per type and id. */
-    fun read(): Pair<String, List<String>> {
+    /** The generation and one body per type and id. [damagedToo]: of a damaged log what can be read. */
+    fun read(damagedToo: Boolean = false): Pair<String, List<String>> {
         val s = info()
-        val gen = s.gen ?: throw Refused("no log")
+        if (s.damaged && !damagedToo) throw Damaged()
+        if (!s.damaged && s.gen == null) throw Refused("no log")
         if (!s.complete) throw Refused("not complete")
         if (s.chars > MAX) throw Refused("too large")
-        return gen to again(s, bodies = true).second.map { it.body!! }
+        val seen = if (s.damaged) scan(Long.MAX_VALUE, bodies = true) else again(s, bodies = true)
+        return s.gen!! to seen.rows.map { it.body!! }
     }
 
     /**
@@ -315,7 +417,8 @@ class LogFile(
         if (!named) {
             sync(dir)
             // Only now no power loss brings a replaced log back: what told that it was complete can go.
-            dir.listFiles()?.forEach { if (it.name.startsWith(COMPLETED) && it != completed) it.delete() }
+            // With kept logs they all stay: one of them may be a kept log's.
+            if (kept() == 0) dir.listFiles()?.forEach { if (it.name.startsWith(COMPLETED) && it != completed) it.delete() }
         }
         named = true
         RandomAccessFile(file, "rw").use { f ->
@@ -332,14 +435,16 @@ class LogFile(
     }
 
     /** Reads the file up to [limit]. An IOException is not a broken record: it is thrown, nothing is judged. */
-    private fun scan(limit: Long, bodies: Boolean = false): Pair<State, Collection<Row>> {
+    private fun scan(limit: Long, bodies: Boolean = false): Seen {
         var gen: String? = null
+        var itsTag = ""
+        var stale = 0L
         var complete = false
         var broken = false
         var damaged = false
         var end = 0L
         val rows = LinkedHashMap<Pair<String, String>, Row>()
-        val append = ArrayList<ByteArray>()
+        val append = ArrayList<Pair<Long, ByteArray>>()
         RandomAccessFile(file, "r").use { f ->
             val size = minOf(f.length(), limit)
             fun from(pos: Long): DataInputStream {
@@ -357,13 +462,14 @@ class LogFile(
                     continue
                 }
                 val (kind, payload) = r
+                val start = at
                 at += HEAD + payload.size
                 when (kind) {
-                    MORE, LAST -> append += payload
+                    MORE, LAST -> append += start to payload
                     GEN, COMPLETE -> {
                         if (payload[0] != VERSION) throw IOException() // a newer app's file: hands off
-                        tag = String(payload, 1, payload.size - 1)
-                        gen = tag.substringBefore('.')
+                        itsTag = String(payload, 1, payload.size - 1)
+                        gen = itsTag.substringBefore('.')
                         if (kind == COMPLETE) complete = true
                     }
                     else -> throw IOException()
@@ -371,19 +477,24 @@ class LogFile(
                 if (broken) damaged = true
                 if (kind == MORE) continue
                 end = at
-                for (p in append) {
+                for ((start, p) in append) {
                     val b = ByteBuffer.wrap(p)
                     val ts = b.double
-                    b.get() // del: the page finds it in the body too; the rewrite needs it (med-4kmt.14.2)
+                    val del = b.get() != 0.toByte()
                     val chars = b.int
                     val idSize = b.int
                     val typeSize = b.int
                     // An entry's key is its type and its id, both as text (S10): 1 and "1" are two rows.
                     val key = String(p, FIXED + idSize, typeSize) to String(p, FIXED, idSize)
                     val old = rows[key]
-                    if (old != null && old.ts > ts) continue
+                    if (old != null && old.ts > ts) {
+                        old.again = true
+                        stale += HEAD + p.size
+                        continue
+                    }
+                    if (old != null) stale += old.size
                     val from = FIXED + idSize + typeSize
-                    rows[key] = Row(ts, chars, if (bodies) String(p, from, p.size - from) else null)
+                    rows[key] = Row(ts, del, chars, if (bodies) String(p, from, p.size - from) else null, start, HEAD + p.size, again = old != null)
                 }
                 append.clear()
             }
@@ -391,8 +502,10 @@ class LogFile(
         // A broken end is a stop's and is cut (S2), but not these two lines: the first is there from the start
         // (begin renames a synced file), and [completed] tells of a "complete" line that can't be read any more.
         // Cut, a good log would pass for none, or for one that never got complete.
-        if (gen == null || (!complete && completed.exists())) damaged = true
-        return State(gen, complete, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }) to rows.values
+        tag = itsTag // only now: a read that failed halfway must not leave [complete] another one
+        val was = gen != null && completed.exists()
+        if (gen == null || (!complete && was)) damaged = true
+        return Seen(State(gen, complete || was, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }), rows.values, stale)
     }
 
     companion object {
@@ -401,6 +514,11 @@ class LogFile(
         const val MAX_APPEND = 500_000
         /** Puts a directory's names on the disk. */
         internal val SYNC: (File) -> Unit = { d -> FileChannel.open(d.toPath(), StandardOpenOption.READ).use { it.force(true) } }
+
+        /** What [begin] does with the old log; the last two also start the names of the files. */
+        const val DROP = "drop"
+        const val ASIDE = "aside"
+        const val KEEP = "keep"
 
         private const val COMPLETED = "complete-"
         /** No dot: [tag] ends the generation with one. */
