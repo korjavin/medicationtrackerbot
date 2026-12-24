@@ -153,9 +153,12 @@ export async function run(ctx, part, product = false) {
     }
     o.answered = o.tap.health && o.tap.today;
     log('NO PAGE', JSON.stringify(o));
-    const p = await ctx.attachPage(); o.lastAttach = Boolean(p); return p;
+    const p = await attach(); o.lastAttach = Boolean(p); return p;
   };
-  const page = async () => { for (let i = 0; i < 4; i++) { const p = await ctx.attachPage(); if (p) return p; if (ctx.noAttach) break; } const p = await noPage(); if (p) return p; throw new Error('no page'); };
+  // `oldWay`: attached although Playwright's own way would have taken the wrong process (the likely cause of "no page").
+  let oldWay = [];
+  const attach = async () => { const p = await ctx.attachPage(); const x = ctx.results.attach?.at(-1)?.oldWayWouldFail; if (p && x) oldWay.push(x); return p; };
+  const page = async () => { for (let i = 0; i < 4; i++) { const p = await attach(); if (p) return p; if (ctx.noAttach) break; } const p = await noPage(); if (p) return p; throw new Error('no page'); };
   /** The app's database copied off the stopped phone, then every confirmed save and starting record looked for one by one. */
   const fromFiles = async (dest, done) => {
     await halt(); if (await lab.alive()) throw new Error('the app still runs, its files are not still');
@@ -401,7 +404,7 @@ export async function run(ctx, part, product = false) {
   // A branch named …-n4 runs four tries: only what an earlier run is still missing.
   const tries = Number(/-n(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1] ?? all);
   // A branch named …-kb3584 runs that level alone, so that levels and copies of a row run side by side.
-  const only = /-kb(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1];
+  const only = part !== 'nopage' && /-kb(\d+)(?:-|$)/.exec(process.env.GITHUB_REF_NAME || '')?.[1];
   const levels = only ? [Number(only)] : part === 'hold' && (await shell('getprop ro.build.version.sdk')).trim() === '35' ? [200] : planned;
   const cases = PLAN[part].cases.filter((x) => !product || x.includes(has ? '| cut' : '| today'));
   for (let i = 0; i < tries + spare; i++) for (const level of levels) for (const name of cases) {
@@ -412,12 +415,12 @@ export async function run(ctx, part, product = false) {
     const key = `${level} KB | ${name}`;
     const s = (r.sum[key] ||= { tries: 0, lost: 0, notOpened: 0, halfAfterSaves: 0, damagedAfterSaves: 0, refused: 0, doneMissing: 0, cut: 0, cutWrong: 0, errors: 0 });
     const row = { level, name, i, cuts: [], starts: [] };
-    const done = []; let tTry; ctx.noAttach = false; row.noPage = troubles = []; const block = part === 'nopage' && s.compared && !s.blocked && level;
+    const done = []; let tTry; ctx.noAttach = false; row.noPage = troubles = []; row.oldWay = oldWay = []; const block = part === 'nopage' && s.compared && !s.blocked && level;
     try {
       if (part === 'catch') await shell(`mkdir -p ${KEPT}; rm -f ${KEPT}/*`);
       await shell(`rm -rf ${ASIDE}/aside-* ${ASIDE}/wg-aside-*; true`);
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
-      tTry = await lab.now();
+      tTry = await lab.now(); await shell(`log -t dbl-try begin-${level}-${i}`);
       row.freeBefore = await fill(level); row.dfReserveKB = reserve; // df's own numbers below are higher by this
       const open = async (hold = c.hold) => {
         if (c.cut && !product) row.cuts.push(await lab.cut(app));
@@ -574,10 +577,10 @@ export async function run(ctx, part, product = false) {
         const x = await fromFiles(join(ctx.out, 'files', `${level}-${i}`), done); const inApp = new Set(end.ns);
         row.compared = { confirmed: done.length, app: inApp.size, files: x.found.size, onlyApp: [...inApp].filter((k) => !x.found.has(k)), onlyFiles: [...x.found.keys()].filter((k) => !inApp.has(k)), recordsOnlyApp: end.ids.filter((id) => !x.ids.has(id)), ...short(x) }; delete end.ids;
         const logs = folder(Object.fromEntries(Object.entries(living(x.files)).filter(([f]) => /\.log$/.test(f)))).found; const one = done.findLast((k) => logs.has(k));
-        if (one === undefined) row.takenOut = { gate: 'not done: no confirmed save in a log' }; else { const y = countFiles(takenOut(x.files, one), done, base); row.takenOut = { one, gate: y.gate, absent: y.absent, seedAbsent: y.seedAbsent }; }
-        const v = row.compared; const same = v.gate === 'passed' && v.confirmed > 0 && !v.onlyApp.length && !v.onlyFiles.length && !v.recordsOnlyApp.length; const red = /^FAILED/.test(row.takenOut.gate) && row.takenOut.absent.length === 1 && row.takenOut.absent[0] === one && !row.takenOut.seedAbsent.length;
+        if (one === undefined) row.takenOut = { gate: 'not done: no confirmed save in a log' }; else { const y = countFiles(takenOut(x.files, one), done, base); row.takenOut = { one, gate: y.gate, absent: y.absent, seedAbsent: y.seedAbsent, others: [...x.found.keys()].filter((k) => k !== one && !y.found.has(k)).length, records: [...x.ids].filter((id) => !y.ids.has(id)).length }; }
+        const v = row.compared; const same = v.gate === 'passed' && v.confirmed > 0 && !v.onlyApp.length && !v.onlyFiles.length && !v.recordsOnlyApp.length; const red = /^FAILED/.test(row.takenOut.gate) && row.takenOut.others === 0 && row.takenOut.records === 1 && row.takenOut.absent.length === 1 && row.takenOut.absent[0] === one && !row.takenOut.seedAbsent.length;
         log('COUNTED TWICE', level, i, JSON.stringify({ same, red, compared: v, takenOut: row.takenOut }));
-        if (same && red) s.compared = (s.compared || 0) + 1; else if (!same || one !== undefined) { row.aside = { gate: 'FAILED: the count from the files is not the count of the app' }; lab.record(row); r.void = row.aside.gate; throw Object.assign(new Error(`${r.void}: ${JSON.stringify(row.takenOut)}`), { stopAll: true }); }
+        if (same && red) row.proved = true; else if (!same || one !== undefined) { row.aside = { gate: 'FAILED: the count from the files is not the count of the app' }; lab.record(row); r.void = row.aside.gate; throw Object.assign(new Error(`${r.void}: ${JSON.stringify(row.takenOut)}`), { stopAll: true }); }
       }
       if (end.shown !== 'lost' && !end.ns) throw new Error(`not counted: with room again the store was not read: ${JSON.stringify(end)}`);
       // A start that began with half an entry: was that end taken off? Whole entries now stand where it was, or the file
@@ -660,7 +663,7 @@ export async function run(ctx, part, product = false) {
         if (row.aside.gate === 'unknown') { lab.record(row); continue; } // no pass; a spare try takes its place
       }
       if (row.forced) s.forced = row.aside.gate;
-      s.tries++;
+      s.tries++; if (row.proved) s.compared = (s.compared || 0) + 1;
       if (row.lost) s.lost++;
       if (row.starts.slice(0, -1).some((x) => !['today', 'stopped at the close'].includes(x.shown) && !x.loss && x.shown !== 'lost')) s.notOpened++;
       if (row.disk.log === 'half') s.halfAfterSaves++;
@@ -675,27 +678,40 @@ export async function run(ctx, part, product = false) {
       if (part === 'catch' && row.lost) r.caught = i;
       log('FULL', JSON.stringify(row));
     } catch (e) {
+      const blocked = ctx.noAttach; ctx.noAttach = false;
       if (e?.stopAll) throw e;
       r.errors++; s.errors++;
       log('TRY ERROR', key, i, e?.stack || e, JSON.stringify(row));
-      // Miles 116277: a "no page" try passes only by its files, counted before anything is cleared up. Anything else stops the run.
-      if (gated && String(e?.message) === 'no page') {
-        const dest = join(ctx.out, 'files', `${level}-${i}-no-page`); const text = await lab.raw(tTry).catch(() => ''); const pid = troubles.at(-1)?.pid;
-        try { for (const x of (await lab.logs(tTry)).saved) if (x > 100_000 && !done.includes(x)) done.push(x); row.fromFiles = short(await fromFiles(dest, done)); } catch (x) { row.fromFiles = { gate: `unknown: ${String(x?.message).split('\n')[0]}` }; }
+      // Miles 116277: a "no page" try passes only by its files, counted before anything is cleared up. Any other broken try is
+      // run again, but not before its saves were found the same way. Not all there, or not countable: the run stops.
+      const noPageTry = String(e?.message) === 'no page';
+      if (gated && (tTry || noPageTry) && !(row.forced && !row.forced.repair)) {
+        const pid = troubles.at(-1)?.pid; let text = ''; let moved = { folders: [] };
+        for (let j = 0; ; j++) {
+          try {
+            await halt(); // first, so that no save is confirmed after the log was read
+            text = await lab.raw(tTry); if (!text.includes(`begin-${level}-${i}`)) { row.fromFiles = { gate: 'unknown: the log does not reach back to the start of the try' }; break; }
+            for (const x of (await lab.logs(tTry)).saved) if (x > 100_000 && !done.includes(x)) done.push(x);
+            row.fromFiles = short(await fromFiles(join(ctx.out, 'files', `${level}-${i}-${noPageTry ? 'no-page' : 'broken'}`), done));
+            moved = await aside(join(ctx.out, 'aside', `${level}-${i}`), done, base); break;
+          } catch (x) { row.fromFiles = { gate: `unknown: ${String(x?.message).split('\n')[0]}` }; if (j === 20) break; await sleep(5000); } // adb can be away for a while
+        }
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
-        const moved = await aside(join(ctx.out, 'aside', `${level}-${i}`), done, base).catch((x) => ({ gate: `unknown: ${x.message}`, folders: [{}] }));
         const refused = row.burst && !/none refused/.test(row.burst.end); let g = row.fromFiles.gate;
-        if (moved.folders.length) g = moved.gate; else if (lost) g = 'FAILED: a loss was shown'; else if (g === 'passed' && shown !== 'today') g = `unknown: the app is not shown to have opened: ${shown}`;
-        row.noPageGate = g; row.shownThen = shown; const reacted = troubles.at(-1)?.answered; if (!reacted) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
-        log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, shown, reacted, confirmed: done.length, ...row.fromFiles, moved }));
-        if (!['passed', 'set aside'].includes(g)) { row.aside = { gate: g, folders: moved.folders }; row.done = done.length; lab.record(row); r.void = g; throw Object.assign(new Error(`FOR MILES, STOP ALL ROWS: ${g}: "no page" in try ${i} at ${level} KB`), { stopAll: true }); }
-        if (refused && done.length) { // else nothing was tested yet: a broken try, or a phone that was not full
-          await empty(); await halt(); row.done = done.length; row.doneMissing = g === 'passed' ? 0 : null;
-          row.aside = { ...moved, gate: g, how: 'counted from the files', app: { shown, records: null, missing: row.fromFiles.seedAbsent?.length ?? null, confirmedMissing: row.fromFiles.absent?.length ?? null } };
-          s.gate ||= {}; s.gate[g] = (s.gate[g] || 0) + 1; s.countedFromTheFiles = (s.countedFromTheFiles || 0) + 1; s.tries++; if (ctx.noAttach) s.blocked = (s.blocked || 0) + 1;
+        if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' ? `unknown: the app is not shown to have opened: ${shown}` : g;
+        const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
+        log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
+        const stop = (why) => { row.aside = { gate: why, folders: moved.folders }; row.done = done.length; row.broken = String(e?.message).split('\n')[0]; lab.record(row); r.void = why; throw Object.assign(new Error(`FOR MILES, STOP ALL ROWS: ${why}: "${row.broken}" in try ${i} at ${level} KB`), { stopAll: true }); };
+        if (g !== 'passed') stop(g);
+        if (noPageTry && refused && done.length) {
+          await empty(); row.done = done.length; row.doneMissing = 0;
+          row.aside = { gate: g, folders: [], how: 'counted from the files', app: { shown, records: null, missing: 0, confirmedMissing: 0 } };
+          s.gate ||= {}; s.gate[g] = (s.gate[g] || 0) + 1; s.countedFromTheFiles = (s.countedFromTheFiles || 0) + 1; s.tries++; if (blocked) s.blocked = (s.blocked || 0) + 1;
           lab.record(row); continue;
         }
+        // Miles 116358: before the first refused save nothing was tested, so it is run again and listed; a third one stops the row.
+        if (noPageTry) { s.noPageBeforeRefusal = (s.noPageBeforeRefusal || 0) + 1; row.beforeRefusal = s.noPageBeforeRefusal; if (s.noPageBeforeRefusal > 2) stop('more than two "no page" before the first refused save'); }
       }
       for (let j = 0; ; j++) { try { await empty(); await halt(); break; } catch (x) { if (j > 20) { lab.record({ ...row, broken: String(e?.message).split('\n')[0] }); throw x; } await sleep(5000); } }
       // Never left out in silence: a broken try is counted by itself, with its reason and with what had shown by then.

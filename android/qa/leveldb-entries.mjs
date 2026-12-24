@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import assert from 'node:assert';
 import { decide, parseLog, crc32c, mask } from './leveldb-log.mjs';
 const BLOCK = 32768;
-const varint = (b, p) => { let v = 0, s = 0, x; do { x = b[p.at++]; v += (x & 127) * 2 ** s; s += 7; } while (x & 128); return v; };
+const varint = (b, p) => { let v = 0, s = 0, x; do { if (p.at >= b.length) throw new Error('too short'); x = b[p.at++]; v += (x & 127) * 2 ** s; s += 7; } while (x & 128); return v; };
 const int = (b, p, n) => { let v = 0; for (let i = 0; i < n; i++) v += b[p.at++] * 2 ** (8 * i); return v; };
 const u16 = (b, p, n) => { let s = ''; for (let i = 0; i < n; i++) { s += String.fromCharCode(b.readUInt16BE(p.at)); p.at += 2; } return s; };
 const idbKey = (b, p) => { const t = b[p.at++]; if (t === 1) return `"${u16(b, p, varint(b, p))}"`; if (t === 2 || t === 3) { const v = b.readDoubleLE(p.at); p.at += 8; return String(v); } if (t === 4) return `[${Array.from({ length: varint(b, p) }, () => idbKey(b, p)).join(', ')}]`; if (t === 6) { const n = varint(b, p); p.at += n; return `<${n} bytes>`; } return `type ${t}`; };
@@ -39,7 +39,7 @@ export function report(b, before = 12) {
   }
   return out;
 }
-const raw = (b) => { const p = { at: 0 }; const seq = int(b, p, 8); const n = int(b, p, 4); const ops = []; for (let i = 0; i < n; i++) { const t = b[p.at++]; if (t > 1) throw new Error('operation type'); const kl = varint(b, p); const k = b.subarray(p.at, p.at += kl); let v = null; if (t === 1) { const vl = varint(b, p); v = b.subarray(p.at, p.at += vl); } if (p.at > b.length) throw new Error('too short'); ops.push({ seq: seq + i, put: t === 1, k, v }); } return ops; };
+const raw = (b) => { const p = { at: 0 }; const seq = int(b, p, 8); const n = int(b, p, 4); const ops = []; for (let i = 0; i < n; i++) { const t = b[p.at++]; if (t > 1) throw new Error('operation type'); const kl = varint(b, p); const k = b.subarray(p.at, p.at += kl); let v = null; if (t === 1) { const vl = varint(b, p); v = b.subarray(p.at, p.at += vl); } if (p.at > b.length) throw new Error('too short'); ops.push({ seq: seq + i, put: t === 1, k, v }); } if (p.at !== b.length) throw new Error('not as many operations as it says'); return ops; };
 // Snappy, as LevelDB's tables use it.
 const unsnap = (b) => { const p = { at: 0 }; const size = varint(b, p); const out = Buffer.alloc(size); let o = 0;
   while (p.at < b.length) { const t = b[p.at++]; const kind = t & 3; let len, back;
@@ -70,9 +70,9 @@ export function batches(b) {
 const part = (k) => { const h = k[0]; if (h === undefined) return null; const at = (h >> 5) + 1 + ((h >> 2) & 7) + 1 + 1; if ((h & 3) || (k[at] !== 1 && k[at] !== 2)) return null; return { exists: k[at] === 2, id: `${k.subarray(0, at).toString('hex')}/${k.subarray(at + 1).toString('hex')}` }; };
 const marker = (v) => { const m = /dbl-(\d+)-/.exec(v.toString('latin1').replace(/\0/g, '')); return m ? Number(m[1]) : null; };
 // files: { name: bytes } of one database folder. Which confirmed saves are whole in it, and where?
-export function folder(files, confirmed = []) {
+export function folder(files, confirmed = [], store = '') { // `store`: only that store's records (the hex their keys begin with)
   const rec = new Map(); const ex = new Map(); const unread = []; const damage = {};
-  const take = (op, where) => { const x = part(op.k); if (!x) return; const m = x.exists ? ex : rec; const old = m.get(x.id); if (!old || op.seq >= old.seq) m.set(x.id, { seq: op.seq, put: op.put, where, n: op.put && !x.exists ? marker(op.v) : null }); };
+  const take = (op, where) => { const x = part(op.k); if (!x || !x.id.startsWith(store)) return; const m = x.exists ? ex : rec; const old = m.get(x.id); if (!old || op.seq >= old.seq) m.set(x.id, { seq: op.seq, put: op.put, where, n: op.put && !x.exists ? marker(op.v) : null }); };
   for (const [name, b] of Object.entries(files)) {
     if (/\.ldb$/.test(name)) { try { for (const op of table(b)) take(op, 'table'); } catch (e) { unread.push(`${name}: ${e.message}`); } }
     if (/\.log$/.test(name)) { const r = parseLog(b); if (r.bad || r.tail === 'unfinished') damage[name] = `${r.bad ? `bad: ${r.bad.why}` : 'unfinished'} at ${r.good} of ${b.length}`; for (const x of batches(b)) for (const op of x.ops) take(op, r.bad && x.end > r.good ? 'behind' : 'log'); }
@@ -100,20 +100,35 @@ const split = (start, p) => {
 export function living(files) {
   const name = files.CURRENT?.toString().trim(); const b = files[name]; if (!b) throw new Error(`no MANIFEST: CURRENT says ${name}`);
   const r = parseLog(b); if (r.bad) throw new Error(`MANIFEST bad at ${r.bad.off}: ${r.bad.why}`);
-  let log = 0; let prev = 0; const tables = new Map();
+  let log; let next; let seq; let prev = 0; const tables = new Map();
   for (const e of entries(b)) {
     const p = { at: 0 }; const skip = () => { const n = varint(e, p); p.at += n; };
     while (p.at < e.length) {
       const tag = varint(e, p);
-      if (tag === 1) skip(); else if (tag === 2) log = varint(e, p); else if (tag === 3 || tag === 4) varint(e, p); else if (tag === 5) { varint(e, p); skip(); } else if (tag === 6) { varint(e, p); tables.delete(varint(e, p)); } else if (tag === 7) { varint(e, p); const n = varint(e, p); tables.set(n, varint(e, p)); skip(); skip(); } else if (tag === 9) prev = varint(e, p); else throw new Error(`MANIFEST: tag ${tag}`);
+      if (tag === 1) skip(); else if (tag === 2) log = varint(e, p); else if (tag === 3) next = varint(e, p); else if (tag === 4) seq = varint(e, p); else if (tag === 5) { varint(e, p); skip(); } else if (tag === 6) { varint(e, p); tables.delete(varint(e, p)); } else if (tag === 7) { varint(e, p); const n = varint(e, p); tables.set(n, varint(e, p)); skip(); skip(); } else if (tag === 9) prev = varint(e, p); else throw new Error(`MANIFEST: tag ${tag}`);
     }
     if (p.at !== e.length) throw new Error('MANIFEST: an entry is too short');
   }
+  if ([log, next, seq].includes(undefined)) throw new Error('MANIFEST: a number the engine needs is missing'); // an unfinished end is dropped, as the engine does
   const out = {};
   for (const [n, size] of tables) { const f = ['ldb', 'sst'].map((x) => `${String(n).padStart(6, '0')}.${x}`).find((x) => files[x]); if (!f) throw new Error(`table ${n} is missing`); if (files[f].length !== size) throw new Error(`${f}: ${files[f].length} B, MANIFEST says ${size}`); out[f.replace(/sst$/, 'ldb')] = files[f]; }
   for (const f of Object.keys(files)) if (/^\d+\.log$/.test(f) && (parseInt(f, 10) >= log || (prev && parseInt(f, 10) === prev))) out[f] = files[f];
   if (!Object.keys(out).some((f) => /\.log$/.test(f))) throw new Error(`no log from ${log} on`);
   return out;
+}
+/** How the keys of the app's `records` begin, by the names the database keeps itself: a key like it in another store is not the record. */
+function recordsStore(ops) {
+  const db = new Map(); const st = new Map(); const learn = (m, id, op) => { if (!(m.get(id)?.seq > op.seq)) m.set(id, op); };
+  for (const op of ops) {
+    const p = { at: 1 }; const h = op.k[0]; if (h & 31) continue; const d = int(op.k, p, (h >> 5) + 1); p.at += 2; const t = op.k[p.at++]; // a key about databases (d = 0) or about one of them
+    if (!d && t === 201) { u16(op.k, p, varint(op.k, p)); if (u16(op.k, p, varint(op.k, p)) === 'medtracker-cloud') learn(db, 'id', op); }
+    if (d && t === 50) { const id = varint(op.k, p); if (op.k[p.at] === 0) learn(st, `${d}/${id}`, op); }
+  }
+  const n = db.get('id')?.put && int(db.get('id').v, { at: 0 }, db.get('id').v.length);
+  const ids = [...st].filter(([k, op]) => op.put && k.startsWith(`${n}/`) && u16(op.v, { at: 0 }, op.v.length / 2) === 'records').map(([k]) => Number(k.split('/')[1]));
+  if (!n || ids.length !== 1) throw new Error(`the records store has no one name: database ${n}, stores ${ids}`);
+  const le = (x) => { const o = []; do { o.push(x % 256); x = Math.floor(x / 256); } while (x); return o; }; const [a, b] = [le(n), le(ids[0])];
+  return `${Buffer.from([((a.length - 1) << 5) | ((b.length - 1) << 2), ...a, ...b]).toString('hex')}/`;
 }
 /** Miles 116277: every confirmed save and starting record one by one in copied files, as the engine would read them. Only "passed" is a pass. */
 export function countFiles(files, confirmed, seed) {
@@ -121,7 +136,8 @@ export function countFiles(files, confirmed, seed) {
   let use; try { use = living(files); } catch (e) { return { ...none, gate: `unknown: ${e.message}` }; }
   const ends = {};
   for (const [f, b] of Object.entries(use)) if (/\.log$/.test(f)) { const r = parseLog(b); if (r.bad) return { ...none, gate: `unknown: ${f} is bad at ${r.bad.off}: ${r.bad.why}` }; if (r.good < b.length) ends[f] = b.length - r.good; use[f] = b.subarray(0, r.good); } // the engine drops an unfinished end
-  const f = folder(use, confirmed); const seedAbsent = seed.filter((id) => !f.ids.has(id));
+  let store; try { store = recordsStore(Object.entries(use).flatMap(([f, b]) => (/\.log$/.test(f) ? entries(b).flatMap(raw) : table(b)))); } catch (e) { return { ...none, gate: `unknown: ${e.message}` }; } // an entry or a table that can't be read ends here too
+  const f = folder(use, confirmed, store); const seedAbsent = seed.filter((id) => !f.ids.has(id));
   return { found: f.found, ids: f.ids, count: f.count, used: Object.keys(use), ends, absent: f.absent, seedAbsent, uncommitted: f.uncommitted, gate: f.unread.length ? `unknown: ${f.unread.join(', ')}` : f.absent.length || seedAbsent.length ? 'FAILED: a confirmed save or a starting record is not in the files' : 'passed' };
 }
 /** The same files with one save taken out of its log, everything else whole: the count must turn red for exactly that one. */
