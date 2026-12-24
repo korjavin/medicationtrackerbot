@@ -53,8 +53,9 @@ export const RESTART_MS = 2_000;
 // again" as one below it: one tap, one try.
 const MAX_RESTARTS = 3;
 // How long a start waits for the shell, op probe included. Past it the state is
-// unknown and the app starts as if the op did not exist.
-export const STATE_ANSWER_MS = 3_000;
+// unknown and the app starts as if the op did not exist: a failed first read is
+// then tried again in the same process. An emulator took 2.3 s (Zulip 111777).
+export const STATE_ANSWER_MS = 5_000;
 // How long a start waits for the store, both tries together. Only with a state
 // from the shell; past it the store counts as one that cannot be opened.
 export const STORE_ANSWER_MS = 15_000;

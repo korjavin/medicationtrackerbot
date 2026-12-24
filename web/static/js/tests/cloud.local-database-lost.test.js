@@ -2060,14 +2060,14 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(reload).toHaveBeenCalledTimes(1);
         }, 30000);
 
-        it('a shell slower than 3 s after the unlock: one reload, at its first answer', async () => {
+        it('a shell slower than 5 s after the unlock: one reload, at its first answer', async () => {
             await withRecords();
             shell.locked = true;
             await boot();
             shell.locked = false;
-            shell.on['shell.ops'] = () => new Promise((resolve) => { setTimeout(() => resolve(shell.ops), 3500); });
+            shell.on['shell.ops'] = () => new Promise((resolve) => { setTimeout(() => resolve(shell.ops), 5500); });
             setVisible(true);
-            await wait(3300);
+            await wait(5300);
             expect(reload).not.toHaveBeenCalled();
             await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 2000 });
             await wait(5500);
@@ -2116,7 +2116,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         });
     });
 
-    // The start gave up after 3 s and runs the app; the answer comes then.
+    // The start gave up after 5 s and runs the app; the answer comes then.
     describe('the shell answers the state too late for the start', () => {
         async function bootLate(state, { lose = true } = {}) {
             await withRecords();
@@ -2142,7 +2142,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             await new Promise((done) => { setTimeout(done, 100); });
             expect(reload).not.toHaveBeenCalled();
             expect(shell.state).toBe('has-data');
-        }, 15000);
+        }, 20000);
 
         it('a new install whose first entry was saved meanwhile: goes on', async () => {
             await boot();
@@ -2160,13 +2160,13 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             answer(undefined);
             await new Promise((done) => { setTimeout(done, 100); });
             expect(reload).not.toHaveBeenCalled();
-        }, 15000);
+        }, 20000);
 
         it('a shell this slow at every start: the next one waits longer and is held', async () => {
             const answer = await bootLate('lost');
             answer();
             await vi.waitFor(() => expect(reload).toHaveBeenCalled());
-            shell.on['local.state'] = () => new Promise((resolve) => { setTimeout(() => resolve(undefined), 3500); });
+            shell.on['local.state'] = () => new Promise((resolve) => { setTimeout(() => resolve(undefined), 5500); });
             await boot();
             await expectHeld('lost');
         }, 20000);
@@ -2412,15 +2412,15 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('has-data'); // as it was left
         });
 
-        it('answers never: normal start after 3 s', async () => {
+        it('answers never: normal start after 5 s', async () => {
             await withRecords();
             const { STATE_ANSWER_MS } = await import('../../../cloud/js/local-state.js');
-            expect(STATE_ANSWER_MS).toBe(3000);
+            expect(STATE_ANSWER_MS).toBe(5000);
             shell.on['local.state'] = () => new Promise(() => {});
             const from = Date.now();
             await boot();
             expect(verdict).toBe('start');
-            expect(Date.now() - from).toBeGreaterThanOrEqual(2900);
+            expect(Date.now() - from).toBeGreaterThanOrEqual(4900);
         }, 15000);
 
         it('a write in such a start never takes the state out of lost', async () => {

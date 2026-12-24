@@ -1781,7 +1781,8 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
 - **`full`**: `app.restart {full: true}` said that the phone had no room, for the
   message's extra line. Only in the launch, never stored: `false` after a restart that
   only ended the app. It ends with the message. Only a restart that sets a message counts:
-  with `quiet` or `fresh` it is ignored, and an owed message keeps what it said.
+  with `quiet` or `fresh` it is ignored, and an owed message keeps what it said. The
+  no-room line shows if at least one of the owed messages came from a restart with `full`.
 - **Reminders:** an alarm that goes off while the process ends is lost, and with it the
   next one. The first start after a restart sets it again from the stored rows, also
   behind the app lock and at "can't be opened". On a full

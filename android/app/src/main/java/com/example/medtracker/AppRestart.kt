@@ -33,7 +33,10 @@ object AppRestart {
     val count get() = carried ?: 0
     /** The launch says the message is still owed: a full phone may not have stored it ([LocalState.owed]). */
     internal var note = false
-    /** What the owed message may add: its own restart said the phone had no room. Only in the launch, so false after a mere end. */
+    /**
+     * The no-room line of the owed message: shows if at least one of the owed messages came from a restart
+     * with full. Only in the launch, so false after a mere end.
+     */
     internal var full = false
 
     /** Every MainActivity.onCreate, before the page loads. [rebuilt]: Android made the activity again from its saved state. */
