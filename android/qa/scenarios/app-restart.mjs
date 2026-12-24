@@ -88,7 +88,7 @@ export default async function appRestart(ctx) {
     const now = await pid();
     expect(now !== old, 'the same process');
     const next = await attach();
-    expect(note || !said, `a message although none is owed: ${said}`);
+    expect((note && owed) || !said, `a message although none is owed: ${said}`);
     const before = owed;
     is(await state(next), want, note, `after ${JSON.stringify(args)}`);
     expect((await pid()) === now, 'the process changed on the way');

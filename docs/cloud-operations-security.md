@@ -13,19 +13,26 @@ decisions of 2026-07-13; where a production choice was never confirmed, this
 document marks it as a **required deployment decision** with a safe default,
 not as a settled fact.
 
-> **One-line reality check.** The vault ciphertext, the wrapped-DEK envelopes,
-> and the recovery verifier are all the server ever *stores*; the DEK/NK exist
-> only inside an unlocked browser tab. No log, no backup, and no subprocessor
-> ever holds a decryptable copy of **the vault**, and §1–§4's retention is about
-> *ciphertext and metadata*, not plaintext.
+> **One-line reality check.** Of **the vault**, the server only ever *stores*
+> ciphertext, the wrapped-DEK envelopes and the recovery verifier, with one
+> exception named below; the DEK/NK exist only inside an unlocked browser tab. No
+> log, no backup, and no subprocessor ever holds a decryptable copy of **the
+> vault**. §1–§4's retention is about ciphertext and metadata. Besides that
+> metadata, two things are stored in plaintext, in the live
+> database and in its backups until those expire (§3): the contact details and
+> note of an invite request (§4), and, for accounts with Telegram reminders, the text of
+> each coming reminder until the reminder's time has passed or Telegram is
+> unlinked (Telegram relay row of the boundary table).
 >
 > The exception, stated up front rather than buried: the **opt-in integrations**
 > in §5 do handle plaintext by design — a trial-AI prompt, a voice transcript, a
-> Telegram message, a hosted-MCP query. That plaintext is a single request's
-> worth, never the vault behind it. Telegram, the trial AI/voice proxies, and
-> hosted MCP are off until the user enables them; the food proxy has no separate
-> toggle and carries a query whenever the user uses that feature; the RxNav proxy
-> carries drug names only for accounts on the US register ("Check names in").
+> Telegram message, a hosted-MCP query. That plaintext is what the request
+> carries. For the assistant, voice and hosted MCP that can be any of your
+> records they look up; none of them ever gets the vault itself or its keys.
+> Telegram, the trial AI/voice proxies, and hosted MCP are off until the user
+> enables them; the food proxy has no separate toggle and carries a query
+> whenever the user uses that feature; the RxNav proxy carries drug names only
+> for accounts on the US register ("Check names in").
 > The canonical enumeration, with code evidence, is
 > [cloud-mode.md → Privacy boundary](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs).
 
@@ -170,7 +177,7 @@ not by assuming — because the answer differs:
   exists, and after an account is deleted only what §2 describes can remain (for
   example in the WAL, or as copies of moved rows in the unused part of old
   pages).
-- **Litestream configured** → a replica of the ciphertext exists off-box, and
+- **Litestream configured** → a replica of the database exists off-box, and
   §4's deletion timeline is governed by that replica's expiry.
 
 **One-time VACUUM on upgrade.** The first boot of a build with
@@ -201,12 +208,14 @@ busy_timeout, full disk) is a Warn, not a startup failure: the file stays at
   ≤ `720h`, or enforce the bound with an object-store lifecycle rule on the
   litestream prefix — and prefer the lifecycle rule, since it holds even if the
   replicator misbehaves.
-- **Ciphertext-only, isolated credentials.** As
+- **Private bucket, isolated credentials.** As
   [cloud-deployment.md → Bucket security](cloud-deployment.md#6-backups-and-restore)
   requires: a private bucket with its own scoped credentials, not shared with
   any other stack.
-- **No plaintext, no keys.** A backup holds exactly what `cloud.db` holds —
-  ciphertext, wrapped envelopes, verifiers — and never a DEK/NK.
+- **No vault keys, but some plaintext.** A backup holds exactly what `cloud.db`
+  holds: ciphertext, wrapped envelopes, verifiers and metadata, plus the invite
+  contact details and the Telegram reminder texts that were waiting when it was
+  copied. It never holds a DEK/NK.
 - **Rehearsed, not assumed.** An unrestored backup is a rumour, and a
   replicator that has silently stopped looks identical to one that is working.
   Run the non-destructive
@@ -389,12 +398,14 @@ plus the account that minted it, never plan contents.
 
 ## 5. Subprocessors — who sees what
 
-Every external party sees **only its own small slice**, listed below. **None of
-them can ever access the vault, the DEK, or the NK** — those exist only inside
-an unlocked browser tab and are never transmitted. There is no row in this
-table that implies vault access, because none exists.
+Every party in this table sees only what its row says. **None of them can ever
+access the vault, the DEK, or the NK** — those exist only inside an unlocked
+browser tab and are never transmitted. There is no row in this table that
+implies vault access, because none exists.
 
-This table answers *which third party sees what, and for how long*. For the
+This table answers *which third party sees what, and for how long*. Google Play
+(invite links on Android) and the AI app you connect through MCP are in the
+boundary table, not here. For the
 complementary question — *which features move plaintext past the operator, and
 where in the code that happens* — see the canonical
 [Privacy boundary carve-out table](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs)
@@ -403,27 +414,27 @@ two competing inventories.
 
 | Subprocessor | Feature | Exactly the data slice it sees | Activation |
 |---|---|---|---|
-| **Trial AI (operator key; OpenAI or Anthropic Claude API, operator's choice)** | Food AI parse, chat | The specific prompt text and/or food **photo** the user submits for that request. Routed through the operator's trial key. | Only when the user uses the operator-provided trial AI and has not supplied their own key. |
-| **ElevenLabs** | Voice | The **audio / transcript** for that voice interaction. | Only when the user invokes voice. |
-| **Telegram** | Reminders, chat interface | The **reminder / chat text** delivered to or from the user's Telegram. | Only if the user links Telegram (optional). |
+| **Trial AI (operator key; the AI provider the operator chose: Anthropic, or a service with an OpenAI-compatible interface; photos may go to a different one)** | Meal, activity and workout-sheet parsing, sorting exercises, Telegram assistant, voice answers | The **content of that request**: descriptions, photos, food, exercise and plan names; for the assistant and voice, the conversation and **every record it looks up**. Routed through the operator's trial key. Full list: the trial AI and trial voice rows of the [boundary table](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs). | Only when the user uses the operator-provided trial AI and has not supplied their own key. |
+| **ElevenLabs** | Voice | The **audio, the transcript and every record the agent looks up**, spoken or not. On the trial the answers come from the operator's AI provider, through the operator's server. Full list: the voice rows of the [boundary table](cloud-mode.md#privacy-boundary--the-vault-promise-and-its-carve-outs). | Only when the user invokes voice. |
+| **Telegram** | Reminders, chat interface | The **reminder and chat text, the assistant's answers with any health data in them, and photos, voice notes and files** sent to the bot; for an emailed invite request, the **email address and note**, in the admin's chat. | If the user links Telegram, sends the bot feedback, or sends an invite request. |
 | **RxNav (via blind proxy)** | Drug-name lookup | The **drug-name query** for that lookup. Reaches RxNav through the server's blind `/api/rxnav/*` proxy; the app never logs it (§1.1), but RxNav receives the query to answer it. | Only when a medication name lookup runs: an account on the US register opens, names or saves a medication. |
-| **Food database** | Product search | The **search terms** the user types. With the operator default, they reach it through the operator's same-origin `/api/food/*` proxy, so the operator also sees them in transit; with a BYO endpoint the query is browser-direct. | Only when the user searches products (degrades to local-only if unset — [cloud-deployment.md](cloud-deployment.md)). |
-| **SMTP relay** (the operator's, `SMTP_HOST`) | Invite requests | The requester's **email address** and the **invite email** (claim link). | Only when the admin approves an emailed invite request. |
+| **Food database** | Product search | The **search terms** the user types and the **barcodes** they scan. With the operator default, they reach it through the operator's same-origin `/api/food/*` proxy, so the operator also sees them in transit; with a BYO endpoint the query is browser-direct. | Only when the user searches products (degrades to local-only if unset — [cloud-deployment.md](cloud-deployment.md)). |
+| **SMTP relay** (the operator's, `SMTP_HOST`) | Invite requests | The requester's **email address** and the **invite email** (claim link) **or the decline email**. | When the admin approves or declines an emailed invite request. |
 | **Push services** (browser vendor endpoints, e.g. FCM/Mozilla/Apple) | Web Push reminders | An **encrypted, opaque push payload** and the subscription endpoint. Payloads are app-layer encrypted in addition to Web Push encryption; the push service relays ciphertext it cannot read. | Whenever the user has an active push subscription. |
+| **Apple (APNs) / Google (FCM)** | Wake-ups for the phone app | A **push token** for the phone and a **fixed-text wake** with none of your data, so they see that and when a notification went to the phone; on Android, Google also gets a Firebase installation id. | When the user allows notifications in the phone app with an account. |
 
-Each slice is scoped to the moment of use — a subprocessor sees a single
-request's data, not the account's history, and never the vault behind it. Data
-transmitted is thereafter governed by **that party's** retention and privacy
-terms, which the operator does not control (§4, third-parties row).
+Each party gets data only when its feature is used. For the assistant, voice and
+hosted MCP that can be any record they look up, older ones included; none of
+them gets the vault itself or its keys. Data transmitted is thereafter governed
+by **that party's** retention and privacy terms, which the operator does not
+control (§4, third-parties row).
 
-### 5.1 Hosted MCP — limited data horizon
+### 5.1 Hosted MCP — what it can reach
 
-Hosted MCP (Claude pairing) carries an additional guardrail beyond "no vault
-access": a **limited data horizon.** A pairing exposes only the scoped window
-the connection is set up to answer — the live queries the unlocked tab chooses
-to serve — not the full vault and not historical data outside that scope.
-Content is answered by the unlocked browser tab over the blind relay and never
-reaches the server as plaintext; closing the tab ends the horizon entirely.
+Hosted MCP answers only while the app is open and unlocked on one of your
+devices. While it is, the connected AI app can look up any record, and questions
+and answers pass through our server unencrypted, in memory only; the local
+connector (tier 1) keeps them unreadable to us.
 
 ### 5.2 Feedback channel — decrypt CLI (`cmd/feedbackpull`)
 
@@ -434,8 +445,9 @@ installs post the same ciphertext to the attested `POST /api/attest/feedback`
 (bd med-ta2n.19); those rows carry `account_id = 'attest:<trial bucket id>'`
 (no account exists), are capped at 100 undrained items per bucket, and are
 drained by the same CLI. Account deletion never touches them; they leave the
-queue only when drained. Plaintext is recovered **only** on the developer's
-machine, never on the server.
+queue only when drained. For feedback sent from the app, plaintext is recovered
+**only** on the developer's machine, never on the server. Feedback sent to the
+Telegram bot reaches the server in plaintext (see below).
 
 Setup (one-time):
 
@@ -498,7 +510,10 @@ submission.
   incident-avoidance control.
 - **What a database/backup compromise exposes.** Ciphertext plus everything
   needed for an **offline** brute force against every account at once (no rate
-  limit, no server in the way). The mitigation is the high-entropy recovery
+  limit, no server in the way), plus what the database holds in readable form:
+  waiting Telegram reminder texts, invite-request contact details, push tokens
+  and subscription endpoints, and the account metadata of section 2 of the
+  privacy policy. For the ciphertext, the mitigation is the high-entropy recovery
   material and passkey-PRF DEK, not secrecy of the ciphertext — but a bucket or
   volume disclosure is still a reportable incident.
 - **User notification.** On any incident that plausibly exposed account

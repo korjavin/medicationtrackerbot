@@ -2303,9 +2303,9 @@ export function saveFailure(err, { deleting = false } = {}) {
     || (err instanceof DOMException && STORE_ERRORS.includes(err.name));
   if (!byStore) return err;
   const phoneFull = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
-  const text = (deleting ? "This may not have been deleted. If it's still there, delete it again."
+  const text = goneText ?? ((deleting ? "This may not have been deleted. If it's still there, delete it again."
     : "This may not have been saved. Check that it's there before you save it again.")
-    + (phoneFull ? ' Your phone may be full.' : '');
+    + (phoneFull ? ' Your phone may be full.' : ''));
   return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true, phoneFull });
 }
 
@@ -2736,18 +2736,24 @@ export function probeLocalRecords(types, { live = true, pageOpen = false } = {})
 // orphan's (localdb.js dropCache), so both report here.
 let localGoneHook = null;
 let localStoreGone = false;
+let goneText = null; // what a refusal says instead, a save's too (saveFailure)
 export class LocalStoreGoneError extends Error {
   constructor() {
-    super('The app lost its connection to your records and is reloading. This was not saved.');
+    super(goneText ?? 'The app lost its connection to your records and is reloading. This was not saved.');
     this.name = 'LocalStoreGoneError';
   }
 }
 export function onLocalStoreGone(fn) {
   localGoneHook = fn;
   localStoreGone = false;
+  goneText = null;
 }
-// The same refusal, asked for by local-state.js itself.
-export function refuseLocalStore() { localStoreGone = true; }
+// The same refusal, asked for by local-state.js itself, or by an erase that did
+// not finish, with its own message (local-policy.js eraseDevice).
+export function refuseLocalStore(text = null) {
+  localStoreGone = true;
+  goneText = text;
+}
 function localStoreDropped(how) {
   if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook(how) === true;
 }

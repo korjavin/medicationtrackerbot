@@ -2,6 +2,7 @@
 // to window.LocalNotifications (replace-all, iOS's 64 cap, a lapse notice
 // last). On the web LocalNotifications is unsupported or absent and nothing
 // changes; the relay upload is the same either way.
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
@@ -834,6 +835,59 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(gateOff).toEqual(legacy);
     expect(gateOff).toHaveLength(1);
     expect(gateOff[0].some((i) => 'tag' in i)).toBe(false);
+  });
+
+  // The real native/index.js and native/local-notifications.js over a bridge
+  // that refuses every op while `locked`, as both shells do behind the app lock.
+  const realShell = (locked) => {
+    const page = { locked, asked: [], schedules: [] };
+    const postMessage = async ({ op, args }) => {
+      page.asked.push(op);
+      if (page.locked) throw new Error('locked');
+      if (op === 'shell.ops') return ['shell.ops', 'notifications.schedule', 'notifications.actions', 'notifications.ackActions'];
+      if (op === 'notifications.actions') return [];
+      if (op === 'notifications.schedule') { page.schedules.push(args); return args.items.length; }
+      throw new Error('unknown op');
+    };
+    const window = { webkit: { messageHandlers: { wgNative: { postMessage } } } };
+    for (const file of ['index.js', 'local-notifications.js']) {
+      new Function('window', readFileSync(new URL(`../../../static/js/native/${file}`, import.meta.url), 'utf8'))(window);
+    }
+    page.recompute = () => {
+      globalThis.LocalNotifications = window.LocalNotifications;
+      vi.setSystemTime(REPEAT_NOW);
+      return recomputeAndPush(ctx, { records: fakeRecords(repeatVault('webpush')), timeZone: 'UTC' });
+    };
+    return page;
+  };
+  const refusedThenUnlocked = async () => {
+    const page = realShell(true);
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
+    await page.recompute();
+    expect(failed).toHaveBeenCalledWith('[reminders] local notification schedule failed', expect.objectContaining({ message: 'locked' }));
+    page.locked = false;
+    await page.recompute();
+    return page;
+  };
+
+  it('shell.ops refused once ("locked"), then answered: the next schedule in the same page has tags, buttons and openTags (med-mzcr)', async () => {
+    const { schedules } = await refusedThenUnlocked();
+    expect(schedules).toHaveLength(1);
+    const [{ items, openTags }] = schedules;
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(slotTagged(items).length).toBeGreaterThan(0);
+    expect(slotTagged(items).every((i) => i.actions.join() === 'take,snooze')).toBe(true);
+  });
+
+  it('without an app lock: the same list as after a refusal and the unlock, and shell.ops is asked once for two schedules (med-mzcr)', async () => {
+    const page = realShell(false);
+    await page.recompute();
+    await page.recompute();
+    expect(page.schedules).toHaveLength(2);
+    expect(page.asked.filter((op) => op === 'shell.ops')).toHaveLength(1);
+    const { schedules: [unlocked] } = await refusedThenUnlocked();
+    expect(unlocked.items.length).toBeGreaterThan(0);
+    expect(page.schedules).toEqual([unlocked, unlocked]);
   });
 
   it('webpush: tagged primaries, repeats for the open 08:00 slot, openTags beside the items', async () => {

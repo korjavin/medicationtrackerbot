@@ -155,12 +155,17 @@
     }
 
     // Does the shell implement `op`? One cached shell.ops round trip per page
-    // (bd med-ta2n.1); false on the web and on a shell that can't answer.
+    // (bd med-ta2n.1); false on the web and on a shell that can't answer. Only
+    // an answer is kept: a refusal (behind the app lock every op is refused) is
+    // a "no" for those already waiting, and the next has() asks again (med-mzcr).
     var shellOps = null;
     function has(op) {
         if (current === 'web') return Promise.resolve(false);
         if (!shellOps) {
-            shellOps = call('shell.ops').then(function (ops) { return Array.isArray(ops) ? ops : []; }, function () { return []; });
+            shellOps = call('shell.ops').then(function (ops) { return Array.isArray(ops) ? ops : []; }, function () {
+                shellOps = null;
+                return [];
+            });
         }
         return shellOps.then(function (ops) { return ops.indexOf(op) !== -1; });
     }

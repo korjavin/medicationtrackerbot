@@ -14,7 +14,7 @@ It is a personal log, not a medical device, and does not give medical advice.
   one in the message if you want an answer.
 - By email: <{{CONTACT}}>
 
-We cannot read your records. Tell us what you did, what you expected and what
+We cannot read your encrypted records. Tell us what you did, what you expected and what
 happened, and which phone or browser you use.
 
 ## Reminders come late or not at all

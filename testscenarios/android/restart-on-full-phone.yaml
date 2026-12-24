@@ -10,8 +10,8 @@ steps:
   - Free up space and tap Try again
   - Do the same with the app lock on, and with a file picker open over the app
 invariants:
-  - Every entry the app had shown as saved is there afterwards; never "Your records on this phone are gone" (one known way is left until med-4kmt.22 and med-4kmt.24 are in: the engine's own clean-up written behind the refused save)
-  - At most three restarts in a row within a minute, then the screen, without a loop
+  - Every entry the app had shown as saved is there afterwards; never "Your records on this phone are gone" (one known way is left until med-4kmt.22 and med-4kmt.24 are in, the engine's own clean-up written behind the refused save)
+  - At most three restarts in a row within a minute, then the screen, without a loop (known limit, no end if each refused save comes more than 60 s after the start)
   - With the app in the background nothing opens by itself
   - With the app lock on, the restarted app is locked
   - A reminder that rang before the restart doesn't ring again because of it, one due while the app restarts still comes; except in the limits named in docs/android.md, "The restart on a full phone" (Reminders)

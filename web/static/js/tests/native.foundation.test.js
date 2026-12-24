@@ -121,6 +121,25 @@ describe('native/index.js — foundation', () => {
         env.evalFile(NATIVE_INDEX_JS);
         expect(await env.window.Barcode.__native.has('invite.pending')).toBe(false);
     });
+
+    // bd med-mzcr: behind the app lock both shells refuse every op ("locked").
+    it('has(op) does not keep a refused shell.ops: those waiting share its "no", the next one asks again', async () => {
+        env = makeWindow();
+        const sent = [];
+        let locked = true;
+        env.window.webkit = { messageHandlers: { wgNative: { postMessage: (msg) => {
+            sent.push(msg.op);
+            return locked ? Promise.reject(new Error('locked')) : Promise.resolve(['shell.ops', 'invite.pending']);
+        } } } };
+        env.evalFile(NATIVE_INDEX_JS);
+        const native = env.window.Barcode.__native;
+        expect(await Promise.all([native.has('invite.pending'), native.has('clipboard.read')])).toEqual([false, false]);
+        expect(sent).toEqual(['shell.ops']);
+        locked = false;
+        expect(await Promise.all([native.has('invite.pending'), native.has('clipboard.read')])).toEqual([true, false]);
+        expect(await native.has('invite.pending')).toBe(true);
+        expect(sent).toEqual(['shell.ops', 'shell.ops']);
+    });
 });
 
 describe('native/index.js — full module load wires real impls', () => {
