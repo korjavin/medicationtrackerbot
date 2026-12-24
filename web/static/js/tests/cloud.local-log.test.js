@@ -112,7 +112,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
     // One app open; resolves once it is ready, or held by the start check.
     // quiet: the page sets no reminders.
-    async function boot({ patience = 4000, quiet = false } = {}) {
+    async function boot({ patience = 1000, quiet = false } = {}) {
         closePage();
         shell.calls.length = 0;
         const { schedule, permission, reload } = pageMocks();
@@ -137,12 +137,13 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         };
         window.LocalNotifications = notifications;
         vi.stubGlobal('LocalNotifications', notifications);
+        checking = true;
         verdict = await new Promise((resolve) => {
             const load = async (spec) => {
                 const mod = await MODULES[spec]();
                 if (spec !== '/js/local-policy.js') return mod;
                 const win = { LocalNotifications: notifications, location: { reload }, document: window.document, sessionStorage: { getItem: () => null, setItem() {} } };
-                return { ...mod, checkStore: async () => { const v = await mod.checkStore({ win }); resolve(v); return v; } };
+                return { ...mod, checkStore: async () => { const v = await mod.checkStore({ win }); checking = false; resolve(v); return v; } };
             };
             new Function('window', '__imp', LOCAL_BOOT_SRC)(window, load); // eslint-disable-line no-new-func
         });
@@ -190,10 +191,13 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
     const entry = (id, of) => shell.log.entries(of).find((e) => e.id === JSON.stringify(id));
     const bodyOf = (id) => { const e = entry(id); return e && JSON.parse(e.body); };
     const sentIds = () => logCalls('log.append').flatMap((c) => c.args.rows.map((r) => JSON.parse(r.id)));
-    // The answer limit of a log call runs out after 30 ms.
+    // The answer limit of a log call runs out after 30 ms. Not while the start
+    // check runs: its limit for the store is 15 s too, and a busy host needs more
+    // than 30 ms to open it.
+    let checking = false;
     function shortLimit(limits = [LOG_ANSWER_MS, LOG_INFO_ANSWER_MS]) {
         const real = globalThis.setTimeout;
-        vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, limits.includes(ms) ? 30 : ms, ...rest));
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, !checking && limits.includes(ms) ? 30 : ms, ...rest));
     }
     async function loseDatabase() {
         closePage();
@@ -1780,14 +1784,12 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shortLimit([LOG_ANSWER_MS]);
             let answer;
             shell.on['log.info'] = () => new Promise((resolve) => { answer = resolve; });
-            await boot({ quiet: true });
-            await wait(200); // past the limit: an empty list would stop the old reminders
-            expect(env.window.LocalNotifications.schedule).not.toHaveBeenCalled();
+            await boot();
+            expect(env.window.LocalNotifications.schedule).toHaveBeenCalled();
             const added = await put(90);
             shell.on = {};
             answer();
             await vi.waitFor(() => expect(shell.state).toBe('lost'));
-            expect(env.window.LocalNotifications.schedule).not.toHaveBeenCalled();
             vi.restoreAllMocks();
             await boot();
             expect(verdict).toBe('lost');
@@ -1795,43 +1797,24 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(await stored()).toEqual(expect.arrayContaining([...before, expect.objectContaining({ recordId: added.recordId })]));
         });
 
-        // The empty list waits for log.info or its limit.
-        it.each([
-            ['no answer at all', false],
-            ['the answer, a log that never got complete', true],
-        ])('an empty app, and log.info is late: its empty list goes out after %s, and the loss screen will not say that the old ones ring', async (_, late) => {
+        it('a silent shell stops the reminders of an empty app for 15 s only, and the loss screen will not say that the old ones ring', async () => {
             await withLog();
-            shell.log.active.complete = false;
             await loseDatabase();
             shell.state = 'none';
-            const real = globalThis.setTimeout;
-            let expire; // the 60 s are over when the test says so
-            vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => {
-                if (ms === LOG_INFO_ANSWER_MS) expire = fn;
-                return real(fn, ms === LOG_ANSWER_MS ? 30 : ms, ...rest);
-            });
-            let answer;
-            shell.on['log.info'] = () => new Promise((resolve) => { answer = resolve; });
-            await boot({ quiet: true });
-            const { schedule } = env.window.LocalNotifications;
-            await vi.waitFor(() => expect(answer).toBeDefined(), { timeout: 3000 });
-            await wait(300);
-            expect(schedule).not.toHaveBeenCalled();
-            (late ? answer : expire)();
-            await vi.waitFor(() => expect(schedule).toHaveBeenCalled(), { timeout: 3000 });
-            await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'), { timeout: 3000 });
-        });
+            shell.on['log.info'] = () => new Promise(() => {});
+            const from = Date.now();
+            await boot({ patience: 20000 });
+            expect(env.window.LocalNotifications.schedule).toHaveBeenCalled();
+            expect(Date.now() - from).toBeGreaterThan(14000);
+            await vi.waitFor(() => expect(env.window.localStorage.getItem('wg-reminders-gone')).toBe('yes'));
+        }, 40000);
 
-        it('log.info is late: a medicine added meanwhile sets its reminders, and with the last one deleted they are cleared', async () => {
-            await withLog();
-            await loseDatabase();
-            shell.state = 'none';
+        // Of the sender's 60 s for log.info the reminders wait 15 at most (here 30 ms).
+        it('a new store, log.info is not answered: a medicine sets its reminders all the same, and with the last one deleted they are cleared', async () => {
             shortLimit([LOG_ANSWER_MS]);
             shell.on['log.info'] = never;
-            await boot({ quiet: true });
-            await wait(200);
+            await boot();
             const { schedule } = env.window.LocalNotifications;
-            expect(schedule).not.toHaveBeenCalled();
             const medicine = { name: 'Aspirin', dosage: '100mg', schedule: '{"type":"daily","times":["09:00"]}' };
             const { id } = await env.window.apiCall('/api/medications', 'POST', medicine);
             await vi.waitFor(() => expect(schedule.mock.calls.at(-1)?.[0].length).toBeGreaterThan(0), { timeout: 5000 });

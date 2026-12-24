@@ -136,28 +136,20 @@ export async function beginLogAfterReplace(native, win) {
 let checked = Promise.resolve();
 let check = () => {};
 export const lossChecked = () => checked;
-// The store may be a lost one, as long as log.info is out (longer than the limit
-// above), or is one, and the page runs on over it (a full phone cannot store
-// that): until this store has reminders of its own to set, an empty list is not
-// set, since the old ones are all the person has left.
+// The log told of a loss, and the page may run on over it (a full phone cannot
+// store that): until this store has reminders of its own to set, an empty list
+// is not set, since the old ones are all the person has left.
 let lostHere = false;
-let heldBack = false; // such an empty list
 export function maySetReminders(items) {
   if (items.length) lostHere = false;
-  if (lostHere) heldBack = true;
   return mayLog() && !lostHere;
 }
-// On the document: local-policy.js sets all reminders again. Settings →
-// Notifications fires it too, once permission is granted; settings.js is a
-// classic script and spells the name out, the integration test pins both.
-export const RESCHEDULE_EVENT = 'wg:local-reminders-reschedule';
 
 // Once per page, after the start check let the app go and before anything
 // writes. Neither the store nor the shell is waited for.
 export function startLog({ win }) {
   check(); // a real page starts once; in the tests nobody waits on for the last one
   lostHere = false;
-  heldBack = false;
   const native = win.LocalNotifications?.__native;
   if (typeof native?.has !== 'function') return;
 
@@ -213,13 +205,7 @@ export function startLog({ win }) {
       return false;
     }
     let info;
-    const noLoss = () => {
-      lostHere = false;
-      if (heldBack) win.document.dispatchEvent(new win.CustomEvent(RESCHEDULE_EVENT));
-      heldBack = false;
-    };
     try {
-      lostHere = !at.gen && !at.keep;
       info = await call('log.info');
       const known = info && (info.gen === null || typeof info.gen === 'string') && info.maxAppend > 0;
       if (!known) throw new Error('odd answer');
@@ -227,19 +213,16 @@ export function startLog({ win }) {
       // A log nobody could look at is not touched in this page ("read failed"
       // is one with records in it). Behind the lock it is asked for again.
       over = e !== STOPPED && e?.message !== 'locked';
-      noLoss(); // none that is known
       throw e;
     }
     let { gen: own, keep, filled: through } = await readLogGen();
     const { damaged } = info;
     if (damaged !== false) say('damaged');
-    const lost = typeof damaged === 'boolean' && !own && !keep && !mayGo(info);
-    if (!lost) noLoss();
     if (typeof damaged !== 'boolean') { // it does not say
       over = true;
       return false;
     }
-    if (lost) {
+    if (!own && !keep && !mayGo(info)) {
       over = true;
       say('store without a generation');
       lostHere = true;
