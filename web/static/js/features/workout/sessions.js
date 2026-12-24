@@ -474,7 +474,7 @@ function _renderSessionStrip(container) {
 }
 
 function _bindSessionStrip(strip) {
-    strip.addEventListener('scroll', () => _fillSessionBoxesInReach(strip), { passive: true });
+    strip.addEventListener('scroll', () => { _fillSessionBoxesInReach(strip); _enableSessionSteps(_sessionBoxInView()); }, { passive: true });
     strip._snap = window.WGSnapStrip.bind(strip, {
         now: () => _settleSessionStrip(strip),
         paused: () => !window.WorkoutSessionsState.data || !!window.WorkoutSessionsState.closing,
@@ -567,10 +567,21 @@ function _sessionSlideEnded() {
 
 // Prev / Next count from the exercise in view: while the page still moves, or
 // stands between two, that isn't always the current one.
-function _stepSessionBox(by) {
+function _sessionBoxInView() {
     const strip = _sessionStrip();
-    const at = strip && strip.clientWidth
+    return strip && strip.clientWidth
         ? Array.from(strip.children).indexOf(window.WGSnapStrip.nearest(strip)) : _sessionBox();
+}
+
+function _enableSessionSteps(at) {
+    [['prev', at - 1], ['next', at + 1]].forEach(([dir, k]) => {
+        const btn = document.querySelector(`.wg-workouts-session-actions__${dir}`);
+        if (btn) btn.disabled = !_canGoToSessionBox(k);
+    });
+}
+
+function _stepSessionBox(by) {
+    const at = _sessionBoxInView();
     if (!_canGoToSessionBox(at + by)) return;
     _goToSessionBox(at + by);
     const now = _sessionStrip();
@@ -3126,14 +3137,12 @@ function renderSessionDetailActions(container) {
     if (add) add.hidden = !show || !!ui.addStep;
     if (!show) return;
 
-    const at = _sessionBox();
     const prev = _wgBtn('', 'wg-workouts-session-actions__prev', () => _stepSessionBox(-1));
-    prev.disabled = !_canGoToSessionBox(at - 1);
     prev.append(_wgIco('chev-l', 'wg-ico--sm'), document.createTextNode('Prev'));
     const next = _wgBtn('', 'wg-workouts-session-actions__next', () => _stepSessionBox(1));
-    next.disabled = !_canGoToSessionBox(at + 1);
     next.append(document.createTextNode('Next'), _wgIco('chev-r', 'wg-ico--sm'));
     container.append(prev, next);
+    _enableSessionSteps(_sessionBox());
 }
 
 async function closeWorkoutSessionModal() {

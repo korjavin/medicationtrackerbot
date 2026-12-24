@@ -1506,6 +1506,21 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(await after(0, 0.6, 'next')).toEqual([2, 2, [2]]);
             expect(await after(1, 1.6, 'prev')).toEqual([1, 1, [1]]);
             expect(await after(1, 1.4, 'prev')).toEqual([0, 0, [0]]);
+            // The ends: a button is off only when nothing is on that side of the one in view.
+            const off = () => [foot('prev').disabled, foot('next').disabled];
+            expect(off()).toEqual([true, false]);
+            expect(await after(0, 0.6, 'prev')).toEqual([0, 0, [0]]);
+            dragTo(0.6);
+            expect(off()).toEqual([false, false]);
+            dragTo(0.4);
+            expect(off()).toEqual([true, false]);
+            swipeTo(3);
+            expect(off()).toEqual([false, true]);
+            expect(await after(3, 2.4, 'next')).toEqual([3, 3, [3]]);
+            dragTo(2.4);
+            expect(off()).toEqual([false, false]);
+            swipeTo(3);
+            expect(off()).toEqual([false, true]);
         });
 
         // The engine still snaps for the finger that held the page, back to where it was
