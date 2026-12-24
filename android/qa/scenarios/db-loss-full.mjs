@@ -329,6 +329,34 @@ export async function run(ctx, part, product = false) {
     return;
   }
 
+  // The folder set aside in 51664766019, on copies: cut by hand where the half entry begins, does the engine open it with every
+  // confirmed save and starting record? `control`: cut one save earlier, so exactly that save must be reported missing.
+  if (part === 'open') {
+    const CUT = 1912610; const src = join(ctx.out, 'aside-13'); execFileSync('tar', ['xzf', 'android/qa/kept/aside-13.tgz', '-C', ctx.out]);
+    const whole = Object.fromEntries(readdirSync(src).filter((x) => /\.(log|ldb)$/.test(x)).map((x) => [x, readFileSync(join(src, x))])); const log0 = '000012.log';
+    const all = folder(whole); const want = [...all.found.keys()]; if (want.length !== 1818) throw new Error(`the kept folder has ${want.length} saves`); // 1,817 confirmed in the try and one by hand
+    const starting = [...all.ids].filter((x) => !/^(bp_|importGen$|logKeep$)/.test(x)); if (starting.length !== 116) throw new Error(`the kept folder has ${starting.length} starting records`);
+    const same = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
+    for (const [name, at, lost] of [['cut 1', CUT, 0], ['cut 2', CUT, 0], ['control', 1911557, 1]]) {
+      const row = { open: name, at }; const cut = whole[log0].subarray(0, at); const p = parseLog(cut); if (p.good !== at || p.bad || p.tail === 'unfinished') throw new Error(`${name}: not a clean end`);
+      const absent = want.filter((x) => !folder({ ...whole, [log0]: cut }).found.has(x)); if (absent.length !== lost) throw new Error(`${name}: the files lack ${absent.length}`);
+      await shell(`rm -rf ${ASIDE}/aside-* ${ASIDE}/wg-aside-*; true`); await empty(); await lab.place(app, 'whole');
+      writeFileSync(join(src, log0), cut); await lab.load(app, src);
+      if (!lab.bytes(await lab.path(app, /\.log$/)).equals(cut)) throw new Error('not placed');
+      row.starts = [];
+      for (let j = 0; j < 2; j++) {
+        const t = await lab.now(); const one = await go(); const x = await read(one, starting); const pid = await lab.alive(); await ctx.shot(`open-${name.replace(' ', '-')}-start${j + 1}`); await halt();
+        row.starts.push({ pid, shown: x.shown, loss: x.loss, openErrors: x.openErrors, engine: x.engine, damageFound: x.damageFound, unread: x.unread, records: x.records, missing: x.missing, saves: x.ns?.length, absent: want.filter((k) => !x.ns?.includes(k)), extra: x.ns?.filter((k) => !want.includes(k)), lines: (await lab.processCuts(t)).flatMap((c) => c.lines) });
+      }
+      const f = await fromFiles(join(ctx.out, 'opened', name.replace(' ', '-')), want); row.filesAfter = { count: f.count, absent: f.absent };
+      row.aside = (await shell(`ls ${ASIDE} | grep aside; true`)).trim();
+      row.ok = !row.aside && row.starts.every((x) => x.shown === 'today' && !x.loss && x.missing === 0 && x.records === starting.length && same(x.absent, absent) && !x.extra.length);
+      lab.record(row); log('OPEN', name, row.ok, JSON.stringify(row)); if (!row.ok) r.errors++;
+    }
+    rmSync(src, { recursive: true }); if (r.errors) throw new Error('a copy did not open completely, or the control was not noticed');
+    return;
+  }
+
   // The three databases lost in 51568914238, as the old process left them: repaired, and the phone stays full. Two starts
   // without room, then room and the count: every confirmed save, the starting records, and not the refused save.
   if (part === 'kept') {
