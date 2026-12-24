@@ -37,6 +37,8 @@ const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
 export default (ctx) => run(ctx, 'main');
+/** Was a save refused? The page says so, or the process that was saving asked for its restart; one that only opened doesn't count. */
+export const refusedIn = (text) => { const by = (re) => [...text.matchAll(re)].map((m) => m[1]); const saving = by(/^\s*[\d.]+\s+(\d+) .*"dbl saved \d{6,}"/gm); return /"dbl error refused \d/.test(text) || by(/^\s*[\d.]+\s+(\d+) .*"dbl restart asked/gm).some((p) => saving.includes(p)); };
 export async function run(ctx, part, product = false) {
   const { shell, sleep, log, pkg } = ctx;
   const t0 = Date.now();
@@ -721,7 +723,7 @@ export async function run(ctx, part, product = false) {
         }
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
-        const refused = /"dbl (error refused \d|restart asked)/.test(text); let g = row.fromFiles.gate;
+        const refused = refusedIn(text); let g = row.fromFiles.gate;
         if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' ? `unknown: the app is not shown to have opened: ${shown}` : g;
         const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
         log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
