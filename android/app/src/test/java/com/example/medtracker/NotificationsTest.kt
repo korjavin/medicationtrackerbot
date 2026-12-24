@@ -487,16 +487,20 @@ class NotificationsTest {
         assertEquals("the page built its list before the time", listOf(due), after(med(due), openTags = JSONArray(), items = listOf(med(due), next)))
         assertEquals("open", listOf(due), after(med(due)))
         /** The rows of the pressed tag once a list came while the press waits in the queue. */
-        fun pressed(row: JSONObject, a: JSONObject): List<Long> {
+        fun pressed(row: JSONObject, a: JSONObject, items: List<JSONObject> = listOf(next)): List<Long> {
             val tag = row.getString("tag")
             assertEquals("open before the press", listOf(due), after(row, openTags = JSONArray(listOf(tag))))
             prefs.edit().putString("actions@a.test", JSONArray(listOf(a)).toString()).commit()
-            Notifications.schedule(c, "a.test", JSONArray(listOf(next)), JSONArray(listOf(tag)))
+            Notifications.schedule(c, "a.test", JSONArray(items), JSONArray(listOf(tag)))
+            assertEquals("a list posts nothing", 0, nm.activeNotifications.size)
             return times(JSONArray(prefs.getString("rows", "[]")), tag)
         }
         assertEquals("a Take not yet replayed removes it", none, pressed(med(due), press("take", now)))
         assertEquals("so does a Skip", none, pressed(measure(due), measurePress("skip", now)))
         assertEquals("a Snooze brings it back in 30 minutes, not now", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now)))
+        // The same when the list was built before the dose was due and has it as a past item (bd med-yrpo).
+        assertEquals("a Take", none, pressed(med(due), press("take", now), listOf(med(due), next)))
+        assertEquals("a Snooze", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now), listOf(med(due), next)))
 
         // Snoozed in the app while the late ring waits: the dose stays open, so it rings; the snooze end comes too.
         val snoozeEnd = med(now + 600)

@@ -16,7 +16,9 @@ invariants:
   - A dose taken or skipped before its reminder rang stays quiet; taken within about 2 s before the ring it may ring briefly and clear itself (med-ldz3)
   - A dose snoozed in those seconds may still ring for its time, and comes back at the end of the snooze, once
   - A reminder that has rung does not ring again when the app is opened, except on a full phone, within 5 minutes
+  - A reminder that has rung stays in the shade until the dose is taken, skipped or snoozed, also when the app is just starting and with repeats off (med-yrpo)
+  - A dose taken in the app takes its reminder out of the shade within seconds; while the app is busy, when it has caught up; if the app ends before that, at the next start
   - "Known limits: of two doses at one time, one taken, the late ring names both; a dose taken on another device and not synced yet rings; a dose created seconds before its time has no first ring; switched to Telegram only in those seconds, the phone still rings once"
 covered_by:
   android: manual  # partial: NotificationsTest scheduleCarriesADueDoseThatHasNotRung... covers the shell's rule; android/qa/scenarios/reminder-due-start.mjs does the steps with a real medication on an emulator; not covered: a real phone
-source: [med-9chj]
+source: [med-9chj, med-yrpo]

@@ -459,9 +459,11 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   a dose taken within about 2 s before the late ring rings briefly and clears itself
   (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
   the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
-  until the time of the last ring is reached again (med-wxc5); with repeats off or delivery
-  "both", a list built across the dose's time can take a reminder that has just rung out
-  of the shade. A slot with two doses, one taken, rings late with both names; a dose
+  until the time of the last ring is reached again (med-wxc5). A list that names a dose only
+  as a passed item was built before its time: a reminder that has rung by then stays in the
+  shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
+  until the list built after the take arrives, however long the busy app holds it; if the app
+  dies before that, until the next start. A slot with two doses, one taken, rings late with both names; a dose
   taken on another device and not pulled yet rings; a row the phone never stored (dose
   created seconds before its time) has no first ring; switching to Telegram only in
   those seconds still rings once here. Without notifications it stores the rows and arms
@@ -1353,7 +1355,11 @@ the time, with repeats on and off: the reminder rings once; so does the
 repeat, reached by setting the clock forward, and a dose due during an
 `app.restart`. A dose taken just before its time, or after it and before the
 ring and before `app.restart`, stays quiet; one snoozed then comes back at the end of
-the snooze. Each try is one line of events from the shell's log in clock order, and
+the snooze. A reminder that has rung stays in the shade when a list built before its
+time comes after the ring (bd med-yrpo), and leaves it when the dose is taken in the
+app, also while such a list waits (`left`: seconds from the take). For these, and once
+for a list before the ring, the script holds the open page's list back and hands it over
+at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
 `ORDERS` in the script says which order a case needs; a try in another order is made
 again (`results.reminderDueStart.tries`).
 
