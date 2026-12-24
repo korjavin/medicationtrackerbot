@@ -13,9 +13,9 @@ export const retry = false;
 const FIXTURES = new URL('../fixtures/db-loss-app/', import.meta.url).pathname;
 const PLAN = { // [kind, store, how the early stops fall, how many of them, tries per arm]
   pilot: [['real', 'whole', null, 0, 1], ['half', 'real', null, 0, 1], ['healthy', 'whole', 'aimed', 5, 1], ['bad', 'hand', 'aimed', 2, 2]],
-  real: [['real', 'whole', null, 0, 100], ['half', 'hand', null, 0, 20], ['half', 'real', null, 0, 20]],
-  early: [['healthy', 'whole', 'spread', 2, 40], ['healthy', 'whole', 'aimed', 2, 80], ['healthy', 'whole', 'aimed', 5, 30]],
-  bad: [['bad', 'hand', 'spread', 2, 15], ['bad', 'real', 'spread', 2, 15], ['bad', 'hand', 'aimed', 2, 15], ['bad', 'real', 'aimed', 2, 15], ['bad', 'hand', 'aimed', 5, 10]],
+  real: [['real', 'whole', null, 0, 150], ['half', 'hand', null, 0, 20], ['half', 'real', null, 0, 20]],
+  early: [['healthy', 'whole', 'spread', 2, 60], ['healthy', 'whole', 'aimed', 2, 100], ['healthy', 'whole', 'aimed', 5, 40]],
+  bad: [['bad', 'hand', 'spread', 2, 35], ['bad', 'real', 'spread', 2, 35], ['bad', 'hand', 'aimed', 2, 35], ['bad', 'real', 'aimed', 2, 35], ['bad', 'hand', 'aimed', 5, 20]],
 };
 const SPAN = 6;
 const MAX_MS = 185 * 60_000;
@@ -81,6 +81,7 @@ export async function run(ctx, part) {
   for (let i = plan.length - 1; i > 0; i--) { const j = Math.floor(draw() * (i + 1)); [plan[i], plan[j]] = [plan[j], plan[i]]; }
   let n = 1_000_000;
   for (const [k, one] of plan.entries()) {
+    if (!lab.mine(k)) continue;
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     {
       const key = `${one.kind}${one.stops ? `, ${one.stops} early stops ${one.how}` : ''} | ${one.store} | ${one.arm} the cut`;

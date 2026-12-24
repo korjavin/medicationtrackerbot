@@ -300,6 +300,11 @@ export async function makeLab(ctx) {
       ctx.log('BUILD', yes ? 'with the cut' : 'base, no cut');
       return yes;
     },
+    /** Which tries are this run's: a branch named …-2of3 takes every third one, from the second. */
+    mine(i) {
+      const m = /-(\d)of(\d)$/.exec(process.env.GITHUB_REF_NAME || '');
+      return !m || i % Number(m[2]) === Number(m[1]) - 1;
+    },
     /** The same drawn moments on both builds. */
     draws(seed) {
       let a = seed;
