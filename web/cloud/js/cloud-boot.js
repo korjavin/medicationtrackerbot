@@ -587,8 +587,10 @@ window.MedTrackerCloudReady = (async function boot() {
                     { alertTitle: 'Backup not restored' }, // importexport.js: a dialog, not a toast
                 );
             }
-            const incomplete = 'This device couldn\'t load all of your account\'s records yet, so nothing was merged. Your account is not changed.';
-            if (merge && (!healed || (await getSyncStatus(ctx)).integrityErrors > 0)) throw new Error(incomplete);
+            const incomplete = (await getSyncStatus(ctx)).integrityErrors > 0;
+            if (merge && (!healed || incomplete)) {
+                throw new Error('This device couldn\'t load all of your account\'s records yet, so nothing was merged. Your account is not changed.');
+            }
             // Replace: preserve records the vault never manages (nk push key,
             // voice provisioning, un-carried secrets) across the wholesale
             // replace, and what another device saved since the stamp.
@@ -619,8 +621,9 @@ window.MedTrackerCloudReady = (async function boot() {
             // snapshot over the import (and the old data is already gone).
             // The replace re-arms it (armImport): another tab's flight may
             // clear it in between (bd med-yrq1).
-            // Not armed: another tab marked the store incomplete since the check above.
-            if (!(await markForceSnapshotPending()) && merge) throw new Error(incomplete);
+            // Not armed on a store that was complete above: another tab marked it
+            // since. Nothing is changed yet, so start over and load the account.
+            if (!(await markForceSnapshotPending()) && !incomplete) return window.CloudVault.importAll(json, { mode, source });
             // No due-dose sweep in flight or started from here on: one that read
             // the old medications would write their doses over the import
             // (bd med-o7zq.41). Writers resume, on the new store, once it ends.

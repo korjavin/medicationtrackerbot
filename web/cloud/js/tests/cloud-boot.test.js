@@ -1829,19 +1829,12 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(sync.calls.order).toEqual(refused ? [] : ['mark', 'drop', 'replace', 'evict', 'snapshot', 'evict']);
   });
 
-  it('refuses a merge when another tab marks the store incomplete after the check', async () => {
-    const sync = syncModule({ isBootstrapped: async () => true, healMarkedStore: async () => true, markForceSnapshotPending: async () => false });
-    const window = await bootWithSync(sync);
-    await expect(window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
-    expect(sync.calls.order).toEqual([]);
-  });
-
   // The same with the real sync.js: B's saved state holds the mailbox key, which
   // no backup file carries, and this device could not read that saved state.
   describe('a replace on a device that could not read the saved state', () => {
     afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
 
-    async function markedDevice({ opened = true } = {}) {
+    async function markedDevice({ opened = true, stub = {} } = {}) {
       const server = syncServer();
       const ctx = await fixtureAccount();
       const b = await device(server, ctx);
@@ -1857,7 +1850,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         modules: {
           'unlock.js': { warmUnlock: async () => ctx },
           'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
-          'sync.js': { ...a.sync, startReconnectAutoDrain: () => () => {} },
+          'sync.js': { ...a.sync, startReconnectAutoDrain: () => () => {}, ...stub },
           '/domain/vault.js': realVault,
           'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
           'mcp-responder.js': { refreshResponder: () => {} },
@@ -1982,6 +1975,39 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         await c.sync.pullOnOpen(m.ctx);
         expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
         expect(await texts(c, m.ctx)).toEqual([]);
+      });
+
+      // Another tab loads a newer saved state right before the import marks the
+      // store, and the answer arrives damaged: the store is incomplete after all.
+      it.each([
+        ['replace', false, 'synced', ['inboxkey', 'inboxkey-2']],
+        ['merge', false, 'synced', ['bp-1', 'inboxkey', 'inboxkey-2']],
+        ['merge', true, /so nothing was merged/, ['bp-1', 'inboxkey', 'inboxkey-2']],
+      ])('a %s starts over when another tab marks the store incomplete after the check (still unreadable: %s)', async (mode, stays, outcome, left) => {
+        let mark;
+        const m = await markedDevice({ stub: { markForceSnapshotPending: () => mark() } });
+        m.server.snapshotGarbled = false;
+        const idb = indexedDB;
+        let marks = 0;
+        mark = async () => {
+          marks += 1;
+          if (marks === 1) {
+            m.b.use();
+            await m.b.sync.writeRecord(m.ctx, 'inboxkey', { recordId: 'inboxkey-2', clientTs: 1, deleted: false, key: 'k2' });
+            expect(await m.b.sync.forceSnapshot(m.ctx)).toBe('synced');
+            m.server.snapshotGarbled = true;
+            await (await device(m.server, m.ctx, idb)).sync.pullOnOpen(m.ctx);
+            m.server.snapshotGarbled = stays;
+          }
+          return m.a.sync.markForceSnapshotPending();
+        };
+        const run = m.importAll({ mode });
+        if (stays) await expect(run).rejects.toThrow(outcome); else expect((await run).upload).toBe(outcome);
+        expect(marks).toBe(stays ? 1 : 2);
+        m.server.snapshotGarbled = false;
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey.*|bp-1)$/)).toEqual(left);
       });
 
       // A marker as an older version left it: no importHonest.
