@@ -4047,6 +4047,8 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     // Something else may be missing: no question about that dose alone.
                     ['it forgot that for two doses, repeats one, then stops', [both(asRead, asRead), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops after two in one step', [both(early(at(EVENING), {}), logPast()), claim], NOT_SAVED_TEXT, 0],
+                    ['it forgot that twice, one after the other', [asRead, asRead, early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
+                    ['it stops, a dose the app does not know was in the call', [early([at(EVENING), 'morning'], {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops, a dose that is due was in the call', [early([PLANNED, at(EVENING)], {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops, another entry failed', [call('health.bp.create', { systolic: 120 }), early(at(EVENING), {}), claim], NOT_SAVED_TEXT, 0],
                     ['it stops after an update', [call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'TAKEN' }] }), claim], NOT_SAVED_TEXT, 0],

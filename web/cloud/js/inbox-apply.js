@@ -668,7 +668,7 @@ function noteTGEvent(event) {
   const refused = new Set((result.failures || []).map((f) => String(f.id)));
   const doses = error ? [] : namedDoses(op, input).filter((d) => !refused.has(d.name));
   run.calls.push({
-    round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
+    round, op, outcome, conflict, idle, named, doses, args: canonicalArgs([request.path_params, input]), inApp,
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at, sentMs: run.sentMs,
     extraId: op === LOG_PAST && result.id ? String(result.id) : null,
     refused: !!error && error.code === PLANNED_MEDICINE, early: (error && error.code === EARLY_DOSE && error.doses) || null,
@@ -903,15 +903,17 @@ async function namedText(doses, text, { records, verbosity }) {
 // earlyQuestion: the text in place of "Not saved. Try again", which would only
 // be refused again, when nothing but the refusal of doses still ahead stopped the
 // run (bd med-8mv2); '' when anything else may be missing. Every refused call has
-// to be about those doses, each of them told once (refusedDoses); a call that
+// to be about those doses only (`named`: the refusal leaves out one that is taken,
+// skipped or unknown), each of them told once (refusedDoses); a call that
 // failed for its form and came back the same is that refused call. An
 // intake.update can hold more than doses taken.
 async function earlyQuestion(run, { records, verbosity, nowMs, timeZone }) {
   const { calls } = run;
-  const told = (c) => c.refused || (c.early && c.op !== 'medications.intake.update' && c.early.every((d) => d.early));
+  const told = (c) => c.refused || (c.early && c.op !== 'medications.intake.update'
+    && c.early.length === (c.named || c.early.length) && c.early.every((d) => d.early));
   const cameBack = (c) => {
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
-    return same.some((o) => told(o) && o.round > c.round) && same.filter((o) => o.round === c.round).length === 1; // two may be two doses
+    return same.some((o) => told(o) && o.round > c.round) && same.filter((o) => !told(o)).length === 1; // two may be two doses
   };
   if (run.exhausted || !calls.every((c) => told(c) || cameBack(c))) return '';
   const doses = new Map(calls.filter((c) => c.early).flatMap((c) => c.early
