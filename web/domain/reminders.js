@@ -1314,14 +1314,24 @@ export function createRemindersDomain({ records, now }) {
     };
   }
 
+  // One read of the inputs for both: horizon() and repeats(repeatPref) read
+  // nothing and compute for the moment they are called.
+  async function prepareReminders(input) {
+    const inputs = await horizonInputs(input);
+    return {
+      horizon: () => computeReminderHorizon({ ...inputs, now: now() }),
+      repeats: (repeatPref = {}) => computeReminderRepeats({ ...inputs, now: now(), repeatPref }),
+    };
+  }
+
   async function buildHorizon(input) {
-    return computeReminderHorizon({ ...(await horizonInputs(input)), now: now() });
+    return (await prepareReminders(input)).horizon();
   }
 
   // The device-only repeat rows + openTags (computeReminderRepeats) for the
   // same input; repeatPref { med, workout, bp, weight }, absent = 'default'.
   async function buildRepeats(input, repeatPref = {}) {
-    return computeReminderRepeats({ ...(await horizonInputs(input)), now: now(), repeatPref });
+    return (await prepareReminders(input)).repeats(repeatPref);
   }
 
   // The med slots still due, [now - DUE_SLOT_WINDOW_MS, now], newest first:
@@ -1347,7 +1357,7 @@ export function createRemindersDomain({ records, now }) {
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
     snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder, skipMeasureSlot,
-    getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
+    getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats, prepareReminders,
     buildDueSlots, buildOpenSlots,
   };
 }

@@ -3,7 +3,7 @@ title: A tap on an out-of-date Telegram reminder says that nothing was saved
 platforms: [web, android, ios]
 preconditions:
   - Telegram is linked and a medication reminder with Confirm and Snooze buttons is in the chat
-  - The reminder is more than two days old, or Telegram was unlinked and the same bot linked again since
+  - The reminder is more than two days old, or Telegram was unlinked and the same bot linked again since and the dose is no longer due (while it is still due, the app uploads it again and a tap saves it)
 steps:
   - Tap Confirm on the old reminder, close the window that opens, then tap Snooze on it
   - Open the app, then look at the chat again

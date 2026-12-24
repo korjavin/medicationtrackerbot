@@ -51,9 +51,9 @@ export async function computeReminderEntries(ctx, opts = {}) {
   return (await computeReminders(ctx, opts)).entries;
 }
 
-// The horizon entries, plus `repeats()`: the device-only repeat rows and
-// openTags for the same records (domain buildRepeats), computed only when a
-// shell can take them.
+// The horizon entries, plus `repeats`: the device-only repeat rows and
+// openTags for the same records (domain prepareReminders), computed only when a
+// shell can take them. build(pref) reads nothing; readPref() is a record read.
 async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOverride } = {}) {
   const records = recordsOverride || recordsPort(ctx);
   const now = () => Date.now();
@@ -125,17 +125,17 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     trackers: features.trackers ? trackers.filter((r) => !r.deleted) : [],
     trackerLogs: trackerLogs.filter((r) => !r.deleted),
   };
-  const horizon = async (domain, clock) => {
-    const list = await domain.buildHorizon(input);
+  const withDigest = async (list, clock) => {
     const digest = await computeDigestEntry(records, timeZone, clock(), features);
     if (digest) list.push(digest);
     return list;
   };
-  const entries = await horizon(remindersDomain, now);
+  const plan = await remindersDomain.prepareReminders(input);
+  const entries = await withDigest(plan.horizon(), now);
   return {
     entries,
     // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
-    repeats: async () => remindersDomain.buildRepeats(input, await remindersDomain.getRepeatPref()),
+    repeats: { readPref: () => remindersDomain.getRepeatPref(), build: plan.repeats },
     // What a fenced relay PUT carries: the horizon and the med slots still due
     // (med-acmu). The relay drops and sends by its own clock, so both are cut at
     // the server's time (med-zhrx): on a fast device clock a slot the relay
@@ -146,7 +146,7 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
       if (!skewMs) return { entries, dueSlots: await remindersDomain.buildDueSlots(input) };
       const serverNow = () => Date.now() - skewMs;
       const domain = createRemindersDomain({ records, now: serverNow });
-      return { entries: await horizon(domain, serverNow), dueSlots: await domain.buildDueSlots(input) };
+      return { entries: await withDigest(await domain.buildHorizon(input), serverNow), dueSlots: await domain.buildDueSlots(input) };
     },
   };
 }
@@ -283,6 +283,10 @@ export async function recomputeAndPush(ctx, opts = {}) {
     domain.getDeliveryPref(),
   ]);
   if (opts.askPermission) askPermissionIfNeeded(ctx, opts, entries, pref);
+  // For readRepeatPref: this device's schedule once more, through the debounce.
+  const { askPermission, afterPull, ...rest } = opts;
+  repeats.again = !!opts.prefAgain;
+  repeats.replan = () => recomputeOnArrival(ctx, { arrived: true }, { ...rest, prefAgain: true });
   if (opts.relay === false) {
     await scheduleLocalNotifications(entries, { delivery: 'webpush' }, { generic: pref.lockscreen === 'generic' }, repeats);
     return;
@@ -479,12 +483,57 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
 // sole channel (rule H): local mode (passed in as delivery 'webpush') or an
 // account on Web Push only; 'both' gets tags + openTags and no repeats. Never
 // throws and never hangs: any failure falls back to today's list.
+//
+// A repeat pref that cannot be read, or not within 10 s (a record read has no
+// limit of its own, and every later schedule waits for this one), costs nothing
+// else (bd med-pr8w): the list replaces the device's, so without repeats an open
+// dose would not ring again, and without openTags one due this moment is not
+// kept. The pref this page read last counts, else the default (repeats on).
+//
+// Once it can be read again the reminders are planned anew: a late answer
+// starts one run, a failed read one more try after a minute; a write or a
+// return to the app reads it anyway. The run started here (`again`) starts
+// another only when its own late answer changes the pref, so this never loops.
+const REPEAT_PREF_RETRY_MS = 60_000;
+let lastRepeatPref = {};
+let prefReads = 0; // reads started
+let prefAnswered = 0; // the newest read that answered
+let prefRetry = null;
+// A choice just saved in Settings (apishim.js) counts as the newest read.
+export function noteRepeatPref(pref) {
+  prefAnswered = ++prefReads;
+  lastRepeatPref = pref;
+}
+async function readRepeatPref({ readPref, again, replan }) {
+  const nr = ++prefReads;
+  const read = readPref().then((pref) => {
+    if (nr < prefAnswered) return; // a newer read has answered
+    prefAnswered = nr;
+    lastRepeatPref = pref;
+  });
+  try {
+    await withTimeout(read, LOCAL_SCHEDULE_TIMEOUT_MS);
+  } catch (e) {
+    console.error('[reminders] repeat pref not read, using the last known', e);
+    const used = JSON.stringify(lastRepeatPref);
+    read.then(() => {
+      if (nr === prefAnswered && (!again || JSON.stringify(lastRepeatPref) !== used)) replan();
+    }, () => {
+      if (again || prefRetry || nr < prefAnswered) return;
+      prefRetry = setTimeout(() => {
+        prefRetry = null;
+        if (prefAnswered < prefReads) replan();
+      }, REPEAT_PREF_RETRY_MS);
+    });
+  }
+  return lastRepeatPref;
+}
 const GATE_TIMEOUT_MS = 3000;
 async function deviceSchedule(local, pref, repeats) {
   try {
     if (typeof local.supportsActions !== 'function' || !repeats) return null;
     if ((await withTimeout(Promise.resolve(local.supportsActions()), GATE_TIMEOUT_MS)) !== true) return null;
-    const d = await repeats();
+    const d = repeats.build(await readRepeatPref(repeats));
     return {
       cap: Number.isInteger(local.cap) && local.cap > 1 ? local.cap : LOCAL_NOTIFICATION_CAP,
       repeats: pref.delivery === 'webpush' ? d.repeats : [],
@@ -738,4 +787,6 @@ export function cancelReminderRecompute(ctx) {
   clearTimeout(timers.get(key));
   timers.delete(key);
   askPending.delete(key);
+  clearTimeout(prefRetry);
+  prefRetry = null;
 }
