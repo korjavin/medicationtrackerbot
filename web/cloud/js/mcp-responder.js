@@ -16,6 +16,8 @@ import { openMCPFrame, sealMCPFrame, utf8 } from './crypto.js';
 import { openDb } from './localdb.js';
 import { CATALOG as GENERATED } from './mcp-catalog.generated.js';
 import { CLOUD_EXTRA, CLOUD_EXTRA_PARAMS } from './mcp-catalog.cloud-extra.js';
+import { offsetMsAt } from '../../domain/bp.js';
+import { localWallToUtcMs } from '../../domain/medschedule.js';
 
 // The generated catalog is produced from internal/mcp/registry by
 // cmd/genmcpcatalog (regenerate with `go run ./cmd/genmcpcatalog`) and is
@@ -40,7 +42,32 @@ function withCloudParams(op) {
   };
 }
 
-export const CATALOG = [...GENERATED.map(withCloudParams), ...CLOUD_EXTRA];
+// How to pass a time the person says (bd med-ls9g; normalizeRelativeDates reads
+// it): in every mcp_help answer, and added to every time field here, once, for
+// the generated ops and the cloud ones. No "YYYY-MM-DD" in it: isDateOnly reads
+// descriptions.
+const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or offset: "today 12:00", "yesterday 23:30" '
+  + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Use Z only for a time you work '
+  + 'out from current_time ("an hour ago").';
+const DATE_TIME_KEYWORDS = ['rfc3339', 'iso8601', 'iso 8601', 'timestamp'];
+
+function withLocalTimeHint(schema) {
+  if (!schema || !schema.properties) return schema;
+  const properties = {};
+  for (const [name, prop] of Object.entries(schema.properties)) {
+    if (prop.items) properties[name] = { ...prop, items: withLocalTimeHint(prop.items) };
+    else if (isDateField(name, prop) && !isDateOnly(prop)) {
+      properties[name] = { ...prop, description: `${prop.description ? `${prop.description.replace(/\.$/, '')}. ` : ''}${LOCAL_TIME_HINT}` };
+    } else properties[name] = prop;
+  }
+  return { ...schema, properties };
+}
+
+export const CATALOG = [...GENERATED.map(withCloudParams), ...CLOUD_EXTRA].map((op) => ({
+  ...op,
+  ...(op.params_schema ? { params_schema: withLocalTimeHint(op.params_schema) } : {}),
+  ...(op.body_schema ? { body_schema: withLocalTimeHint(op.body_schema) } : {}),
+}));
 
 const decoder = new TextDecoder();
 
@@ -442,14 +469,17 @@ const RELATIVE_DATE_DAYS = Object.assign(Object.create(null), {
   now: 0, today: 0, yesterday: -1, tomorrow: 1,
 });
 const DAY_MS = 24 * 60 * 60 * 1000;
-const DATE_TIME_KEYWORDS = ['rfc3339', 'iso8601', 'iso 8601', 'timestamp'];
 
-const propDescription = (prop) => String((prop && prop.description) || '').toLowerCase();
+// Function declarations: the catalog above is built with them.
+function propDescription(prop) {
+  return String((prop && prop.description) || '').toLowerCase();
+}
 
-// isDateField / isDateOnly mirror normalize_input.go:208 and :224.
+// isDateField / isDateOnly mirror normalize_input.go:208 and :224, plus `_date`:
+// medications.update declares start_date/end_date without a description.
 function isDateField(name, prop) {
   const ln = name.toLowerCase();
-  if (ln.endsWith('_at') || ln === 'date' || ln === 'from' || ln === 'to') return true;
+  if (ln.endsWith('_at') || ln.endsWith('_date') || ln === 'date' || ln === 'from' || ln === 'to') return true;
   const d = propDescription(prop);
   return d.includes('yyyy-mm-dd') || DATE_TIME_KEYWORDS.some((kw) => d.includes(kw));
 }
@@ -459,30 +489,83 @@ function isDateOnly(prop) {
   return d.includes('yyyy-mm-dd') && !DATE_TIME_KEYWORDS.some((kw) => d.includes(kw));
 }
 
+// A relative token as the person means it: their calendar day, and the same
+// clock time on it across a clock change (bd med-ls9g).
+function resolveToken(days, dateOnly, nowMs, timeZone) {
+  const wallMs = nowMs + offsetMsAt(nowMs, timeZone) + days * DAY_MS;
+  if (dateOnly) return new Date(wallMs).toISOString().slice(0, 10);
+  return new Date(days ? localWallToUtcMs(wallMs, timeZone) : nowMs).toISOString();
+}
+
+// A date and time with neither Z nor an offset. Left alone, Date.parse reads it
+// in the zone of whichever device looks, and the BP, weight and food rows keep
+// the string as it came (bd med-ls9g).
+const ZONELESS_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)$/i;
+
+// "yesterday 23:30": the model leaves the person's day to the app.
+const DAY_AND_TIME = /^(today|yesterday|tomorrow)[T ]\s*(?:at\s+)?(\d{1,2}:\d{2})$/i;
+
+// A timestamp with Z or an offset, or a bare date: passed on as sent.
+const INSTANT_OR_DAY = /^\d{4}-\d{2}-\d{2}(?:$|[T ].*(?:Z|[+-]\d{2}:?\d{2})$)/i;
+
+function resolveZoneless(value, nowMs, timeZone) {
+  const day = DAY_AND_TIME.exec(value);
+  const said = day
+    ? `${resolveToken(RELATIVE_DATE_DAYS[day[1].toLowerCase()], true, nowMs, timeZone)}T${day[2].padStart(5, '0')}`
+    : value;
+  const m = ZONELESS_TIME.exec(said);
+  const wallMs = m ? Date.parse(`${m[1]}T${m[2]}Z`) : NaN;
+  // Date.parse turns 30 February into 2 March.
+  const real = !Number.isNaN(wallMs) && new Date(wallMs).toISOString().startsWith(m[1]);
+  return !real ? undefined : new Date(localWallToUtcMs(wallMs, timeZone)).toISOString();
+}
+
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
-// note per resolved field. Non-token values (a real timestamp, a number, an
-// unrecognized word) are left untouched — exactly as Go leaves them for the
-// warn-only schema check downstream.
-export function normalizeRelativeDates(op, input, nowMs) {
-  if (!op || !isPlainObject(input)) return { input, notes: [] };
+// note per resolved field: relative tokens, and times without an offset, which
+// are in the account's zone. Everything else (a timestamp with Z or an offset,
+// a bare date, a number, an unrecognized word) is left untouched — exactly as
+// Go leaves them for the warn-only schema check downstream. `said` is the input
+// with only the local times replaced: "now" would differ from call to call.
+// `unread` names the times nobody can read, for the refusal of a write.
+export function normalizeRelativeDates(op, input, nowMs, timeZone) {
+  if (!op || !isPlainObject(input)) return { input, said: input, notes: [], unread: [] };
   const props = {
     ...((op.params_schema && op.params_schema.properties) || {}),
     ...((op.body_schema && op.body_schema.properties) || {}),
   };
   const out = { ...input };
+  const said = { ...input };
   const notes = [];
+  const unread = [];
   for (const name of Object.keys(out).sort()) {
     const prop = props[name];
-    if (!prop || !isDateField(name, prop)) continue;
     const raw = out[name];
+    if (prop && prop.items && Array.isArray(raw)) { // medications.intake.update's updates[].taken_at
+      const fixed = raw.map((item) => normalizeRelativeDates({ body_schema: prop.items }, item, nowMs, timeZone));
+      out[name] = fixed.map((f) => f.input);
+      said[name] = fixed.map((f) => f.said);
+      notes.push(...fixed.flatMap((f) => f.notes));
+      unread.push(...fixed.flatMap((f) => f.unread));
+      continue;
+    }
+    if (!prop || !isDateField(name, prop)) continue;
     if (typeof raw !== 'string') continue;
-    const offset = RELATIVE_DATE_DAYS[raw.trim().toLowerCase()];
-    if (offset === undefined) continue;
-    const iso = new Date(nowMs + offset * DAY_MS).toISOString();
-    out[name] = isDateOnly(prop) ? iso.slice(0, 10) : iso;
-    notes.push(`resolved relative date ${name}="${raw}" to "${out[name]}" using the device clock`);
+    const value = raw.trim();
+    const days = RELATIVE_DATE_DAYS[value.toLowerCase()];
+    if (days !== undefined) {
+      out[name] = resolveToken(days, isDateOnly(prop), nowMs, timeZone);
+      notes.push(`resolved relative date ${name}="${raw}" to "${out[name]}" using the device clock`);
+      continue;
+    }
+    const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone);
+    if (iso === undefined) {
+      if (value && !isDateOnly(prop) && (!INSTANT_OR_DAY.test(raw) || Number.isNaN(Date.parse(raw)))) unread.push(`${name}="${raw}"`);
+      continue;
+    }
+    out[name] = said[name] = iso;
+    notes.push(`read ${name}="${raw}" as the user's local time: "${iso}"`);
   }
-  return { input: out, notes };
+  return { input: out, said, notes, unread };
 }
 
 // createDispatcher builds the mcp_help/mcp_call handlers over an injected
@@ -495,6 +578,9 @@ export function createDispatcher({ router, now = Date.now }) {
   if (typeof router !== 'function') {
     throw new Error('mcp-responder: createDispatcher requires a router (apishim.js createApiRouter)');
   }
+  // A failed read fails the call: a guessed zone would store a wrong dose time.
+  const accountTimeZone = router.accountTimeZone
+    || (() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
 
   // The router throws an Error carrying `.status` (apishim's apiError), and sets
   // `.noRoute` on the one throw that means "no branch matched this method+path"
@@ -525,7 +611,7 @@ export function createDispatcher({ router, now = Date.now }) {
     if (method === 'mcp_help') {
       // Stamped here, where every mcp_help variant converges, so no branch
       // can ship an unclocked response.
-      return { ...buildHelp(params), current_time: currentTimeHint(now()) };
+      return { ...buildHelp(params), current_time: currentTimeHint(now()), clock_times: LOCAL_TIME_HINT };
     }
     if (method === 'mcp_call') {
       // Full mcp_call envelope: operation_id is
@@ -541,6 +627,14 @@ export function createDispatcher({ router, now = Date.now }) {
         const hint = suggestions.length ? ` — did you mean: ${suggestions.join(', ')}?` : '';
         throw new MCPError(-32602, `unknown operation "${opID}"${hint}`);
       }
+
+      // Repair-then-validate, in that order, so a field the normalizer just
+      // rewrote isn't reported as malformed (call.go:96-121). Both stages are
+      // warn-only: a mismatch never blocks the call.
+      const { input, said, notes, unread } = normalizeRelativeDates(op, mergeInput(p.params, p.body), now(), await accountTimeZone());
+      // The caller's request gets the local times as UTC too, before any refusal
+      // below: inbox-apply.js compares calls and their dose times by it.
+      if (params) Object.assign(params, { params: said, body: {} });
 
       // Absent mode means read-only: reads are the safe default.
       const mode = p.mode == null || p.mode === '' ? MODE_READ_ONLY : String(p.mode);
@@ -563,10 +657,6 @@ export function createDispatcher({ router, now = Date.now }) {
       // path segment.
       const path = substitutePath(op, p.path_params);
 
-      // Repair-then-validate, in that order, so a field the normalizer just
-      // rewrote isn't reported as malformed (call.go:96-121). Both stages are
-      // warn-only: a mismatch never blocks the call.
-      const { input, notes } = normalizeRelativeDates(op, mergeInput(p.params, p.body), now());
       const warnings = [...notes, ...validateInput(op, input)];
 
       // For a WRITE op, a missing required field is a hard block, not a warning:
@@ -576,6 +666,11 @@ export function createDispatcher({ router, now = Date.now }) {
       // type mismatches above stay warn-only, only missing-required blocks, and
       // only for writes.
       if (op.risk === MODE_WRITE) {
+        // Same for a time nobody can read ("today 1pm"): the BP and weight rows
+        // would keep the words, a meal would silently get the present time.
+        if (unread.length) {
+          throw new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: cannot read ${unread.join(', ')}. ${LOCAL_TIME_HINT}`);
+        }
         const missing = requiredMissing(op, input);
         if (missing.length) {
           throw new MCPError(-32602, `write op "${op.id}" rejected: required field missing: ${missing.join(', ')}`);
