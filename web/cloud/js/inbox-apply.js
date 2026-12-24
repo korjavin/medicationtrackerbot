@@ -757,29 +757,31 @@ const refusedMeds = (c) => (c.early ? c.early.map((d) => d.medId) : [c.medId]);
 // meant. The same time refused again in a later round is one dose; twice in one
 // round it is two. An early take refused in another round than a log_past, for
 // about the same time (none: when the message was sent), is that dose again, now
-// by its planned time.
+// by its planned time: one log for one planned dose.
 function refusedDoses(calls, medId, from) {
   const refused = calls.filter((c) => (c.refused || c.early) && c.round >= from && refusedMeds(c).includes(medId));
   const logs = refused.filter((c) => c.refused);
   const inRound = new Map();
-  const logged = new Set();
-  for (const r of logs) {
-    const key = `${r.round} ${r.takenAt}`;
-    inRound.set(key, (inRound.get(key) || 0) + 1);
-    logged.add(`${r.takenAt} ${inRound.get(key)}`);
-  }
-  const again = new Set();
-  const other = new Set();
+  const add = (doses, round, name, atMs) => {
+    const n = (inRound.get(`${round} ${name}`) || 0) + 1;
+    inRound.set(`${round} ${name}`, n);
+    if (!doses.has(`${name} ${n}`)) doses.set(`${name} ${n}`, atMs);
+  };
+  const logged = new Map();
+  for (const l of logs) add(logged, l.round, l.takenAt, Date.parse(l.takenAt));
+  const planned = new Map();
   for (const c of refused.filter((r) => r.early)) {
-    const same = !logs.some((l) => l.round === c.round)
-      && logs.some((l) => Math.abs(Date.parse(l.takenAt) - (c.takenAt ? Date.parse(c.takenAt) : c.sentMs)) <= CLOCK_SLACK_MS);
-    c.early.filter((d) => d.medId === medId).forEach((d) => {
-      const key = `${c.round} ${d.slot}`;
-      inRound.set(key, (inRound.get(key) || 0) + 1);
-      (same ? again : other).add(`${d.slot} ${inRound.get(key)}`);
-    });
+    // NaN, next to a log in one round: no log is the same dose.
+    const atMs = logs.some((l) => l.round === c.round) ? NaN : Date.parse(c.takenAt || new Date(c.sentMs).toISOString());
+    for (const d of c.early) if (d.medId === medId) add(planned, c.round, d.slot, atMs);
   }
-  return other.size + Math.max(logged.size, [...again].filter((slot) => !other.has(slot)).length);
+  const free = [...logged.values()];
+  const others = [...planned.values()].filter((atMs) => {
+    const i = free.findIndex((l) => Math.abs(l - atMs) <= CLOCK_SLACK_MS);
+    if (i >= 0) free.splice(i, 1);
+    return i < 0;
+  });
+  return logged.size + others.length;
 }
 
 // takenInstead: a refused call is made good by other calls: later rounds took,
