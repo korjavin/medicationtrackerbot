@@ -15,8 +15,28 @@
   IDBDatabase.prototype.transaction = function (...a) {
     const tx = begin.apply(this, a);
     if (a[1] === 'readwrite') tx.addEventListener('abort', () => console.log(`dbl abort ${this.name}: ${tx.error?.name}: ${tx.error?.message}`));
+    if (a[1] === 'readwrite' && window.__dblWrites) {
+      ops.set(tx, []);
+      for (const ev of ['complete', 'abort']) tx.addEventListener(ev, () => console.log(`dbl write ${ev} ${this.name}: ${ops.get(tx).slice(0, 12).join(', ') || 'nothing asked'} (${ops.get(tx).length})`));
+    }
     return tx;
   };
+  // Every write asked for, with its store and key (med-4kmt.19 acceptance 3a, 5): does the untouched app write by itself?
+  const ops = new WeakMap();
+  if (window.__dblWrites) {
+    for (const op of ['put', 'add', 'delete', 'clear']) {
+      const real = IDBObjectStore.prototype[op];
+      IDBObjectStore.prototype[op] = function (...a) {
+        const v = a[0];
+        ops.get(this.transaction)?.push(`${op} ${this.name} ${op === 'clear' ? '' : String(a[1] ?? (op === 'delete' ? v : v?.recordId ?? v?.key ?? v?.id ?? '?')).slice(0, 60)}`.trim());
+        return real.apply(this, a);
+      };
+    }
+    for (const op of ['setItem', 'removeItem']) {
+      const real = Storage.prototype[op];
+      Storage.prototype[op] = function (...a) { console.log(`dbl write ${this === window.localStorage ? 'localStorage' : 'sessionStorage'} ${op} ${a[0]}`); return real.apply(this, a); };
+    }
+  }
   const open = IDBFactory.prototype.open;
   // `--es dblHold <token>` (med-4kmt.16, "nothing reopens"): from the engine's first close on, no open and no delete
   // of this process reaches the engine. sessionStorage carries it over the page's own reload.

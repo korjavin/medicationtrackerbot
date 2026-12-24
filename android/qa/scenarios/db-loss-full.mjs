@@ -157,6 +157,34 @@ export async function run(ctx, part, product = false) {
     } catch (e) { log('ROOM ERROR', level, e?.stack || e); await empty(); await halt(); }
   }
 
+  // Archie 111255: the app open and left alone, no taps, 15 minutes. Does it write by itself, does it restart by itself?
+  // With room first, to see what it writes at all; then with none.
+  if (part === 'rest') {
+    const flag = `/data/data/${pkg}/files/dblWrites`;
+    for (const full of [false, true]) {
+      await empty(); await lab.place(app, 'whole'); await lab.as(`touch ${flag}`);
+      if (full) await fill(0);
+      const t = await lab.now(); const first = await go();
+      await ctx.shot(`rest-${full ? 'full' : 'room'}-start`);
+      const rooms = [];
+      for (let m = 0; m < 15; m++) { await sleep(60_000); rooms.push((await free()) - (full ? reserve : 0)); }
+      const o = await settle(t, 20_000);
+      const events = (await lab.raw(t)).split('\n').flatMap((l) => {
+        const m = /^\s*([\d.]+)\s+(\d+) .*?(?:"dbl ((?:write|abort|shown|open).*)", source|(Start proc \d+:com\.example\.medtracker\/u0a\d+ for \S+)|(Process com\.example\.medtracker \(pid \d+\) has died.*))/.exec(l);
+        if (!m) return [];
+        const what = m[4] || m[5] || m[3].replace(/^open \{"n":\d+,"db":"([^"]+)","ev":"([^"]+)".*$/, 'open $1 $2');
+        return [`+${(Number(m[1]) - Number(t)).toFixed(1)} s [${m[2]}] ${what}`];
+      });
+      await ctx.shot(`rest-${full ? 'full' : 'room'}-end`);
+      const row = { rest: full ? 'no room' : 'with room', first: first.shown, rooms, ...o, events };
+      lab.record(row); r.sum[row.rest] = { starts: o.started.length, shown: o.shown, loss: o.loss, reopened: o.reopened.length, writes: events.filter((x) => / write complete /.test(x)).length, refused: events.filter((x) => / write abort /.test(x)).length };
+      log('REST', JSON.stringify(row));
+      await halt();
+    }
+    await shell(`rm -f ${flag}`); await empty();
+    return;
+  }
+
   let n = 100;
   const has = product && (await lab.hasCut());
   const { tries, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
