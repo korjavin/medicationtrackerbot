@@ -5,6 +5,7 @@
 // and the filler are put back. Tries fixed here. `product`: acceptance 4, run on
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
+import { parseLog } from '../leveldb-log.mjs';
 export const retry = false;
 const LEVELS = [0, 200, 3584, 5120]; // KB the app can still write; 0 came out of run 51523564674
 const ROOM = 100 * 1024; // KB, "there is room again"
@@ -12,12 +13,16 @@ const CASES = {
   'one save | today': {}, 'one save | cut': { cut: true },
   'half record | today': { half: true }, 'half record | cut': { half: true, cut: true },
   'saves until refused, then stopped | today': { burst: true }, 'saves until refused, then stopped | cut': { burst: true, cut: true },
+  // The finished restart (med-4kmt.19 and .20), nothing held back by the test: the app is left alone until it settles.
+  'saves until refused, then the app alone | cut': { burst: true, cut: true, alone: true },
   // med-4kmt.16, Archie 110923: at the engine's first close the page opens nothing more and the script stops the app.
   'saves until refused, then stopped | cut, nothing reopens': { burst: true, cut: true, hold: true },
 };
 const names = Object.keys(CASES);
-// now: today's master with the cut (after #1892): what the person sees after the reload, and who opens in which order.
-const PLAN = { now: { tries: 3, spare: 2, levels: [0], fullStarts: 2, cases: ['one save | cut', 'saves until refused, then stopped | cut'] }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: names.slice(4) }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
+// `hold`: the arm "nothing reopens" alone (Miles 111167); 0 KB on Android 15 is done (51531798456). In its first
+// WATCHED tries per level the log's length is followed, for the state at the moment of a refusal (Archie 111035).
+const WATCHED = 4;
+const PLAN = { hold: { tries: 15, spare: 5, levels: [200, 0], fullStarts: 3, cases: names.slice(7) }, done: { tries: 15, spare: 5, levels: [0, 200], fullStarts: 3, cases: names.slice(6, 7) }, zero: { tries: 15, spare: 5, levels: [0], fullStarts: 3, cases: [...names.slice(4, 6), names[7]] }, pilot: { tries: 1, cases: names.slice(0, 6) }, main: { tries: 15, cases: names.slice(0, 4) }, more: { tries: 15, cases: names.slice(4, 6) }, product: { tries: 15, cases: names.slice(0, 6) } };
 const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
@@ -100,6 +105,37 @@ export async function run(ctx, part, product = false) {
     return outcome(t, 45_000, hold);
   };
 
+  /** The app left alone since `t` until nothing changed for 15 s: its processes, its screens, every opening. */
+  const settle = async (t, ms = 180_000) => {
+    let was = ''; let since = Date.now(); let o;
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(1000)) {
+      const text = await lab.raw(t);
+      const started = [...text.matchAll(/Start proc (\d+):com\.example\.medtracker\/u0a\d+ for (\S+)/g)].map((m) => `${m[1]} ${m[2]}`);
+      const shown = [...text.matchAll(/^\s*([\d.]+)\s+(\d+) .*dbl shown (\w+)/gm)].map((m) => `${m[1]} ${m[2]} ${m[3]}`);
+      o = { started, shown, alive: await lab.alive() };
+      const now = JSON.stringify(o);
+      if (now !== was) { was = now; since = Date.now(); } else if (Date.now() - since > 15_000) { o.settled = true; break; }
+    }
+    const l = await lab.logs(t);
+    // An opening after a close in the same process is what the restart must prevent. seq starts anew in a new process,
+    // so the process id of the log line counts.
+    const shut = new Set(); const reopened = [];
+    for (const line of (await lab.raw(t)).split('\n')) {
+      const m = /^\s*([\d.]+)\s+(\d+) .*dbl open \{.*?"db":"([^"]+)","ev":"(close|asked)"/.exec(line); if (!m) continue;
+      if (m[4] === 'close') shut.add(m[2]); else if (shut.has(m[2])) reopened.push(`${m[1]} ${m[2]} ${m[3]}`);
+    }
+    return { ...o, reopened, loss: l.opens.some((x) => x.dataLoss === 'total') || l.chromium.some((x) => /corrupted \(and deleted\)/.test(x)), damageFound: l.chromium.some((x) => /Corruption/.test(x)) };
+  };
+  /** The lasting message of #1892 / med-4kmt.20 W5: there, still there after 30 s, gone once closed. */
+  const message = async (shoot) => {
+    const p = await page(); const there = () => p.evaluate(() => document.querySelector('#store-reload-banner .wg-banner__text')?.textContent || null);
+    const text = await there(); if (!text) return { text };
+    await shoot(); await sleep(30_000);
+    const stays = Boolean(await there());
+    await p.evaluate(() => document.querySelector('#store-reload-banner button').click());
+    return { text, stays, closed: !(await there()) };
+  };
+
   let base;
   await ctx.step('store', async () => {
     await empty();
@@ -121,9 +157,38 @@ export async function run(ctx, part, product = false) {
     } catch (e) { log('ROOM ERROR', level, e?.stack || e); await empty(); await halt(); }
   }
 
+  // Archie 111255: the app open and left alone, no taps, 15 minutes. Does it write by itself, does it restart by itself?
+  // With room first, to see what it writes at all; then with none.
+  if (part === 'rest') {
+    const flag = `/data/data/${pkg}/files/dblWrites`;
+    for (const full of [false, true]) {
+      await empty(); await lab.place(app, 'whole'); await lab.as(`touch ${flag}`);
+      if (full) await fill(0);
+      const t = await lab.now(); const first = await go();
+      await ctx.shot(`rest-${full ? 'full' : 'room'}-start`);
+      const rooms = [];
+      for (let m = 0; m < 15; m++) { await sleep(60_000); rooms.push((await free()) - (full ? reserve : 0)); }
+      const o = await settle(t, 20_000);
+      const events = (await lab.raw(t)).split('\n').flatMap((l) => {
+        const m = /^\s*([\d.]+)\s+(\d+) .*?(?:"dbl ((?:write|abort|shown|open).*)", source|(Start proc \d+:com\.example\.medtracker\/u0a\d+ for \S+)|(Process com\.example\.medtracker \(pid \d+\) has died.*))/.exec(l);
+        if (!m) return [];
+        const what = m[4] || m[5] || m[3].replace(/^open \{"n":\d+,"db":"([^"]+)","ev":"([^"]+)".*$/, 'open $1 $2');
+        return [`+${(Number(m[1]) - Number(t)).toFixed(1)} s [${m[2]}] ${what}`];
+      });
+      await ctx.shot(`rest-${full ? 'full' : 'room'}-end`);
+      const row = { rest: full ? 'no room' : 'with room', first: first.shown, rooms, ...o, events };
+      lab.record(row); r.sum[row.rest] = { starts: o.started.length, shown: o.shown, loss: o.loss, reopened: o.reopened.length, writes: events.filter((x) => / write complete /.test(x)).length, refused: events.filter((x) => / write abort /.test(x)).length };
+      log('REST', JSON.stringify(row));
+      await halt();
+    }
+    await shell(`rm -f ${flag}`); await empty();
+    return;
+  }
+
   let n = 100;
   const has = product && (await lab.hasCut());
-  const { tries, spare = 0, levels = LEVELS, fullStarts = 2 } = PLAN[part];
+  const { tries, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
+  const levels = part === 'hold' && (await shell('getprop ro.build.version.sdk')).trim() === '35' ? [200] : planned;
   const cases = PLAN[part].cases.filter((x) => !product || x.includes(has ? '| cut' : '| today'));
   for (let i = 0; i < tries + spare; i++) for (const level of levels) for (const name of cases) {
     if (r.sum[`${level} KB | ${name}`]?.tries >= tries) continue;
@@ -140,7 +205,19 @@ export async function run(ctx, part, product = false) {
       const open = async (hold = c.hold) => {
         if (c.cut && !product) row.cuts.push(await lab.cut(app));
         if (product) await lab.clearLines();
+        // The file itself, read with the app stopped: the line can be missing on a full disk (31 starts in 51531798456).
+        const b = (await lab.inspect(app)).log;
+        const file = b && { size: b.size, good: b.good, end: b.bad ? 'bad' : b.tail };
+        // Followed through the start: the cut is the moment the file is exactly as long as its last whole entry (51539429365,
+        // try 18: before and after alike, because as many bytes of the next entry fitted in again).
+        const watched = file?.end === 'unfinished' && lab.watchSize(await lab.path(app, /\.log$/));
         const o = await go(hold);
+        o.fileBefore = file;
+        if (watched) {
+          const sizes = watched(); const k = sizes.findIndex((x) => x.size !== file.size);
+          o.cutSeen = sizes.some((x) => x.size === file.good); o.firstChange = k < 0 ? null : sizes[k].size - file.good;
+          o.looks = sizes.length; o.lookEveryMs = Math.round((sizes.at(-1)?.at - sizes[0]?.at) * 1000 / sizes.length);
+        }
         // On a full disk the lines themselves may not be kept.
         if (product) { const l = (await lab.cutLines()).at(-1); o.line = l?.line; o.manifestLine = l?.manifest?.line; }
         return o;
@@ -156,17 +233,38 @@ export async function run(ctx, part, product = false) {
       const told = (m) => { const k = m === 'none' ? 'refusedWithoutMessage' : m.startsWith('not read') ? 'refusedMessageNotRead' : 'refusedWithMessage'; s[k] = (s[k] || 0) + 1; };
       // What the person sees on the full disk, once per level and case (med-4kmt.16, med-4kmt.14.12).
       const picture = async (when) => { if (i < 2) await ctx.shot(`${level}KB-${name.replace(/\W+/g, '-')}-${when}-${i}`); };
+      const alone = async (t, when) => {
+        const o = { when, ...(await settle(t)) };
+        const last = o.shown.at(-1)?.split(' ')[2];
+        await picture(when);
+        if (last === 'today' && !row.note?.text) { const m = await message(() => picture('message')); if (m.text) row.note = { when, ...m }; }
+        return o;
+      };
       row.starts.push(await open());
       await picture('start');
       if (row.starts[0].shown === 'today') {
         if (c.burst) {
           const t = await lab.now(); const from = (n += 100_000);
-          await lab.stream(app, await page(), from + 1);
+          const p0 = await page();
+          const file = part === 'hold' && i < WATCHED ? await lab.path(app, /\.log$/) : null;
+          const watched = file && lab.watchSize(file);
+          await lab.stream(app, p0, from + 1);
           let end = '';
           for (let j = 0; j < 200 && !end; j++) { await sleep(300); end = (await shell(`logcat -d -v epoch -T ${t} | grep "dbl error" | head -1; true`)).trim(); }
           n += 50_000;
           const stopped = c.hold && end ? await stopAtClose(t, 5000) : undefined;
           row.burst = { end: end.slice(0, 260) || 'none refused in 60 s', saves: 0, free: await free(), disk: await look() };
+          if (watched) {
+            const sizes = watched(); const whole = lab.bytes(await lab.path(app, /\.log$/)); const same = file === await lab.path(app, /\.log$/);
+            const at = (x) => { const r = parseLog(whole.subarray(0, x.size)); return `${x.size} ${r.bad ? 'damaged' : r.tail === 'clean' ? 'whole' : `half (${x.size - r.good})`}`; };
+            // The log as it stood at each refusal and close the page told of: the last look before it, the first after it.
+            row.burst.atRefusal = !same ? 'another log by now' : (await lab.raw(t)).split('\n').flatMap((l) => {
+              const m = /^\s*(\d+\.\d+) .*"dbl (abort \S+ [^"]*|saved \d+|error refused \d+|open \{.*?"db":"([^"]+)","ev":"close")/.exec(l); if (!m) return [];
+              const when = Number(m[1]); const b = sizes.findLast((x) => x.at <= when); const a = sizes.find((x) => x.at > when);
+              return [`${m[1]} ${m[3] ? `close ${m[3]}` : m[2]} | before: ${b ? `${Math.round((when - b.at) * 1000)} ms ${at(b)}` : 'no look'} | after: ${a ? `${Math.round((a.at - when) * 1000)} ms ${at(a)}` : 'no look'}`];
+            }).slice(-14);
+            row.burst.looks = { count: sizes.length, last: whole.length, longer: sizes.some((x) => x.size > whole.length) };
+          }
           const ok = (await lab.logs(t)).saved; row.burst.saves = ok.length; done.push(...ok);
           if (c.hold) row.burst.stoppedAtClose = stopped;
           if (end) {
@@ -175,6 +273,7 @@ export async function run(ctx, part, product = false) {
             row.burst.message = /dbl message (.*?)\."/.exec(await shell(`logcat -d -v epoch -T ${t} | grep "dbl message"; true`))?.[1] || 'not read: no line';
             told(row.burst.message);
           }
+          if (c.alone) { row.alone = [await alone(t, 'after the refusal')]; }
         } else { 
           const asked = await lab.now();
           row.save = await saveOne();
@@ -190,15 +289,39 @@ export async function run(ctx, part, product = false) {
       const before = await lab.topLog(app);
       for (let k = 0; k < fullStarts; k++) {
         // `zero`: no reading here, it would be one more opening, by the test.
-        const o = await open();
-        if (part === 'now') await picture(`next-start-${k}`);
-        row.starts.push(['zero', 'now'].includes(part) ? o : await read(o, base)); await halt();
+        const t = await lab.now();
+        const o = await open(); if (c.alone) row.alone.push(await alone(t, `full start ${k + 1}`));
+        row.starts.push(part === 'zero' || c.alone ? o : await read(o, base));
+        if (!(c.alone && k === fullStarts - 1)) await halt();
       }
       await empty();
-      const end = await read(await open(false), base); await halt();
+      if (c.alone) { // the app still stands as the full phone left it: with room again, the person taps Try again
+        const t = await lab.now();
+        const tapped = (await lab.alive()) && await (await page()).evaluate(() => { const b = [...document.querySelectorAll('.wg-held button')].find((x) => /Try again/.test(x.textContent)); b?.click(); return Boolean(b); });
+        if (tapped) row.alone.push(await alone(t, 'Try again with room'));
+        await halt();
+      }
+      const tEnd = await lab.now();
+      const last = await open(false); if (c.alone) row.alone.push(await alone(tEnd, 'opened with room'));
+      const end = await read(last, base); await halt();
       row.starts.push(end);
       if (end.shown !== 'lost' && !end.ns) throw new Error(`not counted: with room again the store was not read: ${JSON.stringify(end)}`);
-      row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0;
+      // A start that began with half an entry: was that end taken off? Whole entries now stand where it was, or the file
+      // ends right there. `not cut`: the file is as before. `damaged`: written on behind it.
+      row.byFile = row.starts.slice(1, -1).map((x, k) => {
+        const a = x.fileBefore; const b = row.starts[k + 2].fileBefore;
+        if (a?.end !== 'unfinished' || !b) return `began ${a?.end}`;
+        const said = b.end === 'bad' ? 'damaged' : b.good > a.good || b.size === a.good ? 'cut' : b.size === a.size && b.good === a.good ? 'not cut' : 'unclear';
+        return `${x.cutSeen ? 'cut seen' : `${said}, not seen`}${x.line ? '' : ', no line'}`;
+      });
+      for (const x of row.byFile) { s.byFile ||= {}; s.byFile[x] = (s.byFile[x] || 0) + 1; }
+      row.lost = row.starts.some((x) => x.loss || x.shown === 'lost') || end.missing > 0 || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y))));
+      if (c.alone) {
+        s.message ||= {}; const m = !row.note ? 'never shown' : row.note.stays && row.note.closed ? 'stays until closed' : 'does not stay'; s.message[m] = (s.message[m] || 0) + 1;
+        if (row.alone.some((x) => x.reopened.length)) s.reopenedInSameProcess = (s.reopenedInSameProcess || 0) + 1;
+        if (row.alone.some((x) => !x.settled)) s.neverSettled = (s.neverSettled || 0) + 1;
+        s.mostProcesses = Math.max(s.mostProcesses || 0, ...row.alone.map((x) => x.started.length));
+      }
       // Lost inside one running app, with no app start (so no cut) between the refused write and the loss: limit C5.
       row.damageFoundAtStart = row.starts.findIndex((x) => x.damageFound) + 1 || null;
       // Every save the app had shown as done must be there at the end.

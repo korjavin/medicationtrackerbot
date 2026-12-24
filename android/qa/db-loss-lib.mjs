@@ -1,6 +1,6 @@
 // med-4kmt.1, throwaway: the database-loss measurement's shared parts. Two subjects, the app in
 // local mode and the empty page (BareDbActivity), each with its own LevelDB directory.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -178,6 +178,16 @@ export async function makeLab(ctx) {
     files: async (s) => (await shell(`ls -ln ${s.dir} 2>&1`)).split('\n')
       .map((l) => l.trim().split(/\s+/)).filter((p) => p.length >= 8).map((p) => ({ name: p.at(-1), size: Number(p[4]) })),
     newest: (files, re) => files.filter((f) => re.test(f.name)).sort((a, b) => a.name.localeCompare(b.name)).at(-1)?.name,
+    bytes: (path) => adb('exec-out', `cat ${path}`),
+    /** The length of one file every few ms, by the phone's clock, kept on this side: nothing is written on the phone. */
+    watchSize(path) {
+      const p = spawn('adb', ['exec-out', `while :; do echo $EPOCHREALTIME $(stat -c %s ${path}); done`]);
+      p.unref(); p.stdout.unref(); p.stderr.unref(); // a try that breaks off must not keep the run alive
+      let text = '';
+      p.stdout.on('data', (d) => { text += d; });
+      p.on('error', (e) => { text += `\nerror ${e.message}`; });
+      return () => { p.kill(); return [...text.matchAll(/^(\d+\.\d+) (\d+)\r?$/gm)].map((m) => ({ at: Number(m[1]), size: Number(m[2]) })); };
+    },
     /** The log and MANIFEST on disk, read as LevelDB will at the next start. */
     async inspect(s) {
       const files = await lab.files(s);
