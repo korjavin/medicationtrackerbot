@@ -1,6 +1,6 @@
 // Food entries right after a day swipe (bd med-v7g8), scene flow-food-swipe. An edit or a delete goes to
 // the day that was on screen when the finger went down, read from the visible date, never from the app's
-// state; an added entry goes to the day and time its sheet shows. After every entry all stored logs are
+// state; an added entry goes to the day and time its sheet shows, the day on screen unless another was picked. After every entry all stored logs are
 // compared with those before it: exactly one line may differ. The first mismatch ends the run.
 // Touches are adb's: WebView 113 stops answering DevTools touches after a swipe (bd med-gu60).
 export const retry = false; // a mismatch is the finding
@@ -265,6 +265,7 @@ export default async function foodSwipeEntries(ctx) {
     const late = row.stored.at - says.at;
     if (says.day === null || says.at === null) throw new Error(`cannot read the sheet: ${says.label}`);
     if (row.stored.day !== says.day || late !== 0) await mismatch('the entry is not at the day and time the sheet shows', row);
+    if (!pick && row.stored.day !== under.day) await mismatch('the entry is not on the day on screen', row); // med-26wb
   };
 
   await ctx.step('entries right after a swipe', async () => {
