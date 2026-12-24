@@ -3265,7 +3265,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             return answer({ role: 'assistant', ...(await p.model()) });
         };
         const apply = applier({ accountId: 'a' }, { records, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
-        const ports = { apply, records, fetchImpl: request, flush: async () => true, wedged: async () => false };
+        const ports = { apply, records, fetchImpl: request, flush: async () => true, wedged: async () => false, watch: async () => async () => false };
         p.drain = () => pageFetch.run(request, () => drainInbox({ accountId: 'a' }, ports));
         p.poll = () => startInboxPolling({ accountId: 'a' }, { ...ports, doc: null, drain: p.drain });
         p.count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;

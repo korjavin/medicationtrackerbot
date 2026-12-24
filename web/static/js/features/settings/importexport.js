@@ -601,6 +601,7 @@
                 facts: [
                     { text: 'Changes on this device not synced yet', gone: true },
                     { text: 'Everything already on the server' },
+                    { text: 'Telegram messages still waiting for the app' },
                 ],
             }
         );
@@ -619,34 +620,82 @@
         }
     }
 
-    // Un-openable inbox seals (med-0tp). A drain that meets a seal for a device
-    // key this one does not have leaves it QUEUED forever for another device —
-    // the command sits at "Queued" with nothing in the UI saying why. Surface
-    // the last drain's count here, directly above the reset escape hatch that
-    // discards the backlog. Runs on every Settings open (load → bindControls);
-    // hidden when the count is 0 or the vault is not ready. Never throws.
-    async function refreshUnopenableNote() {
-        const note = el('importexport-inbox-unopenable-note');
-        if (!note) return;
-        let count = 0;
+    // Un-openable inbox seals (med-0tp, kit RS1–RS3). A drain that meets a seal
+    // for a device key this one does not have leaves it QUEUED for another
+    // device — the command sits at "Queued" with nothing in the UI saying why.
+    // Say so here and offer to delete those messages. Runs on every Settings
+    // open (load → bindControls); hidden when there are none or the vault is
+    // not ready. Never throws. "may be able to": a corrupt seal counts as
+    // un-openable too, and no other device can open that one.
+    let deletingUnopenable = false;
+    let undeleted = 0; // how many the last try left behind; the error shows until the next try
+
+    async function unopenableIds() {
         try {
-            if (window.CloudVault && typeof window.CloudVault.getInboxUnopenableCount === 'function') {
-                count = await window.CloudVault.getInboxUnopenableCount();
+            const ids = await window.CloudVault?.getInboxUnopenableIds?.();
+            return Array.isArray(ids) ? ids : [];
+        } catch (_) { return []; }
+    }
+
+    async function refreshUnopenableNote() {
+        const note = el('importexport-unopenable-note');
+        if (!note) return;
+        const count = (await unopenableIds()).length;
+        if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        note.hidden = count === 0;
+        if (count === 0) { undeleted = 0; return; }
+        const one = count === 1;
+        el('importexport-unopenable-title').textContent = `This device can’t open ${one ? 'one' : count} of your Telegram messages.`;
+        el('importexport-unopenable-text').textContent = one
+            ? 'It’s waiting on the server and isn’t in your records. If you use the app on another device, open it there: it may be able to open this message.'
+            : 'They’re waiting on the server and aren’t in your records. If you use the app on another device, open it there: it may be able to open them.';
+        const error = el('importexport-unopenable-error');
+        error.hidden = undeleted === 0;
+        error.lastElementChild.textContent = undeleted
+            ? `${undeleted === 1 ? '1 message wasn’t' : `${undeleted} messages weren’t`} deleted. Check your connection and try again.` : '';
+        const btn = el('importexport-unopenable-delete');
+        btn.disabled = deletingUnopenable;
+        btn.textContent = deletingUnopenable ? 'Deleting…' : (one ? 'Delete this message' : 'Delete these messages');
+    }
+
+    // Deletes the messages the dialog counted, never the queue: one that arrives
+    // while the dialog is open stays.
+    async function deleteUnopenableMessages() {
+        if (deletingUnopenable) return;
+        const ids = await unopenableIds();
+        const one = ids.length === 1;
+        if (!ids.length) { await refreshUnopenableNote(); return; }
+        const confirmed = await safeConfirm(
+            `Open the app on your other devices first. One of them may still be able to open ${one ? 'it' : 'these messages'}.`,
+            null,
+            {
+                title: one ? 'Delete this Telegram message?' : `Delete ${ids.length} Telegram messages?`,
+                icon: 'trash', confirmLabel: 'Delete', destructive: true,
+                facts: [
+                    { text: `The ${one ? 'message' : `${ids.length} messages`}. What you sent or tapped won’t be added to your records.`, gone: true },
+                    { text: 'Your records and all other messages stay' },
+                    { text: 'Your Telegram chat stays, so you can look up what you sent and log it in the app' },
+                ],
             }
-        } catch (_) { count = 0; }
-        if (typeof count !== 'number' || count <= 0) {
-            note.hidden = true;
-            note.textContent = '';
-            return;
+        );
+        if (!confirmed) return;
+        deletingUnopenable = true;
+        undeleted = 0;
+        await refreshUnopenableNote();
+        let failed = false;
+        try {
+            await window.CloudVault.deleteInboxUnopenable(ids);
+        } catch (e) {
+            console.error('Deleting unopenable messages failed:', e);
+            failed = true;
         }
-        // Hedged on purpose (codex review): a corrupt seal or invalid-JSON
-        // payload counts as un-openable too, and no other device can drain
-        // those — but the superseded device key is the known mechanism, and the
-        // reset advice below holds either way.
-        note.textContent = count === 1
-            ? '1 message could not be opened on this device — it may have been sealed to a device key this one does not have. It stays queued for your other devices. Reset local sync (below) discards it along with any unsynced local changes.'
-            : `${count} messages could not be opened on this device — they may have been sealed to a device key this one does not have. They stay queued for your other devices. Reset local sync (below) discards them along with any unsynced local changes.`;
-        note.hidden = false;
+        deletingUnopenable = false;
+        if (failed) {
+            const left = await unopenableIds();
+            undeleted = ids.filter((id) => left.includes(id)).length;
+        }
+        await refreshUnopenableNote();
+        if (!undeleted) safeToast(one ? '1 message deleted' : `${ids.length} messages deleted`, 'success');
     }
 
     // The sheets' own controls; bound once, with the Export button.
@@ -673,6 +722,7 @@
         if (resetBtn && !resetBtn.dataset.bound) {
             resetBtn.dataset.bound = '1';
             resetBtn.addEventListener('click', () => { doResetSync(); });
+            el('importexport-unopenable-delete')?.addEventListener('click', () => { deleteUnopenableMessages(); });
         }
 
         const exportBtn = el('importexport-export-btn');

@@ -244,12 +244,12 @@ type clearInboxResponse struct {
 }
 
 // ClearInbox drops every pending event for the caller's account and returns the
-// count. This is the recovery escape hatch (med-eas.51): a permanently
-// un-appliable sealed event wedges sync forever, and the drain then never acks
-// anything, so the only way out is to discard the poison backlog. It DISCARDS
-// any un-applied sealed events — the same "throw away un-synced work to recover"
-// trade resetLocalSync already makes — so the client only calls it from the
-// reset path. Session-scoped: an account can only clear its own mailbox.
+// count. It DISCARDS any un-applied sealed events. Only older clients call it,
+// from "Reset local sync" (med-eas.51); the current one keeps the mailbox and
+// deletes single events by id (bd med-rxhu).
+// ponytail: no expiry; remove the route once no client from before that change
+// is left.
+// Session-scoped: an account can only clear its own mailbox.
 func (a *InboxAPI) ClearInbox(w http.ResponseWriter, r *http.Request) {
 	session, ok := SessionFromContext(r.Context())
 	if !ok {

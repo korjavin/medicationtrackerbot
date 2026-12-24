@@ -18,7 +18,7 @@ import {
   toBase64,
   fromBase64,
 } from './crypto.js';
-import { recordsPort, flushConfirmed, isSyncWedged } from './sync.js';
+import { recordsPort, flushConfirmed, isSyncWedged, watchReset } from './sync.js';
 
 const INBOXKEY_RECORD_TYPE = 'inboxkey';
 const INBOXKEY_RECORD_ID = 'inboxkey';
@@ -190,35 +190,34 @@ export const inboxHeldError = ({ paused = false } = {}) => Object.assign(new Err
 // constants live in inbox-apply.js, which imports this file.
 const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'vitals_import']);
 
-// clearInbox drops the whole server-side backlog and returns the count cleared.
-// This DISCARDS any un-applied sealed events — the same recovery trade
-// resetLocalSync makes when it wipes un-synced local writes. It exists only for
-// the reset escape hatch (med-eas.51): a permanently un-appliable sealed .nxk
-// wedges sync forever, so un-wedging must also drop the poison backlog or the
-// drain re-fetches it (up to ~160MB) on the very next poll. Never call this on a
-// healthy account — it throws away real queued Confirms.
-export async function clearInbox({ fetchImpl = fetch } = {}) {
-  const res = await fetchImpl('/api/inbox', deadline({ method: 'DELETE' }));
-  if (!res.ok) throw new Error(`could not clear the inbox (${res.status})`);
-  const { cleared = 0 } = await res.json();
-  lastUnopenableCount = 0;
-  return cleared;
-}
-
 // One drain at a time per account. Two overlapping drains in the SAME tab would
 // both apply every event and race on the ack; across tabs/devices that is fine
 // (deletes are idempotent, applies converge) but within a tab it is pure waste.
 const draining = new Set();
 
-// Last observed count of sealed events this device could not open (med-0tp).
-// Every drain that lists the mailbox refreshes it; Settings reads it through
-// getUnopenableCount so a "Queued" command stuck on a superseded device key is
-// visible instead of silent. Last completed drain wins (one account per tab in
-// practice). Drains that never list (wedged, skipped, no key) or abort on a
-// leading stall leave it untouched — the count is unknown, not zero.
-let lastUnopenableCount = 0;
-export function getUnopenableCount() {
-  return lastUnopenableCount;
+// Ids of the sealed events this device could not open (med-0tp). Every drain
+// that lists the mailbox refreshes them; Settings reads them so a "Queued"
+// command stuck on a superseded device key is visible instead of silent. Last
+// completed drain wins (one account per tab in practice). Drains that never list
+// (wedged, skipped, no key) or abort (a leading stall, a reset) leave them
+// untouched — unknown, not none.
+let unopenableIds = [];
+export function getUnopenableIds() {
+  return unopenableIds.slice();
+}
+
+// deleteUnopenable deletes the given events for good, on the user's word
+// (Settings, bd med-rxhu), and throws at the first one the server does not
+// delete; getUnopenableIds then says what is left. An id that is no longer on
+// the list is skipped: it was handled meanwhile, or this device can open it now.
+const deletedIds = new Set(); // a drain that listed before the delete must not bring them back
+export async function deleteUnopenable(ids, { fetchImpl = fetch } = {}) {
+  for (const id of ids) {
+    if (!unopenableIds.includes(id)) continue;
+    await ackInboxEvent(id, { fetchImpl });
+    deletedIds.add(id);
+    unopenableIds = unopenableIds.filter((other) => other !== id);
+  }
 }
 
 // drainInbox applies every pending event, then acks it. The binding rules
@@ -232,7 +231,9 @@ export function getUnopenableCount() {
 //   1. Ack strictly AFTER flush. `apply` writes through the domain layer, then
 //      flushConfirmed() must resolve true — meaning the ops reached the sync
 //      log — before the event is deleted. A crash anywhere earlier leaves the
-//      event queued for the next drain, which is the whole point.
+//      event queued for the next drain, which is the whole point. So does a
+//      "Reset local sync" in between, in any tab: it wipes the pending ops, and
+//      a flush with nothing pending says true (bd med-rxhu).
 //   2. At-least-once + idempotent. Re-draining an applied event must converge,
 //      not duplicate; `apply` is responsible for that (deterministic ids).
 //   3. Concurrent drainers are expected. A second drainer deleting an event we
@@ -248,7 +249,7 @@ export function getUnopenableCount() {
 // cannot even OPEN too (bd med-3q8.3) — it is counted in `unopenable`, left
 // queued, and stepped over, never allowed to abort the page. Returns a small
 // report for tests/logs.
-export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged } = {}) {
+export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset } = {}) {
   const key = (ctx && ctx.accountId) || ctx;
   if (draining.has(key)) return { applied: 0, failed: 0, skipped: true };
   draining.add(key);
@@ -259,12 +260,15 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     // Derived from the same syncWedged meta, so resetLocalSync un-pauses us.
     if (await wedged(ctx)) return { applied: 0, failed: 0, wedged: true };
 
+    // Before the key is read: a vault wiped after this line ends the drain.
+    const wiped = await watch();
+
     const privateKey = await readInboxKey(ctx, { records });
     if (!privateKey) return { applied: 0, failed: 0 };
 
     const pending = await listInboxEvents(ctx, privateKey, { fetchImpl });
     if (pending.length === 0) {
-      lastUnopenableCount = 0;
+      unopenableIds = [];
       return { applied: 0, failed: 0 };
     }
 
@@ -277,7 +281,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
 
     let applied = 0;
     let failed = 0;
-    let unopenable = 0;
+    const unopenable = [];
     let stalled = false;
     let held = false;
     let waiting = false; // behind a held message
@@ -288,7 +292,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         // this was sealed to. Counted separately from an apply failure because
         // it is cheap and permanent for THIS device: the poller must not treat
         // it as the bricked-mailbox signal (see startInboxPolling).
-        unopenable++;
+        unopenable.push(id);
         failed++;
         console.error('[inbox] could not open event, leaving it queued', id, error);
         continue;
@@ -302,6 +306,13 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         // Rule 1: the barrier. `false` means ops are still pending — leave the
         // event queued rather than ack something that may never land.
         const flushed = await flush(ctx);
+        if (await wiped()) {
+          failed++;
+          stalled = true;
+          complete = false;
+          console.warn('[inbox] local sync was reset during the drain; leaving the rest queued', id);
+          break;
+        }
         if (!flushed) {
           failed++;
           console.warn('[inbox] ops not confirmed flushed; leaving event queued', id);
@@ -330,9 +341,9 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     }
     // `unopenable`/`stalled`/`held` only appear when they happened — the report
     // is read by the poller's backoff gate and asserted verbatim by its tests.
-    if (complete) lastUnopenableCount = unopenable;
+    if (complete) unopenableIds = unopenable.filter((id) => !deletedIds.has(id));
     const report = { applied, failed };
-    if (unopenable) report.unopenable = unopenable;
+    if (unopenable.length) report.unopenable = unopenable.length;
     if (stalled) report.stalled = true;
     if (held) report.held = true;
     return report;

@@ -2,11 +2,14 @@
 // keypair lives in the vault (so every device can drain), only its public half
 // reaches the server, and the mailbox transport opens what the Go server sealed.
 import 'fake-indexeddb/auto';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ackInboxEvent, claimInboxEvent, clearInbox, drainInbox, ensureInboxKey, getUnopenableCount, inboxHeldError, INBOX_CLAIM_TTL_MS,listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
+import { ackInboxEvent, claimInboxEvent, deleteUnopenable, drainInbox, ensureInboxKey, getUnopenableIds, inboxHeldError, INBOX_CLAIM_TTL_MS,listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
+import { createInboxApplier } from '../inbox-apply.js';
+import { openDb } from '../localdb.js';
+import { flushConfirmed, pullOnOpen, recordsPort, resetLocalSync } from '../sync.js';
 import { inboxPublicFromPrivate, fromBase64, toBase64 } from '../crypto.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -291,7 +294,7 @@ describe('inbox.js — drainInbox', () => {
         expect(await drainInbox(ctx, { apply, records, fetchImpl, flush: async () => answers.shift() })).toEqual({ applied: 1, failed: 2, unopenable: 1, held: true });
         expect(apply.mock.calls.map(([, id]) => id)).toEqual([7, 8, 9]);
         expect(deleted).toEqual([7]);
-        expect(getUnopenableCount()).toBe(1);
+        expect(getUnopenableIds()).toEqual([10]);
     });
 
     // Rule 4: apply in SERVER-timestamp order, not mailbox arrival order. Event
@@ -390,7 +393,7 @@ describe('inbox.js — drainInbox', () => {
             const { records, fetchImpl } = await poisonMailbox();
             const res = await drainInbox(ctx, { apply: vi.fn(), records, fetchImpl, flush: async () => true });
             expect(res.unopenable).toBe(1);
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([7]);
             err.mockRestore();
         });
 
@@ -398,11 +401,11 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([7]);
             const { fetchImpl } = mailbox([]);
             const res = await drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true });
             expect(res).toEqual({ applied: 0, failed: 0 });
-            expect(getUnopenableCount()).toBe(0);
+            expect(getUnopenableIds()).toEqual([]);
             err.mockRestore();
         });
 
@@ -410,11 +413,11 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([7]);
             const { fetchImpl } = mailbox([]);
             const res = await drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true, wedged: async () => true });
             expect(res.wedged).toBe(true);
-            expect(getUnopenableCount()).toBe(1); // unknown, not zero
+            expect(getUnopenableIds()).toEqual([7]); // unknown, not none
             err.mockRestore();
         });
 
@@ -423,26 +426,129 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([7]);
             // A good event whose flush never confirms: leading stall, aborted
             // before any un-openable seal would have been observed.
             const { fetchImpl } = mailbox([{ id: 8, created_at_unix: 2, ct: VECTOR.sealed_b64 }]);
             const res = await drainInbox(ctx, { apply: vi.fn(async () => {}), records: await seededRecords(), fetchImpl, flush: async () => false });
             expect(res.stalled).toBe(true);
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([7]);
             warn.mockRestore();
             err.mockRestore();
         });
 
-        it('resets to 0 when the backlog is cleared', async () => {
-            const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-            const poisoned = await poisonMailbox();
-            await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
-            const fetchImpl = vi.fn(async () => okJson({ cleared: 1 }));
-            await clearInbox({ fetchImpl });
-            expect(getUnopenableCount()).toBe(0);
-            err.mockRestore();
+        // bd med-rxhu: Settings deletes the messages it counted, one by one.
+        const unopenable = (...ids) => ids.map((id) => ({ id, created_at_unix: 1, ct: 'AAAA' }));
+        const drained = async (fetchImpl) => drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true });
+
+        it('deletes only the given messages this device still cannot open', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            await drained(mailbox(unopenable(21, 22, 23)).fetchImpl);
+            const { fetchImpl, deleted } = mailbox([]);
+            await deleteUnopenable([21, 22, 99], { fetchImpl }); // 99: opened or handled meanwhile
+            expect(deleted).toEqual([21, 22]);
+            expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/inbox/21', '/api/inbox/22']);
+            expect(getUnopenableIds()).toEqual([23]);
+            // A drain that listed before the delete does not bring them back.
+            await drained(mailbox(unopenable(21, 22, 23, 24)).fetchImpl);
+            expect(getUnopenableIds()).toEqual([23, 24]);
+        });
+
+        it('throws when the server does not delete one, and keeps what is left', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            await drained(mailbox(unopenable(31, 32)).fetchImpl);
+            const fetchImpl = vi.fn(async (url) => (url.endsWith('/31') ? { ok: true, status: 204 } : { ok: false, status: 500 }));
+            await expect(deleteUnopenable([31, 32], { fetchImpl })).rejects.toThrow(/500/);
+            expect(getUnopenableIds()).toEqual([32]);
+        });
+    });
+
+    // bd med-rxhu, on the real store and applier: "Reset local sync" leaves the
+    // mailbox alone, and a reset in the middle of a drain does not ack a message
+    // whose record it wiped (with nothing pending a flush says true).
+    describe('Reset local sync and the waiting messages', () => {
+        const SLOT = 1767225600; // the slot of the vector's Confirm tap
+        const slotIso = new Date(SLOT * 1000).toISOString();
+        let vaultCtx;
+        let server;
+        const taken = async () => (await recordsPort(vaultCtx).list('intake')).filter((r) => r.status === 'TAKEN');
+        const drain = (after = async () => {}) => {
+            const apply = createInboxApplier(vaultCtx, { now: () => (SLOT + 3600) * 1000, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
+            return drainInbox(vaultCtx, { apply: async (event, id) => { await apply({ ...event, medication_ids: ['med-a'] }, id); await after(); } });
+        };
+        const otherTabReset = async () => {
+            const db = await openDb();
+            const tx = db.transaction(['records', 'pending', 'sync_meta'], 'readwrite');
+            for (const store of ['records', 'pending', 'sync_meta']) tx.objectStore(store).clear();
+            tx.objectStore('sync_meta').put(crypto.randomUUID(), 'syncGen');
+            await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+            db.close();
+        };
+
+        beforeEach(async () => {
+            await new Promise((resolve, reject) => {
+                const req = indexedDB.deleteDatabase('medtracker-cloud');
+                req.onsuccess = resolve;
+                req.onerror = () => reject(req.error);
+            });
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            server = { ops: [], inbox: [{ id: 41, created_at_unix: 1, ct: VECTOR.sealed_b64 }], takesOps: true };
+            vi.stubGlobal('fetch', vi.fn(async (input, { method = 'GET', body } = {}) => {
+                const url = new URL(String(input), 'https://x.test');
+                const json = (value) => new Response(JSON.stringify(value), { status: 200 });
+                if (url.pathname === '/api/sync/snapshot') return new Response(null, { status: 204 });
+                if (url.pathname === '/api/sync/ops' && method === 'POST') {
+                    if (!server.takesOps) return new Response('', { status: 503 });
+                    return json({ assigned: JSON.parse(body).ops.map((op) => server.ops.push({ ...op, seq: server.ops.length + 1 })) });
+                }
+                if (url.pathname === '/api/sync/ops') return json({ ops: server.ops.filter((op) => op.seq > Number(url.searchParams.get('since'))), next: false });
+                if (url.pathname === '/api/inbox') return json({ events: server.inbox });
+                if (url.pathname.startsWith('/api/inbox/') && method === 'DELETE') {
+                    server.inbox = server.inbox.filter((row) => row.id !== Number(url.pathname.split('/').pop()));
+                    return new Response(null, { status: 204 });
+                }
+                return json({});
+            }));
+            const { rawX25519PrivateToPkcs8, deriveDataKeys, generateDEK } = await import('../crypto.js');
+            vaultCtx = { accountId: VECTOR.account_id, ...(await deriveDataKeys(generateDEK())) };
+            await pullOnOpen(vaultCtx);
+            const records = recordsPort(vaultCtx);
+            await records.put('inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, privateKey: toBase64(await rawX25519PrivateToPkcs8(privRaw())) });
+            await records.put('medication', { recordId: 'med-a', clientTs: 1, deleted: false, name: 'Aspirin', dosage: '100mg', schedule: '', inventory_count: 30 });
+            await records.put('intake', { recordId: `intake-med-a-${SLOT}`, clientTs: 1, deleted: false, medication_id: 'med-a', scheduled_at: slotIso, status: 'PENDING', taken_at: null, snoozed_until: null, source: 'schedule' });
+            await flushConfirmed(vaultCtx);
+        });
+        const privRaw = () => fromBase64(VECTOR.recipient_private_b64);
+
+        it('a reset keeps the waiting tap, and the dose is logged once afterwards', async () => {
+            await resetLocalSync(vaultCtx);
+            expect(server.inbox).toHaveLength(1);
+            expect(await drain()).toEqual({ applied: 1, failed: 0 });
+            expect(await drain()).toEqual({ applied: 0, failed: 0 });
+            expect(await taken()).toHaveLength(1);
+            expect((await recordsPort(vaultCtx).list('medication'))[0].inventory_count).toBe(29);
+            expect(server.inbox).toEqual([]);
+        });
+
+        it.each([
+            ['this tab', () => resetLocalSync(vaultCtx)],
+            ['another tab', otherTabReset],
+        ])('a reset in %s between saving and uploading leaves the tap queued; it is logged once later', async (_name, reset) => {
+            server.takesOps = false;
+            const report = await drain(async () => {
+                expect(await taken()).toHaveLength(1);
+                await reset();
+                server.takesOps = true;
+            });
+            expect(report).toEqual({ applied: 0, failed: 1, stalled: true });
+            expect(server.inbox).toHaveLength(1);
+
+            await resetLocalSync(vaultCtx); // the reload after a reset: this page's store is the server's again
+            expect(await taken()).toHaveLength(0);
+            expect(await drain()).toEqual({ applied: 1, failed: 0 });
+            expect(await taken()).toHaveLength(1);
+            expect((await recordsPort(vaultCtx).list('medication'))[0].inventory_count).toBe(29);
+            expect(server.inbox).toEqual([]);
         });
     });
 
