@@ -2,6 +2,7 @@
 // to window.LocalNotifications (replace-all, iOS's 64 cap, a lapse notice
 // last). On the web LocalNotifications is unsupported or absent and nothing
 // changes; the relay upload is the same either way.
+import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { pushSchedule } from '../push.js';
@@ -834,6 +835,36 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     expect(gateOff).toEqual(legacy);
     expect(gateOff).toHaveLength(1);
     expect(gateOff[0].some((i) => 'tag' in i)).toBe(false);
+  });
+
+  // The real native/index.js and native/local-notifications.js over a bridge
+  // that refuses as both shells do behind the app lock.
+  it('shell.ops refused once ("locked"), then answered: the next schedule in the same page has tags, buttons and openTags (med-mzcr)', async () => {
+    let locked = true;
+    const schedules = [];
+    const postMessage = async ({ op, args }) => {
+      if (locked) throw new Error('locked');
+      if (op === 'shell.ops') return ['shell.ops', 'notifications.schedule', 'notifications.actions', 'notifications.ackActions'];
+      if (op === 'notifications.actions') return [];
+      if (op === 'notifications.schedule') { schedules.push(args); return args.items.length; }
+      throw new Error('unknown op');
+    };
+    const window = { webkit: { messageHandlers: { wgNative: { postMessage } } } };
+    for (const file of ['index.js', 'local-notifications.js']) {
+      new Function('window', readFileSync(new URL(`../../../static/js/native/${file}`, import.meta.url), 'utf8'))(window);
+    }
+    const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
+    globalThis.LocalNotifications = window.LocalNotifications;
+    const recompute = () => recomputeAndPush(ctx, { records: fakeRecords(repeatVault('webpush')), timeZone: 'UTC' });
+    await recompute();
+    expect(failed).toHaveBeenCalledWith('[reminders] local notification schedule failed', expect.objectContaining({ message: 'locked' }));
+    locked = false;
+    await recompute();
+    expect(schedules).toHaveLength(1);
+    const [{ items, openTags }] = schedules;
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(slotTagged(items).length).toBeGreaterThan(0);
+    expect(slotTagged(items).every((i) => i.actions.join() === 'take,snooze')).toBe(true);
   });
 
   it('webpush: tagged primaries, repeats for the open 08:00 slot, openTags beside the items', async () => {

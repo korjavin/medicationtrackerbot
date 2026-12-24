@@ -203,8 +203,7 @@ export async function checkLocalStore(native, win, onSlow) {
     reloadAfterUnlock(native, win);
     return 'locked';
   }
-  // Asked only now: has() takes a "locked" refusal for an empty op list, and
-  // keeps that for the life of the page.
+  // Asked only now: has() takes a "locked" refusal for "not listed".
   if (state) shell = native;
   else if (reply && await within(native.has(OP), STATE_ANSWER_MS) !== true) return 'start';
   known = state ?? null;
@@ -262,7 +261,8 @@ export async function checkLocalStore(native, win, onSlow) {
   return 'start';
 }
 
-// Not while the lock holds: has() keeps a refusal as "not listed" for the page.
+// Not while the lock holds: has() takes a refusal for "not listed", and `listed`
+// keeps that until the next check.
 function askRestart(native) {
   listed ??= native.has(RESTART).then((yes) => {
     canRestart = yes === true;

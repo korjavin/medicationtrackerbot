@@ -188,14 +188,14 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         const { window } = env;
         window.fetch = globalThis.fetch;
         vi.stubGlobal('window', window);
-        let listed = null; // native/index.js has(): one answer per page, a refusal is an empty list
+        let listed = null; // native/index.js has(): one answer per page; a refusal is a "no" and is not kept
         const notifications = {
             isSupported: () => true,
             copy: { device: 'phone' }, // native/local-notifications.js, Android
             schedule,
             permission,
             onAction: (fn) => window.document.addEventListener('wg:notification-action', () => fn()),
-            __native: { platform: 'android', call: shell.call, has: async (op) => (await (listed ??= shell.call('shell.ops').catch(() => []))).includes(op) },
+            __native: { platform: 'android', call: shell.call, has: async (op) => (await (listed ??= shell.call('shell.ops').catch(() => { listed = null; return []; }))).includes(op) },
         };
         appLog.attach(notifications.__native);
         window.LocalNotifications = notifications;
