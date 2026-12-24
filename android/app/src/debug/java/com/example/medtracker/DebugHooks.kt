@@ -2,6 +2,7 @@ package com.example.medtracker
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -10,6 +11,7 @@ import android.util.Log
 import android.webkit.WebView
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import java.io.File
 
 /**
  * Debug source set only (bd med-nt9p.25, docs/android.md → Agent QA harness): the
@@ -101,6 +103,19 @@ internal object DebugHooks {
             Intent(activity, QaPinScreen::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
         return true
+    }
+
+    /**
+     * files/wgQALogCut holding `throw` or `oom` (bd med-4kmt.13, written with run-as while the app is
+     * stopped): the log cut fails that way at the next start. A file, because App.onCreate has no intent.
+     */
+    fun logCut(c: Context) {
+        if (!qa()) return
+        val f = File(c.filesDir, "wgQALogCut")
+        when (if (f.exists()) f.readText().trim() else "") {
+            "throw" -> throw IllegalStateException("wgQALogCut")
+            "oom" -> { val hog = ArrayList<LongArray>(); while (true) hog += LongArray(4 shl 20) } // the heap's own error
+        }
     }
 
     fun qa() = BuildConfig.DEBUG && BuildConfig.BASE_DOMAIN == QA_BASE

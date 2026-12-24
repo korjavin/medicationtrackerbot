@@ -1,6 +1,7 @@
 package com.example.medtracker
 
 import android.app.Activity
+import android.content.Context
 import android.webkit.WebView
 
 /** Release twin of src/debug's DebugHooks (bd med-nt9p.25): does nothing. */
@@ -31,4 +32,7 @@ internal object DebugHooks {
 
     @Suppress("UNUSED_PARAMETER")
     fun qaFailLoads(activity: Activity) = 0
+
+    @Suppress("UNUSED_PARAMETER")
+    fun logCut(c: Context) = Unit
 }

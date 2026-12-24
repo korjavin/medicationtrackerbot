@@ -728,7 +728,7 @@
             if (!el.id) el.id = step.id;
             el.setAttribute('aria-label', step.id);
         } else if (step.holdUndo) {
-            // A row delete's Undo window (deleteWithUndo, 5 s) outlives a slow
+            // A row delete's Undo window (deleteWithUndo, 6.5 s) outlives a slow
             // native tap: this load's deletes wait 10 min, so the scene can tap
             // Undo and later scenes keep the seeded rows (med-l578).
             const orig = window.deleteWithUndo;
@@ -2181,6 +2181,9 @@
                 g.busy = op;
                 qa.again?.(); // nothing else on the page may change: the report would stay old
                 await finish(op);
+                // Stored, but the app closes the sheet only later on a slow phone: still
+                // the same one, not another entry (run 51474045746).
+                while (!shut('food-add-sheet') || !shut('food-modal')) await sleep(200);
                 g.busy = null;
                 qa.again?.();
             }

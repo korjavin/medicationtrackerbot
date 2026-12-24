@@ -1103,7 +1103,9 @@ the same way.
   WebView 113 and 124.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
-  be done, 10-20 rounds each; then coming straight back without a kill.
+  be done, 10-20 rounds each; then coming straight back without a kill; then a
+  note still being typed must be stored after Home, screen off and the phone's
+  Back (bd med-3i4z, `results.workoutHide.notes`).
   `results.workoutHide.rounds` holds each round's times from the tick; only the
   `early` ones (hidden before the 0.8 s autosave timer) tell the save on hide
   from the timer, and API 35 rarely gives one.
@@ -1264,6 +1266,14 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   after 3.5 s (an init script of the test holds it back). Where the PIN prompt
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
+
+**`log-cut`** (bd med-4kmt.13; dispatch alone, on API 34 = WebView 113 and API
+35 = WebView 124): [the cut of the database log](#the-cut-of-the-database-log-bd-med-4kmt13).
+A broadcast to the boot receiver starts the process, and so the cut, without a
+WebView: with a clean end no byte in the folder changes; half a piece added by
+hand is gone and nothing else is; a save and two more starts keep every record;
+a forced throw and a forced out-of-memory do not stop the start;
+`results.logCut.ms` is the cut's time over a log of 4 and of 32 MB.
 
 **`lock-race`** (bd med-ntfw): Home over the lock's three prompts with the answer
 forced after `onStop` (`wgQALateAnswer`), then a PIN screen of its own
@@ -1625,6 +1635,102 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup
 |---|---|
 | Emulator API 34 (run `39245263862`) | PASS, cloud backup and D2D: set = `_manifest` + the local origin's leveldb only (~24 KB); restored dir = that dir + empty standard dirs; local marker back |
 | Owner phone (D2D or Google One restore) | not run — the owner decided to skip it (2026-12) |
+
+## The cut of the database log (bd med-4kmt.13)
+
+IndexedDB in the WebView is a LevelDB folder, and its newest `.log` file takes
+every save first. A stop can cut the last record in half. WebView below
+160.0.8195.60 then writes on **behind** that half record; the start after that
+finds a damaged log and **deletes the whole database**, in local mode the
+person's only copy. So the shell takes the unfinished end off before the engine
+opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracker/LogCut.kt)).
+The folder's MANIFEST, the engine's list of its own files, has the same format
+and the same fault, and gets the same cut. No real stop has left half a record
+there so far (0 of 1,921); made by hand it cost the database 20 of 20 times on
+WebView 113.
+
+- **When:** once per process and finished before its first WebView: in
+  `App.onCreate`, and again on the line before every `WebView(...)`, because
+  while Android backs the app up `App.onCreate` does not run. An ordering, never
+  a timer; a second caller waits for the first. Also before
+  `WebView.setWebContentsDebuggingEnabled`, which starts the engine. A process
+  started before the phone's first unlock can't read the folder and makes no
+  WebView; it leaves the cut to the first WebView. **A new `WebView(...)` in the
+  app needs `LogCut.beforeWebView` on the line above it** (`LogCutTest` checks).
+- **Which WebView:** the installed package's version, all four numbers. From
+  160.0.8195.60 on no file is opened. A version that can't be read runs the cut.
+- **What:** in the local origin's folder (the one the
+  [backup rules](#local-mode-backup-bd-med-nt9p325) name) the `.log` with the
+  highest number, never the latest time. It is read from its first byte, one
+  32 KB block in memory at a time, every piece's check number included. Only
+  when nothing before the end is bad **and** the file ends inside a record, it
+  is shortened to the end of the last complete record and synced. What goes is
+  what the engine's own reader drops at that place. Then the same for the one
+  MANIFEST that `CURRENT` names; an error at one file doesn't keep the other
+  from being checked. `CURRENT` is only read. When it is missing, is anything but
+  `MANIFEST-<number>` and a line end (a path counts as invalid), or names a file
+  that isn't there, no MANIFEST is touched.
+- **Never touched:** a file with a clean end, with zeros at its end or with
+  anything bad in it; every other file in the folder, a MANIFEST that `CURRENT`
+  doesn't name included; an account's folder; Local
+  Storage. Nothing is written, renamed or copied.
+- **Only under the engine's own lock:** an old process of the app that is still
+  alive could go on writing behind the cut, and that would damage a healthy
+  database. So the shell first takes the engine's lock on the existing `LOCK`
+  file, without waiting, holds it over both cuts and lets it go before the first
+  WebView. Held by another process, or any error while taking it: nothing is cut
+  in this start. No `LOCK` file: nothing is cut either, and the file is not made;
+  without the lock, cutting nothing is the safe side. Its size and time don't change.
+  It is in the backup, so a restored phone gets the cut in its first start (scenario
+  `local-backup` checks). **No other code may ever open `LOCK`:** closing it
+  while our own engine runs drops the engine's lock (`LogCutTest` checks).
+- **The rule** is [`android/qa/leveldb-log.mjs`](../android/qa/leveldb-log.mjs);
+  the Kotlin copy must answer the same for every file in
+  `android/app/src/test/resources/leveldb-log/` (written by
+  `leveldb-log-cases.mjs`). Change the script first, never the copy alone.
+- **It can't stop a start:** everything is caught, out-of-memory included, and
+  the cut is not tried again in that process.
+- **Diagnostics:** one line per file and process, `shell log cut <kind> …ms=<n>`
+  and `shell manifest cut <kind> …ms=<n>`: `cut
+  bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
+  new enough), `changed` (the file grew while it was read) or `error <class>`;
+  for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
+  `not-needed`, `no-lock`, `in-use` (another process has the database open) and an
+  error while taking the lock stand for both files, in the log's line.
+  The two times add up to all that the check adds to a start, but for storing the
+  last line. No path, no content. `clean`, `not-needed` and `no-folder` say that nothing was
+  wrong and nothing was done; each keeps only its latest line per file (`Diag.append`),
+  because every reminder's start writes one and they would push out the line
+  about a cut. Every other kind stays, each time.
+
+Limits:
+
+- **A log that already has saves behind the half record** when the cut first runs
+  (damage from before the update, or saving on after a full disk). Two outcomes.
+  The save behind it is long enough to end the half record wrongly: the log reads
+  as bad, is left alone, and the database is lost as before (loss screen). Or the
+  save is **short**: the log still reads as unfinished, and the cut removes that
+  save together with the half record. The older records stay, but an entry the
+  person had seen as saved is gone without a message. The engine drops that save
+  too, and without the cut everything is gone one start later. The same holds for
+  the MANIFEST: a short entry behind a half one goes with it, as in the engine.
+- **A new start while Android 15 backs the app up** (C6; by reading, the damage
+  reproduced on a computer only). The backup runs inside the app's process and
+  opens and closes `LOCK`, which releases the engine's lock. A new start at that
+  very moment doesn't see that the old process still has the database open, and may
+  cut a file it is writing. Two outcomes. The cut hits the MANIFEST: the database is
+  deleted at the second start (loss screen). It hits the log: the app opens as usual,
+  but the saves of the next start are gone **without a message**. The shell can't
+  prevent it. Leaving `LOCK` out of the backup is no way out: a restored phone would
+  get no cut in its first start.
+- **Damage elsewhere** in the files is not covered; it can end on the loss screen
+  or with part of the records.
+- **A full disk** when the app goes on saving in the same process is not covered:
+  the next save lands behind the half record, as above.
+
+QA scenario
+[`log-cut`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
 ## Local mode: the bundled app (bd med-nt9p.32.2)
 
 The Android half of local mode (epic `med-nt9p.32`, the twin of

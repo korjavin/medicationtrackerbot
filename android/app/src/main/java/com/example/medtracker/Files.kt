@@ -196,6 +196,7 @@ class Files(
      * No script and no network: the document is self-contained.
      */
     private fun printHtml(html: String) {
+        LogCut.beforeWebView(activity)
         val v = WebView(activity)
         printView = v
         v.settings.blockNetworkLoads = true

@@ -252,6 +252,7 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         window.isNavigationBarContrastEnforced = false // the band shows the page colour, not a scrim
+        LogCut.beforeWebView(this) // this next call already starts the engine
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         setContentView(buildUi())
         Push.live = java.lang.ref.WeakReference(this)
@@ -753,6 +754,7 @@ class MainActivity : Activity() {
     // MARK: web view
 
     private fun makeWebView(): WebView {
+        LogCut.beforeWebView(this)
         val w = WebView(this)
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
