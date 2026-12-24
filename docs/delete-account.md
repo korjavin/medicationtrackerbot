@@ -33,7 +33,7 @@ once, in one transaction, and wipes this device's copy.
   policy) stay in it until it expires.
 - **Our live database.** Deleted data is normally overwritten in our live
   database. For a while an earlier copy can remain in the database's own change
-  file. In rare cases, and for data deleted before December 2026, a copy can stay
+  file. In rare cases, and for data deleted before January 2027, a copy can stay
   in the database itself; we cannot say for how long.
 - **Logs.** The server keeps about 30 MB of recent log lines and drops older
   ones; a redeploy wipes them. They hold account address, timestamps, request

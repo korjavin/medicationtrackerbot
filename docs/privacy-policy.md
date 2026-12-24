@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-22. This policy covers the {{NAME}} web app at
+Effective 2026-12-24. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -377,7 +377,7 @@ reports to Google under that setting.
   backup, a deleted account could reappear until we delete it again.
   Deleted data is normally overwritten in our live database. For a while an
   earlier copy can remain in the database's own change file. In rare cases, and
-  for data deleted before December 2026, a copy can stay in the database itself;
+  for data deleted before January 2027, a copy can stay in the database itself;
   we cannot say for how long. Invite-request rows and the
   developer's Telegram copy follow section 2 and 3h. Data already sent to a
   third party through a feature you used stays under that party's policy.
@@ -424,7 +424,7 @@ create accounts for them.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
-- 2026-12-22: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data.
+- 2026-12-24: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
