@@ -632,6 +632,109 @@ describe('features/workout/sessions.js — split-file integration', () => {
       expect(window.WorkoutSessionsState.logs.map((l) => l.exercise_name)).toEqual(['Bench', 'Squat', 'Face pull']);
     });
 
+    // bd med-clw6: each request the add still waits for, answered only after
+    // the close. The last one is the live plan of a session without a snapshot.
+    it.each([
+      ['the create', '/api/workout/sessions/logs/create', false, false],
+      ['the read of the session', '/api/workout/sessions/details', false, false],
+      ['a read that fails', '/api/workout/sessions/details', true, false],
+      ['the read of the plan', '/api/workout/exercises?variant_id=', false, false],
+      ['a failing read of the plan', '/api/workout/exercises?variant_id=', true, false],
+      ['the create, with the session opened again', '/api/workout/sessions/logs/create', false, true],
+    ])('closing right after the add keeps the session closed: %s answers late', async (_name, held, fails, reopens) => {
+      const { window, document } = env;
+      installApiCache(window);
+      window.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ exercises: [] }) }));
+      const logs = [];
+      let hold = false;
+      let release = null;
+      window.apiCall = vi.fn(async (endpoint, method, payload) => {
+        const answer = endpoint.startsWith('/api/workout/sessions/details')
+          ? { session: { id: 77, variant_id: 3, status: 'in_progress' }, group_name: 'Plan 3', variant_name: 'Day A', logs: logs.map((l) => ({ ...l })) }
+          : endpoint === '/api/workout/exercise-library' ? [{ id: 12, name: 'Face pull', default_reps_min: 12 }] : [];
+        // The reads wanted here come after the create; the equipment line asks
+        // for the same plan before it.
+        const due = hold && (held.endsWith('/create') || logs.length > 0);
+        if (due && !release && endpoint.startsWith(held)) {
+          await new Promise((resolve) => { release = resolve; });
+          if (fails) throw new Error('offline');
+        }
+        if (endpoint !== '/api/workout/sessions/logs/create') return answer;
+        logs.push({ ...payload, id: 999, sets: [], sets_completed: 0, reps_completed: payload.target_reps_min, weight_kg: 0 });
+        return { id: 999 };
+      });
+      const toast = window.safeToast = vi.fn();
+      const closed = () => isHidden(document, 'workout-session-modal');
+
+      await window.showWorkoutSessionModal(77);
+      expect(closed()).toBe(false);
+      hold = true;
+      const adding = window.saveNewSessionExercise({ id: 12, name: 'Face pull', default_reps_min: 12 });
+      await vi.waitFor(() => expect(release).toBeTruthy());
+      await window.closeWorkoutSessionModal();
+      expect(closed()).toBe(true);
+      if (reopens) await window.showWorkoutSessionModal(77);
+      release();
+      await adding;
+
+      expect(closed()).toBe(!reopens);
+      expect(logs).toHaveLength(1);
+      if (reopens) expect(window.WorkoutSessionsState.logs.map((l) => l.id)).toEqual([999]);
+      else expect(window.WorkoutSessionsState.data).toBeNull();
+      expect(toast).not.toHaveBeenCalledWith(expect.anything(), 'error');
+
+      // Opened again later: the exercise is there once, with no set done.
+      if (reopens) await window.closeWorkoutSessionModal();
+      await window.showWorkoutSessionModal(77);
+      expect(closed()).toBe(false);
+      expect(Array.from(document.querySelectorAll('#workout-session-logs .wg-ex__name')).map((n) => n.textContent)).toEqual(['Face pull']);
+      expect(document.querySelectorAll('#workout-session-logs .wg-set').length).toBeGreaterThan(0);
+      expect(document.querySelector('#workout-session-logs .wg-set--done')).toBeNull();
+    });
+
+    // The session of the add is opened again, but not drawn yet, when the person
+    // asks for another one: the add's own read must not take its place.
+    it('a late create does not replace another session asked for meanwhile (med-clw6)', async () => {
+      const { window, document } = env;
+      installApiCache(window);
+      window.fetch = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ exercises: [] }) }));
+      const held = {};
+      let hold = [];
+      window.apiCall = vi.fn(async (endpoint) => {
+        const key = hold.find((k) => endpoint.startsWith(k));
+        if (key) {
+          hold = hold.filter((k) => k !== key);
+          await new Promise((resolve) => { held[key] = resolve; });
+        }
+        const id = Number((endpoint.match(/details\?id=(\d+)/) || [])[1]);
+        if (id) return { session: { id, variant_id: 3, status: 'in_progress' }, group_name: 'Plan 3', variant_name: 'Day A', logs: [] };
+        return endpoint === '/api/workout/sessions/logs/create' ? { id: 999 } : [];
+      });
+      const create = '/api/workout/sessions/logs/create';
+      const plan = '/api/workout/exercises?variant_id=';
+      const other = '/api/workout/sessions/details?id=78';
+
+      await window.showWorkoutSessionModal(77);
+      hold = [create];
+      const adding = window.saveNewSessionExercise({ id: 12, name: 'Face pull', default_reps_min: 12 });
+      await vi.waitFor(() => expect(held[create]).toBeTruthy());
+      await window.closeWorkoutSessionModal();
+      hold = [plan];
+      const again = window.showWorkoutSessionModal(77);
+      await vi.waitFor(() => expect(held[plan]).toBeTruthy());
+      hold = [other];
+      const wanted = window.showWorkoutSessionModal(78);
+      await vi.waitFor(() => expect(held[other]).toBeTruthy());
+      held[create]();
+      await adding;
+      held[plan]();
+      await again;
+      held[other]();
+      await wanted;
+      expect(isHidden(document, 'workout-session-modal')).toBe(false);
+      expect(window.WorkoutSessionsState.data.id).toBe(78);
+    });
+
     it('a row logged before lands with last time\'s set as the ghost, labelled "last"', async () => {
       const { window, document } = env;
       installApiCache(window);
