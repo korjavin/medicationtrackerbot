@@ -77,11 +77,11 @@ export function folder(files, confirmed = []) {
     if (/\.ldb$/.test(name)) { try { for (const op of table(b)) take(op, 'table'); } catch (e) { unread.push(`${name}: ${e.message}`); } }
     if (/\.log$/.test(name)) { const r = parseLog(b); if (r.bad || r.tail === 'unfinished') damage[name] = `${r.bad ? `bad: ${r.bad.why}` : 'unfinished'} at ${r.good} of ${b.length}`; for (const x of batches(b)) for (const op of x.ops) take(op, r.bad && x.end > r.good ? 'behind' : 'log'); }
   }
-  const found = new Map(); const uncommitted = [];
-  for (const [id, x] of rec) { if (!x.put || x.n === null) continue; const e = ex.get(id); if (e?.put) found.set(x.n, [x.where, e.where].includes('behind') ? 'behind' : x.where); else uncommitted.push(x.n); }
+  const found = new Map(); const uncommitted = []; const ids = new Set(); // ids: every whole record's key, also without a number
+  for (const [id, x] of rec) { if (!x.put) continue; const e = ex.get(id); if (e?.put) { try { ids.add(JSON.parse(idbKey(Buffer.from(id.split('/')[1], 'hex'), { at: 0 }))); } catch { /* not a text key */ } } if (x.n === null) continue; if (e?.put) found.set(x.n, [x.where, e.where].includes('behind') ? 'behind' : x.where); else uncommitted.push(x.n); }
   const count = {}; for (const w of found.values()) count[w] = (count[w] || 0) + 1;
   const absent = confirmed.filter((n) => !found.has(n)); const behind = confirmed.filter((n) => found.get(n) === 'behind');
-  return { found, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
+  return { found, ids, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
 }
 const main = /leveldb-entries\.mjs$/.test(process.argv[1] || '');
 if (main && process.argv[2] === '--demo') {
@@ -99,5 +99,5 @@ if (main && process.argv[2] === '--demo') {
   console.log('demo ok');
 } else if (main && process.argv[2] === '--saves') { // --saves <database folder> [confirmed numbers as a JSON file]
   const dir = process.argv[3]; const files = Object.fromEntries(readdirSync(dir).filter((f) => /\.(log|ldb)$/.test(f)).map((f) => [f, readFileSync(join(dir, f))]));
-  const { found, ...c } = folder(files, process.argv[4] ? JSON.parse(readFileSync(process.argv[4], 'utf8')) : []); console.log({ saves: found.size, ...c });
+  const { found, ids, ...c } = folder(files, process.argv[4] ? JSON.parse(readFileSync(process.argv[4], 'utf8')) : []); console.log({ saves: found.size, records: ids.size, ...c });
 } else if (main) console.log(report(readFileSync(process.argv[2]), Number(process.argv[3]) || 12).join('\n'));

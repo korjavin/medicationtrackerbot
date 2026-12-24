@@ -6,6 +6,7 @@
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
 import { mkdirSync, writeFileSync } from 'node:fs';
+import { folder } from '../leveldb-entries.mjs';
 import { join } from 'node:path';
 import { parseLog } from '../leveldb-log.mjs';
 export const retry = false;
@@ -62,6 +63,25 @@ export async function run(ctx, part, product = false) {
       said.push(`floor ${floor} KB, then ${now} KB`);
     }
     throw new Error(`the disk cannot be filled to ${leaveKB} KB: ${await free()} KB free; ${said.join(' | ')}; ${await shell('mount | grep " /data "; df -k /data; true')}`);
+  };
+  // Folders the shell set aside (med-4kmt.22): copied off the phone, then read without the cut's rule. A confirmed save must be
+  // in them, before or behind the damage; "confirmed" is this script's own list of what the page called complete.
+  const ASIDE = `/data/data/${pkg}/no_backup`;
+  const aside = async (dest, done, base) => {
+    const names = (await shell(`ls ${ASIDE} 2>/dev/null; true`)).split(/\s+/).filter((x) => /^aside-.*\.leveldb$/.test(x));
+    const read = [];
+    for (const name of names) {
+      const files = {}; mkdirSync(join(dest, name), { recursive: true });
+      for (const f of (await shell(`ls ${ASIDE}/${name}`)).trim().split(/\s+/)) writeFileSync(join(dest, name, f), files[f] = lab.bytes(`${ASIDE}/${name}/${f}`));
+      read.push({ name, sizes: Object.entries(files).map(([f, b]) => `${f}:${b.length}`).join(' '), ...folder(files, done) });
+    }
+    const absent = done.filter((n) => !read.some((x) => x.found.has(n))); const seedAbsent = base.filter((id) => !read.some((x) => x.ids.has(id)));
+    const unread = read.flatMap((x) => x.unread);
+    return {
+      gate: !names.length ? 'FAILED: nothing set aside' : !absent.length && !seedAbsent.length ? 'set aside' : unread.length ? 'unknown' : 'FAILED: a confirmed save is nowhere',
+      confirmed: done.length, behind: read.reduce((a, x) => a + x.behind.length, 0), absent, seedAbsent, unread,
+      folders: read.map(({ name, sizes, count, uncommitted, damage }) => ({ name, sizes, count, uncommitted, damage })),
+    };
   };
   const look = async () => {
     const d = await lab.inspect(app);
@@ -298,6 +318,7 @@ export async function run(ctx, part, product = false) {
     const done = [];
     try {
       if (part === 'catch') await shell(`mkdir -p ${KEPT}; rm -f ${KEPT}/*`);
+      await shell(`rm -rf ${ASIDE}/aside-*; true`);
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
       const tTry = await lab.now();
       row.freeBefore = await fill(level); row.dfReserveKB = reserve; // df's own numbers below are higher by this
@@ -481,6 +502,13 @@ export async function run(ctx, part, product = false) {
       if (part === 'catch' && (i < 2 || row.lost || row.burst?.disk.log === 'damaged')) { // the bytes themselves
         const dest = join(ctx.out, 'damaged', `${row.lost ? 'lost' : row.burst.disk.log}-${i}`); mkdirSync(dest, { recursive: true });
         for (const f of (await shell(`ls ${KEPT}`)).trim().split(/\s+/)) writeFileSync(join(dest, f), lab.bytes(`${KEPT}/${f}`));
+      }
+      if (part === 'done' && (row.lost || row.doneMissing || end.missing)) { // Miles's gate for the long rows
+        row.aside = await aside(join(ctx.out, 'aside', `${level}-${i}`), done, base);
+        s.gate ||= {}; s.gate[row.aside.gate] = (s.gate[row.aside.gate] || 0) + 1;
+        log('ASIDE', level, i, JSON.stringify(row.aside));
+        if (/^FAILED/.test(row.aside.gate)) { lab.record(row); r.void = row.aside.gate; await empty(); await halt(); throw Object.assign(new Error(`${r.void}: try ${i} at ${level} KB`), { stopAll: true }); }
+        if (row.aside.gate === 'unknown') { lab.record(row); continue; } // no pass; a spare try takes its place
       }
       s.tries++;
       if (row.lost) s.lost++;
