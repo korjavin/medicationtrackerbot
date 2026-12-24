@@ -828,33 +828,6 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
     return shell.schedule.mock.calls[0];
   };
 
-  it('gate off (no actions op, or a shell without supportsActions): today\'s call exactly, cap 64, no tags', async () => {
-    const legacy = await scheduleWith({ isSupported: () => true, schedule: vi.fn(async () => 0) }, 'webpush');
-    const gateOff = await scheduleWith(shellFake(false), 'webpush');
-    expect(gateOff).toEqual(legacy);
-    expect(gateOff).toHaveLength(1);
-    expect(gateOff[0].some((i) => 'tag' in i)).toBe(false);
-  });
-
-  it('webpush: tagged primaries, repeats for the open 08:00 slot, openTags beside the items', async () => {
-    const [items, openTags] = await scheduleWith(shellFake(true), 'webpush');
-    expect(slotTagged(items).map((i) => i.fireAtUnix - SLOT_0800)).toEqual([30, 60, 90, 120, 150, 180, 210, 240].map((m) => m * 60));
-    expect(openTags).toContain(`s:${SLOT_0800}`);
-    expect(items.find((i) => i.section === 'workouts' && i.fireAtUnix === Date.UTC(2026, 0, 1, 12) / 1000).tag).toBe('w:adhoc:adhoc-7');
-    expect(items[items.length - 1]).toEqual(expect.objectContaining({ body: 'Open the app to keep reminders running' }));
-    expect(items[items.length - 1].tag).toBeUndefined();
-  });
-
-  it("'both': tags + openTags, no repeat rows; 'telegram': nothing; local mode: repeats whatever the channel", async () => {
-    const [both, openTags] = await scheduleWith(shellFake(true), 'both');
-    expect(slotTagged(both)).toEqual([]);
-    expect(openTags).toContain(`s:${SLOT_0800}`);
-    expect(both.filter((i) => i.tag).length).toBeGreaterThan(0);
-    expect((await scheduleWith(shellFake(true), 'telegram'))[0]).toEqual([]);
-    const [local] = await scheduleWith(shellFake(true), 'telegram', { relay: false });
-    expect(slotTagged(local)).toHaveLength(8);
-  });
-
   // bd med-pr8w: the repeat pref is read inside the queue of schedules.
   describe('a record read that is slow or never answers', () => {
     afterEach(() => cancelReminderRecompute(ctx));
@@ -1041,6 +1014,33 @@ describe('device repeats: shell gate and delivery rule H (med-inf4.1)', () => {
       expect(shell.schedule).toHaveBeenCalledTimes(1);
       expect(slotTagged(shell.schedule.mock.calls[0][0])).toHaveLength(8);
     });
+  });
+
+  it('gate off (no actions op, or a shell without supportsActions): today\'s call exactly, cap 64, no tags', async () => {
+    const legacy = await scheduleWith({ isSupported: () => true, schedule: vi.fn(async () => 0) }, 'webpush');
+    const gateOff = await scheduleWith(shellFake(false), 'webpush');
+    expect(gateOff).toEqual(legacy);
+    expect(gateOff).toHaveLength(1);
+    expect(gateOff[0].some((i) => 'tag' in i)).toBe(false);
+  });
+
+  it('webpush: tagged primaries, repeats for the open 08:00 slot, openTags beside the items', async () => {
+    const [items, openTags] = await scheduleWith(shellFake(true), 'webpush');
+    expect(slotTagged(items).map((i) => i.fireAtUnix - SLOT_0800)).toEqual([30, 60, 90, 120, 150, 180, 210, 240].map((m) => m * 60));
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(items.find((i) => i.section === 'workouts' && i.fireAtUnix === Date.UTC(2026, 0, 1, 12) / 1000).tag).toBe('w:adhoc:adhoc-7');
+    expect(items[items.length - 1]).toEqual(expect.objectContaining({ body: 'Open the app to keep reminders running' }));
+    expect(items[items.length - 1].tag).toBeUndefined();
+  });
+
+  it("'both': tags + openTags, no repeat rows; 'telegram': nothing; local mode: repeats whatever the channel", async () => {
+    const [both, openTags] = await scheduleWith(shellFake(true), 'both');
+    expect(slotTagged(both)).toEqual([]);
+    expect(openTags).toContain(`s:${SLOT_0800}`);
+    expect(both.filter((i) => i.tag).length).toBeGreaterThan(0);
+    expect((await scheduleWith(shellFake(true), 'telegram'))[0]).toEqual([]);
+    const [local] = await scheduleWith(shellFake(true), 'telegram', { relay: false });
+    expect(slotTagged(local)).toHaveLength(8);
   });
 
   // The debounced recompute after an in-app take (apishim doseAct) is what
