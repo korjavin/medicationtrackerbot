@@ -160,8 +160,8 @@ export async function run(ctx, part, product = false) {
       const at = Number(m[1]); const by = (e.by || '').split(' < ').filter((x) => !/new Promise|cachedDb|withDb/.test(x)).slice(0, 3).join(' < ').replace(/\/static\/vendor\/dexie\.min\.js/g, 'dexie');
       const id = `${m[2]} ${e.n} ${e.by}`;
       if (e.ev === 'close') { if (!closed.has(m[2])) closed.set(m[2], at); continue; }
-      if (e.ev === 'asked') { askedAt.set(id, at); const k = `${e.db} | ${by}`; asked[k] = (asked[k] || 0) + 1; if ((e.db !== 'medtracker-cloud' || e.n > 1) && !/UtilityScript/.test(e.by)) extra.push(`${m[1]} ${m[2]} no. ${e.n} ${k}`); }
-      if (['success', 'error', 'upgrade'].includes(e.ev) && closed.has(m[2])) late.push({ db: e.db, ev: e.ev, error: e.error, by, afterCloseMs: Math.round((at - closed.get(m[2])) * 1000), askedBeforeClose: askedAt.has(id) ? askedAt.get(id) < closed.get(m[2]) : null });
+      if (e.ev === 'asked') { askedAt.set(id, !closed.has(m[2])); const k = `${e.db} | ${by}`; asked[k] = (asked[k] || 0) + 1; if ((e.db !== 'medtracker-cloud' || e.n > 1) && !/UtilityScript/.test(e.by)) extra.push(`${m[1]} ${m[2]} no. ${e.n} ${k}`); }
+      if (['success', 'error', 'upgrade'].includes(e.ev) && closed.has(m[2])) late.push({ db: e.db, ev: e.ev, error: e.error, by, afterCloseMs: Math.round((at - closed.get(m[2])) * 1000), askedBeforeClose: askedAt.get(id) ?? null });
     }
     return { asked, late, extra };
   };
@@ -285,6 +285,11 @@ export async function run(ctx, part, product = false) {
       };
       row.starts.push(await open());
       await picture('start');
+      if (part === 'nocache' && i === 0) { // the change must leave Today whole, else the row says nothing about the app
+        const doses = await (await page()).waitForFunction(() => /Lisinopril/.test(document.getElementById('today-content')?.textContent), null, { timeout: 30_000 }).then(() => true, () => false);
+        if (!doses) { r.void = 'Today does not show its doses'; await picture('no-doses'); await empty(); await halt(); throw Object.assign(new Error(r.void), { stopAll: true }); }
+        log('TODAY SHOWS ITS DOSES');
+      }
       if (row.starts[0].shown === 'today') {
         if (c.burst) {
           const t = await lab.now(); const from = (n += 100_000);
