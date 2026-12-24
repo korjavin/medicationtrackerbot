@@ -1,0 +1,104 @@
+// The rule behind the cut (bd med-4kmt.13; LogCut.kt is its Kotlin copy): read a LevelDB log or MANIFEST the way db/log_reader.cc does.
+// tail 'unfinished' = a half record at the end, which the reader takes for a normal end of file;
+// bad = what it reports as corruption, which makes Chromium delete the whole database.
+const TABLE = Array.from({ length: 256 }, (_, i) => {
+  let c = i;
+  for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0x82f63b78 : c >>> 1;
+  return c >>> 0;
+});
+export const crc32c = (b, from, to) => {
+  let c = 0xffffffff;
+  for (let i = from; i < to; i++) c = TABLE[(c ^ b[i]) & 255] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+export const mask = (c) => ((((c >>> 15) | (c << 17)) >>> 0) + 0xa282ead8) >>> 0;
+const BLOCK = 32768;
+
+export function parseLog(b) {
+  // good: where the last complete record ends (all its fragments there), the place a repair would cut at.
+  const r = { size: b.length, records: 0, tail: 'clean', why: null, last: null, bad: null, good: 0 };
+  let inRecord = false;
+  for (let off = 0; off < b.length;) {
+    const left = BLOCK - (off % BLOCK);
+    if (left < 7) { off += left; continue; }
+    if (b.length - off < 7) { r.tail = 'unfinished'; r.why = `header cut at ${off}`; return r; }
+    const len = b.readUInt16LE(off + 4);
+    const type = b[off + 6];
+    // K4a (med-4kmt.13): a zero piece inside a record and a type other than 1 to 4 are damage, never ours to cut.
+    // Zeros behind a complete record are passed over to the block's end, as the engine's reader does.
+    if (type === 0 && len === 0) {
+      if (inRecord) { r.bad = { off, why: 'zeros inside a record' }; return r; }
+      off += left; continue;
+    }
+    if (type < 1 || type > 4) { r.bad = { off, why: `unknown type ${type}` }; return r; }
+    const end = off + 7 + len;
+    if (end > off - (off % BLOCK) + BLOCK) { r.bad = { off, why: 'bad record length' }; return r; }
+    if (end > b.length) { r.tail = 'unfinished'; r.why = `payload cut: record at ${off} wants ${len}, has ${b.length - off - 7}`; return r; }
+    if (mask(crc32c(b, off + 6, end)) !== b.readUInt32LE(off)) { r.bad = { off, why: 'checksum mismatch' }; return r; }
+    if (type <= 2 && inRecord) { r.bad = { off, why: 'partial record without end' }; return r; }
+    if (type > 2 && !inRecord) { r.bad = { off, why: 'missing start of fragmented record' }; return r; }
+    inRecord = type === 2 || type === 3;
+    r.records++;
+    r.last = { off, len };
+    off = end;
+    if (!inRecord) r.good = end;
+  }
+  if (inRecord) { r.tail = 'unfinished'; r.why = 'fragmented record without its last part'; }
+  return r;
+}
+
+/** The size to cut an unfinished log to, or null: leave it alone (clean, or damaged in another way). */
+export function repairSize(b) {
+  const r = parseLog(b);
+  return !r.bad && r.tail === 'unfinished' && r.good < b.length ? r.good : null;
+}
+
+// Self-check: node leveldb-log.mjs
+if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
+  const { default: assert } = await import('node:assert');
+  assert.equal(crc32c(Buffer.from('123456789'), 0, 9), 0xe3069283);
+  const rec = (text, type = 1) => {
+    const b = Buffer.alloc(7 + text.length);
+    b.writeUInt16LE(text.length, 4); b[6] = type; b.write(text, 7);
+    b.writeUInt32LE(mask(crc32c(b, 6, b.length)), 0);
+    return b;
+  };
+  const two = Buffer.concat([rec('hello'), rec('world')]);
+  assert.deepEqual([parseLog(two).records, parseLog(two).tail, parseLog(two).bad], [2, 'clean', null]);
+  assert.equal(parseLog(two.subarray(0, 15)).tail, 'unfinished');
+  assert.equal(parseLog(two.subarray(0, 21)).tail, 'unfinished');
+  assert.equal(parseLog(Buffer.concat([two.subarray(0, 21), rec('more'), rec('more')])).bad.why, 'checksum mismatch');
+  assert.equal(parseLog(rec('a', 2)).tail, 'unfinished');
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b')])).bad.why, 'partial record without end');
+  assert.equal(repairSize(two), null);
+  assert.equal(repairSize(two.subarray(0, 15)), 12);
+  assert.equal(repairSize(two.subarray(0, 19)), 12); // the header there, the payload not: every real case so far
+  assert.equal(repairSize(Buffer.concat([rec('hello'), rec('a', 2)])), 12); // a first part alone goes too
+  assert.equal(repairSize(Buffer.concat([two.subarray(0, 21), rec('more'), rec('more')])), null); // too late: not ours
+  assert.equal(repairSize(Buffer.concat([two, Buffer.alloc(100)])), null); // zeros at the end
+  assert.equal(parseLog(Buffer.concat([two, Buffer.alloc(100)])).tail, 'clean');
+  // K4a, shapes A, B1 and B2: bad, whatever stands behind them.
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b', 5), rec('c').subarray(0, 4)])).bad.why, 'unknown type 5');
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(100)])).bad.why, 'zeros inside a record');
+  assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(BLOCK - 8), rec('b', 4), rec('c').subarray(0, 4)])).bad.why, 'zeros inside a record');
+  // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).
+  const { readFileSync } = await import('node:fs');
+  for (const f of process.argv.slice(2)) {
+    const all = readFileSync(f);
+    const p = parseLog(all);
+    const b = all.subarray(0, p.good);
+    if (p.tail === 'clean' && !p.bad) assert.equal(repairSize(all), null);
+    const ends = [];
+    for (let n = b.length; n >= Math.max(1, b.length - 60_000);) { const g = parseLog(b.subarray(0, n)).good; ends.unshift(g); n = g - 1; }
+    let cuts = 0;
+    for (let n = Math.max(ends[0], b.length - 4000); n < b.length; n++) {
+      const want = ends.filter((e) => e <= n).at(-1);
+      const got = repairSize(b.subarray(0, n)) ?? n;
+      // At a record's end nothing is unfinished; in the zero padding of a block's end neither.
+      assert.ok(got === want || (got === n && parseLog(b.subarray(0, n)).tail === 'clean'), `${f} cut at ${n}: ${got}, wanted ${want}`);
+      cuts++;
+    }
+    console.log(f.split('/').slice(-2).join('/'), 'size', all.length, 'tail', p.tail, 'bad', Boolean(p.bad), 'cuts checked', cuts);
+  }
+  console.log('ok');
+}
